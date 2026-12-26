@@ -94,6 +94,17 @@ async function sidebar(options: {
   }));
 }
 
+test('navigation and rendered chats use one title projection per expanded Bot', async () => {
+  let reads = 0;
+  const rows = Array.from({ length: 400 }, (_, index) => ({
+    ...chat('s' + index, index), get title() { reads++; return 'Title ' + index; },
+  }));
+  const html = await sidebar({ bots: [bot('a')], chats: { a: rows }, expanded: ['a'] });
+  assert.match(html, /Title 0/);
+  assert.doesNotMatch(html, /Title 12/);
+  assert.equal(reads, rows.length);
+});
+
 test('the Bots are listed most recently used first under a heading that makes a new one, and a closed Bot lists no chats', async () => {
   const html = await sidebar({
     bots: [bot('a', { name: 'Alpha', lastActivityAt: NOW - 5 * MINUTES }), bot('b', { name: 'Beta', lastActivityAt: NOW - MINUTES }), bot('c', { name: 'Gamma' })],

@@ -41,8 +41,10 @@ export async function deliverDatasetTaskOutput(db, deliveryId, clock = Date.now)
     if (members.some(m => m.data()?.generation !== grant.audience[m.id])) return reject();
     if (meta.owner.kind === 'team') {
       const ownerTeam = db.collection('teams').doc(meta.owner.id);
-      const [t, member] = await tx.getAll(ownerTeam, ownerTeam.collection('members').doc(issuer));
-      if (t.data()?.state !== 'active' || t.data().kind === 'pair' || member.data()?.role !== 'owner') return reject();
+      const [t, member] = ownerTeam.path === team.path
+        ? [teamDoc, members.find(doc => doc.id === issuer)?.data()]
+        : (await tx.getAll(ownerTeam, ownerTeam.collection('members').doc(issuer))).map(doc => doc.data());
+      if (t?.state !== 'active' || t.kind === 'pair' || member?.role !== 'owner') return reject();
     } else if (meta.owner.kind !== 'user' || meta.owner.id !== issuer) return reject();
     if (old || oldChange) {
       if (!old || !oldChange || old.recalled || old.resourceGrant !== deliveryId || oldChange.messageId !== messageId) return reject();

@@ -20,7 +20,6 @@ import com.lingxi.code.voice.audio.RealtimeSpeechCallbacks
 import com.lingxi.code.voice.audio.RealtimeSpeechSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -55,7 +54,7 @@ class SherpaStt private constructor(
      */
     @SuppressLint("MissingPermission")
     suspend fun transcribeOnce(): String? = withContext(Dispatchers.IO) {
-        val sampleRate = 16_000
+        val sampleRate = SpeechCaptureBuffer.SAMPLE_RATE
         val minBuf = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = try {
             AudioRecord(
@@ -72,22 +71,20 @@ class SherpaStt private constructor(
             record.release()
             throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.Unavailable, "Offline microphone capture is unavailable"))
         }
-        val all = ArrayList<Float>(sampleRate * 6)
+        val samples = SpeechCaptureBuffer(streaming = false)
         try {
             record.startRecording()
-            val frame = 1600 // 100 ms
+            val frame = SpeechCaptureBuffer.FRAME
             val buf = ShortArray(frame)
             var ambient = 0f; var calibrated = 0
             var voiced = 0; var silence = 0; var started = false
-            val maxFrames = 120 // ~12 s hard cap
             var frames = 0
-            while (frames < maxFrames) {
+            while (frames < SpeechCaptureBuffer.MAX_FRAMES) {
                 coroutineContext.ensureActive()
                 val n = record.read(buf, 0, frame)
                 if (n == 0) continue
                 if (n < 0) throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.NativeFailure, "Offline microphone read failed ($n)"))
-                var sum = 0.0
-                for (i in 0 until n) { val f = buf[i] / 32768f; all.add(f); sum += (f * f).toDouble() }
+                val sum = samples.append(buf, n)
                 val rms = sqrt(sum / n).toFloat()
                 frames++
                 if (calibrated < 10) { ambient += rms; calibrated++; continue } // 1s noise floor
@@ -107,14 +104,15 @@ class SherpaStt private constructor(
             try { record.stop() } catch (_: Throwable) {}
             record.release()
         }
-        if (all.size < sampleRate / 2) return@withContext null // < 0.5s → ignore
-        val pcm = FloatArray(all.size) { all[it] }
-        decode(pcm, sampleRate).trim().ifEmpty { null }
+        coroutineContext.ensureActive()
+        if (!samples.hasEnoughAudio) return@withContext null
+        decode(samples.utterance(), sampleRate).trim().ifEmpty { null }
     }
 
     @SuppressLint("MissingPermission")
     fun openRealtimeSession(
         callbacks: RealtimeSpeechCallbacks,
+        onFinished: () -> Unit = {},
     ): RealtimeSpeechSession {
         val stopped = AtomicBoolean(false)
         val closed = AtomicBoolean(false)
@@ -123,7 +121,7 @@ class SherpaStt private constructor(
             if (closed.compareAndSet(false, true)) callbacks.onClosed()
         }
         val job = scope.launch {
-            val sampleRate = 16_000
+            val sampleRate = SpeechCaptureBuffer.SAMPLE_RATE
             val minBuf = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -155,10 +153,10 @@ class SherpaStt private constructor(
                 return@launch
             }
             callbacks.onReady()
-            val frame = 1600
+            val frame = SpeechCaptureBuffer.FRAME
             val buf = ShortArray(frame)
-            val all = ArrayList<Float>(sampleRate * 6)
             val onlineStream = online?.createStream("")
+            val samples = SpeechCaptureBuffer(streaming = onlineStream != null)
             var ambient = 0f
             var calibrated = 0
             var voiced = 0
@@ -168,7 +166,7 @@ class SherpaStt private constructor(
             var lastPartial = ""
             try {
                 record.startRecording()
-                while (frames < 120 && !stopped.get()) {
+                while (frames < SpeechCaptureBuffer.MAX_FRAMES && !stopped.get()) {
                     coroutineContext.ensureActive()
                     val n = record.read(buf, 0, frame)
                     if (n == 0) continue
@@ -180,16 +178,9 @@ class SherpaStt private constructor(
                             ),
                         )
                     }
-                    val chunk = FloatArray(n)
-                    var sum = 0.0
-                    for (i in 0 until n) {
-                        val sample = buf[i] / 32768f
-                        chunk[i] = sample
-                        all.add(sample)
-                        sum += (sample * sample).toDouble()
-                    }
+                    val sum = samples.append(buf, n)
                     onlineStream?.let { stream ->
-                        stream.acceptWaveform(chunk, sampleRate)
+                        stream.acceptWaveform(samples.frame(n), sampleRate)
                         while (online?.isReady(stream) == true) {
                             online.decode(stream)
                         }
@@ -220,11 +211,11 @@ class SherpaStt private constructor(
                     }
                     if (started && silence >= 12) break
                 }
-                if (all.size < sampleRate / 2) {
+                coroutineContext.ensureActive()
+                if (!samples.hasEnoughAudio) {
                     callbacks.onFinal("")
                     return@launch
                 }
-                val pcm = FloatArray(all.size) { all[it] }
                 val finalText = when {
                     onlineStream != null -> {
                         onlineStream.inputFinished()
@@ -233,9 +224,12 @@ class SherpaStt private constructor(
                         }
                         online.getResult(onlineStream).text
                     }
-                    else -> decode(pcm, sampleRate)
+                    else -> decode(samples.utterance(), sampleRate)
                 }.trim()
+                coroutineContext.ensureActive()
                 callbacks.onFinal(finalText)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: AudioDriverException) {
                 if (!stopped.get()) {
                     callbacks.onError("provider_error", error.error.message, true)
@@ -253,11 +247,15 @@ class SherpaStt private constructor(
             }
         }
         job.invokeOnCompletion {
-            recorderRef.getAndSet(null)?.let { record ->
-                runCatching { record.stop() }
-                runCatching { record.release() }
+            try {
+                recorderRef.getAndSet(null)?.let { record ->
+                    runCatching { record.stop() }
+                    runCatching { record.release() }
+                }
+                notifyClosed()
+            } finally {
+                onFinished()
             }
-            notifyClosed()
         }
         return object : RealtimeSpeechSession {
             override fun stop() {
@@ -291,25 +289,25 @@ class SherpaStt private constructor(
     private fun decode(pcm: FloatArray, sampleRate: Int): String {
         online?.let { rec ->
             val s = rec.createStream("")
-            s.acceptWaveform(pcm, sampleRate)
-            s.inputFinished()
-            while (rec.isReady(s)) rec.decode(s)
-            val text = rec.getResult(s).text
-            s.release()
-            return text
+            try {
+                s.acceptWaveform(pcm, sampleRate)
+                s.inputFinished()
+                while (rec.isReady(s)) rec.decode(s)
+                return rec.getResult(s).text
+            } finally { s.release() }
         }
         offline?.let { rec ->
             val s = rec.createStream()
-            s.acceptWaveform(pcm, sampleRate)
-            rec.decode(s)
-            val text = rec.getResult(s).text
-            s.release()
-            return text
+            try {
+                s.acceptWaveform(pcm, sampleRate)
+                rec.decode(s)
+                return rec.getResult(s).text
+            } finally { s.release() }
         }
         return ""
     }
 
-    fun close() { online?.release(); offline?.release() }
+    fun close() { scope.cancel(); online?.release(); offline?.release() }
 
     companion object {
         /** Build the recognizer for an STT [entry] whose files are unpacked in [modelDir]. */

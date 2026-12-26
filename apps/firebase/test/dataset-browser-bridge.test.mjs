@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { createDatasetBrowserHttp } from '../src/dataset-browser-bridge.mjs';
 
@@ -57,4 +59,49 @@ test('trusted launch frames only the mobile app origin and keeps the session out
     assert.equal((await launch(unsafe)).status, 400);
   }
   assert.equal((await launch(app, 'bad')).status, 400);
+});
+
+test('bridge deadlines include stalled bodies and cancel pending writes once on timeout, expiry or page exit', async () => {
+  for (const phase of ['open', 'invoke', 'expiry', 'pagehide']) {
+    const { send } = fixture();
+    const html = await (await send('launch', new URLSearchParams({ proof, appUrl: app }).toString(),
+      { 'Content-Type': 'application/x-www-form-urlencoded' })).text();
+    const timers = new Map(), events = {}, replies = [], requests = [], status = {};
+    const source = { postMessage: (reply, origin) => { assert.equal(origin, new URL(app).origin); replies.push(reply); } };
+    const frame = { contentWindow: source };
+    const opened = runInNewContext(html.match(/<script[^>]*>([\s\S]+)<\/script>/u)[1], {
+      AbortController, Date: { now: () => 1000 },
+      document: { querySelector: () => status, createElement: () => frame, body: { append: () => {} } },
+      setTimeout(fn, ms) { timers.set(ms, fn); return ms; },
+      clearTimeout(ms) { timers.delete(ms); },
+      addEventListener(type, handler) { events[type] = handler; },
+      async fetch(path, options) {
+        requests.push(options);
+        return { ok: true, json: () => path.endsWith('/open') && phase !== 'open' ? { session, expires: 61 } : new Promise(() => {}) };
+      },
+    });
+    await setImmediate();
+    if (phase === 'open') {
+      timers.get(15000)();
+      await opened;
+      assert.match(status.textContent, /Reopen/u);
+      assert.equal(frame.src, undefined);
+      assert.equal(timers.size, 0);
+    } else {
+      await opened;
+      assert.equal(frame.src, app);
+      const result = events.message({ source, origin: new URL(app).origin, data: {
+        type: 'lingxi.dataset.request', id: 'write', alias: 'orders', operation: 'once', command: { action: 'put' } } });
+      await setImmediate();
+      if (phase === 'pagehide') events.pagehide();
+      else timers.get(phase === 'expiry' ? 60000 : 45000)();
+      await result;
+      assert.equal(requests.length, 2);
+      assert.equal(replies.length, 1);
+      assert.equal(replies[0].id, 'write');
+      assert.equal(replies[0].error, phase === 'invoke' ? 'DATA_TIMEOUT' : 'DATA_SESSION_EXPIRED');
+      assert.equal(timers.has(45000), false);
+    }
+    assert.ok(requests.at(-1).signal.aborted);
+  }
 });

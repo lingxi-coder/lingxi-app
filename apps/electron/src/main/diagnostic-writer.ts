@@ -22,15 +22,24 @@ export class DiagnosticFileWriter {
   private scheduled: NodeJS.Immediate | undefined;
   private running: Promise<void> | undefined;
   private directoryReady = false;
-  private readonly tail: string[];
+  private readonly tail: string[] = [];
+  private readonly initialized?: Promise<void>;
+  private needsNewline = false;
 
   constructor(
     private readonly filePath: string,
-    private readonly kind: 'live' | 'errors',
+    private readonly kind: 'live' | 'errors' | 'crashes',
     private readonly retainedEntries = 0,
-    initialTail: readonly string[] = [],
+    history?: readonly string[] | Promise<{ lines: string[]; needsNewline: boolean }>,
   ) {
-    this.tail = retainedEntries ? initialTail.slice(-retainedEntries) : [];
+    if (!(history instanceof Promise)) {
+      if (retainedEntries && history) this.tail.push(...history.slice(-retainedEntries));
+      return;
+    }
+    this.initialized = history.then(({ lines, needsNewline }) => {
+      this.tail.push(...lines.slice(-retainedEntries));
+      this.needsNewline = needsNewline;
+    });
   }
 
   add(text: string): void {
@@ -87,6 +96,7 @@ export class DiagnosticFileWriter {
   }
 
   private async drain(): Promise<void> {
+    if (this.initialized) await this.initialized;
     while (this.count || this.dropped) {
       const lines: string[] = [];
       let bytes = 0;
@@ -130,8 +140,10 @@ export class DiagnosticFileWriter {
       if (error.code === 'ENOENT') return 0;
       throw error;
     });
+    if (size && this.needsNewline) { body = '\n' + body; bytes++; }
     if (size && size + bytes >= FILE_BYTES) {
       await rename(this.filePath, `${this.filePath}.1`);
+      this.needsNewline = false;
       if (this.retainedEntries) {
         // drain is serial and add only changes pending, so this tail still
         // contains exactly the dequeued batch even after the stat/rename awaits.
@@ -143,5 +155,6 @@ export class DiagnosticFileWriter {
       }
     }
     await appendFile(this.filePath, body, { mode: 0o600 });
+    this.needsNewline = false;
   }
 }

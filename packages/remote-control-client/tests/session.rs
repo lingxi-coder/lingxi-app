@@ -490,6 +490,280 @@ async fn mode_less_live_records_are_held_until_confirmation_and_replayed_in_orde
     );
 }
 
+#[derive(Default)]
+struct PausedListener {
+    seen: Mutex<Vec<SessionState>>,
+    pause: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+}
+impl SessionListener for PausedListener {
+    fn on_session_state(&self, state: &SessionState) {
+        self.seen.lock().unwrap().push(state.clone());
+    }
+
+    fn deliver_session_state(
+        &self,
+        state: &SessionState,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.on_session_state(state);
+        self.pause.lock().unwrap().take()
+    }
+}
+
+fn pause_baseline(
+    controller: &SessionController,
+) -> (Arc<PausedListener>, tokio::sync::oneshot::Sender<()>) {
+    let listener = Arc::new(PausedListener::default());
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    *listener.pause.lock().unwrap() = Some(paused);
+    controller.add_listener_with_state(listener.clone());
+    (listener, resume)
+}
+
+fn is_resync(state: &SessionState) -> bool {
+    state
+        .error
+        .as_ref()
+        .is_some_and(|e| e.code == remote_control_client::session::SESSION_DELIVERY_RESYNC)
+}
+
+#[tokio::test]
+async fn a_stalled_page_reader_resyncs_once_and_keeps_the_complete_older_history() {
+    let io = FakeIo::new(|_, params| {
+        let before = params["before_index"].as_u64().unwrap();
+        Ok(json!({
+            "messages":[{"role":"user","blocks":[{"type":"text","text":format!("row-{}",before-1)}]}],
+            "first_index":before-1,"has_more":before>1
+        }))
+    });
+    let controller = SessionController::new("s1", io);
+    feed(&controller, full_snapshot("e1", 100, 2));
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    for _ in 0..100 {
+        controller.load_older().await;
+    }
+    controller.handle_event(prompt(7, 8));
+    let late = Arc::new(PausedListener::default());
+    controller.add_listener_with_state(late.clone());
+    assert_eq!(listener.seen.lock().unwrap().len(), 1);
+    resume.send(()).unwrap();
+    settle().await;
+    let current = controller.state();
+    let seen = listener.seen.lock().unwrap();
+    assert_eq!(
+        seen.len(),
+        1 + 64 + 2,
+        "bounded admitted prefix, invalidation and new base"
+    );
+    assert_eq!(seen[2].messages, current.messages[99..]);
+    assert_eq!(seen[64].messages, current.messages[68..]);
+    assert!(is_resync(&seen[65]));
+    assert_eq!(seen[65].status, SessionStatus::Loading);
+    assert_eq!(seen.last(), Some(&current));
+    assert_eq!(current.messages.len(), 102);
+    assert_eq!(current.records.last().unwrap().seq, 7);
+    assert_eq!(*late.seen.lock().unwrap(), vec![current]);
+}
+
+#[tokio::test]
+async fn a_reset_storm_preserves_the_admitted_generations_then_rebuilds_the_current_one() {
+    let controller = SessionController::new("s1", FakeIo::new(attach_snapshot("e1")));
+    feed(&controller, full_snapshot("initial", 0, 2));
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    for generation in 1..=70 {
+        controller.handle_reset();
+        let mut next = full_snapshot(&format!("epoch-{generation}"), generation, 2);
+        if let SessionSnapshotParams::Records { records, .. } = &mut next[2] {
+            records[0] = prompt(2, generation);
+        }
+        feed(&controller, next);
+    }
+    controller.handle_event(prompt(11, 71));
+    resume.send(()).unwrap();
+    settle().await;
+    let seen = listener.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1 + 64 + 2);
+    assert!(is_resync(&seen[65]));
+    for (index, state) in seen[..65]
+        .iter()
+        .filter(|s| s.status == SessionStatus::Live)
+        .enumerate()
+        .skip(1)
+    {
+        assert_eq!(state.first_message_index, index as u64);
+        assert_eq!(state.records[1], prompt(2, index as u64));
+    }
+    assert_eq!(seen.last(), Some(&controller.state()));
+    assert_eq!(seen.last().unwrap().first_message_index, 70);
+    assert_eq!(seen.last().unwrap().records.last().unwrap().seq, 11);
+}
+
+#[tokio::test]
+async fn a_frozen_suffix_over_budget_invalidates_even_if_new_epoch_reuses_lengths_and_seq() {
+    let controller = SessionController::new("s1", FakeIo::new(attach_snapshot("e1")));
+    feed(&controller, full_snapshot("e1", 0, 2));
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    for seq in 3..=10 {
+        let mut large = prompt(seq, seq);
+        if let RemoteRecord::Prompt { text, .. } = &mut large.record {
+            *text = "x".repeat(600 * 1024);
+        }
+        controller.handle_event(large);
+    }
+    controller.handle_reset();
+    let mut fresh = full_snapshot("e2", 0, 2);
+    if let SessionSnapshotParams::Records { records, .. } = &mut fresh[2] {
+        records[0] = prompt(2, 99);
+    }
+    feed(&controller, fresh);
+    resume.send(()).unwrap();
+    settle().await;
+    let seen = listener.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(is_resync(&seen[1]));
+    assert!(seen[1].records.is_empty());
+    assert_ne!(seen[0].records, seen[2].records);
+    assert_eq!(seen[2], controller.state());
+}
+
+#[tokio::test]
+async fn attachment_bytes_trigger_resync_without_losing_the_failed_prompt() {
+    let io = FakeIo::new(|_, _| Err(RpcError::code(RemoteErrorCode::Capacity)));
+    let controller = SessionController::new("s1", io);
+    let mut snapshot = full_snapshot("e1", 0, 2);
+    if let SessionSnapshotParams::End { turn, .. } = &mut snapshot[3] {
+        *turn = Default::default();
+    }
+    feed(&controller, snapshot);
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    let image = ImageRefDto {
+        media_type: "image/png".into(),
+        base64: "A".repeat(2200 * 1024),
+    };
+    controller
+        .send_prompt("retain", vec![image.clone(), image])
+        .await
+        .unwrap();
+    resume.send(()).unwrap();
+    settle().await;
+    let seen = listener.seen.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(is_resync(&seen[1]));
+    assert_eq!(seen[2].outgoing[0].status, OutgoingStatus::Failed);
+    assert_eq!(seen[2].outgoing[0].images.len(), 2);
+    assert_eq!(seen[2], controller.state());
+}
+
+#[tokio::test]
+async fn oversized_pending_backlog_signals_resync_and_restores_withdrawal_and_offline_state() {
+    let controller = SessionController::new("s1", FakeIo::new(attach_snapshot("e1")));
+    feed(&controller, full_snapshot("e1", 0, 2));
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    for id in 1..=8 {
+        controller.handle_pending(serde_json::from_value(json!({
+            "permissions":[{"request_id":id,"kind":{"type":"tool_use_confirm",
+                "default_allow":false,"tool_name":"Bash","tool_input_json":"x".repeat(600*1024)}}],
+            "questions":[],"computer_access":[]
+        })).unwrap());
+    }
+    controller.handle_pending(Default::default());
+    controller.connection_lost();
+    resume.send(()).unwrap();
+    settle().await;
+    let seen = listener.seen.lock().unwrap();
+    assert!(seen.len() < 11);
+    assert!(is_resync(&seen[seen.len() - 2]));
+    let last = seen.last().unwrap();
+    assert_eq!(last.status, SessionStatus::Offline);
+    assert!(last.pending.permissions.is_empty());
+    assert_eq!(last, &controller.state());
+}
+
+#[tokio::test]
+async fn slow_listener_batches_live_suffixes_without_crossing_pending_reset_or_disconnect() {
+    let controller = SessionController::new("s1", FakeIo::new(attach_snapshot("e1")));
+    feed(&controller, full_snapshot("e1", 10, 2));
+    let (listener, resume) = pause_baseline(&controller);
+    settle().await;
+    for seq in 3..=402 {
+        controller.handle_event(prompt(seq, seq));
+    }
+    controller.handle_pending(
+        serde_json::from_value(json!({
+            "permissions":[{"request_id":9,"kind":{"type":"tool_use_confirm",
+                "default_allow":false,"tool_name":"Bash","tool_input_json":"{}"}}],
+            "questions":[],"computer_access":[]
+        }))
+        .unwrap(),
+    );
+    controller.handle_event(prompt(407, 407));
+    controller.handle_pending(Default::default());
+    controller.connection_lost();
+    controller.handle_reset();
+    feed(&controller, full_snapshot("e2", 0, 2));
+    controller.handle_event(prompt(5, 5));
+    settle().await;
+    assert_eq!(listener.seen.lock().unwrap().len(), 1);
+    resume.send(()).unwrap();
+    settle().await;
+    let seen = listener.seen.lock().unwrap();
+    use SessionStatus::{Live, Loading, Offline};
+    assert_eq!(
+        seen.iter()
+            .map(|s| (s.status, s.records.len(), s.pending.permissions.len()))
+            .collect::<Vec<_>>(),
+        vec![
+            (Live, 2, 0),
+            (Live, 402, 0),
+            (Live, 402, 1),
+            (Live, 403, 1),
+            (Live, 403, 0),
+            (Offline, 403, 0),
+            (Loading, 0, 0),
+            (Loading, 0, 0),
+            (Live, 2, 0),
+            (Live, 3, 0),
+        ],
+    );
+    assert_eq!(
+        seen[1].records.iter().map(|r| r.seq).collect::<Vec<_>>(),
+        (1..=402).collect::<Vec<_>>()
+    );
+    assert_eq!(seen[3].records.last().unwrap().seq, 407);
+    assert_eq!(seen[5].first_message_index, 10);
+    assert_eq!(seen.last().unwrap(), &controller.state());
+}
+
+#[tokio::test]
+async fn listener_registration_skips_the_previous_generation_and_delivers_current_state_once() {
+    #[derive(Default)]
+    struct Listener(Mutex<Vec<SessionState>>);
+    impl SessionListener for Listener {
+        fn on_session_state(&self, state: &SessionState) {
+            self.0.lock().unwrap().push(state.clone());
+        }
+    }
+    let controller = SessionController::new("s1", FakeIo::new(attach_snapshot("e1")));
+    let first = Arc::new(Listener::default());
+    let second = Arc::new(Listener::default());
+    let id = controller.add_listener(first.clone());
+    feed(&controller, full_snapshot("e1", 0, 2));
+    controller.handle_event(prompt(3, 3));
+    controller.add_listener_with_state(second.clone());
+    controller.remove_listener(id);
+    controller.handle_event(prompt(4, 4));
+    settle().await;
+    assert!(first.0.lock().unwrap().is_empty());
+    let seen = second.0.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].records.len(), 3);
+    assert_eq!(seen[1], controller.state());
+}
+
 #[tokio::test]
 async fn a_buffered_burst_publishes_one_consolidated_replay() {
     struct Listener(Mutex<Vec<SessionState>>);

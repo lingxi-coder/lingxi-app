@@ -15,9 +15,15 @@ import kotlinx.coroutines.CancellationException
  * is swallowed → the caller falls back to the system voice.
  */
 object SherpaVoice {
-    private val sttCache = mutableMapOf<String, SherpaStt>()
-    private val ttsCache = mutableMapOf<String, SherpaTts>()
-    private val cacheLock = Any()
+    // Leave room for the largest current model of each kind while idle.
+    private val sttCache = OfflineModelCache(128L * 1024 * 1024, SherpaStt::close)
+    private val ttsCache = OfflineModelCache(192L * 1024 * 1024, SherpaTts::close)
+
+    internal fun <R> changeInstallation(entry: GeneratedOfflineModelEntry, change: () -> R): R =
+        when (entry.kind) {
+            GeneratedModelKind.Stt -> sttCache.changeInstallation(entry.id, change)
+            GeneratedModelKind.Tts -> ttsCache.changeInstallation(entry.id, change)
+        }
 
     private fun sttEntry(lang: String): GeneratedOfflineModelEntry? =
         GeneratedVoiceModelCatalog.packFor(lang).firstOrNull { it.kind == GeneratedModelKind.Stt }
@@ -43,18 +49,13 @@ object SherpaVoice {
         if (entry.languages.none { it.equals(lang, ignoreCase = true) }) {
             throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.Unsupported, "selected offline model does not support the language"))
         }
-        if (!VoiceModelDownloader.isReady(entry)) {
-            throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "selected offline speech model is not installed"))
-        }
-        val recognizer = loadStt(entry)
-        return recognizer.transcribeOnce()
+        return acquireStt(entry).use { it.model.transcribeOnce() }
     }
 
     suspend fun transcribePcm(lang: String, modelId: String, pcm: ByteArray, sampleRate: Int): String? {
         val entry = GeneratedVoiceModelCatalog.byId(modelId)?.takeIf { it.kind == GeneratedModelKind.Stt && lang in it.languages }
             ?: throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "Selected offline recognition model is unavailable."))
-        if (!VoiceModelDownloader.isReady(entry)) throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "Selected offline recognition model is not installed."))
-        return loadStt(entry).transcribePcm(pcm, sampleRate)
+        return acquireStt(entry).use { it.model.transcribePcm(pcm, sampleRate) }
     }
 
     fun openRealtimeSession(
@@ -68,10 +69,13 @@ object SherpaVoice {
         if (entry.languages.none { it.equals(lang, ignoreCase = true) }) {
             throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.Unsupported, "offline speech model does not match $lang"))
         }
-        if (!VoiceModelDownloader.isReady(entry)) {
-            throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "offline speech model for $lang is unavailable"))
+        val lease = acquireStt(entry)
+        return try {
+            lease.model.openRealtimeSession(callbacks, lease::close)
+        } catch (error: Throwable) {
+            lease.close()
+            throw error
         }
-        return loadStt(entry).openRealtimeSession(callbacks)
     }
 
     suspend fun renderToPcm(
@@ -84,31 +88,24 @@ object SherpaVoice {
     ): Pair<ByteArray, Int>? {
         val entry = ttsEntry(language, modelId)
             ?: throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "selected offline speech model is unavailable"))
-        if (!VoiceModelDownloader.isReady(entry)) {
-            throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "selected offline speech model is not installed"))
+        val sid = entry.voices.indexOfFirst { it.id == voiceId }.coerceAtLeast(0)
+        return acquire(entry, ttsCache) { SherpaTts.load(entry, VoiceModelDownloader.modelDir(entry.id)) }.use {
+            it.model.renderToPcm(text, sid = sid, speed = speed, maxPcmBytes = maxPcmBytes)
         }
-        val tts = loadTts(entry)
-        val sid = entry.voices.indexOfFirst { it.id == voiceId }.takeIf { it != null && it >= 0 } ?: 0
-        return tts.renderToPcm(text, sid = sid, speed = speed, maxPcmBytes = maxPcmBytes)
     }
 
-    private fun loadStt(entry: GeneratedOfflineModelEntry): SherpaStt = synchronized(cacheLock) {
-        sttCache[entry.id] ?: try {
-            SherpaStt.load(entry, VoiceModelDownloader.modelDir(entry.id)).also { sttCache[entry.id] = it }
+    private fun acquireStt(entry: GeneratedOfflineModelEntry) = acquire(entry, sttCache) {
+        SherpaStt.load(entry, VoiceModelDownloader.modelDir(entry.id))
+    }
+
+    private fun <T : Any> acquire(entry: GeneratedOfflineModelEntry, cache: OfflineModelCache<T>, load: () -> T): OfflineModelCache.Lease<T> {
+        val lease = try {
+            cache.acquire(entry.id, entry.approxSizeBytes, { VoiceModelDownloader.isReady(entry) }, load)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.NativeFailure, error.message ?: "offline speech model could not be loaded"))
         }
-    }
-
-    private fun loadTts(entry: GeneratedOfflineModelEntry): SherpaTts = synchronized(cacheLock) {
-        ttsCache[entry.id] ?: try {
-            SherpaTts.load(entry, VoiceModelDownloader.modelDir(entry.id)).also { ttsCache[entry.id] = it }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Throwable) {
-            throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.NativeFailure, error.message ?: "offline speech model could not be loaded"))
-        }
+        return lease ?: throw AudioDriverException(DeviceAudioError(DeviceAudioErrorKind.ModelMissing, "selected offline speech model is not installed"))
     }
 }

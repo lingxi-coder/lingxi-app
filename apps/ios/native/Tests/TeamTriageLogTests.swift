@@ -176,6 +176,15 @@ final class TeamTriageLogTests: XCTestCase {
     func testTheLogIsAskedForWithTheMemberCommand() throws {
         func command(_ payload: [String: Any]) -> [String: Any] { ["schemaVersion": 1, "commandId": "command_0001", "teamId": "team_0001", "generation": 1, "action": "listTriage", "payload": payload] }
         let bot = "sharedbot_01"
+        let ids = (0..<50).map { "task_000\($0)" }
+        var lookup: [String: Any] = ["sharedBotId": bot, "conversationId": "chat_0001", "taskIds": ids]
+        XCTAssertNoThrow(try TeamExecutionContract.validate(command(lookup)))
+        for patch: [String: Any] in [["cursor": ids[0]], ["limit": 1], ["taskIds": [String]()],
+                                     ["taskIds": ids + ["task_extra"]], ["taskIds": [ids[0], ids[0]]]] {
+            XCTAssertThrowsError(try TeamExecutionContract.validate(command(lookup.merging(patch) { _, next in next })))
+        }
+        lookup["conversationId"] = nil
+        XCTAssertThrowsError(try TeamExecutionContract.validate(command(lookup)))
         for payload in [["sharedBotId": bot], ["sharedBotId": bot, "conversationId": "chat_0001", "limit": 20], ["sharedBotId": bot, "conversationId": "chat_0001", "cursor": "task_0001", "limit": 50], ["sharedBotId": bot, "limit": 1]] as [[String: Any]] {
             XCTAssertNoThrow(try TeamExecutionContract.validate(command(payload)), "\(payload)")
         }

@@ -100,7 +100,7 @@ export function BotDeleteTasksNote({ state }: { state: Pick<BotTasksState, 'view
 /** What of the Scheduled page's data a Bot's routines panel reads. */
 export type BotRoutinesBridge = Pick<UseBridge, 'scheduledScopes' | 'manageScheduled'>;
 
-export function BotDetail({ botId, listed, api, bots, guard, activity, models, pickFolder, style, sessionLoading, routines: routinesBridge, requests, onClose, onOpenChat, onOpenTaskChat, onNewRoutine, onOpenRoutine, onDelete, deleteRequest, devices, sandboxRequest }: {
+export function BotDetail({ botId, listed, api, bots, guard, activity, models, pickFolder, style, sessionLoading, routines: routinesBridge, requests, onClose, onOpenChat, onOpenTaskChat, onNewRoutine, onOpenRoutine, onDelete, deleteRequest, devices, sandboxRequest, voiceRequest }: {
   botId: string;
   /** The Bot as the list has it: its name is there to show before the Bot itself has been read. */
   listed: BotUi | undefined;
@@ -131,6 +131,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   devices?: boolean;
   /** Each new number shows the Bot's sandbox settings: a chat that could not start for want of a sandbox leads here. */
   sandboxRequest?: number;
+  voiceRequest?: number;
 }) {
   const [editor] = useState(() => new BotEditorController(api, botId, (bot) => bots.put(bot), () => botPeers(bots.getSnapshot().bots, botId)));
   const [memory] = useState(() => new BotMemoryController(api.memory, botId));
@@ -144,7 +145,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
   const waiting = requestsOfBot(useObservable(requests), botId).length;
   const known = useObservable(bots);
   const remoteAvailability = botRemoteAvailability(useRemoteControl().status);
-  const [tab, setTab] = useState<BotTab>(() => devices ? 'devices' : sandboxRequest === undefined ? 'general' : 'sandbox');
+  const [tab, setTab] = useState<BotTab>(() => devices ? 'devices' : voiceRequest !== undefined ? 'voice' : sandboxRequest === undefined ? 'general' : 'sandbox');
   const [orientation, setOrientation] = useState<'horizontal' | 'vertical'>('horizontal');
   const tabsId = useId();
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -178,6 +179,7 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
     if (deleteRequest !== undefined) setDeleting((current) => current ?? { busy: false, error: '' });
   }, [deleteRequest]);
   useEffect(() => { if (devices) setTab('devices'); }, [devices]);
+  useEffect(() => { if (voiceRequest !== undefined) setTab('voice'); }, [voiceRequest]);
   useEffect(() => { if (sandboxRequest !== undefined) setTab('sandbox'); }, [sandboxRequest]);
   useEffect(() => { if (tab === 'memory') void memory.load(); }, [tab, memory]);
   useEffect(() => {

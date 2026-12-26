@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
 import { displayName } from './teams.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 
 /**
  * A Bot offered to people outside its publisher's Teams (detailed design 17, HostedBotService). Not the local BotService.
@@ -68,7 +69,7 @@ const audienceJob = root => root.collection('maintenance').doc('audience');
  * authority (design 17).
  */
 /** Reading a session's messages (`team-messages.mjs`): the caller reads their own, the publisher every one, as each caller was told on entering. */
-export const serviceMessageActions = new Set(['list', 'sync', 'history', 'read']);
+export const serviceMessageActions = new Set(['list', 'sync', 'history', 'noticeMessage', 'read']);
 const callerActions = new Set(['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks', 'readArtifact']);
 const publisherActions = new Set(['publishSharedBot', 'pauseSharedBot', 'listSharedBots', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks',
   'getHostTask', 'prepareTask', 'validateTask', 'checkTask', 'startTask', 'continueTask', 'pauseTask', 'completeTask',
@@ -98,7 +99,7 @@ export const serviceScope = {
    * Refuses what the scope does not take and applies the service's own gates. `liveState(task)` is the ledger's view of
    * a task's state now. Returns what to write once the command has been carried out.
    */
-  async enter({ tx, root, service, self, identity, action, payload: p, now, liveState }) {
+  async enter({ tx, reader = tx, root, service, self, identity, action, payload: p, now, liveState }) {
     const owner = self.role === 'owner';
     if (!(owner ? publisherActions : callerActions).has(action)) deny(403, 'SERVICE_SCOPE_UNSUPPORTED');
     if (admitting.has(action) && !service.online) deny(409, 'SERVICE_DISABLED');
@@ -108,13 +109,13 @@ export const serviceScope = {
       // A session is the caller's own conversation with the service's Bot, and nothing else.
       if (p.kind !== 'bot_dm' || p.sharedBotIds[0] !== service.sharedBotId) deny(400, 'INVALID_SERVICE_SESSION');
       const sessions = root.collection('conversations');
-      if (!(await tx.get(sessions.doc(p.conversationId))).exists
-        && (await tx.get(sessions.where('memberUids', 'array-contains', identity.uid).limit(sessionLimit))).size >= sessionLimit) deny(409, 'SERVICE_SESSION_LIMIT');
+      if (!(await reader.get(sessions.doc(p.conversationId))).exists
+        && (await tx.get(sessions.where('memberUids', 'array-contains', identity.uid).limit(sessionLimit).count())).data().count >= sessionLimit) deny(409, 'SERVICE_SESSION_LIMIT');
     }
     if (action !== 'submit' || !p.targets.length) return () => {};
     if (p.attachments?.length) deny(400, 'SERVICE_SCOPE_UNSUPPORTED');
     // A message the ledger already has was counted when it was first sent: sending it again asks for nothing new.
-    if ((await tx.get(root.collection('conversations').doc(p.conversationId).collection('messages').doc(p.messageId))).exists) return () => {};
+    if ((await reader.get(root.collection('conversations').doc(p.conversationId).collection('messages').doc(p.messageId))).exists) return () => {};
     // Concurrency: the tasks last counted for this caller and for the service, less those that have ended since.
     const mine = root.collection('active').doc(identity.uid), all = root.collection('active').doc('_service');
     const [mineDoc, allDoc] = await tx.getAll(mine, all);
@@ -347,10 +348,11 @@ export class HostedBotServices {
         if (entries.empty) return { count: 0, views: [] };
         const roots = entries.docs.map(doc => serviceScope.root(this.db, doc.id));
         const docs = await tx.getAll(...roots.flatMap(root => [root, root.collection('members').doc(user)]));
+        const reader = batchDocumentReads(tx);
         const views = await Promise.all(roots.flatMap((root, i) => {
           const service = docs[2 * i].data(), self = docs[2 * i + 1].data();
           return service?.state === 'active' && self && includes(service.audience, user)
-            ? [this.view(tx, root, service, self, user, now)] : [];
+            ? [this.view(reader, root, service, self, user, now)] : [];
         }));
         return { count: entries.size, last: entries.docs.at(-1), views };
       }, { readOnly: true });

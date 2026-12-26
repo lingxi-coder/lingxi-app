@@ -98,14 +98,18 @@ function finished(transaction: IDBTransaction): Promise<void> {
 function openDatabase(factory: IDBFactory): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
     const request = factory.open(DB_NAME, DB_VERSION);
+    let blocked = false;
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(IDENTITY_STORE)) db.createObjectStore(IDENTITY_STORE);
       if (!db.objectStoreNames.contains(HOSTS_STORE)) db.createObjectStore(HOSTS_STORE, { keyPath: 'host_id' });
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      if (blocked) request.result.close(); // The caller has already seen the failure.
+      else resolve(request.result);
+    };
     request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
-    request.onblocked = () => reject(new Error('IndexedDB open blocked'));
+    request.onblocked = () => { blocked = true; reject(new Error('IndexedDB open blocked')); };
   });
 }
 
@@ -137,22 +141,38 @@ export class IndexedDbDeviceStore implements DeviceStore {
   constructor(private readonly factory: IDBFactory) {}
 
   private database(): Promise<IDBDatabase> {
-    this.opened ??= openDatabase(this.factory).catch((error: unknown) => {
-      this.opened = undefined; // a later call may succeed, e.g. after the user allows storage
-      throw error;
-    });
-    return this.opened;
+    if (this.opened) return this.opened;
+    const invalidate = () => { if (this.opened === opening) this.opened = undefined; };
+    const opening = openDatabase(this.factory).then(db => {
+      db.onclose = invalidate;
+      db.onversionchange = () => { invalidate(); db.close(); };
+      return db;
+    }, (error: unknown) => { invalidate(); throw error; });
+    this.opened = opening;
+    return opening;
+  }
+
+  private async transaction(name: string, mode: IDBTransactionMode): Promise<IDBTransaction> {
+    const opening = this.database();
+    const db = await opening;
+    try {
+      return db.transaction(name, mode);
+    } catch (error) {
+      // The close event can lag the InvalidStateError. Only retry creation,
+      // never replay a write whose transaction was already started.
+      if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') throw error;
+      if (this.opened === opening) this.opened = undefined;
+      return (await this.database()).transaction(name, mode);
+    }
   }
 
   async loadIdentity(): Promise<StoredIdentity | undefined> {
-    const db = await this.database();
-    const value: unknown = await settled(db.transaction(IDENTITY_STORE, 'readonly').objectStore(IDENTITY_STORE).get(IDENTITY_KEY));
+    const value: unknown = await settled((await this.transaction(IDENTITY_STORE, 'readonly')).objectStore(IDENTITY_STORE).get(IDENTITY_KEY));
     return isStoredIdentity(value) ? { publicKey: value.publicKey, privateKey: value.privateKey } : undefined;
   }
 
   async saveIdentityIfAbsent(identity: StoredIdentity): Promise<StoredIdentity> {
-    const db = await this.database();
-    const transaction = db.transaction(IDENTITY_STORE, 'readwrite');
+    const transaction = await this.transaction(IDENTITY_STORE, 'readwrite');
     const store = transaction.objectStore(IDENTITY_STORE);
     // One transaction for the check and the write, so two tabs opening the page together end up with one key.
     const existing: unknown = await settled(store.get(IDENTITY_KEY));
@@ -166,8 +186,7 @@ export class IndexedDbDeviceStore implements DeviceStore {
   }
 
   async deleteIdentity(expectedPublicKey?: Uint8Array): Promise<void> {
-    const db = await this.database();
-    const transaction = db.transaction(IDENTITY_STORE, 'readwrite');
+    const transaction = await this.transaction(IDENTITY_STORE, 'readwrite');
     const store = transaction.objectStore(IDENTITY_STORE);
     const existing: unknown = await settled(store.get(IDENTITY_KEY));
     if (expectedPublicKey === undefined || !isStoredIdentity(existing) || samePublicKey(existing.publicKey, expectedPublicKey)) {
@@ -177,21 +196,18 @@ export class IndexedDbDeviceStore implements DeviceStore {
   }
 
   async listHosts(): Promise<PinnedHost[]> {
-    const db = await this.database();
-    const values: unknown[] = await settled(db.transaction(HOSTS_STORE, 'readonly').objectStore(HOSTS_STORE).getAll());
+    const values: unknown[] = await settled((await this.transaction(HOSTS_STORE, 'readonly')).objectStore(HOSTS_STORE).getAll());
     return values.filter(isPinnedHost).map((host) => ({ ...host }));
   }
 
   async putHost(host: PinnedHost): Promise<void> {
-    const db = await this.database();
-    const transaction = db.transaction(HOSTS_STORE, 'readwrite');
+    const transaction = await this.transaction(HOSTS_STORE, 'readwrite');
     transaction.objectStore(HOSTS_STORE).put({ ...host });
     await finished(transaction);
   }
 
   async deleteHost(hostId: string): Promise<void> {
-    const db = await this.database();
-    const transaction = db.transaction(HOSTS_STORE, 'readwrite');
+    const transaction = await this.transaction(HOSTS_STORE, 'readwrite');
     transaction.objectStore(HOSTS_STORE).delete(hostId);
     await finished(transaction);
   }
@@ -223,6 +239,7 @@ async function generateDeviceKey(): Promise<StoredIdentity> {
  */
 export class DeviceKeys {
   private store: DeviceStore;
+  private readonly persistentStore?: DeviceStore;
   private degraded: boolean;
   private identityPromise: Promise<DeviceIdentity> | undefined;
   private resetPending: Promise<void> | undefined;
@@ -231,6 +248,7 @@ export class DeviceKeys {
 
   constructor(options: DeviceKeysOptions = {}) {
     this.degraded = options.store === undefined;
+    this.persistentStore = options.store;
     this.store = options.store ?? new MemoryDeviceStore();
     this.generate = options.generate ?? generateDeviceKey;
   }
@@ -325,7 +343,15 @@ export class DeviceKeys {
 
   /** Forget a computer. The desktop still lists this browser until the user removes it there. */
   async unpair(hostId: string): Promise<void> {
-    await this.guarded((store) => store.deleteHost(hostId));
+    // A successful memory delete cannot confirm removal of a saved pairing.
+    // Keep explicit retries pointed at the durable store even after fallback.
+    if (this.degraded) await this.store.deleteHost(hostId);
+    try {
+      await this.persistentStore?.deleteHost(hostId);
+    } catch (error) {
+      if (!this.degraded) this.degrade();
+      throw error;
+    }
   }
 }
 

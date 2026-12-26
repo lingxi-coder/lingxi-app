@@ -18,7 +18,40 @@ final class ProjectStore {
     var projects: [ProjectSnapshot] = []
     var activeProjectId: String?
     var globalSessions: [ProjectSessionSummary] = []
-    var conflicts: [ProjectSyncConflict] = []
+    private var legacyReviews: [String: LegacyConflictReview] = [:]
+
+    var conflicts: [ProjectSyncConflict] {
+        projects.flatMap { conflictDetails(for: $0) ?? [] }
+    }
+
+    func conflictDetails(for project: ProjectSnapshot) -> [ProjectSyncConflict]? {
+        guard project.record.syncState == .conflict else { return [] }
+        if let saved = project.record.syncConflicts, !saved.isEmpty,
+           saved.allSatisfy({ $0.projectId == project.id && $0.reviewID == saved.first?.reviewID }) {
+            return saved
+        }
+        return legacyReviews[project.id]?.conflicts
+    }
+
+    func conflictReviewError(projectID: String) -> String? {
+        legacyReviews[projectID]?.error
+    }
+
+    func reviewMissingConflicts(for project: ProjectSnapshot) async {
+        guard conflictDetails(for: project) == nil else { return }
+        let synchronizer = self.synchronizer
+        let review: LegacyConflictReview
+        do {
+            let conflicts = try await executionDomain.async {
+                try synchronizer.reviewConflicts(projectId: project.id)
+            }
+            review = LegacyConflictReview(record: project.record, conflicts: conflicts, error: nil)
+        } catch {
+            review = LegacyConflictReview(record: project.record, conflicts: [], error: error.localizedDescription)
+        }
+        guard projects.contains(where: { $0.record == project.record }) else { return }
+        legacyReviews[project.id] = review
+    }
     var loading = true
     var operation: ProjectOperation?
     var errorMessage: String?
@@ -143,7 +176,8 @@ final class ProjectStore {
         if !projectClaims.isEmpty, !projectIndexPresent {
             return "projects-index: \(ProjectRepositoryError.missingProjectIndex.localizedDescription)"
         }
-        if let missing = projectClaims.first(where: { id in !projects.contains(where: { $0.id == id }) }) {
+        let projectIDs = Set(projects.map(\.id))
+        if let missing = projectClaims.first(where: { !projectIDs.contains($0) }) {
             return "project.\(missing): \(ProjectRepositoryError.invalidProjectData.localizedDescription)"
         }
         return nil
@@ -152,6 +186,12 @@ final class ProjectStore {
     var sessionOwnershipError: String? {
         do { _ = try validatedSessionOwnership(); return nil }
         catch { return error.localizedDescription }
+    }
+
+    /// Build once per drawer refresh. Opening a row still requires fresh admission.
+    func sessionListingIndex() -> SessionCatalogOwnership.ListingIndex? {
+        guard let ownership = try? validatedSessionOwnership() else { return nil }
+        return .init(projects: projects, globalSessions: globalSessions, claims: ownership.claims)
     }
 
     func allowsSession(_ sessionID: String, in scope: ConversationScope, mode: SessionMode? = nil) -> Bool {
@@ -509,7 +549,7 @@ final class ProjectStore {
                     return StoreAuthoringCreateResult(project: project, intent: intent, state: repository.load())
                 }
             } onSuccess: { result in
-                self.publish(result.state, preservingConflicts: true)
+                self.publish(result.state)
                 return (result.project, result.intent)
             }
         }
@@ -562,11 +602,7 @@ final class ProjectStore {
                         let created = try repository.createImported(name: name, sourceBookmark: bookmark, mode: mode)
                         do {
                             let syncResult = try synchronizer.importInitial(projectId: created.record.id)
-                            return StoreSyncResult(
-                                project: syncResult.project,
-                                state: repository.load(),
-                                conflicts: syncResult.conflicts
-                            )
+                            return StoreCreateResult(project: syncResult.project, state: repository.load())
                         } catch {
                             _ = try? repository.deleteProject(projectId: created.record.id)
                             throw error
@@ -575,7 +611,6 @@ final class ProjectStore {
                 }
             } onSuccess: { result in
                 self.publish(result.state)
-                self.conflicts = result.conflicts
                 return result.project
             }
         }
@@ -592,7 +627,7 @@ final class ProjectStore {
             _ = try repository.updateProject(updatedRecord)
             return repository.load()
         }
-        publish(state, preservingConflicts: true)
+        publish(state)
     }
 
     func persistActive(projectId: String?) async throws -> ProjectRepositoryState {
@@ -601,7 +636,7 @@ final class ProjectStore {
         let persisted = try await executionDomain.async {
             try repository.setActiveProject(projectId)
         }
-        publish(persisted, preservingConflicts: true)
+        publish(persisted)
         return persisted
     }
 
@@ -616,7 +651,7 @@ final class ProjectStore {
     }
 
     func publishActive(_ persisted: ProjectRepositoryState) {
-        publish(persisted, preservingConflicts: true)
+        publish(persisted)
     }
 
     /// Called after querying the retained native owner. The UUID lease fences
@@ -647,19 +682,21 @@ final class ProjectStore {
         }
         // Another queued operation can finish before this continuation gets
         // the main actor. Publish a fresh snapshot, not an older completion.
-        publish(repository.admissionSnapshot(), preservingConflicts: true)
+        publish(repository.admissionSnapshot())
     }
 
-    func syncEngineSessions(projectId: String?, rows: [ProjectSessionSummary]) async throws {
-        let lease = try await beginCatalogUpdate?(rows.map(\.sessionId))
-        defer { if let lease { finishCatalogUpdate?(lease) } }
-        let scope = try requireConsistentOwners(projectId: projectId)
-        guard rows.allSatisfy({ allowsSession($0.sessionId, in: scope, mode: $0.mode) }) else {
-            throw ProjectRepositoryError.conflictingSessionScope
+    /// One ownership snapshot per synchronous phase. Never carry the index across suspension.
+    private func checkedCatalogRows(_ rows: [ProjectSessionSummary], scope: ConversationScope) throws -> [ProjectSessionSummary] {
+        let (claims, evidence) = try validatedSessionOwnership()
+        if let projectID = scope.projectID, !projects.contains(where: { $0.id == projectID }) {
+            throw ProjectRepositoryError.projectDoesNotExist(projectID)
         }
-        let evidence = try validatedSessionOwnership().evidence
-        let checkedRows = try rows.map { original -> ProjectSessionSummary in
+        let index = SessionCatalogOwnership.ListingIndex(projects: projects, globalSessions: globalSessions, claims: claims)
+        return try rows.map { original -> ProjectSessionSummary in
             var row = original
+            guard index.allows(row.sessionId, in: scope, mode: row.mode) else {
+                throw ProjectRepositoryError.conflictingSessionScope
+            }
             guard let owner = evidence[canonicalSessionID(row.sessionId)] else { return row }
             guard owner.scope == scope, owner.mode == row.mode,
                   row.transcriptPath.map({ $0.isEmpty || $0 == owner.transcriptPath }) ?? true else {
@@ -668,12 +705,24 @@ final class ProjectStore {
             row.transcriptPath = owner.transcriptPath
             return row
         }
-        try await validateCatalogRows?(checkedRows, scope)
+    }
+
+    func syncEngineSessions(projectId: String?, rows: [ProjectSessionSummary]) async throws {
+        let lease = try await beginCatalogUpdate?(rows.map(\.sessionId))
+        defer { if let lease { finishCatalogUpdate?(lease) } }
+        let scope = projectId.map(ConversationScope.project) ?? .global
+        let checkedRows = try checkedCatalogRows(rows, scope: scope)
+        if let validateCatalogRows {
+            try await validateCatalogRows(checkedRows, scope)
+            guard try checkedCatalogRows(rows, scope: scope) == checkedRows else {
+                throw ProjectRepositoryError.conflictingSessionScope
+            }
+        }
         let repository = repository
         let next = try await executionDomain.async {
             try repository.updateSessions(projectId: projectId, sessions: checkedRows)
         }
-        publish(next, preservingConflicts: true)
+        publish(next)
     }
 
     func recordStartedSession(
@@ -706,7 +755,7 @@ final class ProjectStore {
                 authoritativeTranscriptPath: transcriptPath
             )
         }
-        publish(next, preservingConflicts: true)
+        publish(next)
     }
 
     func setSessionArchived(projectId: String?, sessionId: String, archived: Bool) async throws {
@@ -717,7 +766,7 @@ final class ProjectStore {
         let next = try await executionDomain.async {
             try repository.setSessionArchived(projectId: projectId, sessionId: sessionId, archived: archived)
         }
-        publish(next, preservingConflicts: true)
+        publish(next)
     }
 
     func reimport(projectId: String) {
@@ -731,12 +780,11 @@ final class ProjectStore {
             let synchronizer = self.synchronizer
             let executionDomain = self.executionDomain
             return try await executionDomain.async {
-                let result = try synchronizer.reimport(projectId: projectId)
-                return StoreSyncResult(project: result.project, state: repository.load(), conflicts: result.conflicts)
+                _ = try synchronizer.reimport(projectId: projectId)
+                return repository.load()
             }
-        } onSuccess: { result in
-            self.publish(result.state)
-            self.conflicts = result.conflicts
+        } onSuccess: { state in
+            self.publish(state)
         }
     }
 
@@ -749,29 +797,13 @@ final class ProjectStore {
             _ = try self.requireConsistentOwners(projectId: projectId)
             let repository = self.repository
             let synchronizer = self.synchronizer
-            let bookmarkResolver = self.bookmarkResolver
             let executionDomain = self.executionDomain
             return try await executionDomain.async {
-                let snapshot = try repository.project(projectId: projectId)
-                let originalRecord = snapshot.record
-                return try bookmarkResolver.withInitialAccess(to: directoryURL) { scopedURL in
-                    let bookmark = try bookmarkResolver.makeBookmark(for: scopedURL)
-                    var replacement = originalRecord
-                    replacement.sourceBookmark = bookmark
-                    replacement.syncState = .changesPending
-                    _ = try repository.updateProject(replacement)
-                    do {
-                        let result = try synchronizer.reimport(projectId: projectId)
-                        return StoreSyncResult(project: result.project, state: repository.load(), conflicts: result.conflicts)
-                    } catch {
-                        _ = try? repository.updateProject(originalRecord)
-                        throw error
-                    }
-                }
+                _ = try synchronizer.reauthorize(projectId: projectId, directoryURL: directoryURL)
+                return repository.load()
             }
-        } onSuccess: { result in
-            self.publish(result.state)
-            self.conflicts = result.conflicts
+        } onSuccess: { state in
+            self.publish(state)
         }
     }
 
@@ -786,32 +818,34 @@ final class ProjectStore {
             let synchronizer = self.synchronizer
             let executionDomain = self.executionDomain
             return try await executionDomain.async {
-                let result = try synchronizer.export(projectId: projectId)
-                return StoreSyncResult(project: result.project, state: repository.load(), conflicts: result.conflicts)
+                _ = try synchronizer.export(projectId: projectId)
+                return repository.load()
             }
-        } onSuccess: { result in
-            self.publish(result.state)
-            self.conflicts = result.conflicts
+        } onSuccess: { state in
+            self.publish(state)
         }
     }
 
     func resolveConflicts(projectId: String, resolution: ProjectConflictResolution) {
-        Task { await resolveConflictsAsync(projectId: projectId, resolution: resolution) }
+        let reviewed = conflicts.filter { $0.projectId == projectId }
+        Task { await resolveConflictsAsync(projectId: projectId, resolution: resolution, reviewed: reviewed) }
     }
 
-    func resolveConflictsAsync(projectId: String, resolution: ProjectConflictResolution) async {
+    func resolveConflictsAsync(projectId: String, resolution: ProjectConflictResolution,
+                               reviewed: [ProjectSyncConflict]? = nil) async {
+        // Capture the visible versions before the work joins the serial queue.
+        let confirmed = (reviewed ?? conflicts).filter { $0.projectId == projectId }
         await runOperation(.resolveConflicts, projectId: projectId, message: String(localized: "project_resolving_conflicts_message")) {
             _ = try self.requireConsistentOwners(projectId: projectId)
             let repository = self.repository
             let synchronizer = self.synchronizer
             let executionDomain = self.executionDomain
             return try await executionDomain.async {
-                let result = try synchronizer.resolve(projectId: projectId, resolution: resolution)
-                return StoreSyncResult(project: result.project, state: repository.load(), conflicts: result.conflicts)
+                _ = try synchronizer.resolve(projectId: projectId, resolution: resolution, reviewed: confirmed)
+                return repository.load()
             }
-        } onSuccess: { result in
-            self.publish(result.state)
-            self.conflicts = result.conflicts
+        } onSuccess: { state in
+            self.publish(state)
         }
     }
 
@@ -833,7 +867,7 @@ final class ProjectStore {
             let result = try await work()
             onSuccess(result)
         } catch {
-            publish(executionDomain.sync { repository.load() }, preservingConflicts: true)
+            publish(executionDomain.sync { repository.load() })
             errorMessage = error.localizedDescription
         }
     }
@@ -865,13 +899,13 @@ final class ProjectStore {
             let result = try await work()
             return onSuccess(result)
         } catch {
-            publish(executionDomain.sync { repository.load() }, preservingConflicts: true)
+            publish(executionDomain.sync { repository.load() })
             errorMessage = error.localizedDescription
             throw error
         }
     }
 
-    private func publish(_ state: ProjectRepositoryState, preservingConflicts: Bool = false) {
+    private func publish(_ state: ProjectRepositoryState) {
         catalogIsHealthy = state.errorMessage == nil
         catalogErrorMessage = state.errorMessage
         projectIndexPresent = state.projectIndexPresent
@@ -881,9 +915,7 @@ final class ProjectStore {
         globalSessions = state.globalSessions
         loading = state.loading
         errorMessage = state.errorMessage ?? sessionOwnershipError
-        if !preservingConflicts {
-            conflicts = []
-        }
+        legacyReviews = legacyReviews.filter { _, review in projects.contains { $0.record == review.record } }
     }
 }
 
@@ -898,10 +930,10 @@ private struct StoreAuthoringCreateResult: Sendable {
     let state: ProjectRepositoryState
 }
 
-private struct StoreSyncResult: Sendable {
-    let project: ProjectSnapshot
-    let state: ProjectRepositoryState
+private struct LegacyConflictReview {
+    let record: ProjectRecord
     let conflicts: [ProjectSyncConflict]
+    let error: String?
 }
 
 /// Serializes every access to the repository and synchronizer off the main

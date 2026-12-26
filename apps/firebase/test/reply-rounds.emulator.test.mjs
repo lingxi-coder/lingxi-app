@@ -545,3 +545,16 @@ test('untargeted group messages get a single linked automatic reply after a prev
     [[receipt.replyId, messageId(2), alpha.id, 'AUTO-83']]);
   assert.equal((await rounds()).length, 2, 'a Bot answer must not trigger another round');
 });
+
+test('a withdrawn bidder cannot stall or win a round, and a missing candidate does not block early resolution', options, async () => {
+  await say(member, 1);
+  await taskRef(taskOf(1, beta)).update({ state: 'cancelled' });
+  assert.equal((await bid(alpha, 1, 'run', 0.4)).round, 'open');
+  await taskRef(taskOf(1, gamma)).delete();
+  assert.equal((await bid(alpha, 1, 'run', 0.9)).round, 'won');
+  const round = await roundData(1);
+  assert.deepEqual(round.winners, [taskOf(1, alpha)]);
+  assert.equal(round.bids[taskOf(1, alpha)].score, 0.4);
+  assert.equal((await taskData(taskOf(1, beta))).state, 'cancelled');
+  assert.equal(await taskData(taskOf(1, gamma)), undefined);
+});

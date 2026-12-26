@@ -401,8 +401,7 @@ final class VisualizationWidgetController: NSObject, ObservableObject, WKScriptM
                 expanded: expanded
             )
             if ticket == nil {
-                let stored = host.list(sessionId: sessionId).count
-                VisualizationWebHost.log.error("Mount unavailable: session=\(sessionId, privacy: .public) id=\(id, privacy: .public) revision=\(revision) storedRevisions=\(stored)")
+                VisualizationWebHost.log.error("Mount unavailable: session=\(sessionId, privacy: .public) id=\(id, privacy: .public) revision=\(revision)")
             }
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.lifecycle == lifecycle, self.webView != nil else {

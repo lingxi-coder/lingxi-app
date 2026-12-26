@@ -7,6 +7,7 @@ actor BotsSnapshotFiles {
     private let directory: URL
     private var uid: String?
     private var generation = 0
+    private var persisted: [String: BotsSnapshot] = [:]
 
     init(directory: URL? = nil) {
         self.directory = directory ?? URL.applicationSupportDirectory.appendingPathComponent("BotsSnapshots", isDirectory: true)
@@ -16,6 +17,7 @@ actor BotsSnapshotFiles {
         guard generation >= self.generation else { return [:] }
         self.uid = uid
         self.generation = generation
+        persisted.removeAll()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var folder = directory
         var values = URLResourceValues(); values.isExcludedFromBackup = true
@@ -33,25 +35,33 @@ actor BotsSnapshotFiles {
         for value in loaded where !kept.contains(where: { $0.hostID == value.hostID }) {
             try FileManager.default.removeItem(at: url(uid: value.uid, hostID: value.hostID))
         }
-        return Dictionary(kept.map { ($0.hostID, $0) }, uniquingKeysWith: { _, b in b })
+        persisted = Dictionary(kept.map { ($0.hostID, $0) }, uniquingKeysWith: { _, b in b })
+        return persisted
     }
 
     func save(_ snapshots: [BotsSnapshot], uid: String, generation: Int) throws {
         guard self.uid == uid, self.generation == generation else { return }
         let kept = BotsLogic.evictHosts(snapshots.filter { $0.uid == uid })
-        let names = Set(kept.map { name(uid: uid, hostID: $0.hostID) })
-        for file in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            where file.pathExtension == "json" && !names.contains(file.lastPathComponent) {
+        let targets = kept.map { (snapshot: $0, file: url(uid: uid, hostID: $0.hostID)) }
+        let names = Set(targets.map { $0.file.lastPathComponent })
+        let existing = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let available = Set(existing.map(\.lastPathComponent))
+        for file in existing where file.pathExtension == "json" && !names.contains(file.lastPathComponent) {
             try FileManager.default.removeItem(at: file)
         }
-        for snapshot in kept {
-            let file = url(uid: uid, hostID: snapshot.hostID)
+        let retained = Set(kept.map(\.hostID))
+        persisted = persisted.filter { retained.contains($0.key) }
+        for (snapshot, file) in targets {
+            if available.contains(file.lastPathComponent), persisted[snapshot.hostID] == snapshot { continue }
+            // A failed permission update must leave this host eligible for retry.
+            persisted.removeValue(forKey: snapshot.hostID)
             #if os(iOS)
             try JSONEncoder().encode(snapshot).write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
             #else
             try JSONEncoder().encode(snapshot).write(to: file, options: .atomic)
             #endif
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            persisted[snapshot.hostID] = snapshot
         }
     }
 

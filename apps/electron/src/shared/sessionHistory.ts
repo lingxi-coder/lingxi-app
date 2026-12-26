@@ -2,6 +2,7 @@ import type { MessageDto } from '@lingxi/bridge-client';
 import { fileMentionsFromPrompt, fileMentionToken } from './fileMentions.js';
 
 export const CH_SESSION_HISTORY = 'lingxi:session:history';
+export const CH_SESSION_HISTORY_CANCEL = 'lingxi:session:history-cancel';
 export const CH_SESSION_IMAGE = 'lingxi:session:history-image';
 export const CH_SESSION_IMAGE_CANCEL = 'lingxi:session:history-image:cancel';
 export const CH_SESSION_RESUME_PREVIEW = 'lingxi:session:resume-preview';
@@ -22,7 +23,8 @@ export interface SessionHistoryPreview {
 export interface SessionResumePreview extends SessionHistoryPreview { requestId: string }
 export interface TranscriptHistoryCursor { uuid: string; offset?: number | null; identity?: string | null }
 export interface TranscriptHistoryPage { messages: MessageDto[]; before: TranscriptHistoryCursor | null }
-export interface TranscriptHistoryState { before: TranscriptHistoryCursor | null; loading: boolean; error?: string }
+export type TranscriptHistoryRead = TranscriptHistoryPage | { stale: true };
+export interface TranscriptHistoryState { before: TranscriptHistoryCursor | null; loading: boolean; error?: string; stale?: boolean }
 export const EMPTY_TRANSCRIPT_HISTORY: TranscriptHistoryState = { before: null, loading: false };
 export const INITIAL_HISTORY_ROWS = 60;
 

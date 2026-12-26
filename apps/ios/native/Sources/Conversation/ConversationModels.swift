@@ -303,6 +303,32 @@ struct ConversationAgentTranscript: Equatable {
     var loaded = false
 }
 
+/// Rebuild once when replacing a snapshot. Keep these indexes outside the
+/// observable transcript so a retained UI projection cannot copy them on append.
+struct ConversationAgentTranscriptIndex {
+    var messageIDs = Set<UUID>()
+    var itemIDs = Set<String>()
+    var firstRunByTool: [String: Int] = [:]
+    var wireIndices = Set<UInt64>()
+    var occurrences: [String: Int] = [:]
+
+    init(_ transcript: ConversationAgentTranscript = .init()) {
+        messageIDs = Set(transcript.messages.map(\.id))
+        for (offset, item) in transcript.items.enumerated() {
+            itemIDs.insert(item.id)
+            if case let .run(run) = item { indexTools(run.tools, at: offset) }
+        }
+        wireIndices = Set(transcript.wireIndices.compactMap { $0 })
+        for signature in transcript.wireSignatures { occurrences[signature, default: 0] += 1 }
+    }
+
+    mutating func indexTools(_ tools: [ConversationToolTrace], at position: Int) {
+        for tool in tools {
+            firstRunByTool[tool.id] = min(position, firstRunByTool[tool.id] ?? position)
+        }
+    }
+}
+
 #if canImport(harness_runtimeFFI)
 /// A live tail received while a full transcript request is in flight.
 /// The request reply is a snapshot, so these entries must be replayed after
@@ -339,7 +365,7 @@ final class ConversationModel: ObservableObject {
             if !suppressIndexRebuild {
                 rebuildItemIndex()
             }
-            refreshTranscriptAgentAnchors()
+            if !replacingStableMessage { refreshTranscriptAgentAnchors() }
         }
     }
 
@@ -362,9 +388,10 @@ final class ConversationModel: ObservableObject {
     }
     /// Child-agent transcript cache keyed by stable agent id.  Main-agent data
     /// intentionally remains in `messages/items` for backwards compatibility.
-    @Published private(set) var agentTranscripts: [String: ConversationAgentTranscript] {
-        didSet { timelineGroupsCache = nil }
-    }
+    // Publish explicitly before mutation. @Published's get/set writeback
+    // would retain the old dictionary and copy every array on each append.
+    private(set) var agentTranscripts: [String: ConversationAgentTranscript]
+    private var agentTranscriptIndexes: [String: ConversationAgentTranscriptIndex] = [:]
     @Published var isAgentTranscriptLoading = false
     @Published var agentTranscriptError: String?
     /// Identifies the one transcript request allowed to mutate loading/error
@@ -418,6 +445,18 @@ final class ConversationModel: ObservableObject {
     private var messageIndexByID: [UUID: Int] = [:]
     private var itemIndexByMessageID: [UUID: Int] = [:]
     private var suppressIndexRebuild = false
+    private var replacingStableMessage = false
+    private(set) var anchorProjectionCount = 0
+
+    /// Text boundaries in the anchor projection depend only on the message UUID.
+    /// Keep invalidating the displayed content even if that boundary is unchanged.
+    func replaceStreamingItem(at index: Int, with message: Message) {
+        if case let .message(previous) = items[index], previous.id == message.id {
+            replacingStableMessage = true
+        }
+        defer { replacingStableMessage = false }
+        items[index] = .message(message)
+    }
 
     /// Subscript updates that preserve array shape and element identities do
     /// not require rebuilding the UUID maps. Streaming uses this around token
@@ -605,7 +644,10 @@ final class ConversationModel: ObservableObject {
             promptSuggestion = nil
             promptSuggestionSourceCodeUnits = nil
             promptSuggestionUuid = nil
-            if oldValue != activeSessionId { contextUsage = nil }
+            if oldValue != activeSessionId {
+                contextUsage = nil
+                if !agentTranscripts.isEmpty { clearAgentState() }
+            }
             restoreTranscriptDisclosures()
             visualizationChip = nil
             visualizationFollowup = nil
@@ -885,6 +927,7 @@ final class ConversationModel: ObservableObject {
         transcriptAgentAnchorPositions = [:]
         selectedAgentID = Self.mainAgentID
         agentTranscripts = [:]
+        agentTranscriptIndexes = [:]
         isAgentTranscriptLoading = false
         agentTranscriptError = nil
         agentTranscriptRequestKey = nil
@@ -895,6 +938,12 @@ final class ConversationModel: ObservableObject {
 
     private func refreshTranscriptAgentAnchors() {
         let childIDs = agentSummaries.map(\.id).filter { $0 != Self.mainAgentID }
+        guard !childIDs.isEmpty else {
+            if !transcriptAgentAnchors.isEmpty { transcriptAgentAnchors = [:] }
+            transcriptAgentAnchorPositions.removeAll()
+            return
+        }
+        anchorProjectionCount += 1
         let childIDSet = Set(childIDs)
         var next = transcriptAgentAnchors.filter { childIDSet.contains($0.key) }
         transcriptAgentAnchorPositions = transcriptAgentAnchorPositions.filter { childIDSet.contains($0.key) }
@@ -910,19 +959,30 @@ final class ConversationModel: ObservableObject {
         }
         let visibleBoundary = visibleRowIDs.last
 
+        // Preserve the first visible position and the first structured spawn
+        // even when replay repeats a tool or prefixes a child ID with "agent:".
+        var positions: [String: Int] = [:]
+        for (index, rowID) in visibleRowIDs.enumerated() where positions[rowID] == nil {
+            positions[rowID] = index
+        }
+        var firstSpawn: [String: String] = [:]
+        for item in items {
+            for trace in Self.spawnTraces(in: item) {
+                let key = Self.transcriptAgentKey(trace.agentID)
+                if firstSpawn[key] == nil { firstSpawn[key] = trace.traceID }
+            }
+        }
         for id in childIDs {
-            if let trace = items.lazy.flatMap({ Self.spawnTraces(in: $0) }).first(where: {
-                Self.transcriptAgentKey($0.agentID) == Self.transcriptAgentKey(id)
-            }) {
+            if let traceID = firstSpawn[Self.transcriptAgentKey(id)] {
                 // Structured spawn metadata is authoritative and may upgrade a
                 // previously assigned fallback row.
-                next[id] = trace.traceID
-                transcriptAgentAnchorPositions[id] = visibleRowIDs.firstIndex(of: trace.traceID)
+                next[id] = traceID
+                transcriptAgentAnchorPositions[id] = positions[traceID]
                 continue
             }
 
             if let existing = next[id], !existing.isEmpty {
-                if let position = visibleRowIDs.firstIndex(of: existing) {
+                if let position = positions[existing] {
                     transcriptAgentAnchorPositions[id] = position
                 } else if let previousPosition = transcriptAgentAnchorPositions[id], !visibleRowIDs.isEmpty {
                     // Rewind/compaction removed the anchor. Pick the closest
@@ -985,12 +1045,16 @@ final class ConversationModel: ObservableObject {
     func setAgentTranscript(
         _ id: String,
         transcript: ConversationAgentTranscript,
+        index: ConversationAgentTranscriptIndex? = nil,
         sessionID: String? = nil
     ) {
         guard id != Self.mainAgentID else { return }
         let sessionID = sessionID ?? activeSessionId
         guard sessionID == activeSessionId else { return }
+        objectWillChange.send()
+        timelineGroupsCache = nil
         agentTranscripts[id] = transcript
+        agentTranscriptIndexes[id] = index ?? ConversationAgentTranscriptIndex(transcript)
         if selectedAgentID == id,
            transcript.loaded,
            agentTranscriptRequestKey?.hasPrefix(agentRequestKey(sessionID: sessionID, agentID: id) + "\u{0}") == true {
@@ -1042,6 +1106,15 @@ final class ConversationModel: ObservableObject {
     }
 
     #if canImport(harness_runtimeFFI)
+        func updateAgentTranscript(
+            _ id: String,
+            _ update: (inout ConversationAgentTranscript, inout ConversationAgentTranscriptIndex) -> Void
+        ) {
+            objectWillChange.send()
+            timelineGroupsCache = nil
+            update(&agentTranscripts[id, default: .init()], &agentTranscriptIndexes[id, default: .init()])
+        }
+
         func shouldAcceptAgentMessage(
             agentID: String,
             sessionID: String,
@@ -1049,15 +1122,12 @@ final class ConversationModel: ObservableObject {
         ) -> Bool {
             guard sessionID == activeSessionId else { return false }
             guard let index else { return true }
-            if let transcript = agentTranscripts[agentID] {
-                if transcript.wireIndices.contains(where: { $0 == index }) { return false }
-                if transcript.loaded, index < transcript.nextMessageIndex { return false }
-            }
-            if pendingAgentMessages[agentRequestKey(sessionID: sessionID, agentID: agentID)]?
-                .contains(where: { $0.index == index }) == true {
+            if let transcript = agentTranscripts[agentID], transcript.loaded, index < transcript.nextMessageIndex {
                 return false
             }
-            return true
+            // Pending messages are projected into this same live index
+            // synchronously, even before the first snapshot has loaded.
+            return agentTranscriptIndexes[agentID]?.wireIndices.contains(index) != true
         }
 
         func enqueuePendingAgentMessage(

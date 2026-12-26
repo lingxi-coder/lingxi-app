@@ -33,8 +33,9 @@ function serve(all: TriageLogItem[]) {
   const calls: Listed[] = [];
   const answer = (command: Listed): TriageLogPage => {
     calls.push(structuredClone(command));
-    const { conversationId, cursor, limit = 20 } = command.payload;
+    const { conversationId, cursor, limit = 20, taskIds } = command.payload;
     const wanted = all.filter(item => !conversationId || item.conversationId === conversationId);
+    if (taskIds) return { items: wanted.filter(item => taskIds.includes(item.taskId)) };
     const from = cursor === undefined ? 0 : wanted.findIndex(item => item.taskId === cursor) + 1;
     const page = wanted.slice(from, from + limit);
     return { items: structuredClone(page), ...(from + limit < wanted.length ? { nextCursor: page.at(-1)!.taskId } : {}) };
@@ -314,7 +315,16 @@ scenario('Opening the log shows the newest verdicts first: what was decided, why
   assert.match(textOf(items()[11]!), /· Declined · Took over for another BotStayed silent$/); assert.doesNotMatch(textOf(items()[9]!), /\brun\b|bid|tier/i);
   assert.match(dialogText(page), /Only the decision and the reason are kept/, 'it says what is kept');
   assert.equal(page.has('Load more'), true);
-  await page.click(page.button('Load more'));
+  const nativeFormat = Intl.DateTimeFormat;
+  let constructed = 0;
+  Intl.DateTimeFormat = new Proxy(nativeFormat, { construct(target, args) {
+    if (args[1]?.dateStyle === 'short' && args[1]?.timeStyle === 'short') constructed++;
+    return Reflect.construct(target, args);
+  } });
+  try { await page.click(page.button('Load more')); }
+  finally { Intl.DateTimeFormat = nativeFormat; }
+  assert.equal(constructed, 0, 'paging reuses the log time formatter');
+  assert.equal(page.find(node => node.type === 'time')[0].props.dateTime, new Date(1_700_000_500_000).toISOString());
   assert.equal(items().length, 25); assert.equal(page.has('Load more'), false, 'the end of the log');
   const next = listed(calls)[1]!.payload; assert.deepEqual(next, { sharedBotId: BOT, cursor: 'task-0006', limit: 20 });
   // Refresh reads from the newest again.
@@ -434,7 +444,7 @@ scenario('A Bot DM says why the Bot did not reply to its maintainer, from the lo
   assert.deepEqual(lines, ['Did not reply', 'Did not reply · A reply seemed unlikely to be wanted · 12% likely · 1.2K tokens · cost unknown', 'Did not reply · In quiet hours'],
     'with the reason and how likely a reply was thought, the cost still shown, and a task that has no row only the line it had');
   const asked = listed(maintainer.calls); assert.equal(asked.length, 1, 'one read of the log for the three tasks, not one each');
-  assert.deepEqual(asked[0]!.payload, { sharedBotId: BOT, conversationId: CHAT, limit: 50 });
+  assert.deepEqual(asked[0]!.payload, { sharedBotId: BOT, conversationId: CHAT, taskIds: tasks.map(task => task.taskId) });
   await new Promise(resolve => setTimeout(resolve, 1200));
   assert.equal(listed(maintainer.calls).length, 1, 'and not again while the same tasks are listed');
   await maintainer.page.click(maintainer.page.oneByLabel('Conversation details'));
@@ -490,4 +500,35 @@ test('the log\'s words are in the shared catalog in every language, each differe
   }
   assert.equal(t('zh-Hant')('teams_triage_title'), '自主回覆紀錄'); assert.equal(t('en')('teams_triage_title'), 'Auto-reply log');
   assert.doesNotMatch(['en', 'zh-Hans', 'zh-Hant', 'ja', 'ko'].map(locale => t(locale)('teams_triage_intro')).join(' '), /assistant|助手|アシスタント|어시스턴트/iu, 'a Bot is never called an assistant');
+});
+
+test('silence reasons select unique tasks, including old ones, without paging through unrelated verdicts', async () => {
+  const sample = serve(rows(260));
+  const api = { messages: async <T>(command: MessageCommand) => sample.answer(command as Listed) as T };
+  const request = { sharedBotId: BOT, conversationId: CHAT };
+  const result = await log.findTaskTriage(api, SCOPE, request, ['task-0001', 'task-0260', 'task-0001', 'task-9999']);
+  assert.deepEqual([...result.keys()].sort(), ['task-0001', 'task-0260']);
+  assert.deepEqual(sample.calls.map(c => c.payload), [{ ...request, taskIds: ['task-0001', 'task-0260', 'task-9999'] }]);
+  sample.calls.length = 0;
+  assert.equal((await log.findTaskTriage(api, SCOPE, request, rows(101).map(r => r.taskId))).size, 101);
+  assert.deepEqual(sample.calls.map(c => c.payload.taskIds?.length), [50, 50, 1]);
+  sample.calls.length = 0;
+  await log.findTaskTriage(api, SCOPE, request, rows(100).map(r => r.taskId), () => !sample.calls.length);
+  assert.equal(sample.calls.length, 1);
+});
+
+test('only a pre-batch server rejection falls back to the bounded log', async () => {
+  const request = { sharedBotId: BOT, conversationId: CHAT };
+  for (const code of ['INVALID_INPUT', 'MAINTAINER_REQUIRED']) {
+    const sample = serve(rows(10));
+    let reads = 0;
+    const api = { messages: async <T>(command: MessageCommand) => {
+      reads++;
+      if ((command as Listed).payload.taskIds) throw Error(code);
+      return sample.answer(command as Listed) as T;
+    } };
+    const result = await log.findTaskTriage(api, SCOPE, request, ['task-0001']);
+    assert.equal(result.size, code === 'INVALID_INPUT' ? 1 : 0);
+    assert.equal(reads, code === 'INVALID_INPUT' ? 2 : 1);
+  }
 });

@@ -473,35 +473,51 @@ final class ProviderRepository {
         bumpSyncRevision()
     }
 
-    func acceptCatalog(_ entries: [ProviderCatalogEntry]) {
+    @discardableResult
+    func acceptCatalog(_ entries: [ProviderCatalogEntry]) -> Task<Bool, Never> {
+        catalogGeneration &+= 1
         catalogEntries = entries
         catalogLoadState = .loaded
         bumpSyncRevision()
-        accountRepository.refreshAfterCatalogPublication()
+        return accountRepository.refreshAfterCatalogPublication()
     }
 
-    func refreshOfficialCatalog() async {
-        try? await commandSubmitter?(.refreshProviderCatalog(trigger: "manual"))
-        _ = await refreshCatalog()
+    func refreshModelsSettings(manual: Bool = false) async {
+        let binding = accountRepository.generation
+        let generation = catalogGeneration
+        if manual { try? await commandSubmitter?(.refreshProviderCatalog(trigger: "manual")) }
+        guard binding == accountRepository.generation else { return }
+        if generation != catalogGeneration {
+            // The command itself may have delivered the new catalog.
+            await accountRepository.waitForCatalogRead()
+            return
+        }
+        _ = await refreshCatalog(waitForAccounts: true)
     }
 
     @discardableResult
-    func refreshCatalog() async -> Bool {
-        guard let catalogLoader else { return false }
+    func refreshCatalog(waitForAccounts: Bool = false) async -> Bool {
+        guard let catalogLoader else {
+            if waitForAccounts { await refreshAccounts() }
+            return false
+        }
         catalogGeneration &+= 1
         let requestGeneration = catalogGeneration
+        let binding = accountRepository.generation
         catalogLoadState = .idle
         do {
             let entries = try await catalogLoader()
-            guard requestGeneration == catalogGeneration else { return false }
+            guard requestGeneration == catalogGeneration, binding == accountRepository.generation else { return false }
             lastRepositoryError = nil
-            acceptCatalog(entries)
+            let accounts = acceptCatalog(entries)
+            if waitForAccounts { _ = await accounts.value }
             return true
         } catch {
-            guard requestGeneration == catalogGeneration else { return false }
+            guard requestGeneration == catalogGeneration, binding == accountRepository.generation else { return false }
             catalogLoadState = .failed
             lastRepositoryError = error.localizedDescription
             bumpSyncRevision()
+            if waitForAccounts { await refreshAccounts() }
             return false
         }
     }
@@ -684,11 +700,53 @@ final class ProviderRepository {
     }
 
     func visibleModelReferences(_ references: [String]) -> [String] {
-        references.filter { reference in
-            let canonicalModel = catalogEntries.lazy.compactMap { $0.modelDetails[reference]?.modelId }.first
-            return visibleConversationModelReference(reference)
-                && accountRepository.modelIsAvailable(reference: reference, canonicalModelId: canonicalModel)
+        pickerModels(references).visible
+    }
+
+    /// A single projection for the picker. Preserve the first matching binding,
+    /// including when an alias resolves to a different catalog model.
+    func pickerModels(_ references: [String]) -> (visible: [String], eligible: Set<String>) {
+        let snapshot = accountRepository.snapshot
+        var availability = [String: [String: Bool]]()
+        for model in snapshot.modelAvailability where availability[model.executionBindingId]?[model.modelId] == nil {
+            availability[model.executionBindingId, default: [:]][model.modelId] = !model.eligibleAccountIds.isEmpty
         }
+        var canonical = [String: String]()
+        for entry in catalogEntries {
+            for (reference, detail) in entry.modelDetails where canonical[reference] == nil {
+                canonical[reference] = detail.modelId
+            }
+        }
+        let authoritative = catalogLoader != nil && catalogLoadState == .loaded ? authoritativeCatalogReferences() : nil
+        struct Preference {
+            let shown: Bool
+            let allowed: Set<String>?
+        }
+        var exact = [String: Preference](), logical = [String: Preference]()
+        for state in profiles {
+            let profile = state.profile
+            let preference = Preference(shown: profile.showInModelPicker, allowed: profile.visibleModelIDs.map { Set($0) })
+            let provider = logicalProviderID(for: profile)
+            if logical[provider] == nil { logical[provider] = preference }
+            for binding in executionBindingIDs(for: profile) where exact[binding] == nil { exact[binding] = preference }
+        }
+        var eligible = Set<String>()
+        let visible = references.filter { reference in
+            let parts = reference.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else {
+                if snapshot.storeScope.isEmpty { eligible.insert(reference); return true }
+                return false
+            }
+            let binding = parts[0], model = parts[1]
+            let direct = availability[binding]?[model]
+            if let authoritative, direct == nil, !authoritative.contains(reference) { return false }
+            if let preference = exact[binding] ?? logical[binding == "openai-chatgpt" ? "openai" : binding] {
+                guard preference.shown, preference.allowed?.contains(model) != false else { return false }
+            }
+            if snapshot.storeScope.isEmpty || direct == true { eligible.insert(reference) }
+            return snapshot.storeScope.isEmpty || availability[binding]?[canonical[reference] ?? model] == true
+        }
+        return (visible, eligible)
     }
 
     func visibleModelIDs(
@@ -746,26 +804,6 @@ final class ProviderRepository {
             models: preset(for: profile.presetID).models,
             detailsByModelID: [:]
         )
-    }
-
-    private func visibleConversationModelReference(_ reference: String) -> Bool {
-        let parts = reference.split(separator: "/", maxSplits: 1).map(String.init)
-        guard parts.count == 2 else { return true }
-        if catalogLoader != nil, catalogLoadState == .loaded {
-            let projected = accountRepository.snapshot.modelAvailability.contains {
-                "\($0.executionBindingId)/\($0.modelId)" == reference
-            }
-            guard projected || authoritativeCatalogReferences().contains(reference) else { return false }
-        }
-        let logicalID = parts[0] == "openai-chatgpt" ? "openai" : parts[0]
-        // Each saved execution channel keeps its own picker preferences.
-        let exact = profiles.first { executionBindingIDs(for: $0.profile).contains(parts[0]) }
-        guard let state = exact ?? profiles.first(where: { logicalProviderID(for: $0.profile) == logicalID }) else {
-            return true
-        }
-        guard state.profile.showInModelPicker else { return false }
-        guard let allowlist = state.profile.visibleModelIDs else { return true }
-        return allowlist.contains(parts[1])
     }
 
     private func authoritativeCatalogReferences() -> Set<String> {

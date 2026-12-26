@@ -52,8 +52,8 @@ if (desktop) {
         resolve()
         return
       }
-      const { action, key, requestId } = command
-      emit({ ack: requestId, ok: receive?.control(action, key) === true })
+      const { action, key, generation, requestId } = command
+      emit({ ack: requestId, ok: typeof generation === 'string' && receive?.control(action, key, generation) === true })
     })
   })
 }

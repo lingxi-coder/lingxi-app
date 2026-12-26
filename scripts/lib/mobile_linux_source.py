@@ -46,16 +46,34 @@ def resolve_sdk(workspace=WORKSPACE):
     return resolved
 
 
+def resolve_verified_sdk(platform: str, artifact: Path, workspace=WORKSPACE):
+    """Use the same locked graph for the checker path and the returned identity."""
+    pins = [Path(workspace) / name for name in ("Cargo.toml", "Cargo.lock")]
+    before = [path.read_bytes() for path in pins]
+    identity = resolve_sdk(workspace)
+    verifier = Path(identity["root"]) / "scripts/checks" / f"verify-{platform}-native.py"
+    # The JSON response is consumed by the caller. Keep checker output separate.
+    subprocess.run([sys.executable, str(verifier), "--artifact-dir", str(artifact)],
+                   stdout=sys.stderr, check=True)
+    if before != [path.read_bytes() for path in pins]:
+        raise ValueError("Cargo pins changed during native verification")
+    return identity
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--root", action="store_true")
     output.add_argument("--json", action="store_true")
+    parser.add_argument("--verify-native", choices=("android", "ios"))
+    parser.add_argument("--artifact-dir", type=Path)
     args = parser.parse_args()
+    if bool(args.verify_native) != bool(args.artifact_dir):
+        parser.error("--verify-native and --artifact-dir must be supplied together")
     try:
-        result = resolve_sdk()
+        result = resolve_verified_sdk(args.verify_native, args.artifact_dir) if args.verify_native else resolve_sdk()
     except (KeyError, ValueError, OSError, subprocess.CalledProcessError) as error:
-        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) else str(error)
+        detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
         print(f"mobile-linux-source: {detail}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2) if args.json else result["root"])

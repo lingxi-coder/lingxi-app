@@ -2,7 +2,7 @@ import { CONFIG_DIR_ENV } from './host-utils.js';
 import { FakechatListener } from './fakechatListener.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -30,9 +30,12 @@ interface Options {
   entry: string;
   vault: Vault;
   account: () => string;
+  epoch?: () => number;
+  legacy?: { root: string; uid: () => string | undefined };
   openLocal?: (url: string) => Promise<void>;
 }
 type Running = {
+  id: string;
   scope: string;
   config: Config;
   view: ConfigView;
@@ -57,6 +60,12 @@ const missing: ConfigView = { revision: '', values: {}, saved: [] };
 const unreadable: ConfigView = { ...missing, revision: 'unreadable', configError: 'unreadable' };
 const noSessions: ImSession[] = [];
 
+export function connectOwner(project: string, diagnostic: string | undefined, uid: string | undefined) {
+  return JSON.stringify([project, diagnostic ?? null, uid === undefined ? 'guest' : 'user', uid ?? null]);
+}
+
+const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+
 function configView(c: Channel, { values, revision, configError }: Config): ConfigView {
   return {
     revision,
@@ -76,7 +85,9 @@ function parseConfig(c: Channel, text: string): Config {
       (binding === undefined || (typeof binding === 'string' && uuid.test(binding))) &&
       values && typeof values === 'object' && !Array.isArray(values) &&
       c.fields.every(key => typeof values[key] === 'string')
-    ) return { revision, binding, values };
+    // The public revision describes the whole file, even after an external
+    // edit which retained its UUID. Legacy state directories use that UUID.
+    ) return { revision: digest(text), binding: binding ?? revision, values };
   } catch {
     // Do not expose the parser error. It may contain part of a credential.
   }
@@ -92,13 +103,29 @@ export class ImChannels {
   private listed = new Map<string, ImState>();
   private version = 0;
   private owner = '';
+  private epoch?: number;
+  private directory?: string;
   private scope = randomUUID();
   private closed = false;
   constructor(private options: Options) {
     this.owner = options.account();
+    this.epoch = options.epoch?.();
   }
   private root() {
-    return join(this.options.root, createHash('sha256').update(this.owner).digest('hex'));
+    if (this.directory) return this.directory;
+    const directory = join(this.options.root, digest(this.owner));
+    const legacy = this.options.legacy;
+    const uid = legacy?.uid();
+    // Never assign the ambiguous old "local" directory to either identity.
+    // Only the default production profile can claim an unambiguous legacy UID.
+    if (legacy && uid && uid !== 'local' && !existsSync(directory)) {
+      const previous = join(legacy.root, digest(uid));
+      if (existsSync(previous)) {
+        mkdirSync(this.options.root, { recursive: true, mode: 0o700 });
+        renameSync(previous, directory);
+      }
+    }
+    return this.directory = directory;
   }
   private file(id: string) {
     return join(this.root(), id + '.json');
@@ -163,6 +190,7 @@ export class ImChannels {
     const row: ImState = {
       ...view,
       id: c.id,
+      runId: run?.id,
       scope: this.scope,
       version: ++this.version,
       status,
@@ -281,6 +309,7 @@ export class ImChannels {
     );
     let finish!: () => void;
     const run: Running = {
+      id: randomUUID(),
       scope: this.scope,
       config,
       view: configView(c, config),
@@ -318,7 +347,7 @@ export class ImChannels {
             run.deliveryFailed = false;
             local.handshake();
           } else if (msg.status === 'deliveryError') run.deliveryFailed = true;
-        } else if (['connected', 'running', 'listening', 'retrying', 'deliveryError'].includes(msg.status))
+        } else if (['connected', 'running', 'listening', 'retrying', 'syncGap', 'deliveryError'].includes(msg.status))
           run.status = msg.status;
         if (Array.isArray(msg.sessions)) run.sessions = msg.sessions.slice(0, 512);
         else if (typeof msg.updatedSession?.key === 'string') {
@@ -354,7 +383,8 @@ export class ImChannels {
   }
   accountChanged() {
     const owner = this.options.account();
-    if (owner === this.owner) return;
+    const epoch = this.options.epoch?.();
+    if (owner === this.owner && epoch === this.epoch) return;
     for (const run of this.runs.values()) {
       run.sessions = [];
       void this.stop(run);
@@ -362,6 +392,8 @@ export class ImChannels {
     this.failures.clear();
     this.invalidate();
     this.owner = owner;
+    this.epoch = epoch;
+    this.directory = undefined;
     this.scope = randomUUID();
   }
   async dispose() {
@@ -378,6 +410,7 @@ export class ImChannels {
       if (!c) throw Error('unknown channel');
       const run = this.runs.get(c.id);
       if (this.scope !== cmd.scope || (run && run.scope !== cmd.scope)) throw Error('stale account');
+      if (cmd.runId !== run?.id) throw Error('stale channel instance');
       const config = run?.config ?? this.read(c);
       if (config.revision !== cmd.revision) throw Error('stale config');
       if (config.configError && (cmd.action !== 'remove' || config.configError !== 'damaged'))
@@ -391,6 +424,7 @@ export class ImChannels {
           !(await run.local.check()) ||
           this.closed ||
           this.options.account() !== this.owner ||
+          this.options.epoch?.() !== this.epoch ||
           this.scope !== cmd.scope ||
           this.runs.get(c.id) !== run ||
           run.status !== 'running'
@@ -402,7 +436,7 @@ export class ImChannels {
         if (
           run.status === 'stopping' ||
           !['pause', 'resume', 'reset'].includes(cmd.action) ||
-          !run.sessions.some((s) => s.key === cmd.key)
+          !cmd.generation || !run.sessions.some((s) => s.key === cmd.key && s.generation === cmd.generation)
         )
           throw Error('busy');
         await new Promise<void>((resolve, reject) => {
@@ -415,7 +449,7 @@ export class ImChannels {
           };
           const timer = setTimeout(() => complete(false), 5000);
           run.pending.set(requestId, complete);
-          run.child.stdin?.write(JSON.stringify({ action: cmd.action, key: cmd.key, requestId }) + '\n');
+          run.child.stdin?.write(JSON.stringify({ action: cmd.action, key: cmd.key, generation: cmd.generation, requestId }) + '\n');
         });
       } else if (cmd.action === 'save') this.save(c, config, cmd.values!);
       else if (cmd.action === 'remove') {

@@ -8,6 +8,8 @@ extern "C" {
 #endif
 
 typedef struct LXOnlineRecognizer LXOnlineRecognizer;
+typedef struct LXOfflineMoonshine LXOfflineMoonshine;
+typedef struct LXSherpaTts LXSherpaTts;
 typedef struct LXOnlineStream LXOnlineStream;
 typedef struct LXAudioCancellationToken LXAudioCancellationToken;
 
@@ -17,6 +19,7 @@ typedef struct LXAudioCancellationToken LXAudioCancellationToken;
 #define LX_SHERPA_TTS_CANCELLED 3
 
 LXAudioCancellationToken *LXAudioCancellationTokenCreate(void);
+int32_t LXAudioCancellationTokenIsCancelled(const LXAudioCancellationToken *token);
 void LXAudioCancellationTokenCancel(LXAudioCancellationToken *token);
 void LXAudioCancellationTokenDestroy(LXAudioCancellationToken *token);
 
@@ -28,22 +31,26 @@ void LXOnlineStreamAccept(
     LXOnlineStream *stream,
     const float *samples,
     int32_t sample_count,
-    int32_t sample_rate
+    int32_t sample_rate,
+    LXAudioCancellationToken *cancellation
 );
-void LXOnlineStreamFinish(LXOnlineRecognizer *recognizer, LXOnlineStream *stream);
+void LXOnlineStreamFinish(LXOnlineRecognizer *recognizer, LXOnlineStream *stream, LXAudioCancellationToken *cancellation);
 char *LXOnlineStreamCopyText(LXOnlineRecognizer *recognizer, LXOnlineStream *stream);
 void LXOnlineStreamDestroy(LXOnlineStream *stream);
 
+LXOfflineMoonshine *LXOfflineMoonshineCreate(const char *model_directory);
+void LXOfflineMoonshineDestroy(LXOfflineMoonshine *model);
 char *LXOfflineMoonshineCopyText(
-    const char *model_directory,
+    LXOfflineMoonshine *model,
     const float *samples,
     int32_t sample_count,
     int32_t sample_rate
 );
 
+LXSherpaTts *LXSherpaTtsCreate(const char *model_directory, const char *model_id);
+void LXSherpaTtsDestroy(LXSherpaTts *model);
 int32_t LXSherpaTtsCopyPCM16(
-    const char *model_directory,
-    const char *model_id,
+    LXSherpaTts *model,
     const char *text,
     int32_t speaker_id,
     float speed,

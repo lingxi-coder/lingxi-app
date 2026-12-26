@@ -18,7 +18,7 @@ struct WorkspaceDirectoryPickerSheet: View {
     @State private var locations: [WorkspaceLocation] = []
     @State private var browser: BrowserRequest?
     @State private var editing: WorkspaceLocation?
-    @State private var deleting: WorkspaceLocation?
+    @State private var deleting: WorkspaceFileTarget?
     @State private var errorMessage: String?
     @State private var busy = false
 
@@ -117,7 +117,7 @@ struct WorkspaceDirectoryPickerSheet: View {
                             }
                             Divider()
                             Button(WorkspaceBrowserStrings.text("delete_folder"), systemImage: "trash", role: .destructive) {
-                                deleting = location
+                                Task { await perform { deleting = try await repository.deletionTarget(for: location.path) } }
                             }
                             .disabled(isProtected(location.path))
                         }
@@ -190,7 +190,7 @@ struct WorkspaceDirectoryPickerSheet: View {
                         Task {
                             await perform {
                                 guard canMutate() else { throw WorkspaceDirectoryError.busy }
-                                try await repository.deleteDirectory(location.path, protectedPaths: protectedPaths() + [currentDirectory])
+                                try await repository.deleteConfirmed(location, protectedPaths: protectedPaths() + [currentDirectory])
                                 await reload()
                             }
                         }
@@ -198,7 +198,7 @@ struct WorkspaceDirectoryPickerSheet: View {
                 }
                 Button("common_cancel", role: .cancel) { deleting = nil }
             } message: {
-                Text(WorkspaceBrowserStrings.text("delete_warning") + "\n" + (deleting?.path ?? ""))
+                Text(FilesStrings.text("move_to_trash") + "\n" + (deleting?.path ?? ""))
             }
             .alert(WorkspaceBrowserStrings.text("operation_failed"), isPresented: Binding(
                 get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } }

@@ -15,7 +15,13 @@ const acks: unknown[] = []; const inputs: unknown[] = []; const sizes: unknown[]
 let nextId = 0; let failClose = false;
 const emit = (event: TerminalEvent) => listeners.forEach(listener => listener(event));
 window.lingxi = { terminal: {
-  list: async scope => [...records.values()].filter(tab => tab.scope.sessionId === scope.sessionId).map(tab => ({ ...tab })),
+  list: async () => { throw new Error('unexpected full scrollback list'); },
+  listTabs: async scope => [...records.values()].filter(tab => tab.scope.sessionId === scope.sessionId)
+    .map(({ output: _, ...tab }) => tab),
+  snapshot: async (scope, id) => {
+    const tab = records.get(id);
+    return tab?.scope.sessionId === scope.sessionId ? { ...tab } : undefined;
+  },
   create: async scope => { const tab: TerminalSnapshot = { id: `terminal-${++nextId}`, scope, title: 'LingXi-Next', status: 'running', exitCode: null, output: '(base) user@MacBook LingXi-Next % ', sequence: 0 }; records.set(tab.id, tab); return { ...tab }; },
   input: async (id, data) => { inputs.push({ id, data }); }, resize: async (id, cols, rows) => { sizes.push({ id, cols, rows }); },
   close: async id => { if (failClose) throw new Error('Close failed'); closed.push(id); records.delete(id); emit({ kind: 'closed', terminalId: id }); },

@@ -6,6 +6,9 @@ import com.lingxi.code.market.MarketClient
 import com.lingxi.code.market.MarketDistribution
 import com.lingxi.code.market.MarketException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,15 +29,11 @@ class UnifiedAppMarket(private val context: Context, private val apps: UnifiedLo
     val browseUrl: String get() = androidMarketBrowseUrl(apiRoot)
     suspend fun distribution(remoteId: String): JSONObject {
         requireMarketId(remoteId)
-        val candidates = mutableListOf<JSONObject>()
-        for (environment in if (BuildConfig.MOBILE_LINUX_FULL) listOf("web", "mobile-linux") else listOf("web")) {
-            try {
-                val value = request("/apps/$remoteId/distribution", JSONObject().put("target", target(environment))).getJSONObject("data")
-                requireAndroidMarketDistribution(value, remoteId, setOf(environment))
-                candidates.add(value)
-            } catch (error: MarketException) { if (error.code != "NO_COMPATIBLE_RELEASE") throw error }
+        return selectMarketDistribution(BuildConfig.MOBILE_LINUX_FULL) { environment ->
+            val value = request("/apps/$remoteId/distribution", JSONObject().put("target", target(environment))).getJSONObject("data")
+            requireAndroidMarketDistribution(value, remoteId, setOf(environment))
+            value
         }
-        return candidates.maxByOrNull { it.getLong("sequence") } ?: throw MarketException("NO_COMPATIBLE_RELEASE")
     }
     suspend fun install(remoteId: String, existing: AppRecord? = null, selected: JSONObject? = null): AppRecord = installMutex.withLock {
         com.lingxi.code.distribution.requireLocalApps()
@@ -81,4 +80,19 @@ class UnifiedAppMarket(private val context: Context, private val apps: UnifiedLo
         }
         internal suspend fun unpackSource(archive: File, output: File, inventory: JSONArray) = unpackAppSource(archive, output, inventory)
     }
+}
+
+/** awaitAll preserves target order so an equal sequence still prefers web. */
+internal suspend fun selectMarketDistribution(full: Boolean, fetch: suspend (String) -> JSONObject): JSONObject = coroutineScope {
+    val targets = if (full) listOf("web", "mobile-linux") else listOf("web")
+    targets.map { environment ->
+        async {
+            try { fetch(environment) }
+            catch (error: MarketException) {
+                if (error.code != "NO_COMPATIBLE_RELEASE") throw error
+                null
+            }
+        }
+    }.awaitAll().filterNotNull().maxByOrNull { it.getLong("sequence") }
+        ?: throw MarketException("NO_COMPATIBLE_RELEASE")
 }

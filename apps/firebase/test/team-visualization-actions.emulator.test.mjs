@@ -5,6 +5,7 @@ import { after, before, test } from 'node:test';
 import { deleteApp, initializeApp } from 'firebase-admin/app';
 import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { createTeamVisualizations } from '../src/team-visualizations.mjs';
+import { createVisualizationActions } from '../src/team-visualization-actions.mjs';
 import { key } from '../src/team-visualization-contract.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 
@@ -18,7 +19,7 @@ before(() => {
 });
 after(async () => { if (app) await deleteApp(app); });
 
-async function fixture(t) {
+async function fixture(t, otherTool) {
   const teamId = 't' + randomUUID().replaceAll('-', '');
   const conversationId = 'orders', owner = { uid: 'owner' }, member = { uid: 'editor' }, reader = { uid: 'viewer' };
   const dataset = 'd' + teamId, grant = 'approved', alias = 'orderDatabase', version = '2'.repeat(64);
@@ -126,6 +127,20 @@ test('confirmed action uses the pinned Local App, the real actor and an idempote
   assert.equal((await f.queue.count().get()).data().count, 1);
 });
 
+test('tool-scoped leases never block a second tool on the same app release', { skip: !emulator }, async t => {
+  const other = 'app_' + 'a'.repeat(64), f = await fixture(t, other);
+  const waiting = f.patch(), job = await f.queued();
+  await assert.rejects(f.claim(), { code: 'INVALID_DATA_REQUEST' });
+  await assert.rejects(f.claim(f.owner, { tool: 'unknown' }), { code: 'DATA_ACCESS_REQUIRED' });
+  assert.deepEqual(await f.claim(f.owner, { tool: other }), { action: null });
+  assert.equal((await job.ref.get()).get('lease'), undefined);
+  const { action } = await f.claim(f.owner, { tool: f.policy.tool });
+  assert.equal(action.tool, f.policy.tool);
+  assert.equal(action.job, job.id);
+  await f.finish(action.job, action.lease, 'applied');
+  assert.deepEqual(await waiting, { status: 'applied', operation: job.id });
+});
+
 test('read-only and unbound writes never enter the action queue', { skip: !emulator }, async t => {
   const f = await fixture(t);
   await assert.rejects(f.patch(f.reader), { code: 'DATA_ACCESS_REQUIRED' });
@@ -166,7 +181,9 @@ test('a scheduled card needs the approved scope and every current member generat
   t.after(() => { if (prior === undefined) delete process.env[env]; else process.env[env] = prior; });
   const owner = { uid: 'owner', generation: 1 }, member = { uid: 'member', generation: 1 };
   const people = [owner, member];
-  const team = { id: 'report_team', collection: () => ({ doc: uid => uid }) };
+  const team = { id: 'report_team', collection: name => ({
+    doc: id => ({ id, path: `teams/report_team/${name}/${id}` })
+  }) };
   const chat = { kind: 'channel', memberUids: people.map(person => person.uid),
     channelMemberGenerations: { 'user:owner': 1, 'user:member': 1 }, participants: ['user:owner', 'user:member', 'shared_bot:report_bot'] };
   const task = { conversationId: 'report_chat', requester: owner, sharedBotId: 'report_bot', botRevision: 1,
@@ -174,7 +191,9 @@ test('a scheduled card needs the approved scope and every current member generat
   const bot = { identity: { schemaVersion: 1, teamId: team.id, sharedBotId: task.sharedBotId, activeDeploymentId: 'report_deployment',
     maintainer: owner, revision: 1, state: 'published', usePolicy: { mode: 'all' } }, grants: [] };
   const current = new Map(people.map(person => [person.uid, person]));
-  const tx = { getAll: async (...uids) => uids.map(uid => ({ id: uid, exists: current.has(uid), data: () => current.get(uid) })) };
+  const tx = { getAll: async (...refs) => refs.map(ref => ({
+    ref, id: ref.id, exists: current.has(ref.id), data: () => current.get(ref.id)
+  })) };
   const store = new SharedBotsStore();
   store.validateTask = async () => ({ data: () => chat });
   store.sourceWatermarkCurrent = async () => true;
@@ -215,4 +234,41 @@ test('a legacy channel author cannot queue a write without an explicit reader ge
   await assert.rejects(f.patch(f.owner), { code: 'DATA_ACCESS_REQUIRED' });
   assert.equal(f.reads(), 0);
   assert.equal((await f.queue.count().get()).data().count, 0);
+});
+
+test('claim scopes old policy-only jobs before limiting and rechecks competing leases', { skip: !emulator }, async t => {
+  const f = await fixture(t);
+  const offline = { ...f.policy, alias: 'offlineOrders', owner: 'away', appId: 'other' };
+  const alternatives = Array.from({ length: 31 }, (_, i) => ({ ...f.policy, alias: 'extra' + i }));
+  const policies = JSON.stringify([offline, ...alternatives, f.policy]);
+  const job = { deadline: f.now + 5000, actor: f.member.uid, changes: { review_note: 'ok' }, location: {
+    teamId: f.policy.teamId, conversationId: f.policy.conversationId, alias: f.policy.alias },
+    record: 'row', partition: 'east', revision: 1, availableAt: f.now - 10 };
+  const batch = db.batch();
+  for (let i = 0; i < 32; i++) batch.set(f.queue.doc('away_' + i), { ...job, policy: key(offline) });
+  batch.set(f.queue.doc('old'), { ...job, policy: key(f.policy), availableAt: f.now });
+  batch.set(f.queue.doc('expired'), { ...job, policy: key(f.policy), deadline: f.now });
+  batch.set(f.queue.doc('removed'), { ...job, policy: 'removed-policy' });
+  await batch.commit();
+  const reads = [];
+  const tracked = { doc: path => db.doc(path), collectionGroup: name => db.collectionGroup(name),
+    runTransaction: fn => db.runTransaction(tx => fn({
+      get: ref => { reads.push(ref.id); return tx.get(ref); },
+      update: (...args) => tx.update(...args),
+    })) };
+  const service = createVisualizationActions({ db: tracked, policies, clock: () => f.now });
+  const claim = () => service.claim(f.worker, f.owner, async () => ({
+    row: { appActions: { [f.policy.alias]: key(f.policy) } },
+    descriptor: { bindings: [{ mode: 'edit', alias: f.policy.alias, grant: f.policy.grant,
+      reference: { kind: 'dataset', dataset: f.policy.dataset } }] },
+  }));
+  const won = (await Promise.all([claim(), claim()])).filter(result => result.action);
+  assert.equal(won.length, 1);
+  assert.equal(won[0].action.job, 'old');
+  assert.ok(reads.every(id => ['old', 'expired'].includes(id)));
+  assert.equal((await f.queue.doc('expired').get()).data().result, 'rejected');
+  await service.sweep();
+  assert.equal((await f.queue.doc('removed').get()).data().result, 'rejected');
+  assert.equal((await f.queue.doc('away_0').get()).data().result, undefined);
+  assert.equal((await f.queue.doc('old').get()).data().lease, won[0].action.lease);
 });

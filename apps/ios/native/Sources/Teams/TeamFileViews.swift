@@ -488,7 +488,7 @@ struct TeamMessageFilesView: View {
         VStack(alignment: .leading, spacing: 4) {
             Button { open(file) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    if file.isImage { TeamInlinePicture(file: file, model: context.model) }
+                    if file.isImage { TeamInlinePicture(file: file, model: context.model, conversation: context.conversation.id) }
                     HStack(spacing: 8) {
                         if opening == file.attachmentId { ProgressView().frame(width: iconWidth) }
                         else { Image(systemName: TeamFileIcon.name(file.mime)).foregroundStyle(.secondary).frame(width: iconWidth).accessibilityHidden(true) }
@@ -546,6 +546,13 @@ struct TeamMessageFilesView: View {
 private struct TeamInlinePicture: View {
     let file: TeamMessageAttachment
     let model: TeamMessagingModel
+    let conversation: String
+
+    private struct Request: Equatable {
+        let model: ObjectIdentifier
+        let conversation: String
+        let file: TeamMessageAttachment
+    }
 
     @State private var image: CGImage?
     @State private var failed = false
@@ -566,21 +573,12 @@ private struct TeamInlinePicture: View {
             }
         }
         .accessibilityHidden(true)
-        .task(id: file.attachmentId) {
-            if let known = model.pictures.image(for: file.attachmentId) { image = known; return }
-            guard let data = try? await model.download(file) else {
-                failed = !Task.isCancelled; return
-            }
-            let thumbnail = await withTaskGroup(of: CGImage?.self) { group in
-                _ = group.addTaskUnlessCancelled(priority: .utility) {
-                    guard !Task.isCancelled else { return nil }
-                    return TeamPictures.small(data, side: 720)
-                }
-                return await group.next() ?? nil
-            }
+        .task(id: Request(model: ObjectIdentifier(model), conversation: conversation, file: file)) {
+            image = nil
+            failed = false
+            let thumbnail = try? await model.thumbnail(file, in: conversation)
             guard !Task.isCancelled else { return }
             guard let small = thumbnail else { failed = true; return }
-            model.pictures.store(small, for: file.attachmentId)
             image = small
         }
     }

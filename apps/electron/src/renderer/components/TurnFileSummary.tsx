@@ -108,13 +108,55 @@ export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, run
 export function TurnFileReview({ files, path }: { files: readonly TurnFileChange[]; path?: string }) {
   const t = useT();
   useI18n();
-  const selected = path ? files.filter(file => file.path === path) : files;
-  return <section className="turn-file-diffs" aria-label={tr("desktop_ui_file_changes")} style={{ color: t.text, '--files-muted': t.text3 } as CSSProperties}>
-    {selected.map(file => <div key={file.path}>
+  const root = useRef<HTMLElement>(null);
+  const edits = useMemo(() => files.filter(file => !path || file.path === path).flatMap(file =>
+    Array.from({ length: Math.max(1, file.diffs.length) }, (_, index) => {
+      const diff = file.diffs[index];
+      // Count the file heading once. Actual heights include wrapped paths and hunk breaks.
+      const estimate = (index ? 0 : 64) + (diff ? 30 + Math.min(420, 10 + 18 * diff.rows.length) : 0);
+      return { file, key: JSON.stringify([file.path, index]), index, diff, estimate, position: { top: 0, left: 0, width: 0 } };
+    })), [files, path]);
+  const [viewport, setViewport] = useState({ top: 0, height: 720 });
+  const [heights, setHeights] = useState(() => new Map<string, number>());
+  const offsets = useMemo(() => {
+    const result = [0];
+    for (const edit of edits) result.push(result[result.length - 1]! + (heights.get(edit.key) ?? edit.estimate));
+    return result;
+  }, [edits, heights]);
+  const { start, end } = transcriptWindowRange(offsets, viewport.top, viewport.height, 2);
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const height = node.clientHeight;
+      const top = node.scrollTop;
+      setViewport(previous => previous.top === top && previous.height === height ? previous : { top, height });
+      let next: Map<string, number> | undefined;
+      for (const child of node.querySelectorAll<HTMLElement>('[data-turn-edit]')) {
+        const key = child.dataset.turnEdit!;
+        const actual = child.getBoundingClientRect().height;
+        if (actual && heights.get(key) !== actual) (next ??= new Map(heights)).set(key, actual);
+      }
+      if (next) setHeights(next);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    for (const child of node.querySelectorAll<HTMLElement>('[data-turn-edit]')) observer.observe(child);
+    measure();
+    return () => observer.disconnect();
+  }, [start, end, heights, edits]);
+  return <section ref={root} className="turn-file-diffs" aria-label={tr("desktop_ui_file_changes")}
+    onScroll={event => setViewport({ top: event.currentTarget.scrollTop, height: event.currentTarget.clientHeight })}
+    style={{ color: t.text, '--files-muted': t.text3 } as CSSProperties}>
+    {start > 0 && <div aria-hidden style={{ height: offsets[start] }} />}
+    {edits.slice(start, end).map(({ file, key, index, diff, position }) => <div key={key} data-turn-edit={key} style={{ display: 'flow-root' }}>
+      {index === 0 && <>
       <h3><bdi>{file.path}</bdi></h3>
       <p>+{file.additions} / −{file.removals}</p>
       {file.diffs.length > 1 && <p>{tr('desktop_ui_edits', file.diffs.length)}</p>}
-      {file.diffs.map((diff, index) => <DiffView key={index} diff={diff} />)}
+      </>}
+      {diff && <DiffView diff={diff} position={position} />}
     </div>)}
+    {end < edits.length && <div aria-hidden style={{ height: offsets[edits.length]! - offsets[end]! }} />}
   </section>;
 }

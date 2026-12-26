@@ -128,3 +128,36 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
     if (!signals.at(-1)?.aborted) stop();
   }
 });
+
+test('the visual edit worker claims only its own tool and rechecks the active account before execution', async () => {
+  const { dispatchVisualizationAction } = await import('../src/main/teams/visualizationActions');
+  const scope = { teamId: 't', conversationId: 'c', owner: 'owner', appId: 'app', releaseDigest: 'f'.repeat(64), tool: 'app_' + 'b'.repeat(64) };
+  const actor = { uid: scope.owner, epoch: 1 };
+  let tool = scope.tool, switched = false, called = 0, finished = 0;
+  const dispatch = () => dispatchVisualizationAction(scope, {
+    account: () => ({ ...actor }),
+    apps: {
+      mcpTools: () => [{ name: scope.tool, inputSchema: { type: 'object' } }],
+      mcpCall: async request => {
+        called++;
+        assert.equal(request.name, scope.tool);
+        return { content: [], structuredContent: { status: 'applied' } };
+      },
+    },
+    async command<T>(_uid: string, body: Record<string, unknown>) {
+      const request = body.request as Record<string, unknown>;
+      if (request.action === 'finishAppAction') { finished++; return {} as T; }
+      assert.equal(request.action, 'claimAppAction');
+      assert.equal(request.tool, scope.tool);
+      if (switched) actor.epoch++;
+      return { action: { tool, lease: 'lease', job: 'job', record: 'r', partition: 'east', revision: 1, actor: 'editor', changes: { x: 'y' } } } as T;
+    },
+  }, new AbortController().signal);
+  await dispatch();
+  tool = 'app_' + 'c'.repeat(64);
+  await dispatch();
+  tool = scope.tool;
+  switched = true;
+  await dispatch();
+  assert.deepEqual({ called, finished }, { called: 1, finished: 1 });
+});

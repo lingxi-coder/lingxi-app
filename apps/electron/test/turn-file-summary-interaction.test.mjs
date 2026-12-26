@@ -55,6 +55,11 @@ test('turn summary toggles undo and redo, opens file history and reports partial
     assert.equal(result.darkNarrowVisible, true);
     assert.equal(result.darkHeadingMatchesTheme, true);
     assert.equal(result.narrowOverflow, false);
+    assert.ok(result.mountedEdits < 12);
+    assert.ok(result.mountedRows < 400);
+    assert.equal(result.restoredScroll, true);
+    assert.equal(result.singleFileEdits, 3);
+    console.log('Windowed turn review', { mountedEdits: result.mountedEdits, mountedRows: result.mountedRows });
   } finally {
     await vite.close();
     rmSync(viteCacheDir, { recursive: true, force: true });

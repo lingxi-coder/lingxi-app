@@ -18,7 +18,10 @@ test('the initial public page graph does not load handbook content or its render
   // Verify the walk can still see the deferred documentation, rather than passing on an incomplete graph.
   const full = collectImportGraph({ entries: [entry], webRoot });
   assert.ok(full.files.has(path.join(webRoot, 'src/pages/DocsPage.tsx')));
-  assert.ok(full.files.has(path.join(webRoot, 'src/data/docs/index.ts')));
+  assert.ok(full.files.has(path.join(webRoot, 'src/data/docs/browser.ts')));
+  assert.ok(!full.files.has(path.join(webRoot, 'src/data/docs/index.ts')), 'only the build reads the entire handbook');
+  const docs = collectImportGraph({ entries: [path.join(webRoot, 'src/pages/DocsPage.tsx')], webRoot, followDynamicImports: false });
+  assert.ok(!docs.files.has(path.join(webRoot, 'src/data/docs/search.ts')), 'search loads when its dialog opens');
 });
 
 test('documentation styling is loaded with the deferred documentation page', () => {
@@ -29,10 +32,13 @@ test('documentation styling is loaded with the deferred documentation page', () 
   assert.ok(!runtimeSpecifiers(entry, readFileSync(entry, 'utf8')).includes('./docs.css'));
 });
 
-test('workspace routes can start loading with the eager notification context and deferred transport', () => {
+test('public routes defer notifications and authentication until the workspace opens', () => {
   const initial = collectImportGraph({ entries: [entry], webRoot, followDynamicImports: false });
   const files = [...initial.files].map((file) => path.relative(webRoot, file));
-  assert.ok(files.includes('src/inbox/WorkspaceNotifications.tsx'));
+  assert.ok(!files.includes('src/inbox/WorkspaceNotifications.tsx'));
+  assert.ok(!files.includes('src/app/firebase.ts'));
+  assert.ok(!initial.bare.some(({ specifier }) => specifier === 'firebase/auth'));
+  assert.ok(collectImportGraph({ entries: [entry], webRoot }).files.has(path.join(webRoot, 'src/inbox/WorkspaceNotifications.tsx')));
   for (const page of ['ChatPage', 'TeamsPage', 'FriendsPage'])
     assert.ok(!files.includes(`src/pages/${page}.tsx`), `${page} should stay lazy`);
   assert.ok(!initial.bare.some(({ specifier }) => specifier === 'firebase/firestore'));
@@ -61,4 +67,35 @@ test('conversation avatars reuse the artwork without pulling in the remote trans
   assert.ok(graph.files.has(path.resolve(webRoot, '../electron/src/renderer/components/agentAvatarArt.ts')));
   assert.ok(!graph.files.has(path.join(webRoot, 'src/remote/reuse.ts')));
   assert.ok(!graph.files.has(path.resolve(webRoot, '../electron/src/renderer/i18n/locale.ts')));
+});
+
+test('signed-in chats list history without loading Agent panes or model settings', () => {
+  const graph = collectImportGraph({ entries: [path.join(webRoot, 'src/pages/SignedInChatPage.tsx')], webRoot, followDynamicImports: false });
+  assert.ok(graph.files.has(path.join(webRoot, 'src/chat/agent/history.ts')));
+  for (const name of ['AgentArea', 'AgentPane', 'ProviderSettings', 'WebAudio']) {
+    assert.ok(!graph.files.has(path.join(webRoot, 'src/chat/agent', name + '.tsx')), name);
+  }
+});
+
+test('public pages keep downloads and plans without the console, its chart or its sample records', () => {
+  const initial = collectImportGraph({ entries: [entry], webRoot, followDynamicImports: false });
+  const full = collectImportGraph({ entries: [entry], webRoot });
+  assert.ok(initial.files.has(path.join(webRoot, 'src/data/mockData.ts')));
+  for (const deferred of ['pages/ConsolePages.tsx', 'components/charts/LineChart.tsx', 'utils/apiKeys.ts', 'data/consoleData.ts', 'pages/UsagePage.tsx']) {
+    const file = path.join(webRoot, 'src', deferred);
+    assert.ok(!initial.files.has(file), deferred);
+    assert.ok(full.files.has(file), deferred);
+  }
+});
+
+test('remote pairing and device list defer session-only UI', () => {
+  const entries = [path.join(webRoot, 'src/pages/RemotePage.tsx')];
+  const initial = collectImportGraph({ entries, webRoot, followDynamicImports: false });
+  const full = collectImportGraph({ entries, webRoot });
+  assert.ok(initial.files.has(path.join(webRoot, 'src/remote/HostList.tsx')));
+  for (const name of ['SessionView', 'Transcript', 'Composer', 'WebSpeechTools']) {
+    const file = [...full.files].find(file => file.endsWith('/' + name + '.tsx'));
+    assert.ok(file, name);
+    assert.ok(!initial.files.has(file), name);
+  }
 });

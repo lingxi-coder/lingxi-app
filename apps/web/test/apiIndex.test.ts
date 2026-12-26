@@ -145,7 +145,8 @@ test('catalog includes lifecycle traits, cross-file methods, bridge methods, and
 
 function extract(source: string, language: string): Array<[string, string, string, string, number]> {
   const result = spawnSync('python3', ['-c', [
-    'import json, runpy, sys',
+    'import json, runpy, sys, os',
+    'sys.path.insert(0, os.path.dirname(sys.argv[1]))',
     'module = runpy.run_path(sys.argv[1])',
     'source = sys.stdin.read()',
     "result = module['rust_declarations'](source) if sys.argv[2] == 'rust' else module['native_declarations'](source, sys.argv[2])",

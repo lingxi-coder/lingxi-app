@@ -14,10 +14,10 @@ import { LOCAL_APP_AGENT_MAX_FILE_BYTES, LOCAL_APP_AGENT_MAX_FILES, LOCAL_APP_AG
 import type { LocalAppAgentBroker, LocalAppAgentOwner, LocalAppAgentAuthorization } from './agentBroker.js';
 import { LocalAppVoice, type LocalAppVoiceDevice } from './agentVoice.js';
 import { canonicalJson, LocalAppAgentError, sameAgentGrant, validateAgentSettings } from './agentPolicy.js';
-import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, LOCAL_APP_SCHEME } from '../../shared/localApps.js';
+import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, CH_LOCAL_APP_LOG, type LocalAppLogEvent, LOCAL_APP_SCHEME } from '../../shared/localApps.js';
 import { localAppDataRequest, parseLocalAppDataBinding } from './dataBinding.js';
 import { CH_LOCAL_APP_NATIVE, CH_LOCAL_APP_VOICE_STOP } from '../../shared/localAppNative.js';
-import { appId, atomicJson, containedFile } from './store.js';
+import { appId, atomicJson, containedFile, readAppChunk, readAppText } from './store.js';
 import { CoreLocalAppStore, type DesktopAuthoringGrant, type DesktopAuthoringSourceProof } from './coreStore.js';
 import { AuthoringSourceIntents, type CopyIntent } from './authoringSourceIntents.js';
 import { AuthoringSessionIntents, validateNewAuthoringIntent, type AuthoringSessionIntent, type AuthoringSessionSource } from './authoringSessionIntents.js';
@@ -526,6 +526,8 @@ export class LocalAppHost {
   private readonly openingEpochs = new Map<string, number>();
   private readonly configured = new Set<string>();
   private readonly trustedWindows = new Map<number, string>();
+  private readonly logEvents = new Map<string, LocalAppLogEvent>();
+  private logTimer?: ReturnType<typeof setTimeout>;
   private changeTimer?: ReturnType<typeof setTimeout>;
   private shuttingDown = false;
   private unavailable?: Error;
@@ -569,7 +571,8 @@ export class LocalAppHost {
     });
     this.mcp = new LocalAppMcpManager({ changed: () => { this.changed(); options.onMcpChanged?.(); } });
     this.mcpGateway = new LocalAppMcpGateway(options.configHome, this.mcp, options.bots);
-    this.runtime = new LocalAppRuntime(this.store, () => this.changed(), { ...options, mcp: this.mcp,
+    this.runtime = new LocalAppRuntime(this.store, () => this.changed(), { ...options, mcp: this.mcp, onLog: event => this.logChanged(event),
+      onRunStarted: (appId, runId) => this.services.activate(appId, runId),
       onRunEnded: (appId, runId, reason) => this.runEnded(appId, runId, reason) });
     options.core.onDisconnected?.(error => {
       this.unavailable = error;
@@ -830,7 +833,7 @@ export class LocalAppHost {
   async authorizeAgent(owner: LocalAppAgentOwner): Promise<LocalAppAgentAuthorization> {
     const revision = this.runtime.revision(owner.appId);
     if (!revision) throw new Error('Application Agent access is no longer active');
-    const row = await this.store.getRevision(owner.appId, revision);
+    const { row, files } = await this.store.agentRevision(owner.appId, revision);
     const settings = row.agent;
     const backgroundOwner = this.backgroundAgentOwners.get(owner.appId);
     const continuingBackground = settings?.background && backgroundOwner?.revision === revision && backgroundOwner.invocationId === owner.invocationId;
@@ -847,20 +850,18 @@ export class LocalAppHost {
     const requestedSkills = manifestSkills.map(skill => skill.id);
     if ((settings.skills ?? []).some(skill => !requestedSkills.includes(skill))) throw new Error('Application Agent Skill access changed; review its permissions in Apps');
     const sourceRoot = this.store.revisionPath(owner.appId, revision);
-    const release = await this.store.core.request<{ digest: string; files: Array<{ path: string; sha256: string; bytes: number; executable: boolean }> }>({
-      op: 'getRelease', appId: owner.appId, revision,
-    });
-    if (release.digest !== owner.releaseDigest) throw new Error('Application Agent release changed; review its permissions in Apps');
     const skillPrefixes = manifestSkills.map(skill => skill.path.slice(0, -'SKILL.md'.length));
-    const releaseFiles = release.files.filter(file => skillPrefixes.some(prefix => file.path.startsWith(prefix)));
+    const releaseFiles = files.filter(file => skillPrefixes.some(prefix => file.path.startsWith(prefix)));
     const catalog = await this.options.agentCatalog?.();
     if (!catalog) throw new Error('Application Agent host is unavailable');
     const model = catalog.models.find(m => m.providerId === settings.model.providerId && m.modelId === settings.model.modelId && m.canSelect);
     if (!model) throw new Error('Select an available Agent model in Apps');
     if (settings.tools.some(grant => !requestedTools.includes(grant.id) || !catalog.tools.some(current => sameAgentGrant(grant, current)))) throw new Error('Application Agent tool access changed; review its permissions in Apps');
-    if (this.blockedAgentApps.has(owner.appId) || this.runtime.invocationId(owner.appId) !== owner.invocationId
+    const latest = await this.store.currentAgentSettings(owner.appId, revision, owner.releaseDigest);
+    if (this.shuttingDown || this.blockedAgentApps.has(owner.appId) || this.runtime.invocationId(owner.appId) !== owner.invocationId
+      || this.runtime.revision(owner.appId) !== revision || !this.launchGrants.get(owner.appId)?.includes('agent')
       || this.runtime.owner(owner.appId)?.releaseDigest !== owner.releaseDigest
-      || canonicalJson((await this.store.get(owner.appId)).agent) !== canonicalJson(settings)
+      || !latest || canonicalJson(latest) !== canonicalJson(settings)
       || (owner.remoteSessionId && !this.remoteGateway?.hasSession(owner.appId, owner.invocationId, owner.remoteSessionId))) throw new Error('Application Agent access changed');
     return { settings: { ...structuredClone(settings), skills: [...(settings.skills ?? [])] }, requestedTools: [...requestedTools], requestedSkills: [...requestedSkills],
       releaseRevision: revision, releaseSourceDirectory: sourceRoot, skillSpecs: structuredClone(manifestSkills), releaseFiles, model };
@@ -926,6 +927,19 @@ export class LocalAppHost {
   private assertMain(event: IpcMainInvokeEvent): void {
     const expected = this.trustedWindows.get(event.sender.id);
     if (!expected || event.senderFrame !== event.sender.mainFrame || !event.senderFrame || event.senderFrame.url.split('#')[0] !== expected.split('#')[0]) throw new Error('Unauthorized application library caller');
+  }
+  private logChanged(event: LocalAppLogEvent): void {
+    if (this.shuttingDown) return;
+    this.logEvents.set(event.appId, event);
+    if (this.logTimer) return;
+    this.logTimer = setTimeout(() => {
+      this.logTimer = undefined;
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!this.trustedWindows.has(window.webContents.id)) continue;
+        for (const latest of this.logEvents.values()) window.webContents.send(CH_LOCAL_APP_LOG, latest);
+      }
+      this.logEvents.clear();
+    }, 80);
   }
   changed(): void {
     if (this.changeTimer || this.shuttingDown) return;
@@ -1015,12 +1029,15 @@ export class LocalAppHost {
     const shared = (await this.list()).filter(row => enabled[row.id]);
     return Promise.all(shared.map(async row => row.dataMigrationRequired ? this.runtime.status(await this.runnableRelease(row)) : row));
   }
+  private remoteRunActive(run: RemoteRun): boolean {
+    return !this.shuttingDown && !this.unavailable && !this.remoteDisabled.has(run.appId)
+      && this.runtime.revision(run.appId) === run.revision && this.runtime.phase(run.appId) === 'running'
+      && this.runtime.invocationId(run.appId) === run.runId;
+  }
   async remoteCurrent(run: RemoteRun): Promise<boolean> {
     try {
-      if (this.shuttingDown || this.unavailable || this.remoteDisabled.has(run.appId) || !(await this.remoteSettings())[run.appId] || this.remoteDisabled.has(run.appId)) return false;
-      const row = await this.runnableRelease(await this.store.get(run.appId));
-      return row.revision === run.revision && this.runtime.revision(run.appId) === run.revision
-        && this.runtime.phase(run.appId) === 'running' && this.runtime.invocationId(run.appId) === run.runId;
+      if (!this.remoteRunActive(run) || !(await this.remoteSettings())[run.appId]) return false;
+      return await this.store.runnableRevision(run.appId) === run.revision && this.remoteRunActive(run);
     } catch { return false; }
   }
   remoteConfiguration(): { configured: boolean; originTemplate?: string; port?: number; error?: string } {
@@ -1045,7 +1062,9 @@ export class LocalAppHost {
       const origin = process.env.LINGXI_LOCAL_APP_REMOTE_ORIGIN, rawPort = process.env.LINGXI_LOCAL_APP_GATEWAY_PORT;
       if (!origin || !rawPort || !/^\d+$/.test(rawPort)) throw new Error('Remote Local App gateway is not configured');
       this.remoteGateway = new LocalAppRemoteGateway(origin, Number(rawPort), {
-        current: run => this.remoteCurrent(run), resource: (run, request) => this.remoteResource(run, request),
+        current: run => this.remoteCurrent(run),
+        resource: (run, request) => this.remoteResource(run, request),
+        authorizedRead: (run, request) => this.serveRemoteResource(run, request),
         invoke: (run, method, args, signal, sessionId, owner) => this.remoteInvoke(run, method, args, signal, sessionId, owner),
         invokeGuard: (run, method) => this.remoteInvokeGuard(run, method),
         socket: async (run, name) => {
@@ -1157,6 +1176,10 @@ export class LocalAppHost {
   remoteRevokeAll(): void { this.invalidateRemoteOpenings(); this.remoteGateway?.revokeAll(); }
   async remoteResource(run: RemoteRun, request: Request): Promise<Response> {
     if (!await this.remoteCurrent(run)) return new Response('Session expired', { status: 410 });
+    return this.serveRemoteResource(run, request);
+  }
+  private async serveRemoteResource(run: RemoteRun, request: Request): Promise<Response> {
+    if (request.signal.aborted || !this.remoteRunActive(run)) return new Response('Session expired', { status: 410 });
     const { appId: id } = run, url = new URL(request.url), manifest = this.runtime.manifest(id), workspace = this.runtime.workspace(id);
     if (!manifest || !workspace) return new Response('Application unavailable', { status: 410 });
     if (url.pathname === '/__lingxi_local_app_sdk.js') return new Response(REMOTE_LOCAL_APP_SDK + (this.remoteRtc ? `\n${LOCAL_APP_RTC_BROWSER_SOURCE}` : ''), { headers: { 'content-type': 'text/javascript; charset=utf-8' } });
@@ -1680,7 +1703,7 @@ export class LocalAppHost {
       if (sourceDirectory) { try { await fs.access(sourceDirectory); } catch { sourceDirectory = undefined; } }
       return { action, ...row, authoringSourceMissing: Boolean(row.authoring?.sourceDirectory && !sourceDirectory), sourceSnapshotPath, expectedRevision: row.revision };
     }
-    if (action === 'logs') return { action, id, logs: this.runtime.logs(id) };
+    if (action === 'logs') return { action, id, logs: this.runtime.logs(id, typeof input.after === 'number' ? input.after : undefined) };
     if (action === 'agent-catalog') {
       const row = await this.store.get(id);
       if (!row.manifest.capabilities?.includes('agent')) throw new Error('This application does not request Agent access');
@@ -2252,7 +2275,11 @@ export class LocalAppHost {
       const root = args.root === 'data' ? this.store.dataPath(id) : (await this.fileGrants(id))[String(args.root)];
       if (!root) throw new Error('Select a folder first');
       const rel = relativePath(args.path ?? '.');
-      if (input.method === 'files.read') return fs.readFile(await containedFile(root, rel), 'utf8');
+      if (input.method === 'files.read' || input.method === 'files.readChunk') {
+        const result = input.method === 'files.read' ? await readAppText(root, rel) : await readAppChunk(root, rel, args.offset);
+        need('files');
+        return result;
+      }
       if (input.method === 'files.list') return (await fs.readdir(await containedFile(root, rel), { withFileTypes: true })).map(e => ({ name: e.name, directory: e.isDirectory() }));
       if (input.method === 'files.write') {
         const leaf = rel.split('/').at(-1);
@@ -2362,6 +2389,8 @@ export class LocalAppHost {
     for (const operation of this.opening.values()) operation.controller.abort();
     for (const waiting of this.waitingOpenings.values()) for (const controller of waiting) controller.abort();
     if (this.changeTimer) clearTimeout(this.changeTimer);
+    if (this.logTimer) clearTimeout(this.logTimer);
+    this.logEvents.clear();
     ipcMain.removeHandler(CH_LOCAL_APPS); ipcMain.removeHandler(CH_LOCAL_APP_NATIVE);
     this.server?.closeAllConnections(); await new Promise<void>(resolve => this.server ? this.server.close(() => resolve()) : resolve());
     await this.runtime.dispose();

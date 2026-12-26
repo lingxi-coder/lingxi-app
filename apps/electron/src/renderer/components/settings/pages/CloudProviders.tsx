@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { AccountApi } from '../../../../shared/account';
 import type { ProviderVaultApi, ProviderVaultReply, VaultProvider } from '../../../../shared/providerVault';
 import { DESKTOP_BRIDGE_GLOBAL } from '../../../../shared/desktopBridge';
@@ -42,8 +42,8 @@ const bridgeGlobal = () => typeof window === 'undefined' ? undefined : window[DE
  * The providers in the signed-in account's cloud vault, with "pull to this Mac". A pull needs a sign-in within the last
  * few minutes, so a stale session asks for the account's credentials again (the same account only) and then continues.
  */
-export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = bridgeGlobal()?.account, onPulled }: {
-  api?: ProviderVaultApi; account?: AccountApi; onPulled?: () => Promise<unknown>;
+export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = bridgeGlobal()?.account, onPullStart, onPulled }: {
+  api?: ProviderVaultApi; account?: AccountApi; onPullStart?: () => () => void; onPulled?: () => Promise<unknown>;
 }) {
   useI18n();
   const t = useT();
@@ -58,6 +58,7 @@ export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = 
   const [password, setPassword] = useState('');
   const [reauthError, setReauthError] = useState<string>();
   const generation = useRef(0);
+  const reauthAttempt = useRef<symbol | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const removalDialog = useRef<HTMLDialogElement>(null);
 
@@ -69,12 +70,24 @@ export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = 
     setError(undefined);
     return true;
   }, []);
+  const cancelVerification = useCallback(() => {
+    if (!reauthAttempt.current) return;
+    reauthAttempt.current = null;
+    void account?.request({ type: 'cancel' }).catch(() => undefined);
+  }, [account]);
+  useLayoutEffect(() => {
+    setProviders(undefined); setError(undefined); setNotice(undefined); setBusy(undefined);
+    setReauth(undefined); setPassword(''); setReauthError(undefined); setRemoval(undefined);
+    return () => {
+      generation.current++;
+      cancelVerification();
+    };
+  }, [api, user?.uid, cancelVerification]);
   useEffect(() => {
-    const current = ++generation.current;
-    setProviders(undefined); setError(undefined); setNotice(undefined);
     if (!api || !user) return;
+    const current = generation.current;
     void api.command({ action: 'list' }).then(reply => apply(reply, current)).catch(() => { if (generation.current === current) setError(tr('provider_vault_error', vaultCodeText('NETWORK'))); });
-  }, [api, user?.uid, apply]);
+  }, [api, user?.uid, account, apply]);
   useEffect(() => {
     if (reauth) { if (!dialog.current?.open) dialog.current?.showModal(); }
     else dialog.current?.close();
@@ -94,6 +107,7 @@ export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = 
   const pull = async (ids: string[]) => {
     if (!api || busy) return;
     const current = generation.current;
+    const finish = onPullStart?.();
     setBusy(ids[0]); setError(undefined); setNotice(undefined);
     try {
       const reply = await api.command({ action: 'pull', ids });
@@ -106,26 +120,35 @@ export function CloudProviders({ api = bridgeGlobal()?.providerVault, account = 
       if ((reply.pulled ?? []).some(item => item.ok)) { setNotice(tr('provider_vault_pulled')); await onPulled?.(); }
     } catch (cause) {
       if (generation.current === current) setError(cause instanceof Error ? cause.message : tr('provider_accounts_error'));
-    } finally { if (generation.current === current) setBusy(undefined); }
+    } finally { finish?.(); if (generation.current === current) setBusy(undefined); }
   };
   const confirmIdentity = async (command: { type: 'signIn'; password: string } | { type: 'oauth'; provider: 'google.com' | 'apple.com' }) => {
-    if (!account || !user || !reauth) return;
+    if (!account || !user || !reauth || reauthAttempt.current) return;
     const ids = reauth;
+    const attempt = reauthAttempt.current = Symbol();
     setBusy('reauth'); setReauthError(undefined);
     try {
       const next = await account.request(command.type === 'signIn'
         ? { type: 'signIn', email: user.email ?? '', password: command.password, expectUid: user.uid }
         : { type: 'oauth', provider: command.provider, expectUid: user.uid });
+      if (reauthAttempt.current !== attempt) return;
       if (next.error || next.user?.uid !== user.uid) { setReauthError(next.error ?? tr('provider_vault_code_session')); return; }
-    } catch (cause) { setReauthError(cause instanceof Error ? cause.message : tr('provider_accounts_error')); return; }
-    finally { setPassword(''); setBusy(undefined); }
+    } catch (cause) {
+      if (reauthAttempt.current === attempt) setReauthError(cause instanceof Error ? cause.message : tr('provider_accounts_error'));
+      return;
+    } finally {
+      if (reauthAttempt.current === attempt) {
+        reauthAttempt.current = null;
+        setPassword(''); setBusy(undefined);
+      }
+    }
     setReauth(undefined);
     await pull(ids);
   };
-  /** Closing the dialog also ends a browser sign-in it started, which would otherwise hold the account for minutes. */
   const closeReauth = () => {
-    if (busy === 'reauth') void account?.request({ type: 'cancel' }).catch(() => undefined);
-    setReauth(undefined);
+    // Invalidate synchronously, even when the main process already sent its success reply.
+    cancelVerification();
+    setBusy(undefined); setPassword(''); setReauthError(undefined); setReauth(undefined);
   };
   const remove = async (provider: VaultProvider) => {
     if (!api || busy) return;

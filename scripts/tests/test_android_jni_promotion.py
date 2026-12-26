@@ -35,6 +35,10 @@ if tool == "rustup":
     elif args[:2] == ["target", "list"]:
         print("aarch64-linux-android\nx86_64-linux-android")
 elif tool == "cargo":
+    if args[0] in ("build", "run") and not external_generator:
+        log = Path(os.environ["JNI_FIXTURE_DOWNLOAD_COUNT"]).with_name("generator-calls")
+        with log.open("a") as stream:
+            stream.write(args[0] + "\n")
     if args[0] == "ndk":
         if os.environ.get("JNI_FIXTURE_LOCKFILE_DRIFT") == "1":
             if "--locked" in args:
@@ -196,6 +200,22 @@ class AndroidJniPromotionTests(unittest.TestCase):
         self.assertFalse(any(self.jni.rglob(".jni-stage.*")))
         self.assertFalse(any(self.symbols.rglob(".jni-stage.*")))
         self.assertFalse((self.symbols / ".jni-promotion.lock").exists())
+
+    def test_direct_ci_exports_jni_without_downloading_the_store_aar(self):
+        self.aar.unlink()
+        result = subprocess.run(["bash", str(self.script), "--variant", "direct", "--jni-only"],
+                                cwd=self.root, env={**self.env, "JNI_FIXTURE_FAIL_DOWNLOAD": "1"},
+                                capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.aar.exists())
+        self.assertFalse(self.download_count.exists())
+        self.assertEqual((self.root / "generator-calls").read_text().splitlines(), ["run"])
+        for abi in ABIS:
+            self.assertTrue((self.native / "app/src/direct/jniLibs" / abi / LIBRARY).is_file())
+        local = self.run_script("direct")
+        self.assertEqual(local.returncode, 0, local.stdout + local.stderr)
+        self.assertTrue(self.aar.exists())
+        self.assertEqual((self.root / "generator-calls").read_text().splitlines(), ["run", "run"])
 
     def test_failed_bindgen_preserves_previous_pair(self):
         self.seed_previous_pair()

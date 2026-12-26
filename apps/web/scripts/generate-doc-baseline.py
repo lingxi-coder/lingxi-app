@@ -10,6 +10,9 @@ import subprocess
 import sys
 import tomllib
 from functools import cache
+from urllib.parse import quote
+
+from docs_git import blob_reader
 
 REPOSITORIES = ('lingxi-app', 'harness-runtime', 'llm-client', 'mobile-linux-runtime')
 
@@ -26,11 +29,10 @@ def repository_url(repo: Path) -> str:
     return 'https://github.com/' + match.group(1)
 
 
-def source_revision(repo: Path, paths: list[str]) -> str:
-    head = git(repo, 'rev-parse', 'HEAD').decode().strip()
+def source_revision(repo: Path, head: str, paths: list[str]) -> str:
     if not paths:
         return head
-    revision = git(repo, 'log', '-1', '--format=%H', 'HEAD', '--', *paths).decode().strip()
+    revision = git(repo, 'log', '-1', '--format=%H', head, '--', *paths).decode().strip()
     return revision or head
 
 
@@ -41,12 +43,12 @@ def revision_published(repo: Path, revision: str) -> bool:
     return any(ref != 'refs/remotes/origin/HEAD' for ref in refs)
 
 
-@cache
-def published_file_revision(repo: Path, revision: str, path: str) -> str | None:
+def published_file_revision(repo: Path, revision: str, path: str, read_blob) -> str | None:
     """A local documentation branch may reference product code already on origin."""
     changed = git(repo, 'log', '-1', '--format=%H', revision, '--', path).decode().strip()
     if changed and revision_published(repo, changed):
-        if git(repo, 'show', f'{changed}:{path}') == git(repo, 'show', f'{revision}:{path}'):
+        content = read_blob(changed, path)
+        if content is not None and content == read_blob(revision, path):
             return changed
     return None
 
@@ -92,43 +94,46 @@ def build(workspace: Path, pages: list[dict]) -> dict:
                 raise ValueError(f'{page["id"]}: source is missing or outside repository: {repo}/{path}')
             if '/docs/technical/' in '/' + path or path in ('apps/web/src/data/docs/baseline.json', 'apps/web/public/api-index.json'):
                 raise ValueError(f'{page["id"]}: generated output cannot be a source')
-            content = file.read_bytes()
-            inputs[repo][path] = content
-            try:
-                committed = git(root, 'show', 'HEAD:' + path)
-            except subprocess.CalledProcessError:
-                committed = None
-            ref = {**source, 'sourceState': 'committed' if content == committed else 'working-tree'}
-            refs.append(ref)
+            if path not in inputs[repo]:
+                inputs[repo][path] = file.read_bytes()
+            refs.append(dict(source))
         page_sources[page['id']] = refs
-    product_root = workspace / REPOSITORIES[0]
-    metadata[REPOSITORIES[0]]['revision'] = source_revision(product_root, sorted(inputs[REPOSITORIES[0]]))
-    for repo, record in metadata.items():
-        record['published'] = revision_published(workspace / repo, record['revision'])
+
+    # Compare each source once against the captured HEAD. The product's link
+    # revision can be older because commits to the handbook itself are ignored.
+    states = {}
+    for repo, files in inputs.items():
+        root = workspace / repo
+        record = metadata[repo]
+        head = record['revision']
+        if repo == REPOSITORIES[0]:
+            record['revision'] = source_revision(root, head, sorted(files))
+        record['published'] = revision_published(root, record['revision'])
+        digest = hashlib.sha256()
+        dirty = False
+        with blob_reader(root) as read_blob:
+            for path, content in sorted(files.items()):
+                digest.update(path.encode() + b'\0' + hashlib.sha256(content).digest())
+                revision = record['revision']
+                state = 'committed'
+                if content != read_blob(head, path):
+                    dirty = True
+                    state = 'working-tree'
+                elif not record['published']:
+                    public_revision = published_file_revision(root, revision, path, read_blob)
+                    if public_revision:
+                        revision = public_revision
+                    else:
+                        state = 'unpublished'
+                states[repo, path] = state, revision
+        record.update(dirty=dirty, treeFingerprint='sha256:' + digest.hexdigest())
+
     for refs in page_sources.values():
         for ref in refs:
             repo = ref['repo']
-            revision = metadata[repo]['revision']
-            if ref['sourceState'] == 'committed' and not metadata[repo]['published']:
-                public_revision = published_file_revision(workspace / repo, revision, ref['path'])
-                if public_revision:
-                    revision = public_revision
-                else:
-                    ref['sourceState'] = 'unpublished'
-            ref['revision'] = revision
+            ref['sourceState'], ref['revision'] = states[repo, ref['path']]
             if ref['sourceState'] == 'committed':
-                from urllib.parse import quote
-                ref['url'] = f'{metadata[repo]["sourceUrl"]}/blob/{revision}/{quote(ref["path"], safe="/")}'
-    for repo, files in inputs.items():
-        digest = hashlib.sha256()
-        dirty = False
-        for path, content in sorted(files.items()):
-            digest.update(path.encode() + b'\0' + hashlib.sha256(content).digest())
-            try:
-                dirty |= content != git(workspace / repo, 'show', 'HEAD:' + path)
-            except subprocess.CalledProcessError:
-                dirty = True
-        metadata[repo].update(dirty=dirty, treeFingerprint='sha256:' + digest.hexdigest())
+                ref['url'] = f'{metadata[repo]["sourceUrl"]}/blob/{ref["revision"]}/{quote(ref["path"], safe="/")}'
     return {'schemaVersion': 1, 'sourceMode': 'working-tree', 'repositories': list(metadata.values()), 'pages': page_sources}
 
 

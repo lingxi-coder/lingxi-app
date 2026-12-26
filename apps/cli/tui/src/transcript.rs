@@ -15,6 +15,7 @@ use std::collections::HashSet;
 use std::io;
 use std::io::Write;
 use std::path::Path;
+use std::sync::Arc;
 
 use ratatui::backend::Backend;
 use ratatui::text::Line;
@@ -51,7 +52,7 @@ pub struct Transcript {
     /// Cached wrap of committed cells for the last (width, mode, len). Full-screen
     /// redraws wrap every committed cell at 20 Hz; this skips that work when the
     /// committed history has not changed.
-    wrap_cache: RefCell<Option<CommittedWrapCache>>,
+    wrap_cache: RefCell<Option<Arc<CommittedWrapCache>>>,
 }
 
 struct CommittedWrapCache {
@@ -63,8 +64,46 @@ struct CommittedWrapCache {
     committed_len: usize,
     /// Palette used to produce the styled lines.
     theme: Theme,
+    hyperlinks: bool,
+    hyperlink_cwd: Option<std::path::PathBuf>,
+    // One boundary per cell plus the final end. Invisible cells have equal
+    // adjacent boundaries and do not own any rows.
+    offsets: Vec<usize>,
     /// Wrapped committed lines.
     lines: Vec<Line<'static>>,
+}
+
+/// A cheap snapshot for a draw. Only the live tail changes during streaming.
+pub(crate) struct FullscreenLines {
+    committed: Option<Arc<CommittedWrapCache>>,
+    tail: Vec<Line<'static>>,
+}
+
+impl FullscreenLines {
+    pub(crate) fn brief(lines: Vec<Line<'static>>) -> Self {
+        Self {
+            committed: None,
+            tail: lines,
+        }
+    }
+
+    fn committed_lines(&self) -> &[Line<'static>] {
+        self.committed
+            .as_ref()
+            .map_or(&[], |cache| cache.lines.as_slice())
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.committed_lines().len() + self.tail.len()
+    }
+
+    pub(crate) fn rows(&self, start: usize, height: usize) -> impl Iterator<Item = &Line<'static>> {
+        let lines = self.committed_lines();
+        // Slice each side before chaining so scrolling to the end is O(height).
+        let committed = &lines[start.min(lines.len())..];
+        let tail = &self.tail[start.saturating_sub(lines.len()).min(self.tail.len())..];
+        committed.iter().chain(tail).take(height)
+    }
 }
 
 impl Transcript {
@@ -739,16 +778,10 @@ impl Transcript {
             .filter(|(_, ids)| ids.iter().any(|id| id == uuid))
             .map(|(index, _)| *index)
             .min()?;
-        Some(
-            self.committed
-                .iter()
-                .take(index)
-                .map(|cell| {
-                    self.fullscreen_cell(cell.as_ref(), width.max(1), theme, hyperlinks, cwd)
-                        .len()
-                })
-                .sum(),
-        )
+        self.committed_wrap(width, theme, hyperlinks, cwd)
+            .offsets
+            .get(index)
+            .copied()
     }
 
     pub fn visible_fullscreen_lines(&self, width: u16, theme: &Theme) -> Vec<Line<'static>> {
@@ -758,9 +791,8 @@ impl Transcript {
     /// Render the complete transcript for the alternate-screen surface,
     /// optionally carrying OSC 8 metadata for URLs and file attachments.
     ///
-    /// The plain path retains the cached cell-grid lines. Linked lines are
-    /// rebuilt from the cells on each call because the owning session cwd can
-    /// change after `/cd`; caching those lines would retain stale file targets.
+    /// Callers needing an owned transcript can collect it here. Interactive
+    /// rendering uses the shared snapshot directly.
     #[must_use]
     pub fn visible_fullscreen_lines_with_hyperlinks(
         &self,
@@ -769,59 +801,69 @@ impl Transcript {
         hyperlinks_enabled: bool,
         hyperlink_cwd: Option<&Path>,
     ) -> Vec<Line<'static>> {
-        let width = width.max(1);
-        if hyperlinks_enabled {
-            let mut lines = Vec::new();
-            for cell in &self.committed {
-                lines.extend(self.fullscreen_cell(
-                    cell.as_ref(),
-                    width,
-                    theme,
-                    true,
-                    hyperlink_cwd,
-                ));
-            }
-            if let Some(active) = &self.active {
-                lines.extend(self.fullscreen_cell(
-                    active.as_ref(),
-                    width,
-                    theme,
-                    true,
-                    hyperlink_cwd,
-                ));
-            }
-            return lines;
-        }
+        let lines = self.fullscreen_snapshot(width, theme, hyperlinks_enabled, hyperlink_cwd);
+        let mut owned = lines.committed_lines().to_vec();
+        owned.extend(lines.tail);
+        owned
+    }
 
-        let committed_len = self.committed.len();
+    fn committed_wrap(
+        &self,
+        width: u16,
+        theme: &Theme,
+        hyperlinks: bool,
+        cwd: Option<&Path>,
+    ) -> Arc<CommittedWrapCache> {
+        let width = width.max(1);
+        // Relative OSC 8 targets change on /cd, without any transcript edit.
+        let cwd = if hyperlinks { cwd } else { None };
         let mut cache = self.wrap_cache.borrow_mut();
-        let hit = cache.as_ref().is_some_and(|c| {
+        if let Some(hit) = cache.as_ref().filter(|c| {
             c.width == width
                 && c.render_mode == self.render_mode
-                && c.committed_len == committed_len
+                && c.committed_len == self.committed.len()
                 && c.theme == *theme
-        });
-        let mut lines = if hit {
-            cache.as_ref().expect("checked").lines.clone()
-        } else {
-            let mut wrapped = Vec::new();
-            for cell in &self.committed {
-                wrapped.extend(self.fullscreen_cell(cell.as_ref(), width, theme, false, None));
-            }
-            *cache = Some(CommittedWrapCache {
-                width,
-                render_mode: self.render_mode,
-                committed_len,
-                theme: *theme,
-                lines: wrapped.clone(),
-            });
-            wrapped
-        };
-        drop(cache);
-        if let Some(active) = &self.active {
-            lines.extend(self.fullscreen_cell(active.as_ref(), width, theme, false, None));
+                && c.hyperlinks == hyperlinks
+                && c.hyperlink_cwd.as_deref() == cwd
+        }) {
+            return Arc::clone(hit);
         }
-        lines
+        let mut lines = Vec::new();
+        let mut offsets = Vec::with_capacity(self.committed.len() + 1);
+        offsets.push(0);
+        for cell in &self.committed {
+            lines.extend(self.fullscreen_cell(cell.as_ref(), width, theme, hyperlinks, cwd));
+            offsets.push(lines.len());
+        }
+        let wrapped = Arc::new(CommittedWrapCache {
+            width,
+            render_mode: self.render_mode,
+            committed_len: self.committed.len(),
+            theme: *theme,
+            hyperlinks,
+            hyperlink_cwd: cwd.map(Path::to_owned),
+            offsets,
+            lines,
+        });
+        *cache = Some(Arc::clone(&wrapped));
+        wrapped
+    }
+
+    pub(crate) fn fullscreen_snapshot(
+        &self,
+        width: u16,
+        theme: &Theme,
+        hyperlinks: bool,
+        cwd: Option<&Path>,
+    ) -> FullscreenLines {
+        let committed = self.committed_wrap(width, theme, hyperlinks, cwd);
+        let tail = self.active.as_ref().map_or_else(Vec::new, |cell| {
+            self.fullscreen_cell(cell.as_ref(), width.max(1), theme, hyperlinks, cwd)
+        });
+        FullscreenLines {
+            committed: Some(committed),
+            tail,
+        }
     }
 
     /// Identify a rendered transcript entry only when it contains the whole
@@ -864,44 +906,18 @@ impl Transcript {
         if start_row > end_row || end_row >= viewport_height {
             return None;
         }
-        let width = width.max(1);
-        let heights = self
-            .committed
-            .iter()
-            .map(|cell| {
-                self.fullscreen_cell(
-                    cell.as_ref(),
-                    width,
-                    theme,
-                    hyperlinks_enabled,
-                    hyperlink_cwd,
-                )
-                .len()
-            })
-            .collect::<Vec<_>>();
-        let active_height = self.active.as_ref().map_or(0, |cell| {
-            self.fullscreen_cell(
-                cell.as_ref(),
-                width,
-                theme,
-                hyperlinks_enabled,
-                hyperlink_cwd,
-            )
-            .len()
-        });
-        let total = heights.iter().sum::<usize>() + active_height;
-        let skip = viewport_start.unwrap_or_else(|| total.saturating_sub(viewport_height));
-        let absolute_start = skip + start_row;
-        let absolute_end = skip + end_row;
-        let mut first = 0;
-        for (index, height) in heights.into_iter().enumerate() {
-            let last = first + height;
-            if height > 0 && first <= absolute_start && absolute_end < last {
-                return self.request_ids.get(&index).map(String::as_str);
-            }
-            first = last;
+        let lines = self.fullscreen_snapshot(width, theme, hyperlinks_enabled, hyperlink_cwd);
+        let skip = viewport_start.unwrap_or_else(|| lines.len().saturating_sub(viewport_height));
+        let absolute_start = skip.checked_add(start_row)?;
+        let absolute_end = skip.checked_add(end_row)?;
+        let offsets = &lines.committed.as_ref()?.offsets;
+        let index = offsets
+            .partition_point(|&offset| offset <= absolute_start)
+            .checked_sub(1)?;
+        if absolute_end >= *offsets.get(index + 1)? {
+            return None;
         }
-        None
+        self.request_ids.get(&index).map(String::as_str)
     }
 
     /// Drop all transcript state: committed cells, the active cell, and the
@@ -1845,6 +1861,20 @@ mod tests {
             "/workspace/project/src/report.txt",
         )));
 
+        let moved = transcript.visible_fullscreen_lines_with_hyperlinks(
+            80,
+            &Theme::dark(),
+            true,
+            Some(Path::new("/other")),
+        );
+        let moved = moved
+            .iter()
+            .flat_map(|line| &line.spans)
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+        assert!(moved.contains(&tui_core::render::osc8::file_link("/other/src/report.txt")));
+        assert!(!moved.contains("/workspace/project"));
+
         let plain = transcript.visible_fullscreen_lines(80, &Theme::dark());
         let plain_rendered = plain
             .iter()
@@ -1853,6 +1883,36 @@ mod tests {
             .collect::<String>();
         assert!(!plain_rendered.contains("\x1b]8;;"));
         assert!(plain_rendered.contains("docs"));
+    }
+
+    #[test]
+    fn fullscreen_draw_shares_history_and_clips_across_live_boundary() {
+        let mut transcript = Transcript::new();
+        for n in 0..100 {
+            transcript.push_committed(assistant_cell(&format!("message {n}")));
+        }
+        transcript.set_active(assistant_cell("tail"));
+        let theme = Theme::dark();
+        for links in [false, true] {
+            let first = transcript.fullscreen_snapshot(80, &theme, links, None);
+            let next = transcript.fullscreen_snapshot(80, &theme, links, None);
+            assert!(Arc::ptr_eq(
+                first.committed.as_ref().unwrap(),
+                next.committed.as_ref().unwrap()
+            ));
+            let start = first.committed_lines().len() - 1;
+            let visible = next.rows(start, 2).collect::<Vec<_>>();
+            assert_eq!(
+                visible,
+                vec![&first.committed_lines()[start], &first.tail[0]]
+            );
+            assert_eq!(next.rows(next.len(), 20).count(), 0);
+            let narrower = transcript.fullscreen_snapshot(20, &theme, links, None);
+            assert!(!Arc::ptr_eq(
+                first.committed.as_ref().unwrap(),
+                narrower.committed.as_ref().unwrap()
+            ));
+        }
     }
 
     #[test]

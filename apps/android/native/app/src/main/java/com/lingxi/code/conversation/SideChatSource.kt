@@ -63,12 +63,17 @@ internal class SideChatSource(
         runCatching { submitClientCommand(ClientCommand.ListModels) }
         runCatching { submitClientCommand(ClientCommand.GetConversationControls) }
     }
-    @Synchronized
-    private fun receiveEvent(event: ClientEvent) {
-        if (event is ClientEvent.SideChatEnded) {
-            close()
-            onEnded?.invoke()
-            return
+    private suspend fun receiveEvent(event: ClientEvent) {
+        synchronized(this) {
+            if (event is ClientEvent.SideChatEnded) {
+                close()
+                onEnded?.invoke()
+                return
+            }
+            if (ended) return
+            models.value = reduceModelEvent(models.value, event)
+            if (event is ClientEvent.ConversationControlsChanged) controls.value = event.controls
+            if (event is ClientEvent.PermissionRequestResolved) ingress.resolve(event.requestId)
         }
         if (ended) return
         models.value = reduceModelEvent(models.value, event)

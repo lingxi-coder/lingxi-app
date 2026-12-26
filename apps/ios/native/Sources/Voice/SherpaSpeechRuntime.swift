@@ -1,8 +1,72 @@
 import AVFoundation
 import Foundation
 
+/// Handles are confined to one cache actor. Recognition streams, generation
+/// callbacks and cancellation always belong to the caller of withModel.
+private final class SherpaModel {
+    enum Kind { case transducer, moonshine, speech }
+    let kind: Kind
+    let handle: OpaquePointer
+
+    init(kind: Kind, directory: URL, modelID: String) throws {
+        let handle: OpaquePointer? = directory.path.withCString { path in
+            switch kind {
+            case .transducer: return LXOnlineRecognizerCreate(path)
+            case .moonshine: return LXOfflineMoonshineCreate(path)
+            case .speech: return modelID.withCString { LXSherpaTtsCreate(path, $0) }
+            }
+        }
+        guard let handle else { throw SpeechRecognitionError.Unavailable }
+        self.kind = kind
+        self.handle = handle
+    }
+
+    deinit {
+        switch kind {
+        case .transducer: LXOnlineRecognizerDestroy(handle)
+        case .moonshine: LXOfflineMoonshineDestroy(handle)
+        case .speech: LXSherpaTtsDestroy(handle)
+        }
+    }
+}
+
+enum SherpaModels {
+    private static let recognition = OfflineModelCache<SherpaModel>()
+    private static let speech = OfflineModelCache<SherpaModel>()
+
+    static func invalidate(_ modelID: String) {
+        Task {
+            switch GeneratedVoiceModelCatalog.byID(modelID)?.kind {
+            case .stt: await recognition.invalidate(modelID: modelID)
+            case .tts: await speech.invalidate(modelID: modelID)
+            case nil: break
+            }
+        }
+    }
+
+    // Keep the installation alive until native inference actually returns,
+    // even if cancelling the UI has already released its playback lease.
+    @MainActor
+    fileprivate static func withModel<Output: Sendable>(
+        kind: SherpaModel.Kind, modelID: String, directory: URL,
+        cancellation: SherpaAudioCancellationToken,
+        use: @Sendable (SherpaModel) throws -> Output
+    ) async throws -> Output {
+        let reference = VoiceModelStore.shared.retainForAudioUse(modelID)
+        defer { VoiceModelStore.shared.releaseAudioUse(reference) }
+        let cache = kind == .speech ? speech : recognition
+        return try await cache.withModel(
+            modelID: modelID, directory: directory,
+            checkCancellation: { try cancellation.check() },
+            load: { try SherpaModel(kind: kind, directory: directory, modelID: modelID) },
+            use: use
+        )
+    }
+}
+
 final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Sendable {
     private let lock = NSRecursiveLock()
+    private let cancellation = SherpaAudioCancellationToken()
     private let modelID: String
     private let modelDirectory: URL
     private let automaticEndpointAfterSilence: Duration?
@@ -86,7 +150,9 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
                 return
             }
             do {
+                guard let cancellation else { throw SpeechRecognitionError.Unavailable }
                 let text = try await Self.decode(
+                    cancellation: cancellation,
                     modelID: modelID,
                     modelDirectory: modelDirectory,
                     samples: capturedSamples,
@@ -101,6 +167,7 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
     }
 
     func cancel(with error: Error) {
+        cancellation?.cancel()
         complete(.failure(error))
     }
 
@@ -230,48 +297,38 @@ final class SherpaRecognitionOperation: VoiceRecognitionOperation, @unchecked Se
     }
 
     private static func decode(
+        cancellation: SherpaAudioCancellationToken,
         modelID: String,
         modelDirectory: URL,
         samples: [Float],
         sampleRate: Int32
     ) async throws -> String {
-        try await Task.detached(priority: .userInitiated) {
-            try Task.checkCancellation()
-            return try samples.withUnsafeBufferPointer { buffer in
+        try await SherpaModels.withModel(
+            kind: modelID.contains("zipformer") ? .transducer : .moonshine,
+            modelID: modelID, directory: modelDirectory, cancellation: cancellation
+        ) { model in
+            try samples.withUnsafeBufferPointer { buffer in
                 guard let base = buffer.baseAddress else { throw SpeechRecognitionError.NoSpeech }
                 let copied: UnsafeMutablePointer<CChar>?
-                if modelID.contains("zipformer") {
-                    let recognizer = modelDirectory.path.withCString(LXOnlineRecognizerCreate)
-                    guard let recognizer else { throw SpeechRecognitionError.Unavailable }
-                    defer { LXOnlineRecognizerDestroy(recognizer) }
-                    guard let stream = LXOnlineStreamCreate(recognizer) else {
+                if model.kind == .transducer {
+                    guard let stream = LXOnlineStreamCreate(model.handle) else {
                         throw SpeechRecognitionError.Unavailable
                     }
                     defer { LXOnlineStreamDestroy(stream) }
-                    LXOnlineStreamAccept(
-                        recognizer,
-                        stream,
-                        base,
-                        Int32(buffer.count),
-                        sampleRate
-                    )
-                    LXOnlineStreamFinish(recognizer, stream)
-                    copied = LXOnlineStreamCopyText(recognizer, stream)
+                    LXOnlineStreamAccept(model.handle, stream, base, Int32(buffer.count), sampleRate, cancellation.pointer)
+                    try cancellation.check()
+                    LXOnlineStreamFinish(model.handle, stream, cancellation.pointer)
+                    try cancellation.check()
+                    copied = LXOnlineStreamCopyText(model.handle, stream)
                 } else {
-                    copied = modelDirectory.path.withCString { directory in
-                        LXOfflineMoonshineCopyText(
-                            directory,
-                            base,
-                            Int32(buffer.count),
-                            sampleRate
-                        )
-                    }
+                    copied = LXOfflineMoonshineCopyText(model.handle, base, Int32(buffer.count), sampleRate)
                 }
                 guard let copied else { throw SpeechRecognitionError.Unavailable }
                 defer { LXFree(copied) }
+                try cancellation.check()
                 return String(cString: copied)
             }
-        }.value
+        }
     }
 }
 
@@ -292,27 +349,17 @@ enum SherpaSpeechRenderer {
             throw AudioServiceFailure.nativeFailure("unable to create Sherpa cancellation token")
         }
         return try await withTaskCancellationHandler {
-            try await Task.detached(priority: .userInitiated) {
+            try await SherpaModels.withModel(
+                kind: .speech, modelID: modelID, directory: modelDirectory, cancellation: cancellation
+            ) { model in
                 var pointer: UnsafeMutablePointer<Int16>?
                 var count: Int32 = 0
                 var sampleRate: Int32 = 0
-                let result = modelDirectory.path.withCString { directory in
-                    modelID.withCString { model in
-                        text.withCString { text in
-                            LXSherpaTtsCopyPCM16(
-                                directory,
-                                model,
-                                text,
-                                speakerID,
-                                Float(min(2, max(0.5, speed))),
-                                maximumBytes,
-                                cancellation.pointer,
-                                &pointer,
-                                &count,
-                                &sampleRate
-                            )
-                        }
-                    }
+                let result = text.withCString { text in
+                    LXSherpaTtsCopyPCM16(
+                        model.handle, text, speakerID, Float(min(2, max(0.5, speed))),
+                        maximumBytes, cancellation.pointer, &pointer, &count, &sampleRate
+                    )
                 }
                 switch result {
                 case 1:
@@ -320,6 +367,7 @@ enum SherpaSpeechRenderer {
                         throw AudioServiceFailure.synthesisFailed("Sherpa returned invalid PCM", operationStarted: false)
                     }
                     defer { LXFree(pointer) }
+                    try cancellation.check()
                     let byteCount = Int(count) * MemoryLayout<Int16>.size
                     guard UInt64(byteCount) <= maximumBytes else { throw AudioServiceFailure.mediaTooLarge }
                     return (Data(bytes: pointer, count: byteCount), UInt32(sampleRate))
@@ -330,7 +378,7 @@ enum SherpaSpeechRenderer {
                 default:
                     throw SpeechRecognitionError.Unavailable
                 }
-            }.value
+            }
         } onCancel: {
             cancellation.cancel()
         }
@@ -518,6 +566,10 @@ final class SherpaAudioCancellationToken: @unchecked Sendable {
     init?() {
         guard let pointer = LXAudioCancellationTokenCreate() else { return nil }
         self.pointer = pointer
+    }
+
+    func check() throws {
+        if LXAudioCancellationTokenIsCancelled(pointer) != 0 { throw CancellationError() }
     }
 
     func cancel() {

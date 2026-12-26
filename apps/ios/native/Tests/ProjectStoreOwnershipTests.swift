@@ -5,6 +5,102 @@ import XCTest
 
 @MainActor
 final class ProjectStoreOwnershipTests: XCTestCase {
+    func testCatalogValidationIsPerPhaseAndRechecksAfterSuspension() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = ProjectRepository(projectsRoot: root)
+        let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
+        let rows = (0..<128).map { _ in
+            ProjectSessionSummary(sessionId: UUID().uuidString.lowercased(), title: "New", messageCount: 1,
+                                  relativeTime: "Now", updatedAt: Date(), mode: .chat)
+        }
+        var checks = 0
+        store.additionalSessionEvidence = { checks += 1; return [:] }
+        store.validateCatalogRows = { [weak store] _, _ in
+            await Task.yield()
+            var changed = rows[0]
+            changed.mode = .code
+            changed.isArchived = true
+            store?.globalSessions = [changed]
+        }
+        do {
+            try await store.syncEngineSessions(projectId: nil, rows: rows)
+            XCTFail("stale catalog accepted")
+        } catch ProjectRepositoryError.conflictingSessionScope {}
+        XCTAssertEqual(checks, 2)
+        XCTAssertTrue(repository.admissionSnapshot().globalSessions.isEmpty)
+    }
+
+    func testListingChecksClaimsAndEvidenceOncePerProjection() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = ProjectRepository(projectsRoot: root)
+        let project = try repository.createInternal(name: "Code only")
+        let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
+        let projectScope = ConversationScope.project(project.id)
+        let claimed = UUID().uuidString.lowercased()
+        var claimReads = 0
+        var evidenceReads = 0
+        store.sessionScopeClaims = { claimReads += 1; return [claimed: projectScope] }
+        store.additionalSessionEvidence = { evidenceReads += 1; return [:] }
+
+        for (pass, count) in [100, 1_000, 5_000].enumerated() {
+            let rows = (0..<count).map { index in
+                ProjectSessionSummary(sessionId: "row-\(index)", title: "Session", messageCount: 1,
+                                      relativeTime: "Now", updatedAt: Date())
+            }
+            store.globalSessions = Array(rows.prefix(count / 2))
+            store.projects[0].sessions = Array(rows.suffix(count / 2))
+            let index = try XCTUnwrap(store.sessionListingIndex())
+            for (position, row) in rows.enumerated() {
+                let global = position < count / 2
+                XCTAssertEqual(index.allows(row.sessionId, in: .global), global)
+                XCTAssertEqual(index.allows(row.sessionId, in: projectScope), !global)
+            }
+            XCTAssertTrue(index.allows("sess:" + claimed.uppercased(), in: projectScope))
+            XCTAssertFalse(index.allows(claimed, in: .global))
+            XCTAssertTrue(index.allows("live-only", in: .global))
+            XCTAssertFalse(index.allows("  ", in: .global))
+            XCTAssertEqual(claimReads, pass + 1)
+            XCTAssertEqual(evidenceReads, pass + 1)
+        }
+    }
+
+    func testListingRejectsAmbiguousRowsAndRevalidatesEvidenceAndIndex() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = ProjectRepository(projectsRoot: root)
+        let project = try repository.createInternal(name: "Code only")
+        let id = UUID().uuidString.lowercased()
+        let path = "/catalog/session.jsonl"
+        _ = try repository.recordStartedSession(projectId: nil, sessionId: id, title: "Existing",
+                                                mode: .chat, authoritativeTranscriptPath: path)
+        let store = ProjectStore(repository: repository, synchronizer: ProjectWorkspaceSynchronizer(repository: repository))
+        var duplicate = try XCTUnwrap(store.globalSessions.first)
+        duplicate.sessionId = "sess:" + id.uppercased()
+        duplicate.isArchived = true
+        store.projects[0].sessions = [duplicate]
+        let index = try XCTUnwrap(store.sessionListingIndex())
+        XCTAssertFalse(index.allows(id, in: .global))
+        XCTAssertFalse(index.allows(duplicate.sessionId, in: .project(project.id)))
+        XCTAssertTrue(index.allows("unrelated", in: .global))
+        store.projects[0].sessions = []
+
+        store.sessionScopeClaims = { [id: .project(project.id)] }
+        XCTAssertNil(store.sessionListingIndex())
+        store.sessionScopeClaims = { [id: .global] }
+        store.additionalSessionEvidence = { [id: .init(scope: .global, mode: .code, transcriptPath: path)] }
+        XCTAssertNil(store.sessionListingIndex())
+        store.additionalSessionEvidence = { [id: .init(scope: .global, mode: .chat, transcriptPath: path)] }
+        XCTAssertTrue(try XCTUnwrap(store.sessionListingIndex()).allows(id, in: .global))
+        try FileManager.default.removeItem(at: root.appendingPathComponent(globalSessionIndexFileName))
+        XCTAssertNil(store.sessionListingIndex())
+        XCTAssertFalse(store.admitsSessionIdentity(id, in: .global, mode: .chat))
+    }
+
     func testWorkspaceCommitDoesNotRecreateOrReplaceAnIndexChangedDuringStaging() async throws {
         let cases = [false, true].flatMap { manifest in
             ["delete", "replace", "edit", "fifo"].flatMap { change in

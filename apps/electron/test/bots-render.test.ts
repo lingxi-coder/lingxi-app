@@ -461,6 +461,28 @@ test('deleting a memory asks in the app first and says that chats already had ke
 
 // ---- Skills ----
 
+test('skill selection mounts one page and counts the full catalog including off-page selections', () => {
+  const entries = Array.from({ length: 200 }, (_, i) => ({
+    id: 'project/' + i, name: 'shared', workspace: 'Space ' + i, source: 'project', chat: true, code: true, loaded: 0,
+    manualOnly: i === 0,
+  }));
+  const html = render(React.createElement(BotSkillSelection, {
+    catalog: { sessions: 0, incomplete: false, entries },
+    profile: { mode: 'custom', enabled: ['project/199', 'user/absent'] },
+    pending: [{ name: 'draft' }], available: [{ name: 'importable' }, { name: 'plugin', requiresPlugin: true }],
+    disabled: false, onChange: noop, refresh: noop, importButton: null,
+  }));
+  assert.equal(html.match(/<li class="bots-row"/g)?.length, 50);
+  assert.equal(html.match(/role="switch"/g)?.length, 49);
+  assert.match(html, /aria-label="draft"/);
+  assert.match(html, /aria-label="shared · Space 48"/);
+  assert.doesNotMatch(html, /aria-label="shared · Space 49"/);
+  assert.match(html, /Show more · 50 \/ 204/);
+  assert.match(html, /2 of 201 configurable skills selected/);
+  assert.match(html, /Available to add · 1/);
+  assert.doesNotMatch(html, /<button[^>]+disabled=""[^>]*>Select all<\/button>/);
+});
+
 test('partial or restarting catalogs cannot overwrite a template with an incomplete snapshot', () => {
   for (const status of [{ incomplete: true }, { incomplete: false, pending: 'applying' as const }]) {
     const html = render(React.createElement(BotSkillSelection, {

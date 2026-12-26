@@ -26,8 +26,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import com.lingxi.code.inbox.InboxController
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 private val Context.teamsDataStore: DataStore<Preferences> by preferencesDataStore(name = "teams")
@@ -98,6 +96,9 @@ internal class TeamsWorkspace(
     private val drafts = androidx.compose.runtime.mutableStateMapOf<String, ComposerDraft>()
     private val loadedDrafts = mutableSetOf<String>()
     private val editedDrafts = mutableSetOf<String>()
+    private val draftReadFailures = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
+    private val draftStorage = sharedDraftStorage(inbox)
+    private var draftAccountEpoch = 0L
     private var botEntryEpoch = 0L
     private val mutableDraftFiles = MutableStateFlow<Map<String, List<TeamDraftFile>>>(emptyMap())
     private val mutableFileRefusals = MutableStateFlow<Map<String, List<TeamFileRefusal>>>(emptyMap())
@@ -209,6 +210,8 @@ internal class TeamsWorkspace(
         currentUid = uid; startedTeam = null; persistedSelection = null; autoSelecting = false; wasRevoked = false
         endUploads()
         detachMessaging()
+        draftAccountEpoch++
+        draftReadFailures.clear()
         drafts.clear(); loadedDrafts.clear(); editedDrafts.clear(); mutableCollapsed.value = emptySet()
         mutableDraftFiles.value = emptyMap(); mutableFileRefusals.value = emptyMap()
         scope.launch(Dispatchers.IO) { openedFiles.deleteRecursively() }
@@ -254,24 +257,44 @@ internal class TeamsWorkspace(
         val key = draftKey(conversationId)
         editedDrafts.add(key)
         if (draft == ComposerDraft()) drafts.remove(key) else drafts[key] = draft
-        val value = if (draft == ComposerDraft()) null else draft.json().toString()
-        draftWrites.launch {
-            draftLock.withLock {
-                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { inbox.store.setValue(owner, "draft:$key", value) } }
-            }
+        draftReadFailures.remove(key)
+        draftStorage.submit(TeamDraftPersistence.Key(owner, key), draft)
+    }
+
+    fun draftFailure(key: String): DraftStorageFailure? {
+        val owner = currentUid ?: return null
+        return when {
+            draftStorage.failed(TeamDraftPersistence.Key(owner, key)) -> DraftStorageFailure.Write
+            draftReadFailures[key] == true -> DraftStorageFailure.Read
+            else -> null
+        }
+    }
+
+    fun retryDraft(conversationId: String, key: String) {
+        val owner = currentUid ?: return
+        if (draftKey(conversationId) != key) return
+        when (draftFailure(key)) {
+            DraftStorageFailure.Read -> restoreDraft(conversationId)
+            DraftStorageFailure.Write -> draftStorage.retry(TeamDraftPersistence.Key(owner, key))
+            null -> Unit
         }
     }
 
     private fun restoreDraft(conversationId: String) {
         val owner = currentUid ?: return
+        val epoch = draftAccountEpoch
         val key = draftKey(conversationId)
-        if (!loadedDrafts.add(key)) return
+        if (key in editedDrafts || !loadedDrafts.add(key)) return
+        draftReadFailures.remove(key)
         scope.launch {
-            val restored = runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) {
-                draftLock.withLock { inbox.store.value(owner, "draft:$key") }?.let { ComposerDraft.parse(JSONObject(it)) }
-            } }.getOrNull() ?: return@launch
-            if (currentUid != owner || key in editedDrafts) return@launch
-            drafts[key] = restored
+            val result = draftStorage.read(TeamDraftPersistence.Key(owner, key))
+            if (epoch != draftAccountEpoch || currentUid != owner || key in editedDrafts) return@launch
+            result.onSuccess { restored ->
+                if (restored != null && restored != ComposerDraft()) drafts[key] = restored
+            }.onFailure {
+                loadedDrafts.remove(key)
+                draftReadFailures[key] = true
+            }
         }
     }
 
@@ -456,8 +479,22 @@ internal class TeamsWorkspace(
     }
 
     companion object {
-        private val draftLock = Mutex()
         private val draftWrites = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private var persistence: TeamDraftPersistence? = null
+
+        @Synchronized
+        private fun sharedDraftStorage(inbox: InboxController): TeamDraftPersistence =
+            persistence ?: TeamDraftPersistence(
+                draftWrites,
+                load = { key -> withContext(Dispatchers.IO) {
+                    inbox.store.value(key.owner, "draft:${key.name}")?.let { ComposerDraft.parse(JSONObject(it)) }
+                } },
+                save = { key, draft -> withContext(Dispatchers.IO) {
+                    val value = draft.takeUnless { it == ComposerDraft() }?.json()?.toString()
+                    inbox.store.setValue(key.owner, "draft:${key.name}", value)
+                } },
+            ).also { persistence = it }
+
         /** Under the cache directory; the app's file provider shares it (`res/xml/file_paths.xml`). */
         const val TEAM_FILES_DIRECTORY = "team-files"
         const val SECTION_CHANNELS = "channels"
@@ -516,6 +553,7 @@ internal class TeamMessagingDelivery(
     private val entries = mutableMapOf<Key, Entry>()
     private val journal = TeamCommandStorage(storage)
     private var scannedUid: String? = null
+    private var scanningUid: String? = null
     private var scan: Job? = null
 
     init {
@@ -530,24 +568,31 @@ internal class TeamMessagingDelivery(
     }
 
     private fun discover(uid: String?) {
-        if (uid == scannedUid) return
+        if (uid != null && (uid == scannedUid || uid == scanningUid && scan?.isActive == true)) return
         scan?.cancel()
-        scannedUid = uid
+        scannedUid = null
+        scanningUid = uid
         if (uid == null) return
         scan = scope.launch {
-            val pending = try {
-                kotlinx.coroutines.withContext(Dispatchers.IO) { journal.pendingScopes(uid) }
-            } catch (_: java.io.IOException) {
-                scannedUid = null
-                return@launch
-            }
-            if (auth.currentUser?.uid != uid) return@launch
-            for (item in pending) {
-                val key = Key(uid, item.teamId, item.generation)
-                if (key in entries) continue
-                val entry = Entry(TeamMessagingModel(scope, storage, apiRoot, auth, db, inbox), 0)
-                entries[key] = entry
-                entry.model.startDelivery(uid, item.teamId, item.generation) { retire(key, entry) }
+            var retry: List<File>? = null
+            var delayMs = 1_000L
+            while (auth.currentUser?.uid == uid) {
+                val result = kotlinx.coroutines.withContext(Dispatchers.IO) { journal.scanPending(uid, retry) }
+                if (auth.currentUser?.uid != uid || scanningUid != uid) return@launch
+                for (item in result.pending) {
+                    val key = Key(uid, item.teamId, item.generation)
+                    if (key in entries) continue
+                    val entry = Entry(TeamMessagingModel(scope, storage, apiRoot, auth, db, inbox), 0)
+                    entries[key] = entry
+                    entry.model.startDelivery(uid, item.teamId, item.generation) { retire(key, entry) }
+                }
+                if (result.failed?.isEmpty() == true) {
+                    scannedUid = uid
+                    return@launch
+                }
+                retry = result.failed
+                kotlinx.coroutines.delay(delayMs)
+                delayMs = minOf(delayMs * 2, 60_000L)
             }
         }
     }

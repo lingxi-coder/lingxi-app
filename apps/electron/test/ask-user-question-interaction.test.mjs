@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,8 +15,6 @@ const fixtureRoot = join(electronRoot, 'test', 'fixtures');
 async function runFixture() {
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-ask-user-question-'));
   let vite;
-  let child;
-  let deadline;
   try {
     vite = await createServer({
       root: fixtureRoot,
@@ -35,22 +32,13 @@ async function runFixture() {
     const url = `http://127.0.0.1:${address.port}/ask-user-question-fixture.html?pending`;
     const userData = join(temporary, 'electron');
     mkdirSync(userData);
-    child = spawn(electronBinary, [join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
-      cwd: electronRoot,
-      env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = '';
-    let errors = '';
-    child.stdout.on('data', chunk => { output += chunk; });
-    child.stderr.on('data', chunk => { errors += chunk; });
-    deadline = setTimeout(() => child.kill('SIGTERM'), 45_000);
-    const [code, signal] = await once(child, 'close');
-    assert.equal(code, 0, `Question Electron fixture exited ${code ?? signal}\n${errors}\n${output}`);
-    console.log(output.trim());
+    const result = await runSettingsScreenProcess(electronBinary,
+      [join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
+        cwd: electronRoot, scenario: 'question-dictation', timeoutMs: 45_000,
+        env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
+      });
+    assert.deepEqual(result, { leases: 2, quotaBlocked: true, accountSwitched: true });
   } finally {
-    clearTimeout(deadline);
-    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     await vite?.close();
     rmSync(temporary, { recursive: true, force: true });
   }

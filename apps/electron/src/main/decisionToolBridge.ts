@@ -1,3 +1,4 @@
+import { ToolRequestFence } from './toolRequestFence.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 import type { DecisionInput, DecisionResult } from '../shared/decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
@@ -12,7 +13,7 @@ export interface DesktopDecisionService {
 /** One authenticated runtime connection; ordinary tool execution owns its lifetime. */
 export class DecisionToolBridge {
   private readonly pending = new Map<string, AbortController>();
-  private readonly seen = new Set<string>();
+  private readonly seen = new ToolRequestFence();
   private closed = false;
   private revision = 0;
   private advertised: boolean | undefined;
@@ -40,10 +41,10 @@ export class DecisionToolBridge {
       this.pending.get(id)?.abort();
       return;
     }
-    if (this.seen.has(id)) return;
+    const admitted = this.seen.accept(id);
+    if (admitted === 'duplicate') return;
     // Bound duplicate fencing for the lifetime of this connection. Never replay an old call.
-    if (this.seen.size >= 4096) { this.respond(id, { error: 'Decision connection request limit reached' }); return; }
-    this.seen.add(id);
+    if (admitted === 'full') { this.respond(id, { error: 'Decision connection request limit reached' }); return; }
     if (this.pending.size >= 8) { this.respond(id, { error: 'Decision service is busy' }); return; }
     if (!this.service) { this.respond(id, { error: 'Decision is unavailable on this host' }); return; }
     const service = this.service;
@@ -58,7 +59,7 @@ export class DecisionToolBridge {
         const result = await service.evaluateTool(input as DecisionInput, abort.signal, event.timeout_ms);
         if (!abort.signal.aborted) this.respond(id, { result });
       } catch (error) {
-        this.respond(id, { error: abort.signal.aborted ? 'Decision operation cancelled' : error instanceof Error ? error.message : 'Decision operation failed' });
+        if (!abort.signal.aborted) this.respond(id, { error: error instanceof Error ? error.message : 'Decision operation failed' });
       } finally {
         this.pending.delete(id);
       }

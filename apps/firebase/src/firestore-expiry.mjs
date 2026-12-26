@@ -6,7 +6,7 @@ export async function deleteExpiredSnapshots(db, query) {
   try {
     for (let page = 0; page < 20; page++) {
       const snapshot = await query.limit(100).get();
-      if (snapshot.empty) break;
+      if (snapshot.empty) return false;
       const writes = snapshot.docs.map(async doc => {
         try {
           await writer.delete(doc.ref, { lastUpdateTime: doc.updateTime });
@@ -16,6 +16,7 @@ export async function deleteExpiredSnapshots(db, query) {
       });
       await waitForWork([writer.flush(), ...writes]);
     }
+    return !(await query.limit(1).get()).empty;
   } finally {
     await writer.close();
   }

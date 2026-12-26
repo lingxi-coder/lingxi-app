@@ -1,4 +1,4 @@
-import type { TerminalEvent, TerminalSnapshot } from '../shared/terminal.js';
+import type { TerminalEvent, TerminalTab } from '../shared/terminal.js';
 
 interface Pending {
   sequence: number;
@@ -16,10 +16,17 @@ export class TerminalDelivery {
     private readonly setPaused: (paused: boolean) => void = () => {},
   ) {}
 
-  watch(snapshot: TerminalSnapshot): void {
+  watch(snapshot: TerminalTab): void {
     // Listing another tab must not discard this tab's undelivered data.
     if (this.terminals.has(snapshot.id)) return;
     this.terminals.set(snapshot.id, { sequence: snapshot.sequence, chunks: [], size: 0 });
+  }
+
+  restore(snapshot: TerminalTab): void {
+    this.watch(snapshot);
+    // A scheduled IPC frame must never merge bytes already in the requested
+    // snapshot with bytes received after it. Only refresh this terminal.
+    this.acknowledge(snapshot.id, snapshot.sequence);
   }
 
   has(id: string): boolean { return this.terminals.has(id); }

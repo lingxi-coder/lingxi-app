@@ -57,3 +57,61 @@ final class BotsSnapshotStoreTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
     }
 }
+
+extension BotsSnapshotStoreTests {
+    func testSingleHostUpdateLeavesOtherFilesIntactAcrossReopenAndEviction() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = BotsSnapshotFiles(directory: directory)
+        _ = try await files.configure(uid: "fixture", generation: 1)
+        var rows = (0..<BotsLogic.maxHosts).map { BotsSnapshot(uid: "fixture", hostID: String($0), savedAtMs: UInt64($0), bots: []) }
+        func ids() throws -> [String: UInt64] {
+            var result: [String: UInt64] = [:]
+            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+                let host = try JSONDecoder().decode(BotsSnapshot.self, from: Data(contentsOf: url)).hostID
+                let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+                result[host] = try XCTUnwrap(attributes[.systemFileNumber] as? NSNumber).uint64Value
+                XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+            }
+            return result
+        }
+        try await files.save(rows, uid: "fixture", generation: 1)
+        let before = try ids()
+        _ = try await files.configure(uid: "fixture", generation: 2)
+        try await files.save(rows, uid: "fixture", generation: 2)
+        XCTAssertEqual(try ids(), before)
+        rows[5].bots = [BotsItem(id: "changed")]
+        try await files.save(rows, uid: "fixture", generation: 2)
+        let after = try ids()
+        XCTAssertEqual(before.keys.filter { before[$0] != after[$0] }, ["5"])
+        rows.append(BotsSnapshot(uid: "fixture", hostID: "new", savedAtMs: 100, bots: []))
+        try await files.save(rows, uid: "fixture", generation: 2)
+        let evicted = try ids()
+        XCTAssertNil(evicted["0"])
+        XCTAssertNotNil(evicted["new"])
+        XCTAssertEqual(evicted.count, BotsLogic.maxHosts)
+    }
+
+    func testWriteFailureDoesNotMarkChangedHostAsPersisted() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let files = BotsSnapshotFiles(directory: directory)
+        _ = try await files.configure(uid: "fixture", generation: 1)
+        var row = BotsSnapshot(uid: "fixture", hostID: "one", savedAtMs: 10, bots: [])
+        try await files.save([row], uid: "fixture", generation: 1)
+        let contents = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(contents.first)
+        let original = try Data(contentsOf: file)
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        row.savedAtMs = 20
+        do {
+            try await files.save([row], uid: "fixture", generation: 1)
+            XCTFail("Writing a snapshot over a directory must fail")
+        } catch {}
+        try FileManager.default.removeItem(at: file)
+        try original.write(to: file)
+        try await files.save([row], uid: "fixture", generation: 1)
+        XCTAssertEqual(try JSONDecoder().decode(BotsSnapshot.self, from: Data(contentsOf: file)), row)
+    }
+}

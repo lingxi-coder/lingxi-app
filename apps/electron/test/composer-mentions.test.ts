@@ -23,6 +23,14 @@ test('mention catalog uses installed, enabled plugins and discovered skills, nev
   assert.deepEqual(mentionCatalog({ pluginCatalog: '{"installed":[null,2,{}]}' }), []);
 });
 
+test('skill descriptions use the first exact directory in discovery order', () => {
+  const skills = Array.from({ length: 1000 }, (_, i) => ({ name: 'review', source_dir: '/s/' + i }));
+  const metadata = skills.map(skill => ({ directory: skill.source_dir, whenToUse: 'Run ' + skill.source_dir })).reverse();
+  const result = mentionCatalog({ skills: [...skills, { name: 'missing', source_dir: '/missing' }],
+    skillCatalog: JSON.stringify({ entries: [...metadata, { directory: '/s/1', description: 'later' }] }) });
+  assert.deepEqual(result.map(entry => entry.description), [...skills.map(skill => 'Run ' + skill.source_dir), '/missing']);
+});
+
 test('empty @ opens grouped actions and references; searching and file drilldown preserve distinct identities', () => {
   const input = { query: '', filesOnly: false, files: ['src/main.ts', 'src/'], catalog: mentionCatalog({ skills: [{ name: 'review', source_dir: '/a' }, { name: 'review', source_dir: '/b' }] }), running: false, planActive: false, goalAvailable: true };
   assert.deepEqual(mentionMenuEntries(input).map((entry) => entry.group), ['Add', 'Add', 'Add', 'Add', 'Skills', 'Skills']);

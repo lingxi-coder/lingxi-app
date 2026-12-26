@@ -20,10 +20,56 @@ data class ProviderAudioCapability(
     val profileId: String?, val providerId: String?, val modelId: String?,
     val modelIds: List<String?> = emptyList(),
     val voices: List<ProviderAudioVoice> = emptyList(),
-)
+    val accountIssue: AudioAccountIssue? = null,
+    internal val accountScope: String? = null,
+    internal val sessionId: String? = null,
+    internal val sessionAccountScope: String? = null,
+) {
+    val available: Boolean get() = supported && readiness == "ready" && accountIssue == null
+}
+
+// Keep provider messages, account identifiers and backend details out of UI errors.
+enum class AudioAccountIssue(val message: String) {
+    Quota("Audio account quota exhausted. Select another account in audio settings."),
+    RateLimited("Audio account rate limited. Try again later."),
+    Authentication("Audio account authentication required. Check provider settings."),
+    Unavailable("Audio account unavailable. Check provider settings.");
+
+    companion object {
+        fun fromCode(code: String?): AudioAccountIssue? = when (code) {
+            "quota_exhausted", "insufficient_quota", "quota_exceeded" -> Quota
+            "rate_limited", "rate_limit_exceeded" -> RateLimited
+            "needs_auth", "authentication", "authentication_failed", "access_denied" -> Authentication
+            "accounts_unavailable", "all_accounts_unavailable", "storage_unavailable" -> Unavailable
+            else -> null
+        }
+
+        fun fromError(error: JSONObject, selectedAccountId: String? = null): AudioAccountIssue? {
+            val code = error.optString("reasonCode")
+            fromCode(code)?.takeUnless { it == Unavailable }?.let { return it }
+            val failures = error.optJSONArray("accounts")
+            if (failures != null && failures.length() > 0) {
+                val rows = (0 until failures.length()).map { failures.optJSONObject(it) }
+                val matching = if (selectedAccountId == null) rows else rows.filter { it?.optString("accountId") == selectedAccountId }
+                if (matching.isEmpty()) return Unavailable
+                return matching.map { fromCode(it?.optString("reasonCode")) ?: Unavailable }
+                    .distinct().singleOrNull() ?: Unavailable
+            }
+            if (code.isNotEmpty() && !error.isNull("reasonCode")) return fromCode(code) ?: Unavailable
+            fromCode(error.optString("kind"))?.let { return it }
+            val legacy = error.optString("message").lowercase(java.util.Locale.ROOT)
+            return when {
+                listOf("insufficient_quota", "quota_exhausted", "quota exceeded", "quota exhausted", "out of quota").any(legacy::contains) -> Quota
+                "429" in legacy || "rate limit" in legacy -> RateLimited
+                "authentication" in legacy || "401" in legacy -> Authentication
+                else -> null
+            }
+        }
+    }
+}
 
 internal val ProviderAudioCapability.readyForAutomatic: Boolean
-    get() = supported && readiness == "ready" && !profileId.isNullOrBlank() && modelId in modelIds
+    get() = available && !profileId.isNullOrBlank() && modelId in modelIds
 
 // Manual cloud fields are retained in settings when the user switches back to Automatic.
 internal fun AudioConfigurationV4.forProviderProbe(kind: String): AudioConfigurationV4 = when {
@@ -36,7 +82,7 @@ internal fun AudioConfigurationV4.forProviderProbe(kind: String): AudioConfigura
 
 data class ProviderAudioVoice(val selection: AudioVoiceSelection, val label: String)
 
-data class ProviderAudioProfileOption(val profileId: String, val label: String, val capability: ProviderAudioCapability)
+data class ProviderAudioProfileOption(val profileId: String, val label: String)
 
 /** SDK transport seam: native Kotlin never implements provider protocols or reads API keys. */
 internal interface ProviderAudioBridge {
@@ -70,7 +116,7 @@ internal object AndroidAudioSessionContext {
     fun isReserved(owner: AudioOwnerKey): Boolean = bindings.isReserved(owner)
     fun engineFor(owner: AudioOwnerKey): MobileEngineHandle? = bindings.engineFor(owner)
     fun detach(handle: MobileEngineHandle) = bindings.detach(handle)
-    suspend fun snapshot(owner: AudioOwnerKey, handle: MobileEngineHandle? = engineFor(owner)): JSONObject? {
+    suspend fun snapshot(owner: AudioOwnerKey, handle: MobileEngineHandle? = engineFor(owner)): ProviderAudioSessionSnapshot? {
         val current = handle ?: return null
         if (bindings.engineFor(owner) !== current) return null
         val json = JSONObject(current.audioSessionContext())
@@ -78,7 +124,7 @@ internal object AndroidAudioSessionContext {
         if (owner.kind == AudioOwnerKey.Kind.Session && json.optString("sessionId") != owner.id) return null
         return bindings.context(owner, current, json)
     }
-    fun record(owner: AudioOwnerKey, handle: MobileEngineHandle, session: JSONObject, profileId: String?, accountScope: String?) =
+    fun record(owner: AudioOwnerKey, handle: MobileEngineHandle, session: ProviderAudioSessionSnapshot, profileId: String?, accountScope: String?) =
         bindings.record(owner, handle, session, profileId, accountScope)
 }
 
@@ -86,7 +132,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
     private val appContext = context.applicationContext
     private data class Host(val profiles: String, val region: String, val accountHome: String, val handle: com.lingxi.code.bindings.android.AndroidAudioProviderHost)
     @Volatile private var cached: Host? = null
-    private data class Operation(val host: Host, val json: String, val engine: MobileEngineHandle?, val session: JSONObject?, val followsSession: Boolean)
+    private data class Operation(val host: Host, val json: String, val engine: MobileEngineHandle?, val session: ProviderAudioSessionSnapshot?, val followsSession: Boolean)
     private val operations = java.util.concurrent.ConcurrentHashMap<String, Operation>()
 
     private fun host(sessionRegion: String?): Host {
@@ -106,7 +152,8 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
 
     override suspend fun capabilities(request: DeviceAudioRequest, configuration: AudioConfigurationV4, kind: String): ProviderAudioCapability {
         val engine = AndroidAudioSessionContext.engineFor(request.owner)
-        val session = AndroidAudioSessionContext.snapshot(request.owner, engine)
+        val snapshot = AndroidAudioSessionContext.snapshot(request.owner, engine)
+        val session = snapshot?.value
         val cloud = when (kind) {
             "recognition" -> configuration.recognition.cloud
             "speech" -> configuration.speech.cloud
@@ -116,15 +163,18 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
                 (kind == "realtime" && AndroidAudioSessionContext.isReserved(request.owner)))) {
             throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "The conversation audio owner is not ready.")
         }
-        val selectedHost = if (session != null && engine != null && (cloud.binding == "follow_session" || kind == "realtime")) {
+        val sessionPreview = session != null && engine != null && (cloud.binding == "follow_session" || kind == "realtime")
+        val selectedHost = if (sessionPreview) {
             // Clone the actual runtime SDK for every admission so profile edits cannot leave a stale host cache.
             Host("session:${session.getString("sessionId")}", session.optionalString("region").orEmpty(), "",
                 buildAndroidSessionAudioProviderHost(engine))
         } else host(session?.optionalString("region"))
-        val operation = Operation(selectedHost, providerAudioRequestJson(request, configuration, kind, session), engine, session, cloud.binding == "follow_session" || kind == "realtime")
+        val operation = Operation(selectedHost, providerAudioRequestJson(request, configuration, kind, session), engine, snapshot, cloud.binding == "follow_session")
         operations[request.identity.id] = operation
-        val response = JSONObject(operation.host.handle.capabilities(operation.json))
-        response.throwIfError()
+        val preview = if (sessionPreview) sessionPreviewRequest(operation.json,
+            com.lingxi.code.project.MobileUserStorage.directories(appContext).configHome) else operation.json
+        val response = JSONObject(operation.host.handle.capabilities(preview))
+        response.throwIfError(operation.json)
         val rawVoice = when (val input = request.operation) {
             is DeviceAudioOperation.Speak -> input.voice
             is DeviceAudioOperation.Synthesize -> input.voice
@@ -132,7 +182,10 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         }
         val scopedVoice = if (rawVoice != null) com.lingxi.code.voice.parseExplicitVoiceSelection(rawVoice)
             else if (kind == "realtime") configuration.conversation.voice else if (kind == "speech" && configuration.speech.source == AudioSource.PROVIDER) configuration.speech.voice else null
-        val capability = parseProviderAudioCapability(response)
+        val capability = parseProviderAudioCapability(response).copy(
+            sessionId = session?.optionalString("sessionId"),
+            sessionAccountScope = session?.optionalString("accountScope"),
+        )
         if (cloud.binding == "follow_session" && capability.profileId != session?.optString("profileId")) {
             throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "The current session audio profile is unavailable.")
         }
@@ -140,10 +193,20 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
             return capability.copy(readiness = "needs_configuration",
                 reason = "The selected voice belongs to another audio model. Select the current model's voice in audio settings.")
         }
-        if (kind != "realtime" && capability.readyForAutomatic && cloud.modelId == null && capability.modelId != null) {
-            val pinned = JSONObject(operation.json)
-            pinned.getJSONObject("cloud").put("modelId", capability.modelId)
-            operations.replace(request.identity.id, operation, operation.copy(json = pinned.toString()))
+        if (capability.available) {
+            val exact = cloud.binding == "explicit_profile" && cloud.profileId?.startsWith("account.") == true
+            val pinModel = kind != "realtime" && capability.readyForAutomatic && cloud.modelId == null && capability.modelId != null
+            if (exact || pinModel) {
+                val pinned = JSONObject(operation.json)
+                if (pinModel) pinned.getJSONObject("cloud").put("modelId", capability.modelId)
+                if (exact) {
+                    if (capability.profileId != cloud.profileId || capability.accountScope.isNullOrBlank()) {
+                        return capability.copy(accountIssue = AudioAccountIssue.Unavailable)
+                    }
+                    pinned.put("expectedAccountScope", capability.accountScope)
+                }
+                operations.replace(request.identity.id, operation, operation.copy(json = pinned.toString()))
+            }
         }
         return capability
     }
@@ -153,7 +216,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val active = operation.host.handle
         return try {
             val reply = JSONObject(active.transcribe(operation.json, capture.bytes, capture.mimeType))
-            reply.throwIfError()
+            reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
             AndroidAudioUsageJournal.record(request.identity.id, "recognition", reply)
             SttResult.Ok(reply.getString("text"), reply.optionalString("language"), null)
@@ -168,7 +231,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val active = operation.host.handle
         return try {
             val reply = JSONObject(active.synthesize(operation.json, text))
-            reply.throwIfError()
+            reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
             AndroidAudioUsageJournal.record(request.identity.id, "speech", reply)
             val encoded = reply.getString("pcmBase64")
@@ -194,14 +257,19 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
     override suspend fun openRealtime(request: DeviceAudioRequest, configuration: AudioConfigurationV4, onEvent: suspend (String) -> Unit): ProviderRealtimeSession {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Realtime audio was not admitted.")
         val engine = operation.engine ?: throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Open a current Agent session before starting realtime conversation.")
-        val session = com.lingxi.code.bindings.android.startAndroidRealtimeAudio(engine, operation.host.handle,
-            operation.json, object : com.lingxi.code.bindings.android.AndroidRealtimeAudioListener {
-                override suspend fun onEvent(eventJson: String) {
-                    val event = JSONObject(eventJson)
-                    if (event.optString("type") == "session_ready") recordAccountBinding(request.owner, operation, event)
-                    onEvent(eventJson)
-                }
-            })
+        val session = try {
+            com.lingxi.code.bindings.android.startAndroidRealtimeAudio(engine, operation.host.handle,
+                operation.json, object : com.lingxi.code.bindings.android.AndroidRealtimeAudioListener {
+                    override suspend fun onEvent(eventJson: String) {
+                        val event = JSONObject(eventJson)
+                        if (event.optString("type") == "session_ready") recordAccountBinding(request.owner, operation, event)
+                        onEvent(eventJson)
+                    }
+                })
+        } catch (failure: com.lingxi.code.bindings.runtime.MobileEngineException.Internal) {
+            runCatching { JSONObject(failure.v1) }.getOrNull()?.throwIfError(operation.json)
+            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Realtime conversation failed.")
+        }
         val commands = Mutex()
         return object : ProviderRealtimeSession {
             override suspend fun sendAudio(pcm: ByteArray) = commands.withLock { session.sendAudio(pcm) }
@@ -213,6 +281,11 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         }
     }
 }
+
+// The native app supplies the only accepted directory. Keep this transient
+// field out of operation.json, the exact input to the provider transport.
+internal fun sessionPreviewRequest(request: String, nativeHome: String): String =
+    JSONObject(request).put("previewAccountHome", nativeHome).toString()
 
 internal fun parseProviderAudioCapability(response: JSONObject): ProviderAudioCapability {
     try {
@@ -241,7 +314,9 @@ internal fun parseProviderAudioCapability(response: JSONObject): ProviderAudioCa
             }
         }
         return ProviderAudioCapability(supported, readiness, response.capabilityString("reason"), profileId,
-            response.capabilityString("providerId"), response.capabilityString("modelId"), modelIds, voices)
+            response.capabilityString("providerId"), response.capabilityString("modelId"), modelIds, voices,
+            response.capabilityString("accountIssue")?.let { AudioAccountIssue.fromCode(it) ?: AudioAccountIssue.Unavailable },
+            response.capabilityString("accountScope"))
     } catch (error: org.json.JSONException) {
         throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest,
             "Provider audio capabilities require the current model and voice object format.")
@@ -301,8 +376,22 @@ internal fun providerAudioRequestJson(request: DeviceAudioRequest, config: Audio
 }
 
 private fun JSONObject.optionalString(key: String): String? = if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
-private fun JSONObject.throwIfError() {
-    val error = optJSONObject("error") ?: return
+internal fun JSONObject.throwIfError(requestJson: String? = null) {
+    val error = optJSONObject("error") ?: (opt("error") as? String)?.let { JSONObject().put("message", it) } ?: return
+    val request = requestJson?.let { JSONObject(it) }
+    val cloud = request?.optJSONObject("cloud")
+    val selected = if (cloud?.optString("binding") == "explicit_profile") {
+        cloud.optionalString("profileId")?.takeIf { it.startsWith("account.") }?.removePrefix("account.")
+    } else {
+        request?.optJSONObject("session")?.optionalString("accountScope")?.let { scope ->
+            runCatching { JSONObject(scope).optionalString("account_id") }.getOrNull()
+        }
+    }
+    if (error.optString("kind") !in setOf("cancelled", "timeout")) {
+        AudioAccountIssue.fromError(error, selected)?.let {
+            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, it.message)
+        }
+    }
     throw AudioOperationException(when (error.optString("kind")) {
         "unsupported" -> DeviceAudioErrorKind.Unsupported
         "cancelled" -> DeviceAudioErrorKind.Cancelled
@@ -310,5 +399,5 @@ private fun JSONObject.throwIfError() {
         "invalid_request" -> DeviceAudioErrorKind.InvalidRequest
         "media_too_large" -> DeviceAudioErrorKind.MediaTooLarge
         else -> DeviceAudioErrorKind.Unavailable
-    }, error.optString("message", "Provider audio failed. Open audio and provider settings to recover."))
+    }, "Provider audio failed. Open audio and provider settings to recover.")
 }

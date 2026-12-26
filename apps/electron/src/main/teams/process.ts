@@ -110,6 +110,24 @@ export const LOCAL_APPS_OFFERED = 16;
 export const DELEGATES_OFFERED = 20;
 export const DELEGATION_REQUEST_BYTES = 2000;
 export class TeamHostFailure extends Error { constructor(readonly code: string) { super('TEAM_HOST_FAILED'); } }
+
+// A handler can also be called directly by another host runner. Keep the check
+// inside it and mark which authorizer it runs, never a previous check's result.
+const frameAuthorizer = Symbol('frameAuthorizer');
+type Authorize = () => Promise<void>;
+type FrameHandler<T, R> = ((input: T) => Promise<R>) & { [frameAuthorizer]?: Authorize };
+export function authorizedHostFrame<T, R>(authorize: Authorize, handle: (input: T) => Promise<R>): FrameHandler<T, R> {
+  return Object.assign(async (input: T) => {
+    await authorize();
+    return handle(input);
+  }, { [frameAuthorizer]: authorize });
+}
+
+async function dispatchHostFrame<T, R>(authorize: Authorize | undefined, handler: FrameHandler<T, R>, input: T) {
+  if (authorize && handler[frameAuthorizer] !== authorize) await authorize();
+  return handler(input);
+}
+
 export interface TeamHostProcessOptions {
   executable: string; home: string; tmp: string; bootstrap: TeamHostBootstrap; signal: AbortSignal;
   assertCurrent(): void;
@@ -327,13 +345,16 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
           if (value.type === 'provider_account_refresh') {
             if (!options.accountCredentials || !options.bootstrap.credentials || typeof value.account_id !== 'string' || !/^[a-f0-9-]{36}$/.test(value.account_id)
               || !Number.isSafeInteger(value.identity_generation) || !Number.isSafeInteger(value.credential_revision) || (value.identity_generation as number) < 1 || (value.credential_revision as number) < 0) throw new Error('TEAM_HOST_PROTOCOL');
-            await options.authorize?.(); const accounts = await options.accountCredentials({ accountId: value.account_id, identityGeneration: value.identity_generation as number, credentialRevision: value.credential_revision as number });
+            const accounts = await dispatchHostFrame(options.authorize, options.accountCredentials, {
+              accountId: value.account_id, identityGeneration: value.identity_generation as number, credentialRevision: value.credential_revision as number,
+            });
             send({ version: 3, type: 'provider_accounts_updated', id: value.id, credentials: providerAccountEnvelope(accounts, options.bootstrap.credentials.provider_account_profiles) });
           } else if (value.type === 'read_chat') {
             if (!options.readChat || !object(value.query)) throw new Error('TEAM_HOST_PROTOCOL');
             const q = value.query;
             if (q.kind === 'before') exact(q, ['kind', 'before_seq', 'limit']); else if (q.kind === 'range') exact(q, ['kind', 'from_seq_exclusive', 'to_seq_inclusive']); else if (q.kind === 'by_id') exact(q, ['kind', 'message_id']); else throw new Error('TEAM_HOST_PROTOCOL');
-            await options.authorize?.(); const reference = await options.readChat(q as unknown as TeamChatQuery); send({ version: 3, type: 'chat_read', id: value.id, reference });
+            const reference = await dispatchHostFrame(options.authorize, options.readChat, q as unknown as TeamChatQuery);
+            send({ version: 3, type: 'chat_read', id: value.id, reference });
           } else if (value.type === 'operation') {
             const { tool, arguments: args, logicalStepId: step, approvalRef: approval } = value;
             const { taskId, sharedList, sharedData } = options.bootstrap;

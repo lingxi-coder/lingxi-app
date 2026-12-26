@@ -11,6 +11,7 @@
  * lookback, and the instructions tell the model this.
  */
 
+import { chunk, deliveryParts, watchDiscord } from '../delivery.mjs'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
@@ -346,31 +347,6 @@ function checkApprovals(): void {
 
 if (!STATIC) setInterval(checkApprovals, 5000).unref()
 
-// Discord caps messages at 2000 chars (hard limit — larger sends reject).
-// Split long replies, preferring paragraph boundaries when chunkMode is
-// 'newline'.
-
-function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
-  if (text.length <= limit) return [text]
-  const out: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = limit
-    if (mode === 'newline') {
-      // Prefer the last double-newline (paragraph), then single newline,
-      // then space. Fall back to hard cut.
-      const para = rest.lastIndexOf('\n\n', limit)
-      const line = rest.lastIndexOf('\n', limit)
-      const space = rest.lastIndexOf(' ', limit)
-      cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
-    }
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) out.push(rest)
-  return out
-}
-
 async function fetchTextChannel(id: string) {
   const ch = await client.channels.fetch(id)
   if (!ch || !ch.isTextBased()) {
@@ -533,7 +509,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }))
 
-mcp.setRequestHandler(CallToolRequestSchema, async req => {
+mcp.setRequestHandler(CallToolRequestSchema, async (req, { signal }) => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
   try {
     switch (req.params.name) {
@@ -563,13 +539,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const sentIds: string[] = []
 
         try {
-          for (let i = 0; i < chunks.length; i++) {
+          for (const [i, part] of deliveryParts(chunks, signal)) {
             const shouldReplyTo =
               reply_to != null &&
               replyMode !== 'off' &&
               (replyMode === 'all' || i === 0)
             const sent = await ch.send({
-              content: chunks[i],
+              content: part,
               allowedMentions: { parse: [], repliedUser: false },
               ...(i === 0 && files.length > 0 ? { files } : {}),
               ...(shouldReplyTo
@@ -828,9 +804,7 @@ async function handleInbound(msg: Message): Promise<void> {
 }
 
 const gatewayState = (state:string) => void mcp.notification({method:'notifications/lingxi/im_status',params:{state}})
-client.on('shardDisconnect',()=>gatewayState('retrying'))
-client.on('shardResume',()=>gatewayState('connected'))
-client.on('shardReady',()=>gatewayState('connected'))
+watchDiscord(client, gatewayState, () => process.exit(1))
 client.once('ready', c => {
   gatewayState('connected')
   process.stderr.write(`discord channel: gateway connected as ${c.user.tag}\n`)

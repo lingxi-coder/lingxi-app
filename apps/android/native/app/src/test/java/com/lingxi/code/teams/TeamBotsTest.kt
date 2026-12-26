@@ -273,6 +273,20 @@ class TeamBotsTest {
         assertTrue(long.tooLong); assertFalse(long.valid)
         assertEquals("""{"title":"Plan","body":"Two"}""", TeamDocumentDraft(" Plan ", "Two").json().toString())
     }
+    @Test fun documentSizeTracksUtf8BoundariesAcrossEdits() {
+        val limit = TeamExecutionContract.DOCUMENT_BYTES
+        for (unit in listOf("a", "中", "🙂", "é中a🙂")) {
+            val bytes = unit.toByteArray().size
+            val exact = unit.repeat(limit / bytes) + "a".repeat(limit % bytes)
+            val draft = TeamDocumentDraft("Plan", exact)
+            assertFalse(draft.tooLong)
+            assertTrue(draft.valid)
+            val longer = draft.copy(body = exact + "a")
+            assertTrue(longer.tooLong)
+            assertFalse(longer.valid)
+            assertTrue(longer.copy(body = exact.dropLast(1)).valid)
+        }
+    }
     @Test fun aRepeatedDocumentSaveKeepsItsOperationAndAnyOtherEditGetsANewOne() {
         var made = 0
         val id = { made += 1; "operation_000$made" }

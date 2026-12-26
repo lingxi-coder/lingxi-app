@@ -11,9 +11,10 @@ import { InboxStore } from '../src/inbox-store.mjs';
 import { InboxDelivery } from '../src/inbox-delivery.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { InboxJobs, inboxBootstrapID } from '../src/inbox-jobs.mjs';
+import { traceReads } from './transaction-reads.mjs';
 import { recoverInboxWork } from '../src/inbox-recovery.mjs';
 import { shard } from '../src/inbox-model.mjs';
-import { notificationExpiry, notificationId } from '../src/notifications.mjs';
+import { expirePendingNotifications, notificationExpiry, notificationId } from '../src/notifications.mjs';
 import { purgeLegacyNotifications } from '../scripts/purge-legacy-notifications.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 90000 };
@@ -148,6 +149,62 @@ test('recovery restarts expired fold leases and missed bootstrap events without 
   assert.equal((await db.collection('users/me/inboxNotices').get()).size, 0);
   assert.equal((await db.collection('users/me/notificationReceipts').get()).size, 0);
   assert.equal((await db.collection('users/me/inboxDeliveryKeys').get()).size, 0);
+});
+
+test('bootstrap pages only outstanding tasks across source paths and rechecks current membership', options, async () => {
+  await seed(1, false);
+  const batch = db.batch();
+  const states = ['waiting', 'failed', 'authorization_required', 'needs_reconciliation', 'interrupted'];
+  const kinds = ['services', 'teams'];
+  const expected = [team];
+  const maintainer = { uid: 'me', generation: 1 }, sharedBotId = 'bot_bootstrap';
+  batch.update(db.doc(thread), { participants: ['user:me', 'user:peer', 'shared_bot:' + sharedBotId] });
+  batch.set(db.doc(team + '/sharedBots/' + sharedBotId), {
+    identity: { schemaVersion: 1, sharedBotId, teamId: tid, maintainer, revision: 1, state: 'published',
+      usePolicy: { mode: 'all' }, activeDeploymentId: 'deployment_bootstrap' }, grants: []
+  });
+  batch.set(db.doc(team + '/tasks/task_same_name'), {
+    requester: maintainer, maintainer, sharedBotId, botRevision: 1, taskId: 'task_same_name', conversationId: cid,
+    messageSeq: 1, messageId: 'message_0001', changeId: 'change_0001', state: 'failed', finishedAt: now, createdAt: now
+  });
+  for (let i = 0; i < 116; i++) {
+    const candidate = i % 7 === 0, path = kinds[i % 2] + '/source_' + String(i).padStart(3, '0');
+    if (candidate) expected.push(path);
+    batch.set(db.doc(path + '/tasks/task_same_name'), {
+      requester: { uid: 'me', generation: 7 }, conversationId: 'chat_1',
+      state: candidate ? states[i % states.length] : 'completed', payload: 'ignored'
+    });
+  }
+  await batch.commit();
+  const job = db.doc('users/me/inboxJobs/' + inboxBootstrapID);
+  await job.create({ state: 'queued', phase: 'tasks' });
+  const queue = [], reads = [], memberReads = [];
+  const measured = {
+    collection: path => db.collection(path),
+    collectionGroup: path => db.collectionGroup(path),
+    doc: path => db.doc(path),
+    runTransaction: callback => db.runTransaction(tx => {
+      const getAll = tx.getAll.bind(tx);
+      tx.getAll = (...refs) => {
+        memberReads.push(...refs.filter(r => r.path === team + '/members/me'));
+        reads.push(...refs.map(r => r.path).filter(path => /^(teams|services)\/[^/]+$/u.test(path)));
+        return getAll(...refs);
+      };
+      return callback(tx);
+    })
+  };
+  const jobs = new InboxJobs(new InboxStore(measured, () => now), null, async task => queue.push(task));
+  const task = { type: 'bootstrap', uid: 'me', jobId: inboxBootstrapID };
+  await jobs.run(task);
+  assert.equal(queue.length, 1);
+  assert.equal((await job.get()).data().after, expected.sort()[15] + '/tasks/task_same_name');
+  await jobs.run(queue.shift());
+  await jobs.run(task);
+  assert.equal(queue.length, 0);
+  assert.deepEqual((await job.get()).data(), { state: 'done' });
+  assert.deepEqual(reads.sort(), expected);
+  assert.equal(memberReads.length, 1, 'requester and maintainer share one transaction read');
+  assert.deepEqual((await notices()).map(item => item.kind), ['failure']);
 });
 
 test('source recovery discovers both old heads and new receipts without a trigger or fold lease', options, async () => {
@@ -513,7 +570,7 @@ test('rapid channel rejoin fences history, direct lookup, and old exact observat
   assert.equal(await unseen(), 1);
 });
 
-test('exact Bot message observations are durable before projection and leave the pending decision unchanged', options, async () => {
+test('exact Bot message observations are durable before projection and leave the pending decision unchanged', options, async t => {
   const botId = 'bot_notice', taskId = 'task_notice', waitId = 'wait_for_approval';
   const maintainer = { uid: 'peer', generation: 1 }, requester = { uid: 'me', generation: 1 };
   await seed(3, false, i => i === 1 ? {} : {
@@ -535,11 +592,22 @@ test('exact Bot message observations are durable before projection and leave the
     if (payload.type === 'notificationSourcePrune' && !maintenance.has(id)) maintenance.set(id, payload);
   });
   const job = { type: 'task', uid: 'me', ref: { ...ref, generation: 1 }, taskId };
+  const attempts = traceReads(t, db);
+  const checkTaskReads = () => {
+    const projections = attempts.splice(0).filter(paths => paths.includes(task.path));
+    assert.ok(projections.length);
+    for (const paths of projections) {
+      for (const path of [team + '/members/me', thread, thread + '/messages/message_0001']) {
+        assert.equal(paths.filter(p => p === path).length, 1, path);
+      }
+    }
+  };
   assert.deepEqual((await store.execute('me', observed('message_0003'))).seen, []);
   const [confirmed] = (await store.execute('me', observed('message_0002'))).seen;
   assert.equal(confirmed.seenAt, now);
   assert.equal((await db.collection('users/me/inboxNotices').get()).size, 0);
   await runner.run(job);
+  checkTaskReads();
   const [pending] = await notices();
   assert.equal(pending.id, confirmed.id);
   assert.equal(pending.seenAt, confirmed.seenAt);
@@ -551,6 +619,7 @@ test('exact Bot message observations are durable before projection and leave the
   await wait.update({ state: 'resolved', decision: 'approve' });
   await task.update({ state: 'completed', replyId: 'message_0003', deliveredAt: now });
   await runner.run(job);
+  checkTaskReads();
   const history = await notices();
   assert.equal(history.find(item => item.id === confirmed.id).result, 'approved');
   const completion = history.find(item => item.kind === 'completion');
@@ -560,7 +629,26 @@ test('exact Bot message observations are durable before projection and leave the
   assert.equal(await unseen(), 0);
   await task.update({ state: 'failed', replyId: null, epoch: 2, finishedAt: now });
   await runner.run(job);
+  checkTaskReads();
   assert.equal(await unseen(), 1);
+  const [failure] = (await notices()).filter(item => item.kind === 'failure');
+  now += 16_000;
+  let sends = 0;
+  const delivery = new InboxDelivery({
+    db, clock: () => now, enqueue: async () => {}, messaging: { send: async () => sends++ },
+    pushStore: { device: deviceId => ({ async get() {
+      if (deviceId === 'second') await db.doc(team + '/members/me').update({ generation: 2 });
+      return { data: () => ({ uid: 'me', platform: 'android', revision: 1, notificationsEnabled: true,
+        fcmInstallationId: deviceId, expiresAt: now + 60_000 }) };
+    } }) }
+  });
+  attempts.length = 0;
+  await delivery.deliver({ uid: 'me', id: failure.id, deviceId: 'first', revision: 1 });
+  assert.equal(attempts.filter(paths => paths.includes(task.path)).length, 2);
+  checkTaskReads();
+  await delivery.deliver({ uid: 'me', id: failure.id, deviceId: 'second', revision: 1 });
+  assert.equal(sends, 1, 'a fresh delivery check sees the changed generation after the claim');
+  await db.doc(team + '/members/me').update({ generation: 1 });
   await bot.update({ 'identity.state': 'paused', 'identity.revision': 2 });
   assert.deepEqual(await notices(), []);
   await runner.run({ type: 'botNotificationPolicy', kind: 'team', sourceId: tid, botId, eventId: 'pause-bot' });
@@ -2375,6 +2463,16 @@ test('revocation cleanup paginates independently of source access checks', optio
   const queued = [],
     enqueue = async p => queued.push(p),
     paged = new InboxStore(db, () => now, enqueue);
+  const active = new Set(), fold = paged.fold.bind(paged);
+  let peak = 0;
+  paged.fold = async (uid, ref) => {
+    const index = shard([ref.kind, ref.sourceId, ref.conversationId].join(':'));
+    assert.equal(active.has(index), false, 'each signal shard is written by one worker at a time');
+    active.add(index);
+    peak = Math.max(peak, active.size);
+    try { return await fold(uid, ref); }
+    finally { active.delete(index); }
+  };
   const p = {
     action: 'assistantSource',
     sourceId: 'purge',
@@ -2408,7 +2506,30 @@ test('revocation cleanup paginates independently of source access checks', optio
   const runner = new InboxJobs(paged, null, enqueue);
   while (queued.length) await runner.run(queued.shift());
   assert.equal((await db.collection('users/me/inbox').get()).size, 0);
+  assert.ok(peak > 1 && peak <= 6);
 });
+test('Private chat batches skip pages of unrelated unread rows and exclude friend Bot chats', options, async () => {
+  const privateChat = await seedPrivateChat(1);
+  const inbox = db.collection('users/me/inbox');
+  const batch = db.batch();
+  batch.update(inbox.doc(privateChat.key), { conversationKind: FieldValue.delete() });
+  for (let i = 0; i < 101; i++) {
+    batch.set(inbox.doc('a' + i), { category: 'team', isUnread: true });
+  }
+  batch.set(inbox.doc('bot'), { category: 'friend', isUnread: true,
+    ref: { kind: 'team', conversationId: 'other_chat' }, conversationKind: 'bot_dm' });
+  await batch.commit();
+  const start = { action: 'markAllReadSnapshot', category: 'messages', operationId: 'private-snapshot', requestedAt: now };
+  await store.execute('me', start);
+  const queue = [];
+  await new InboxJobs(store, null, async task => queue.push(task)).run({ type: 'readBatch', uid: 'me', id: start.operationId });
+  assert.deepEqual(queue, []);
+  assert.equal((await privateChat.get()).unreadCount, 0);
+  assert.equal((await inbox.where('isUnread', '==', true).get()).size, 102);
+  const status = await store.execute('me', { action: 'readBatchStatus', jobId: start.operationId });
+  assert.deepEqual([status.state, status.processed], ['complete', 1]);
+});
+
 test('Private chat search and mark-all-read preserve Team and Project unread state', options, async () => {
   await seed(1);
   const privateChat = await seedPrivateChat();
@@ -2683,6 +2804,24 @@ test(
     assert.equal(await unseen(), 0);
   }
 );
+
+test('pending and history expiry advance badges once even when a seen write races them', options, async () => {
+  await seed(1);
+  const event = (await db.collection('users/me/inboxNotices').get()).docs[0];
+  await event.ref.update({ result: 'pending', actionUntil: now - 1, retainUntil: new Date(now + 1) });
+  assert.equal(await unseen(), 1);
+  const [page] = await Promise.all([
+    expirePendingNotifications(db, now),
+    store.execute('me', { action: 'notificationSeen', ids: [event.id] })
+  ]);
+  assert.deepEqual(page, { scanned: 1, processed: 1, oldestAt: now - 1 });
+  assert.equal((await event.ref.get()).data().result, 'unavailable');
+  assert.equal(await unseen(), 0);
+  assert.deepEqual(await expirePendingNotifications(db, now), { scanned: 0, processed: 0, oldestAt: null });
+  assert.deepEqual(await notificationExpiry(db, now + 1), { scanned: 1, processed: 1, oldestAt: now + 1 });
+  assert.equal((await event.ref.get()).exists, false);
+  assert.equal((await db.doc('users/me/notificationBadges/' + shard(key)).get()).data().count, 0);
+});
 
 test('burst retention caps live history by activity and exact ID, subtracting unseen evictions', options, async t => {
   await seed(41);
@@ -3096,4 +3235,18 @@ test('opt-in single Assistant session projection agrees with exact counts and fe
   await store.execute('me', { action: 'assistantSource', ...source, enabled: false, consentRevision: 2 });
   await check('exact');
   assert.equal((await tally()).result.count, 0);
+});
+
+test('a sequence-first partial recount excludes the reader, recalled rows and messages before joining', options, async () => {
+  await db.doc(team + '/members/me').update({ joinedAt: new Date(now - 100) });
+  await seed(12, true, i => {
+    if (i === 9) return { createdAt: new Date(now - 200) };
+    if (i === 10) return { author: { kind: 'user', uid: 'me' } };
+    if (i === 11) return { recalled: true, text: '' };
+    return {};
+  });
+  await store.execute('me', read(8));
+  assert.equal((await get()).unreadCount, 1);
+  await store.execute('me', read(12));
+  assert.equal((await get()).unreadCount, 0);
 });

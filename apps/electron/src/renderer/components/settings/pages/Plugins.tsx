@@ -209,7 +209,17 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
   const pluginConfigs = useMemo(() => objectFromLayer(snapshot, editingLayer, 'pluginConfigs'), [editingLayer, snapshot]);
   const marketplaces = useMemo(() => editableMarketplaces(snapshot, editingLayer), [editingLayer, snapshot]);
   const revision = catalog.revisions?.[editingLayer] ?? '';
-  const pluginIds = [...new Set([...Object.keys(enabledPlugins), ...Object.keys(pluginConfigs), ...(catalog.installed ?? []).map((entry) => entry.id || entry.name)])].sort();
+  const installed = useMemo(() => {
+    const entries = new Map<string, NonNullable<PluginCatalogEnvelope['installed']>[number]>();
+    for (const entry of catalog.installed ?? []) {
+      const id = entry.id || entry.name;
+      if (!entries.has(id)) entries.set(id, entry);
+    }
+    return entries;
+  }, [catalog.installed]);
+  const configuredIds = useMemo(() => [...new Set([...Object.keys(enabledPlugins), ...Object.keys(pluginConfigs)])].sort(),
+    [enabledPlugins, pluginConfigs]);
+  const pluginIds = useMemo(() => [...new Set([...configuredIds, ...installed.keys()])].sort(), [configuredIds, installed]);
   const availablePlugins = catalog.available ?? [];
   const publicDirectoryPlugins = useMemo(() => publicExtensionItems.filter((item) => (
     item.kind === 'plugin' && item.platforms.some((platform) => DESKTOP_PLATFORMS.has(platform))
@@ -262,7 +272,7 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
       const target = publicDirectoryPluginSelection(item, catalog);
       if (action === 'uninstall' && target.kind === 'plugin') previewLifecycle({ action: 'uninstall', plugin: target.id, scope: editingLayer });
     }
-  }, [initialPluginId, bridge.pluginCatalogEvent, catalog, pluginIds.join('\n')]);
+  }, [initialPluginId, bridge.pluginCatalogEvent, catalog, pluginIds]);
 
   useEffect(() => {
     if (!pendingDirectoryItemId || busy) return;
@@ -270,7 +280,7 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
     if (!item?.marketplace || decidePublicMarketplaceSourceAction(item.marketplace, catalog.marketplaces ?? []).kind === 'add') return;
     setSelection(publicDirectoryPluginSelection(item, catalog));
     setPendingDirectoryItemId(null);
-  }, [pendingDirectoryItemId, busy, catalog, publicDirectoryPlugins, pluginIds.join('\n')]);
+  }, [pendingDirectoryItemId, busy, catalog, publicDirectoryPlugins, pluginIds]);
 
   useEffect(() => {
     setDraftEnabled(enabledPlugins);
@@ -293,7 +303,7 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
       else if (availablePlugins.some(plugin => plugin.id === linkRequest.id)) setSelection({ kind: 'available', id: linkRequest.id! });
       else { setSelection({ kind: 'list' }); setPageError(tr('desktop_extension_plugin_unavailable')); }
     }
-  }, [linkRequest, bridge.pluginCatalogEvent, pluginIds.join('\n'), availablePlugins]);
+  }, [linkRequest, bridge.pluginCatalogEvent, pluginIds, availablePlugins]);
   const selectedPlugin = selection.kind === 'plugin' ? selection.id : null;
   const selectedAvailable = selection.kind === 'available'
     ? availablePlugins.find((entry) => entry.id === selection.id) ?? null
@@ -348,15 +358,14 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
   // An install writes enabledPlugins in its scope. The catalog's installed list is a shared cache.
   // Older catalog events can only report that shared list, so retain it in their user view.
   const hasScopedInventory = catalog.enabled_json !== undefined && snapshot?.layers?.[editingLayer] !== undefined;
-  const scopedPluginIds = editingLayer !== 'user' || hasScopedInventory
-    ? [...new Set([...Object.keys(enabledPlugins), ...Object.keys(pluginConfigs)])].sort()
-    : pluginIds;
-  const filteredPlugins = search.trim()
-    ? scopedPluginIds.filter((id) => {
-      const entry = (catalog.installed ?? []).find((candidate) => (candidate.id || candidate.name) === id);
-      return `${id} ${entry?.name ?? ''} ${entry?.display_name ?? ''} ${entry?.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase());
-    })
-    : scopedPluginIds;
+  const scopedPluginIds = editingLayer !== 'user' || hasScopedInventory ? configuredIds : pluginIds;
+  const personalRows = useMemo(() => catalogTab === 'personal' ? scopedPluginIds.map(id => {
+    const entry = installed.get(id);
+    const text = `${id} ${entry?.name ?? ''} ${entry?.display_name ?? ''} ${entry?.description ?? ''}`.toLowerCase();
+    return { id, entry, text };
+  }) : [], [catalogTab, scopedPluginIds, installed]);
+  const query = search.trim().toLowerCase();
+  const filteredPlugins = useMemo(() => query ? personalRows.filter(row => row.text.includes(query)) : personalRows, [query, personalRows]);
   const filteredAvailable = search.trim()
     ? availablePlugins.filter((entry) => `${entry.id} ${entry.name} ${entry.description ?? ''}`.toLowerCase().includes(search.trim().toLowerCase()))
     : availablePlugins;
@@ -545,7 +554,7 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
   };
 
   const manifest = selectedPlugin
-    ? (catalog.installed ?? []).find((entry) => (entry.id || entry.name) === selectedPlugin) ?? null
+    ? installed.get(selectedPlugin) ?? null
     : null;
   const configSchema = useMemo(() => parseEventEnvelope<{ fields?: Record<string, PluginConfigField> } | null>(manifest?.config_schema_json, {}) ?? {}, [manifest?.config_schema_json]);
   const selectedConfig = selectedPlugin ? asRecord(draftConfigs[selectedPlugin]) : {};
@@ -565,7 +574,10 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
   const detailDescription = manifest?.description ?? selectedAvailable?.description ?? '';
   const detailInstallCount = catalogInstallCount(selectedPlugin ?? selectedAvailable?.id);
   const publicGroups = [...new Set(filteredAvailable.map((entry) => entry.marketplace))];
-  const relatedSkills = parseEventEnvelope<{ entries?: Array<{ id: string; name: string; description?: string; pluginOwner?: string }> }>(bridge.skillCatalogEvent?.catalog_json, {}).entries?.filter((entry) => entry.pluginOwner === (selectedPlugin ?? selectedAvailable?.id ?? '')) ?? [];
+  const owner = selectedPlugin ?? selectedAvailable?.id;
+  const relatedSkills = useMemo(() => owner ? parseEventEnvelope<{ entries?: Array<{ id: string; name: string; description?: string; pluginOwner?: string }> }>(
+    bridge.skillCatalogEvent?.catalog_json, {},
+  ).entries?.filter(entry => entry.pluginOwner === owner) ?? [] : [], [owner, bridge.skillCatalogEvent?.catalog_json]);
   const refreshCatalog = () => {
     setPageError(null);
     setBusy(true);
@@ -702,8 +714,7 @@ export function Plugins({ bridge, extensionScopes, snapshot, editingLayer, onJum
         {catalogTab === 'personal' && <section className="extension-catalog-section">
           <h2 className="extension-hub-group-title">{tr('apps_installed')}</h2>
           <div className="extension-hub-list">
-            {filteredPlugins.map((id) => {
-              const entry = (catalog.installed ?? []).find((candidate) => (candidate.id || candidate.name) === id);
+            {filteredPlugins.map(({ id, entry }) => {
               return <div key={id} className="extension-hub-row configuration-entry">
                 <ExtensionIcon />
                 <button type="button" className="extension-hub-row-copy extension-hub-row-open" onClick={() => requestSelection({ kind: 'plugin', id })}>

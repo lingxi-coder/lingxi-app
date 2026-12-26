@@ -12,6 +12,7 @@ struct ModelsSettingsPage: View {
     @State private var repository = ProviderRepository.shared
     @State private var desktop = DesktopSettingsRepository.shared
     @State private var addingProvider = false
+    @State private var loadedModels = false
     @State private var removeError: String?
     @State private var retryMaxAttemptsText = ""
     @State private var retryBackoffMsText = ""
@@ -59,22 +60,25 @@ struct ModelsSettingsPage: View {
             Text(removeError ?? "")
         }
         .refreshable {
-            await repository.refreshOfficialCatalog()
-            await repository.refreshAccounts()
+            await repository.refreshModelsSettings(manual: true)
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            if !loadedModels {
+                await repository.refreshModelsSettings()
+                guard !Task.isCancelled else { return }
+                loadedModels = true
+            }
+            // RootView already refreshes accounts immediately on foreground.
             while !Task.isCancelled {
-                await repository.refreshAccounts()
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                await repository.refreshAccounts()
             }
         }
         .task {
             retryMaxAttemptsText = String(repository.routingSettings.retryMaxAttempts)
             retryBackoffMsText = String(repository.routingSettings.retryBackoffMs)
             store.llmProviders = repository.settingsProviders()
-            await repository.refreshCatalog()
-            await repository.refreshAccounts()
         }
         .onChange(of: repository.syncRevision) { _, _ in
             store.llmProviders = repository.settingsProviders()

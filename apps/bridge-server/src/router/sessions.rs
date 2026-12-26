@@ -472,25 +472,41 @@ impl EngineCommandRouter {
         let requested_session_id = self.handle.current_session_id().await;
         let (messages, revision, next_message_index) = if agent_id == "main" {
             let uuid = requested_session_id.as_uuid();
-            match orchestrator::replay_session_state(
-                &store.lingxi_home,
-                &store.current_cwd(),
-                uuid,
-                store.fs.clone(),
-            )
-            .await
-            {
-                Ok(replayed) => {
+            let replay = async {
+                let (selected, source, loaded) = session::jsonl::load_routed_session_with_source(
+                    &store.lingxi_home,
+                    &store.current_cwd(),
+                    uuid,
+                    store.fs.clone(),
+                )
+                .await?;
+                let replayed = orchestrator::resume::replay_prepared_session(
+                    selected, &source, &loaded, uuid,
+                )?;
+                Ok::<_, orchestrator::ResumeError>((replayed, source))
+            }
+            .await;
+            match replay {
+                Ok((replayed, source)) => {
                     let path = store.main_transcript_path(&uuid.to_string());
-                    let raw = match tokio::fs::read(&path).await {
-                        Ok(raw) => raw,
+                    // A routed lookup can select another worktree. Only reuse bytes
+                    // when they belong to the active writer's transcript.
+                    let raw = if replayed.transcript_path == path {
+                        Ok(source.into_bytes())
+                    } else {
+                        drop(source);
+                        tokio::fs::read(&path).await
+                    };
+                    let revision = match raw {
+                        Ok(raw) => {
+                            harness_runtime::desktop::session_agents::transcript_revision(&raw)
+                        }
                         Err(error) => {
                             tracing::warn!(%error, "bridge-server: main transcript unreadable");
                             sink.emit(ClientEvent::Error {
                                 kind: ErrorKindDto::Internal,
                                 message:
                                     "load main agent transcript failed: transcript is unreadable"
-                                        .to_string()
                                         .into(),
                             })
                             .await;
@@ -521,11 +537,7 @@ impl EngineCommandRouter {
                             return;
                         }
                     };
-                    (
-                        rows,
-                        harness_runtime::desktop::session_agents::transcript_revision(&raw),
-                        next,
-                    )
+                    (rows, revision, next)
                 }
                 Err(error) => {
                     sink.emit(ClientEvent::Error {

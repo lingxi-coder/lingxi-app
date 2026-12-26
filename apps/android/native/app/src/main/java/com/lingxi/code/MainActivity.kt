@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private val linkInbox: DeepLinkInbox by viewModels()
     private val pendingInboxLaunch = kotlinx.coroutines.flow.MutableStateFlow<NotificationLaunch.Request?>(null)
     private fun enqueueCanonicalLink(intent: Intent, restoringActivity: Boolean = false) {
+        bindRouteOwner()
         if (intent.action == NotificationLaunch.action) {
             if (!restoringActivity) {
                 pendingInboxLaunch.value = NotificationLaunch.request(applicationContext, intent)
@@ -106,7 +107,7 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra(com.lingxi.code.conversation.ConversationNotificationRoute.EXTRA_NOTIFICATION_OWNER, false)) {
             if (!restoringActivity) {
                 com.lingxi.code.conversation.ConversationNotificationRoute.parse(intent)?.let {
-                    pendingConversationLaunch.value = it
+                    linkInbox.setConversation(it)
                 }
             }
             return
@@ -120,8 +121,6 @@ class MainActivity : ComponentActivity() {
         }
         notice?.let { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show() }
     }
-    private val pendingConversationLaunch =
-        kotlinx.coroutines.flow.MutableStateFlow<ConversationLaunchRequest?>(null)
 
     // Apply the persisted in-app language to the base context before the
     // activity (and its resources) are created, so the whole surface renders
@@ -249,6 +248,7 @@ class MainActivity : ComponentActivity() {
 
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        routeAuth.addAuthStateListener(routeOwnerListener)
         pendingInboxLaunch.value = savedInstanceState?.let(NotificationLaunch::restore)
         enqueueCanonicalLink(intent, restoringActivity = savedInstanceState != null)
 
@@ -274,7 +274,8 @@ class MainActivity : ComponentActivity() {
             val account by viewModel<AccountViewModel>().state.collectAsStateWithLifecycle()
             val canonicalLinks by linkInbox.links.collectAsState()
             val activityLifecycle by lifecycle.currentStateFlow.collectAsState()
-            val pendingLaunch by pendingConversationLaunch.collectAsState()
+            val pendingLaunch by linkInbox.conversation.collectAsState()
+            val routeEpoch by linkInbox.ownerEpoch.collectAsState()
             val scope = rememberCoroutineScope()
             val prefs by store.prefs.collectAsState(initial = AppearancePrefs())
             val darkTheme = when (prefs.themeMode) {
@@ -296,7 +297,10 @@ class MainActivity : ComponentActivity() {
             // other. Links and shortcuts drive it; the terminal, onboarding and the import preview
             // stay overlays above it.
             val tabState = rememberTabShellState()
-            val requestedConversationLaunch = pendingLaunch.takeUnless { tabState.connectSheetOpen }
+            // A retained editor owns the surface even before the navigation
+            // entry's DisposableEffect runs again after rotation.
+            val connectOpen = tabState.connectSheetOpen || connectEditor.sheet != null
+            val requestedConversationLaunch = pendingLaunch.takeUnless { connectOpen }
             var inboxOpen by rememberSaveable { mutableStateOf(true) }
             var workspaceRequest by rememberSaveable { mutableIntStateOf(0) }
             var conversationOrigin by rememberSaveable { mutableStateOf<String?>(null) }
@@ -342,7 +346,7 @@ class MainActivity : ComponentActivity() {
                     "assistant" -> {
                         val route = inbox.assistantRoute(row.key)
                         if (route?.local != null) {
-                            pendingConversationLaunch.value = route.local
+                            linkInbox.setConversation(route.local)
                             inboxOpen = false
                         } else {
                             val host = route?.hostId ?: com.lingxi.code.remote.RemoteControl.manager(applicationContext).hosts.value.hosts
@@ -456,22 +460,24 @@ class MainActivity : ComponentActivity() {
                 // The terminal belongs to Chats (decision D16): closing it lands on the chat.
                 tabState.select(AppTab.Chats)
             }
-            var preparedNativeLink by remember { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
+            var preparedNativeLink by remember(routeEpoch) { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
             var preparedNativeSource by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
-            var requestedFeatureLink by remember { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
+            var requestedFeatureLink by remember(routeEpoch) { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
             var deepLinkBlocked by remember { mutableStateOf(false) }
             var pendingImportRaw by rememberSaveable { mutableStateOf<String?>(null) }
             var botMarketHandoffRaw by rememberSaveable { mutableStateOf<String?>(null) }
             val botMarketHandoff = com.lingxi.code.navigation.DeepLink.parse(botMarketHandoffRaw)
             val pendingImport = com.lingxi.code.navigation.DeepLink.parse(pendingImportRaw)
-            LaunchedEffect(canonicalLinks, terminalOpen, requestedFeatureLink, pendingImport, botMarketHandoffRaw, prefs.setupDone, activeConversationSource, activeConversationBusy, activityLifecycle, deepLinkBlocked, tabState.connectSheetOpen) {
+            LaunchedEffect(canonicalLinks, terminalOpen, requestedFeatureLink, pendingImport, botMarketHandoffRaw, prefs.setupDone, activeConversationSource, activeConversationBusy, activityLifecycle, deepLinkBlocked, connectOpen, routeEpoch) {
+                bindRouteOwner()
+                if (routeEpoch != linkInbox.ownerEpoch.value) return@LaunchedEffect
                 val raw = linkInbox.next(com.lingxi.code.navigation.DeepLinkReadiness(
                     foreground = activityLifecycle.isAtLeast(Lifecycle.State.RESUMED),
                     onboardingComplete = prefs.setupDone,
                     sourceBound = activeConversationSource != null,
                     engineBusy = activeConversationBusy,
                     // Settings is a tab now, not a blocking surface (an unsaved edit is still guarded by its own page).
-                    blockingSurfaceOpen = tabState.connectSheetOpen || terminalOpen || requestedFeatureLink != null || pendingImport != null || botMarketHandoff != null || deepLinkBlocked,
+                    blockingSurfaceOpen = connectOpen || terminalOpen || requestedFeatureLink != null || pendingImport != null || botMarketHandoff != null || deepLinkBlocked,
                 ))
                 val link = com.lingxi.code.navigation.DeepLink.parse(raw)
                 if (link != null) {
@@ -599,11 +605,11 @@ class MainActivity : ComponentActivity() {
                             android.widget.Toast.makeText(applicationContext, getString(R.string.chat_resume_session_failed), android.widget.Toast.LENGTH_LONG).show()
                             return@launch
                         }
-                        pendingConversationLaunch.value = ConversationLaunchRequest(
+                        linkInbox.setConversation(ConversationLaunchRequest(
                             sessionId = sessionId, turnId = null,
                             workspaceKey = workspace, sessionMode = receiptMode,
                             transcriptPath = run.sessionTranscriptPath,
-                        )
+                        ))
                         tabState.select(AppTab.Chats)
                     }
                 }
@@ -726,7 +732,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 requestedConversationLaunch = requestedConversationLaunch,
-                                onConversationLaunchHandled = { pendingConversationLaunch.value = null },
+                                onConversationLaunchHandled = { requestedConversationLaunch?.let(linkInbox::completeConversation) },
                             )
                             }
                             val canCloseThread = tabState.selected == AppTab.Chats && !inboxOpen && tabState.depthOf(AppTab.Chats) == 0 && !tabState.chatsDrawerOpen &&
@@ -921,6 +927,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        routeAuth.removeAuthStateListener(routeOwnerListener)
         // Drop the launcher references so a finishing Activity can't be leaked by
         // the process-global controller and any in-flight capture is cancelled.
         CameraController.detach(cameraOwner)

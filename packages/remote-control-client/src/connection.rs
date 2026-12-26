@@ -9,6 +9,7 @@
 //! [`ViewerConnection::state`] says where things stand and the
 //! [`ConnectionListener`]s hear about changes, in order, from one task.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -287,8 +288,12 @@ pub fn backoff_ms(failures: u32, random: &dyn Fn() -> f64) -> u64 {
 const HANDSHAKE_TIMEOUT: Duration = DATA_CHANNEL_OPEN_TIMEOUT;
 /// Failed attempts in a row after which the connection stops retrying on its own.
 const MAX_AUTO_ATTEMPTS: u32 = 8;
-/// Most notifications kept while a connection is still finishing its handshake.
-const HELD_NOTIFICATIONS_MAX: usize = 4096;
+/// Handshake and published notifications share one backlog. Allow room for two
+/// maximum-sized wire messages, charging decoded container slots as well as text.
+const NOTIFICATION_LIMIT: usize = 4096;
+const NOTIFICATION_BYTES: usize = 2 * crate::version::MESSAGE_MAX_BYTES;
+const NOTIFICATION_OVERFLOW: &str = "notification_backlog_exceeded";
+const CONTROL_LIMIT: usize = 32;
 
 enum Fail {
     /// `stop()` ended the attempt.
@@ -384,10 +389,8 @@ struct AttemptData {
     notice: Option<String>,
     /// The desktop asked for the user's approval; nothing it says counts until then.
     awaiting: bool,
-    /// Notifications that arrived after the handshake answer but before the connection
-    /// was published (the read loop can be a message ahead of the task that finishes the
-    /// handshake).
-    held: Vec<(String, Value)>,
+    /// Never resume incremental delivery after skipping part of this stream.
+    overflowed: bool,
     approval_tx: Option<oneshot::Sender<Approval>>,
 }
 
@@ -425,12 +428,114 @@ struct Core {
     failures: u32,
     ready_at: Option<Instant>,
     retry: Option<JoinHandle<()>>,
+    delivery: DeliveryQueue,
 }
 
 enum Delivery {
     State(ConnectionState),
     Ready,
-    Notification(String, Value),
+    Notification(Notification),
+}
+
+struct Notification {
+    method: String,
+    params: Value,
+    bytes: usize,
+}
+
+// Charge the decoded JSON without serializing it or copying strings. The
+// protocol parser limits nesting. Map storage is estimated per key/value pair.
+fn payload_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(s) => s.capacity(),
+        Value::Array(items) => {
+            items.capacity() * std::mem::size_of::<Value>()
+                + items.iter().map(payload_bytes).sum::<usize>()
+        }
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| {
+                std::mem::size_of::<(String, Value)>() + key.capacity() + payload_bytes(value)
+            })
+            .sum(),
+        _ => 0,
+    }
+}
+
+#[derive(Default)]
+struct DeliveryQueue {
+    items: VecDeque<Delivery>,
+    // Only the current dial may enqueue here. Move into items between the
+    // Ready state and on_ready, before accepting the first live notification.
+    held: Vec<Notification>,
+    notifications: usize,
+    bytes: usize,
+}
+
+impl DeliveryQueue {
+    fn admit(&mut self, notification: Notification, published: bool) -> bool {
+        if self.notifications >= NOTIFICATION_LIMIT
+            || notification.bytes > NOTIFICATION_BYTES - self.bytes
+        {
+            return false;
+        }
+        self.bytes += notification.bytes;
+        self.notifications += 1;
+        if published {
+            self.items.push_back(Delivery::Notification(notification));
+        } else {
+            self.held.push(notification);
+        }
+        true
+    }
+
+    fn discard_held(&mut self) {
+        self.notifications -= self.held.len();
+        self.bytes -= self.held.iter().map(|n| n.bytes).sum::<usize>();
+        self.held.clear();
+    }
+
+    fn retire_link(&mut self) {
+        // Preserve the disconnect boundary for session listeners. Any remaining
+        // deltas from the old link will be recovered on reattach from the last
+        // delivered cursor, never applied against the new link's snapshot.
+        self.items.retain(|event| {
+            matches!(event, Delivery::State(state) if state.phase != ConnectionPhase::Ready)
+        });
+        self.held.clear();
+        self.notifications = 0;
+        self.bytes = 0;
+    }
+
+    fn state(&mut self, snapshot: ConnectionState) {
+        let ready = snapshot.phase == ConnectionPhase::Ready;
+        // Even a full notification backlog leaves room for link state. After
+        // repeated start/stop cycles with a stalled listener, the latest
+        // disconnect supersedes obsolete generations. Reserve both Ready slots.
+        let controls = self.items.len() - (self.notifications - self.held.len());
+        if !ready && controls >= CONTROL_LIMIT - 2 {
+            // Only non-ready state transitions can be superseded. An approval
+            // may already have admitted new notifications into held.
+            self.items.retain(|event| {
+                !matches!(event, Delivery::State(state) if state.phase != ConnectionPhase::Ready)
+            });
+        }
+        self.items.push_back(Delivery::State(snapshot));
+        if ready {
+            self.items
+                .extend(self.held.drain(..).map(Delivery::Notification));
+            self.items.push_back(Delivery::Ready);
+        }
+    }
+
+    fn pop(&mut self) -> Option<Delivery> {
+        let item = self.items.pop_front()?;
+        if let Delivery::Notification(notification) = &item {
+            self.notifications -= 1;
+            self.bytes -= notification.bytes;
+        }
+        Some(item)
+    }
 }
 
 type Listeners = Mutex<Vec<(u64, Arc<dyn ConnectionListener>)>>;
@@ -439,9 +544,9 @@ struct Inner {
     deps: ViewerConnectionDeps,
     tunnel_memory: Arc<TunnelMemory>,
     core: Mutex<Core>,
-    listeners: Arc<Listeners>,
+    listeners: Listeners,
     next_listener: AtomicU64,
-    delivery: mpsc::UnboundedSender<Delivery>,
+    wake: mpsc::Sender<()>,
     state_tx: watch::Sender<ConnectionState>,
     repairing: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -576,50 +681,58 @@ impl ViewerConnection {
             ever_ready: false,
         };
         let (state_tx, _) = watch::channel(initial.clone());
-        let (delivery, mut receiver) = mpsc::unbounded_channel();
-        let listeners: Arc<Listeners> = Arc::default();
-        let hearers = Arc::clone(&listeners);
+        let (wake, mut receiver) = mpsc::channel(1);
+        let inner = Arc::new(Inner {
+            deps,
+            tunnel_memory,
+            core: Mutex::new(Core {
+                current: initial,
+                generation: 0,
+                dialing: None,
+                live: None,
+                failures: 0,
+                ready_at: None,
+                retry: None,
+                delivery: DeliveryQueue::default(),
+            }),
+            listeners: Mutex::default(),
+            next_listener: AtomicU64::new(1),
+            wake,
+            state_tx,
+            repairing: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            stop_test_hook: Mutex::new(None),
+        });
+        let weak = Arc::downgrade(&inner);
         tokio::spawn(async move {
-            while let Some(item) = receiver.recv().await {
-                let snapshot: Vec<Arc<dyn ConnectionListener>> = hearers
-                    .lock()
-                    .expect("listeners")
-                    .iter()
-                    .map(|(_, l)| Arc::clone(l))
-                    .collect();
-                for listener in snapshot {
-                    match &item {
-                        Delivery::State(state) => listener.on_state(state),
-                        Delivery::Ready => listener.on_ready(),
-                        Delivery::Notification(method, params) => {
-                            listener.on_notification(method, params);
+            while receiver.recv().await.is_some() {
+                loop {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let Some(item) = inner.core.lock().expect("core").delivery.pop() else {
+                        break;
+                    };
+                    let snapshot: Vec<_> = inner
+                        .listeners
+                        .lock()
+                        .expect("listeners")
+                        .iter()
+                        .map(|(_, listener)| Arc::clone(listener))
+                        .collect();
+                    for listener in snapshot {
+                        match &item {
+                            Delivery::State(state) => listener.on_state(state),
+                            Delivery::Ready => listener.on_ready(),
+                            Delivery::Notification(n) => {
+                                listener.on_notification(&n.method, &n.params)
+                            }
                         }
                     }
+                    // Yield between callbacks so a long burst cannot monopolize the runtime.
+                    tokio::task::consume_budget().await;
                 }
             }
         });
-        Self {
-            inner: Arc::new(Inner {
-                deps,
-                tunnel_memory,
-                core: Mutex::new(Core {
-                    current: initial,
-                    generation: 0,
-                    dialing: None,
-                    live: None,
-                    failures: 0,
-                    ready_at: None,
-                    retry: None,
-                }),
-                listeners,
-                next_listener: AtomicU64::new(1),
-                delivery,
-                state_tx,
-                repairing: tokio::sync::Mutex::new(()),
-                #[cfg(test)]
-                stop_test_hook: Mutex::new(None),
-            }),
-        }
+        Self { inner }
     }
 
     /// The current state.
@@ -815,7 +928,7 @@ impl ViewerConnection {
         };
         if self.inner.deps.keys.reset_identity().await.is_ok() {
             self.inner
-                .begin_if_generation(reconnecting, Some(generation));
+                .begin_if_generation(reconnecting, Some(generation), false);
         }
     }
 
@@ -832,10 +945,8 @@ impl ViewerConnection {
                 core.current.pairing_code = None;
                 core.current.failure = None;
                 core.current.retry_at = None;
-                core.current.attempt = core.failures;
-                let snapshot = core.current.clone();
-                self.inner.state_tx.send_replace(snapshot.clone());
-                let _ = self.inner.delivery.send(Delivery::State(snapshot));
+                core.delivery = DeliveryQueue::default();
+                self.inner.emit_state(&mut core);
             }
             (core.dialing.take(), core.live.take())
         };
@@ -969,32 +1080,36 @@ impl Inner {
         self.core.lock().expect("core").current.ever_ready
     }
 
-    fn update(&self, change: impl FnOnce(&mut ConnectionState)) {
-        let snapshot = {
-            let mut core = self.core.lock().expect("core");
-            change(&mut core.current);
-            core.current.attempt = core.failures;
-            core.current.clone()
-        };
-        self.state_tx.send_replace(snapshot.clone());
-        let _ = self.delivery.send(Delivery::State(snapshot));
+    fn emit_state(&self, core: &mut Core) {
+        core.current.attempt = core.failures;
+        self.state_tx.send_replace(core.current.clone());
+        core.delivery.state(core.current.clone());
+        let _ = self.wake.try_send(());
     }
 
     fn begin(self: &Arc<Self>, reconnecting: bool) {
-        self.begin_if_generation(reconnecting, None);
+        self.begin_if_generation(reconnecting, None, false);
     }
 
-    fn begin_if_generation(self: &Arc<Self>, reconnecting: bool, expected: Option<u64>) {
+    fn begin_if_generation(
+        self: &Arc<Self>,
+        reconnecting: bool,
+        expected: Option<u64>,
+        scheduled: bool,
+    ) {
         let generation = {
             let mut core = self.core.lock().expect("core");
             if expected.is_some_and(|generation| generation != core.generation) {
                 return;
             }
             if let Some(retry) = core.retry.take() {
-                retry.abort();
+                if !scheduled {
+                    retry.abort();
+                }
             }
+            core.delivery.retire_link();
             core.generation += 1;
-            if expected.is_some() {
+            if expected.is_some() && !scheduled {
                 core.failures = 0;
             }
             core.current.phase = if reconnecting {
@@ -1004,47 +1119,36 @@ impl Inner {
             };
             core.current.pairing_code = None;
             core.current.retry_at = None;
-            core.current.attempt = core.failures;
-            let snapshot = core.current.clone();
-            self.state_tx.send_replace(snapshot.clone());
-            let _ = self.delivery.send(Delivery::State(snapshot));
+            self.emit_state(&mut core);
             core.generation
         };
         let inner = Arc::clone(self);
         tokio::spawn(async move { inner.dial(generation).await });
     }
 
-    fn fail(self: &Arc<Self>, failure: ConnectionFailure) {
-        let failures = {
-            let mut core = self.core.lock().expect("core");
-            core.failures += 1;
-            core.failures
-        };
-        if failure.auto && failures <= MAX_AUTO_ATTEMPTS {
-            let delay = backoff_ms(failures, self.deps.random.as_ref());
-            let retry_at = self.deps.clock.now_ms() + delay;
-            self.update(|state| {
-                state.phase = ConnectionPhase::Reconnecting;
-                state.failure = Some(failure);
-                state.pairing_code = None;
-                state.retry_at = Some(retry_at);
-            });
-            let inner = Arc::clone(self);
-            let handle = tokio::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(delay)).await;
-                // Detach before `begin`, which would otherwise abort this very task.
-                drop(inner.core.lock().expect("core").retry.take());
-                inner.begin(true);
-            });
-            self.core.lock().expect("core").retry = Some(handle);
-        } else {
-            self.update(|state| {
-                state.phase = ConnectionPhase::Failed;
-                state.failure = Some(failure);
-                state.pairing_code = None;
-                state.retry_at = None;
-            });
+    fn fail(self: &Arc<Self>, generation: u64, failure: ConnectionFailure) {
+        let mut core = self.core.lock().expect("core");
+        if core.generation != generation {
+            return;
         }
+        core.delivery.discard_held();
+        core.failures += 1;
+        if failure.auto && core.failures <= MAX_AUTO_ATTEMPTS {
+            let delay = backoff_ms(core.failures, self.deps.random.as_ref());
+            core.current.phase = ConnectionPhase::Reconnecting;
+            core.current.retry_at = Some(self.deps.clock.now_ms() + delay);
+            let inner = Arc::clone(self);
+            core.retry = Some(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                inner.begin_if_generation(true, Some(generation), true);
+            }));
+        } else {
+            core.current.phase = ConnectionPhase::Failed;
+            core.current.retry_at = None;
+        }
+        core.current.failure = Some(failure);
+        core.current.pairing_code = None;
+        self.emit_state(&mut core);
     }
 
     fn current_generation(&self) -> u64 {
@@ -1082,7 +1186,7 @@ impl Inner {
         }
         match result {
             AttemptResult::Cancelled => {}
-            AttemptResult::Failed { failure, .. } => self.fail(failure),
+            AttemptResult::Failed { failure, .. } => self.fail(generation, failure),
             AttemptResult::Ready(attempt, host) => self.publish(generation, attempt, host),
         }
     }
@@ -1095,11 +1199,18 @@ impl Inner {
             self.dispose(&attempt, "cancelled");
             return;
         }
+        core.dialing = None;
         core.live = Some(Arc::clone(&attempt));
         core.ready_at = Some(Instant::now());
         // Held notifications go out first, in order, before anything newer.
         {
             let mut data = attempt.data.lock().expect("attempt");
+            if data.overflowed {
+                drop(data);
+                drop(core);
+                self.link_closed(&attempt, NOTIFICATION_OVERFLOW);
+                return;
+            }
             if let Some(reason) = data.rpc.as_ref().and_then(RpcPeer::closed_reason) {
                 drop(data);
                 drop(core);
@@ -1107,7 +1218,6 @@ impl Inner {
                 return;
             }
             data.published = true;
-            let held = std::mem::take(&mut data.held);
             core.current.phase = ConnectionPhase::Ready;
             core.current.transport = Some(kind);
             core.current.host = Some(host);
@@ -1115,14 +1225,7 @@ impl Inner {
             core.current.failure = None;
             core.current.retry_at = None;
             core.current.ever_ready = true;
-            core.current.attempt = core.failures;
-            let snapshot = core.current.clone();
-            self.state_tx.send_replace(snapshot.clone());
-            let _ = self.delivery.send(Delivery::State(snapshot));
-            for (method, params) in held {
-                let _ = self.delivery.send(Delivery::Notification(method, params));
-            }
-            let _ = self.delivery.send(Delivery::Ready);
+            self.emit_state(&mut core);
         }
     }
 
@@ -1142,9 +1245,21 @@ impl Inner {
             if core.generation != generation {
                 return AttemptResult::Cancelled;
             }
+            core.delivery.discard_held();
             core.dialing = Some(Arc::clone(&attempt));
         }
-        let outcome = self.run_attempt(&attempt, requested).await;
+        let mut outcome = self.run_attempt(&attempt, requested).await;
+        // A transport close caused by overflow is retryable even on the
+        // first dial. Preserve explicit refusals and cancellation decisions.
+        if matches!(&outcome, Err(Fail::Failed { failure, .. }) if failure.kind == FailureKind::Closed)
+            && attempt.data.lock().expect("attempt").overflowed
+        {
+            outcome = Err(failed(
+                FailureKind::Closed,
+                Some(NOTIFICATION_OVERFLOW),
+                true,
+            ));
+        }
         let current = self.current_generation();
         match outcome {
             Ok(host) => {
@@ -1152,7 +1267,6 @@ impl Inner {
                     self.dispose(&attempt, "cancelled");
                     return AttemptResult::Cancelled;
                 }
-                self.core.lock().expect("core").dialing = None;
                 AttemptResult::Ready(attempt, host)
             }
             Err(error) => {
@@ -1168,6 +1282,7 @@ impl Inner {
                         .as_ref()
                         .is_some_and(|d| Arc::ptr_eq(d, &attempt))
                     {
+                        core.delivery.discard_held();
                         core.dialing = None;
                     }
                 }
@@ -1377,7 +1492,17 @@ impl Inner {
                 })),
             },
         );
-        a.data.lock().expect("attempt").rpc = Some(rpc.clone());
+        {
+            let mut data = a.data.lock().expect("attempt");
+            data.rpc = Some(rpc.clone());
+            if data.overflowed {
+                return Err(failed(
+                    FailureKind::Closed,
+                    Some(NOTIFICATION_OVERFLOW),
+                    true,
+                ));
+            }
+        }
         {
             let inner = Arc::clone(self);
             let attempt = Arc::clone(a);
@@ -1717,17 +1842,26 @@ impl Inner {
                     return Err(failed(FailureKind::PairingCodeMismatch, None, false));
                 }
                 {
+                    let mut core = self.core.lock().expect("core");
+                    if !core
+                        .dialing
+                        .as_ref()
+                        .is_some_and(|attempt| Arc::ptr_eq(attempt, a))
+                    {
+                        return Err(Fail::Cancelled);
+                    }
                     let mut data = a.data.lock().expect("attempt");
-                    data.awaiting = true;
-                    data.held.clear();
+                    // If approval raced the initialize reply, events after it
+                    // already belong to the approved session.
+                    if data.approval_tx.is_some() {
+                        data.awaiting = true;
+                        core.delivery.discard_held();
+                    }
+                    core.current.phase = ConnectionPhase::AwaitingApproval;
+                    core.current.transport = Some(chosen);
+                    core.current.pairing_code = Some(pairing_code.to_owned());
+                    self.emit_state(&mut core);
                 }
-                let transport = chosen;
-                let code = pairing_code.to_owned();
-                self.update(|state| {
-                    state.phase = ConnectionPhase::AwaitingApproval;
-                    state.transport = Some(transport);
-                    state.pairing_code = Some(code);
-                });
                 tokio::select! {
                     // The desktop sends `auth.denied` and then closes, so both can be
                     // ready at once: the decision must win over the close it caused.
@@ -1780,9 +1914,18 @@ impl Inner {
                 let host = serde_json::from_value::<AuthApprovedParams>(params)
                     .ok()
                     .map(|p| p.host);
+                let mut core = self.core.lock().expect("core");
+                if !core
+                    .dialing
+                    .as_ref()
+                    .is_some_and(|active| Arc::ptr_eq(active, a))
+                {
+                    return;
+                }
                 let mut data = a.data.lock().expect("attempt");
                 data.awaiting = false;
                 if let Some(tx) = data.approval_tx.take() {
+                    core.delivery.discard_held();
                     let _ = tx.send(match host {
                         Some(host) => Ok(host),
                         None => Err(ConnectionFailure::new(
@@ -1818,16 +1961,44 @@ impl Inner {
                 }
             }
             _ => {
-                let mut data = a.data.lock().expect("attempt");
-                if data.awaiting || data.disposed {
+                let bytes =
+                    std::mem::size_of::<Notification>() + method.len() + payload_bytes(&params);
+                let mut core = self.core.lock().expect("core");
+                if !core
+                    .live
+                    .iter()
+                    .chain(core.dialing.iter())
+                    .any(|current| Arc::ptr_eq(current, a))
+                {
                     return;
                 }
-                if data.published {
-                    let _ = self
-                        .delivery
-                        .send(Delivery::Notification(method.to_owned(), params));
-                } else if data.held.len() < HELD_NOTIFICATIONS_MAX {
-                    data.held.push((method.to_owned(), params));
+                let mut data = a.data.lock().expect("attempt");
+                if data.awaiting || data.disposed || data.overflowed {
+                    return;
+                }
+                let notification = Notification {
+                    method: method.to_owned(),
+                    params,
+                    bytes,
+                };
+                if core.delivery.admit(notification, data.published) {
+                    if data.published {
+                        let _ = self.wake.try_send(());
+                    }
+                    return;
+                }
+                // A missing incremental event invalidates this generation.
+                // Fence it immediately and let the normal close path force a
+                // reconnect, re-watch and session attach from the last cursor.
+                data.overflowed = true;
+                let rpc = data.rpc.clone();
+                let published = data.published;
+                drop(data);
+                drop(core);
+                if published {
+                    self.link_closed(a, NOTIFICATION_OVERFLOW);
+                } else if let Some(rpc) = rpc {
+                    rpc.close(NOTIFICATION_OVERFLOW);
                 }
             }
         }
@@ -1839,14 +2010,21 @@ impl Inner {
             data.close_reason = Some(reason.to_owned());
             data.notice.clone()
         };
-        {
+        let generation = {
             let mut core = self.core.lock().expect("core");
             if !core.live.as_ref().is_some_and(|live| Arc::ptr_eq(live, a)) {
                 return;
             }
             // A link that was up: clean up and reconnect.
             core.live = None;
-        }
+            if core
+                .ready_at
+                .is_some_and(|at| at.elapsed() >= SSE_BACKOFF_RESET)
+            {
+                core.failures = 0;
+            }
+            core.generation
+        };
         self.dispose(a, reason);
         if let Some(notice) = notice {
             let failure = match notice.as_str() {
@@ -1859,23 +2037,13 @@ impl Inner {
                 let host_id = self.deps.host_id.clone();
                 tokio::spawn(async move { keys.unpair(&host_id).await });
             }
-            self.fail(failure);
+            self.fail(generation, failure);
             return;
         }
-        {
-            let mut core = self.core.lock().expect("core");
-            if core
-                .ready_at
-                .is_some_and(|at| at.elapsed() >= SSE_BACKOFF_RESET)
-            {
-                core.failures = 0;
-            }
-        }
-        self.fail(ConnectionFailure::new(
-            FailureKind::Closed,
-            Some(reason.to_owned()),
-            true,
-        ));
+        self.fail(
+            generation,
+            ConnectionFailure::new(FailureKind::Closed, Some(reason.to_owned()), true),
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -1992,6 +2160,131 @@ mod stop_repair_tests {
         }
     }
 
+    fn dialing_connection() -> (ViewerConnection, Arc<Attempt>) {
+        let keys = MemoryViewerKeys::new();
+        let connection = ViewerConnection::new(ViewerConnectionDeps::new(
+            "uid",
+            "host",
+            Arc::new(MemoryRtdb::new()),
+            keys.clone(),
+            DevicePlatform::Android,
+        ));
+        let attempt = Arc::new(Attempt {
+            cancel: CancellationToken::new(),
+            data: Mutex::new(AttemptData::default()),
+            keys,
+        });
+        connection.inner.core.lock().unwrap().dialing = Some(attempt.clone());
+        (connection, attempt)
+    }
+
+    fn publish(connection: &ViewerConnection, attempt: &Arc<Attempt>) {
+        connection.inner.publish(
+            0,
+            attempt.clone(),
+            RemoteHostInfo {
+                name: "host".into(),
+                platform: "macos".into(),
+                app_version: "dev".into(),
+            },
+        );
+    }
+
+    #[tokio::test]
+    async fn held_and_live_notifications_share_the_byte_budget_and_ready_boundary() {
+        // No yield during admission, simulating a listener that cannot keep up.
+        let (connection, attempt) = dialing_connection();
+        let body = || Value::String("a".repeat(NOTIFICATION_BYTES / 3 + 1));
+        connection.inner.receive(&attempt, "held", body());
+        publish(&connection, &attempt);
+        connection.inner.receive(&attempt, "live", body());
+        {
+            let core = connection.inner.core.lock().unwrap();
+            assert_eq!(core.delivery.notifications, 2);
+            assert!(core.delivery.bytes < NOTIFICATION_BYTES);
+            let mut pending = core.delivery.items.iter();
+            assert!(
+                matches!(pending.next(), Some(Delivery::State(s)) if s.phase == ConnectionPhase::Ready)
+            );
+            assert!(
+                matches!(pending.next(), Some(Delivery::Notification(n)) if n.method == "held")
+            );
+            assert!(matches!(pending.next(), Some(Delivery::Ready)));
+            assert!(
+                matches!(pending.next(), Some(Delivery::Notification(n)) if n.method == "live")
+            );
+        }
+        connection.inner.receive(&attempt, "overflow", body());
+        assert_eq!(connection.state().phase, ConnectionPhase::Reconnecting);
+        assert_eq!(
+            connection.state().failure.unwrap().detail.as_deref(),
+            Some(NOTIFICATION_OVERFLOW)
+        );
+        connection.inner.receive(&attempt, "late", Value::Null);
+        assert_eq!(
+            connection.inner.core.lock().unwrap().delivery.notifications,
+            2
+        );
+        connection.stop();
+        let core = connection.inner.core.lock().unwrap();
+        assert_eq!(core.delivery.bytes, 0);
+        assert_eq!(core.delivery.items.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn repeated_control_updates_leave_room_for_approval_and_held_data() {
+        let (connection, attempt) = dialing_connection();
+        let generation = connection.inner.current_generation();
+        connection.inner.receive(&attempt, "held", Value::from(7));
+        {
+            let mut core = connection.inner.core.lock().unwrap();
+            core.current.phase = ConnectionPhase::AwaitingApproval;
+            for _ in 0..(CONTROL_LIMIT * 4) {
+                connection.inner.emit_state(&mut core);
+                assert!(core.delivery.items.len() <= CONTROL_LIMIT - 2);
+            }
+            assert_eq!(core.delivery.held.len(), 1);
+        }
+        publish(&connection, &attempt);
+        let mut core = connection.inner.core.lock().unwrap();
+        assert!(core.delivery.items.len() <= CONTROL_LIMIT + 1);
+        assert!(matches!(
+            core.delivery.items.pop_back(),
+            Some(Delivery::Ready)
+        ));
+        assert!(
+            matches!(core.delivery.items.back(), Some(Delivery::Notification(n)) if n.method == "held")
+        );
+        drop(core);
+        connection.stop();
+        connection.inner.fail(
+            generation,
+            ConnectionFailure::new(FailureKind::Closed, None, true),
+        );
+        assert_eq!(connection.state().phase, ConnectionPhase::Idle);
+    }
+
+    #[tokio::test]
+    async fn overflowing_handshake_never_publishes_a_partial_snapshot() {
+        let (connection, attempt) = dialing_connection();
+        for i in 0..=NOTIFICATION_LIMIT {
+            connection.inner.receive(&attempt, "test", Value::from(i));
+        }
+        assert_eq!(
+            connection.inner.core.lock().unwrap().delivery.held.len(),
+            NOTIFICATION_LIMIT
+        );
+        publish(&connection, &attempt);
+        assert_eq!(connection.state().phase, ConnectionPhase::Reconnecting);
+        assert!(!connection.state().ever_ready);
+        let core = connection.inner.core.lock().unwrap();
+        assert_eq!(core.delivery.bytes, 0);
+        assert_eq!(core.delivery.notifications, 0);
+        assert_eq!(core.delivery.items.len(), 1);
+        drop(core);
+        connection.stop();
+    }
+
     #[tokio::test]
     async fn stop_fences_repair_admitted_during_shutdown() {
         let keys = Arc::new(PausedKeys {
@@ -2013,7 +2306,7 @@ mod stop_repair_tests {
         // its dialing/live resources have been disposed.
         connection
             .inner
-            .fail(ConnectionFailure::new(FailureKind::Revoked, None, false));
+            .fail(0, ConnectionFailure::new(FailureKind::Revoked, None, false));
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (resume_tx, resume_rx) = std::sync::mpsc::channel();
         *connection.inner.stop_test_hook.lock().unwrap() = Some(StopTestHook {
@@ -2063,7 +2356,7 @@ mod stop_repair_tests {
         ));
         connection
             .inner
-            .fail(ConnectionFailure::new(FailureKind::Revoked, None, false));
+            .fail(0, ConnectionFailure::new(FailureKind::Revoked, None, false));
         connection.stop();
         connection.retry();
         assert_eq!(connection.state().phase, ConnectionPhase::Connecting);

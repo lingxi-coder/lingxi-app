@@ -1,3 +1,4 @@
+import CoreGraphics
 import FirebaseAuth
 import FirebaseFirestore
 import Foundation
@@ -254,7 +255,8 @@ final class TeamMessagingModel {
     private let apiRoot: URL
     private let session = URLSession(configuration: .ephemeral, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
     /// Small copies of the pictures shown in the stream, by attachment id. In memory only, emptied when the team is closed or lost.
-    @ObservationIgnored let pictures = TeamThumbnailCache()
+    @ObservationIgnored private let pictures = TeamThumbnailCache()
+    @ObservationIgnored private let thumbnailBudget = TeamThumbnailBudget()
 
     init(apiRoot: URL = TeamsApiOrigin.endpoint("v1/teams/messages"), auth: Auth = Auth.auth(), db: Firestore = Firestore.firestore()) {
         self.apiRoot = apiRoot; self.auth = auth; self.db = db
@@ -1081,7 +1083,9 @@ final class TeamMessagingModel {
     }
     /// A page of a Bot's auto-reply log, newest verdict first, for the person who maintains the Bot (anyone else is refused: `MAINTAINER_REQUIRED`). `conversationId`
     /// asks for one Chat; `cursor` is the `nextCursor` of the page before; the service gives at most `TeamExecutionContract.triageLimit` rows.
-    func listTriage(_ sharedBotId: String, conversationId: String? = nil, cursor: String? = nil, limit: Int = TeamTriageRules.page) async throws -> TeamTriagePage {
+    func listTriage(_ sharedBotId: String, conversationId: String? = nil, cursor: String? = nil, limit: Int = TeamTriageRules.page,
+                    expectedLife: Int? = nil) async throws -> TeamTriagePage {
+        if let expectedLife, expectedLife != lifecycle || !active { throw CancellationError() }
         var payload: [String: Any] = ["sharedBotId": sharedBotId, "limit": limit]
         if let conversationId { payload["conversationId"] = conversationId }
         if let cursor { payload["cursor"] = cursor }
@@ -1090,13 +1094,37 @@ final class TeamMessagingModel {
     /// Looks the verdicts of these tasks of a Bot DM up in the Bot's log, once each, for `triageReasons`. The reason of a silence is a courtesy: a log that cannot be
     /// read, or a task with no row in it, leaves the line that says the Bot did not reply as it was. Only ever asked for by the Bot's maintainer.
     func loadTriageReasons(sharedBotId: String, conversationId: String, taskIds: [String]) async {
-        let fresh = taskIds.filter { !triageLooked.contains($0) && triageReasons[$0] == nil }
+        var seen = Set<String>()
+        let fresh = taskIds.filter { !triageLooked.contains($0) && triageReasons[$0] == nil && seen.insert($0).inserted }
         guard active, !revoked, !fresh.isEmpty else { return }
         triageLooked.formUnion(fresh)
         let life = lifecycle
-        let found = await TeamTriageSearch.find(fresh) { [self] cursor, limit in
-            try await listTriage(sharedBotId, conversationId: conversationId, cursor: cursor, limit: limit)
+        var found: [String: TeamTriageItem] = [:]
+        do {
+            let limit = TeamExecutionContract.triageLimit
+            for start in stride(from: 0, to: fresh.count, by: limit) {
+                try Task.checkCancellation()
+                guard life == lifecycle, active else { return }
+                let ids = Array(fresh[start..<min(start + limit, fresh.count)])
+                let page: TeamTriagePage = try await execute("listTriage", payload: [
+                    "sharedBotId": sharedBotId, "conversationId": conversationId, "taskIds": ids
+                ], life: life)
+                let requested = Set(ids)
+                for item in page.items where item.conversationId == conversationId && requested.contains(item.taskId) {
+                    found[item.taskId] = item
+                }
+            }
+        } catch let error as TeamMessageFailure where error.code == "INVALID_INPUT" {
+            guard life == lifecycle, active else { return }
+            found = await TeamTriageSearch.find(fresh) { [self] cursor, limit in
+                try Task.checkCancellation()
+                return try await listTriage(sharedBotId, conversationId: conversationId, cursor: cursor, limit: limit,
+                                            expectedLife: life)
+            }
+        } catch {
+            // Lookup is best effort. Keep any batches that already arrived.
         }
+        guard life == lifecycle else { return }
         // A search that was cut short by the screen asking again is not a look: what it did not find is looked for by the next one.
         if Task.isCancelled { triageLooked.subtract(fresh.filter { found[$0] == nil }) }
         guard active, life == lifecycle, !found.isEmpty else { return }
@@ -1344,6 +1372,34 @@ final class TeamMessagingModel {
     /// Gives up a file that no message carries. Best effort: one that is not given up here ends by itself after a day.
     func cancelUpload(_ uploadId: String) async {
         let _: TeamBotAck? = try? await execute("cancelUpload", payload: ["uploadId": uploadId], life: lifecycle)
+    }
+
+    func thumbnail(_ file: TeamMessageAttachment, in conversation: String) async throws -> CGImage? {
+        let life = lifecycle, revision = selectedRevision
+        func checkOwner() throws {
+            try checkSession(life)
+            guard !conversation.isEmpty, admitsThread(conversation, revision: revision),
+                  file.isImage, file.revoked != true else { throw CancellationError() }
+        }
+        try checkOwner()
+        if let known = pictures.image(for: file.attachmentId) { return known }
+        return try await thumbnailBudget.withCapacity(bytes: file.byteLength) {
+            // Waiting may outlive the selected conversation, or a previous request may have filled the cache.
+            try checkOwner()
+            if let known = pictures.image(for: file.attachmentId) { return known }
+            let data = try await download(file)
+            try checkOwner()
+            let thumbnail = await withTaskGroup(of: CGImage?.self) { group in
+                _ = group.addTaskUnlessCancelled(priority: .utility) {
+                    guard !Task.isCancelled else { return nil }
+                    return TeamPictures.small(data, side: 720)
+                }
+                return await group.next() ?? nil
+            }
+            try checkOwner()
+            if let thumbnail { pictures.store(thumbnail, for: file.attachmentId) }
+            return thumbnail
+        }
     }
 
     /// A file of a message, whole and checked against what the message says it is. Asked of the service every time and kept nowhere:
@@ -1630,13 +1686,18 @@ final class TeamMessagingModel {
     }
 
     func visualization(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> [String: Any] {
+        var metadata: HTTPURLResponse?
         let bytes = try await response(body, life: lifecycle, timeout: 45, dataConversation: conversationId,
-                                       visualization: true, sourceConversation: source)
+                                       visualization: true, sourceConversation: source, received: { metadata = $0 })
         if body["action"] as? String == "readPart" {
+            if metadata?.mimeType?.lowercased() == TeamVisualizationTransfer.partType { return ["data": bytes] }
             return ["data": try await TeamVisualizationTransfer.partResponse(bytes)]
         }
-        guard let value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
+        guard var value = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
             throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        if body["action"] as? String == "publish", value["status"] as? String == "uploading" {
+            value["binaryParts"] = TeamVisualizationTransfer.acceptsBinary(metadata?.value(forHTTPHeaderField: "Accept-Post"))
         }
         return value
     }
@@ -1695,12 +1756,18 @@ final class TeamMessagingModel {
         ["team": teamId, "conversation": conversationId]
     }
 
-    private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, visualization: Bool = false, sourceConversation: String? = nil) async throws -> Data {
+    private func response(_ body: [String: Any], life: Int, timeout: TimeInterval = 20, dataConversation: String? = nil, visualization: Bool = false,
+                          sourceConversation: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil) async throws -> Data {
         // A waiting `changes` check is held open by the server, so it has its own route and function.
         let binding = body["action"] as? String == "data" ? body["request"] as? [String: Any] : nil
         let watch = visualization && binding?["action"] as? String == "changes" && binding?["wait"] as? Bool == true
+        if visualization, let dataConversation, body["action"] as? String == "putPart", let bytes = body["data"] as? Data {
+            let locator = try TeamVisualizationTransfer.partLocator(body, teamID: teamId, generation: generation, conversation: dataConversation)
+            return try await post(action: "putPart", life: life, timeout: timeout, dataConversation: dataConversation,
+                                  visualization: true, sourceConversation: sourceConversation, partLocator: locator) { bytes }
+        }
         return try await post(action: body["action"] as? String, life: life, timeout: timeout, dataConversation: dataConversation,
-                       visualization: visualization, watch: watch, sourceConversation: sourceConversation) {
+                       visualization: visualization, watch: watch, sourceConversation: sourceConversation, received: received) {
             if visualization, let dataConversation, body.count == 5, body["action"] as? String == "putPart",
                let message = body["message"] as? String, let version = body["version"] as? String,
                let index = body["index"] as? Int, let data = body["data"] as? String {
@@ -1737,6 +1804,7 @@ final class TeamMessagingModel {
 
     private func post(action: String?, life: Int, timeout: TimeInterval, dataConversation: String? = nil,
                       visualization: Bool = false, watch: Bool = false, sourceConversation: String? = nil, room: Bool = false,
+                      partLocator: String? = nil, received: ((HTTPURLResponse) -> Void)? = nil,
                       prepare: () async throws -> Data) async throws -> Data {
         guard active, life == lifecycle, let user = auth.currentUser, user.uid == uid else { throw TeamMessageFailure(code: "INVALID_SESSION") }
         let dataSelection = selectedRevision
@@ -1756,6 +1824,12 @@ final class TeamMessagingModel {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"; request.timeoutInterval = timeout; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let partLocator {
+            request.setValue(TeamVisualizationTransfer.partType, forHTTPHeaderField: "Content-Type")
+            request.setValue(partLocator, forHTTPHeaderField: "X-Lingxi-Visualization-Part")
+        } else if visualization, action == "readPart" {
+            request.setValue(TeamVisualizationTransfer.partType + ", application/json", forHTTPHeaderField: "Accept")
+        }
         request.httpBody = try await prepare()
         try checkRequest()
         var (data, response) = try await session.data(for: request)
@@ -1775,6 +1849,7 @@ final class TeamMessagingModel {
             if TeamsErrors.isMembershipLoss(code) { invalidate() }
             throw TeamMessageFailure(code: code, statusCode: (response as? HTTPURLResponse)?.statusCode)
         }
+        received?(http)
         return data
     }
 }
@@ -1787,12 +1862,16 @@ final class TeamAccountSenders {
     private var uid: String?
     private var models: [TeamCommandScope: TeamMessagingModel] = [:]
     private var viewers: [TeamCommandScope: [ObjectIdentifier: Viewer]] = [:]
+    private var discoveryRetry: Task<Void, Never>?
+    private var rescan: (() -> Void)?
+    private var discovered = Set<TeamCommandScope>()
+    private var retrySeconds = 1
     private var discovery: Task<Void, Never>?
     private var auth: Auth?
     private var accountListener: AuthStateDidChangeListenerHandle?
 
     func start(uid: String, apiRoot: URL, auth: Auth, db: Firestore) {
-        guard self.uid != uid else { return }
+        guard self.uid != uid else { rescan?(); return }
         stop()
         self.uid = uid
         self.auth = auth
@@ -1803,10 +1882,34 @@ final class TeamAccountSenders {
                 self.stop()
             }
         }
+        rescan = { [weak self] in self?.discover(uid: uid, apiRoot: apiRoot, auth: auth, db: db) }
+        rescan?()
+    }
+
+    private func discover(uid: String, apiRoot: URL, auth: Auth, db: Firestore) {
+        guard discovery == nil, self.uid == uid else { return }
+        discoveryRetry?.cancel()
+        discoveryRetry = nil
         discovery = Task { [weak self] in
-            let scopes = (try? await TeamCommandFiles.shared.pendingScopes(uid: uid)) ?? []
+            let result = (try? await TeamCommandFiles.shared.discoverPending(uid: uid))
+                ?? TeamCommandFiles.Discovery(incomplete: true)
             guard let self, !Task.isCancelled, self.uid == uid, auth.currentUser?.uid == uid else { return }
-            for scope in scopes { self.wake(scope, apiRoot: apiRoot, auth: auth, db: db) }
+            self.discovery = nil
+            for scope in result.scopes where self.discovered.insert(scope).inserted && self.models[scope] == nil {
+                self.wake(scope, apiRoot: apiRoot, auth: auth, db: db)
+            }
+            guard result.incomplete else {
+                self.discovered.removeAll()
+                self.retrySeconds = 1
+                return
+            }
+            let delay = self.retrySeconds
+            self.retrySeconds = min(delay * 2, 60)
+            self.discoveryRetry = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard !Task.isCancelled, self?.uid == uid else { return }
+                self?.rescan?()
+            }
         }
     }
 
@@ -1855,11 +1958,19 @@ final class TeamAccountSenders {
         }
     }
 
-    func refresh() { for model in models.values { model.refresh() } }
+    func refresh() {
+        for model in models.values { model.refresh() }
+        if discoveryRetry != nil { rescan?() }
+    }
 
     private func stop() {
         discovery?.cancel()
         discovery = nil
+        discoveryRetry?.cancel()
+        discoveryRetry = nil
+        discovered.removeAll()
+        retrySeconds = 1
+        rescan = nil
         if let auth, let accountListener { auth.removeStateDidChangeListener(accountListener) }
         auth = nil
         accountListener = nil

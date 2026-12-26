@@ -621,7 +621,7 @@ async fn run_repl_with_resume(
             .with_task_registry(runtime.task_registry.clone());
 
     let loop_queue = Arc::new(msgqueue::MessageQueueManager::new());
-    let (loop_tx, mut loop_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (loop_tx, mut loop_rx) = tui_core::orchestrator_bridge::turn_channel();
     let loop_sink = sink.clone();
     let loop_output = tokio::spawn(async move {
         // The channel carries the whole `TurnEvent` enum. A refutable pattern in

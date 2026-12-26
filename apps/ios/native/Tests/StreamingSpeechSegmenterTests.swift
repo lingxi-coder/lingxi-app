@@ -3,6 +3,26 @@ import XCTest
 @testable import LingxiCode
 
 final class StreamingSpeechSegmenterTests: XCTestCase {
+    func testLongDeltaDrainsCompleteGraphemesAndKeepsOnlyTheTail() {
+        let sentence = "👩🏽‍💻你好世界e\u{301}。"
+        let sentences = Array(repeating: sentence, count: 2_340)
+        let text = sentences.joined() + "未完"
+        var segmenter = StreamingSpeechSegmenter()
+
+        XCTAssertEqual(segmenter.append(text), sentences)
+        XCTAssertEqual(segmenter.finish(finalText: text + "待续"), ["未完待续"])
+        XCTAssertEqual(segmenter.receivedText, text)
+    }
+
+    func testSoftThresholdBeyondHardBoundaryStillUsesFullLookahead() {
+        var segmenter = StreamingSpeechSegmenter(
+            minimumSegmentLength: 2, softBoundaryThreshold: 10, hardBoundaryThreshold: 8
+        )
+        // At the soft threshold a comma wins over the later fallback space.
+        XCTAssertEqual(segmenter.append("a,b cd efgh"), ["a,", "b cd"])
+        XCTAssertEqual(segmenter.finish(finalText: "a,b cd efgh"), ["efgh"])
+    }
+
     func testStrongPunctuationEmitsBeforeTurnCompletion() {
         var segmenter = StreamingSpeechSegmenter()
 

@@ -133,6 +133,9 @@ final class ProviderRepositoryTests: XCTestCase {
         repository.updateProfile(api) { $0.showInModelPicker = true }
         repository.updateProfile(subscription) { $0.showInModelPicker = false }
         let references = ["openai/shared-model", "openai-chatgpt/shared-model"]
+        let projected = repository.pickerModels(references)
+        XCTAssertEqual(projected.visible, ["openai/shared-model"])
+        XCTAssertEqual(projected.eligible, ["openai/shared-model"])
         XCTAssertEqual(repository.visibleModelReferences(references), ["openai/shared-model"])
         repository.updateProfile(api) { $0.showInModelPicker = false }
         repository.updateProfile(subscription) { $0.showInModelPicker = true }

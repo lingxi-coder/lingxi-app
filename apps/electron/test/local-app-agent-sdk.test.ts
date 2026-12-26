@@ -59,6 +59,10 @@ function createPage(options: { db?: ReturnType<typeof chatCreationIndexedDb>; ho
     files: {
       pick: async () => inPage({ files: [] }),
       pickDirectory: async () => null,
+      readChunk: async (root: string, path: string, offset: number) => {
+        calls.push({ method: 'files.readChunk', args: { root, path, offset } });
+        return { bytes: new ArrayBuffer(1), nextOffset: null, size: 1 };
+      },
       read: async () => '', write: async () => {}, list: async () => [],
     },
     agent: {
@@ -143,6 +147,15 @@ function createPage(options: { db?: ReturnType<typeof chatCreationIndexedDb>; ho
     setHistory(messages: unknown[]) { history = messages; },
   };
 }
+
+test('Local App SDK reads raw file chunks at explicit byte offsets starting at zero', async () => {
+  const { api, calls } = createPage();
+  const result = await api.files.readChunk('selected', 'log');
+  assert.equal(result.bytes.byteLength, 1);
+  assert.equal(result.nextOffset, null);
+  await api.files.readChunk('selected', 'log', 123);
+  assert.deepEqual(calls.map(call => call.args), [{ root: 'selected', path: 'log', offset: 0 }, { root: 'selected', path: 'log', offset: 123 }]);
+});
 
 test('voice dictation, explicit one-shot Agent request and readback stay separate', async () => {
   const { api: { agent }, calls } = createPage();

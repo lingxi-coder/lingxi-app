@@ -21,13 +21,27 @@ function isTitledPlan(text: string): boolean {
   });
   return sections.length >= 2;
 }
+
+// The transcript reducer replaces changed rows, including the streaming tail.
+// A cached null means we already checked this immutable row and found no plan.
+const plansByItem = new WeakMap<RunItem, SubmittedPlan | null>();
+
 export function narrationPlans(items: readonly RunItem[]): SubmittedPlan[] {
- return items.flatMap(item => {
-  if(item.type !== 'narration' || item.role !== 'assistant') return [];
-  const match = /^\s*<proposed_plan>\s*([\s\S]*?)(?:\s*<\/proposed_plan>\s*|$)$/.exec(item.text);
-  return match ? [{id:item.id,content:match[1],status:'submitted' as const}]
-    : isTitledPlan(item.text) ? [{id:item.id,content:item.text,status:'submitted' as const}] : [];
- });
+  const plans: SubmittedPlan[] = [];
+  for (const item of items) {
+    if (item.type !== 'narration' || item.role !== 'assistant') continue;
+    let plan = plansByItem.get(item);
+    if (plan === undefined) {
+      const text = item.text;
+      const match = /^\s*<proposed_plan>\s*([\s\S]*?)(?:\s*<\/proposed_plan>\s*|$)$/.exec(text);
+      plan = match || isTitledPlan(text)
+        ? { id: item.id, content: match ? match[1] : text, status: 'submitted' }
+        : null;
+      plansByItem.set(item, plan);
+    }
+    if (plan) plans.push(plan);
+  }
+  return plans;
 }
 
 /** Keep different plan sources in transcript order. */

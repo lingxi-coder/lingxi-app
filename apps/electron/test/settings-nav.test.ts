@@ -6,7 +6,12 @@ import assert from 'node:assert/strict';
 import { SETTINGS_NAV, navPageLabel, searchNav } from '../src/renderer/components/settings/nav';
 import { DESKTOP_LOCALES, loadLocaleCatalog, tr } from '../src/renderer/i18n/locale';
 import { installTestLocale } from './test-locale';
-import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
+import { PAGE_CONTENT, settingsPageKey } from '../src/renderer/components/settings/SettingsScreen';
+
+test('Connect keeps its editor through engine startup and layer changes', () => {
+  assert.equal(settingsPageKey('im-channels', undefined, 'user'), settingsPageKey('im-channels', 'new', 'project'));
+  assert.notEqual(settingsPageKey('permissions', undefined, 'user'), settingsPageKey('permissions', 'new', 'project'));
+});
 
 test('search routes language to General and pending messages to Tools and Agent', () => {
   for (const term of ['Language', '语言']) assert.equal(searchNav(term)[0]?.id, 'general');

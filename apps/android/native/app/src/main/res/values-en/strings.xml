@@ -760,6 +760,8 @@
     <string name="project_loading_message">Loading projects…</string>
     <string name="project_page_crons">Scheduled tasks in this project</string>
     <string name="project_page_manage">Manage</string>
+    <string name="project_incomplete_reimport">Import did not finish after access was renewed. Reimport from the original folder before exporting.</string>
+    <string name="project_wrong_directory">Could not verify the original project folder. Select it again or import a different folder as a new project.</string>
     <string name="project_reauthorizing_message">Reauthorizing and importing…</string>
     <string name="project_reimporting_message">Re-importing from external directory…</string>
     <string name="project_relative_time_just_now">Just now</string>
@@ -3205,6 +3207,8 @@
     <string name="teams_doc_too_long">This document is too long to save. Shorten it and try again.</string>
     <string name="teams_doc_conflict_fmt">This document was changed while you were editing (now revision %1$d). Your text has not been saved. Compare it with the newer version below, then save or discard your changes.</string>
     <string name="teams_doc_newer">Newer version</string>
+    <string name="teams_draft_read_failed">Could not read the draft on this device.</string>
+    <string name="teams_draft_write_failed">Draft changes have not been saved on this device.</string>
     <string name="teams_doc_unsaved">You have unsaved changes.</string>
     <string name="teams_doc_keep_editing">Keep editing</string>
     <string name="teams_doc_discard">Discard changes</string>

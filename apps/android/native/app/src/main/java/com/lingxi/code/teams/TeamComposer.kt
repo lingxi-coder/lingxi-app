@@ -202,7 +202,8 @@ internal fun TeamComposer(
         TeamsComposeLogic.mentionCandidates(bots, conversation, draft.targets, mention.query) else emptyList()
     val staleTargets = if (editing == null && askable && !answeringWait) composerStaleTargets(draft.targets, bots, conversation) else emptySet()
     val staleBotDm = conversation.kind == "bot_dm" && conversation.sharedBotIds.size != 1
-    val tooLong = TeamsComposeLogic.byteLength(text) > TeamsComposeLogic.MESSAGE_BYTES
+    val textBytes = remember(text) { TeamsComposeLogic.byteLength(text) }
+    val tooLong = textBytes > TeamsComposeLogic.MESSAGE_BYTES
     val requestTargets = if (conversation.kind == "bot_dm") conversation.sharedBotIds else draft.targets
     // A group or channel takes a message for a Bot whose Desktop is off, and its task waits for the Desktop (rule 6); a Bot DM says no at once.
     val waitsForHost = conversation.kind != "bot_dm"
@@ -211,7 +212,7 @@ internal fun TeamComposer(
     val allowMedia = onChooseFiles != null && TeamAttachments.supportsMedia(conversation.kind)
     var voiceBusy by remember(conversation.id) { mutableStateOf(false) }
     var preparingFiles by remember(voiceTarget, conversation.id) { mutableStateOf(false) }
-    val canSend = (!answeringWait || answerAvailable) && !voiceBusy && !preparingFiles && validFormats && TeamAttachments.canSend(text, files) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
+    val canSend = (!answeringWait || answerAvailable) && !voiceBusy && !preparingFiles && validFormats && TeamAttachments.canSend(text, files, textBytes) && !messaging.submitting && blockedBots.isEmpty() && (editing != null || (staleTargets.isEmpty() && !staleBotDm))
     val hasAskableBots = askable && bots.any { it.selectable && "shared_bot:${it.sharedBotId}" in conversation.participants }
     fun update(value: String, caret: TextRange = TextRange(value.length), targets: Set<String> = draft.targets,
                mentions: List<TeamMentionEntity> = entities, replaced: TextRange? = null) {
@@ -442,7 +443,7 @@ internal fun TeamComposer(
                     val bot = bots.singleOrNull { it.sharedBotId == requestTargets.singleOrNull() && it.selectable }
                     if (bot != null) androidx.compose.runtime.key(voiceTarget, uid, messaging.cache?.generation, conversation.id, bot.sharedBotId) {
                         BotSpeechButton(bot.name, !voiceBusy && !preparingFiles && !messaging.submitting,
-                            TeamsComposeLogic.MESSAGE_BYTES - TeamsComposeLogic.byteLength(text) - (if (text.isEmpty()) 0 else 1),
+                            TeamsComposeLogic.MESSAGE_BYTES - textBytes - (if (text.isEmpty()) 0 else 1),
                             if (conversation.kind == "bot_dm") teamVoicePort(speechModel, messaging, conversation.id, bot.sharedBotId) else null
                         ) { body ->
                             finishUserEdits()

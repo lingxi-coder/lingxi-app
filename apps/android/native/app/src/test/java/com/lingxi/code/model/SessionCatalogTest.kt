@@ -10,6 +10,25 @@ import org.junit.Test
  * Anchored on a fixed reference "now" so every bucket is deterministic.
  */
 class SessionCatalogTest {
+    @Test fun pendingCatalogIsIndexedAndCommittedRowsKeepLiveOrder() {
+        val rows = List(2000) { SessionRow("id-" + it, "live", 2, "now", SessionMode.values().first()) }
+        val state = EngineSessionState.ready(rows)
+        var visits = 0
+        val cache = object : AbstractList<SessionRow>() {
+            override val size = rows.size
+            override fun get(index: Int): SessionRow {
+                visits++
+                return rows[index].copy(title = "cached", messageCount = 3)
+            }
+        }
+        assertEquals(rows, state.withCachedRows(cache).rows)
+        org.junit.Assert.assertTrue(visits <= rows.size * 2)
+        val first = cache[0]
+        val extra = first.copy(uuid = "extra")
+        val second = cache[1].copy(messageCount = 2)
+        val merged = state.withCachedRows(listOf(second, extra, first), setOf("id-0", "id-1"))
+        assertEquals(listOf(first) + rows.drop(1) + extra, merged.rows)
+    }
 
     @Test
     fun `legacy display-prefixed session id is canonicalized`() {

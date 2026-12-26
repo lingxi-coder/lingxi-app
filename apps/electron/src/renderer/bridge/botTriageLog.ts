@@ -53,6 +53,7 @@ const sectionKey = (target: Pick<TriageTarget, 'teamId' | 'sharedBotId'>) => `${
 export class BotTriageLogController extends ObservableState<TriageLogState> {
   /** Told apart so that a read that was overtaken by a newer one does not change what the newer one showed. */
   private generation = 0;
+  private readonly seen = new Map<string, Set<string>>();
 
   /** `sources` is asked each time: the account that is signed in may be another one by then. */
   constructor(private readonly sources: () => TriageLogSources | undefined) {
@@ -62,6 +63,7 @@ export class BotTriageLogController extends ObservableState<TriageLogState> {
   /** Read the Teams the Bot is published to, and the first page of each. Also what "refresh" does. */
   async load(): Promise<void> {
     const generation = ++this.generation;
+    this.seen.clear();
     const where = this.sources();
     if (where === undefined) {
       this.set({ phase: 'unavailable', error: undefined, sections: [] });
@@ -84,7 +86,7 @@ export class BotTriageLogController extends ObservableState<TriageLogState> {
   async more(target: Pick<TriageTarget, 'teamId' | 'sharedBotId'>): Promise<void> {
     const where = this.sources();
     const section = this.getSnapshot().sections.find((candidate) => sectionKey(candidate.target) === sectionKey(target));
-    if (where === undefined || section === undefined || section.nextCursor === undefined || section.status === 'loading' || section.status === 'more') return;
+    if (this.getSnapshot().phase !== 'ready' || where === undefined || section === undefined || section.nextCursor === undefined || section.status === 'loading' || section.status === 'more') return;
     await this.read(this.generation, where, section.target, section.nextCursor);
   }
 
@@ -93,8 +95,18 @@ export class BotTriageLogController extends ObservableState<TriageLogState> {
     try {
       const page = await where.page({ teamId: target.teamId, sharedBotId: target.sharedBotId, limit: TRIAGE_LOG_PAGE, ...(cursor !== undefined ? { cursor } : {}) });
       if (generation !== this.generation) return;
-      const items = (section: TriageLogSection) => cursor === undefined ? page.items : [...section.items, ...page.items.filter((item) => !section.items.some((known) => known.taskId === item.taskId))];
-      this.patch(target, (section) => ({ items: items(section), nextCursor: page.nextCursor, status: 'ready', error: undefined }));
+      const key = sectionKey(target);
+      const seen = this.seen.get(key) ?? new Set<string>();
+      const fresh = page.items.filter(({ taskId }) => {
+        if (seen.has(taskId)) return false;
+        seen.add(taskId);
+        return true;
+      });
+      this.seen.set(key, seen);
+      this.patch(target, section => ({
+        items: cursor === undefined ? fresh : [...section.items, ...fresh],
+        nextCursor: page.nextCursor, status: 'ready', error: undefined,
+      }));
     } catch (error) {
       if (generation === this.generation) this.patch(target, { status: 'failed', error: ipcErrorMessage(error) || 'unavailable' });
     }

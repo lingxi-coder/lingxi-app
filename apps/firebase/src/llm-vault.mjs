@@ -137,8 +137,10 @@ export class VaultStore {
   /** One audit row. `vaultAudit` is its own collection group so its TTL policy (on `expiresAt`) reaches nothing else. */
   audit(uid) { return this.root(uid).collection('vaultAudit').doc(); }
 
-  async list(uid, transaction) {
-    const query = this.root(uid).collection('providers').orderBy('createdAt');
+  async list(uid, transaction, { usageOnly = false } = {}) {
+    let query = this.root(uid).collection('providers').orderBy('createdAt');
+    // The usage binding needs the creation time for older accounts without a generation.
+    if (usageOnly) query = query.select('presetId', 'baseUrl', 'protocol', 'desktopType', 'label', 'generationId', 'createdAt', 'revision');
     const snapshot = transaction ? await transaction.get(query) : await query.get();
     return snapshot.docs.map(doc => metadataOf(doc.id, doc.data()));
   }

@@ -421,7 +421,7 @@ private struct HostedServiceMessageCell: View {
 
     var body: some View {
         let bot = message.author.kind != "user", recalled = message.recalled == true
-        let clock = TeamsStreamLogic.formatClock(atMs: message.createdAt.flatMap(Self.milliseconds), locale: locale)
+        let clock = TeamsStreamLogic.formatClock(atMs: message.createdAtMs, locale: locale)
         let name = bot ? service.name : TeamsText.you
         let question = bot && message.waitId != nil
         HStack(alignment: .top, spacing: 10) {
@@ -478,10 +478,6 @@ private struct HostedServiceMessageCell: View {
         return TeamsStreamLogic.spokenLine([name, question ? TeamsText.localized("services_question") : nil, clock, text])
     }
 
-    private static func milliseconds(_ iso: String) -> Int64? {
-        let parser = ISO8601DateFormatter(); parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return (parser.date(from: iso) ?? ISO8601DateFormatter().date(from: iso)).map { Int64($0.timeIntervalSince1970 * 1000) }
-    }
 }
 
 /// A report goes to LingXi, not to the publisher.

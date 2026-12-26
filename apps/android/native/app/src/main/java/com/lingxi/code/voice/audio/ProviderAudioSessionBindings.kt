@@ -2,46 +2,44 @@ package com.lingxi.code.voice.audio
 
 import org.json.JSONObject
 
+/** The generation stays in process. Only [value] goes into provider requests. */
+internal class ProviderAudioSessionSnapshot(val value: JSONObject, val generation: Any)
+
 /** Retains actual resource ownership when a host context still reports an unbound logical profile. */
 internal class ProviderAudioSessionBindings<Owner> {
-    private data class Source(val sessionId: String, val profileId: String)
-    private data class Binding(val source: Source, val profileId: String, val accountScope: String)
-    private val sources = mutableMapOf<Owner, Source>()
+    private data class Binding(val sessionId: String, val sourceProfile: String, val profileId: String, val accountScope: String)
     private val bindings = mutableMapOf<Owner, Binding>()
 
-    @Synchronized fun clear() { sources.clear(); bindings.clear() }
+    @Synchronized fun clear() = bindings.clear()
 
     @Synchronized fun removeWhere(predicate: (Owner) -> Boolean) {
-        sources.keys.removeAll(predicate)
         bindings.keys.removeAll(predicate)
     }
 
-    @Synchronized fun context(owner: Owner, context: JSONObject): JSONObject {
-        val output = JSONObject(context.toString())
-        val incoming = Source(context.getString("sessionId"), context.getString("profileId"))
-        val previous = bindings[owner]
-        val scope = context.optString("accountScope")
-        if (scope.isNotBlank() && scope != "unbound") {
-            val source = sources[owner]?.takeIf { it.sessionId == incoming.sessionId } ?: incoming
-            sources[owner] = source
-            bindings[owner] = Binding(source, incoming.profileId, scope)
-        } else {
-            if (previous != null && (previous.source.sessionId != incoming.sessionId ||
-                    incoming.profileId !in setOf(previous.source.profileId, previous.profileId))) bindings.remove(owner)
-            val retained = bindings[owner]
-            sources[owner] = retained?.source ?: incoming
-            retained?.let { output.put("profileId", it.profileId).put("accountScope", it.accountScope) }
+    @Synchronized fun context(owner: Owner, context: JSONObject): ProviderAudioSessionSnapshot {
+        val session = context.getString("sessionId")
+        val profile = context.getString("profileId")
+        val scope = context.optString("accountScope").ifBlank { "unbound" }
+        val previous = bindings[owner]?.takeIf { it.sessionId == session }
+        val next = when {
+            scope != "unbound" -> Binding(session, previous?.sourceProfile ?: profile, profile, scope)
+            previous != null && (profile == previous.sourceProfile || profile == previous.profileId) -> previous
+            else -> Binding(session, profile, profile, scope)
         }
-        return output
+        // Identical observations share an identity. A -> B -> A and release/rebind must not.
+        val current = previous?.takeIf { it == next } ?: next.also { bindings[owner] = it }
+        val value = JSONObject(context.toString()).put("profileId", current.profileId).put("accountScope", current.accountScope)
+        return ProviderAudioSessionSnapshot(value, current)
     }
 
-    @Synchronized fun record(owner: Owner, context: JSONObject, profileId: String?, accountScope: String?) {
+    @Synchronized fun record(owner: Owner, snapshot: ProviderAudioSessionSnapshot, profileId: String?, accountScope: String?) {
         if (profileId.isNullOrBlank() || accountScope.isNullOrBlank() || accountScope == "unbound") return
-        val source = sources[owner] ?: return
-        val contextSession = context.getString("sessionId")
-        val contextProfile = context.getString("profileId")
-        if (source.sessionId != contextSession || contextProfile !in setOf(source.profileId, bindings[owner]?.profileId)) return
-        bindings[owner] = Binding(source, profileId, accountScope)
+        val current = bindings[owner] ?: return
+        if (snapshot.generation !== current || snapshot.value.optString("accountScope") != current.accountScope) return
+        if (current.accountScope != "unbound" && current.accountScope != accountScope) return
+        if (current.profileId != profileId || current.accountScope != accountScope) {
+            bindings[owner] = current.copy(profileId = profileId, accountScope = accountScope)
+        }
     }
 }
 
@@ -79,9 +77,9 @@ internal class OwnerScopedProviderAudioBindings<Engine : Any> {
     }
     @Synchronized fun isReserved(owner: AudioOwnerKey): Boolean = engines.isReserved(owner)
     @Synchronized fun engineFor(owner: AudioOwnerKey): Engine? = engines.engineFor(owner)
-    @Synchronized fun context(owner: AudioOwnerKey, engine: Engine, value: JSONObject): JSONObject? =
+    @Synchronized fun context(owner: AudioOwnerKey, engine: Engine, value: JSONObject): ProviderAudioSessionSnapshot? =
         if (engines.engineFor(owner) !== engine) null else accounts.context(Route(owner, engine), value)
-    @Synchronized fun record(owner: AudioOwnerKey, engine: Engine, value: JSONObject, profile: String?, scope: String?) {
+    @Synchronized fun record(owner: AudioOwnerKey, engine: Engine, value: ProviderAudioSessionSnapshot, profile: String?, scope: String?) {
         if (engines.engineFor(owner) === engine) accounts.record(Route(owner, engine), value, profile, scope)
     }
 }

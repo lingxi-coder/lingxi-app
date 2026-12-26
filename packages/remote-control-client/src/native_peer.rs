@@ -3,8 +3,8 @@
 
 use crate::files::{FileEvent, FilePeer, FileSender};
 use crate::peer::{
-    PeerAnswer, PeerConfig, PeerConnectionState, PeerConnector, PeerError, PeerEvent, PeerHandle,
-    PeerOfferer,
+    PeerAnswer, PeerConfig, PeerConnectionState, PeerConnector, PeerError, PeerEvent,
+    PeerEventSender, PeerEvents, PeerHandle, PeerOfferer,
 };
 use async_trait::async_trait;
 use lingxi_webrtc_core::{AnswerOutcome, IceConfig, IceServer, RtcSession, SessionConfig};
@@ -67,7 +67,7 @@ impl PeerConnector for NativePeerConnector {
             .await
             .map_err(failure)?;
         let (commands, requests) = mpsc::channel(32);
-        let (events, receiver) = mpsc::unbounded_channel();
+        let (events, receiver) = PeerEvents::channel();
         let closed = CancellationToken::new();
         let file_channel = session.open_file_channel().await.map_err(failure)?;
         let (file_events, file_receiver) = mpsc::channel(256);
@@ -193,7 +193,7 @@ fn state(value: RTCPeerConnectionState) -> PeerConnectionState {
 async fn run(
     mut session: RtcSession,
     mut requests: mpsc::Receiver<Command>,
-    events: mpsc::UnboundedSender<PeerEvent>,
+    mut events: PeerEventSender,
     closed: CancellationToken,
 ) {
     let mut ready = session.subscribe_ready();
@@ -210,8 +210,8 @@ async fn run(
         // apply_answer was waiting for the DataChannel.
         if !opened && *ready.borrow_and_update() {
             opened = true;
-            if events.send(PeerEvent::Open).is_err() {
-                break "closed";
+            if let Err(reason) = events.send(PeerEvent::Open) {
+                break reason;
             }
         }
         tokio::select! {
@@ -227,14 +227,13 @@ async fn run(
                 if result.is_err() { break "closed"; }
                 let current = state(*states.borrow_and_update());
                 let terminal = matches!(current, PeerConnectionState::Failed | PeerConnectionState::Closed);
-                if events.send(PeerEvent::State(current)).is_err() { break "closed"; }
+                if let Err(reason) = events.send(PeerEvent::State(current)) { break reason; }
                 if terminal { break "connection_failed"; }
             },
             message = messages.recv() => {
                 let Some(message) = message else { break "closed"; };
                 if message.is_string { break "protocol_error"; }
-                if message.data.len() > 16 * 1024 { break "protocol_error"; }
-                if events.send(PeerEvent::Message(message.data.to_vec())).is_err() { break "closed"; }
+                if let Err(reason) = events.send_binary(message.data) { break reason; }
             },
             _ = async { operation.as_mut().expect("active operation").await }, if operation.is_some() => {
                 operation = None;
@@ -248,8 +247,8 @@ async fn run(
     drop(operation);
     closed.cancel();
     requests.close();
-    let _ = session.close().await;
     let _ = events.send(PeerEvent::Closed(reason.to_owned()));
+    let _ = session.close().await;
 }
 
 async fn execute(session: &RtcSession, command: Command) {

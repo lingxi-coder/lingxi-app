@@ -11,10 +11,10 @@ class ProviderAudioSessionBindingsTest {
     @Test fun actualAccountBRetainsItsResourcesAcrossRepeatedUnboundSnapshots() {
         val routes = ProviderAudioSessionBindings<String>()
         val initial = context()
-        routes.context("owner", initial)
-        routes.record("owner", initial, "account.B", "{\"accountId\":\"B\"}")
+        val snapshot = routes.context("owner", initial)
+        routes.record("owner", snapshot, "account.B", "{\"accountId\":\"B\"}")
         repeat(3) {
-            val actual = routes.context("owner", context())
+            val actual = routes.context("owner", context()).value
             assertEquals("account.B", actual.getString("profileId"))
             assertEquals("{\"accountId\":\"B\"}", actual.getString("accountScope"))
         }
@@ -23,29 +23,29 @@ class ProviderAudioSessionBindingsTest {
 
     @Test fun anotherOwnerDoesNotInheritAccountB() {
         val routes = ProviderAudioSessionBindings<String>()
-        routes.context("owner", context())
-        routes.record("owner", context(), "account.B", "scope-B")
-        assertEquals("unbound", routes.context("another", context()).getString("accountScope"))
+        val snapshot = routes.context("owner", context())
+        routes.record("owner", snapshot, "account.B", "scope-B")
+        assertEquals("unbound", routes.context("another", context()).value.getString("accountScope"))
     }
 
     @Test fun newSessionOrExplicitProfileRebindClearsOldScopeAndRejectsLateOldReply() {
         for (replacement in listOf(context(session = "new-session"), context(profile = "gemini"))) {
             val routes = ProviderAudioSessionBindings<String>()
-            routes.context("owner", context())
-            routes.record("owner", context(), "account.B", "scope-B")
-            assertEquals("unbound", routes.context("owner", replacement).getString("accountScope"))
-            routes.record("owner", context(), "account.B", "late-scope")
-            assertEquals("unbound", routes.context("owner", replacement).getString("accountScope"))
+            val snapshot = routes.context("owner", context())
+            routes.record("owner", snapshot, "account.B", "scope-B")
+            assertEquals("unbound", routes.context("owner", replacement).value.getString("accountScope"))
+            routes.record("owner", snapshot, "account.B", "late-scope")
+            assertEquals("unbound", routes.context("owner", replacement).value.getString("accountScope"))
         }
     }
 
     @Test fun clearingEngineBindingCannotReviveOldResources() {
         val routes = ProviderAudioSessionBindings<String>()
-        routes.context("owner", context())
-        routes.record("owner", context(), "account.B", "scope-B")
+        val snapshot = routes.context("owner", context())
+        routes.record("owner", snapshot, "account.B", "scope-B")
         routes.clear()
-        routes.record("owner", context(), "account.B", "late-scope")
-        assertEquals("unbound", routes.context("owner", context()).getString("accountScope"))
+        routes.record("owner", snapshot, "account.B", "late-scope")
+        assertEquals("unbound", routes.context("owner", context()).value.getString("accountScope"))
     }
 
     @Test fun retainedOwnerKeepsItsAccountWhenAnotherEngineBecomesVisible() {
@@ -57,11 +57,11 @@ class ProviderAudioSessionBindingsTest {
         routes.bind(ownerA, first)
         routes.bind(ownerB, second)
         val initial = context()
-        routes.context(ownerA, first, initial)
-        routes.record(ownerA, first, initial, "account.B", "scope-B")
+        val snapshot = routes.context(ownerA, first, initial)!!
+        routes.record(ownerA, first, snapshot, "account.B", "scope-B")
         routes.attach(second)
-        assertEquals("scope-B", routes.context(ownerA, first, context())?.getString("accountScope"))
-        assertEquals("unbound", routes.context(ownerB, second, context(session = "other"))?.getString("accountScope"))
+        assertEquals("scope-B", routes.context(ownerA, first, context())?.value?.getString("accountScope"))
+        assertEquals("unbound", routes.context(ownerB, second, context(session = "other"))?.value?.getString("accountScope"))
     }
 
     @Test fun replacingAnOwnerEngineRejectsLateAccountResults() {
@@ -71,15 +71,38 @@ class ProviderAudioSessionBindingsTest {
         val first = Engine("equal")
         val replacement = Engine("equal")
         routes.bind(owner, first)
-        routes.context(owner, first, context())
-        routes.record(owner, first, context(), "old", "old-scope")
+        val snapshot = routes.context(owner, first, context())!!
+        routes.record(owner, first, snapshot, "old", "old-scope")
         routes.bind(owner, replacement)
-        routes.record(owner, first, context(), "late", "late-scope")
+        routes.record(owner, first, snapshot, "late", "late-scope")
         assertNull(routes.context(owner, first, context()))
-        assertEquals("unbound", routes.context(owner, replacement, context())?.getString("accountScope"))
+        assertEquals("unbound", routes.context(owner, replacement, context())?.value?.getString("accountScope"))
         routes.releaseIfBound(owner, first)
         assertSame(replacement, routes.engineFor(owner))
         routes.detach(replacement)
         assertNull(routes.engineFor(owner))
+    }
+
+    @Test fun lateReceiptsCannotRestoreOldCredentialsOrSupersedeAnInitialBinding() {
+        val routes = OwnerScopedProviderAudioBindings<Any>()
+        val engine = Any()
+        val owner = AudioOwnerKey.session("session")
+        routes.bind(owner, engine)
+        fun snapshot(scope: String? = null) = routes.context(owner, engine, if (scope == null) context()
+            else context(profile = "account.A").put("accountScope", scope))!!
+        val initial = snapshot()
+        snapshot()
+        routes.record(owner, engine, initial, "account.A", "generation-1")
+        assertEquals("generation-1", snapshot().value.getString("accountScope"))
+        val old = snapshot("generation-1")
+        snapshot("generation-2")
+        routes.record(owner, engine, old, "account.A", "generation-1")
+        routes.record(owner, engine, initial, "account.B", "late")
+        assertEquals("generation-2", snapshot().value.getString("accountScope"))
+        routes.release(owner)
+        routes.bind(owner, engine)
+        snapshot()
+        routes.record(owner, engine, initial, "account.A", "generation-1")
+        assertEquals("unbound", snapshot().value.getString("accountScope"))
     }
 }

@@ -71,21 +71,18 @@ fn tail_lines(bytes: &[u8], max_lines: usize) -> &[u8] {
     if max_lines == 0 || bytes.is_empty() {
         return &[];
     }
-    let mut starts = vec![0usize];
-    for (index, byte) in bytes.iter().copied().enumerate() {
-        if byte == b'\n' {
-            starts.push(index + 1);
+    // A final newline terminates a line, it does not add an empty one.
+    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let mut remaining = max_lines;
+    for (index, byte) in body.iter().enumerate().rev() {
+        if *byte == b'\n' {
+            remaining -= 1;
+            if remaining == 0 {
+                return &bytes[index + 1..];
+            }
         }
     }
-    // A final newline terminates the preceding line; it does not create a
-    // user-visible extra line for tail purposes.
-    let line_count = starts
-        .len()
-        .saturating_sub(usize::from(bytes.ends_with(b"\n")));
-    if line_count <= max_lines {
-        return bytes;
-    }
-    &bytes[starts[line_count - max_lines]..]
+    bytes
 }
 
 fn read_output_log(home: &Path, short: &str) -> Result<Option<Vec<u8>>, String> {
@@ -94,7 +91,7 @@ fn read_output_log(home: &Path, short: &str) -> Result<Option<Vec<u8>>, String> 
         &output_log_relative(short),
         crate::background_launch::OUTPUT_LOG_MAX_BYTES,
     ) {
-        Ok(bytes) => Ok(Some(tail_lines(&bytes, MAX_LOG_LINES).to_vec())),
+        Ok(bytes) => Ok(Some(bytes)),
         Err(lingxi_core::host::FsError::NotFound(_)) => Ok(None),
         Err(error) => Err(error.to_string()),
     }
@@ -127,7 +124,7 @@ pub async fn run(cli: &Cli) -> i32 {
 
     match read_output_log(&home, &short) {
         Ok(Some(output)) => {
-            if let Err(error) = std::io::stdout().write_all(&output) {
+            if let Err(error) = std::io::stdout().write_all(tail_lines(&output, MAX_LOG_LINES)) {
                 eprintln!("Couldn't write logs for {short} — {error}");
                 return crate::exit_codes::RUNTIME_ERROR;
             }
@@ -160,6 +157,26 @@ mod tests {
         assert_eq!(tail_lines(b"one\ntwo\nthree\n", 2), b"two\nthree\n");
         assert_eq!(tail_lines(b"one\ntwo\nthree", 2), b"two\nthree");
         assert_eq!(tail_lines(b"one\ntwo", 5), b"one\ntwo");
+    }
+
+    #[test]
+    fn tail_is_a_borrowed_suffix_even_for_dense_or_binary_output() {
+        let bytes = vec![b'\n'; 4 * 1024 * 1024];
+        let tail = tail_lines(&bytes, MAX_LOG_LINES);
+        assert_eq!(tail.len(), MAX_LOG_LINES);
+        assert_eq!(tail.as_ptr(), bytes[bytes.len() - MAX_LOG_LINES..].as_ptr());
+        assert!(tail_lines(&bytes, 0).is_empty());
+        assert_eq!(tail_lines(b"one\n\n", 1), b"\n");
+        for trailing in [false, true] {
+            let mut body = b"\xff\n".repeat(MAX_LOG_LINES);
+            if !trailing {
+                body.pop();
+            }
+            assert_eq!(tail_lines(&body, MAX_LOG_LINES), body);
+            let mut extra = b"old\n".to_vec();
+            extra.extend_from_slice(&body);
+            assert_eq!(tail_lines(&extra, MAX_LOG_LINES), body);
+        }
     }
 
     #[test]

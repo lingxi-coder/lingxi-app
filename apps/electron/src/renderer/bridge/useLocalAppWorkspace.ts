@@ -13,8 +13,8 @@ export function useLocalAppWorkspace(bridge: UseBridge) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    const current = ++generation.current;
+  const refresh = useMemo(() => coalescedRefresh(async current => {
+    if (generation.current !== current) return;
     if (!api) { setLoading(false); return; }
     try {
       const [nextApps, nextSources] = await Promise.all([api.list(), api.authoringSessions?.() ?? Promise.resolve([])]);
@@ -22,7 +22,7 @@ export function useLocalAppWorkspace(bridge: UseBridge) {
       setApps(nextApps); setSources(nextSources); setError('');
     } catch (cause) { if (generation.current === current) setError(localAppErrorMessage(cause)); }
     finally { if (generation.current === current) setLoading(false); }
-  }, [api]);
+  }, () => generation.current), [api]);
   useEffect(() => {
     if (!api) { setLoading(false); return; }
     void refresh();

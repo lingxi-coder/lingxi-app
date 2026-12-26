@@ -393,7 +393,7 @@ async function startDesktop(backend: Backend, options: { shareSession?: boolean 
     runtimes: manager as never,
     policy,
     commands,
-    titleOf: async () => 'Fix the build',
+    sessionInfo: async () => ({ title: 'Fix the build' }),
     modelOf: () => 'model-one',
     clock,
     diagnostics: (_level, message) => log.diagnostics('info', message),

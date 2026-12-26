@@ -17,6 +17,7 @@ import { readFileSync, mkdirSync, statSync, copyFileSync } from 'fs'
 import { homedir } from 'os'
 import { join, extname, basename } from 'path'
 import type { ServerWebSocket } from 'bun'
+import { broadcastTo } from '../delivery.mjs'
 
 const PORT = Number(process.env.FAKECHAT_PORT ?? 8787)
 const textOnly = process.env.LINGXI_IM_TEXT_ONLY === '1'
@@ -45,8 +46,7 @@ function nextId() {
 }
 
 function broadcast(m: Wire) {
-  const data = JSON.stringify(m)
-  for (const ws of clients) if (ws.readyState === 1) ws.send(data)
+  broadcastTo(clients, m)
 }
 
 function mime(ext: string) {

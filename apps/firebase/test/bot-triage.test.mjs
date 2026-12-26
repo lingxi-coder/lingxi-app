@@ -58,3 +58,13 @@ test('a hosted Bot service lists neither command: its gate refuses what it does 
   // The schema is shared with the service scope, whose gate (`hosted-bot-service.mjs`) names the commands a service takes.
   assert.doesNotMatch(readFileSync(new URL('../src/hosted-bot-service.mjs', import.meta.url), 'utf8'), /recordTriage|listTriage/u);
 });
+
+test('targeted verdicts require one chat, unique task ids and no paging fields', () => {
+  const taskIds = Array.from({ length: 50 }, (_, i) => 'task_id_' + i);
+  const request = { conversationId: 'chat_0001', taskIds };
+  assert.equal(sharedBotCommand.safeParse(list(request)).success, true);
+  for (const change of [{ taskIds: [] }, { taskIds: [...taskIds, 'task_more'] }, { taskIds: ['task_id_1', 'task_id_1'] },
+    { taskIds: ['x'] }, { conversationId: undefined }, { limit: 10 }, { cursor: 'task_id_2' }]) {
+    assert.equal(sharedBotCommand.safeParse(list({ ...request, ...change })).success, false);
+  }
+});

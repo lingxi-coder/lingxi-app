@@ -2,7 +2,7 @@ import { scheduledDatasetProgram, type DatasetTaskHooks } from './teams/datasetT
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, unlink, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, unlink, lstat, stat } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import type { CronJobDto, CronRequestDto, CronAutomationDto, CronRunDto } from '@lingxi/bridge-client';
 import type { ScheduledScope } from '../shared/scheduled.js';
@@ -95,6 +95,17 @@ export interface ScheduledTaskServiceOptions {
 }
 
 /** Catalog file the Rust scheduler writes for one scope's workspace. */
+type ScheduledDocument = { tasks?: { id: string; automation?: CronAutomationDto }[] };
+type CatalogSnapshot = { version: string; document: ScheduledDocument };
+async function catalogVersion(path: string): Promise<string | undefined> {
+  try {
+    const info = await stat(catalogPath(path), { bigint: true });
+    return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return undefined;
+  }
+}
 const catalogPath = (workspace: string): string => join(workspace, '.lingxi', 'scheduled_tasks.json');
 
 /** Catalog discovery only: Rust remains the sole authority for due-time claims. */
@@ -249,9 +260,13 @@ export class ScheduledTaskService {
       }
       // When the active routines of the Bots run next.
       const botRuns: number[] = [];
+      const catalogs = new Map<string, CatalogSnapshot>();
       await Promise.allSettled([...paths].map(async (path) => {
         try {
-          const document = JSON.parse(await readFile(catalogPath(path), 'utf8')) as { tasks?: { automation?: { status?: string } }[] };
+          const version = await catalogVersion(path);
+          if (!version) return;
+          const document = JSON.parse(await readFile(catalogPath(path), 'utf8')) as ScheduledDocument;
+          catalogs.set(path, { version, document });
           if (document.tasks?.some((task) => !task.automation || task.automation.status === 'active')) {
             const runtime = await this.controller(path);
             const jobs = await runtime.manageCron({ action: 'list' });
@@ -265,7 +280,7 @@ export class ScheduledTaskService {
       }));
       this.keepAwakeForDue(botRuns);
       if (this.cacheDirty) await this.persistCache();
-      await this.enforceHistoryLimit();
+      await this.enforceHistoryLimit(catalogs);
     };
     this.syncing = work().finally(() => { this.syncing = undefined; });
     return this.syncing;
@@ -475,13 +490,19 @@ export class ScheduledTaskService {
     return this.cacheWrites;
   }
 
-  private enforceHistoryLimit(): Promise<void> {
+  private enforceHistoryLimit(catalogs: ReadonlyMap<string, CatalogSnapshot>): Promise<void> {
     if (this.retention) return this.retention;
     const work = async () => {
       const scopes = await Promise.all(this.scopes().filter((scope) => !scope.unavailable).map(async (scope) => {
         const path = this.resolveScope(scope.id);
         try {
-          const doc = JSON.parse(await readFile(catalogPath(path), 'utf8')) as { tasks?: { id: string; automation?: CronAutomationDto }[] };
+          // The runtime can replace a catalog while listing jobs. Only reuse
+          // this pass's parse when the current file still has the same identity.
+          const version = await catalogVersion(path);
+          if (!version) return [];
+          const saved = catalogs.get(path);
+          const doc = saved?.version === version ? saved.document
+            : JSON.parse(await readFile(catalogPath(path), 'utf8')) as ScheduledDocument;
           return (doc.tasks ?? []).flatMap((task) => (task.automation?.runs ?? []).filter((run) => ['succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.status)).map((run) => ({ path, task, run })));
         } catch { return []; }
       }));

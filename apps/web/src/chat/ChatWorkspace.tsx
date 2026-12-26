@@ -13,7 +13,7 @@ import { webFriendsApi } from '../friends/api';
 import { webInboxRequest } from '../inbox/session';
 import { noticeRoute, sourceRoute } from '../inbox/route';
 import { useTeamsText } from '../../../../packages/teams/i18n';
-import { SignedInInbox, type SharedMessages } from '../pages/InboxPage';
+import SignedInInbox, { type SharedMessages } from '../pages/SignedInInbox';
 import { webTeamsApi } from '../teams/api';
 import { inboxFirestore, teamsDatabase } from '../teams/firestore';
 import { cameViaLink, sharedPrompt, withoutViaLink } from '../pages/openLinkTarget';

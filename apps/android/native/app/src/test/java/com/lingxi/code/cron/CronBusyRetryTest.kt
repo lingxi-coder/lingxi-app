@@ -22,6 +22,55 @@ class CronBusyRetryTest {
         scope = CronScope("project-a", "project-a", "Project A", root.path, "/home/lingxi/lingxi/a")
     }
 
+    @Test fun interruptedInitialSubmitIsRepairedOnceAndCannotReplayStartedWork() = runTest {
+        val manual = history.enqueue(scope, "manual", "now", 3000L, manual = true)!!
+        val due = history.enqueue(scope, "auto", "later", 1000L)!!
+        val started = history.enqueue(scope, "started", "started", 2000L)!!
+        history.markRunning(started.runId, 1)
+        val cancelled = history.enqueue(scope, "cancelled", "later", 2000L)!!
+        history.cancelQueued(scope.scopeId, cancelled.taskId)
+        val parked = history.enqueue(scope, "sleep", "busy", 2100L)!!
+        history.markRetry(parked.runId, 1, "busy: Retry later")
+        val failure = runCatching {
+            submitQueuedCronRuns(history, { emptySet() }) {
+                kotlinx.coroutines.yield()
+                error("submit failed")
+            }
+        }.exceptionOrNull()
+        assertEquals("submit failed", failure?.message)
+        val sent = mutableListOf<String>()
+        val tags = mutableSetOf<String>()
+        repeat(2) {
+            submitQueuedCronRuns(CronRunHistoryStore(root), { tags }) { records ->
+                sent.addAll(records.map { it.runId })
+                tags.addAll(records.map { CronWorkNames.execution(it.runId) })
+            }
+        }
+        assertEquals(listOf(due.runId, manual.runId), sent)
+        history.cancelQueued(scope.scopeId, manual.taskId)
+        submitQueuedCronRuns(history, {
+            history.markRunning(due.runId, 1)
+            emptySet()
+        }) { fail("State changed while reading WorkManager") }
+    }
+
+    @Test fun partialScanRetainsEarlierWakeAndPropagatesCancellation() = runTest {
+        val scopes = listOf(scope, scope.copy(scopeId = "other"))
+        val partial = scanCronScopes(scopes) {
+            if (it == scope) throw java.io.IOException("temporary")
+            listOf(it.scopeId)
+        }
+        assertEquals(listOf("other"), partial.rows)
+        assertEquals(setOf(scope.scopeId), partial.failed)
+        assertEquals(100L, cronNextAlarm(200L, 100L, true, 10L))
+        assertEquals(50L, cronNextAlarm(50L, 100L, true, 10L))
+        assertEquals(100L, cronNextAlarm(null, 100L, true, 10L))
+        assertNull(cronNextAlarm(null, 100L, false, 10L))
+        assertNull(cronNextAlarm(null, 100L, true, 101L))
+        val error = runCatching { scanCronScopes<String>(scopes) { throw kotlinx.coroutines.CancellationException() } }
+        assertTrue(error.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+
     @After
     fun tearDown() { root.deleteRecursively() }
 

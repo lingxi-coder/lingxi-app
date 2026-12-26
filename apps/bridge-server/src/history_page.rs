@@ -1,6 +1,6 @@
 //! Read older display rows backwards from an exact transcript. No engine or account IO.
 use lingxi_core::types::utf16_json::JsonValueView;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,9 +26,83 @@ pub(super) struct Cursor {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct Page {
+struct Page {
     pub messages: Vec<MessageDto>,
     pub before: Option<Cursor>,
+}
+
+/// Keep the exact wire representation accepted by the page budget. The
+/// (potentially large) display DTOs stay on the blocking worker.
+pub(super) struct EncodedPage {
+    pub json: String,
+    pub has_messages: bool,
+    #[cfg(test)]
+    page: Page,
+}
+
+// Stop serde at the budget, even if one string is much larger. A writer
+// failure other than our own budget signal must still surface to the caller.
+struct BudgetWriter<W> {
+    sink: W,
+    remaining: usize,
+    overflow: bool,
+}
+
+impl<W: std::io::Write> std::io::Write for BudgetWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.remaining {
+            self.overflow = true;
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        let written = self.sink.write(bytes)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sink.flush()
+    }
+}
+
+fn write_bounded(
+    value: &impl Serialize,
+    sink: impl std::io::Write,
+    budget: usize,
+) -> Result<Option<usize>, String> {
+    let mut out = BudgetWriter {
+        sink,
+        remaining: budget,
+        overflow: false,
+    };
+    match serde_json::to_writer(&mut out, value) {
+        Ok(()) => Ok(Some(budget - out.remaining)),
+        Err(_) if out.overflow => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub(crate) fn json_size(value: &impl Serialize, budget: usize) -> Result<Option<usize>, String> {
+    write_bounded(value, std::io::sink(), budget)
+}
+
+impl Page {
+    fn encode(self) -> Result<EncodedPage, String> {
+        self.try_encode(MAX_PREVIEW_BYTES)?
+            .map_err(|_| "Oversized history notice".to_string())
+    }
+
+    // Return the original DTOs on overflow so safe suffixes can be retained.
+    fn try_encode(self, budget: usize) -> Result<Result<EncodedPage, Self>, String> {
+        let mut bytes = Vec::new();
+        if write_bounded(&self, &mut bytes, budget)?.is_none() {
+            return Ok(Err(self));
+        }
+        Ok(Ok(EncodedPage {
+            json: String::from_utf8(bytes).map_err(|e| e.to_string())?,
+            has_messages: !self.messages.is_empty(),
+            #[cfg(test)]
+            page: self,
+        }))
+    }
 }
 
 struct ReverseLines {
@@ -166,7 +240,7 @@ pub(crate) fn identity(metadata: &std::fs::Metadata) -> String {
 
 #[cfg(test)]
 fn read(path: &Path, session_id: uuid::Uuid, cursor: Cursor) -> Result<Page, String> {
-    read_limited(path, session_id, cursor, None)
+    read_limited(path, session_id, cursor, None).map(|encoded| encoded.page)
 }
 
 pub(super) fn read_limited(
@@ -174,7 +248,7 @@ pub(super) fn read_limited(
     session_id: uuid::Uuid,
     cursor: Cursor,
     limit: Option<usize>,
-) -> Result<Page, String> {
+) -> Result<EncodedPage, String> {
     if path
         .file_stem()
         .and_then(|v| v.to_str())
@@ -263,7 +337,7 @@ impl LatestSource {
         })
     }
 
-    pub(super) fn read(self, session_id: uuid::Uuid) -> Result<Page, String> {
+    pub(super) fn read(self, session_id: uuid::Uuid) -> Result<EncodedPage, String> {
         use lingxi_core::host::rooted_fs::opened_file_identity;
         if Self::revision(&self.file)? != self.revision {
             return Err("History source changed before preview".into());
@@ -355,6 +429,112 @@ impl LatestSource {
     }
 }
 
+// Expose one bounded physical row to serde. Ignored payloads (notably
+// base64 attachments) stream through the fixed buffer without a row Vec.
+struct AnchorLine<'a> {
+    file: &'a mut File,
+    left: usize,
+    ended: bool,
+}
+impl Read for AnchorLine<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.ended || buf.is_empty() {
+            return Ok(0);
+        }
+        let limit = buf.len().min(self.left + 1);
+        let n = self.file.read(&mut buf[..limit])?;
+        if let Some(i) = buf[..n].iter().position(|b| *b == b'\n') {
+            self.ended = true;
+            return Ok(i);
+        }
+        self.left = self
+            .left
+            .checked_sub(n)
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(n)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Anchor {
+    uuid: String,
+    parent_uuid: Option<String>,
+    session_id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    agent_id: Option<String>,
+    message: Option<AnchorMessage>,
+    #[serde(default)]
+    is_sidechain: bool,
+}
+#[derive(Deserialize)]
+struct AnchorMessage {
+    id: Option<String>,
+}
+
+fn cursor_routing(
+    file: &mut File,
+    offset: u64,
+    uuid: &str,
+) -> Result<(Option<String>, Option<AssistantGroup>), String> {
+    let moved = "History moved since the previous page. Reopen this chat.";
+    if offset > 0 {
+        file.seek(SeekFrom::Start(offset - 1))
+            .map_err(|e| e.to_string())?;
+        let mut sep = [0];
+        file.read_exact(&mut sep).map_err(|e| e.to_string())?;
+        if sep != [b'\n'] {
+            return Err(moved.into());
+        }
+    } else {
+        file.rewind().map_err(|e| e.to_string())?;
+    }
+    let line = AnchorLine {
+        file,
+        left: MAX_RAW_ROW_BYTES,
+        ended: false,
+    };
+    if let Ok(anchor) = serde_json::from_reader::<_, Anchor>(BufReader::new(line)) {
+        if anchor.uuid != uuid
+            || anchor.is_sidechain
+            || !session::jsonl::is_transcript_message_type(&anchor.kind)
+        {
+            return Err(moved.into());
+        }
+        let group = if anchor.kind == "assistant" {
+            anchor.message.and_then(|m| m.id).map(|id| {
+                (
+                    group_owner(&anchor.session_id),
+                    id,
+                    anchor.agent_id.unwrap_or_default(),
+                )
+            })
+        } else {
+            None
+        };
+        return Ok((anchor.parent_uuid, group));
+    }
+    // The canonical reader also accepts legacy message shapes and BOMs.
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
+    let mut source = String::new();
+    BufReader::new(AnchorLine {
+        file,
+        left: MAX_RAW_ROW_BYTES,
+        ended: false,
+    })
+    .read_to_string(&mut source)
+    .map_err(|e| e.to_string())?;
+    let loaded = session::jsonl::route_lines(&source);
+    let row = loaded
+        .messages_in_order
+        .iter()
+        .find(|r| r.uuid == uuid && !r.is_sidechain)
+        .ok_or(moved)?;
+    Ok((row.parent_uuid.clone(), assistant_group(row)))
+}
+
 fn read_page(
     mut file: File,
     opened: std::fs::Metadata,
@@ -362,7 +542,7 @@ fn read_page(
     cursor: Option<Cursor>,
     scan_limit: Option<u64>,
     row_limit: usize,
-) -> Result<Page, String> {
+) -> Result<EncodedPage, String> {
     let source_identity = identity(&opened);
     let mut found = cursor.as_ref().is_none_or(|cursor| cursor.offset.is_some());
     let mut ancestors = HashSet::new();
@@ -374,22 +554,9 @@ fn read_page(
         if offset >= opened.len() {
             return Err("History cursor is no longer valid".into());
         }
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| e.to_string())?;
-        let mut line = Vec::new();
-        BufReader::new(&mut file)
-            .take((MAX_RAW_ROW_BYTES + 1) as u64)
-            .read_until(b'\n', &mut line)
-            .map_err(|error| error.to_string())?;
-        let source = String::from_utf8(line).map_err(|_| "Invalid history cursor".to_string())?;
-        let loaded = session::jsonl::route_lines(&source);
-        let anchor = loaded
-            .messages_in_order
-            .iter()
-            .find(|row| row.uuid == cursor.uuid)
-            .ok_or("History moved since the previous page. Reopen this chat.")?;
-        ancestors.extend(anchor.parent_uuid.iter().cloned());
-        groups.extend(assistant_group(anchor));
+        let (parent, group) = cursor_routing(&mut file, offset, &cursor.uuid)?;
+        ancestors.extend(parent);
+        groups.extend(group);
     }
     let mut reader = ReverseLines::new(
         file,
@@ -402,7 +569,8 @@ fn read_page(
         reader = reader.with_scan_limit(bytes);
     }
     let mut rows = Vec::new();
-    let mut pending_siblings = HashMap::<_, Vec<(u64, session::jsonl::JsonlMessage)>>::new();
+    let mut pending_siblings = PendingSiblings::default();
+    let mut needs_sort = false;
     let mut pending_calls = HashSet::new();
     let mut pending_summary = false;
     let mut safe_offsets = Vec::new();
@@ -441,7 +609,7 @@ fn read_page(
             .and_then(|group| assistant_offsets.get(group));
         if let Some(sibling) = continues_group {
             // A cut between split assistant rows would duplicate or fragment a logical message.
-            safe_offsets.retain(|offset| offset > sibling);
+            safe_offsets.truncate(safe_offsets.partition_point(|offset| offset > sibling));
         }
         if skip_activity
             && pending_calls.is_empty()
@@ -486,9 +654,8 @@ fn read_page(
             }
         }
         let weight = if projected_image || line.len() > page_budget {
-            serde_json::to_vec(&row)
-                .map_err(|error| error.to_string())?
-                .len()
+            let remaining = page_budget.saturating_sub(bytes);
+            json_size(&row, remaining)?.unwrap_or(remaining + 1)
         } else {
             line.len()
         };
@@ -509,10 +676,7 @@ fn read_page(
             // reverse order. Keep it bounded by this page's byte budget until
             // that ancestor proves the whole assistant group belongs here.
             if let Some(group) = group {
-                pending_siblings
-                    .entry(group)
-                    .or_default()
-                    .push((offset, row));
+                pending_siblings.push(group, (offset, row));
             }
             continue;
         }
@@ -528,7 +692,7 @@ fn read_page(
                         rows.push(sibling);
                     }
                 }
-                rows.sort_by_key(|(offset, _)| std::cmp::Reverse(*offset));
+                needs_sort = true;
             }
         }
         update_activity(&row, &mut pending_calls, &mut pending_summary);
@@ -546,22 +710,27 @@ fn read_page(
         return Err("History anchor is unavailable. Reopen this chat.".into());
     }
     if let Some((offset, uuid, role)) = oversized {
-        return Ok(Page {
+        return Page {
             before: (offset > 0).then(|| Cursor {
                 uuid: uuid.clone(),
                 offset: Some(offset),
                 identity: Some(source_identity),
             }),
             messages: vec![oversized_activity(Some(uuid), &role)],
-        });
+        }
+        .encode();
     }
     if reader.reached_scan_limit
         && !truncate_complete_page(&mut rows, &safe_offsets, &pending_siblings)
     {
         return Err("Recent history exceeds the preview scan limit".into());
     }
+    if needs_sort {
+        rows.sort_unstable_by_key(|(offset, _)| std::cmp::Reverse(*offset));
+    }
     let (offsets, rows): (Vec<_>, Vec<_>) = rows.into_iter().rev().unzip();
     let mut first = 0;
+    let mut messages = lower_history_rows(session_id, &rows);
     loop {
         let before = offsets
             .get(first)
@@ -572,31 +741,44 @@ fn read_page(
                 identity: Some(source_identity.clone()),
             });
         let page = Page {
-            messages: lower_history_rows(session_id, &rows[first..]),
-            before,
+            messages,
+            before: before.clone(),
         };
-        if serde_json::to_vec(&page).map_err(|e| e.to_string())?.len() <= page_budget {
-            return Ok(page);
-        }
+        let mut rejected = match page.try_encode(page_budget)? {
+            Ok(encoded) => return Ok(encoded),
+            Err(page) => page.messages,
+        };
         // The display DTO can grow while lowering structured results. Retry
         // with a smaller complete tail and keep its exclusive physical cursor.
         let target = first + (rows.len() - first).div_ceil(2);
-        let pending_offset = latest_pending_offset(&pending_siblings);
+        let pending_offset = pending_siblings.newest();
         let smaller = ((first + 1)..rows.len())
             .filter(|index| {
-                safe_offsets.contains(&offsets[*index])
+                safe_offsets
+                    .binary_search_by(|v| offsets[*index].cmp(v))
+                    .is_ok()
                     && pending_offset.is_none_or(|pending| offsets[*index] > pending)
             })
             .min_by_key(|index| index.abs_diff(target));
         let Some(smaller) = smaller else {
             let row = &rows[first];
-            return Ok(Page {
+            return Page {
                 messages: vec![oversized_activity(
                     Some(row.uuid.clone()),
                     &row.message_type,
                 )],
-                before: page.before,
-            });
+                before,
+            }
+            .encode();
+        };
+        // Only reuse a one-to-one projection with no cross-cut pairing.
+        // Grouped, compacted or synthetic rows must be re-lowered.
+        let split = smaller - first;
+        messages = if reusable_suffix(&rows[first..], &rejected, split) {
+            rejected.split_off(split)
+        } else {
+            drop(rejected);
+            lower_history_rows(session_id, &rows[smaller..])
         };
         first = smaller;
     }
@@ -637,7 +819,7 @@ fn lower_history_rows(
         .iter()
         .map(|row| (row.uuid.as_str(), &row.timestamp))
         .collect::<std::collections::HashMap<_, _>>();
-    client::adapter::lowering::lower_transcript_with_identities(&state.history, &results)
+    super::history_diff::lower(&state.history, &results)
         .into_iter()
         .map(|(id, mut message)| {
             let uuid = id.as_uuid().to_string();
@@ -655,17 +837,80 @@ fn lower_history_rows(
 pub(crate) type AssistantGroup = (String, String, String);
 type HistoryRow = (u64, session::jsonl::JsonlMessage);
 
+fn reusable_suffix(
+    rows: &[session::jsonl::JsonlMessage],
+    messages: &[MessageDto],
+    split: usize,
+) -> bool {
+    if messages.len() != rows.len()
+        || !rows.iter().zip(messages).all(|(row, msg)| {
+            matches!(row.message_type.as_str(), "assistant" | "user")
+                && Some(row.uuid.as_str()) == msg.transcript_uuid.as_deref()
+        })
+    {
+        return false;
+    }
+    let earlier: HashSet<_> = messages[..split]
+        .iter()
+        .flat_map(|msg| &msg.blocks)
+        .filter_map(tool_id)
+        .collect();
+    !messages[split..]
+        .iter()
+        .flat_map(|msg| &msg.blocks)
+        .filter_map(tool_id)
+        .any(|id| earlier.contains(id))
+}
+
+fn tool_id(block: &MessageBlockDto) -> Option<&str> {
+    match block {
+        MessageBlockDto::ToolUse { id, .. } | MessageBlockDto::ToolResult { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+// Reverse scans encounter each group's highest offset first.
+#[derive(Default)]
+struct PendingSiblings {
+    groups: HashMap<AssistantGroup, Vec<HistoryRow>>,
+    heads: BTreeSet<u64>,
+}
+impl PendingSiblings {
+    fn push(&mut self, group: AssistantGroup, row: HistoryRow) {
+        let entries = self.groups.entry(group).or_default();
+        if entries.is_empty() {
+            self.heads.insert(row.0);
+        }
+        entries.push(row);
+    }
+    fn remove(&mut self, group: &AssistantGroup) -> Option<Vec<HistoryRow>> {
+        let entries = self.groups.remove(group)?;
+        self.heads.remove(&entries[0].0);
+        Some(entries)
+    }
+    fn clear(&mut self) {
+        self.groups.clear();
+        self.heads.clear();
+    }
+    fn newest(&self) -> Option<u64> {
+        self.heads.last().copied()
+    }
+}
+
 fn truncate_complete_page(
     rows: &mut Vec<HistoryRow>,
     safe_offsets: &[u64],
-    pending_siblings: &HashMap<AssistantGroup, Vec<HistoryRow>>,
+    pending_siblings: &PendingSiblings,
 ) -> bool {
-    let pending_offset = latest_pending_offset(pending_siblings);
-    let Some(cut) = safe_offsets
-        .iter()
-        .rev()
-        .find(|offset| pending_offset.is_none_or(|pending| **offset > pending))
-    else {
+    if safe_offsets.is_empty() {
+        return false;
+    }
+    let end = pending_siblings
+        .newest()
+        .map_or(safe_offsets.len(), |pending| {
+            safe_offsets.partition_point(|offset| *offset > pending)
+        });
+    let Some(cut) = safe_offsets[..end].last() else {
         return false;
     };
     // An unproven sibling must stay on the older side of the cursor so the
@@ -674,19 +919,15 @@ fn truncate_complete_page(
     true
 }
 
-fn latest_pending_offset(pending: &HashMap<AssistantGroup, Vec<HistoryRow>>) -> Option<u64> {
-    pending.values().flatten().map(|(offset, _)| *offset).max()
+fn group_owner(owner: &str) -> String {
+    uuid::Uuid::parse_str(owner.strip_prefix("sess:").unwrap_or(owner))
+        .map_or_else(|_| owner.to_owned(), |id| id.to_string())
 }
 
 pub(crate) fn assistant_group(row: &session::jsonl::JsonlMessage) -> Option<AssistantGroup> {
     (row.message_type == "assistant").then(|| {
         Some((
-            uuid::Uuid::parse_str(
-                row.session_id
-                    .strip_prefix("sess:")
-                    .unwrap_or(&row.session_id),
-            )
-            .map_or_else(|_| row.session_id.clone(), |owner| owner.to_string()),
+            group_owner(&row.session_id),
             row.message.string_at("/id")?.to_string(),
             row.extra.string_at("/agentId").unwrap_or("").to_string(),
         ))
@@ -788,7 +1029,7 @@ mod tests {
             vec![text_row("earlier"), call_row, result, text_row("anchor")],
             id,
         );
-        let page = read_limited(&path, id, cursor, Some(1)).unwrap();
+        let page = read_limited(&path, id, cursor, Some(1)).unwrap().page;
         assert_eq!(page.messages.len(), 1);
         assert!(matches!(
             &page.messages[0].blocks[..],
@@ -797,7 +1038,7 @@ mod tests {
         let before = page.before.unwrap();
         assert_eq!(before.uuid, call);
         assert!(before.offset.is_some());
-        let older = read_limited(&path, id, before, Some(1)).unwrap();
+        let older = read_limited(&path, id, before, Some(1)).unwrap().page;
         assert!(serde_json::to_string(&older.messages)
             .unwrap()
             .contains("earlier"));
@@ -816,7 +1057,7 @@ mod tests {
             ],
             id,
         );
-        let page = read_limited(&path, id, cursor, Some(1)).unwrap();
+        let page = read_limited(&path, id, cursor, Some(1)).unwrap().page;
         assert_eq!(page.messages.len(), 2);
         assert!(matches!(
             page.messages[0].blocks[0],
@@ -828,11 +1069,14 @@ mod tests {
         ));
         let before = page.before.unwrap();
         assert!(before.offset.is_some());
-        assert!(
-            serde_json::to_string(&read_limited(&path, id, before, Some(1)).unwrap().messages)
+        assert!(serde_json::to_string(
+            &read_limited(&path, id, before, Some(1))
                 .unwrap()
-                .contains("earlier")
-        );
+                .page
+                .messages
+        )
+        .unwrap()
+        .contains("earlier"));
     }
 
     fn text_row(text: &str) -> serde_json::Value {
@@ -1078,7 +1322,7 @@ mod tests {
         };
         // Stop in the middle of row 2, after consuming complete rows 3 and 4.
         let scan_limit = source.len() - newlines[2] + 12;
-        let preview = read_preview(scan_limit as u64).unwrap();
+        let preview = read_preview(scan_limit as u64).unwrap().page;
         let message_ids = |page: &Page| {
             page.messages
                 .iter()
@@ -1098,6 +1342,22 @@ mod tests {
     }
 
     #[test]
+    fn encoded_pages_reuse_the_exact_json_including_empty_history() {
+        let (_root, path, id, ids) = transcript(3);
+        for (index, expected) in [(0, 0), (2, 2)] {
+            let cursor = Cursor {
+                uuid: ids[index].clone(),
+                offset: None,
+                identity: None,
+            };
+            let encoded = read_limited(&path, id, cursor, None).unwrap();
+            assert_eq!(encoded.has_messages, expected != 0);
+            assert_eq!(encoded.page.messages.len(), expected);
+            assert_eq!(encoded.json, serde_json::to_string(&encoded.page).unwrap());
+        }
+    }
+
+    #[test]
     fn preview_with_large_text_keeps_a_byte_bounded_tail() {
         let id = uuid::Uuid::new_v4();
         let value = "x".repeat(40 * 1024);
@@ -1113,6 +1373,9 @@ mod tests {
             PAGE_ROWS,
         )
         .unwrap();
+        assert!(page.has_messages);
+        assert_eq!(page.json, serde_json::to_string(&page.page).unwrap());
+        let page = page.page;
         assert!(!page.messages.is_empty());
         assert!(page.messages.len() < 60);
         assert!(serde_json::to_vec(&page).unwrap().len() <= MAX_PREVIEW_BYTES);
@@ -1358,5 +1621,117 @@ mod tests {
             assert_eq!(cursor.offset, Some(offsets[index]));
         }
         assert_eq!(seen, ids);
+    }
+    #[test]
+    fn bounded_writers_stop_at_the_exact_limit_and_propagate_encoding_errors() {
+        let input = "a\n一".repeat(4096);
+        let bytes = serde_json::to_vec(&input).unwrap();
+        assert_eq!(json_size(&input, bytes.len()).unwrap(), Some(bytes.len()));
+        assert_eq!(json_size(&input, bytes.len() - 1).unwrap(), None);
+        let mut short = Vec::new();
+        assert!(write_bounded(&input, &mut short, 100).unwrap().is_none());
+        assert!(short.len() <= 100);
+        let invalid = HashMap::from([((1, 2), 3)]);
+        assert!(json_size(&invalid, 100).is_err());
+        let page = Page {
+            messages: vec![oversized_activity(None, "assistant")],
+            before: None,
+        };
+        let encoded = serde_json::to_string(&page).unwrap();
+        let Err(page) = page.try_encode(encoded.len() - 1).unwrap() else {
+            panic!("over budget")
+        };
+        let Ok(result) = page.try_encode(encoded.len()).unwrap() else {
+            panic!("fits exactly")
+        };
+        assert_eq!(result.json, encoded);
+    }
+
+    #[test]
+    fn cursor_projects_only_routing_fields_and_stops_at_the_first_newline() {
+        let id = uuid::Uuid::new_v4();
+        let row = serde_json::json!({
+            "type":"assistant", "uuid":"match", "sessionId":format!("sess:{id}"),
+            "parentUuid":"prior","agentId":"child",
+            "message":{"id":"group","content":"a".repeat(256*1024)}});
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("anchor.jsonl");
+        let source = format!("{{}}\n{row}\n{{}}");
+        std::fs::write(&path, source).unwrap();
+        let mut file = File::open(&path).unwrap();
+        let (parent, group) = cursor_routing(&mut file, 3, "match").unwrap();
+        assert_eq!(parent.as_deref(), Some("prior"));
+        assert_eq!(
+            group,
+            Some((id.to_string(), "group".into(), "child".into()))
+        );
+        assert!(cursor_routing(&mut file, 4, "match").is_err());
+        assert!(cursor_routing(&mut file, 3, "wrong").is_err());
+        std::fs::write(&path, format!("\u{feff}{row}")).unwrap();
+        assert_eq!(
+            cursor_routing(&mut File::open(&path).unwrap(), 0, "match")
+                .unwrap()
+                .0,
+            parent
+        );
+    }
+
+    #[test]
+    fn pending_heads_and_descending_cuts_match_linear_reference() {
+        let id = uuid::Uuid::new_v4();
+        let (_root, path, _) = saved_rows(vec![text_row("body")], id);
+        let row = session::jsonl::route_lines(&std::fs::read_to_string(path).unwrap())
+            .messages_in_order
+            .remove(0);
+        let mut pending = PendingSiblings::default();
+        let mut kept = vec![
+            (120, row.clone()),
+            (90, row.clone()),
+            (60, row.clone()),
+            (10, row.clone()),
+        ];
+        let groups: Vec<_> = (0..3)
+            .map(|n| (id.to_string(), format!("{n}"), String::new()))
+            .collect();
+        for (group, offset) in [(0, 100), (1, 80), (0, 75), (2, 65), (1, 50)] {
+            pending.push(groups[group].clone(), (offset, row.clone()));
+        }
+        assert!(!truncate_complete_page(&mut kept, &[], &pending));
+        assert_eq!(pending.newest(), Some(100));
+        pending.remove(&groups[0]);
+        assert_eq!(pending.newest(), Some(80));
+        let cuts = [120, 90, 60, 10];
+        for i in 0..=120 {
+            assert_eq!(
+                cuts.binary_search_by(|v| i.cmp(v)).is_ok(),
+                cuts.contains(&i)
+            );
+        }
+        assert!(truncate_complete_page(&mut kept, &cuts, &pending));
+        assert_eq!(kept.len(), 2);
+        pending.clear();
+        assert_eq!(pending.newest(), None);
+    }
+
+    #[test]
+    fn suffix_reuse_requires_matching_uuids_and_no_crossing_tools() {
+        let id = uuid::Uuid::new_v4();
+        let (_root, path, _) = saved_rows(
+            vec![
+                text_row("a"),
+                agent_call("t"),
+                agent_result("t"),
+                text_row("z"),
+            ],
+            id,
+        );
+        let rows =
+            session::jsonl::route_lines(&std::fs::read_to_string(path).unwrap()).messages_in_order;
+        let mut page = lower_history_rows(id, &rows);
+        assert!(reusable_suffix(&rows, &page, 1));
+        assert!(!reusable_suffix(&rows, &page, 2));
+        assert_eq!(page[1..], lower_history_rows(id, &rows[1..]));
+        page[1].transcript_uuid = None;
+        assert!(!reusable_suffix(&rows, &page, 1));
     }
 }

@@ -19,6 +19,7 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
   connected: ['已连接', '已連線', 'Connected', '接続済み', '연결됨'],
   listening: ['监听中', '監聽中', 'Listening', '待ち受け中', '수신 대기 중'],
   retrying: ['正在重新连接', '正在重新連線', 'Reconnecting', '再接続中', '다시 연결 중'],
+  sync_gap: ['消息历史不完整，正在重试', '訊息記錄不完整，正在重試', 'Message history incomplete. Retrying…', 'メッセージ履歴が不完全です。再試行中…', '메시지 기록이 불완전합니다. 다시 시도 중…'],
   failed: ['进程异常退出', '程序意外結束', 'Unexpected exit', '予期せず終了しました', '예기치 않게 종료됨'],
   delivery_error: ['处理或回复失败', '處理或回覆失敗', 'Message or reply failed', 'メッセージの処理または返信に失敗しました', '메시지 처리 또는 답장 실패'],
   rechecking: ['正在重新检查端口', '正在重新檢查連接埠', 'Rechecking port', 'ポートを再確認中', '포트 재확인 중'],

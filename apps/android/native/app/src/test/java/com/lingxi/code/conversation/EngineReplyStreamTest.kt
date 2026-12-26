@@ -51,6 +51,104 @@ class EngineReplyStreamTest {
         formatted = "$0.00", byAccount = emptyList()
     )
 
+    @Test fun delayedActivationSpoolsRawDeltasAndControlsWithTheirIngressOwner() = runTest {
+        val directory = java.nio.file.Files.createTempDirectory("event-relay").toFile()
+        val store = DurableConversationTurnClientStore(FakeSharedPreferences(), "global#code", initialSessionId = "session-a")
+        val turns = QueuedConversationTurns(store, { "session-a" }) { _, _ -> emptyList() }
+        val spool = ClientEventOverflow(directory, turns)
+        val relay = LosslessEventRelay<ClientEvent>(backgroundScope, maxEvents = 2, maxBytes = 64, overflow = spool)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val events = buildList<ClientEvent> {
+            add(ClientEvent.TextDelta("first".toClientTextDto()))
+            repeat(70) { add(ClientEvent.TextDelta("text-$it".toClientTextDto())) }
+            add(ClientEvent.PermissionRequestResolved(42uL, com.lingxi.code.bindings.client.PermissionResolutionDto.APPROVED))
+            add(ClientEvent.ThinkingDelta("reason", null))
+            add(ClientEvent.TextDelta("\ud800".toClientTextDto()))
+            add(ClientEvent.TurnEnded(TurnOutcomeDto.END_TURN, "end_turn", cost))
+        }
+        val observed = mutableListOf<ClientEvent>()
+        val reader = async {
+            relay.events.take(events.size).collect {
+                gate.await()
+                observed += it
+            }
+        }
+        runCurrent()
+        for (event in events) {
+            turns.restoreIngress(event, owner = 55L, attach = false, rejected = false)
+            relay.send(event)
+        }
+        assertTrue(spool.pending)
+        assertTrue(directory.listFiles()!!.isEmpty())
+        assertTrue(observed.isEmpty())
+        gate.complete(Unit)
+        reader.await()
+        assertEquals(events, observed)
+        assertTrue(observed.all { turns.rawOwnerFor(it) == 55L })
+        assertTrue(!spool.pending)
+        relay.close()
+        assertTrue(directory.delete())
+    }
+
+    @Test fun aPrivateSnapshotTimeoutDoesNotCancelTheProjection() = runTest {
+        val relay = LosslessEventRelay<ClientEvent>(backgroundScope)
+        val timeout = async { kotlinx.coroutines.withTimeout(5L) { kotlinx.coroutines.awaitCancellation() } }
+        val failure = runCatching { relay.awaitSnapshot(timeout) }.exceptionOrNull()
+        assertTrue(failure is IllegalStateException && failure !is kotlinx.coroutines.CancellationException)
+        assertEquals("next", relay.awaitSnapshot(kotlinx.coroutines.CompletableDeferred("next")))
+        relay.close()
+    }
+
+    @Test fun aFullSpoolReleasesTheWaitingSnapshotSoControlsCanDrain() = runTest {
+        val directory = java.nio.file.Files.createTempDirectory("event-snapshot").toFile()
+        val relay = LosslessEventRelay<ClientEvent>(backgroundScope, maxEvents = 1,
+            overflow = ClientEventOverflow(directory, limit = 0))
+        val snapshot = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val values = mutableListOf<ClientEvent>()
+        val reader = async {
+            relay.events.take(3).collect { event ->
+                if (values.isEmpty()) {
+                    val error = runCatching { relay.awaitSnapshot(snapshot) }.exceptionOrNull()
+                    assertTrue(error is IllegalStateException)
+                }
+                values += event
+            }
+        }
+        runCurrent()
+        val sent = listOf(
+            ClientEvent.TextDelta("first".toClientTextDto()),
+            ClientEvent.PermissionRequestResolved(55uL, com.lingxi.code.bindings.client.PermissionResolutionDto.APPROVED),
+            ClientEvent.TurnEnded(TurnOutcomeDto.END_TURN, "end_turn", cost),
+        )
+        sent.forEach { relay.send(it) }
+        reader.await()
+        assertTrue(snapshot.isCancelled)
+        assertEquals(sent, values)
+        relay.close()
+        assertTrue(directory.delete())
+    }
+
+    @Test fun fullOverflowBackpressuresAndCloseReleasesWaitingWriter() = runTest {
+        val relay = LosslessEventRelay<ClientEvent>(backgroundScope, maxEvents = 1)
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reader = async { relay.events.take(1).collect { gate.await() } }
+        runCurrent()
+        var sent = 0
+        val writer = async {
+            repeat(10) {
+                relay.send(ClientEvent.TextDelta("delta".toClientTextDto()))
+                sent++
+            }
+        }
+        runCurrent()
+        // At most the value being consumed, one pending emission and one queued item.
+        assertTrue(sent in 1..3 && !writer.isCompleted)
+        relay.close()
+        writer.await()
+        gate.complete(Unit)
+        reader.await()
+    }
+
     @Test fun compactRefusalDoesNotTerminateTheReplyStream() = runTest {
         val replies = mapReplyStream(kotlinx.coroutines.flow.flowOf(
             ClientEvent.TextDelta("before".toClientTextDto()),

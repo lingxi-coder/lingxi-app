@@ -511,3 +511,20 @@ final class ConversationTimelineSegmentsTests: XCTestCase {
         }
     }
 }
+
+extension ConversationTimelineSegmentsTests {
+    @MainActor
+    func testSharedRowAndGroupAnchorsStayInRosterOrderWhenThinkingIsHidden() {
+        let thought = ConversationTimelineRow.reasoning(runID: "run", activityID: "thought", text: "thinking")
+        let first = ConversationTimelineRow.message(Message(role: .ai, text: "First"))
+        let last = ConversationTimelineRow.message(Message(role: .ai, text: "Last"))
+        let group = ConversationTimelineGroup(id: "group", runID: "run", rows: [thought, first, last])
+        let agents = ["missing", "hidden", "group", "one", "two", "last"].map {
+            ConversationAgentSummary(id: $0, name: $0, agentType: "worker", status: "working", latestActivity: "")
+        }
+        let anchors = ["missing": "absent", "hidden": thought.id, "group": group.id, "one": first.id, "two": first.id, "last": last.id]
+        let ids = ConversationTimelineView.projectedSegmentIDs(groups: [group], transcriptAgents: agents,
+            transcriptAgentAnchors: anchors, showThinking: false)
+        XCTAssertEqual(ids, ["agents:start", first.id, "agents:after:" + first.id, last.id, "agents:after:group," + last.id])
+    }
+}

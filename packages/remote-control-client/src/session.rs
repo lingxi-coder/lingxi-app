@@ -11,7 +11,7 @@
 //! The computer's Bots ([`BotsState`]) and the chats of a Bot ([`BotThreads`])
 //! are kept by the same [`RemoteClient`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -26,6 +26,7 @@ use client::protocol::message::MessageDto;
 use client::protocol::permission::PermissionResponseDto;
 use lru::LruCache;
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -138,7 +139,7 @@ fn session_error(error: &RpcError) -> SessionError {
 }
 
 /// Whether a prompt sent from this device is still on its way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum OutgoingStatus {
     /// Waiting for the desktop to accept it.
     Sending,
@@ -147,7 +148,7 @@ pub enum OutgoingStatus {
 }
 
 /// A prompt this device sent that its own record has not come back for yet.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct OutgoingPrompt {
     /// Also the `client_request_id`, so a retry is recognised as a repeat.
     pub id: String,
@@ -226,6 +227,120 @@ impl SessionState {
 pub trait SessionListener: Send + Sync {
     /// The session's state changed.
     fn on_session_state(&self, state: &SessionState);
+
+    /// An asynchronous bridge may acknowledge consumption to keep at most
+    /// one update in flight. No session or listener lock is held while waiting.
+    fn deliver_session_state(
+        &self,
+        state: &SessionState,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.on_session_state(state);
+        None
+    }
+}
+
+/// A listener that fell behind must discard the old base. The next state is
+/// authoritative, even when its epoch reused the previous lengths and seq.
+pub const SESSION_DELIVERY_RESYNC: &str = "SESSION_DELIVERY_RESYNC";
+const MAX_DELIVERY_CHANGES: usize = 64;
+const MAX_DELIVERY_BYTES: usize = 4 * 1024 * 1024;
+
+/// The task owns one reusable mirror. References into the current generation
+/// cost no transcript bytes in the queue. Count messages from the end because
+/// older pages are prepended, and records from the start because they append.
+struct SessionChange {
+    state: Box<SessionState>,
+    replace: bool,
+    older: std::ops::Range<usize>,
+    suffix: std::ops::Range<usize>,
+    recipients: std::ops::Range<u64>,
+    bytes: usize,
+}
+
+impl SessionChange {
+    fn older_messages<'a>(&self, state: &'a SessionState) -> &'a [MessageDto] {
+        let len = state.messages.len();
+        &state.messages[len - self.older.end..len - self.older.start]
+    }
+
+    fn materialize(&mut self, state: &SessionState) {
+        if !self.older.is_empty() {
+            self.state.messages = self.older_messages(state).to_vec();
+            self.older = 0..0;
+        }
+        if !self.suffix.is_empty() {
+            self.state.records = state.records[std::mem::take(&mut self.suffix)].to_vec();
+        }
+    }
+
+    fn apply(mut self, mirror: &mut SessionState) -> std::ops::Range<u64> {
+        if !self.replace {
+            if self.state.messages.is_empty() {
+                std::mem::swap(&mut self.state.messages, &mut mirror.messages);
+            } else {
+                self.state.messages.append(&mut mirror.messages);
+            }
+            mirror.records.append(&mut self.state.records);
+            std::mem::swap(&mut self.state.records, &mut mirror.records);
+        }
+        *mirror = *self.state;
+        self.recipients
+    }
+}
+
+#[derive(Default)]
+struct DeliveryQueue {
+    live: bool,
+    published: Option<(usize, usize)>,
+    transitions: VecDeque<SessionChange>,
+    bytes: usize,
+    // Keep the admitted prefix, then deliver one explicit invalidation and
+    // rebuild from Core. Later subscribers must not see this older warning.
+    resync_before: Option<u64>,
+}
+
+impl DeliveryQueue {
+    fn overflow(&mut self, recipients_end: u64) {
+        self.resync_before.get_or_insert(recipients_end);
+        self.live = false;
+        self.published = None;
+    }
+
+    fn pop(&mut self) -> Option<SessionChange> {
+        let change = self.transitions.pop_front()?;
+        self.bytes -= change.bytes;
+        Some(change)
+    }
+
+    // Replacing the authoritative base invalidates references into it.
+    // Freeze only the outstanding slices, charging each once. A slice that
+    // will not fit is never cloned, and invalid ranges cannot cross epochs.
+    fn freeze(&mut self, state: &SessionState, recipients_end: u64) {
+        for (index, change) in self.transitions.iter_mut().enumerate() {
+            if change.older.is_empty() && change.suffix.is_empty() {
+                continue;
+            }
+            let payload = (
+                change.older_messages(state),
+                &state.records[change.suffix.clone()],
+            );
+            // A short wire record can still occupy a large enum slot.
+            let slots = std::mem::size_of_val(payload.0) + std::mem::size_of_val(payload.1);
+            let Some(bytes) = (MAX_DELIVERY_BYTES - self.bytes)
+                .checked_sub(slots)
+                .and_then(|limit| bounded_size(&payload, limit))
+                .map(|wire| slots + wire)
+            else {
+                self.transitions.truncate(index);
+                self.bytes = self.transitions.iter().map(|item| item.bytes).sum();
+                self.overflow(recipients_end);
+                return;
+            };
+            self.bytes += bytes;
+            change.bytes += bytes;
+            change.materialize(state);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -243,6 +358,7 @@ struct Assembly {
 
 struct Core {
     state: SessionState,
+    queue: DeliveryQueue,
     approval_response: ApprovalResponse,
     mode_conflicted: bool,
     active: bool,
@@ -273,12 +389,35 @@ impl Core {
     /// The unknown-mode base is staged privately until its owner is known.
     /// Do not clone its potentially large transcript into listener queues.
     fn visible_state(&self) -> SessionState {
+        self.visible_snapshot(true)
+    }
+
+    fn visible_snapshot(&self, include_transcript: bool) -> SessionState {
         if self.state.session_mode.is_none() && !is_team_approval(&self.state.session_id) {
             let mut state = SessionState::new(&self.state.session_id);
             state.status = self.state.status;
             state.error = self.state.error.clone();
             state.preview = self.state.preview.clone();
             state
+        } else if !include_transcript {
+            let state = &self.state;
+            SessionState {
+                session_id: state.session_id.clone(),
+                session_mode: state.session_mode,
+                preview: state.preview.clone(),
+                status: state.status,
+                error: state.error.clone(),
+                messages: Vec::new(),
+                first_message_index: state.first_message_index,
+                records: Vec::new(),
+                pending: state.pending.clone(),
+                turn: state.turn,
+                controls: state.controls.clone(),
+                outgoing: state.outgoing.clone(),
+                has_older: state.has_older,
+                loading_older: state.loading_older,
+                answered_elsewhere: state.answered_elsewhere,
+            }
         } else {
             self.state.clone()
         }
@@ -292,7 +431,7 @@ struct SessionInner {
     core: Mutex<Core>,
     listeners: Mutex<Vec<(u64, Arc<dyn SessionListener>)>>,
     next_listener: AtomicU64,
-    delivery: mpsc::UnboundedSender<SessionState>,
+    delivery: mpsc::Sender<()>,
     images: Mutex<LruCache<String, String>>,
 }
 
@@ -319,11 +458,13 @@ impl SessionController {
     /// A controller for `session_id`. Must be created inside a Tokio runtime.
     pub fn new(session_id: impl Into<String>, io: Arc<dyn SessionIo>) -> Self {
         let session_id = session_id.into();
-        let (delivery, mut receiver) = mpsc::unbounded_channel::<SessionState>();
+        let (delivery, mut receiver) = mpsc::channel::<()>(1);
+        let mut mirror = SessionState::new(&session_id);
         let inner = Arc::new(SessionInner {
             voice: voice::Inbox::default(),
             core: Mutex::new(Core {
                 state: SessionState::new(&session_id),
+                queue: DeliveryQueue::default(),
                 approval_response: ApprovalResponse::Available,
                 mode_conflicted: false,
                 active: false,
@@ -351,17 +492,34 @@ impl SessionController {
         });
         let weak: Weak<SessionInner> = Arc::downgrade(&inner);
         tokio::spawn(async move {
-            while let Some(state) = receiver.recv().await {
-                let Some(inner) = weak.upgrade() else { return };
-                let listeners: Vec<Arc<dyn SessionListener>> = inner
-                    .listeners
-                    .lock()
-                    .expect("listeners")
-                    .iter()
-                    .map(|(_, l)| Arc::clone(l))
-                    .collect();
-                for listener in listeners {
-                    listener.on_session_state(&state);
+            while receiver.recv().await.is_some() {
+                loop {
+                    let Some(inner) = weak.upgrade() else { return };
+                    let change = {
+                        let mut core = inner.core.lock().expect("core");
+                        let next = inner.next_delivery(&mut core);
+                        if next.is_none() && core.queue.published.is_none() {
+                            // Release the mirror after the last screen detaches.
+                            mirror = SessionState::new(&inner.session_id);
+                        }
+                        next
+                    };
+                    let Some(change) = change else { break };
+                    let recipients = change.apply(&mut mirror);
+                    let listeners: Vec<Arc<dyn SessionListener>> = inner
+                        .listeners
+                        .lock()
+                        .expect("listeners")
+                        .iter()
+                        .filter(|(id, _)| recipients.contains(id))
+                        .map(|(_, l)| Arc::clone(l))
+                        .collect();
+                    drop(inner);
+                    for listener in listeners {
+                        if let Some(consumed) = listener.deliver_session_state(&mirror) {
+                            let _ = consumed.await;
+                        }
+                    }
                 }
             }
         });
@@ -413,22 +571,41 @@ impl SessionController {
 
     /// Register a listener; returns an id for [`remove_listener`](Self::remove_listener).
     pub fn add_listener(&self, listener: Arc<dyn SessionListener>) -> u64 {
+        self.register_listener(listener, false)
+    }
+
+    /// Start with the current state, ordered atomically before subsequent
+    /// changes and after any work queued for previous listeners.
+    pub fn add_listener_with_state(&self, listener: Arc<dyn SessionListener>) -> u64 {
+        self.register_listener(listener, true)
+    }
+
+    fn register_listener(&self, listener: Arc<dyn SessionListener>, initial: bool) -> u64 {
+        let mut core = self.inner.core.lock().expect("core");
+        self.inner.flush_live(&mut core);
         let id = self.inner.next_listener.fetch_add(1, Ordering::SeqCst);
         self.inner
             .listeners
             .lock()
             .expect("listeners")
             .push((id, listener));
+        if initial {
+            core.queue.published = None;
+            self.inner.enqueue(&mut core, id);
+            self.inner.wake_delivery();
+        }
         id
     }
 
     /// Unregister a listener.
     pub fn remove_listener(&self, id: u64) {
-        self.inner
-            .listeners
-            .lock()
-            .expect("listeners")
-            .retain(|(i, _)| *i != id);
+        let mut core = self.inner.core.lock().expect("core");
+        let mut listeners = self.inner.listeners.lock().expect("listeners");
+        listeners.retain(|(i, _)| *i != id);
+        if listeners.is_empty() {
+            core.queue = DeliveryQueue::default();
+            self.inner.wake_delivery();
+        }
     }
 
     /// The screen is showing this session: attach now if connected, and again after every reconnect.
@@ -700,7 +877,7 @@ impl SessionController {
                 let controls = controls.or_else(|| controls_from_records(&records));
                 let first = assembly.first;
                 let messages = assembly.messages;
-                self.inner.commit(&mut core, move |s| {
+                self.inner.replace_base(&mut core, move |s| {
                     s.status = if session_mode.is_some() || approval {
                         SessionStatus::Live
                     } else {
@@ -827,7 +1004,7 @@ impl SessionController {
         if let Some(timer) = core.reset_timer.take() {
             timer.abort();
         }
-        self.inner.commit(&mut core, |s| {
+        self.inner.replace_base(&mut core, |s| {
             s.status = SessionStatus::Loading;
             s.preview = None;
             s.messages.clear();
@@ -1647,10 +1824,145 @@ impl SessionInner {
         }
     }
 
-    /// Change the state and queue it for the listeners. The caller holds the core lock,
-    /// so listener order is the order of changes.
+    fn wake_delivery(&self) {
+        // The channel carries no payload. Full means the reader is already
+        // scheduled and will drain all changes under the same core lock.
+        let _ = self.delivery.try_send(());
+    }
+
+    fn capture(&self, core: &mut Core, first_listener: u64) -> SessionChange {
+        let published = core.queue.published;
+        let state = core.visible_snapshot(false);
+        let through = if state.session_mode.is_some() || is_team_approval(&state.session_id) {
+            (core.state.messages.len(), core.state.records.len())
+        } else {
+            (0, 0)
+        };
+        core.queue.published = Some(through);
+        core.queue.live = false;
+        let (messages, records) = published.unwrap_or_default();
+        SessionChange {
+            state: Box::new(state),
+            replace: published.is_none(),
+            older: messages..through.0,
+            suffix: records..through.1,
+            recipients: first_listener..self.next_listener.load(Ordering::SeqCst),
+            bytes: 0,
+        }
+    }
+
+    fn next_delivery(&self, core: &mut Core) -> Option<SessionChange> {
+        let mut change = if let Some(change) = core.queue.pop() {
+            change
+        } else if let Some(end) = core.queue.resync_before.take() {
+            // Announce the gap before rebuilding. Never expose a stale
+            // approval as actionable while the screen is resynchronizing.
+            let mut state = SessionState::new(&self.session_id);
+            state.error = Some(SessionError {
+                code: SESSION_DELIVERY_RESYNC.into(),
+                message:
+                    "Session updates exceeded the display backlog. Reloading the latest state."
+                        .into(),
+            });
+            core.queue.live = true;
+            core.queue.published = None;
+            return Some(SessionChange {
+                state: Box::new(state),
+                replace: true,
+                older: 0..0,
+                suffix: 0..0,
+                recipients: 0..end,
+                bytes: 0,
+            });
+        } else if core.queue.live {
+            self.capture(core, 0)
+        } else {
+            return None;
+        };
+        change.materialize(&core.state);
+        Some(change)
+    }
+
+    fn enqueue(&self, core: &mut Core, first_listener: u64) {
+        if core.queue.resync_before.is_some() {
+            return;
+        }
+        let state = &core.state;
+        // Count the variable metadata without allocating a JSON buffer or
+        // traversing the transcript. Ordinary live events never enter here.
+        let metadata = (
+            &state.session_id,
+            state
+                .error
+                .as_ref()
+                .map(|error| (&error.code, &error.message)),
+            &state.preview,
+            &state.controls,
+            &state.pending,
+            &state.outgoing,
+        );
+        let fixed = std::mem::size_of::<SessionState>()
+            + std::mem::size_of::<SessionChange>()
+            + std::mem::size_of_val(state.pending.permissions.as_slice())
+            + std::mem::size_of_val(state.pending.questions.as_slice())
+            + std::mem::size_of_val(state.pending.computer_access.as_slice())
+            + std::mem::size_of_val(state.outgoing.as_slice())
+            + state.preview.as_ref().map_or(0, |preview| {
+                std::mem::size_of_val(preview.messages.as_slice())
+            })
+            + state
+                .outgoing
+                .iter()
+                .map(|prompt| {
+                    std::mem::size_of_val(prompt.images.as_slice())
+                        + std::mem::size_of_val(prompt.file_refs.as_slice())
+                })
+                .sum::<usize>();
+        let bytes = (core.queue.transitions.len() < MAX_DELIVERY_CHANGES)
+            .then(|| (MAX_DELIVERY_BYTES - core.queue.bytes).checked_sub(fixed))
+            .flatten()
+            .and_then(|limit| bounded_size(&metadata, limit));
+        let Some(bytes) = bytes else {
+            core.queue
+                .overflow(self.next_listener.load(Ordering::SeqCst));
+            return;
+        };
+        let mut change = self.capture(core, first_listener);
+        change.bytes = fixed + bytes;
+        core.queue.bytes += change.bytes;
+        core.queue.transitions.push_back(change);
+    }
+
+    fn flush_live(&self, core: &mut Core) {
+        if core.queue.live {
+            self.enqueue(core, 0);
+        }
+    }
+
+    fn replace_base(&self, core: &mut Core, change: impl FnOnce(&mut SessionState)) {
+        self.flush_live(core);
+        core.queue
+            .freeze(&core.state, self.next_listener.load(Ordering::SeqCst));
+        core.queue.published = None;
+        self.commit(core, change);
+    }
+
+    /// Freeze the preceding record suffix before any non-record transition.
     fn commit(&self, core: &mut Core, change: impl FnOnce(&mut SessionState)) {
+        self.flush_live(core);
+        let previous_mode = core.state.session_mode;
         change(&mut core.state);
+        if core.state.session_mode != previous_mode {
+            core.queue.published = None;
+        }
+        self.finish_change(core);
+        if !self.listeners.lock().expect("listeners").is_empty() {
+            self.enqueue(core, 0);
+            self.wake_delivery();
+        }
+    }
+
+    fn finish_change(&self, core: &mut Core) {
         if core.state.status != SessionStatus::Live {
             // Reset and revocation must also wake a suspended mobile voice receiver.
             self.voice.clear();
@@ -1661,7 +1973,6 @@ impl SessionInner {
         if core.approval_response == ApprovalResponse::Consumed {
             core.state.pending.permissions.clear();
         }
-        let _ = self.delivery.send(core.visible_state());
     }
 
     fn update_outgoing(&self, core: &mut Core, id: &str, change: impl FnOnce(&mut OutgoingPrompt)) {
@@ -1957,16 +2268,14 @@ impl SessionInner {
         if let RemoteRecord::Prompt { turn_id, .. } = &item.record {
             core.seen_turns.push(*turn_id);
         }
-        let record = item.record.clone();
         let apply = move |s: &mut SessionState| {
-            s.records.push(item);
             if let Some(mode) = session_mode {
                 s.session_mode = Some(mode);
                 if s.status == SessionStatus::Loading {
                     s.status = SessionStatus::Live;
                 }
             }
-            match &record {
+            match &item.record {
                 RemoteRecord::Prompt { turn_id, .. } => {
                     s.outgoing.retain(|p| p.turn_id != Some(*turn_id));
                 }
@@ -1996,8 +2305,19 @@ impl SessionInner {
                 },
                 _ => {}
             }
+            s.records.push(item);
         };
-        if publish {
+        if publish && core.state.status == SessionStatus::Live {
+            apply(&mut core.state);
+            self.finish_change(core);
+            if !core.queue.live
+                && core.queue.resync_before.is_none()
+                && !self.listeners.lock().expect("listeners").is_empty()
+            {
+                core.queue.live = true;
+                self.wake_delivery();
+            }
+        } else if publish {
             self.commit(core, apply);
         } else {
             apply(&mut core.state);
@@ -2426,7 +2746,7 @@ impl RemoteClient {
 
     fn route(&self, method: &str, params: &Value) {
         if method == methods::SESSIONS_CHANGED {
-            if let Ok(changed) = serde_json::from_value::<SessionsChangedParams>(params.clone()) {
+            if let Ok(changed) = SessionsChangedParams::deserialize(params) {
                 self.publish(changed.sessions);
             }
             return;
@@ -2449,19 +2769,17 @@ impl RemoteClient {
         match method {
             "bot.voice.event" => controller.inner.voice.deliver(params),
             methods::SESSION_PREVIEW => {
-                if let Ok(preview) = serde_json::from_value(params.clone()) {
+                if let Ok(preview) = SessionPreviewParams::deserialize(params) {
                     controller.handle_preview(preview);
                 }
             }
             methods::SESSION_SNAPSHOT => {
-                if let Ok(snapshot) = serde_json::from_value(params.clone()) {
+                if let Ok(snapshot) = SessionSnapshotParams::from_wire(params) {
                     controller.handle_snapshot(snapshot);
                 }
             }
             methods::SESSION_EVENT => {
-                if let Ok(event) =
-                    serde_json::from_value::<crate::messages::SessionEventParams>(params.clone())
-                {
+                if let Ok(event) = crate::messages::SessionEventParams::from_wire(params) {
                     controller.handle_event(RemoteSeqRecord {
                         seq: event.seq,
                         record: event.record,
@@ -2469,9 +2787,7 @@ impl RemoteClient {
                 }
             }
             methods::SESSION_PENDING => {
-                if let Ok(pending) =
-                    serde_json::from_value::<crate::messages::SessionPendingParams>(params.clone())
-                {
+                if let Ok(pending) = crate::messages::SessionPendingParams::deserialize(params) {
                     controller.handle_pending(pending.pending);
                 }
             }

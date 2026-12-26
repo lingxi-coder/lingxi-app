@@ -17,6 +17,31 @@ final class TeamDiscussionCache {
         let transcript: TeamTranscriptIndex
         let replyRoots: [String: String]
         let earlierPosts: [String]
+        private var stream: StreamWindow?
+
+        /// Each entry owns an immutable transcript. Keep only its most recent visible window.
+        final class StreamWindow {
+            let start: Int
+            let rows: [StreamRow]
+            fileprivate let inputs: (String?, Int, String, TimeZone, Int)
+
+            fileprivate init(_ messages: [StreamMessage], startId: String?, windowed: Bool, anchor: Int,
+                             uid: String, nowMs: Int64, zone: TimeZone, day: Int) {
+                inputs = (startId, anchor, uid, zone, day)
+                let offset = windowed ? TeamsStreamLogic.visibleStart(messages, startId: startId, lastReadSeq: anchor, uid: uid) : 0
+                start = offset
+                rows = TeamsStreamLogic.buildStreamRows(Array(messages[offset...]), lastReadSeq: anchor, uid: uid, nowMs: nowMs, zone: zone)
+            }
+        }
+
+        func streamWindow(startId: String?, anchor: Int, uid: String, nowMs: Int64, zone: TimeZone) -> StreamWindow {
+            let day = TeamsStreamLogic.localDay(nowMs, zone)
+            if let stream, stream.inputs == (startId, anchor, uid, zone, day) { return stream }
+            let result = StreamWindow(transcript.streamMessages, startId: startId, windowed: key.postID == nil && key.windowFirst == nil,
+                                      anchor: anchor, uid: uid, nowMs: nowMs, zone: zone, day: day)
+            stream = result
+            return result
+        }
 
         init(_ key: Key, original: TeamTranscriptIndex) {
             self.key = key
@@ -71,6 +96,7 @@ struct TeamConversationView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
+    @Environment(\.timeZone) private var timeZone
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(AppNavigationModel.self) private var navigation
@@ -637,10 +663,9 @@ struct TeamConversationView: View {
         let conversation = context.conversation
         let messages = transcript.messages
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let streamMessages = transcript.streamMessages
         let anchor = anchorSeq ?? Int.max
-        let start = openPostID == nil && windowFirst == nil ? TeamsStreamLogic.visibleStart(streamMessages, startId: startID, lastReadSeq: anchor, uid: context.uid) : 0
-        let rows = TeamsStreamLogic.buildStreamRows(Array(streamMessages[start...]), lastReadSeq: anchor, uid: context.uid, nowMs: nowMs, zone: .current)
+        let window = discussion.streamWindow(startId: startID, anchor: anchor, uid: context.uid, nowMs: nowMs, zone: timeZone)
+        let start = window.start, rows = window.rows
         let byID = transcript.messagesByID
         let thread = context.model.cache?.threads[conversation.id]
         let newest = messages.last?.seq ?? 0

@@ -7,6 +7,36 @@ import XCTest
 /// must be built once per mutation, not once per read.
 @MainActor
 final class ConversationTimelineCacheTests: XCTestCase {
+    func testStreamingTextKeepsAnchorsWithoutReprojectingAndStructuralChangesStillWin() {
+        let model = ConversationModel()
+        let message = Message(role: .ai, tag: nil, text: "a")
+        model.items = [.message(message)]
+        XCTAssertEqual(model.anchorProjectionCount, 0)
+        let child = ConversationAgentSummary(id: "child", name: "Child", agentType: "worker", status: "running")
+        model.replaceAgentSummaries([.main, child])
+        let before = model.anchorProjectionCount
+        let anchor = model.transcriptAgentAnchors["child"]
+        XCTAssertNotNil(anchor)
+        _ = model.visibleTimelineGroups
+        for index in 0..<100 {
+            model.replaceStreamingItem(at: 0, with: Message(id: message.id, role: .ai, tag: nil, text: String(index)))
+        }
+        XCTAssertEqual(model.anchorProjectionCount, before)
+        XCTAssertEqual(model.transcriptAgentAnchors["child"], anchor)
+        guard case let .message(rendered)? = model.visibleTimelineGroups.first?.rows.first else { return XCTFail() }
+        XCTAssertEqual(rendered.text, "99")
+        var spawn = ConversationToolTrace(id: "first", tool: "Agent", status: .completed)
+        spawn.spawnedAgentID = "agent:child"
+        var later = ConversationToolTrace(id: "later", tool: "Agent", status: .completed)
+        later.spawnedAgentID = "child"
+        model.items += [.toolCall(spawn), .toolCall(later)]
+        XCTAssertEqual(model.transcriptAgentAnchors["child"], "first")
+        model.items = [.message(message)]
+        XCTAssertEqual(model.transcriptAgentAnchors["child"], anchor)
+        model.replaceAgentSummaries([.main])
+        XCTAssertTrue(model.transcriptAgentAnchors.isEmpty)
+    }
+
     func testRepeatedReadsRebuildTheProjectionOnlyOnce() {
         let model = ConversationModel()
         model.items = []

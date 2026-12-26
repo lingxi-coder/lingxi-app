@@ -1,12 +1,9 @@
-import { promises as fs } from 'node:fs';
-import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
 import type { BotPackageManifest } from '../../shared/botMarket.js';
 import type { MarketApiClient } from '../local-apps/marketClient.js';
 import {
   canonical,
   sha256,
-  unpackSource,
+  visitSource,
   type SourceFile,
 } from '../local-apps/sourcePackage.js';
 import { personaText } from './store.js';
@@ -124,15 +121,10 @@ export async function checkedBotRelease(
   return { release, manifest, digest };
 }
 
-/**
- * Downloads a checked release, unpacks it under `directory` and reads its public texts. The bytes must be the ones the
- * release names, the manifest inside must be the approved one, and every text passes the public-text check. Nothing is
- * left under `directory` afterwards.
- */
+/** Read only verified text into a private map. Nothing escapes until all entries and the manifest agree. */
 export async function downloadBotRelease(
   api: MarketApiClient,
   checked: CheckedBotRelease,
-  directory: string,
 ): Promise<BotReleaseContent> {
   const { release, manifest } = checked;
   // Authentication is restricted to the canonical same-origin v3 content proxy.
@@ -160,23 +152,14 @@ export async function downloadBotRelease(
   const bytes = Buffer.concat(chunks);
   if (bytes.length !== size || sha256(bytes) !== release.sha256)
     throw new Error('Bot package checksum mismatch');
-  const stage = join(directory, `stage-${randomUUID()}`);
-  try {
-    await unpackSource(bytes, release.files, stage, 'lingxi-bot.json');
-    if (
-      canonical(
-        JSON.parse(await fs.readFile(join(stage, 'lingxi-bot.json'), 'utf8')),
-      ) !== canonical(manifest)
-    )
-      throw new Error('Bot manifest differs from approved release');
-    const content = new Map<string, string>();
-    for (const file of manifest.files) {
-      const value = new TextDecoder('utf-8', { fatal: true }).decode(
-        await fs.readFile(join(stage, file.path)),
-      );
-      validatePublicBotText(file.path, value);
-      if (file.path === manifest.entry) personaText(value);
-      content.set(file.path, value);
+  const decoded = new Map<string, string>();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  await visitSource(bytes, release.files, 'lingxi-bot.json', ({ path }, data) => {
+    const value = decoder.decode(data);
+    if (path === 'lingxi-bot.json') {
+      if (canonical(JSON.parse(value)) !== canonical(manifest))
+        throw new Error('Bot manifest differs from approved release');
+      return;
     }
     const skills = manifest.skills.map((s) => ({
       name: packageSkillName(s.path),

@@ -4,7 +4,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { resolveServerBin } from './bridgeDiscovery.js';
-import type { TerminalScope, TerminalSnapshot, TerminalEvent } from '../shared/terminal.js';
+import type { TerminalScope, TerminalSnapshot, TerminalTab, TerminalEvent } from '../shared/terminal.js';
 
 const MAX_OUTPUT = 1024 * 1024;
 const MAX_FRAME = 256 * 1024;
@@ -34,19 +34,48 @@ export interface TerminalManagerOptions {
 function sameScope(a: TerminalScope, b: TerminalScope): boolean {
   return a.projectPath === b.projectPath && a.sessionId === b.sessionId;
 }
-function clone(row: TerminalSnapshot): TerminalSnapshot { return { ...row, scope: { ...row.scope } }; }
+type TerminalRow = Omit<TerminalSnapshot, 'output'> & { output: TerminalOutput };
+function clone(row: TerminalRow): TerminalSnapshot { return { ...row, scope: { ...row.scope }, output: row.output.snapshot() }; }
 function validateScope(scope: TerminalScope): TerminalScope {
   if (!scope || typeof scope.projectPath !== 'string' || !isAbsolute(scope.projectPath) || scope.projectPath.includes('\0') || typeof scope.sessionId !== 'string' || !scope.sessionId || scope.sessionId.length > 256 || scope.sessionId.includes('\0')) throw new Error('Invalid terminal scope');
   const projectPath = realpathSync(scope.projectPath);
   if (!statSync(projectPath).isDirectory()) throw new Error('Terminal directory does not exist');
   return { projectPath, sessionId: scope.sessionId };
 }
-function trimOutput(value: string): string {
-  if (value.length <= MAX_OUTPUT) return value;
-  let start = value.length - MAX_OUTPUT;
-  const code = value.charCodeAt(start);
-  if (code >= 0xdc00 && code <= 0xdfff) start++;
-  return value.slice(start);
+// Coalesce tiny writes, keeping at most 65 blocks even with single-character frames.
+const OUTPUT_BLOCK = 16 * 1024;
+class TerminalOutput {
+  private readonly blocks: string[] = [];
+  private offset = 0;
+  private length = 0;
+  private cached?: string;
+
+  append(data: string): void {
+    if (!data) return;
+    this.cached = undefined;
+    this.length += data.length;
+    const tail = this.blocks.length - 1;
+    const room = tail < 0 ? 0 : OUTPUT_BLOCK - this.blocks[tail]!.length;
+    if (room) this.blocks[tail] += data.slice(0, room);
+    for (let i = room; i < data.length; i += OUTPUT_BLOCK) this.blocks.push(data.slice(i, i + OUTPUT_BLOCK));
+    if (this.length <= MAX_OUTPUT) return;
+    this.drop(this.length - MAX_OUTPUT);
+    const first = this.blocks[0]!.charCodeAt(this.offset);
+    if (first >= 0xdc00 && first <= 0xdfff) this.drop(1);
+  }
+
+  private drop(count: number): void {
+    this.length -= count;
+    this.offset += count;
+    while (this.offset >= OUTPUT_BLOCK) {
+      this.blocks.shift();
+      this.offset -= OUTPUT_BLOCK;
+    }
+  }
+
+  snapshot(): string {
+    return this.cached ??= this.blocks.join('').slice(this.offset);
+  }
 }
 
 /** A dedicated local PTY broker. It never uses the model bridge or conversation history. */
@@ -54,7 +83,7 @@ export class TerminalManager {
   private child?: ChildProcessWithoutNullStreams;
   private disposed = false;
   private disposal?: Promise<void>;
-  private rows = new Map<string, TerminalSnapshot>();
+  private rows = new Map<string, TerminalRow>();
   private brokerTerminalIds = new Set<string>();
   private listeners = new Set<(event: TerminalEvent) => void>();
   private pending = new Map<string, { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -64,7 +93,13 @@ export class TerminalManager {
   constructor(private readonly options: TerminalManagerOptions = {}) {}
 
   get(id: string): TerminalSnapshot | undefined { const row = this.rows.get(id); return row && clone(row); }
-  list(scope: TerminalScope): TerminalSnapshot[] { return [...this.rows.values()].filter(row => sameScope(row.scope, scope)).map(clone); }
+  scopeOf(id: string): TerminalScope | undefined { const row = this.rows.get(id); return row && { ...row.scope }; }
+  private scoped(scope: TerminalScope): TerminalRow[] { return [...this.rows.values()].filter(row => sameScope(row.scope, scope)); }
+  hasScope(scope: TerminalScope): boolean { return this.scoped(scope).length > 0; }
+  list(scope: TerminalScope): TerminalSnapshot[] { return this.scoped(scope).map(clone); }
+  listTabs(scope: TerminalScope): TerminalTab[] {
+    return this.scoped(scope).map(({ output: _, ...tab }) => ({ ...tab, scope: { ...tab.scope } }));
+  }
   onEvent(listener: (event: TerminalEvent) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   /** Backpressure from renderer delivery. Reading resumes only after all owners release it. */
   setOutputPaused(owner: string, paused: boolean): void {
@@ -83,9 +118,9 @@ export class TerminalManager {
   async create(inputScope: TerminalScope): Promise<TerminalSnapshot> {
     if (this.disposed) throw new Error('Terminal manager is disposed');
     const scope = validateScope(inputScope);
-    if (this.rows.size >= MAX_TERMINALS || this.list(scope).length >= MAX_SCOPE_TERMINALS) throw new Error('Terminal limit reached');
+    if (this.rows.size >= MAX_TERMINALS || this.scoped(scope).length >= MAX_SCOPE_TERMINALS) throw new Error('Terminal limit reached');
     const id = randomUUID();
-    const row: TerminalSnapshot = { id, scope, title: basename(scope.projectPath) || scope.projectPath, status: 'running', exitCode: null, output: '', sequence: 0 };
+    const row: TerminalRow = { id, scope, title: basename(scope.projectPath) || scope.projectPath, status: 'running', exitCode: null, output: new TerminalOutput(), sequence: 0 };
     this.rows.set(id, row);
     this.brokerTerminalIds.add(id);
     try { await this.request({ kind: 'create', terminalId: id, cwd: scope.projectPath, cols: 80, rows: 24 }); }
@@ -120,7 +155,7 @@ export class TerminalManager {
     this.rows.delete(id);
     this.emit({ kind: 'closed', terminalId: id });
   }
-  async closeScope(scope: TerminalScope): Promise<void> { for (const row of this.list(scope)) await this.close(row.id); }
+  async closeScope(scope: TerminalScope): Promise<void> { for (const row of this.scoped(scope)) await this.close(row.id); }
   async closeProject(projectPath: string): Promise<void> { for (const row of [...this.rows.values()]) if (row.scope.projectPath === projectPath) await this.close(row.id); }
   /** Host-only ownership transfer for drafts, alias restores and directory changes.
    * Existing shells retain their process state and cwd; new terminals use the new scope. */
@@ -131,7 +166,7 @@ export class TerminalManager {
       this.emit({ kind: 'scope', terminalId: row.id, scope: { ...to } });
     }
   }
-  private running(id: string): TerminalSnapshot {
+  private running(id: string): TerminalRow {
     const row = this.rows.get(id);
     if (!row || row.status !== 'running') throw new Error('Terminal is not running');
     return row;
@@ -208,7 +243,7 @@ export class TerminalManager {
     const row = this.rows.get(message.terminalId);
     if (!row) return;
     if (message.kind === 'output' && typeof message.data === 'string') {
-      row.output = trimOutput(row.output + message.data); row.sequence++;
+      row.output.append(message.data); row.sequence++;
       this.emit({ kind: 'output', terminalId: row.id, data: message.data, sequence: row.sequence });
     } else if (message.kind === 'exit' && (message.exitCode === null || Number.isSafeInteger(message.exitCode))) {
       row.status = 'exited'; row.exitCode = message.exitCode as number | null;

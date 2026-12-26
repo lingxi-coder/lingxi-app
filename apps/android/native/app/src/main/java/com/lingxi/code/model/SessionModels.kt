@@ -102,9 +102,16 @@ data class EngineSessionState(
 fun EngineSessionState.withCachedRows(cachedRows: List<SessionRow>, pendingSessionIds: Set<String> = emptySet()): EngineSessionState {
     if (cachedRows.isEmpty()) return this
     val liveIds = rows.mapTo(mutableSetOf()) { it.uuid }
-    val merged = rows.map { row ->
-        cachedRows.firstOrNull { it.uuid == row.uuid && it.uuid in pendingSessionIds && it.messageCount > row.messageCount } ?: row
-    } + cachedRows.filterNot { it.uuid in liveIds }
+    val live = if (pendingSessionIds.isEmpty()) rows else {
+        val pending = HashMap<String, SessionRow>()
+        for (cached in cachedRows) {
+            if (cached.uuid in pendingSessionIds) pending.putIfAbsent(cached.uuid, cached)
+        }
+        rows.map { row ->
+            pending[row.uuid]?.takeIf { it.messageCount > row.messageCount } ?: row
+        }
+    }
+    val merged = live + cachedRows.filterNot { it.uuid in liveIds }
     return EngineSessionState.ready(merged)
 }
 

@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { strings, t, type StringKey } from '../src/remote/strings';
+import { strings, t, toolSummaryText, type StringKey } from '../src/remote/strings';
 
 const placeholders = (value: string): string[] => [...value.matchAll(/\{(\w+)\}/gu)].map((match) => match[1]!).sort();
 const keys = Object.keys(strings) as StringKey[];
@@ -47,4 +47,15 @@ test('every string key used in the Remote Control sources exists', () => {
   }
   assert.ok(used.size > 50, 'expected to find the calls of t()');
   assert.deepEqual([...used].filter((key) => !known.has(key)), []);
+});
+
+
+test('remote tool labels mirror the shared sources without the unrelated catalog', () => {
+  for (const [locale, file] of [['en', 'en'], ['zh', 'zh-Hans']] as const) {
+    const catalog = JSON.parse(readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../../../resources/translations', file + '.json'), 'utf8'));
+    const keys = Object.keys(catalog).filter(key => key.startsWith('chat_tool_group_'));
+    assert.equal(keys.length, 16);
+    for (const key of keys) assert.equal(toolSummaryText(locale, key), catalog[key]);
+    assert.equal(toolSummaryText(locale, 'common_close'), 'common_close');
+  }
 });

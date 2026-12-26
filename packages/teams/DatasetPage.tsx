@@ -9,6 +9,7 @@ type Destination = { team: string; conversation: string };
 type Point = { x: number; y: number };
 type Frame = {
   session: string;
+  title?: string;
   png: string;
   accessibility: { id: string; role?: string; name: string; target?: number }[];
   selectedText?: string;
@@ -94,6 +95,7 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
   const inFlight = useRef(false);
   const scroll = useRef<(Point & { dy: number })>();
   const session = useRef<string>();
+  const legacyPage = useRef(false);
   const pointer = useRef<{ id: number; start: Point; clientX: number; clientY: number }>();
   const requestData = api.datasets;
   const { page, version } = reference;
@@ -117,7 +119,7 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
       if (checking || inFlight.current || document.hidden || session.current !== openSession) return;
       checking = true;
       try {
-        await requestData!({ action: 'page', request: { action: 'describe', page, version } });
+        await requestData!({ action: 'page', request: { action: legacyPage.current ? 'describe' : 'verify', page, version } });
       } catch (failure) {
         if (cancelled || session.current !== openSession) return;
         active.current = false;
@@ -170,7 +172,16 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
       const result = await api.datasets!<Frame>({ action: 'render', request: { page, version, session: session.current, ...request } });
       session.current = result.session;
       if (active.current) {
-        const { selectedText, ...scene } = result;
+        const { selectedText, title, ...scene } = result;
+        if (request.action === 'mount') {
+          legacyPage.current = typeof title !== 'string';
+          if (typeof title === 'string') setTitle(title);
+          else {
+            // Older renderers do not include the title and only accept describe for the access check.
+            void api.datasets!<{ title: string }>({ action: 'page', request: { action: 'describe', page, version } })
+              .then(value => { if (active.current && session.current === result.session) setTitle(value.title); }, () => {});
+          }
+        }
         setFrame(scene);
         return result;
       }
@@ -210,8 +221,6 @@ export function DatasetPageCard({ api, reference, locale }: { api: Pick<TeamsApi
     dimensions.current = { width: Math.max(176, Math.min(960, window.innerWidth - 48)), height: Math.max(160, Math.min(620, window.innerHeight - 180)) };
     if (!dialog.current?.open) dialog.current?.showModal();
     setTitle('');
-    void api.datasets!<{ title: string }>({ action: 'page', request: { action: 'describe', page, version } })
-      .then(value => { if (active.current) setTitle(value.title); }, () => {});
     await send({ action: 'mount', dimensions: dimensions.current });
   }
 

@@ -213,6 +213,7 @@ final class VoiceCapabilityModel {
     private let configurationStore: AudioConfigurationStore
     private let previewPlayback: VoicePreviewPlayback
     private let modelStore: VoiceModelStore
+    private var modelAvailabilityObserver: NotificationObserverRegistration?
     private var speechInventoryObserver: NotificationObserverRegistration?
     private var speechInventory = SystemSpeechInventory.pending
     private var mediaRuntimeStatusObserver: NotificationObserverRegistration?
@@ -246,7 +247,8 @@ final class VoiceCapabilityModel {
             }
         }
     }
-    private(set) var modelStates: [String: VoiceModelState] = [:]
+    // SwiftUI observes the store directly, including byte progress and failure states.
+    var modelStates: [String: VoiceModelState] { modelStore.states }
     private(set) var isPreviewing = false
     private(set) var errorMessage: String?
 
@@ -279,6 +281,18 @@ final class VoiceCapabilityModel {
         microphoneGranted = microphonePermissionStatus == .granted
         let notificationCenter = NotificationCenter.default
         speechInventory = IOSAudioService.shared.speechInventory
+        let modelObserver = notificationCenter.addObserver(
+            forName: VoiceModelStore.didChangeNotification, object: nil, queue: .main
+        ) { [weak self] notification in
+            MainActor.assumeIsolated {
+                guard let self, notification.object as? VoiceModelStore === self.modelStore else { return }
+                // IOSAudioService observes the same ready-set change for runtime publication.
+                // Updating the UI needs neither a permission probe nor a new recognizer.
+                self.refreshVoiceOptions()
+                self.errorMessage = self.configurationStore.lastError?.localizedDescription ?? self.permissionMessage
+            }
+        }
+        modelAvailabilityObserver = NotificationObserverRegistration(center: notificationCenter, observer: modelObserver)
         let inventoryObserver = notificationCenter.addObserver(
             forName: SystemSpeechInventory.didRefresh, object: nil, queue: .main
         ) { [weak self] notification in
@@ -373,7 +387,6 @@ final class VoiceCapabilityModel {
             _ = try configurationStore.save(configuration, expectedRevision: configurationStore.revision)
             errorMessage = nil
         } catch { errorMessage = error.localizedDescription }
-        Task { @MainActor in await refreshCloudCapabilities() }
     }
 
     func setCloudVoice(_ id: String) {
@@ -398,7 +411,6 @@ final class VoiceCapabilityModel {
         configuration.conversation = preference
         do { _ = try configurationStore.save(configuration, expectedRevision: configurationStore.revision) }
         catch { errorMessage = error.localizedDescription }
-        Task { @MainActor in await refreshCloudCapabilities() }
     }
 
     var cloudVoiceID: String { configurationStore.configuration.speech.voice?.source == .provider ? configurationStore.configuration.speech.voice?.id ?? "" : "" }
@@ -524,14 +536,14 @@ final class VoiceCapabilityModel {
                     id: model.id,
                     kind: .recognition,
                     languages: model.languages,
-                    installed: modelStore.state(for: model.id).isReady
+                    installed: modelStore.readyModelIDs.contains(model.id)
                 )
             case .tts:
                 AudioOfflineModelAvailability(
                     id: model.id,
                     kind: .speech,
                     languages: model.languages,
-                    installed: modelStore.state(for: model.id).isReady,
+                    installed: modelStore.readyModelIDs.contains(model.id),
                     voiceIds: model.voices.map(\.id)
                 )
             default:
@@ -672,7 +684,7 @@ final class VoiceCapabilityModel {
             issues.append(.init(
                 component: .speech,
                 kind: .unavailable,
-                message: recognition.reason
+                message: (mode == .cloud ? cloudService.capabilities[.recognition]?.accountIssue?.message ?? cloudService.capabilityErrors[.recognition] : nil) ?? recognition.reason
             ))
         }
         let speech = speechRoutePreview
@@ -680,7 +692,7 @@ final class VoiceCapabilityModel {
             issues.append(.init(
                 component: .tts,
                 kind: .unavailable,
-                message: speech.reason
+                message: (speechMode == .cloud ? cloudService.capabilities[.speech]?.accountIssue?.message ?? cloudService.capabilityErrors[.speech] : nil) ?? speech.reason
             ))
         }
         return VoiceConfigurationReadiness(
@@ -776,7 +788,6 @@ final class VoiceCapabilityModel {
         let recognizer = SFSpeechRecognizer(locale: Locale(identifier: effectiveLanguageIdentifier))
         recognizerAvailable = recognizer?.isAvailable == true
         onDeviceAvailable = recognizer?.supportsOnDeviceRecognition == true
-        modelStates = modelStore.states
         refreshVoiceOptions()
         errorMessage = configurationStore.lastError?.localizedDescription ?? permissionMessage
         IOSAudioService.shared.publishCapabilitySnapshot()
@@ -822,7 +833,7 @@ final class VoiceCapabilityModel {
             .filter {
                 $0.kind == .tts &&
                     $0.languages.contains(languageBase(effectiveLanguageIdentifier)) &&
-                    modelStore.state(for: $0.id).isReady
+                    modelStore.readyModelIDs.contains($0.id)
             }
             .flatMap { model in
                 model.voices.map { voice in
@@ -898,14 +909,12 @@ final class VoiceCapabilityModel {
 
     func downloadOfflinePack() {
         modelStore.downloadPack(languageIdentifier: effectiveLanguageIdentifier)
-        syncModelStatesUntilSettled()
     }
 
     func cancelOfflinePackDownload() {
         for model in GeneratedVoiceModelCatalog.packFor(languageBase(effectiveLanguageIdentifier)) {
             modelStore.cancel(model.id)
         }
-        refreshCapabilities()
     }
 
     /// Every catalog model with its install state, for the per-model list.
@@ -918,12 +927,10 @@ final class VoiceCapabilityModel {
     func installOfflineModel(_ modelID: String) {
         guard let entry = GeneratedVoiceModelCatalog.byID(modelID) else { return }
         modelStore.download(entry)
-        syncModelStatesUntilSettled()
     }
 
     func cancelOfflineModel(_ modelID: String) {
         modelStore.cancel(modelID)
-        refreshCapabilities()
     }
 
     func removeOfflineModel(_ modelID: String) {
@@ -931,7 +938,6 @@ final class VoiceCapabilityModel {
         // A model that an audio session still holds stays installed; the row
         // simply keeps showing it as ready.
         modelStore.remove(entry)
-        refreshCapabilities()
     }
 
     var offlinePackStates: [VoiceOfflineModelStatus] {
@@ -1025,23 +1031,6 @@ final class VoiceCapabilityModel {
         optionID.hasPrefix("system:")
             ? String(optionID.dropFirst("system:".count))
             : optionID
-    }
-
-    private func syncModelStatesUntilSettled() {
-        Task { [weak self] in
-            while let self {
-                try? await Task.sleep(for: .milliseconds(200))
-                self.modelStates = self.modelStore.states
-                self.refreshCapabilities()
-                let active = self.modelStates.values.contains {
-                    switch $0 {
-                    case .queued, .downloading, .verifying, .extracting: true
-                    default: false
-                    }
-                }
-                if !active { break }
-            }
-        }
     }
 
     private nonisolated func languageBase(_ identifier: String) -> String {

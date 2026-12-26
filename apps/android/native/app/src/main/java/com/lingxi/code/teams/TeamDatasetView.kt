@@ -181,7 +181,16 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
         title = { Text(page?.title ?: stringResource(R.string.teams_dataset_view_title)) },
         text = {
             val current = page
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            val live = current?.live
+            val cloud = live?.access as? LiveAccess.Cloud
+            if (live != null && cloud != null && edit == null) {
+                TeamLiveRecords(cloud.table, onReauthorize = { page = null; next = null; attempt++ }, header = {
+                    problem?.let { Text(stringResource(it)) }
+                    live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
+                }) { query ->
+                    model.dataset(conversation, request(liveDataset, JSONObject().put("action", "queryLive").put("query", query)))
+                }
+            } else Column(Modifier.verticalScroll(rememberScrollState())) {
                 problem?.let { Text(stringResource(it)) }
                 val change = edit
                 if (change != null) {
@@ -189,20 +198,13 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                         onValueChange = { edit = change.copy(value = it, operation = UUID.randomUUID().toString()) },
                         label = { Text(change.row.reference.record) },
                         colors = lingxiOutlinedColors())
-                } else if (current?.live != null) {
-                    current.live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
-                    when (val access = current.live.access) {
-                        is LiveAccess.Cloud -> TeamLiveRecords(access.table, onReauthorize = { page = null; next = null; attempt++ }) { query ->
-                            model.dataset(conversation, request(liveDataset, JSONObject().put("action", "queryLive").put("query", query)))
-                        }
-                        LiveAccess.Desktop -> {
-                            current.live.online?.let {
-                                Text(stringResource(if (it) R.string.teams_dataset_provider_online else R.string.teams_dataset_provider_offline),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(stringResource(R.string.teams_dataset_open_on_desktop))
-                        }
+                } else if (live != null) {
+                    live.name?.let { Text(stringResource(R.string.teams_dataset_provider_fmt, it)) }
+                    live.online?.let {
+                        Text(stringResource(if (it) R.string.teams_dataset_provider_online else R.string.teams_dataset_provider_offline),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Text(stringResource(R.string.teams_dataset_open_on_desktop))
                 } else if (current != null) {
                     SelectionContainer { Text(if (current.text.isEmpty()) stringResource(R.string.teams_dataset_no_rows) else current.text) }
                     current.editable.forEach { row ->

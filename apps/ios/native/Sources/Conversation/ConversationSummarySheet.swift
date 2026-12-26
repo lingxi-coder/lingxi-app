@@ -68,7 +68,7 @@ struct ConversationSummarySheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     contextHeader
                     categoryContent
                 }
@@ -164,31 +164,29 @@ struct ConversationSummarySheet: View {
         }
     }
 
-    private var changesContent: some View {
+    @ViewBuilder private var changesContent: some View {
         let changes = Self.changes(in: convo)
-        return VStack(alignment: .leading, spacing: 12) {
-            if changes.isEmpty {
-                emptyRow("No file changes in this session.", systemImage: "doc.text.magnifyingglass")
-            } else {
-                ForEach(Array(changes.enumerated()), id: \.offset) { _, change in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 7) {
-                            FileTypeIcon(path: change.path)
-                            Text(change.path)
-                                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                                .foregroundStyle(t.text)
-                                .lineLimit(2)
-                            Spacer(minLength: 0)
-                            Text("+\(change.diff.additions)  -\(change.diff.removals)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(t.text3)
-                        }
-                        DiffView(diff: change.diff)
+        if changes.isEmpty {
+            emptyRow("No file changes in this session.", systemImage: "doc.text.magnifyingglass")
+        } else {
+            ForEach(changes) { change in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 7) {
+                        FileTypeIcon(path: change.path)
+                        Text(change.path)
+                            .font(.system(size: 13, weight: .medium, design: .monospaced))
+                            .foregroundStyle(t.text)
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                        Text("+\(change.diff.additions)  -\(change.diff.removals)")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(t.text3)
                     }
-                    .padding(12)
-                    .background(t.surface, in: .rect(cornerRadius: 14))
-                    .overlay { RoundedRectangle(cornerRadius: 14).stroke(t.border, lineWidth: 0.7) }
+                    DiffView(diff: change.diff)
                 }
+                .padding(12)
+                .background(t.surface, in: .rect(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).stroke(t.border, lineWidth: 0.7) }
             }
         }
     }

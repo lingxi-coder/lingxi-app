@@ -48,7 +48,7 @@ export function RemoteRead({
     [error, setError] = useState(false);
   const key = sourceKey(sessionId, activityJson),
     user = auth.currentUser,
-    refresh = useRef<() => void>(),
+    refresh = useRef<{ activity?: string; now(): void }>(),
     latestActivity = useRef(activityJson);
   latestActivity.current = activityJson;
   useEffect(() => {
@@ -83,7 +83,7 @@ export function RemoteRead({
       clearTimeout(retry);
     };
     const load = async () => {
-      if (!liveView) return;
+      if (!liveView || document.visibilityState !== 'visible' || navigator.onLine === false) return;
       if (working) {
         again = true;
         return;
@@ -201,8 +201,9 @@ export function RemoteRead({
         }
       }
     };
-    const refreshNow = () => { if (document.visibilityState === 'visible') void load(); };
-    refresh.current = refreshNow;
+    const refreshNow = () => { void load(); };
+    // The initial poll already covers this activity, including a change of source.
+    refresh.current = { activity: latestActivity.current, now: refreshNow };
     // Remote Control has a restricted content policy. Poll only its active,
     // authorized row through the same-origin API while the page is visible.
     const readStatusTimer = window.setInterval(refreshNow, 10_000);
@@ -220,7 +221,10 @@ export function RemoteRead({
     };
   }, [key, user, sessionId, hostId, live, client, scroller]);
   useEffect(() => {
-    refresh.current?.();
+    const poll = refresh.current;
+    if (!poll || poll.activity === activityJson) return;
+    poll.activity = activityJson;
+    poll.now();
   }, [activityJson]);
   if (error)
     return <span role="status">{locale === 'zh' ? '无法同步已读状态' : 'Read status unavailable'}</span>;
@@ -231,7 +235,7 @@ export function RemoteRead({
       onClick={() =>
         void current.controller
           .markRead(current.row)
-          .then(() => refresh.current?.())
+          .then(() => refresh.current?.now())
           .catch(() => setError(true))
       }
     >

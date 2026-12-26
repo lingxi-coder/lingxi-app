@@ -446,9 +446,10 @@ export class InboxService {
     return this.known.has(sessionId);
   }
   allowsNotifications(sessionId: string, kind?: NotificationKind) {
-    if (this.closed || !this.store.allowsNotifications(JSON.stringify(this.uid), sessionId)) return false;
+    if (this.closed) return false;
     const key = this.known.get(sessionId);
-    return !key || (kind !== 'agent_needs_input' && kind !== 'permission_prompt');
+    if (key && (kind === 'agent_needs_input' || kind === 'permission_prompt')) return false;
+    return this.store.allowsNotifications(JSON.stringify(this.uid), sessionId, key);
   }
   private queueLocalAlerts(delay = 150) {
     if (this.closed || !this.started) return;
@@ -1122,11 +1123,13 @@ export class InboxService {
       const projection = includeLocal ? await this.localProjection() : undefined;
       this.check(uid, epoch);
       const items = new Map<string, InboxItem>();
+      const mirrors = projection && this.store.rememberMirrors(scope, cloud.value.items.filter(item =>
+        projection.entries.has(item.key) && projection.mirrored.get(item.key) === item.ref.generation));
       for (const item of cloud.value.items) {
         const entry = projection?.entries.get(item.key);
         if (!entry) items.set(item.key, item);
-        else if (projection?.mirrored.get(item.key) === item.ref.generation) {
-          const merged = this.store.rememberMirror(scope, item);
+        else {
+          const merged = mirrors?.get(item.key);
           if (merged) items.set(item.key, { ...merged, title: entry.item.title });
         }
       }
@@ -1270,11 +1273,12 @@ export class InboxService {
       matchesInboxCategory(row, c.category) &&
       (c.filter !== 'unread' || isUnread(row)) &&
       (c.filter !== 'attention' || needsAttention(row));
+    const mirrors = this.store.rememberMirrors(JSON.stringify(uid), cloud.items.filter(item =>
+      entries.has(item.key) && projection.mirrored.get(item.key) === item.ref.generation));
     for (const item of cloud.items) {
       const entry = entries.get(item.key);
       if (entry) {
-        if (projection.mirrored.get(item.key) !== item.ref.generation) continue;
-        const merged = this.store.rememberMirror(JSON.stringify(uid), item);
+        const merged = mirrors.get(item.key);
         if (merged && matches(merged)) rows.set(item.key, prefix ? merged : { ...merged, title: entry.item.title });
       } else rows.set(item.key, item);
     }

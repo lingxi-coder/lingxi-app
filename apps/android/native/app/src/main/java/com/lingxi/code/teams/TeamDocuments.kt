@@ -21,7 +21,8 @@ internal data class TeamDocumentDraft(val title: String, val body: String) {
     constructor(artifact: TeamArtifact) : this(artifact.title, artifact.body)
 
     val trimmedTitle get() = title.trim()
-    val tooLong get() = body.toByteArray(Charsets.UTF_8).size > TeamExecutionContract.DOCUMENT_BYTES
+    val tooLong = body.length > TeamExecutionContract.DOCUMENT_BYTES ||
+        body.toByteArray(Charsets.UTF_8).size > TeamExecutionContract.DOCUMENT_BYTES
     /** What the service stores: a title of 1 to 120 UTF-16 units and a body that is not empty and within the size limit. */
     val valid get() = trimmedTitle.isNotEmpty() && trimmedTitle.length <= 120 && body.isNotEmpty() && !tooLong
     fun changed(base: TeamArtifact) = trimmedTitle != base.title || body != base.body

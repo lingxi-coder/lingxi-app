@@ -191,7 +191,7 @@ internal data class TeamMessage(val id: String, val seq: Long, val authorUid: St
     fun notificationObservationId(viewerUid: String): String? = id.takeIf {
         !recalled && (authorKind == "user" && authorUid != viewerUid || authorKind == "shared_bot" && taskId != null)
     }
-    val createdAtMs: Long? get() = createdAt?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull() }
+    val createdAtMs: Long? = TeamsStreamLogic.parseInstantMs(createdAt)
     companion object { fun parse(v: JSONObject): TeamMessage {
         val author = v.getJSONObject("author"); val authorKind = author.getString("kind")
         if (authorKind == "task" && listOf("taskId", "logicalRun", "displayName").any { author.optString(it).isBlank() }) throw TeamMessageFailure("INVALID_DATA")
@@ -262,19 +262,38 @@ internal fun JSONObject.stringOrNull(key: String) = if (isNull(key)) null else g
 internal class TeamCommandStorage(private val directory: File) {
     data class PendingScope(val teamId: String, val generation: Long)
 
-    /** Discover recoverable durable journals after process death, including hidden friend-pair teams. */
-    fun pendingScopes(uid: String): List<PendingScope> = synchronized(lock) {
-        directory.listFiles { file -> file.isFile && file.extension == "json" }.orEmpty().mapNotNull { saved ->
+    data class Scan(val pending: List<PendingScope>, val failed: List<File>?)
+
+    fun pendingScopes(uid: String): List<PendingScope> = scanPending(uid).pending
+
+    /** A null failure list means even listing the directory failed. Retry that listing,
+     * or only the individual journals which failed to read or migrate. */
+    fun scanPending(uid: String, retry: List<File>? = null): Scan = synchronized(lock) {
+        val files = retry ?: when {
+            Files.notExists(directory.toPath()) -> emptyList()
+            else -> directory.listFiles { file -> file.extension == "json" }?.toList()
+                ?: return@synchronized Scan(emptyList(), null)
+        }
+        val failed = mutableListOf<File>()
+        val pending = files.mapNotNull { saved ->
             try {
+                if (Files.notExists(saved.toPath())) return@mapNotNull null
                 val row = JSONObject(saved.readText())
                 if (row.optString("uid") != uid) return@mapNotNull null
                 val cache = TeamMessageCache.parse(row)
                 if (cache.generation <= 0 || saved != file(uid, cache.teamId, cache.generation)) return@mapNotNull null
                 if (row.keys().asSequence().any { it !in journalFields }) write(saved, cache)
                 if (cache.hasPendingDelivery()) PendingScope(cache.teamId, cache.generation) else null
+            } catch (_: java.io.IOException) {
+                failed += saved
+                null
             } catch (_: org.json.JSONException) { null } catch (_: IllegalArgumentException) { null }
         }
+        Scan(pending, failed)
     }
+
+    // All journal instances in the process use the same lock and atomic writer.
+    val revision: Long get() = version
 
     private fun file(uid: String, teamId: String, generation: Long): File {
         check(directory.isDirectory || directory.mkdirs())
@@ -374,10 +393,12 @@ internal class TeamCommandStorage(private val directory: File) {
         try {
             FileOutputStream(scratch).use { stream -> stream.write(raw.toString().toByteArray(Charsets.UTF_8)); stream.fd.sync() }
             Files.move(scratch.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            version++
         } finally { if (scratch.exists()) scratch.delete() }
     }
     companion object {
         private val lock = Any()
+        @Volatile private var version = 0L
         private val journalFields = setOf("version", "uid", "teamId", "generation", "outbox", "creation", "commands")
     }
 }

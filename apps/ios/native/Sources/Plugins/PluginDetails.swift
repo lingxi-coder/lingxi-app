@@ -48,8 +48,22 @@ enum PluginDetailsReader {
 
     /// Only the vendor, for list rows.
     static func vendor(pluginDir: URL, marketplaceDir: URL? = nil) -> String? {
-        author(readJSON(pluginDir.appending(path: "\(manifestDir)/plugin.json")) ?? [:])
-            ?? marketplaceDir.flatMap(marketplaceOwner)
+        var lookup = VendorLookup()
+        return lookup.vendor(pluginDir: pluginDir, marketplaceDir: marketplaceDir)
+    }
+
+    /// One lookup per catalog pass. A missing owner is cached for that pass as well.
+    struct VendorLookup {
+        private var owners: [URL: String?] = [:]
+
+        mutating func vendor(pluginDir: URL, marketplaceDir: URL?) -> String? {
+            if let name = author(readJSON(pluginDir.appending(path: "\(manifestDir)/plugin.json")) ?? [:]) { return name }
+            guard let marketplaceDir else { return nil }
+            if let cached = owners[marketplaceDir] { return cached }
+            let owner = marketplaceOwner(marketplaceDir)
+            owners.updateValue(owner, forKey: marketplaceDir)
+            return owner
+        }
     }
 
     private static let manifestDir = ".lingxi-plugin"

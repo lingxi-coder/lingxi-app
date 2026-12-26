@@ -126,7 +126,9 @@ final class TeamLiveDataTests: XCTestCase {
         XCTAssertEqual(records.rows[0].cells.map(\.column), ["id", "paid", "qty", "status", "zeta"])
         XCTAssertEqual(records.rows[0].cells.map(\.value), ["1", "false", nil, "open", #"{"a":1}"#])
         XCTAssertEqual(records.rows[1].cells.map(\.column), ["id", "status"])
-        try records.append(object(#"{"rows":[{"id":3}],"truncated":false}"#), table: table)
+        try records.append(object(#"{"rows":[{"zz":"last","aa":null,"qty":null,"id":3}],"truncated":false}"#), table: table)
+        XCTAssertEqual(records.rows[2].cells.map(\.column), ["id", "qty", "aa", "zz"])
+        XCTAssertEqual(records.rows[2].cells.map(\.value), ["3", nil, nil, "last"])
         XCTAssertEqual(records.rows.map(\.id), [0, 1, 2])
         XCTAssertFalse(records.hasMore)
     }

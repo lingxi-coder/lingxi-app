@@ -11,7 +11,7 @@ function setup(options: Pick<GatewayOptions, 'activityPage' | 'activityPreview'>
   const f = gatewayFixture();
   const gateway = new SessionGateway({ runtimes: f.runtimes, policy: f.policy,
     commands: new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => {}, clock: f.clock }),
-    titleOf: async () => 'Named conversation', ...options, clock: f.clock, diagnostics: () => {} });
+    sessionInfo: async () => ({ title: 'Named conversation' }), ...options, clock: f.clock, diagnostics: () => {} });
   f.enable(SESSION_A);
   const runtime = f.runtimes.add(new FakeRuntime(SESSION_A));
   runtime.resume();

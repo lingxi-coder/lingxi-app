@@ -58,9 +58,11 @@ export function watchFirestoreTeamRoster(sdk: Pick<FirestoreReads, 'doc' | 'onSn
   }, () => { verifiedRevision = undefined; next({ invalidated: true }); });
 }
 
+function timestampDate(value: unknown): Date | undefined {
+  if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') return value.toDate();
+}
 function timestamp(value: unknown): string | null {
-  if (value && typeof value === 'object' && 'toDate' in value && typeof value.toDate === 'function') return value.toDate().toISOString();
-  return null;
+  return timestampDate(value)?.toISOString() ?? null;
 }
 
 /** A stored document that breaks the contract the rules and the trusted backend enforce; the watcher reports it as `INVALID_DATA`. */
@@ -93,7 +95,11 @@ export function firestoreLastMessage(value: unknown): TeamConversation['lastMess
 const count = (value: unknown): number | undefined => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 const nonEmpty = (value: unknown): string | undefined => typeof value === 'string' && value ? value : undefined;
 const defined = <T extends object>(fields: T): T => Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as T;
-const millis = (value: unknown): number => { const iso = timestamp(value); return iso ? Date.parse(iso) : 0; };
+function millis(value: unknown): number {
+  const ms = timestampDate(value)?.getTime() ?? 0;
+  if (!Number.isFinite(ms)) throw invalidData();
+  return ms;
+}
 
 /**
  * `users/{uid}/friends/{other}` -> card with plain values, or `undefined` for a document that breaks the contract: one bad card
@@ -191,6 +197,14 @@ function approvalOf(value: unknown): ListApproval | undefined {
 
 const AUTHORITY_LEASE_MS=5*60_000;
 const MESSAGE_IDS_PER_QUERY = 30;
+const DIRECTORY_LIMIT = 50;
+
+function decodeChange({ seq, at, messageId, operation }: DocumentData) {
+  return { seq, at: millis(at), messageId, operation };
+}
+function expiredChange(at: number) {
+  return at > 0 && Date.now() - at > 30 * 86400000;
+}
 function membershipLease(uid:string,scope:MessageScope,verifiedAt?:number) {
   const key='lingxi.membershipLease.'+JSON.stringify([uid,scope.teamId,scope.generation]);
   try{
@@ -560,22 +574,36 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
       }
       if(page.empty || page.metadata.fromCache) return;
       // Ignore query removals: a newest-changes window moves on every create and edit.
-      const docs=[...page.docs].reverse(), latest=docs[docs.length-1]!.data().seq;
-      if(latest<=watermark) return;
-      const first=docs.find(d=>d.data().seq>watermark);
-      const needsRebase=latest-watermark>1000 || (!!first && millis(first.data().at)>0 && Date.now()-millis(first.data().at)>30*86400000);
-      if(needsRebase) {await recent(true);watermark=latest;return;}
+      // The descending window usually overlaps the previous one. Stop at the first
+      // processed change and keep only the new entries in chronological order.
+      const pending: ReturnType<typeof decodeChange>[] = [];
+      let overlaps = false;
+      for (const doc of page.docs) {
+        const value = doc.data();
+        if (value.seq <= watermark) { overlaps = true; break; }
+        if (value.seq - watermark > 1000) { await recent(true); watermark = value.seq; return; }
+        pending.push(decodeChange(value));
+      }
+      if (!pending.length) return;
+      pending.reverse();
+      const first = pending[0]!, latest = pending[pending.length - 1]!.seq;
+      if (expiredChange(first.at)) { await recent(true); watermark = latest; return; }
       let at=watermark;
       while(at<latest && current()){
-        const changes=docs[0]!.data().seq<=at+1 ? docs.filter(d=>d.data().seq>at) :
-          (await sdk.getDocs(sdk.query(collection(db,...path,'changes'),where('seq','>',at),where('seq','<=',latest),orderBy('seq'),sdk.limit(50)))).docs;
-        if(!current())return;
-        if(!changes.length || changes.some((d,i)=>d.data().seq!==at+i+1 || (millis(d.data().at)>0 && Date.now()-millis(d.data().at)>30*86400000))) {
+        let changes = pending;
+        if (!overlaps && first.seq > at + 1) {
+          const gap = await sdk.getDocs(sdk.query(collection(db,...path,'changes'),where('seq','>',at),where('seq','<=',latest),orderBy('seq'),sdk.limit(50)));
+          if (!current()) return;
+          changes = gap.docs.map(doc => decodeChange(doc.data()));
+        } else if (at >= first.seq) {
+          // The last backfill page can extend into this listener window.
+          changes = pending.filter(change => change.seq > at);
+        }
+        if(!changes.length || changes.some((change,i)=>change.seq!==at+i+1 || expiredChange(change.at))) {
           await recent(true);watermark=latest;return;
         }
         const operations=new Map<string,string>();
-        for(const change of changes) {
-          const {messageId,operation}=change.data();
+        for(const {messageId,operation} of changes) {
           if(typeof messageId!=='string') throw invalidData();
           if(operation==='delete' || operations.get(messageId)!=='create') operations.set(messageId,operation);
         }
@@ -596,7 +624,7 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
           }
         }
         publishMessages({fromCache:page.metadata.fromCache,replace:false,messages,removed,updatedIds});
-        at=changes[changes.length-1]!.data().seq;watermark=at;
+        at=changes[changes.length-1]!.seq;watermark=at;
       }
     }
     void recent().then(()=>{
@@ -648,7 +676,7 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
     publish();
   }
   const membership = doc(db, ...root, 'members', uid);
-  const directoryQuery = query(memberConversations, sdk.limit(50));
+  const directoryQuery = query(memberConversations, sdk.limit(DIRECTORY_LIMIT));
   // Keep the original signal objects for adapter-level deduplication.
   let pendingState: BotSignal | undefined;
   let signals: ReturnType<typeof subscribeBotSignals> | undefined;
@@ -693,14 +721,21 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
     if (closed || !idPage) return;
     // Most teams fit in a single membership query. Only a full ID window needs the
     // activity index. Empty conversations have no nested timestamp and fill the remaining slots.
-    const recent = recentPage?.docs ?? [];
-    const seen = new Set(recent.map(doc => doc.id));
-    const rows = recent.concat(idPage.docs.filter(doc => !seen.has(doc.id)
-      && (!recentPage || recentPage.metadata.fromCache || !doc.data().lastMessage?.at))).slice(0, 50);
-    windowCache = idPage.metadata.fromCache || (idPage.docs.length === 50 && recentIndexAvailable
+    windowCache = idPage.metadata.fromCache || (idPage.size === DIRECTORY_LIMIT && recentIndexAvailable
       && (!recentPage || recentPage.metadata.fromCache));
     try {
-      sourceWindow = rows.map(doc => decode(doc.id, doc.data()));
+      const rows = recentPage?.docs.map(doc => decode(doc.id, doc.data())) ?? [];
+      if (rows.length < DIRECTORY_LIMIT) {
+        const seen = new Set(rows.map(row => row.id));
+        for (const doc of idPage.docs) {
+          if (seen.has(doc.id)) continue;
+          const value = doc.data();
+          if (recentPage && !recentPage.metadata.fromCache && value.lastMessage?.at) continue;
+          rows.push(decode(doc.id, value));
+          if (rows.length === DIRECTORY_LIMIT) break;
+        }
+      }
+      sourceWindow = rows;
     } catch {
       emit({ kind:'error', fromCache:windowCache, error:'INVALID_DATA' }); close(); return;
     }
@@ -742,10 +777,10 @@ export function watchFirestoreMessages(sdk: FirestoreReads, db: Firestore, uid: 
   stops.push(onSnapshot(directoryQuery, { includeMetadataChanges: true }, snapshot => {
     if (closed) return;
     idPage = snapshot;
-    if (snapshot.docs.length < 50) {
+    if (snapshot.size !== DIRECTORY_LIMIT) {
       stopRecent?.(); stopRecent = undefined; recentPage = undefined;
     } else if (!stopRecent && recentIndexAvailable) {
-      stopRecent = onSnapshot(query(memberConversations, orderBy('lastMessage.at', 'desc'), sdk.limit(50)),
+      stopRecent = onSnapshot(query(memberConversations, orderBy('lastMessage.at', 'desc'), sdk.limit(DIRECTORY_LIMIT)),
         { includeMetadataChanges: true }, page => {
           if (closed) return;
           recentPage = page;

@@ -28,9 +28,11 @@ struct WorkspaceGroupSeed: Equatable, Sendable {
 
 enum WorkspaceGroupBuilder {
     static func mergedSessionRows(live: [EngineSession], cached: [ProjectSessionSummary]) -> [WorkspaceSessionRow] {
+        guard !live.isEmpty else { return cached.filter { !$0.isArchived }.map(projectRow) }
         let archived = Set(cached.filter(\.isArchived).map(\.sessionId))
+        let submissions = Dictionary(grouping: cached.lazy.filter(\.pendingCatalogConfirmation), by: \.sessionId)
         let liveRows = live.filter { !archived.contains($0.id) }.map { row in
-            if let submitted = cached.first(where: { $0.sessionId == row.id && $0.pendingCatalogConfirmation && $0.messageCount > row.messageCount }) {
+            if let submitted = submissions[row.id]?.first(where: { $0.messageCount > row.messageCount }) {
                 return projectRow(submitted)
             }
             return engineRow(row)

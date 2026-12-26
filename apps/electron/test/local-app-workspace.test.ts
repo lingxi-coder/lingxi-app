@@ -47,8 +47,33 @@ test('apps sharing a source project keep their own identity and bound chats', ()
   const app = (id: string, sessionId: string) => ({ id, name: id, authoring: {
     workspaceId: 'workspace', sourceDirectory: '/app', projectRef: { kind: 'desktopPath', path: '/app' }, authoringSessionId: sessionId,
   } } as DesktopLocalApp);
-  const groups = localAppWorkspaceGroups([app('one', 'a'), app('two', 'b')], []);
+  const groups = localAppWorkspaceGroups([app('one', 'a'), app('two', 'b')], [], {
+    '/app': { sessions: ['a', 'b', 'unbound'].map(uuid => ({ uuid, path: '/' + uuid, title: 'Title ' + uuid, mode: 'code' })) },
+  });
   assert.deepEqual(groups.map(group => [group.app?.id, group.chats.map(chat => chat.sessionId)]), [['one', ['a']], ['two', ['b']]]);
+  assert.deepEqual(groups.map(group => group.chats[0].title), ['Title a', 'Title b']);
+});
+
+test('Code catalogs lazily index the first owner once per snapshot across projects and refreshes', () => {
+  let reads = 0;
+  const owner = (id: string, projectId: string) => ({ projectPath: projectId, projectId, get sessionId() { reads++; return id; } });
+  const owners = [owner('owned', '/b'), owner('owned', '/a'), owner('elsewhere', '/other')];
+  const sources = ['/a', '/b'].map(projectPath => ({ projectPath, name: projectPath, sessionId: projectPath,
+    source: { scope: 'current' as const, transcriptPath: projectPath + '/native' } }));
+  const row = (uuid: string, mode = 'code') => ({ uuid, mode, title: 'Title ' + uuid, path: '/' + uuid });
+  localAppWorkspaceGroups([], sources, {}, [], owners);
+  localAppWorkspaceGroups([], sources, { '/a': { sessions: [row('chat', 'chat')] } }, [], owners);
+  assert.equal(reads, 0);
+  const catalogs = { '/a': { sessions: [row('owned'), row('elsewhere'), row('unknown')] }, '/b': { sessions: [row('owned')] } };
+  for (let pass = 0; pass < 2; pass++) {
+    const groups = localAppWorkspaceGroups([], sources, { ...catalogs }, [], owners);
+    assert.deepEqual(groups.map(group => group.chats.map(chat => chat.sessionId)), [['/b', 'owned'], ['/a', 'unknown']]);
+    assert.deepEqual(groups[1].chats[1].selection, { scope: 'current', transcriptPath: '/unknown' });
+  }
+  assert.equal(reads, owners.length);
+  const refreshed = localAppWorkspaceGroups([], sources, catalogs, [], [owner('owned', '/a')]);
+  assert.deepEqual(refreshed[0].chats.map(chat => chat.sessionId), ['/b']);
+  assert.equal(refreshed[1].chats[1].title, 'Title owned');
 });
 
 test('native source ownership joins an installed App to its project even in Chat mode', () => {

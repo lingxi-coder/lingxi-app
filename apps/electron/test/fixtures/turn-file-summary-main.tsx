@@ -49,6 +49,15 @@ const files = ['apps/electron/src/renderer/components/Stage.tsx', 'apps/electron
   diffs: [{ file_path: path, additions: index ? 2 : 44, removals: index ? 0 : 10, gutter_width: 2, truncated_rows: 0,
     rows: [{ kind: 'add' as const, line_no: 1, hunk: 0, segments: [{ text: index ? 'Historical stylesheet change' : 'Historical component change', class: 'plain' as const }] }] }],
 }));
+if (location.search.includes('large')) {
+  const sample = files[0]!;
+  const rows = Array.from({ length: 1200 }, (_, row) => ({ kind: 'add' as const, line_no: row + 1, hunk: Math.floor(row / 10),
+    segments: [{ text: 'Review row ' + row + ' ' + '界'.repeat(row < 3 ? 300 : 2), class: 'plain' as const }] }));
+  files.splice(0, files.length, ...Array.from({ length: 75 }, (_, file) => ({
+    ...sample, path: 'example-' + file + '.ts', additions: 1200,
+    diffs: Array.from({ length: 3 }, (_, edit) => ({ ...sample.diffs[0]!, file_path: 'file-' + file + '-edit-' + edit, rows, truncated_rows: 4 })),
+  })));
+}
 function Fixture() {
   const [running, setRunning] = useState(false);
   const [runtimeCenter, setCenter] = useState(emptyRuntimeCenterState);

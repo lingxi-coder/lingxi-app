@@ -215,7 +215,7 @@ test('tasks left going by a restart are failed, and hold nothing', async (t) => 
   const again = new BotTasks({
     store: s.store, runtimes: s.runtimes, available: () => true, isDeleting: () => false, warn: (message) => s.warnings.push(message), keepAwake: restarted.keepAwake,
   });
-  again.load();
+  await again.load();
   assert.equal(again.list().find((entry) => entry.task_id === task.task_id)?.reason, 'interrupted by a restart');
   assert.deepEqual(restarted.log, []);
 });

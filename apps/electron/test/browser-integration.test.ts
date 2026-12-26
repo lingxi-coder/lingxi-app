@@ -419,3 +419,38 @@ test('history previews use only the approved destination and suppress a denied d
     } finally { await f.close(); }
   }
 });
+
+test('idle registration checks do not publish identical snapshots or consult the policy', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lingxi-browser-heartbeat-'));
+  let reads = 0, messages = 0;
+  const manifest = join(root, 'manifest.json');
+  const service = new BrowserIntegration({
+    policy: () => { reads++; return policy(); },
+    descriptorPath: join(root, 'descriptor'), nativeHostPath: join(root, 'host'), bridgeExecutable: process.execPath,
+    extensionDirectory: root, nativeManifestPath: manifest, onChanged: () => { messages++; },
+  });
+  const probe = service as unknown as { announceStatus(): void; heartbeat(): void; lastHeartbeat: number; nativeEnabled: boolean };
+  try {
+    await service.start();
+    const initial = reads;
+    for (let i = 0; i < 4; i++) probe.announceStatus();
+    assert.equal(reads, initial);
+    assert.equal(messages, 0);
+    const { writeFileSync } = await import('node:fs');
+    writeFileSync(manifest, '{}');
+    probe.nativeEnabled = true;
+    probe.announceStatus();
+    assert.equal(messages, 1);
+    probe.heartbeat();
+    probe.heartbeat();
+    assert.equal(messages, 2);
+    probe.lastHeartbeat -= 35_001;
+    probe.announceStatus();
+    probe.announceStatus();
+    assert.equal(messages, 3);
+    assert.equal(service.status().connected, false);
+    rmSync(manifest);
+    probe.announceStatus();
+    assert.equal(messages, 4);
+  } finally { await service.close(); rmSync(root, { recursive: true, force: true }); }
+});

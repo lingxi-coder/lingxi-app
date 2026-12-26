@@ -301,3 +301,35 @@ final class ProjectScopedPreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.cronResultsSeenAt(), stamp)
     }
 }
+
+extension ProjectScopedPreferencesTests {
+    func testLegacyDraftMigrationDoesNotRestoreAnExplicitClearOrTouchOtherOwners() throws {
+        let suite = "DraftMigration." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let textKey = "conversation.spaces.global.session-drafts"
+        let unitsKey = "conversation.spaces.global.code.draft-source-units"
+        let units: [UInt16] = [0x61, 0xd800, 0x62]
+        let text = String(decoding: units, as: UTF16.self)
+        let legacy = ["one": text, "two": "untouched"]
+        defaults.set(legacy, forKey: textKey)
+        defaults.set(["one": try JSONEncoder().encode(units)], forKey: unitsKey)
+        let prefs = ProjectScopedPreferences(defaults: defaults)
+        XCTAssertEqual(prefs.draft(scope: .global, mode: .chat, ownerSessionID: "sess:one"), text)
+        XCTAssertEqual(prefs.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "one"), units)
+        prefs.setDraftSourceCodeUnits(nil, scope: .global, mode: .code, ownerSessionID: "one")
+        XCTAssertNil(prefs.draftSourceCodeUnits(scope: .global, mode: .code, ownerSessionID: "one"))
+        prefs.setDraft("", scope: .global, mode: .code, ownerSessionID: "one")
+        let reopened = ProjectScopedPreferences(defaults: defaults)
+        XCTAssertTrue(reopened.hasDraft(scope: .global, mode: .chat, ownerSessionID: "one"))
+        XCTAssertFalse(reopened.hasDraft(scope: .global, mode: .chat, ownerSessionID: "absent"))
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "one"), "")
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "two"), "untouched")
+        XCTAssertEqual(defaults.dictionary(forKey: textKey) as? [String: String], legacy)
+        reopened.setDraftAccountUID("other")
+        XCTAssertFalse(reopened.hasDraft(scope: .global, mode: .code, ownerSessionID: "one"))
+        reopened.setDraft("private", scope: .global, mode: .code, ownerSessionID: "one")
+        reopened.setDraftAccountUID(nil)
+        XCTAssertEqual(reopened.draft(scope: .global, mode: .code, ownerSessionID: "one"), "")
+    }
+}

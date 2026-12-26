@@ -393,22 +393,7 @@ fn is_plan_file(path: &str) -> bool {
 
 /// Count actual escaped JSON bytes, stopping at the budget without collecting a large buffer.
 fn json_size(value: &impl serde::Serialize, budget: usize) -> Option<usize> {
-    struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_sub(bytes.len())
-                .ok_or(std::io::ErrorKind::FileTooLarge)?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut remaining = Count(budget);
-    serde_json::to_writer(&mut remaining, value).ok()?;
-    Some(budget - remaining.0)
+    crate::boot::history_page::json_size(value, budget).ok().flatten()
 }
 
 /// Keep a suffix of complete tool activities. If the newest activity cannot fit
@@ -575,7 +560,7 @@ fn lower_display_rows(
     tool_results: &HashMap<String, Utf16JsonProjection>,
     timestamps: &HashMap<String, i64>,
 ) -> Vec<MessageDto> {
-    client::adapter::lowering::lower_transcript_with_identities(history, tool_results)
+    crate::boot::history_diff::lower(history, tool_results)
         .into_iter()
         .map(|(id, mut message)| {
             let uuid = id.as_uuid().to_string();

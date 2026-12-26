@@ -10,23 +10,32 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.TextToSpeech.Engine
 import android.speech.tts.Voice as AndroidTtsVoice
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.voice.audio.AndroidAudioSessionContext
+import com.lingxi.code.voice.audio.AudioOwnerKey
 import com.lingxi.code.voice.audio.AudioConfigurationV4
 import com.lingxi.code.voice.audio.AudioOfflineModelAvailability
 import com.lingxi.code.voice.audio.AudioProviderKind
 import com.lingxi.code.voice.audio.AudioReadiness
-import com.lingxi.code.voice.audio.AudioRecognitionPreference
 import com.lingxi.code.voice.audio.AudioRouteRequest
 import com.lingxi.code.voice.audio.AudioRouteResolution
 import com.lingxi.code.voice.audio.AudioRouteStatus
 import com.lingxi.code.voice.audio.AudioSource
-import com.lingxi.code.voice.audio.AudioSpeechPreference
 import com.lingxi.code.voice.audio.AudioVoiceSelection
 import com.lingxi.code.voice.audio.ProviderAudioCapability
 import com.lingxi.code.voice.audio.AudioProviderCapability
 import com.lingxi.code.voice.audio.AudioProviderContext
-import com.lingxi.code.voice.audio.forProviderProbe
 import com.lingxi.code.voice.audio.ProviderAudioProfileOption
-import com.lingxi.code.voice.audio.AudioCloudBinding
+import com.lingxi.code.voice.audio.AndroidAudioServiceCore
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.resolveAudioLanguage
 import com.lingxi.code.voice.audio.resolveAudioRoute
@@ -36,6 +45,9 @@ import com.lingxi.code.voice.offline.GeneratedVoiceModelCatalog
 import com.lingxi.code.voice.offline.VoiceModelDownloader
 import com.lingxi.code.voice.offline.aggregatePackState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import java.util.Locale
 
@@ -123,7 +135,7 @@ data class VoicePlatformSnapshot(
 
 object VoiceSettingsCapabilityResolver {
     private fun ProviderAudioCapability.asRoute(kind: AudioProviderKind) = AudioProviderCapability(
-        profileId.orEmpty(), providerId.orEmpty(), kind, supported, readiness, modelId, modelIds,
+        profileId.orEmpty(), providerId.orEmpty(), kind, supported, if (accountIssue == null) readiness else "unavailable", modelId, modelIds,
     )
 
     fun resolve(
@@ -271,72 +283,142 @@ object VoiceSettingsCapabilityResolver {
     }
 }
 
-suspend fun probeVoiceCapabilitySnapshot(
+/** Each surface owns its current selection. A late child can only update its old state cell. */
+@Composable
+internal fun rememberVoiceCapability(
     context: Context,
-    preferences: AudioConfigurationV4,
-    modelStates: Map<String, ModelState> = VoiceModelDownloader.states.value,
+    state: SettingsUiState,
+    accounts: ProviderAccountsState,
+    engine: Any?,
+    sessionId: String?,
+    modelId: String?,
+    resume: Any,
+    refresh: Int = 0,
+    catalogRequested: Boolean = false,
+    publishToService: Boolean = false,
 ): VoiceCapabilitySnapshot {
-    val (systemVoices, defaultSystemVoiceId) = readSystemTtsSnapshot(context)
-    val input = AndroidAudioServiceProvider.probeProvider(context, preferences.forProviderProbe("recognition"), "recognition")
-    val output = AndroidAudioServiceProvider.probeProvider(context, preferences.forProviderProbe("speech"), "speech")
-    val local = VoiceSettingsCapabilityResolver.resolve(
-        preferences,
-        VoicePlatformSnapshot(
-            localeTag = currentLocaleTag(context),
-            microphonePermission = microphonePermissionStatus(context),
-            platformRecognizerAvailable = SpeechRecognizer.isRecognitionAvailable(context),
-            systemVoices = systemVoices,
-            defaultSystemVoiceId = defaultSystemVoiceId,
-            modelStates = modelStates,
-        ),
-        input, output,
-    )
-    val realtime = AndroidAudioServiceProvider.probeProvider(context, preferences, "realtime")
-    AndroidAudioServiceProvider.get(context).rememberProviderCapability(preferences, "recognition", input)
-    AndroidAudioServiceProvider.get(context).rememberProviderCapability(preferences, "speech", output)
-    val repository = ProviderSettingsRepository(context)
-    val profiles = repository.loadProviderState().first
-    val recognitionProfiles = mutableListOf<ProviderAudioProfileOption>()
-    val speechProfiles = mutableListOf<ProviderAudioProfileOption>()
-    val realtimeProfiles = mutableListOf<ProviderAudioProfileOption>()
-    for (profile in profiles) {
-        val profileId = ProviderSettingsRepository.profileNameFor(profile)
-        val cloud = AudioCloudBinding("explicit_profile", profileId, null)
-        val recognition = AndroidAudioServiceProvider.probeProvider(context, preferences.copy(recognition = preferences.recognition.copy(cloud = cloud)), "recognition")
-        val speech = AndroidAudioServiceProvider.probeProvider(context, preferences.copy(speech = preferences.speech.copy(cloud = cloud, voice = null)), "speech")
-        val native = AndroidAudioServiceProvider.probeProvider(context, preferences.copy(conversation = preferences.conversation.copy(cloud = cloud, voice = null)), "realtime")
-        if (recognition.supported) recognitionProfiles.add(ProviderAudioProfileOption(profileId, profile.name, recognition))
-        if (speech.supported) speechProfiles.add(ProviderAudioProfileOption(profileId, profile.name, speech))
-        if (native.supported) realtimeProfiles.add(ProviderAudioProfileOption(profileId, profile.name, native))
+    val preferences = state.voice
+    val service = remember(context) { AndroidAudioServiceProvider.get(context) }
+    val epoch by service.providerPreviewEpoch.collectAsStateWithLifecycle()
+    val ownerKey = remember(engine, sessionId, modelId, accounts.storeScope, accounts.bindingGeneration,
+        accounts.lastSelectedAccountId, accounts.lastSelectedModel, accounts.allAccountsUnavailable) { Any() }
+    val scope = remember(ownerKey, state.llmProviders, accounts, epoch) { Any() }
+    // A health update for the same owner can project a known block before re-reading the session.
+    var session by remember(ownerKey) { mutableStateOf<VoiceProbeSession?>(null) }
+    LaunchedEffect(scope, resume, refresh) {
+        session = try {
+            AndroidAudioSessionContext.snapshot(AudioOwnerKey.ui("audio-settings"))?.value?.let { actual ->
+                VoiceProbeSession(actual.getString("sessionId"), actual.getString("profileId"), actual.getString("accountScope"))
+                    .takeIf { sessionId.isNullOrBlank() || canonicalSessionId(it.id) == canonicalSessionId(sessionId) }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
     }
-    val providerVoices = output.voices.filter { it.selection.modelId == output.modelId }.map {
-        VoiceOption(it.selection.settingsKey(), it.label, local.effectiveLanguage, VoiceOptionSource.Provider,
-            it.selection.profileId.orEmpty(), selection = it.selection)
+
+    @Composable
+    fun selected(kind: String): ProviderAudioCapability? {
+        val input = remember(preferences, kind) { preferences.voiceProbeInput(kind) } ?: return null
+        val route = when (kind) {
+            "recognition" -> input.recognition.cloud
+            "speech" -> input.speech.cloud
+            else -> input.conversation.cloud
+        }
+        val owner = session.takeIf { route.binding == "follow_session" }
+        val selection = remember(scope, kind, input, owner) { VoiceProviderSelection(kind, input, accounts, owner) }
+        if (selection.profileId.isNullOrBlank()) return null
+        var observedAt by remember(selection, scope) { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(selection, scope, observedAt) {
+            val deadline = selection.nextDeadline(observedAt) ?: return@LaunchedEffect
+            delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+            observedAt = maxOf(deadline, System.currentTimeMillis())
+        }
+        var result by remember(selection, scope, observedAt) { mutableStateOf(selection.pending(observedAt)) }
+        LaunchedEffect(selection, scope, observedAt, resume, refresh) {
+            val probe = AndroidAudioServiceProvider.probeProvider(context, input, kind)
+            currentCoroutineContext().ensureActive()
+            result = if (selection.accepts(probe)) probe else selection.pending(System.currentTimeMillis())
+        }
+        return result
     }
-    return local.copy(
-        voiceOptions = local.voiceOptions + providerVoices,
-        requestedVoice = if (preferences.speech.source == AudioSource.PROVIDER) preferences.speech.voice?.let { requested ->
-            providerVoices.firstOrNull { it.selection == requested } ?: unresolvedVoiceOption(requested, local.effectiveLanguage)
-        } else local.requestedVoice,
-        effectiveVoice = if (preferences.speech.source == AudioSource.PROVIDER && output.readiness == "ready") {
-            providerVoices.firstOrNull { it.selection == preferences.speech.voice }
-        } else local.effectiveVoice,
-        providerRecognition = input, providerSpeech = output,
-        providerRealtime = realtime,
-        realtimeConversationSupported = realtime.supported || realtimeProfiles.isNotEmpty(),
-        realtimeConversationReason = realtime.reason ?: if (realtime.readiness == "ready") "Ready" else "Configure this session's realtime provider in audio settings.",
-        providerRecognitionProfiles = recognitionProfiles, providerSpeechProfiles = speechProfiles,
-        providerRealtimeProfiles = realtimeProfiles,
-        recognitionSupported = if (preferences.recognition.source == AudioSource.PROVIDER) input.supported else local.recognitionSupported,
-        speechSupported = if (preferences.speech.source == AudioSource.PROVIDER) output.supported else local.speechSupported,
-        effectiveRecognitionBackend = if (preferences.recognition.source == AudioSource.PROVIDER) input.providerId ?: "unavailable" else local.effectiveRecognitionBackend,
-        recognitionReason = if (preferences.recognition.source == AudioSource.PROVIDER) input.reason else local.recognitionReason,
-        speechReason = if (preferences.speech.source == AudioSource.PROVIDER) output.reason else local.speechReason,
-        blockingIssues = local.blockingIssues.filterNot {
-            (preferences.speech.source == AudioSource.PROVIDER && output.readiness == "ready" && it in listOf(VoiceBlockingIssue.PlaybackVoiceUnavailable, VoiceBlockingIssue.RequestedVoiceUnavailable)) ||
-                (preferences.recognition.source == AudioSource.PROVIDER && input.readiness == "ready" && it == VoiceBlockingIssue.AutomaticRecognizerUnavailable)
-        },
-    )
+
+    val input = selected("recognition")
+    val output = selected("speech")
+    val realtime = selected("realtime")
+    if (publishToService) {
+        val preview = remember(service, scope, session, preferences, state.voiceRevision) {
+            AndroidAudioServiceCore.ProviderPreview(epoch, VersionedAudioConfiguration(preferences, state.voiceRevision))
+        }
+        DisposableEffect(service, preview) {
+            service.beginProviderPreview(preview)
+            onDispose { service.endProviderPreview(preview) }
+        }
+        SideEffect { service.publishProviderPreview(preview, input, output) }
+    }
+
+    val models by VoiceModelDownloader.states.collectAsStateWithLifecycle()
+    var tts by remember(context) { mutableStateOf(emptyList<VoiceOption>() to "default") }
+    LaunchedEffect(context, resume) { tts = readSystemTtsSnapshot(context) }
+    val platform = remember(context, resume, tts, models) {
+        VoicePlatformSnapshot(currentLocaleTag(context), microphonePermissionStatus(context),
+            SpeechRecognizer.isRecognitionAvailable(context), tts.first, tts.second, models)
+    }
+    val local = remember(preferences, platform, input, output) {
+        VoiceSettingsCapabilityResolver.resolve(preferences, platform, input, output)
+    }
+
+    val identities = remember(accounts.accounts) { accounts.voiceCatalogAccounts() }
+    val catalog = remember(state.llmProviders, engine, accounts.storeScope, accounts.configRevision, identities) {
+        VoiceProfileCatalog(state.llmProviders.map { ProviderSettingsRepository.profileNameFor(it) to it.name }.distinctBy { it.first })
+    }
+    @Composable
+    fun profiles(kind: String, expanded: Boolean): List<ProviderAudioProfileOption> {
+        if (!catalogRequested) return emptyList()
+        var options by remember(catalog, kind) { mutableStateOf(emptyList<ProviderAudioProfileOption>()) }
+        LaunchedEffect(catalog, kind, expanded) {
+            options = catalog.options(kind, expanded) { cloud ->
+                val config = AudioConfigurationV4()
+                val request = when (kind) {
+                    "recognition" -> config.copy(recognition = config.recognition.copy(cloud = cloud))
+                    "speech" -> config.copy(speech = config.speech.copy(cloud = cloud))
+                    else -> config.copy(conversation = config.conversation.copy(cloud = cloud))
+                }
+                AndroidAudioServiceProvider.probeProvider(context, request, kind)
+            }
+        }
+        return options
+    }
+    val recognitionProfiles = profiles("recognition", preferences.recognition.source == AudioSource.PROVIDER)
+    val speechProfiles = profiles("speech", preferences.speech.source == AudioSource.PROVIDER)
+    val realtimeProfiles = profiles("realtime", preferences.conversation.mode == "realtime")
+    return remember(local, preferences, input, output, realtime, recognitionProfiles, speechProfiles, realtimeProfiles) {
+        val providerVoices = output?.voices.orEmpty().filter { it.selection.modelId == output?.modelId }.map {
+            VoiceOption(it.selection.settingsKey(), it.label, local.effectiveLanguage, VoiceOptionSource.Provider,
+                it.selection.profileId.orEmpty(), selection = it.selection)
+        }
+        local.copy(
+            voiceOptions = local.voiceOptions + providerVoices,
+            requestedVoice = if (preferences.speech.source == AudioSource.PROVIDER) preferences.speech.voice?.let { requested ->
+                providerVoices.firstOrNull { it.selection == requested } ?: unresolvedVoiceOption(requested, local.effectiveLanguage)
+            } else local.requestedVoice,
+            effectiveVoice = if (preferences.speech.source == AudioSource.PROVIDER && output?.available == true) {
+                providerVoices.firstOrNull { it.selection == preferences.speech.voice }
+            } else local.effectiveVoice,
+            providerRecognition = input, providerSpeech = output,
+            providerRealtime = realtime,
+            realtimeConversationSupported = realtime?.supported == true || realtimeProfiles.isNotEmpty(),
+            realtimeConversationReason = realtime?.accountIssue?.message ?: realtime?.reason ?: if (realtime?.available == true) "Ready" else "Configure this session's realtime provider in audio settings.",
+            providerRecognitionProfiles = recognitionProfiles, providerSpeechProfiles = speechProfiles,
+            providerRealtimeProfiles = realtimeProfiles,
+            recognitionSupported = if (preferences.recognition.source == AudioSource.PROVIDER) input?.supported == true else local.recognitionSupported,
+            speechSupported = if (preferences.speech.source == AudioSource.PROVIDER) output?.supported == true else local.speechSupported,
+            effectiveRecognitionBackend = if (preferences.recognition.source == AudioSource.PROVIDER) input?.providerId ?: "unavailable" else local.effectiveRecognitionBackend,
+            recognitionReason = if (preferences.recognition.source == AudioSource.PROVIDER) input?.accountIssue?.message ?: input?.reason else local.recognitionReason,
+            speechReason = if (preferences.speech.source == AudioSource.PROVIDER) output?.accountIssue?.message ?: output?.reason else local.speechReason,
+        )
+    }
 }
 
 private suspend fun readSystemTtsSnapshot(context: Context): Pair<List<VoiceOption>, String> {

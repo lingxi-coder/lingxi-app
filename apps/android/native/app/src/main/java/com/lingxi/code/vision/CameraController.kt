@@ -10,6 +10,14 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -75,6 +83,7 @@ internal class CameraResultCoordinator(private val post: (() -> Unit) -> Unit) {
         val continuation: CancellableContinuation<CapturedImage>,
         var kind: ResultKind,
         var launched: Boolean = false,
+        var decoding: Job? = null,
     )
 
     private val lock = Any()
@@ -90,7 +99,7 @@ internal class CameraResultCoordinator(private val post: (() -> Unit) -> Unit) {
             launchers = next
             old
         }
-        retired?.let { fail(it, CameraFailure.Cancelled) }
+        retired?.let { it.decoding?.cancel(); fail(it, CameraFailure.Cancelled) }
     }
 
     fun detach(owner: Any) {
@@ -98,7 +107,7 @@ internal class CameraResultCoordinator(private val post: (() -> Unit) -> Unit) {
             if (launchers?.owner === owner) launchers = null
             pending?.takeIf { it.host.owner === owner }?.also { pending = null }
         }
-        retired?.let { fail(it, CameraFailure.Cancelled) }
+        retired?.let { it.decoding?.cancel(); fail(it, CameraFailure.Cancelled) }
     }
 
     suspend fun capturePhoto(): CapturedImage {
@@ -170,20 +179,29 @@ internal class CameraResultCoordinator(private val post: (() -> Unit) -> Unit) {
         if (!granted) fail(request, CameraFailure.PermissionDenied) else launch(request)
     }
 
-    fun onResult(owner: Any, kind: ResultKind, image: () -> CapturedImage) {
-        val request = takeResult(owner, kind) ?: return
-        if (!request.continuation.isActive) return
-        runCatching(image).onSuccess { succeed(request, it) }.onFailure {
-            fail(request, if (it is CameraException) it.failure else CameraFailure.Other(it.message ?: "image read failed"))
+    fun onResult(owner: Any, kind: ResultKind, image: suspend () -> CapturedImage) {
+        val work = synchronized(lock) {
+            val request = pending?.takeIf { it.host.owner === owner && it.kind == kind && it.launched } ?: return
+            // Consume the external result exactly once. Retain the slot while
+            // decoding so a detach can still cancel this particular operation.
+            request.launched = false
+            if (!request.continuation.isActive) {
+                pending = null
+                return
+            }
+            CoroutineScope(request.continuation.context).launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                val result = runCatching { image() }
+                synchronized(lock) {
+                    if (pending !== request) return@launch
+                    pending = null
+                }
+                if (!request.continuation.isActive) return@launch
+                result.onSuccess { request.continuation.resume(it) }.onFailure {
+                    fail(request, if (it is CameraException) it.failure else CameraFailure.Other(it.message ?: "image read failed"))
+                }
+            }.also { request.decoding = it }
         }
-    }
-
-    private fun takeResult(owner: Any, kind: ResultKind): Pending? = synchronized(lock) {
-        pending?.takeIf { it.host.owner === owner && it.kind == kind && it.launched }?.also { pending = null }
-    }
-
-    private fun succeed(request: Pending, image: CapturedImage) {
-        if (request.continuation.isActive) request.continuation.resume(image)
+        work.start()
     }
 
     private fun fail(request: Pending, failure: CameraFailure) {
@@ -229,11 +247,14 @@ object CameraController {
         if (bitmap == null) throw CameraException(CameraFailure.Cancelled)
         encode(bitmap)
     }
-    fun onMediaPicked(owner: Any, uri: Uri?) = coordinator.onResult(owner, CameraResultCoordinator.ResultKind.Media) {
-        if (uri == null) throw CameraException(CameraFailure.Cancelled)
-        // The launch owner controls the decoder context, including after a rebind.
-        val host = activeContexts[owner] ?: throw CameraException(CameraFailure.DeviceUnavailable)
-        decodeUri(host, uri)
+    fun onMediaPicked(owner: Any, uri: Uri?) {
+        // The owner table is main-thread confined. Capture the application
+        // context here, before handing the potentially slow URI to the worker.
+        val host = activeContexts[owner]?.applicationContext
+        coordinator.onResult(owner, CameraResultCoordinator.ResultKind.Media) {
+            if (uri == null) throw CameraException(CameraFailure.Cancelled)
+            decodeUri(host ?: throw CameraException(CameraFailure.DeviceUnavailable), uri)
+        }
     }
 
     private val activeContexts = java.util.IdentityHashMap<Any, Context>()
@@ -243,28 +264,65 @@ object CameraController {
             android.Manifest.permission.CAMERA,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
 
-    private fun encode(bitmap: Bitmap): CapturedImage {
-        val out = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+    private fun encode(bitmap: Bitmap, out: CameraBuffer = CameraBuffer()): CapturedImage {
+        out.reset()
+        check(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)) { "could not encode picked image" }
         return CapturedImage(jpegBytes = out.toByteArray(), width = bitmap.width, height = bitmap.height)
     }
 
-    private fun decodeUri(context: Context, uri: Uri): CapturedImage {
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+    private suspend fun decodeUri(context: Context, uri: Uri): CapturedImage {
+        val bytes = CameraBuffer()
+        context.contentResolver.openInputStream(uri)?.use { bytes.readFrom(it) }
             ?: throw IllegalStateException("could not open picked image")
-        // Measure without fully decoding into a managed Bitmap.
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        val width = opts.outWidth.coerceAtLeast(0)
-        val height = opts.outHeight.coerceAtLeast(0)
-        // The picker can hand back HEIC/PNG/etc.; re-encode to JPEG so the FFI
-        // carrier is always JPEG as documented, unless it's already JPEG.
-        val isJpeg = opts.outMimeType == "image/jpeg"
-        if (isJpeg) {
-            return CapturedImage(jpegBytes = bytes, width = width, height = height)
-        }
-        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        bytes.decode(opts)
+        val width = opts.outWidth
+        val height = opts.outHeight
+        val jpeg = opts.outMimeType == "image/jpeg"
+        checkCameraDimensions(width, height, jpeg)
+        currentCoroutineContext().ensureActive()
+        if (jpeg) return CapturedImage(jpegBytes = bytes.toByteArray(), width = width, height = height)
+
+        // This API promises original dimensions, so never silently rescale.
+        val decoded = bytes.decode(BitmapFactory.Options())
             ?: throw IllegalStateException("could not decode picked image")
-        return encode(decoded)
+        return try {
+            currentCoroutineContext().ensureActive()
+            encode(decoded, bytes)
+        } finally {
+            decoded.recycle()
+        }
     }
+}
+
+// JPEG passthrough allocates no pixel buffer. Full-resolution transcoding is
+// limited to 64 MiB of ARGB pixels in addition to the encoded input/output.
+internal fun checkCameraDimensions(width: Int, height: Int, jpeg: Boolean) {
+    require(width > 0 && height > 0) { "invalid image dimensions" }
+    require(width.toLong() * height <= (if (jpeg) 64L else 16L) * 1024 * 1024) { "image resolution too large" }
+}
+
+/** One bounded buffer for provider reads and subsequent JPEG encoding. */
+internal class CameraBuffer(private val limit: Int = 16 * 1024 * 1024) : ByteArrayOutputStream() {
+    override fun write(value: Int) {
+        require(size() < limit) { "image exceeds byte limit" }
+        super.write(value)
+    }
+
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        require(length <= limit - size()) { "image exceeds byte limit" }
+        super.write(bytes, offset, length)
+    }
+
+    suspend fun readFrom(input: InputStream) {
+        val chunk = ByteArray(64 * 1024)
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val length = input.read(chunk, 0, minOf(chunk.size, limit - size() + 1))
+            if (length == -1) break
+            write(chunk, 0, length)
+        }
+    }
+
+    fun decode(options: BitmapFactory.Options): Bitmap? = BitmapFactory.decodeByteArray(buf, 0, size(), options)
 }

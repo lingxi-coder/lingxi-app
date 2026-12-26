@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 
 export interface MarketFileEdit {
   path: string;
@@ -7,6 +7,7 @@ export interface MarketFileEdit {
 }
 
 type Request = { action: 'read'; paths: string[] }
+  | { action: 'recover' }
   | { action: 'apply'; edits: MarketFileEdit[] };
 
 export const marketUpgradeJournal = '.market-upgrade.json';
@@ -17,19 +18,8 @@ function storageError(cause: unknown, stderr?: string): Error {
   return new Error('BOT_UPGRADE_STORAGE', { cause });
 }
 
-// Only the synchronous store's recovery of a journal left by a previous
-// process needs to complete before returning the first record.
-export function recoverMarketFiles(binary: string, root: string, botId: string): void {
-  try {
-    execFileSync(binary, ['--bot-market-files'], {
-      input: JSON.stringify({ root, botId, action: 'recover' }), encoding: 'utf8',
-      stdio: 'pipe', windowsHide: true, timeout: 30_000,
-    });
-  } catch (error) { throw storageError(error, (error as { stderr?: string }).stderr); }
-}
-
 function* chunks(root: string, botId: string, request: Request): Generator<string> {
-  if (request.action === 'read') {
+  if (request.action !== 'apply') {
     yield JSON.stringify({ root, botId, ...request });
     return;
   }

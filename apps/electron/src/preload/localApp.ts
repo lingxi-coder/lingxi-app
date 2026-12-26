@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('__lingxiLocalAppBridge', Object.freeze({
     pick: (options?: Record<string, unknown>) => invoke('files.pick', options ?? {}),
     pickDirectory: () => invoke('files.pickDirectory'),
     read: (root: string, path: string) => invoke('files.read', { root, path }),
+    readChunk: (root: string, path: string, offset = 0) => invoke('files.readChunk', { root, path, offset }),
     write: (root: string, path: string, text: string) => invoke('files.write', { root, path, text }),
     list: (root: string, path?: string) => invoke('files.list', { root, path }),
   }),

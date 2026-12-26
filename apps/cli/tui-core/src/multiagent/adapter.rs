@@ -56,6 +56,8 @@ mod tests {
     #[tokio::test]
     async fn pump_once_forwards_fixture_events_to_channel() {
         let feed = FixtureFeed::new(vec![vec![MultiAgentEvent::TasksRefreshed(vec![TaskRow {
+            is_monitor: false,
+            is_parked: false,
             unread: false,
             model: None,
             effort: None,

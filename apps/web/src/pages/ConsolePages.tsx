@@ -3,11 +3,18 @@ import { createPortal } from 'react-dom';
 import { navigateTo } from '../app/router';
 import { IconArrowRight, IconCheck, IconClose, IconCopy, IconKey, IconWallet } from '../components/Icons';
 import { LineChart } from '../components/charts/LineChart';
-import { apiKeyRecords, billingAccount, releaseArtifacts, usageSummary } from '../data/mockData';
+import { releaseArtifacts } from '../data/mockData';
+import { apiKeyRecords, billingAccount, usageSummary } from '../data/consoleData';
 import { ApiKeyRecord } from '../types/ApiKeyRecord';
 import { createLocalApiKey, deleteApiKey, renameApiKey, setApiKeyStatus } from '../utils/apiKeys';
 import { Locale, Region, formatCurrency, pickLocaleText } from '../utils/locale';
 import { pickRecommendedArtifact } from '../utils/release';
+
+export default function ConsolePages({ route, locale, region }: { route: string; locale: Locale; region: Region }) {
+  if (route === '/console/api-keys') return <ApiKeysPage locale={locale} />;
+  if (route === '/console/billing') return <BillingPage locale={locale} region={region} />;
+  return <ConsoleOverviewPage locale={locale} region={region} />;
+}
 
 export function ConsoleOverviewPage({ locale, region }: { locale: Locale; region: Region }) {
   const t = (en: string, zh: string) => pickLocaleText(locale, { en, zh });

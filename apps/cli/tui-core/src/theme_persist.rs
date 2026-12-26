@@ -22,6 +22,53 @@ fn settings_path() -> Option<PathBuf> {
     dirs::home_dir().map(|h| memory::lingxi_md::user_config_dir(&h).join("settings.json"))
 }
 
+/// UI preferences captured together for one launch. No process-wide cache:
+/// settings edited after startup remain visible to each independent loader.
+#[derive(Debug, Default, PartialEq)]
+pub struct StartupPreferences {
+    /// Persisted palette or automatic terminal detection.
+    pub theme: Option<ThemeSetting>,
+    /// Copy highlighted text automatically.
+    pub copy_on_select: Option<bool>,
+    /// Verbose transcript output.
+    pub verbose: Option<bool>,
+    /// Start the editor in Vim mode.
+    pub editor_mode_is_vim: Option<bool>,
+    /// Validated two-key sequences.
+    pub vim_insert_mode_remaps: Option<BTreeMap<String, String>>,
+    /// Open the agent list with the left arrow.
+    pub left_arrow_opens_agents: Option<bool>,
+    /// Open the agent list on launch.
+    pub default_to_agents_view: Option<bool>,
+}
+
+/// Parse the startup settings once, tolerating invalid fields independently.
+#[must_use]
+pub fn load_startup_preferences() -> StartupPreferences {
+    settings_path()
+        .as_deref()
+        .and_then(load_startup_preferences_from)
+        .unwrap_or_default()
+}
+
+fn read_object(path: &Path) -> Option<Map<String, Value>> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn load_startup_preferences_from(path: &Path) -> Option<StartupPreferences> {
+    let obj = read_object(path)?;
+    let flag = |key: &str| obj.get(key).and_then(Value::as_bool);
+    Some(StartupPreferences {
+        theme: parse_theme(&obj),
+        copy_on_select: flag(COPY_ON_SELECT_KEY),
+        verbose: flag(VERBOSE_KEY),
+        editor_mode_is_vim: parse_editor_mode(&obj),
+        vim_insert_mode_remaps: parse_remaps(&obj),
+        left_arrow_opens_agents: flag(LEFT_ARROW_OPENS_AGENTS_KEY),
+        default_to_agents_view: flag(DEFAULT_TO_AGENTS_VIEW_KEY),
+    })
+}
+
 /// Read the stored theme setting, if any. Returns `None` on any error
 /// (missing file, parse failure, absent/unknown `theme` value).
 #[must_use]
@@ -32,8 +79,10 @@ pub fn load_theme_setting() -> Option<ThemeSetting> {
 /// Test seam: read from an explicit path.
 #[must_use]
 pub fn load_theme_setting_from(path: &Path) -> Option<ThemeSetting> {
-    let body = std::fs::read_to_string(path).ok()?;
-    let obj: Map<String, Value> = serde_json::from_str(&body).ok()?;
+    parse_theme(&read_object(path)?)
+}
+
+fn parse_theme(obj: &Map<String, Value>) -> Option<ThemeSetting> {
     let wire = obj.get("theme")?.as_str()?;
     ThemeSetting::from_wire(wire)
 }
@@ -158,8 +207,10 @@ pub fn load_editor_mode_is_vim() -> Option<bool> {
 /// Test seam: read the editor mode from an explicit path.
 #[must_use]
 pub fn load_editor_mode_is_vim_from(path: &Path) -> Option<bool> {
-    let body = std::fs::read_to_string(path).ok()?;
-    let obj: Map<String, Value> = serde_json::from_str(&body).ok()?;
+    parse_editor_mode(&read_object(path)?)
+}
+
+fn parse_editor_mode(obj: &Map<String, Value>) -> Option<bool> {
     Some(obj.get(EDITOR_MODE_KEY)?.as_str()? == "vim")
 }
 
@@ -229,8 +280,10 @@ pub fn load_vim_insert_mode_remaps() -> Option<BTreeMap<String, String>> {
 /// Test seam: read Vim insert-mode remaps from an explicit settings path.
 #[must_use]
 pub fn load_vim_insert_mode_remaps_from(path: &Path) -> Option<BTreeMap<String, String>> {
-    let body = std::fs::read_to_string(path).ok()?;
-    let obj: Map<String, Value> = serde_json::from_str(&body).ok()?;
+    parse_remaps(&read_object(path)?)
+}
+
+fn parse_remaps(obj: &Map<String, Value>) -> Option<BTreeMap<String, String>> {
     let remaps = obj.get(VIM_INSERT_MODE_REMAPS_KEY)?.as_object()?;
     let parsed = canonicalize_vim_insert_mode_remaps(
         remaps
@@ -531,6 +584,34 @@ pub fn load_prefers_reduced_motion_from(path: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_preferences_preserve_defaults_and_validate_each_field_independently() {
+        let path = std::env::temp_dir().join(format!("lingxi_startup_{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(load_startup_preferences_from(&path).is_none());
+        std::fs::write(&path, "{broken").unwrap();
+        assert!(load_startup_preferences_from(&path).is_none());
+        std::fs::write(&path, r#"{"theme":"auto","verbose":true,"editorMode":"vim","copyOnSelect":"no",
+            "vimInsertModeRemaps":{"jk":"<esc>","bad":"<Esc>"},"leftArrowOpensAgents":false,"defaultToAgentsView":true}"#).unwrap();
+        let prefs = load_startup_preferences_from(&path).unwrap();
+        assert_eq!(prefs.theme, Some(ThemeSetting::Auto));
+        assert_eq!(prefs.verbose, Some(true));
+        assert_eq!(prefs.editor_mode_is_vim, Some(true));
+        assert_eq!(prefs.copy_on_select, None);
+        assert_eq!(
+            prefs.vim_insert_mode_remaps,
+            Some(BTreeMap::from([("jk".into(), "<Esc>".into())]))
+        );
+        assert_eq!(prefs.left_arrow_opens_agents, Some(false));
+        assert_eq!(prefs.default_to_agents_view, Some(true));
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(
+            load_startup_preferences_from(&path).unwrap(),
+            StartupPreferences::default()
+        );
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn verbose_and_editor_mode_round_trip_preserving_other_keys() {

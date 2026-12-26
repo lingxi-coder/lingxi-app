@@ -102,6 +102,7 @@ export function canEditMessage(message: TeamMessage, uid: string): boolean {
 export type MessageCommand = MessageMutation | MemberExecutionCommand | ChannelCommand
   | MessageScope & { action: 'create'; conversationId: string; kind: TeamConversation['kind']; title: string; participantUids: string[];  }
   | MessageScope & { action:'history';conversationId:string;before?:number }
+  | MessageScope & { action: 'noticeMessage'; conversationId: string; seq: number; messageId?: string; taskId?: string }
   | MessageScope & { action: 'postHistory'; conversationId: string; postId: string; before?: number }
   | MessageScope & { action: 'postInteraction'; conversationId: string; postId: string; liked?: boolean }
   | MessageScope & { action: 'readStates'; conversationIds: string[] }
@@ -182,7 +183,7 @@ export interface MessageProjection extends PendingCommands {
 }
 export interface CommandStorage {
   onChanged?(key: string, callback: () => void): () => void;
-  onAccountChanged?(uid: string, callback: (key: string) => void): () => void;
+  onAccountChanged?(uid: string, callback: (key: string) => void, disconnected?: () => void): () => void;
   pendingScopes?(uid: string): Promise<MessageScope[]>;
   close?(): void;
   load(key: string): Promise<PendingCommands | undefined>;

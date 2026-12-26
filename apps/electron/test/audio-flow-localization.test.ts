@@ -33,6 +33,8 @@ test('Flow overlay translates controls and saved status for all five languages w
       for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'audio_guide_settings', 'voice_close_flow_mode_a11y']) {
         assert.ok(html.includes(translate(key, locale)), `${locale}: ${key}`);
       }
+      assert.equal(html.match(/<button /g)?.length, 2, 'only the orb and close button remain');
+      assert.ok(render({ phase: 'failed', detail: 'failed', generation: 1 }).includes(escaped(translate('desktop_flow_orb_retry', locale))));
       const raw = 'User transcript: 心流模式 %1$s <untouched>';
       assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(raw), locale);
       assert.equal(voiceFlowDetail({ ...DEFAULT_VOICE_FLOW_STATE, detail: raw }), raw, 'external adapters can replace the default detail');
@@ -56,6 +58,10 @@ test('stored controller prompts change language while transcripts and backend er
       timers: { setTimeout: () => 0, clearTimeout() {} }, onStateChange() {},
     });
     const started = controller.start();
+    const checking = controller.getState();
+    assert.equal(checking.phase, 'checking');
+    assert.equal(voiceFlowDetail(checking), translate('desktop_flow_checking_detail', 'en'));
+    controller.noteCaptureStarted();
     const listening = controller.getState();
     assert.equal(voiceFlowDetail(listening), translate('voice_listening', 'en'));
     select('ja');

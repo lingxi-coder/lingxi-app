@@ -820,13 +820,13 @@ export class TeamsWorkspace {
 
   draftFormats = (conversationId: string): MessageFormat[] => this.readDraft(conversationId).formats;
 
-  private readDraft(conversationId: string): TeamDraft {
+  readDraft(conversationId: string): TeamDraft {
     const key = this.draftKey(conversationId);
     const cached = this.drafts.get(key);
     if (cached) return cached;
     try {
       const draft = readTeamDraft(key);
-      if (draft.text) this.drafts.set(key, draft);
+      this.drafts.set(key, draft);
       return draft;
     } catch { /* Storage may be unavailable. */ }
     return { text: '', entities: [], formats: [] };
@@ -837,7 +837,7 @@ export class TeamsWorkspace {
     const current = this.readDraft(conversationId);
     const value = { text, entities: entities ?? shiftMentionEntities(current.text, text, current.entities),
       formats: formats ?? (text.startsWith(current.text) ? current.formats : []) };
-    if (text) this.drafts.set(key, value); else this.drafts.delete(key);
+    this.drafts.set(key, text ? value : { text: '', entities: [], formats: [] });
     this.writingDraft = true;
     try { saveTeamDraft(key, value); }
     catch { this.actionError = 'STORAGE_FAILED'; this.publish(); }

@@ -1,4 +1,5 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
+import { requestDeadline } from '../utils/requestDeadline';
 import type { User } from 'firebase/auth';
 import '../../../../packages/usage/usage.css';
 import { UsageDashboard } from '../../../../packages/usage/UsageDashboard';
@@ -10,21 +11,29 @@ import { LLM_API_URL } from '../chat/agent/client';
 import type { Locale } from '../utils/locale';
 
 function SignedInUsage({ user, locale }: { user: User; locale: Locale }) {
+  const lifetime = useRef(new AbortController());
+  useEffect(() => {
+    const current = lifetime.current;
+    return () => { current.abort(); lifetime.current = new AbortController(); };
+  }, [user]);
   const request = useCallback(
-    async (query?: ReportQuery) => {
+    (query?: ReportQuery) => requestDeadline(async signal => {
       const token = await user.getIdToken();
+      signal.throwIfAborted();
       if (auth.currentUser?.uid !== user.uid) throw new Error('Account changed');
       const response = await fetch(LLM_API_URL + (query ? '/usage/query' : '/usage'), {
         method: query ? 'POST' : 'GET',
         headers: { Authorization: 'Bearer ' + token, ...(query ? { 'Content-Type': 'application/json' } : {}) },
         body: query ? JSON.stringify(query) : undefined,
-        cache: 'no-store',
+        signal, cache: 'no-store',
         credentials: 'omit',
         redirect: 'error',
       });
       if (!response.ok || auth.currentUser?.uid !== user.uid) throw new Error('Usage unavailable');
-      return response.json();
-    },
+      const data = await response.json();
+      if (auth.currentUser?.uid !== user.uid) throw new Error('Account changed');
+      return data;
+    }, lifetime.current.signal),
     [user],
   );
   const load = useCallback((): Promise<UsageReport> => request(), [request]);

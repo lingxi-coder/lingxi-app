@@ -65,6 +65,7 @@ const commandsOf = (fake: FakeTeams, action: MessageCommand['action']) => fake.c
 scenario('a channel schedule receipt selects its exact schedule and applies management rights', async context => {
   const strings = testingLocales.en;
   const calls: MessageCommand[] = [];
+  const previews: MessageCommand[] = [];
   const own: ChatSchedule = {
     id: 'schedule-own', sharedBotId: botCard().sharedBotId, conversationId: 'chan-general', creatorUid: uid,
     title: 'Morning brief', prompt: 'Summarize today’s agenda', cron: '0 9 * * 1-5', timeZone: 'America/Los_Angeles',
@@ -102,7 +103,10 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
         calls.push(command);
         return { schedule: { ...other, revision: 3, status: 'paused', nextRunAt: undefined, pendingRun: undefined } } as T;
       }
-      if (command.action === 'history') return { messages: [receipt] } as T;
+      if (command.action === 'noticeMessage') {
+        previews.push(command);
+        return { messages: [receipt] } as T;
+      }
       if (command.action === 'getTask') return { taskId: 'task-smoke', conversationId: 'chan-general', state: 'completed', replyId: receipt.id } as T;
       return original<T>(command);
     };
@@ -166,6 +170,10 @@ scenario('a channel schedule receipt selects its exact schedule and applies mana
       kind: 'completion', taskId: 'task-smoke' },
   }));
   context.after(() => notice.unmount());
+  assert.deepEqual(previews, [{
+    action: 'noticeMessage', teamId: 'team-aaaa', generation: 1,
+    conversationId: 'chan-general', seq: receipt.seq, messageId: receipt.id,
+  }]);
   await notice.click(notice.button(strings.teams_chat_schedule_open));
   assert.match(notice.text(), /Summarize channel activity/);
   assert.equal(commandsOf(fake, 'read').length, reads);

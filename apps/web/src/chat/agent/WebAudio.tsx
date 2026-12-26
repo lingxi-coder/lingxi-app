@@ -96,12 +96,18 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   };
   const Recognition = browserRecognizer();
   const canRecord = typeof AudioContext !== 'undefined' && typeof AudioWorkletNode !== 'undefined' && !!globalThis.navigator?.mediaDevices?.getUserMedia;
-  const route = (kind: AudioProviderKind) => webAudioRoute(kind, choices[kind], providers, active,
+  const resolve = (kind: AudioProviderKind) => webAudioRoute(kind, choices[kind], providers, active,
     kind === 'recognition' ? !!Recognition : !!globalThis.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined',
     !!client?.audio && (kind === 'recognition' ? canRecord : typeof Audio !== 'undefined'));
-  const providerFor = (kind: AudioProviderKind) => providers.find(provider => provider.id === route(kind)?.profileId);
+  // All history buttons share the same route for this render. Re-evaluate
+  // browser availability on the next render, not once per provider per row.
+  const routes = { recognition: resolve('recognition'), speech: resolve('speech') };
+  const selectedProviders = {
+    recognition: providers.find(p => p.id === routes.recognition?.profileId),
+    speech: providers.find(p => p.id === routes.speech?.profileId),
+  };
   const binding = JSON.stringify([scope, key, disabled, active, ...(['recognition', 'speech'] as const).map(kind => {
-    const p = providerFor(kind);
+    const p = selectedProviders[kind];
     return [choices[kind], p?.id, p?.revision, p?.generationId];
   })]);
   const stop = () => {
@@ -136,7 +142,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
       else stop();
       return;
     }
-    if (disabled || !route('recognition')) { setup('audio'); return; }
+    if (disabled || !routes['recognition']) { setup('audio'); return; }
     const op = begin();
     const { signal } = op.controller;
     const complete = (text?: string) => {
@@ -147,7 +153,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     };
     setPhase('starting');
     try {
-      const provider = providerFor('recognition');
+      const provider = selectedProviders['recognition'];
       const seconds = provider?.audio?.recognition === 'glm-asr-2512' ? 30 : VOICE_SECONDS;
       if (provider && client?.audio) {
         const capture = await startBrowserTeamVoice(signal, seconds);
@@ -163,7 +169,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
             complete(result.text);
           } catch { fail(op); }
         };
-      } else if (Recognition && route('recognition')?.source === 'system') {
+      } else if (Recognition && routes['recognition']?.source === 'system') {
         const recognition = new Recognition();
         recognition.lang = navigator.language;
         let transcript = '';
@@ -182,14 +188,14 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
 
   const speak = async (id: string, text: string) => {
     if (playing === id) { stop(); return; }
-    const output = route('speech');
+    const output = routes['speech'];
     if (!output) { setup('audio'); return; }
     const op = begin();
     const { signal } = op.controller;
     const done = () => { if (current.current === op) stop(); };
     setPlaying(id); setPhase('playing');
     try {
-      const provider = providerFor('speech');
+      const provider = selectedProviders['speech'];
       if (provider && client?.audio) {
         const result = await client.audio({ ...pin(provider), kind: 'speech', text }, signal);
         signal.throwIfAborted();
@@ -209,7 +215,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   };
 
   const label = phase === 'recording' ? t('Finish dictation', '结束听写') : phase ? t('Cancel audio', '取消语音') : t('Dictate', '听写');
-  const input = providerFor('recognition');
+  const input = selectedProviders['recognition'];
   const dictation = <button ref={dictationButton} type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
       disabled={disabled} aria-pressed={!!phase} onClick={() => void dictate()}>{glyph(phase ? 'stop' : 'mic')}</button>;
   const controls = <>
@@ -231,7 +237,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
       const choicesForKind = providers.filter(p => p.webUsable && p.audio?.[kind]);
       const label = kind === 'recognition' ? t('Dictation', '听写') : t('Read aloud', '朗读');
       const selected = choices[kind];
-      const effective = route(kind);
+      const effective = routes[kind];
       const provider = choicesForKind.find(p => p.id === effective?.profileId);
       const missing = selected.startsWith('provider:') && !choicesForKind.some(p => selected === 'provider:' + p.id);
       const detail = !effective ? t('Unavailable', '不可用') : selected !== 'automatic' ? null
@@ -268,7 +274,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   </div> : null;
   const readButton = (id: string, text: string) => {
     const title = playing === id ? t('Stop reading', '停止朗读') : t('Read aloud', '朗读');
-    return <button type="button" className="chat-icon-button" aria-label={title} title={[title, providerFor('speech')?.label].filter(Boolean).join(' · ')}
+    return <button type="button" className="chat-icon-button" aria-label={title} title={[title, selectedProviders['speech']?.label].filter(Boolean).join(' · ')}
       disabled={!!phase && phase !== 'playing'} onClick={() => void speak(id, text)}>
       {playing === id ? glyph('stop') : <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M11 4 5 9H2v6h3l6 5zM15 9a4 4 0 0 1 0 6M18 5a9 9 0 0 1 0 14" /></svg>}

@@ -134,6 +134,7 @@ import com.lingxi.code.project.ConflictResolution
 import com.lingxi.code.project.CreateProjectDialog
 import com.lingxi.code.project.LocalProjectWorkspace
 import com.lingxi.code.project.ProjectConflictDialog
+import com.lingxi.code.project.ProjectSyncConflict
 import com.lingxi.code.project.ProjectErrorDialog
 import com.lingxi.code.project.ProjectOperationKind
 import com.lingxi.code.project.ProjectSnapshot
@@ -163,6 +164,7 @@ import com.lingxi.code.voice.rememberFlowVoiceController
 import com.lingxi.code.voice.VoiceFlowOverlay
 import com.lingxi.code.voice.cancelActiveHeldVoiceSession
 import com.lingxi.code.voice.rememberVoiceCapture
+import com.lingxi.code.voice.setupGuidance
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.VoiceSpeechPlayer
 import android.graphics.BitmapFactory
@@ -844,12 +846,14 @@ internal fun RootScreen(
             projectStore.reportOwnerStateFailure(failure, "scheduled")
         }
     }
-    val sessionState = rawSessionState.copy(
-        phase = if (catalogOwners == null) SessionCatalogPhase.Loading else rawSessionState.phase,
-        rows = rawSessionState.rows.filter { row ->
-            catalogOwners?.get(canonicalSessionId(row.uuid)) == ScopeStateStore.SessionOwner(sourceScope.persistenceKey(), row.mode)
-        },
-    )
+    val sessionState = remember(rawSessionState, catalogOwners, sourceScope) {
+        rawSessionState.copy(
+            phase = if (catalogOwners == null) SessionCatalogPhase.Loading else rawSessionState.phase,
+            rows = rawSessionState.rows.filter { row ->
+                catalogOwners?.get(canonicalSessionId(row.uuid)) == ScopeStateStore.SessionOwner(sourceScope.persistenceKey(), row.mode)
+            },
+        )
+    }
     val initialInboxEntries = remember(inbox, projectState, rawSessionState.rows, catalogOwners, sourceScope) {
         if (inbox == null || projectState.storageUnavailable || catalogOwners == null) emptyList()
         else buildList {
@@ -1066,7 +1070,7 @@ internal fun RootScreen(
         settingsStore ?: viewModel(factory = SettingsStore.factory(context))
     val settingsState by resolvedSettingsStore.state.collectAsState()
     val providerAccountState by resolvedSettingsStore.providerAccounts.state.collectAsState()
-    LaunchedEffect(settingsState.voice, settingsState.llmProviders) {
+    LaunchedEffect(settingsState.voice, settingsState.llmProviders, state.session.id, state.model.id, providerAccountState) {
         audioGuidance = null
     }
     // The notifier holds ARMED TIMERS (upstream's 60s idle delay, 6s permission
@@ -1094,15 +1098,17 @@ internal fun RootScreen(
         }
     }
     var voiceProbeRevision by remember { mutableStateOf(0) }
-    fun showVoiceSetup(realtime: Boolean = false) {
-        audioGuidance = if (realtime) com.lingxi.code.voice.AudioSetupGuidance.Realtime
-            else com.lingxi.code.voice.AudioSetupGuidance.Configuration
-        voiceProbeRevision++
-    }
-    LaunchedEffect(currentEngineSource, settingsState.voice, settingsState.llmProviders, state.session.id, state.model.id, appInForeground, voiceProbeRevision) {
+    LaunchedEffect(currentEngineSource) {
         val audioSource = currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource
         if (audioSource != null) audioSource.activateAudioContext() else com.lingxi.code.voice.audio.AndroidAudioSessionContext.clear()
-        resolvedSettingsStore.setVoiceCapability(com.lingxi.code.settings.probeVoiceCapabilitySnapshot(context, settingsState.voice))
+    }
+    val voiceCapability = com.lingxi.code.settings.rememberVoiceCapability(
+        context.applicationContext, settingsState, providerAccountState, currentEngineSource,
+        state.session.id, state.model.id, appInForeground, voiceProbeRevision, publishToService = true,
+    )
+    fun showVoiceSetup(realtime: Boolean = false, flow: Boolean = false) {
+        audioGuidance = voiceCapability.setupGuidance(settingsState.voice, realtime, flow)
+        voiceProbeRevision++
     }
     var pendingHandoffRequest by remember { mutableStateOf<PendingHandoffRequest?>(null) }
     var handoffJob by remember { mutableStateOf<Job?>(null) }
@@ -2220,35 +2226,43 @@ internal fun RootScreen(
         }
     }
 
-    val cachedGlobalRows = projectState.globalSessions.filterNot { it.isArchived }.map { cached ->
-        SessionRow(
-            uuid = cached.sessionId,
-            title = cached.title,
-            messageCount = cached.messageCount,
-            relativeTime = cached.relativeTime,
-            mode = cached.mode,
-            modifiedAtEpochSeconds = cached.updatedAtEpochMillis / 1000L,
-            transcriptPath = cached.transcriptPath,
-        )
+    val cachedGlobalRows = remember(projectState.globalSessions) {
+        projectState.globalSessions.filterNot { it.isArchived }.map { cached ->
+            SessionRow(
+                uuid = cached.sessionId,
+                title = cached.title,
+                messageCount = cached.messageCount,
+                relativeTime = cached.relativeTime,
+                mode = cached.mode,
+                modifiedAtEpochSeconds = cached.updatedAtEpochMillis / 1000L,
+                transcriptPath = cached.transcriptPath,
+            )
+        }
     }
-    val scheduledSessionRows = cronState.generatedSessions.filter { it.sessionScopeKey == "scheduled" && it.sessionId != null && !it.sessionTranscriptPath.isNullOrBlank() }
-        .distinctBy { it.sessionId }.mapNotNull { run ->
-            val id = canonicalSessionId(run.sessionId!!)
-            val owner = catalogOwners?.get(id)?.takeIf { it.scopeKey == ConversationScope.Scheduled.persistenceKey() && it.mode.wireValue == run.sessionMode }
-                ?: return@mapNotNull null
-            SessionRow(uuid = id, title = run.prompt.take(120), messageCount = 2, mode = owner.mode,
-                relativeTime = formatCronTime(run.finishedAtMs ?: run.triggeredAtMs),
-                modifiedAtEpochSeconds = (run.finishedAtMs ?: run.triggeredAtMs) / 1000L,
-                transcriptPath = run.sessionTranscriptPath)
-        }
-    val globalDrawerSessions = (if (sourceScope == ConversationScope.Global) {
-        sessionState.withCachedRows(cachedGlobalRows, projectState.globalSessions.filter { it.pendingCatalogConfirmation }.map { it.sessionId }.toSet()).let { catalog ->
-            val archivedIds = projectState.globalSessions.filter { it.isArchived }.map { it.sessionId }.toSet()
-            catalog.copy(rows = catalog.rows.filterNot { it.uuid in archivedIds })
-        }
-    } else {
-        EngineSessionState.ready(cachedGlobalRows)
-    }).let { it.copy(rows = (it.rows + scheduledSessionRows).distinctBy(SessionRow::uuid)) }
+    val scheduledSessionRows = remember(cronState.generatedSessions, catalogOwners, java.time.ZoneId.systemDefault()) {
+        cronState.generatedSessions.filter { it.sessionScopeKey == "scheduled" && it.sessionId != null && !it.sessionTranscriptPath.isNullOrBlank() }
+            .distinctBy { it.sessionId }.mapNotNull { run ->
+                val id = canonicalSessionId(run.sessionId!!)
+                val owner = catalogOwners?.get(id)?.takeIf { it.scopeKey == ConversationScope.Scheduled.persistenceKey() && it.mode.wireValue == run.sessionMode }
+                    ?: return@mapNotNull null
+                SessionRow(uuid = id, title = run.prompt.take(120), messageCount = 2, mode = owner.mode,
+                    relativeTime = formatCronTime(run.finishedAtMs ?: run.triggeredAtMs),
+                    modifiedAtEpochSeconds = (run.finishedAtMs ?: run.triggeredAtMs) / 1000L,
+                    transcriptPath = run.sessionTranscriptPath)
+            }
+    }
+    val globalDrawerSessions = remember(
+        projectState.globalSessions, sourceScope, sessionState, scheduledSessionRows,
+    ) {
+        (if (sourceScope == ConversationScope.Global) {
+            sessionState.withCachedRows(cachedGlobalRows, projectState.globalSessions.filter { it.pendingCatalogConfirmation }.map { it.sessionId }.toSet()).let { catalog ->
+                val archivedIds = projectState.globalSessions.filter { it.isArchived }.map { it.sessionId }.toSet()
+                catalog.copy(rows = catalog.rows.filterNot { it.uuid in archivedIds })
+            }
+        } else {
+            EngineSessionState.ready(cachedGlobalRows)
+        }).let { it.copy(rows = (it.rows + scheduledSessionRows).distinctBy(SessionRow::uuid)) }
+    }
     val drawerProductionData = DrawerProductionData(
         workspaces = listOf(LocalProjectWorkspace.copy(name = stringResource(R.string.project_storage_local))),
         projects = projectState.projects.filter { activeSessionMode in it.record.visibleModes }.map { project ->
@@ -2295,7 +2309,7 @@ internal fun RootScreen(
     var showCreateProject by remember { mutableStateOf(false) }
     var pendingImportName by remember { mutableStateOf<String?>(null) }
     var pendingReauthorizeProjectId by remember { mutableStateOf<String?>(null) }
-    var dismissedConflictSignature by remember { mutableStateOf<String?>(null) }
+    var dismissedConflictSignature by remember { mutableStateOf<List<ProjectSyncConflict>?>(null) }
     val activeProjectSyncing =
         projectState.operation?.let { operation ->
             operation.projectId == sourceProjectId &&
@@ -2361,7 +2375,6 @@ internal fun RootScreen(
     }
     val conflictSignature = projectState.conflicts
         .takeIf { it.isNotEmpty() }
-        ?.joinToString("|") { "${it.projectId}:${it.relativePath}" }
     val visibleProjectConflicts =
         if (conflictSignature != null && conflictSignature != dismissedConflictSignature) {
             projectState.conflicts
@@ -2414,8 +2427,8 @@ internal fun RootScreen(
     var linkedMessageRequest by rememberSaveable { mutableLongStateOf(0L) }
     var linkedMessageSource by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
     var linkedTargetError by rememberSaveable { mutableStateOf<String?>(null) }
-    var draftLinkReview by remember { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
-    var approvedDraftLink by remember { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
+    var draftLinkReview by remember(requestedDeepLink) { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
+    var approvedDraftLink by remember(requestedDeepLink) { mutableStateOf<com.lingxi.code.navigation.DeepLink?>(null) }
     var routingDeepLink by remember { mutableStateOf(false) }
     val latestRequestedDeepLink by rememberUpdatedState(requestedDeepLink)
     val latestScopeModeKey by rememberUpdatedState(sourceScope.persistenceKey())
@@ -3394,8 +3407,8 @@ internal fun RootScreen(
                     onOpenDrawer = { workspaceFromInbox = false; workspaceOpen = true },
                     // Ordinary mic and Flow Mode are separate controls.
                     onMicClick = {
-                        if (!voiceActive && (!settingsState.voiceCapability.recognitionSupported ||
-                            settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE)) {
+                        if (!voiceActive && (!voiceCapability.recognitionSupported ||
+                            voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE)) {
                             showVoiceSetup()
                             return@ChatScreen
                         }
@@ -3404,8 +3417,8 @@ internal fun RootScreen(
                         if (voiceActive) onVoiceHoldStart() else onVoiceHoldRelease()
                     },
                     onMicHoldStart = {
-                        if (!settingsState.voiceCapability.recognitionSupported ||
-                            settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE) {
+                        if (!voiceCapability.recognitionSupported ||
+                            voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE) {
                             showVoiceSetup()
                             return@ChatScreen
                         }
@@ -3426,7 +3439,7 @@ internal fun RootScreen(
                                 com.lingxi.code.conversation.RecordedPromptButton(
                                     engine, state.session.id, state.model.id, chatViewModel::sendRecording,
                                     com.lingxi.code.conversation.NativeReplyTarget.from(
-                                        settingsState.voice.conversation, settingsState.voiceCapability.providerRealtime,
+                                        settingsState.voice.conversation, voiceCapability.providerRealtime,
                                     ),
                                 )
                             }
@@ -3434,11 +3447,11 @@ internal fun RootScreen(
                     },
                     onFlowModeClick = {
                         val realtime = settingsState.voice.conversation.mode == "realtime"
-                        if (!flowActive && ((realtime && settingsState.voiceCapability.providerRealtime?.let { it.supported && it.readiness == "ready" } != true) ||
-                            (!realtime && (settingsState.voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
-                            settingsState.voiceCapability.speechReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
-                            !settingsState.voiceCapability.recognitionSupported || !settingsState.voiceCapability.speechSupported)))) {
-                            showVoiceSetup(realtime)
+                        if (!flowActive && ((realtime && voiceCapability.providerRealtime?.available != true) ||
+                            (!realtime && (voiceCapability.recognitionReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
+                            voiceCapability.speechReadiness == com.lingxi.code.voice.audio.AudioReadiness.UNAVAILABLE ||
+                            !voiceCapability.recognitionSupported || !voiceCapability.speechSupported)))) {
+                            showVoiceSetup(realtime, flow = true)
                             return@ChatScreen
                         }
                         if (!flowActive && !chatViewModel.engineSource.value.turnAdmissionReady) {
@@ -4028,20 +4041,20 @@ internal fun RootScreen(
         ProjectConflictDialog(
             conflicts = visibleProjectConflicts,
             onKeepExternal = {
-                val projectId = projectState.conflicts.first().projectId
+                val projectId = visibleProjectConflicts.first().projectId
                 if (
                     runProjectSync(projectId) {
-                        projectStore.resolveConflicts(projectId, ConflictResolution.KeepExternal)
+                        projectStore.resolveConflicts(projectId, ConflictResolution.KeepExternal, visibleProjectConflicts)
                     }
                 ) {
                     dismissedConflictSignature = conflictSignature
                 }
             },
             onKeepInternal = {
-                val projectId = projectState.conflicts.first().projectId
+                val projectId = visibleProjectConflicts.first().projectId
                 if (
                     runProjectSync(projectId) {
-                        projectStore.resolveConflicts(projectId, ConflictResolution.KeepInternal)
+                        projectStore.resolveConflicts(projectId, ConflictResolution.KeepInternal, visibleProjectConflicts)
                     }
                 ) {
                     dismissedConflictSignature = conflictSignature

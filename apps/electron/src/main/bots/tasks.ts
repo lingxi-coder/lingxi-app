@@ -8,7 +8,8 @@
  * read strictly at startup, like `bot.json`.
  */
 
-import { lstatSync, readFileSync, readdirSync, existsSync, rmdirSync, unlinkSync } from 'node:fs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { existsSync, rmdirSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { isSessionId } from '../sessionIdentity.js';
@@ -221,26 +222,37 @@ export class TaskStore {
   }
 
   /** Every task of every Bot; what could not be read is described in `problems`. */
-  loadAll(): { tasks: TaskRecord[]; problems: string[] } {
+  async loadAll(): Promise<{ tasks: TaskRecord[]; problems: string[] }> {
     const tasks: TaskRecord[] = [];
     const problems: string[] = [];
-    for (const { botId, record } of this.store.entries()) {
-      if (record === undefined) continue;
+    for (const { botId, record, error } of await this.store.entriesAfterRecovery()) {
+      if (record === undefined) {
+        if (error) problems.push(`Bot ${botId}: ${error.message}`);
+        continue;
+      }
       const directory = this.store.tasksDir(botId);
       let names: string[];
-      try { names = readdirSync(directory).sort(); } catch (error) {
+      try { names = (await readdir(directory)).sort(); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') problems.push(`${directory}: ${(error as Error).message}`);
         continue;
       }
-      for (const name of names) {
-        const path = join(directory, name);
-        try {
-          if (!name.endsWith('.json') || name.length !== '.json'.length + 22) continue;
-          const stats = lstatSync(path);
-          if (!stats.isFile() || stats.size > MAX_RECORD_BYTES) throw new Error('not a regular file of a sensible size');
-          tasks.push(parseTask(readFileSync(path, 'utf8'), name.slice(0, -'.json'.length), botId));
-        } catch (error) {
-          problems.push(`${path}: ${error instanceof Error ? error.message : String(error)}`);
+      const files = names.filter(name => name.endsWith('.json') && name.length === '.json'.length + 22);
+      // Keep at most four bounded reads in flight. Merge each batch in directory
+      // order so recovery, duplicate IDs and diagnostics stay deterministic.
+      for (let offset = 0; offset < files.length; offset += 4) {
+        const batch = await Promise.all(files.slice(offset, offset + 4).map(async name => {
+          const path = join(directory, name);
+          try {
+            const stats = await lstat(path);
+            if (!stats.isFile() || stats.size > MAX_RECORD_BYTES) throw new Error('not a regular file of a sensible size');
+            return parseTask(await readFile(path, 'utf8'), name.slice(0, -'.json'.length), botId);
+          } catch (error) {
+            return `${path}: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        }));
+        for (const item of batch) {
+          if (typeof item === 'string') problems.push(item);
+          else tasks.push(item);
         }
       }
     }

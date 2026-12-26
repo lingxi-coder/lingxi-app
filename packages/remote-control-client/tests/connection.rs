@@ -1012,3 +1012,79 @@ async fn approval_before_the_initialize_reply_does_not_mute_live_notifications()
     );
     rig.conn.stop();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_observer_overflow_recovers_without_mixing_old_and_new_connections() {
+    struct Pause {
+        entered: tokio::sync::Notify,
+        gate: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+    impl ConnectionListener for Pause {
+        fn on_notification(&self, method: &str, _: &Value) {
+            if method == "pause" {
+                self.entered.notify_one();
+                tokio::task::block_in_place(|| {
+                    let _ = self
+                        .gate
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(30));
+                });
+            }
+        }
+    }
+    let rig = make_rig(true);
+    rig.pair_beforehand().await;
+    let (resume, gate) = std::sync::mpsc::channel();
+    let pause = Arc::new(Pause {
+        entered: tokio::sync::Notify::new(),
+        gate: Mutex::new(gate),
+    });
+    rig.conn.add_listener(pause.clone());
+    rig.conn.start();
+    rig.phase(ConnectionPhase::Ready).await;
+    let first = rig.host.conns()[0].conn_id.clone();
+    rig.host.notify(&first, "pause", Value::Null).await;
+    tokio::time::timeout(Duration::from_secs(5), pause.entered.notified())
+        .await
+        .unwrap();
+    // Periodic RPC round trips prevent overflowing the bounded fragment lane.
+    // Notifications alone stall here while request responses continue.
+    for i in 0..4096 {
+        rig.host.notify(&first, "old", Value::from(i)).await;
+        if i % 128 == 127 {
+            rig.conn
+                .request("models.list", Some(json!({})), None)
+                .await
+                .unwrap();
+        }
+    }
+    assert_eq!(rig.conn.state().phase, ConnectionPhase::Ready);
+    rig.host.notify(&first, "overflow", Value::Null).await;
+    let failed = rig.phase(ConnectionPhase::Reconnecting).await;
+    assert_eq!(failure(&failed).1, "notification_backlog_exceeded");
+    rig.conn.nudge();
+    rig.phase(ConnectionPhase::Ready).await;
+    let new = rig.host.conns().last().unwrap().conn_id.clone();
+    assert_ne!(new, first);
+    for i in 0..3 {
+        rig.host.notify(&new, "new", Value::from(i)).await;
+    }
+    resume.send(()).unwrap();
+    rig.wait("fresh notification prefix", |_| {
+        rig.recorder.notifications.lock().unwrap().len() >= 4
+    })
+    .await;
+    let seen = rig.recorder.notifications.lock().unwrap().clone();
+    assert_eq!(
+        seen,
+        vec![
+            ("pause".into(), Value::Null),
+            ("new".into(), Value::from(0)),
+            ("new".into(), Value::from(1)),
+            ("new".into(), Value::from(2)),
+        ]
+    );
+    assert_eq!(*rig.recorder.ready.lock().unwrap(), 2);
+    rig.conn.stop();
+}

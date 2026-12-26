@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setDirectoryPublic } from './teams-storage-permissions.js';
 import { assertPrivateMode } from './private-file-permissions.js';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -691,6 +691,52 @@ test('someone else reads a live dataset through live-query: the query on standar
   assert.ok(!call.join(' ').includes('"select"'), 'the query is not in the arguments');
   assert.equal(r.spawned.length, 0, 'no host is needed to read');
   assert.deepEqual(r.gateway, [], 'live-query describes the shared dataset with the grant');
+});
+
+test('live queries and periodic refreshes reuse a token file only within its live session', async t => {
+  const r = rig(t, { run: () => ({ code: 0, stdout: '{"rows":[]}', timedOut: false }) });
+  const account = (r.providers as unknown as { account: { getIdToken(): Promise<string> } }).account;
+  let token = 'one', fetches = 0;
+  account.getIdToken = async () => { fetches++; return token; };
+  const read = () => r.providers.execute(UID, { action: 'query', target: 'dataset', dataset: 'ds1', via: 'grant1', query: {} });
+  await read();
+  const call = r.argv[0]!, path = call[call.indexOf('--auth-file') + 1]!;
+  const first = statSync(path);
+  await Promise.all(Array.from({ length: 20 }, read));
+  const before = fetches;
+  for (const deadline = Date.now() + 3000; Date.now() < deadline && fetches === before;)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.ok(fetches > before);
+  assert.equal(statSync(path).ino, first.ino);
+  assert.equal(statSync(path).ctimeMs, first.ctimeMs);
+  token = 'two';
+  await Promise.all(Array.from({ length: 10 }, read));
+  assert.equal(readFileSync(path, 'utf8'), 'two');
+  rmSync(path);
+  await read();
+  assert.equal(readFileSync(path, 'utf8'), 'two');
+  let late!: (token: string) => void;
+  const earlier = new Promise<string>(resolve => { late = resolve; });
+  account.getIdToken = () => earlier;
+  const oldRefresh = (r.providers as unknown as { refreshToken(): Promise<void> }).refreshToken();
+  account.getIdToken = async () => 'three';
+  await read();
+  late('two');
+  await oldRefresh;
+  assert.equal(readFileSync(path, 'utf8'), 'three');
+  let resume!: (token: string) => void, pending!: () => void;
+  const waiting = new Promise<void>(resolve => { pending = resolve; });
+  const suspended = new Promise<string>(resolve => { resume = resolve; });
+  account.getIdToken = () => { pending(); return suspended; };
+  const stale = read();
+  await waiting;
+  r.context = { uid: UID, epoch: 2 };
+  r.changed();
+  account.getIdToken = async () => 'new-login';
+  await read();
+  resume('old-login');
+  await assert.rejects(stale, /INVALID_SESSION/);
+  assert.equal(readFileSync(path, 'utf8'), 'new-login');
 });
 
 test('each read of a share rechecks its grant and a revoked read never reuses the prior page', async t => {

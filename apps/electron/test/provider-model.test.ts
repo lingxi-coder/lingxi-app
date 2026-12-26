@@ -5,7 +5,7 @@ import { PROVIDER_FORMS } from '../../../packages/teams/data-providers.js';
 import { DATA_KEYS, DATA_ROWS, dataText } from '../../../packages/teams/data-text.js';
 import {
   caProblem, canPage, columnKind, connectionOf, discoveredDataset, filterOps, filterValue, formDefaults, gridQuery, keyCandidates, liveFailure, missingFields,
-  parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput, supabaseDirectHost,
+  parseSelection, partitionCandidates, partitionList, partitionsOffered, providerFailure, providerNodes, providerState, registerDraftOf, registerInput, registerSelection, supabaseDirectHost,
   registerProblem, reportColumns, reportProblem, reportSpecOf, selectionKey, shareModes, withColumns, withoutSecrets, cloudState, type ReportDraft,
 } from '../../../packages/teams/provider-model.js';
 
@@ -356,4 +356,21 @@ test('a CA certificate is sent with the connection of each network kind when the
   assert.equal(caProblem('-----BEGIN CERTIFICATE-----\nAAAA'), 'format', 'no end');
   assert.equal(caProblem(`${pem}\n-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----`), 'format', 'a key is not a certificate');
   assert.equal(caProblem(`${pem}${'A'.repeat(16 * 1024)}`), 'size');
+});
+
+test('wide register selections preserve display and submission order without scanning the selected list per column', () => {
+  for (const size of [64, 512, 1024]) {
+    const table = { ...orders, columns: Array.from({ length: size }, (_, i) => ({ ...orders.columns[1]!, name: 'field-' + i })), key: ['field-0'] };
+    const draft = { ...registerDraftOf(table), partition: 'field-1' };
+    draft.columns.includes = () => assert.fail('quadratic scan');
+    const selection = registerSelection(table, draft.columns);
+    assert.equal(selection.keys.length, size);
+    assert.equal(selection.partitions.length, size);
+    assert.equal(registerInput('p', 'n', table, draft).columns, undefined);
+    const columns = draft.columns.slice(2).reverse();
+    const partial = withColumns(table, draft, columns);
+    assert.deepEqual(partial.key, []);
+    assert.equal(partial.partition, '');
+    assert.deepEqual(registerInput('p', 'n', table, partial).columns, columns);
+  }
 });

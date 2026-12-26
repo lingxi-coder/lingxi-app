@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { CaptureCleanupRequired } from '../../../packages/teams/call-microphone';
+import { CaptureCleanupRequired, openCallMicrophone } from '../../../packages/teams/call-microphone';
 import { DirectVoiceCall, type CallState, type CallTask, type DirectVoicePort, type VoiceReply } from '../../../packages/teams/direct-voice';
-import { directBotPort } from '../src/renderer/audio/directBotCall';
+import { directBotPort, knownPlaybackWarning } from '../src/renderer/audio/directBotCall';
+import { audioAccountMessages, type AudioAccountIssue } from '../src/shared/audioAccountIssue';
+import { tr } from '../src/renderer/i18n/locale';
 import { defaultBotVoice } from '../src/shared/botVoice';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
@@ -267,4 +269,162 @@ test('revocation during a call closes the microphone instead of retrying recogni
   assert.equal(f.counts.close, 1);
   assert.equal(f.counts.release, 1);
   assert.deepEqual(f.sent, []);
+});
+
+test('cancelled permission closes AudioContext immediately and guards the device until a late grant or denial', async t => {
+  for (const key of ['AudioContext', 'navigator']) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key));
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const grant of [true, false]) {
+    let requests = 0, closed = 0, stopped = 0, reject!: (e: Error) => void, resolve!: (s: MediaStream) => void;
+    const permission = new Promise<MediaStream>((ok, fail) => { resolve = ok; reject = fail; });
+    class Context extends EventTarget {
+      sampleRate = 16000; state = 'suspended';
+      audioWorklet = { addModule: async () => undefined };
+      async close() { closed++; this.state = 'closed'; }
+    }
+    const devices = Object.assign(new EventTarget(), { getUserMedia() { requests++; return permission; } });
+    Object.defineProperty(globalThis, 'AudioContext', { configurable: true, value: Context });
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: devices } });
+    const f = fixture({ open: openCallMicrophone });
+    const started = f.call.start();
+    await setImmediate();
+    const ending = f.call.hangup();
+    await setImmediate();
+    t.mock.timers.tick(60_000);
+    assert.equal(f.call.snapshot.phase, 'unconfirmed');
+    assert.equal(f.call.waitingForPermission, true);
+    assert.equal(f.counts.release, 0);
+    assert.equal(closed, 1);
+    assert.notEqual(f.call.snapshot.phase, 'ended');
+    await assert.rejects(openCallMicrophone(new AbortController().signal, () => {}, () => {}), /CAPTURE_PENDING/);
+    assert.equal(requests, 1);
+    const tracks = [1,2].map(() => Object.assign(new EventTarget(), {
+      readyState: 'live', enabled: true, stop() { stopped++; this.readyState = 'ended'; },
+    }));
+    if (grant) resolve({ getTracks: () => tracks } as unknown as MediaStream);
+    else reject(new Error('permission denied'));
+    await Promise.all([started, ending]);
+    assert.equal(stopped, grant ? 2 : 0);
+    assert.equal(f.call.waitingForPermission, false);
+    assert.equal(f.call.snapshot.phase, 'ended');
+    assert.equal(f.counts.transcribe, 0);
+    assert.equal(f.counts.release, 1);
+    assert.equal(closed, 1);
+  }
+});
+
+function cloudCall(options: { known?: boolean; issue?: AudioAccountIssue; preview?: 'wait' | 'early' }) {
+  const grants = new BotSpeechGrants();
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.capabilities = { service_epoch: 1, support_revision: 1, supported_operations: ['speak'], readiness: [], max_payload_bytes: 4096 };
+  const context = { sessionId: 'session', profileId: 'openai', accountScope: 'unbound' };
+  snapshot.sessionContext = context;
+  snapshot.providerIssues = { speech: 'quota_exhausted' }; // Global A only.
+  const global = audioConfigurationDefaults();
+  global.speech.source = 'provider';
+  global.speech.cloud = { binding: 'explicit_profile', profileId: 'account.A', modelId: null };
+  const preferences = { version: 1, reply: 'voice', service: { source: 'provider', profileId: 'account.B', accountScope: 'unbound' } };
+  const accounts = ['A', 'B'].map(accountId => ({ displayName: 'Studio ' + accountId, accountId, providerId: 'openai',
+    executionBindingId: 'openai', enabled: true, identityGeneration: 1, credentialRef: { storeScope: 's' } }));
+  const directory = { configRevision: 1, storeScope: 's', accounts, health: (options.known ? ['A', 'B'] : ['A']).map(accountId =>
+    ({ accountId, identityGeneration: 1, status: 'quota_exhausted' })) };
+  const ready = { type: 'snapshot', snapshot: { ...snapshot, providerIssues: {}, providerCapabilities: [{
+    kind: 'speech', profileId: 'account.B', providerId: 'openai', readiness: 'ready', supported: true, modelIds: ['m'], defaultModelId: 'm',
+  }] } };
+  const pending = deferred<typeof ready>();
+  const token = { sessionId: 'session', clientTurnId: 'token', purpose: 'composer' };
+  const counts = { submitted: 0, previews: 0, sent: 0, stopped: 0 };
+  let publish!: (event: unknown) => void;
+  const target = {
+    environment: () => ({ global, preferences, directory, snapshot, owner: { ...context, botId: 'simulation', botRevision: 1, voiceRevision: 0 } }),
+    bridge: {
+      sendTrackedPrompt() { counts.submitted++; return { token, queued: Promise.resolve() }; },
+      subscribeTrackedSpeech(_token: unknown, receive: typeof publish) { publish = receive; return () => {}; },
+      async cancelTrackedPrompt() {},
+      async audioCancel() { counts.stopped++; },
+      async audioRequest(command: any, preview: (value: unknown) => void) {
+        counts.previews++;
+        assert.equal(command.configuration.speech.cloud.profileId, 'account.B');
+        assert.equal('text' in command, false);
+        if (options.preview === 'early') preview({ ...ready.snapshot, providerIssues: { speech: 'quota_exhausted' } });
+        return options.preview ? pending.promise : ready;
+      },
+      async audioExecute(command: any) {
+        counts.sent++;
+        assert.equal(command.text, 'approved');
+        return { result: options.issue
+          ? { type: 'failed_without_resource', error: { kind: 'unavailable', message: audioAccountMessages[options.issue] } }
+          : { type: 'playback_completed' } };
+      },
+    },
+  };
+  const { port } = directBotPort(request => grants.handle(1, request, {
+    scope: () => 'account', allow: async () => true, recognize: async () => 'input',
+  }), () => target as any);
+  const { open: _, ...bound } = port;
+  const f = fixture(bound);
+  const turn = async () => {
+    await f.say();
+    await f.call.confirm('confirmed');
+    await setImmediate();
+    publish({ type: 'completion', token, terminal: 'turn_ended', text: 'approved' });
+    await setImmediate();
+  };
+  return { ...f, turn, counts, directory, warning: () => knownPlaybackWarning(target as any), finish: () => pending.resolve(ready),
+    async close() { await f.call.hangup(); grants.dispose(); } };
+}
+
+test('personal calls isolate the pinned output account and never execute on known quota', async () => {
+  for (const known of [true, false]) {
+    const f = cloudCall({ known });
+    try {
+      assert.equal(f.warning(), known ? tr('desktop_flow_cloud_quota_exhausted') + ' · Studio B' : undefined);
+      await f.call.start();
+      await f.turn();
+      assert.equal(f.counts.previews, known ? 0 : 1);
+      assert.equal(f.counts.sent, known ? 0 : 1);
+      assert.equal(f.call.snapshot.playbackProblem, known ? tr('desktop_flow_cloud_quota_exhausted') + ' · Studio B' : undefined);
+    } finally { await f.close(); }
+  }
+});
+
+test('personal call quota, authentication and rate failures survive listening and retry only speech', async () => {
+  for (const issue of ['quota_exhausted', 'needs_auth', 'rate_limited'] as const) {
+    const options: { issue?: AudioAccountIssue } = { issue };
+    const f = cloudCall(options);
+    try {
+      await f.call.start();
+      await f.turn();
+      assert.equal(f.call.snapshot.phase, 'listening');
+      assert.equal(f.call.snapshot.playbackProblem, tr('desktop_flow_cloud_' + issue) + ' · Studio B');
+      await f.turn();
+      assert.equal(f.counts.sent, 1);
+      options.issue = undefined;
+      await f.call.retryPlayback();
+      assert.equal(f.counts.submitted, 2);
+      assert.equal(f.counts.sent, 2);
+      assert.equal(f.call.snapshot.playbackProblem, undefined);
+    } finally { await f.close(); }
+  }
+});
+
+test('personal calls reject early before final preview and fence cancellation and credential changes', async () => {
+  for (const scenario of ['early', 'cancel', 'switch', 'sibling'] as const) {
+    const f = cloudCall({ preview: scenario === 'early' ? 'early' : 'wait' });
+    try {
+      await f.call.start();
+      await f.turn();
+      if (scenario === 'early') assert.equal(f.call.snapshot.playbackProblem, tr('desktop_flow_cloud_quota_exhausted') + ' · Studio B');
+      if (scenario === 'cancel') await f.call.interrupt();
+      if (scenario === 'switch') f.directory.accounts[1].identityGeneration++;
+      if (scenario === 'sibling') f.directory.health = [];
+      f.finish();
+      await setImmediate();
+      assert.equal(f.counts.sent, scenario === 'sibling' ? 1 : 0);
+      assert.equal(f.counts.stopped, 0);
+    } finally { await f.close(); }
+  }
 });

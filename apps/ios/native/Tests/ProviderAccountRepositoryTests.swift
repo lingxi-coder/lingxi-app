@@ -225,6 +225,57 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         XCTAssertEqual(waits, 0)
     }
 
+    func testModelsSettingsReadsAccountsOncePerPublicationOrFailure() async throws {
+        let accounts = ProviderAccountRepository()
+        let json = try snapshot(1)
+        var reads = 0
+        accounts.configure(load: { reads += 1; return json }, command: nil)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repository = ProviderRepository(persistenceURL: url, accountRepository: accounts)
+        var manualRequests = 0
+        repository.configure(submitCommand: { _ in manualRequests += 1 }, providerCatalog: { [] })
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 1)
+        await repository.refreshModelsSettings(manual: true)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(manualRequests, 1)
+        repository.configure(submitCommand: nil, providerCatalog: { throw ProviderAccountError.unavailable })
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 3)
+        repository.configure(submitCommand: nil)
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 4)
+    }
+
+    func testManualRefreshAwaitsCatalogPublishedByCommand() async throws {
+        let accounts = ProviderAccountRepository()
+        var reads = 0
+        let json = try snapshot(1)
+        accounts.configure(load: { await Task.yield(); reads += 1; return json }, command: nil)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repository = ProviderRepository(persistenceURL: url, accountRepository: accounts)
+        repository.configure(submitCommand: { [weak repository] _ in
+            _ = repository?.acceptCatalog([])
+        }, providerCatalog: { XCTFail("Already published"); return [] })
+        await repository.refreshModelsSettings(manual: true)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(accounts.snapshot.configRevision, 1)
+    }
+
+    func testPollJoinsCatalogReadButLaterPublicationStartsNewRead() async throws {
+        let repository = ProviderAccountRepository()
+        let json = try snapshot(1)
+        var reads = 0
+        repository.configure(load: { reads += 1; return json }, command: nil)
+        let publication = repository.refreshAfterCatalogPublication()
+        let joined = await repository.refresh()
+        let finished = await publication.value
+        XCTAssertTrue(joined && finished)
+        XCTAssertEqual(reads, 1)
+        _ = await repository.refreshAfterCatalogPublication().value
+        XCTAssertEqual(reads, 2)
+    }
+
     func testCatalogPublicationRefreshRejectsOlderSameRevisionSnapshot() async throws {
         let repository = ProviderAccountRepository()
         let oldJSON = try snapshot(1)

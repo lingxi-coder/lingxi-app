@@ -91,6 +91,7 @@ pub fn collect_diff(cwd: &Path) -> DiffOutput {
 
 struct DiffViewState {
     output: DiffOutput,
+    lines: Vec<std::ops::Range<usize>>,
     scroll: u16,
     next_refresh_at: Instant,
     redraw_requested: bool,
@@ -129,6 +130,7 @@ impl DiffView {
         let now = Instant::now();
         Self {
             state: RefCell::new(DiffViewState {
+                lines: Self::line_index(&output.body),
                 output,
                 scroll: 0,
                 next_refresh_at: now + DIFF_REFRESH_INTERVAL,
@@ -153,11 +155,13 @@ impl DiffView {
 
         let output = (self.runner)(&self.cwd);
         let mut state = self.state.borrow_mut();
-        if state.output == output {
+        if state.output.body != output.body {
+            state.lines = Self::line_index(&output.body);
+        } else if state.output.is_error == output.is_error {
             return false;
         }
         state.output = output;
-        let max = self.max_scroll(&state.output.body);
+        let max = Self::max_scroll(&state);
         state.scroll = state.scroll.min(max);
         state.redraw_requested = true;
         true
@@ -184,13 +188,27 @@ impl DiffView {
         self.state.borrow().scroll
     }
 
-    fn max_scroll(&self, body: &str) -> u16 {
-        u16::try_from(body.lines().count().saturating_sub(1)).unwrap_or(u16::MAX)
+    fn max_scroll(state: &DiffViewState) -> u16 {
+        u16::try_from(state.lines.len().saturating_sub(1)).unwrap_or(u16::MAX)
     }
 
-    fn body_lines(body: &str) -> Vec<Line<'static>> {
+    fn line_index(body: &str) -> Vec<std::ops::Range<usize>> {
+        // str::lines handles CRLF and omits the empty row after a final LF.
         body.lines()
-            .map(|line| Line::from(line.to_string()))
+            .map(|line| {
+                let start = line.as_ptr() as usize - body.as_ptr() as usize;
+                start..start + line.len()
+            })
+            .collect()
+    }
+
+    fn visible_lines(state: &DiffViewState, height: u16) -> Vec<Line<'_>> {
+        state
+            .lines
+            .iter()
+            .skip(usize::from(state.scroll))
+            .take(usize::from(height))
+            .map(|range| Line::from(&state.output.body[range.clone()]))
             .collect()
     }
 }
@@ -198,7 +216,6 @@ impl DiffView {
 impl Renderable for DiffView {
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let state = self.state.borrow();
-        let lines = Self::body_lines(&state.output.body);
         let footer = if state.output.is_error {
             "esc to close · ↑/↓ scroll · auto-refreshes · git error"
         } else {
@@ -217,18 +234,14 @@ impl Renderable for DiffView {
             )));
         let inner = block.inner(area);
         block.render(area, buf);
-        Paragraph::new(lines)
-            .scroll((state.scroll, 0))
-            .render(inner, buf);
+        Paragraph::new(Self::visible_lines(&state, inner.height)).render(inner, buf);
     }
 
     fn desired_height(&self, _width: u16) -> u16 {
         self.state
             .borrow()
-            .output
-            .body
-            .lines()
-            .count()
+            .lines
+            .len()
             .try_into()
             .unwrap_or(u16::MAX)
             .saturating_add(2)
@@ -238,7 +251,7 @@ impl Renderable for DiffView {
 impl BottomPaneView for DiffView {
     fn handle_key(&mut self, key: KeyEvent) -> ViewOutcome {
         let mut state = self.state.borrow_mut();
-        let max = self.max_scroll(&state.output.body);
+        let max = Self::max_scroll(&state);
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => ViewOutcome::Cancelled,
             KeyCode::Up => {
@@ -438,6 +451,46 @@ mod tests {
             1,
             "large cached snapshots must not spawn a runner from hot paths"
         );
+    }
+
+    #[test]
+    fn visible_rows_borrow_the_snapshot_and_clamp_after_refresh() {
+        let calls = std::cell::Cell::new(0);
+        let mut view = DiffView::with_runner(".".into(), move |_| {
+            calls.set(calls.get() + 1);
+            if calls.get() < 3 {
+                DiffOutput {
+                    body: "首行\r\n\nthird\nlast\n".into(),
+                    is_error: false,
+                }
+            } else {
+                DiffOutput {
+                    body: "failed".into(),
+                    is_error: true,
+                }
+            }
+        });
+        let index = view.state.borrow().lines.as_ptr();
+        assert!(!view.refresh());
+        assert_eq!(view.state.borrow().lines.as_ptr(), index);
+        assert_eq!(view.desired_height(60), 6);
+        view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        {
+            let state = view.state.borrow();
+            let rows = DiffView::visible_lines(&state, 2);
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0].to_string(), "");
+            assert_eq!(rows[1].to_string(), "third");
+            assert!(matches!(
+                rows[1].spans[0].content,
+                std::borrow::Cow::Borrowed(_)
+            ));
+            assert_eq!(DiffView::visible_lines(&state, 6).len(), 3);
+        }
+        assert!(view.refresh());
+        assert_eq!(view.scroll(), 0);
+        assert_eq!(view.desired_height(60), 3);
+        assert!(view.state.borrow().output.is_error);
     }
 
     #[test]

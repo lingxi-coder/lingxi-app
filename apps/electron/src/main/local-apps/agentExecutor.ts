@@ -54,6 +54,43 @@ const MAX_INPUT_BYTES = 116 * 1024 * 1024;
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const CATALOG_TTL_MS = 30_000;
+
+/** Bound the raw stream and each JSON payload separately. A line feed is transport framing. */
+export class AgentOutputLines {
+  private bytes = 0;
+  private lineBytes = 0;
+  private buffer: Buffer = Buffer.alloc(0);
+
+  *push(chunk: Buffer): Generator<string> {
+    this.bytes += chunk.length;
+    if (this.bytes > MAX_OUTPUT_BYTES) throw protocolError();
+    for (let start = 0; start < chunk.length;) {
+      const newline = chunk.indexOf(10, start);
+      const end = newline === -1 ? chunk.length : newline;
+      const size = this.lineBytes + end - start;
+      if (size > MAX_LINE_BYTES) throw protocolError();
+      if (this.lineBytes === 0 && newline !== -1) {
+        yield chunk.toString('utf8', start, end);
+      } else {
+        if (size > this.buffer.length) {
+          const next = Buffer.allocUnsafe(Math.min(MAX_LINE_BYTES, Math.max(size, this.buffer.length * 2, 4096)));
+          this.buffer.copy(next, 0, 0, this.lineBytes);
+          this.buffer = next;
+        }
+        chunk.copy(this.buffer, this.lineBytes, start, end);
+        this.lineBytes = size;
+        if (newline === -1) return;
+        const line = this.buffer.toString('utf8', 0, size);
+        this.lineBytes = 0;
+        if (this.buffer.length > 64 * 1024) this.buffer = Buffer.alloc(0);
+        yield line;
+      }
+      start = end + 1;
+    }
+  }
+
+  hasRemainder(): boolean { return !!this.buffer.toString('utf8', 0, this.lineBytes).trim(); }
+}
 // Native owns a ten-second cancellation drain, including the eight-second
 // Harness shutdown barrier. Leave headroom for the control pipe and exit.
 const CANCEL_DRAIN_GRACE_MS = 12_000;
@@ -324,7 +361,8 @@ export class LocalAppAgentExecutor {
       detached: process.platform !== 'win32',
     }) as ChildProcessWithoutNullStreams;
     return new Promise((resolve, reject) => {
-      let buffer = '', bytes = 0, ended = false, completed = false, settled = false;
+      const output = new AgentOutputLines();
+      let ended = false, completed = false, settled = false;
       let failure: unknown, failed = false, wireSequence = 0, terminalSeen = false;
       let cleanupAcknowledged = !needsRuntimeCleanup, cleanupUnconfirmed = false, invalidTransport = false;
       let pending = Promise.resolve();
@@ -377,18 +415,13 @@ export class LocalAppAgentExecutor {
       child.on('error', () => fail(new LocalAppAgentError('executor_unavailable', 'The Agent host could not start.')));
       // Never forward private subprocess diagnostics into an untrusted app or its ledger.
       child.stderr.on('data', () => undefined);
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (chunk: string) => {
-        bytes += Buffer.byteLength(chunk); buffer += chunk;
-        if (bytes > MAX_OUTPUT_BYTES || Buffer.byteLength(buffer) > MAX_LINE_BYTES) { invalidTransport = true; fail(protocolError()); return; }
-        let newline: number;
-        while ((newline = buffer.indexOf('\n')) !== -1) {
-          const raw = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
-          let event: WireEvent;
-          try {
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (invalidTransport) return;
+        try {
+          for (const raw of output.push(chunk)) {
             const value: unknown = JSON.parse(raw);
             if (!record(value) || !bounded(value.type, 64) || value.protocolVersion !== 1 || terminalSeen || completed) throw protocolError();
-            event = value as WireEvent;
+            const event = value as WireEvent;
             if (task) {
               if (event.runId !== task.runId || !Number.isSafeInteger(event.sequence) || event.sequence! <= wireSequence) throw protocolError();
               wireSequence = event.sequence!;
@@ -403,24 +436,25 @@ export class LocalAppAgentExecutor {
                 if (failed && !child.stdin.destroyed && !child.stdin.writableEnded) child.stdin.end();
               }
             }
-          } catch {
-            invalidTransport = true; fail(protocolError()); return;
+            pending = pending.then(async () => {
+              if (settled || failed) return;
+              completed = await onEvent(event, send, childController.signal);
+              if (completed && !ended) { child.stdin.end(); shutdownTimer = setTimeout(() => fail(new LocalAppAgentError('executor_shutdown', 'The Agent host did not shut down.')), 8000); }
+            }).catch(fail);
           }
-          pending = pending.then(async () => {
-            if (settled || failed) return;
-            completed = await onEvent(event, send, childController.signal);
-            if (completed && !ended) { child.stdin.end(); shutdownTimer = setTimeout(() => fail(new LocalAppAgentError('executor_shutdown', 'The Agent host did not shut down.')), 8000); }
-          }).catch(fail);
+        } catch {
+          invalidTransport = true; fail(protocolError());
         }
       });
       child.on('close', code => {
         ended = true;
         childController.abort();
-        if (buffer.trim()) invalidTransport = true;
+        const hasRemainder = output.hasRemainder();
+        if (hasRemainder) invalidTransport = true;
         if (failed) { settle(failure); return; }
         void pending.then(() => {
           if (settled) return;
-          if (!completed || code !== 0 || buffer.trim()) settle(new LocalAppAgentError('executor_closed', 'The Agent host exited before completing the task.'));
+          if (!completed || code !== 0 || hasRemainder) settle(new LocalAppAgentError('executor_closed', 'The Agent host exited before completing the task.'));
           else settle();
         }, settle);
       });

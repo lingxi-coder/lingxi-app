@@ -21,7 +21,7 @@ export class AccountTeamOutbox {
   ) {
     this.stopAccountChanges = storage.onAccountChanged?.(uid, key => {
       if (!this.sources.has(key)) this.discover();
-    });
+    }, this.wake);
     this.environment?.addEventListener('online', this.wake);
     this.environment?.addEventListener('focus', this.wake);
     this.wake();

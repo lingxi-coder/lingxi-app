@@ -15,6 +15,19 @@ import { emptySubmittedPlanState, latestSubmittedPlan, prependSubmittedPlanMessa
 
 export type RuntimeCenterSection = 'tasks' | 'agents' | 'todos' | 'resources' | 'plan' | 'review';
 
+/** Several inspector openings can share one in-flight read, but never across sessions. */
+export function agentTranscriptLoader(read: (sessionId: string, agentId: string) => Promise<void>) {
+  const pending = new Map<string, Promise<void>>();
+  return (sessionId: string, agentId: string): Promise<void> => {
+    const key = JSON.stringify([sessionId, agentId]);
+    const active = pending.get(key);
+    if (active) return active;
+    const request = read(sessionId, agentId).finally(() => pending.delete(key));
+    pending.set(key, request);
+    return request;
+  };
+}
+
 export type RuntimeCenterItemRef =
   | { kind: 'turn-review'; id: string; files: readonly TurnFileChange[]; path?: string }
   | { kind: 'section'; id: 'agents' | 'todos' | 'resources' | 'plan' | 'review' }

@@ -77,6 +77,7 @@ pub mod provider_settings;
 pub mod router;
 pub mod server;
 pub mod session_metadata;
+mod tool_request_order;
 mod workspace_commands;
 pub use configuration_admin::settings_bridge;
 pub use configuration_admin::skills_admin;

@@ -20,3 +20,40 @@
 @media (prefers-reduced-motion: reduce) {
   .desktop-stage-feed .transcript-run-item { animation: none !important; }
 }
+
+.transcript-history-loader,
+.transcript-history-loader [role="status"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5em;
+}
+.transcript-history-loader {
+  min-height: 36px;
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+}
+.transcript-history-loader button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.transcript-history-loader button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.transcript-history-loader button:active {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+@keyframes transcript-history-spin {
+  to { transform: rotate(1turn); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .transcript-history-loader [role="status"] svg {
+    animation: transcript-history-spin 800ms steps(8) infinite;
+  }
+}

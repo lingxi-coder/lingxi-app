@@ -35,31 +35,35 @@ struct Utf8Stream(Vec<u8>);
 impl Utf8Stream {
     fn push(&mut self, bytes: &[u8], end: bool) -> String {
         self.0.extend_from_slice(bytes);
-        let mut output = String::new();
-        loop {
-            match std::str::from_utf8(&self.0) {
+        let mut output = String::with_capacity(self.0.len());
+        let mut remaining = self.0.as_slice();
+        while !remaining.is_empty() {
+            match std::str::from_utf8(remaining) {
                 Ok(text) => {
                     output.push_str(text);
-                    self.0.clear();
-                    break;
+                    remaining = &[];
                 }
                 Err(error) => {
-                    let valid = error.valid_up_to();
-                    output.push_str(std::str::from_utf8(&self.0[..valid]).unwrap_or_default());
-                    self.0.drain(..valid);
+                    let (valid, tail) = remaining.split_at(error.valid_up_to());
+                    output.push_str(std::str::from_utf8(valid).unwrap_or_default());
+                    remaining = tail;
                     if let Some(length) = error.error_len() {
                         output.push('\u{fffd}');
-                        self.0.drain(..length);
+                        remaining = &tail[length..];
                     } else {
                         if end {
                             output.push('\u{fffd}');
-                            self.0.clear();
+                            remaining = &[];
                         }
                         break;
                     }
                 }
             }
         }
+        // Only a split code point can survive a chunk. Compact once, even
+        // when the whole block consisted of malformed bytes.
+        let consumed = self.0.len() - remaining.len();
+        self.0.drain(..consumed);
         output
     }
 }
@@ -578,6 +582,24 @@ mod tests {
         assert_eq!(output, "中文🌸");
         assert_eq!(decoder.push(&[0xff, 0xe4], false), "�");
         assert_eq!(decoder.push(&[], true), "�");
+    }
+
+    #[test]
+    fn decoder_matches_lossy_decode_for_mixed_invalid_chunks() {
+        let mut bytes = vec![0xff; 65_536];
+        bytes.extend_from_slice("中文🌸".as_bytes());
+        bytes.extend_from_slice(&[0xe4, 0x80, b'a', 0xff, 0xf0, 0x90]);
+        for chunk_size in [1, 3, 4095, bytes.len()] {
+            let mut decoder = Utf8Stream::default();
+            let mut text = String::new();
+            for chunk in bytes.chunks(chunk_size) {
+                text.push_str(&decoder.push(chunk, false));
+                assert!(decoder.0.len() <= 3);
+            }
+            text.push_str(&decoder.push(&[], true));
+            assert_eq!(text, String::from_utf8_lossy(&bytes));
+            assert!(decoder.0.is_empty());
+        }
     }
 
     #[test]

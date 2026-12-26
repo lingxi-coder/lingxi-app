@@ -8,6 +8,8 @@ export interface NativeRealtimeAudioState {
   detail: string;
   generation: number;
   sessionId?: string;
+  /** Echoed only when admission failed before a single byte was sent. */
+  rejectedReviewId?: string;
 }
 export type NativeRealtimeAudioCommand = 'start' | 'commit' | 'stop' | RecordedTurn;
 
@@ -19,6 +21,7 @@ export const realtimeFailureDetail = (reason: RealtimeFailure) => `realtime_audi
 
 // A one-shot turn is only allowed on the current account's existing Agent connection.
 export interface RecordedTurn {
+  reviewId?: string;
   chatVoice?: boolean;
   question?: string;
   type: 'recorded_turn';
@@ -54,6 +57,7 @@ export function checkedClip(wav: Uint8Array) {
 export function isRecordedTurn(value: unknown): value is RecordedTurn {
   if (!value || typeof value !== 'object') return false;
   const v = value as Partial<RecordedTurn>;
+  if (v.reviewId !== undefined && (typeof v.reviewId !== 'string' || !/^[a-f0-9-]{36}$/i.test(v.reviewId))) return false;
   if (v.chatVoice !== undefined && (v.chatVoice !== true || !v.isolated || typeof v.question !== 'string' || v.question.length > 4096 || !supportsChatVoice(v.model))) return false;
   if (v.type !== 'recorded_turn' || !Number.isSafeInteger(v.revision) ||
     (v.isolated !== undefined && typeof v.isolated !== 'boolean') ||
@@ -81,7 +85,11 @@ export function recordingDestination(
     (route.providerId === 'qwen' && ['qwen3.8-omni-flash-realtime', 'qwen3.5-omni-plus-realtime', 'qwen3.5-omni-flash-realtime'].includes(model));
   if (!standalone && !(route.providerId === 'google' && model === 'gemini-3.8-live') &&
       !(route.providerId === 'openai' && model === 'gpt-realtime-2.1')) return;
-  return { sessionId, profileId, accountScope: context.accountScope, model, revision,
+  // A profile name may survive credential replacement. Capture the intended
+  // voice recipient, not the account of an unrelated chat session.
+  const accountScope = explicit || context.accountScope === 'unbound' ? route.accountScope : context.accountScope;
+  if (!accountScope || accountScope === 'unbound') return;
+  return { sessionId, profileId, accountScope, model, revision,
     ...(standalone || explicit ? { isolated: true } : {}) };
 }
 

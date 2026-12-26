@@ -142,15 +142,18 @@ enum ConversationRenderLayout {
                 } else {
                     activities = run.activities
                 }
+                // Preserve the first matching value for repeated IDs, including legacy runs.
+                let tools = Dictionary(run.tools.indices.lazy.map { (run.tools[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+                let notices = Dictionary(run.notices.indices.lazy.map { (run.notices[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
                 for activity in activities {
                     switch activity {
                     case let .reasoning(id, text): appendReasoning(id, text)
                     case let .tool(id):
-                        if let trace = run.tools.first(where: { $0.id == id }) { pendingTools.append(trace) }
+                        if let index = tools[id] { pendingTools.append(run.tools[index]) }
                     case let .notice(id):
                         flushTools()
-                        if let notice = run.notices.first(where: { $0.id == id }) {
-                            appendGroup(id: "run:\(run.id):notice:\(id)", runID: run.id, status: run.status, rows: [.notice(runID: run.id, notice: notice)])
+                        if let index = notices[id] {
+                            appendGroup(id: "run:\(run.id):notice:\(id)", runID: run.id, status: run.status, rows: [.notice(runID: run.id, notice: run.notices[index])])
                         }
                     case let .textBoundary(_, messageID):
                         flushTools()

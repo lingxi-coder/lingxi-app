@@ -37,7 +37,7 @@ final class RemoteDraftOwner {
     private(set) var draftRevision: UInt64 = 0
     var draft = RemoteConversationDraft() {
         didSet {
-            if Array(draft.text.utf16) != Array(oldValue.text.utf16)
+            if !draft.text.utf16.elementsEqual(oldValue.text.utf16)
                 || draft.sourceCodeUnits != oldValue.sourceCodeUnits
                 || draft.attachment != oldValue.attachment {
                 draftRevision &+= 1

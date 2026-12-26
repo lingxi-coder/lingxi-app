@@ -13,6 +13,7 @@ import {
 import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
 import { PAGE_CONTENT, resolveInitialPage } from '../src/renderer/components/settings/SettingsScreen';
 import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
+import { accountModelAvailability, resolveModelSelection } from '../src/renderer/bridge/modelCatalog';
 
 
 const originalLanguageStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -157,6 +158,30 @@ test('Fusion only offers configured providers including custom profiles and buil
   assert.deepEqual(configuredCandidates(rows, ['deepseek', 'custom', 'anthropic'].map(executionBindingId => ({ providerId: executionBindingId, executionBindingId, modelId: 'test-model', eligibleAccountIds: ['mock-account'], confirmedAccountIds: [], unverifiedAccountIds: ['mock-account'], forbiddenAccountIds: [] }))).map(row => row.choice.profile), ['deepseek', 'custom', 'builtin']);
   assert.deepEqual(configuredCandidates(rows), []);
   assert.deepEqual(configuredCandidates(rows, []), []);
+});
+
+test('Fusion and the model menu share one index but keep distinct duplicate eligibility rules', () => {
+  let reads = 0;
+  const record = (binding: string, eligible: boolean) => ({
+    providerId: binding, get executionBindingId() { reads++; return binding; }, modelId: 'test-model',
+    eligibleAccountIds: eligible ? ['mock'] : [], confirmedAccountIds: [], unverifiedAccountIds: [], forbiddenAccountIds: [],
+  });
+  const rows = candidatesFromCatalog(['other', 'missing', 'builtin'].map(provider_id => ({
+    provider_id, provider_label: provider_id, models: [model('test-model', { provider_id })],
+  })));
+  const availability = [record('anthropic', false), record('other', true), record('anthropic', true)];
+  assert.deepEqual(configuredCandidates(rows, availability), [rows[0], rows[2]]);
+  assert.equal(accountModelAvailability('test-model', availability), availability[0]);
+  assert.deepEqual(resolveModelSelection('builtin/test-model', availability),
+    { kind: 'connect', providerId: 'anthropic', reference: 'builtin/test-model' });
+  assert.equal(resolveModelSelection('other/test-model', availability).kind, 'select');
+  assert.equal(resolveModelSelection('missing/test-model', availability).kind, 'connect');
+  assert.equal(resolveModelSelection('other/test-model').kind, 'loading');
+  assert.equal(reads, availability.length);
+  const next = [record('anthropic', true)];
+  assert.deepEqual(configuredCandidates(rows, next), [rows[2]]);
+  assert.equal(resolveModelSelection('test-model', next).kind, 'select');
+  assert.equal(reads, availability.length + 1);
 });
 
 

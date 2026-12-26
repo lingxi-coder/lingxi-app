@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { setImmediate } from 'node:timers/promises';
 import { test } from 'node:test';
 import { hash, SharedBotsStore } from '../src/shared-bots.mjs';
+import { readAttachmentParts } from '../src/team-attachments.mjs';
+import { validateVoiceRead } from '../src/bot-voice-replies.mjs';
+import { deliverDatasetTaskOutput } from '../src/dataset-task-delivery.mjs';
 import { wakeChatSchedulesOnTaskChange } from '../src/chat-schedules.mjs';
 import { confirmVisualizationBindings, confirmVisualizationDelivery } from '../src/team-visualization-contract.mjs';
 import { sweepVisualizations } from '../src/team-visualization-storage.mjs';
@@ -116,6 +120,86 @@ test('channel audiences retain only current team and channel admissions with par
   assert.equal((await gate()).allowed, false);
   audience.readers.push({ uid: 'owner', generation: 1, extra: true });
   await assert.rejects(gate(), { code: 'TASK_REVOKED' });
+});
+
+test('reply, voice and scheduled gates read each source and member once per attempt and recheck on retry', async () => {
+  const { store, tx, team, rows, batches, chat, db } = fixture();
+  const source = chatPath + '/messages/' + task.messageId;
+  const requester = teamPath + '/members/' + task.requester.uid;
+  const payload = { inputGrantIds: [], outputAudience: { mode: 'published_inputs' } };
+  function assertOnce() {
+    const paths = batches.splice(0).flat();
+    for (const path of [chatPath, source, requester, teamPath + '/members/owner']) {
+      assert.equal(paths.filter(value => value === path).length, 1, path);
+    }
+  }
+  const completed = { ...task, taskId: 'running', state: 'completed', replyId: 'reply', maintainer: owner };
+  rows.set(teamPath + '/tasks/running', completed);
+  const message = { taskId: 'running', author: { kind: 'shared_bot', sharedBotId: task.sharedBotId }, changeId: 'reply_change', text: 'ok' };
+  const upload = { conversationId: task.conversationId, messageId: completed.replyId, botVoice: {
+    taskId: completed.taskId, changeId: message.changeId, textDigest: createHash('sha256').update(message.text).digest('hex'),
+  } };
+  assert.equal((await store.outputGate(tx, team, task, bot, payload)).allowed, true);
+  assertOnce();
+  await validateVoiceRead(store, tx, team, upload, message);
+  assertOnce();
+  const file = { attachmentId: 'voice_sample', byteLength: 20, sha256: 'sample' };
+  rows.set(chatPath + '/messages/reply', { ...message, attachments: [file] });
+  rows.set(teamPath + '/uploads/' + file.attachmentId, { ...file, ...upload, state: 'attached' });
+  const read = () => readAttachmentParts(store, { tx, team, identity: alice,
+    command: { payload: { attachmentId: file.attachmentId, metadataOnly: true } } });
+  assert.equal((await read()).attachmentId, file.attachmentId);
+  assertOnce();
+  rows.get(chatPath + '/messages/reply').recalled = true;
+  await assert.rejects(read(), { code: 'ATTACHMENT_REVOKED' });
+  batches.length = 0;
+  rows.set(chatPath + '/chatSchedules/plan', { creator: alice, maintainer: owner, sharedBotId: task.sharedBotId,
+    sourceMessageId: task.messageId, sourceChangeId: task.changeId });
+  const scheduled = { ...completed, epoch: 1, scheduledOccurrence: { scheduleId: 'plan' } };
+  assert.equal((await store.outputGate(tx, team, scheduled, bot, payload)).allowed, true);
+  assertOnce();
+  chat.lastChangeSeq++;
+  db.query = () => ({ empty: false });
+  assert.equal((await store.outputGate(tx, team, task, bot, payload)).sourceCurrent, false);
+  assertOnce();
+  rows.get(source).recalled = true;
+  await assert.rejects(validateVoiceRead(store, tx, team, upload, message), { code: 'TASK_REVOKED' });
+  rows.get(source).recalled = false;
+  rows.get(requester).generation++;
+  await assert.rejects(store.outputGate(tx, team, scheduled, bot, payload), { code: 'TASK_REVOKED' });
+});
+
+test('dataset deliveries reuse same-team reads, verify a different owner separately and keep retry and revocation semantics', async () => {
+  for (const mode of ['same', 'other', 'personal', 'demoted', 'stale', 'pair', 'cross-demoted']) {
+    const { db, rows, batches, chat } = fixture();
+    chat.kind = 'group';
+    chat.lastSeq = 1;
+    const cross = mode === 'other' || mode === 'cross-demoted';
+    const ownerPath = cross ? 'teams/origin' : teamPath;
+    const id = 'delivery', deliveryPath = 'datasetV2Deliveries/' + id, dataset = 'report';
+    const record = { dataset, state: 'pending', messageId: 'resource', issuer: owner.uid,
+      reference: { kind: 'dataset', dataset }, destination: { team: 'team_demo', conversation: 'channel_demo' },
+      task: { permit: 'permit', taskKey: 'task', task: 'daily', logicalRun: 'run' }, text: 'Report', planDigest: 'plan' };
+    rows.set(deliveryPath, record);
+    rows.set('datasetV2/report', { deleted: false, owner: mode === 'personal' ? { kind: 'user', id: owner.uid }
+      : { kind: 'team', id: cross ? 'origin' : 'team_demo' } });
+    rows.set('datasetV2/report/grants/' + id, { ...record, message: record.messageId, audience: { alice: 1, owner: 1 },
+      textDigest: createHash('sha256').update(record.text).digest('base64url') });
+    rows.set('datasetV2Permits/permit', { revoked: false, uid: owner.uid, dataset, digest: 'plan', plan: { expires: 1000 } });
+    rows.set('datasetV2Tasks/task', { deleted: false, permit: 'permit' });
+    rows.set(ownerPath, { state: 'active', kind: mode === 'pair' ? 'pair' : 'team' });
+    rows.set(ownerPath + '/members/owner', { generation: mode === 'stale' ? 2 : 1, role: mode.endsWith('demoted') ? 'member' : 'owner' });
+    const run = () => deliverDatasetTaskOutput(db, id, () => 500);
+    const delivered = ['same', 'other', 'personal'].includes(mode);
+    const expected = delivered ? 'delivered' : 'approvalChanged';
+    assert.equal(await run(), expected, mode);
+    const paths = batches.splice(0).flat();
+    assert.equal(new Set(paths).size, paths.length, mode);
+    assert.equal(paths.includes('teams/origin/members/owner'), cross);
+    assert.equal(rows.has(chatPath + '/messages/resource'), delivered);
+    assert.equal(await run(), expected);
+    assert.deepEqual(batches, [[deliveryPath]]);
+  }
 });
 
 test('history projects only metadata, keeps newest first and still checks access', async () => {
@@ -362,7 +446,7 @@ test('resuming an upload reads the audience once and still rejects changes befor
 });
 
 test('binary visualization parts share upload validation, authorization and hashes with JSON clients', async () => {
-  const { db, rows } = fixture();
+  const { db, rows, batches } = fixture();
   const endpoint = 'https://fixture.test/v1/teams/visualizations';
   const octets = 'application/octet-stream', metadata = 'X-Lingxi-Visualization-Part';
   const scope = { teamId: 'team_demo', conversationId: 'channel_demo', generation: 1 };
@@ -402,13 +486,22 @@ test('binary visualization parts share upload validation, authorization and hash
   rows.get(publication).status = 'active';
   const card = chatPath + '/messages/' + message;
   rows.set(card, { visualization: { reference: { page: message, version } } });
+  batches.length = 0;
   const download = await binaryRead();
+  const authority = [teamPath, chatPath, teamPath + '/members/owner', publication, card];
+  assert.deepEqual(batches, [authority, authority]);
   assert.equal(download.headers.get('Content-Type'), octets);
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), part);
   assert.deepEqual(await (await json(read)).json(), { data: part.toString('base64') });
   saved[0] ^= 1;
   assert.equal((await binaryRead()).status, 503);
   saved[0] ^= 1;
+  onDownload = () => { rows.get(teamPath + '/members/owner').generation++; };
+  assert.equal((await binaryRead()).status, 409);
+  rows.get(teamPath + '/members/owner').generation--;
+  onDownload = () => { rows.get(card).visualization.reference.version = 'f'.repeat(64); };
+  assert.equal((await binaryRead()).status, 403);
+  rows.get(card).visualization.reference.version = version;
   onDownload = () => { rows.get(card).recalled = true; };
   const withdrawn = await binaryRead();
   assert.equal(withdrawn.status, 403);
@@ -576,4 +669,69 @@ test('recall looks up only the conversation-scoped round and requires its messag
   await recall();
   assert.deepEqual(writes, [path]);
   assert.equal(rows.get(path).state, 'voided');
+});
+
+test('successful visualization sweeps advance past a full page and keep the two-page budget', async () => {
+  for (const count of [19, 20, 21, 40, 41]) {
+    const { db, rows, snapshot, writes } = fixture();
+    const quota = teamPath + '/privateSettings/visualizations';
+    rows.set(quota, { bytes: count * 10 });
+    const jobs = Array.from({ length: count }, (_, i) => {
+      const message = 'viz_' + String(i).padStart(2, '0');
+      const path = 'teamVisualizationCleanup/' + message + '_v1';
+      rows.set(path, { message, team: 'team_demo', version: 'v1', expiresAt: 1 });
+      rows.set('teamVisualizations/' + message + '/versions/v1',
+        { uid: 'alice', bytes: 10, status: 'recalled', package: { parts: [] } });
+      return path;
+    });
+    let pages = 0, continuations = 0;
+    db.query = query => {
+      if (query.path.endsWith('/viewerState')) return { docs: [] };
+      if (query.size === 1) return { empty: !jobs.some(path => rows.has(path)) };
+      if (pages++) assert.equal(query.after.ref.path, jobs[19]);
+      return { docs: jobs.filter(path => rows.has(path)).slice(0, query.size).map(path => snapshot(db.doc(path))) };
+    };
+    await sweepVisualizations(db, {}, 1, async () => { continuations++; });
+    assert.equal(continuations, count > 40 ? 1 : 0);
+    assert.equal(pages, count < 20 ? 1 : 2);
+    assert.equal(writes.filter(path => path === quota).length, Math.min(40, count));
+    assert.equal(rows.get(quota).bytes, Math.max(count - 40, 0) * 10);
+    if (continuations) {
+      const service = createTeamVisualizations({ db, bucket: {}, clock: () => 1 });
+      for (let i = 0; i < 2; i++) { pages = 0; await service.resumeSweep(1); }
+      assert.equal(rows.get(quota).bytes, 0);
+      assert.equal(writes.filter(path => path === quota).length, count);
+    }
+  }
+});
+
+test('Bot publication reads projected generations only for its audience', async () => {
+  async function publish(usePolicy, service = false) {
+    const { db, rows, store, team, batches, tx, snapshot } = fixture();
+    const members = [owner, alice, ...Array.from({ length: 198 }, (_, i) => ({ uid: 'other' + i, generation: 1 }))];
+    for (const member of members) rows.set(teamPath + '/members/' + member.uid, { generation: 1, extra: 'not needed' });
+    let teamReads = 0;
+    db.query = query => {
+      assert.equal(query.path, teamPath + '/members');
+      assert.deepEqual(query.fields, ['generation']);
+      teamReads++;
+      return { docs: members.map(member => snapshot(db.doc(query.path + '/' + member.uid))) };
+    };
+    const sharedBotId = 'new_bot_1';
+    await store.publish({ tx, team, identity: owner, now: 1, service, command: { payload: {
+      sharedBotId, expectedRevision: 0, usePolicy, inputs: [{ kind: 'persona', resourceId: 'persona_1', revision: 1 }],
+      deployment: { sharedBotId, deploymentId: 'new_deploy', owner, enabled: true, hostId: 'test_host' },
+    } } });
+    return { teamReads, mask: db.mask, memberReads: batches.flat().filter(path => path.includes('/members/')),
+      audience: rows.get(teamPath + '/sharedBots/' + sharedBotId).grants[0].audience.length };
+  }
+  assert.deepEqual(await publish({ mode: 'listed', members: [] }),
+    { teamReads: 0, mask: undefined, memberReads: [], audience: 0 });
+  assert.deepEqual(await publish({ mode: 'listed', members: [alice] }),
+    { teamReads: 0, mask: ['generation'], memberReads: [teamPath + '/members/alice'], audience: 1 });
+  for (const member of [{ ...alice, generation: 2 }, { ...alice, uid: 'missing' }]) {
+    await assert.rejects(publish({ mode: 'listed', members: [member] }), { code: 'CURRENT_RECIPIENT_REQUIRED' });
+  }
+  assert.deepEqual(await publish({ mode: 'all' }), { teamReads: 1, mask: undefined, memberReads: [], audience: 200 });
+  assert.deepEqual(await publish({ mode: 'all' }, true), { teamReads: 0, mask: undefined, memberReads: [], audience: 1 });
 });

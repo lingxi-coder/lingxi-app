@@ -1,3 +1,4 @@
+import { requestDeadline } from './request-deadline.js';
 import { TeamsApiError } from './index.js';
 import { chatSourceMessage, type ChatReadRequest, type ChatReadResult, type ChatSourceMessage } from './chat-source.js';
 import { executionCommand, type LocalPublishableBot, type MemberExecutionPayloads, type PublishLocalBotInput, type SharedHostStatus } from './execution.js';
@@ -53,15 +54,16 @@ export interface ServiceList { published: PublishedService[]; entered: ServiceVi
 
 /** `teamsTransport` for `/v1/services`: every action is `services(command)`. */
 export function servicesTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
-  return async <T>(command: ServiceCommand): Promise<T> => {
+  return <T>(command: ServiceCommand): Promise<T> => requestDeadline(async active => {
     const credential = await token();
+    active.throwIfAborted();
     const response = await fetcher(`${base}/v1/services`, { method: 'POST',
       headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(command), cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(20000) });
+      body: JSON.stringify(command), cache: 'no-store', redirect: 'error', signal: active });
     const value = await response.json();
     if (!response.ok) throw new TeamsApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status);
     return value as T;
-  };
+  });
 }
 
 const fail = (code: string): never => { throw new Error(code); };
@@ -71,78 +73,153 @@ const stamp = (value: unknown) => {
   const at = typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isSafeInteger(at) && at >= 0 ? { toMillis: () => at } : fail('INVALID_SOURCE_TIME');
 };
-interface Session { after: number; lastSeq: number; messages: Map<string, ChatSourceMessage>; sequence: string[]; changed: Array<{ messageId: string; edit: boolean }> }
+type Watermark = Pick<ChatReadResult, 'lastSeq' | 'lastChangeSeq'>;
+type HistoryWindow = Watermark & { rows: ChatSourceMessage[]; bytes: number };
 
-/**
- * Reads a service session's messages for the Bot that answers in it, with the same requests and the same checks as the
- * Team reader (`createChatSourceReader`), but through the API: a service's records cannot be read directly. `request.teamId`
- * is the service's id. A session is followed by its change log from the start and kept in memory, so a later read asks
- * only for what changed since.
- */
-export function createServiceChatReader(call: (command: Record<string, unknown>) => Promise<unknown>, sessionLimit = 32) {
-  const sessions = new Map<string, Session>(), queues = new Map<string, Promise<unknown>>();
-  async function follow(request: ChatReadRequest, key: string): Promise<Session & { lastChangeSeq: number }> {
-    const session: Session = sessions.get(key) ?? { after: 0, lastSeq: 0, messages: new Map(), sequence: [], changed: [] };
-    for (;;) {
-      const page = await call({ action: 'sync', serviceId: request.teamId, generation: request.generation, conversationId: request.conversationId, after: session.after }) as
-        { conversation?: { lastSeq?: unknown; lastChangeSeq?: unknown }; changes?: unknown; messages?: unknown; hasMore?: unknown };
-      const lastSeq = page?.conversation?.lastSeq, lastChangeSeq = page?.conversation?.lastChangeSeq;
-      if (!counter(lastSeq) || !counter(lastChangeSeq) || !Array.isArray(page.changes) || !Array.isArray(page.messages) || page.changes.length > 100) return fail('INVALID_DATA');
-      const sent = new Map<string, Record<string, unknown>>();
-      for (const item of page.messages as Array<Record<string, unknown> | null>) { if (!item || typeof item.id !== 'string') return fail('INVALID_DATA'); sent.set(item.id, item); }
-      for (const [index, change] of (page.changes as Array<{ seq?: unknown; messageId?: unknown } | null>).entries()) {
-        if (change?.seq !== session.after + index + 1 || typeof change.messageId !== 'string') return fail('CHANGE_GAP');
-        const data = sent.get(change.messageId); if (!data) return fail('MESSAGE_GAP');
-        const { id: _id, editedAt, createdAt, ...rest } = data;
-        const message = chatSourceMessage(change.messageId, { ...rest, createdAt: stamp(createdAt), ...(editedAt == null ? {} : { editedAt: stamp(editedAt) }) });
-        const previous = session.messages.get(change.messageId);
-        if ((previous?.seq ?? session.sequence.length + 1) !== message.seq) return fail('MESSAGE_GAP');
-        if (!previous) session.sequence.push(change.messageId);
-        session.messages.set(change.messageId, message);
-        session.changed.push({ messageId: change.messageId, edit: previous !== undefined });
-      }
-      session.after += page.changes.length; session.lastSeq = lastSeq;
-      if (session.after > lastChangeSeq || (!page.changes.length && session.after !== lastChangeSeq)) return fail('CHANGE_GAP');
-      if (session.after === lastChangeSeq) {
-        sessions.delete(key); sessions.set(key, session);
-        for (const oldest of sessions.keys()) { if (sessions.size <= sessionLimit) break; sessions.delete(oldest); }
-        return { ...session, lastChangeSeq };
-      }
-    }
+function readWatermark(data?: Partial<Watermark>): Watermark {
+  if (!counter(data?.lastSeq) || !counter(data?.lastChangeSeq) || data.lastSeq > data.lastChangeSeq) return fail('INVALID_DATA');
+  return { lastSeq: data.lastSeq, lastChangeSeq: data.lastChangeSeq };
+}
+
+function sourceRow(data: Record<string, unknown>, mark: Watermark): ChatSourceMessage {
+  if (!data || typeof data.id !== 'string') return fail('INVALID_DATA');
+  const { id, editedAt, createdAt, ...rest } = data;
+  const row = chatSourceMessage(id, { ...rest, createdAt: stamp(createdAt), ...(editedAt == null ? {} : { editedAt: stamp(editedAt) }) });
+  if (row.seq > mark.lastSeq || row.changeSeq > mark.lastChangeSeq || row.changeSeq < row.seq) return fail('MESSAGE_GAP');
+  return row;
+}
+
+/** An append cannot affect an older page. An edit or recall can, so never
+ * mix pages from opposite sides of that change. */
+function sameHistory(mark: Watermark, next: Watermark) {
+  return next.lastSeq >= mark.lastSeq && next.lastSeq - mark.lastSeq === next.lastChangeSeq - mark.lastChangeSeq;
+}
+
+const changedDuringRead = new Error('HISTORY_CHANGED');
+
+/** Read only the requested slice through the service API. A fresh server
+ * response authorizes every read before any previous page may be used. */
+export function createServiceChatReader(call: (command: Record<string, unknown>) => Promise<unknown>, sessionLimit = 32, byteLimit = 4 * 1024 * 1024) {
+  const windows = new Map<string, HistoryWindow>();
+  const queues = new Map<string, Promise<unknown>>();
+  let bytes = 0;
+  function forget(key: string) {
+    bytes -= windows.get(key)?.bytes ?? 0;
+    windows.delete(key);
   }
+  function remember(key: string, mark: Watermark, rows: ChatSourceMessage[]) {
+    if (!rows.length || sessionLimit < 1 || byteLimit < 1) return;
+    // At most four history pages per session, even for a large archive read.
+    const window = rows.slice(-200);
+    const size = new TextEncoder().encode(JSON.stringify(window)).byteLength;
+    if (size > byteLimit) return;
+    forget(key);
+    while (windows.size && (windows.size >= sessionLimit || bytes + size > byteLimit)) forget(windows.keys().next().value!);
+    windows.set(key, { ...mark, rows: window, bytes: size });
+    bytes += size;
+  }
+
   async function perform(request: ChatReadRequest, key: string): Promise<ChatReadResult> {
-    // A read that stopped half way leaves nothing behind: the next one follows the session from its start.
-    const session = await follow(request, key).catch((error: unknown) => { sessions.delete(key); throw error; });
-    const interval = (from: number, to: number) => session.sequence.slice(from, to).map(id => session.messages.get(id)!);
-    let messages: ChatSourceMessage[] = [], hasMore = false;
+    const scope = { serviceId: request.teamId, generation: request.generation, conversationId: request.conversationId };
+    let mark: Watermark | undefined;
     if (request.mode === 'changes') {
-      const end = request.throughChangeSeq ?? session.lastChangeSeq;
-      if (!counter(end) || request.afterChangeSeq > end || end > session.lastChangeSeq || request.throughMessageSeq > session.lastSeq) fail('INVALID_READ_CURSOR');
-      hasMore = end < session.lastChangeSeq;
-      const ids = new Set(session.changed.slice(request.afterChangeSeq, end)
-        .filter(change => !request.editsOnly || change.edit).map(change => change.messageId));
-      messages = [...ids].map(id => session.messages.get(id)!).filter(message => message.seq <= request.throughMessageSeq)
-        .sort((a,b) => a.seq-b.seq);
-    } else if (request.mode === 'byId') {
-      const found = session.messages.get(request.messageId); if (found) messages = [found];
-    } else if (request.mode === 'before') {
-      const size = request.limit ?? 200, end = Math.min(session.lastSeq, request.beforeSeq - 1);
-      hasMore = end > size; messages = interval(Math.max(0, end-size), end);
-    } else {
-      const to = request.mode === 'recent' ? request.throughSeq : request.toSeqInclusive;
-      const from = request.mode === 'recent' ? Math.max(0, to - 200) : request.fromSeqExclusive;
-      if (to > session.lastSeq || to <= from) fail('INVALID_READ_CURSOR');
-      messages = interval(from, to);
-      if (messages.length !== to - from || messages.some((message, index) => message.seq !== from + index + 1)) fail('MESSAGE_GAP');
-      hasMore = from > 0;
+      let after = request.afterChangeSeq;
+      const requested = request.throughChangeSeq;
+      if (!counter(after) || !counter(request.throughMessageSeq) || (requested !== undefined && (!counter(requested) || requested < after))) return fail('INVALID_READ_CURSOR');
+      const messages = new Map<string, ChatSourceMessage>();
+      for (;;) {
+        const limit = Math.min(100, Math.max(1, (requested ?? mark?.lastChangeSeq ?? Infinity) - after));
+        const page = await call({ ...scope, action: 'sync', after, limit }) as {
+          conversation?: Watermark; changes?: { seq: number; messageId: string; operation?: string }[]; messages?: Record<string, unknown>[];
+        };
+        const current = readWatermark(page?.conversation);
+        mark ??= current;
+        if (!sameHistory(mark, current)) throw changedDuringRead;
+        const end = requested ?? mark.lastChangeSeq;
+        if (after > end || end > mark.lastChangeSeq || request.throughMessageSeq > mark.lastSeq) return fail('INVALID_READ_CURSOR');
+        if (!Array.isArray(page.changes) || !Array.isArray(page.messages) || page.messages.length > limit) return fail('INVALID_DATA');
+        if (page.changes.length !== Math.min(limit, current.lastChangeSeq - after)) return fail('CHANGE_GAP');
+        const sent = new Map(page.messages.map(data => {
+          const row = sourceRow(data, current);
+          return [row.messageId, row];
+        }));
+        for (const change of page.changes) {
+          if (change?.seq !== ++after || typeof change.messageId !== 'string') return fail('CHANGE_GAP');
+          const message = sent.get(change.messageId);
+          if (!message || message.changeSeq < change.seq) return fail('MESSAGE_GAP');
+          if (request.editsOnly && !['create', 'edit', 'recall'].includes(change.operation ?? '')) return fail('INVALID_DATA');
+          if (change.seq <= end && (!request.editsOnly || change.operation !== 'create') && message.seq <= request.throughMessageSeq) {
+            messages.set(change.messageId, message);
+          }
+        }
+        if (after >= end) return { ...mark, messages: [...messages.values()].sort((a, b) => a.seq - b.seq), hasMore: end < mark.lastChangeSeq };
+      }
     }
-    return { messages, lastSeq: session.lastSeq, lastChangeSeq: session.lastChangeSeq, hasMore };
+
+    const through = request.mode === 'recent' ? request.throughSeq : request.mode === 'range' ? request.toSeqInclusive
+      : request.mode === 'before' ? request.beforeSeq - 1 : undefined;
+    if ((through !== undefined && (!counter(through) || (!through && request.mode !== 'before')))
+        || (request.mode === 'range' && (!counter(request.fromSeqExclusive) || request.fromSeqExclusive >= request.toSeqInclusive))
+        || (request.mode === 'before' && request.limit !== undefined && (!counter(request.limit) || !request.limit || request.limit > 200))) return fail('INVALID_READ_CURSOR');
+    let before = through === undefined || through === Number.MAX_SAFE_INTEGER ? undefined : through + 1;
+    const reverse: ChatSourceMessage[] = [];
+    const seen = new Set<string>();
+    for (;;) {
+      const page = await call({ ...scope, action: 'history', ...(before === undefined ? {} : { before }) }) as
+        Watermark & { messages?: Record<string, unknown>[]; next?: number | null };
+      const current = readWatermark(page);
+      mark ??= current;
+      if (!sameHistory(mark, current)) throw changedDuringRead;
+      if ((request.mode === 'recent' || request.mode === 'range') && through! > mark.lastSeq) return fail('INVALID_READ_CURSOR');
+      const end = Math.min(mark.lastSeq, (before ?? Infinity) - 1);
+      const from = request.mode === 'range' ? request.fromSeqExclusive : request.mode === 'byId' ? 0 :
+        Math.max(0, Math.min(through!, mark.lastSeq) - (request.mode === 'before' ? request.limit ?? 200 : 200));
+      if (!Array.isArray(page.messages) || page.messages.length !== Math.min(50, end)) return fail('MESSAGE_GAP');
+      const first = end - page.messages.length + 1;
+      if (page.next !== (first > 1 ? first : null)) return fail('MESSAGE_GAP');
+      const rows = page.messages.map((data, index) => {
+        const row = sourceRow(data, current);
+        if (row.seq !== first + index) return fail('MESSAGE_GAP');
+        return row;
+      });
+      if (request.mode === 'byId') {
+        const found = rows.find(row => row.messageId === request.messageId);
+        if (found || !page.next) return { ...mark, messages: found ? [found] : [], hasMore: false };
+      } else {
+        for (let i = rows.length - 1; i >= 0 && rows[i]!.seq > from; --i) {
+          const row = rows[i]!;
+          if (seen.has(row.messageId)) return fail('MESSAGE_GAP');
+          seen.add(row.messageId);
+          reverse.push(row);
+        }
+        // A matching watermark proves the cached rows have not changed.
+        const cached = windows.get(key);
+        if (first > from + 1 && cached && cached.lastChangeSeq === mark.lastChangeSeq && cached.lastSeq === mark.lastSeq
+            && cached.rows[0]!.seq <= from + 1 && cached.rows.at(-1)!.seq >= first - 1) {
+          for (let seq = first - 1; seq > from; --seq) reverse.push(cached.rows[seq - cached.rows[0]!.seq]!);
+        }
+        if (reverse.length === Math.min(mark.lastSeq, through!) - from) {
+          const messages = reverse.reverse();
+          remember(key, mark, messages);
+          return { ...mark, messages, hasMore: from > 0 };
+        }
+      }
+      if (!page.next) return fail('MESSAGE_GAP');
+      before = page.next;
+    }
   }
+
   return {
-    /** One read of a session at a time: each builds on what the one before it followed. */
     read(request: ChatReadRequest): Promise<ChatReadResult> {
       const key = JSON.stringify([request.teamId, request.generation, request.conversationId]);
-      const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(() => perform(request, key));
+      const next = (queues.get(key) ?? Promise.resolve()).catch(() => undefined).then(async () => {
+        try { return await perform(request, key); }
+        catch (error) {
+          forget(key);
+          if (error === changedDuringRead) return perform(request, key);
+          throw error;
+        }
+      });
       queues.set(key, next);
       void next.catch(() => undefined).finally(() => { if (queues.get(key) === next) queues.delete(key); });
       return next;
@@ -216,7 +293,7 @@ export async function finishHostedPublication(api: HostedServicesApi, draft: Hos
   if (published.sharedBotId !== create.sharedBotId || published.revision < 1) throw new Error('INVALID_DATA');
 }
 /** The caller's actions in a service's scope; the service refuses every other one. */
-export const SERVICE_READ_ACTIONS = ['list', 'sync', 'history', 'read'] as const;
+export const SERVICE_READ_ACTIONS = ['list', 'sync', 'history', 'noticeMessage', 'read'] as const;
 export const SERVICE_TASK_ACTIONS = ['createConversation', 'submit', 'answerWait', 'decideWait', 'cancelTask', 'getTask', 'listTasks', 'readArtifact'] as const;
 /** Whether a value is a command a caller may send in a service's scope. Hosts check this before sending what a page asked for. */
 export function isServiceMessageCommand(value: unknown): value is Record<string, unknown> & { serviceId: string; generation: number; action: string } {

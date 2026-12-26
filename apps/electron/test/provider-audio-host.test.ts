@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import type { ProviderAccountLaunch } from '../src/main/provider-accounts';
 import assert from 'node:assert/strict';
+import { audioAccountIssue, audioAccountMessages } from '../src/shared/audioAccountIssue';
 import { after, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -23,6 +24,7 @@ function host(respond: (request: any) => unknown, accounts?: ProviderAccountLaun
   const credentials: string[] = [];
   let kills = 0;
   const service = new ProviderAudioHost({
+    realtimeSupported: () => realtime,
     resolveProviderAccounts: async () => accounts ?? { providerAccountHome: '/mock/home', providerAccounts: { storeScope: 'mock', configRevision: 0, accounts: [], health: [] }, providerAccountCredentials: {} },
     isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp',
     session: () => ({ sessionId: 'session', profileId: 'named-profile', accountScope: 'account' }),
@@ -36,7 +38,7 @@ function host(respond: (request: any) => unknown, accounts?: ProviderAccountLaun
       child.kill = () => { kills++; child.emit('close', 0); };
       child.stdin.on('data', (bytes: Buffer) => {
         const request = JSON.parse(bytes.toString());
-        assert.ok(Object.keys(request).every((key) => ['profilesJson', 'credentials', 'region', 'kind', 'request', 'audioBase64', 'mimeType', 'text'].includes(key)), 'must match strict Rust envelope');
+        assert.ok(Object.keys(request).every((key) => ['profilesJson', 'credentials', 'region', 'kind', 'request', 'audioBase64', 'mimeType', 'text', 'expectedVoice'].includes(key)), 'must match strict Rust envelope');
         requests.push(request);
         queueMicrotask(async () => { child.stdout.write(JSON.stringify(await respond(request))); child.emit('close', 0); });
       });
@@ -55,23 +57,62 @@ test('provider audio uses exact session profile and sends credentials only on ho
   assert.deepEqual(credentials, []);
   assert.equal(requests[0].request.session.profileId, 'named-profile');
   assert.equal('providerKeys' in requests[0], false);
-  assert.equal('providerKeys' in requests[1], false);
-  assert.equal(requests[1].request.cloud.binding, 'follow_session');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].kind, 'synthesize');
+  assert.equal(requests[0].request.cloud.binding, 'follow_session');
 });
 
-test('unsupported provider operation fails before credentials and dispatch without local fallback', async () => {
-  const { service, requests, credentials } = host(() => ({ ...capability, supported: false, readiness: 'unsupported' }));
+test('bridge rejects unsupported provider operation without local fallback', async () => {
+  const { service, requests, credentials } = host(() => ({ error: { kind: 'unsupported', message: 'Unsupported' } }));
   const config = audioConfigurationDefaults(); config.recognition.source = 'provider';
   const result = await service.execute('recognition', config, { audioBase64: 'AAAA', mimeType: 'audio/wav' }, undefined, new AbortController().signal);
   assert.equal(result.type, 'failed'); assert.equal(requests.length, 1); assert.deepEqual(credentials, []);
 });
 
 test('a provider voice from another profile fails before provider dispatch', async () => {
-  const { service, requests } = host(() => capability);
+  const { service, requests } = host(request => {
+    assert.deepEqual(request.expectedVoice, { profileId: 'another-profile', modelId: 'tts' });
+    return { error: { kind: 'invalid_request', message: 'Voice mismatch' } };
+  });
   const config = audioConfigurationDefaults(); config.speech.source = 'provider'; config.speech.voice = { source: 'provider', id: 'alloy', profileId: 'another-profile', modelId: 'tts' };
   const result = await service.execute('speech', config, { text: 'hello' }, undefined, new AbortController().signal);
   assert.equal(result.type, 'failed'); if (result.type === 'failed') assert.equal(result.error.kind, 'invalid_request');
   assert.equal(requests.length, 1);
+});
+
+test('provider preflight checks active quota blocks each time and never uploads while blocked', async () => {
+  let blocked = true;
+  const { service, requests } = host(request => request.kind === 'capabilities'
+    ? { ...capability, ...(blocked ? { accountIssue: 'quota_exhausted' } : {}) }
+    : { error: { kind: 'unavailable', reasonCode: 'quota_exhausted', message: 'Account unavailable' } });
+  const config = audioConfigurationDefaults(); config.recognition.source = 'provider';
+  const session = { sessionId: 's', profileId: 'named-profile', accountScope: 'owner' };
+  const probe = await service.probeOperation('recognition', config, session);
+  assert.equal(probe?.capability.readiness, 'unreachable');
+  assert.equal(probe?.reason, audioAccountMessages.quota_exhausted);
+  const result = await service.execute('recognition', config, { audioBase64: 'AAAA', mimeType: 'audio/wav' }, session, new AbortController().signal);
+  assert.deepEqual(result, { type: 'failed', error: { kind: 'unavailable', message: audioAccountMessages.quota_exhausted } });
+  assert.equal(requests[0].audioBase64, undefined);
+  assert.deepEqual(requests.map(item => item.kind), ['capabilities', 'transcribe']);
+  blocked = false;
+  assert.equal((await service.probeOperation('recognition', config, session))?.capability.readiness, 'ready');
+});
+
+test('fresh provider and aggregate account errors retain their safe reason without retrying', async () => {
+  for (const [expected, error] of [
+    ['quota_exhausted', { kind: 'provider_error', reasonCode: 'quota_exhausted' }],
+    ['rate_limited', { kind: 'provider_error', reasonCode: 'rate_limited' }],
+    ['needs_auth', { kind: 'provider_error', reasonCode: 'needs_auth' }],
+    ['access_denied', { kind: 'provider_error', reasonCode: 'access_denied' }],
+    ['quota_exhausted', { kind: 'all_accounts_unavailable', accounts: [{ reasonCode: 'quota_exhausted' }] }],
+    ['accounts_unavailable', { kind: 'all_accounts_unavailable', accounts: [{ reasonCode: 'quota_exhausted' }, { reasonCode: 'needs_auth' }] }],
+  ] as const) {
+    const { service, requests } = host(request => request.kind === 'capabilities' ? capability : { error: { ...error, message: 'private-canary' } });
+    const config = audioConfigurationDefaults(); config.recognition.source = 'provider';
+    const result = await service.execute('recognition', config, { audioBase64: 'AAAA', mimeType: 'audio/wav' }, undefined, new AbortController().signal);
+    assert.deepEqual(result, { type: 'failed', error: { kind: 'unavailable', message: audioAccountMessages[expected] } });
+    assert.deepEqual(requests.map(request => request.kind), ['transcribe']);
+  }
 });
 
 test('credential presence alone does not turn a rejected capability into ready', async () => {
@@ -92,11 +133,11 @@ test('usage and actual route preserve the provider-resolved model and account in
 
 test('a ready native endpoint keeps a null model and profile-scoped voice without inventing an ID', async () => {
   const nativeCapability = { ...capability, modelId: null, models: [{ id: null, voices: [{ id: 'native-voice', label: 'Native voice' }] }] };
-  const { service, requests } = host((request) => request.kind === 'capabilities' ? nativeCapability : { pcmBase64: 'AAA=', sampleRateHz: 24_000, usage: { characters: 1 }, usageContext: { operationId: 'native-operation', profileId: 'named-profile', providerId: 'xai', modelId: '', accountScope: 'native-account' } });
+  const { service, requests } = host((request) => request.kind === 'preview' ? nativeCapability : { pcmBase64: 'AAA=', sampleRateHz: 24_000, usage: { characters: 1 }, usageContext: { operationId: 'native-operation', profileId: 'named-profile', providerId: 'xai', modelId: '', accountScope: 'native-account' } });
   const config = audioConfigurationDefaults(); config.speech.source = 'provider'; config.speech.voice = { source: 'provider', profileId: 'named-profile', modelId: null, id: 'native-voice' };
   const routes: unknown[] = [];
   const result = await service.execute('speech', config, { text: 'a', onResolvedRoute: (route) => routes.push(route) }, undefined, new AbortController().signal);
-  assert.equal(result.type, 'synthesized'); assert.equal(requests[1].request.cloud.modelId, null); assert.equal(requests[1].request.voice, 'native-voice');
+  assert.equal(result.type, 'synthesized'); assert.equal(requests[0].request.cloud.modelId, null); assert.equal(requests[0].request.voice, 'native-voice');
   assert.equal((routes[0] as { modelId: unknown }).modelId, null);
   const snapshot = await service.capabilities(config);
   assert.deepEqual(snapshot.providerCatalog?.find((entry) => entry.kind === 'speech')?.models, nativeCapability.models);
@@ -112,7 +153,7 @@ test('audio forwards the canonical account envelope and contains only account au
   const config = audioConfigurationDefaults(); config.speech.source = 'provider';
   const result = await service.execute('speech', config, { text: 'hello' }, { sessionId: 'session', profileId: 'openai', accountScope: `account:${id}` }, new AbortController().signal);
   assert.equal(result.type, 'synthesized');
-  assert.ok(requests.length >= 2);
+  assert.equal(requests.length, 1);
   for (const request of requests) {
     assert.equal('providerKeys' in request, false);
     assert.equal(request.credentials.provider_account_home, '/canonical/host');
@@ -153,7 +194,7 @@ test('aborting a provider probe releases the caller even if the account prompt i
   const probe = service.probeOperation('recognition', audioConfigurationDefaults(), { sessionId: 's', profileId: 'p' }, controller.signal);
   controller.abort();
   await assert.rejects(probe, /cancelled/);
-  assert.equal(received, controller.signal);
+  assert.equal(received?.aborted, true);
 });
 
 test('recognition passes the selected audio model duration to the native recorder', async () => {

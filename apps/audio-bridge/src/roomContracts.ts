@@ -38,6 +38,13 @@ export interface RoomHost extends Authority {
   bots(): CallCandidate['bot'][];
   addressees(): Array<{ sharedBotId: string; name: string }>;
   mayBid(bot: string, speaker: Member, signal: AbortSignal, audience: readonly Member[]): Promise<boolean>;
+  /** One committed read per utterance. Each winner still needs an independent permit. */
+  mayBidMany?(
+    bots: readonly string[],
+    speaker: Member,
+    signal: AbortSignal,
+    audience: readonly Member[],
+  ): Promise<ReadonlySet<string>>;
   candidate(
     id: string,
     speaker: Member,

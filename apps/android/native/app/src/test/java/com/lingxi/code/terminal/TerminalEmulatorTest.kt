@@ -80,6 +80,34 @@ class TerminalEmulatorTest {
     }
 
     @Test
+    fun viewportAndCursorFollowHistoryAlternateScreenAndVisibilityMode() {
+        val terminal = TerminalEmulator(columns = 12, rows = 3)
+        repeat(2010) { terminal.feed("row$it\r\n".toByteArray()) }
+        assertEquals(2000, terminal.primaryBuffer.scrollback.size)
+        assertTrue(terminal.cursorInViewport)
+        terminal.scrollOffset = Int.MAX_VALUE
+        assertFalse(terminal.cursorInViewport)
+        assertEquals("row8", terminal.visibleLines().first().asString().trimEnd())
+        terminal.scrollOffset = 1
+        terminal.setSelection(0, 0, 10, 2)
+        assertEquals("row2007\nrow2008\nrow2009", terminal.selectedText())
+        terminal.feed("\u001b[?1049h".toByteArray())
+        assertTrue(terminal.cursorInViewport)
+        assertTrue(terminal.visibleLines().first().asString().isBlank())
+        terminal.feed("\u001b[?1049l".toByteArray())
+        assertFalse(terminal.cursorInViewport)
+        terminal.scrollOffset = 0
+        assertTrue(terminal.cursorInViewport)
+        terminal.feed("\u001b[?25l".toByteArray())
+        assertFalse(terminal.cursorInViewport)
+        terminal.feed("\u001b[?25h".toByteArray())
+        assertTrue(terminal.cursorInViewport)
+        terminal.scrollOffset = 3
+        terminal.feed("\u001b[3Jnew\r\nline\r\nnext\r\nlast".toByteArray())
+        assertTrue(terminal.cursorInViewport)
+    }
+
+    @Test
     fun alternateScreenRestoresPrimaryContent() {
         val terminal = TerminalEmulator(columns = 6, rows = 2)
         terminal.feed("main".toByteArray())

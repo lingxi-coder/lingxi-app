@@ -1,4 +1,4 @@
-import { PAIR_CONVERSATION_ID, PAIR_PREFIX } from './teams.mjs';
+import { PAIR_CONVERSATION_ID, PAIR_PREFIX } from './team-paths.mjs';
 
 const whole = value => Number.isSafeInteger(value) && value >= 0;
 // Only a pair team's own chat is mirrored. The team id space is reserved, so this is a cheap first filter; the team's kind decides.

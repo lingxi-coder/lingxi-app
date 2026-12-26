@@ -30,14 +30,39 @@ on:
       - 'packaging/**'
   workflow_dispatch:
 
-concurrency:
-  group: desktop-packages-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    outputs:
+      mobile_only: ${{ steps.diff.outputs.mobile_only }}
+    steps:
+      - uses: actions/checkout@v4
+        id: checkout
+        if: github.event_name != 'workflow_dispatch'
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - id: diff
+        env:
+          CHECKOUT: ${{ steps.checkout.outcome }}
+        run: |
+          mobile_only=false
+          if [ "$CHECKOUT" = success ] && python3 scripts/ci/classify_desktop_changes.py; then
+            mobile_only=true
+          fi
+          echo "mobile_only=$mobile_only" >> "$GITHUB_OUTPUT"
+
   package:
+    needs: classify
+    if: &desktop-required ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.classify.result != 'success' || needs.classify.outputs.mobile_only != 'true') }}
     name: ${{ matrix.platform }}-${{ matrix.arch }}
-    strategy:
+    # A mobile-only main push must not cancel the last real package build.
+    concurrency:
+      group: desktop-packages-${{ github.workflow }}-${{ github.ref }}-${{ matrix.platform }}-${{ matrix.arch }}
+      cancel-in-progress: true
+    strategy: &desktop-targets
       fail-fast: false
       matrix:
         include:
@@ -82,33 +107,33 @@ jobs:
         run: rustup component list --installed --toolchain 1.95.0
 
       - name: Restore the pinned Linux GStreamer runtime SDK cache
+        id: gstreamer-sdk-cache
         if: matrix.platform == 'linux'
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/gstreamer-sdk/linux-source
           key: gstreamer-linux-jammy-${{ hashFiles('scripts/ci/gstreamer-sdk-lock.json', 'scripts/ci/build_gstreamer_linux.py', 'scripts/ci/gstreamer_sdk.py', 'scripts/ci/gstreamer-linux-meson-requirements.txt') }}
 
-      - name: Install Linux GStreamer source-build dependencies
+      - name: Install Linux GStreamer link dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             build-essential \
-            bison \
-            flex \
             libglib2.0-dev \
             libopus-dev \
             libvpx-dev \
-            ninja-build \
             pkg-config
 
       - name: Install pinned Meson for the GStreamer 1.28.8 source build
-        if: matrix.platform == 'linux'
-        run: python3 -m pip install --no-deps --require-hashes -r scripts/ci/gstreamer-linux-meson-requirements.txt
+        if: matrix.platform == 'linux' && steps.gstreamer-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y bison flex ninja-build
+          python3 -m pip install --no-deps --require-hashes -r scripts/ci/gstreamer-linux-meson-requirements.txt
 
       - name: Build the pinned upstream Linux GStreamer SDK
         if: matrix.platform == 'linux'
-        run: python3 scripts/ci/build_gstreamer_linux.py --root "$RUNNER_TEMP/gstreamer-sdk/linux-source"
+        run: python3 scripts/ci/build_gstreamer_linux.py --root "$RUNNER_TEMP/gstreamer-sdk/linux-source" ${{ steps.gstreamer-sdk-cache.outputs.cache-hit == 'true' && '--require-cached' || '' }}
 
       - name: Stage the Linux GStreamer package SDK
         if: matrix.platform == 'linux'
@@ -152,6 +177,18 @@ jobs:
             printf 'CFLAGS=%s\nCXXFLAGS=%s\n' "$CFLAGS" "$CXXFLAGS" >> "$GITHUB_ENV"
           fi
           printf 'RUSTFLAGS=%s\n' "$rustflags" >> "$GITHUB_ENV"
+
+      # Cache third-party artifacts only. The native SDK and remapping flags
+      # must be in place before computing the build environment key.
+      - name: Restore native Desktop Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/ci/gstreamer-sdk-lock.json', 'scripts/ci/build_gstreamer_linux.py', 'scripts/ci/gstreamer_sdk.py', 'scripts/ci/gstreamer-linux-meson-requirements.txt', 'apps/electron/scripts/native-path-remapping.sh') }}
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST LINGXI_GSTREAMER PKG_CONFIG
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
 
       - name: Install shared SDK
         working-directory: packages/bridge-client
@@ -214,17 +251,16 @@ jobs:
           node --input-type=module -e "import { bridgeClientFingerprint } from '../../apps/electron/scripts/package-support.mjs'; console.log('fingerprint=' + bridgeClientFingerprint())" >> "$GITHUB_OUTPUT"
           npm test
 
+      - name: Cache the pinned macOS ripgrep archive
+        if: matrix.platform == 'darwin'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/test-search/ripgrep.tar.gz
+          key: ripgrep-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/ci/install_macos_ripgrep.sh') }}
       - name: Install macOS test search tool
         if: matrix.platform == 'darwin'
         timeout-minutes: 10
-        shell: bash
-        run: |
-          # Homebrew can rebuild OpenSSL from source on the Intel runner.
-          tools="$RUNNER_TEMP/test-search"
-          cargo install --locked --version 14.1.1 ripgrep --root "$tools" --jobs 3
-          echo "$tools/bin" >> "$GITHUB_PATH"
-          export PATH="$tools/bin:$PATH"
-          rg --version
+        run: bash scripts/ci/install_macos_ripgrep.sh "${{ matrix.arch }}"
 
       - name: Install Windows test search tool
         if: matrix.platform == 'win32'
@@ -305,7 +341,23 @@ jobs:
             apps/electron/dist/${{ matrix.platform }}-${{ matrix.arch }}.*
             apps/electron/dist/${{ matrix.platform }}-${{ matrix.arch }}.build-metadata.json
 
+  # Publish the same per-platform check names for branch protection without
+  # allocating native build runners or invoking packaging on exempt diffs.
+  mobile-checks:
+    needs: classify
+    if: ${{ github.event_name != 'workflow_dispatch' && needs.classify.outputs.mobile_only == 'true' }}
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    strategy: *desktop-targets
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Desktop packaging skipped for verified mobile UI changes."
+
   signed-credential-broker:
+    needs: classify
+    if: *desktop-required
+    concurrency:
+      group: desktop-packages-${{ github.workflow }}-${{ github.ref }}-broker
+      cancel-in-progress: true
     name: signed-development-credential-broker
     runs-on: macos-15
     timeout-minutes: 20

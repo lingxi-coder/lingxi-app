@@ -3,7 +3,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 use std::{collections::BTreeMap, io::Read, sync::Arc};
 
 #[derive(Deserialize)]
@@ -12,12 +12,20 @@ struct Envelope {
     profiles_json: Option<String>,
     region: Option<String>,
     /// Canonical private credential envelope; nested fields remain snake_case.
-    credentials: Value,
+    credentials: Box<RawValue>,
     kind: String,
     request: Value,
     audio_base64: Option<String>,
     mime_type: Option<String>,
     text: Option<String>,
+    expected_voice: Option<VoiceRoute>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct VoiceRoute {
+    profile_id: String,
+    model_id: Option<String>,
 }
 
 pub async fn run() -> anyhow::Result<()> {
@@ -30,7 +38,9 @@ pub async fn run() -> anyhow::Result<()> {
     let result = if input.len() as u64 > LIMIT {
         audio_provider::failure("invalid_request", "audio service request is too large").to_string()
     } else {
-        match serde_json::from_slice::<Envelope>(&input) {
+        let parsed = serde_json::from_slice::<Envelope>(&input);
+        drop(input);
+        match parsed {
             Ok(envelope) => execute(envelope).await,
             Err(_) => audio_provider::failure("invalid_request", "invalid audio service request")
                 .to_string(),
@@ -41,67 +51,77 @@ pub async fn run() -> anyhow::Result<()> {
 }
 
 async fn execute(envelope: Envelope) -> String {
-    let profiles = match envelope.profiles_json {
-        Some(profiles) => profiles,
-        None => {
-            let cfg = crate::boot::resolve_desktop_config(&crate::boot::BridgeArgs {
-                packaged_credential_stdin_only: true,
-                ..Default::default()
-            });
-            let cfg = match cfg {
-                Ok(cfg) => cfg,
-                Err(_) => {
-                    return audio_provider::failure(
-                        "unavailable",
-                        "audio provider settings are unavailable",
-                    )
-                    .to_string()
-                }
-            };
-            match serde_json::to_string(&cfg.provider_profiles.unwrap_or_default()) {
-                Ok(profiles) => profiles,
-                Err(_) => {
-                    return audio_provider::failure(
-                        "unavailable",
-                        "audio provider settings are unavailable",
-                    )
-                    .to_string()
-                }
-            }
-        }
+    let unavailable = || {
+        audio_provider::failure("unavailable", "audio provider settings are unavailable")
+            .to_string()
     };
-    let region = envelope.region.unwrap_or_else(|| {
-        let cfg = crate::boot::resolve_desktop_config(&crate::boot::BridgeArgs {
+    let mut profiles = envelope.profiles_json;
+    let mut region = envelope.region;
+    if profiles.is_none() || region.is_none() {
+        let Ok(cfg) = crate::boot::resolve_desktop_config(&crate::boot::BridgeArgs {
             packaged_credential_stdin_only: true,
             ..Default::default()
-        });
-        let cfg = match cfg {
-            Ok(cfg) => cfg,
-            Err(_) => {
-                return audio_provider::failure(
-                    "unavailable",
-                    "audio provider settings are unavailable",
-                )
-                .to_string()
-            }
+        }) else {
+            return unavailable();
         };
-        match harness_runtime::desktop::resolve_provider_region(
-            &cfg,
-            &crate::settings_bridge::empty_settings_source(),
-        ) {
-            Ok(llm_runtime::Region::ChinaMainland) => "china_mainland".into(),
-            Ok(llm_runtime::Region::International) => "international".into(),
-            Err(error) => settings_failure_json(&error),
+        if region.is_none() {
+            region = Some(
+                match harness_runtime::desktop::resolve_provider_region(
+                    &cfg,
+                    &crate::settings_bridge::empty_settings_source(),
+                ) {
+                    Ok(llm_runtime::Region::ChinaMainland) => "china_mainland".into(),
+                    Ok(llm_runtime::Region::International) => "international".into(),
+                    Err(error) => return settings_failure_json(&error),
+                },
+            );
         }
-    });
+        if profiles.is_none() {
+            profiles = serde_json::to_string(&cfg.provider_profiles.unwrap_or_default()).ok();
+        }
+    }
+    let (Some(profiles), Some(region)) = (profiles, region) else {
+        return unavailable();
+    };
     let host = account_host(&profiles, &region, envelope.credentials).await;
-    let host = match host {
+    let (host, accounts) = match host {
         Ok(host) => host,
         Err(error) => return audio_provider::failure("needs_configuration", &error).to_string(),
     };
+    // A settings refresh shares one directory and credential load. Business
+    // requests still get their own fresh account admission and route validation.
+    if envelope.kind == "preview_batch" {
+        let Some(requests) = envelope
+            .request
+            .as_array()
+            .filter(|items| (1..=3).contains(&items.len()))
+        else {
+            return audio_provider::failure("invalid_request", "invalid audio preview batch")
+                .to_string();
+        };
+        let mut previews = Vec::with_capacity(requests.len());
+        for request in requests {
+            // An isolated recording needs the concrete recipient before review.
+            let directory = (request["kind"] == "realtime").then_some(&accounts);
+            previews.push(host.capability_value(&request.to_string(), directory).await);
+        }
+        return Value::Array(previews).to_string();
+    }
     let request = envelope.request.to_string();
+    if matches!(envelope.kind.as_str(), "transcribe" | "synthesize") {
+        // Admission and dispatch use the same freshly loaded credentials. Never use
+        // preview readiness to authorize sending media to a service.
+        let capability = host.capability_value(&request, Some(&accounts)).await;
+        if let Err(error) = admit(&capability, envelope.expected_voice.as_ref()) {
+            return error.to_string();
+        }
+    }
     match envelope.kind.as_str() {
-        "capabilities" => host.capabilities(&request).await,
+        "preview" => host.capabilities(&request).await,
+        "capabilities" => {
+            host.capabilities_with_accounts(&request, Some(&accounts))
+                .await
+        }
         "transcribe" => {
             let Some(audio) = envelope.audio_base64 else {
                 return audio_provider::failure(
@@ -141,14 +161,58 @@ async fn execute(envelope: Envelope) -> String {
             .to_string(),
     }
 }
+fn admit(cap: &Value, voice: Option<&VoiceRoute>) -> Result<(), Value> {
+    if cap.get("error").is_some() {
+        return Err(cap.clone());
+    }
+    if let Some(reason) = cap["accountIssue"].as_str() {
+        let mut error = audio_provider::failure("unavailable", "audio account unavailable");
+        error["error"]["reasonCode"] = Value::from(reason);
+        return Err(error);
+    }
+    if cap["supported"] != true
+        || cap["readiness"] != "ready"
+        || cap["profileId"].as_str().is_none()
+    {
+        let kind = if cap["supported"] == false {
+            "unsupported"
+        } else {
+            "unavailable"
+        };
+        return Err(audio_provider::failure(
+            kind,
+            cap["reason"]
+                .as_str()
+                .unwrap_or("audio provider unavailable"),
+        ));
+    }
+    if let Some(voice) = voice {
+        if cap["profileId"].as_str() != Some(voice.profile_id.as_str())
+            || cap["modelId"].as_str() != voice.model_id.as_deref()
+        {
+            return Err(audio_provider::failure(
+                "invalid_request",
+                "The selected voice belongs to a different audio profile or model",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn account_host(
     profiles: &str,
     region: &str,
-    input: Value,
-) -> Result<audio_provider::AudioProviderHost, String> {
-    let bytes = serde_json::to_vec(&input).map_err(|_| "invalid private audio credentials")?;
-    let mut envelope = crate::boot::read_credential_envelope(&mut std::io::Cursor::new(bytes))
+    input: Box<RawValue>,
+) -> Result<
+    (
+        audio_provider::AudioProviderHost,
+        lingxi_core::host::provider_accounts::AccountSnapshot,
+    ),
+    String,
+> {
+    let mut envelope = crate::boot::parse_credential_envelope(input.get().as_bytes())
         .map_err(|_| "invalid private audio credentials")?;
+    drop(input);
     let snapshot = envelope
         .provider_accounts
         .ok_or("managed audio accounts are unavailable")?;
@@ -158,10 +222,9 @@ async fn account_host(
     if !home.is_absolute() {
         return Err("managed audio account storage is unavailable".into());
     }
-    let expected = snapshot.clone();
     let root = home.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::provider_accounts::validate_current_snapshot(&root, &expected)
+    let snapshot = tokio::task::spawn_blocking(move || {
+        crate::provider_accounts::validate_current_snapshot(&root, &snapshot).map(|()| snapshot)
     })
     .await
     .map_err(|_| "managed audio account storage is unavailable")?
@@ -221,6 +284,7 @@ async fn account_host(
             .with_account_version_root(home)
             .with_account_directory(pool.directory()),
     );
+    let accounts = pool.snapshot();
     let model = llm_runtime::ModelRuntime::from_config(assembled.client_config)
         .map_err(|_| "invalid managed audio provider configuration")?
         .with_credential_provider(source)
@@ -268,6 +332,36 @@ mod source_error_tests {
     }
 
     #[test]
+    fn embedded_credentials_obey_the_same_size_limit_as_stdin() {
+        let too_large = vec![b' '; crate::boot::MAX_STDIN_CREDENTIAL_BYTES + 1];
+        assert!(crate::boot::parse_credential_envelope(&too_large)
+            .unwrap_err()
+            .contains("byte limit"));
+    }
+
+    #[test]
+    fn media_admission_requires_ready_account_and_matching_voice() {
+        let mut cap = serde_json::json!({"profileId":"a", "modelId":"m", "supported":true, "readiness":"ready"});
+        assert!(super::admit(&cap, None).is_ok());
+        let voice = super::VoiceRoute {
+            profile_id: "a".into(),
+            model_id: Some("wrong".into()),
+        };
+        assert_eq!(
+            super::admit(&cap, Some(&voice)).unwrap_err()["error"]["kind"],
+            "invalid_request"
+        );
+        cap["accountIssue"] = serde_json::json!("quota_exhausted");
+        assert_eq!(
+            super::admit(&cap, None).unwrap_err()["error"]["reasonCode"],
+            "quota_exhausted"
+        );
+        cap["accountIssue"] = serde_json::Value::Null;
+        cap["readiness"] = serde_json::json!("needs_configuration");
+        assert!(super::admit(&cap, None).is_err());
+    }
+
+    #[test]
     fn audio_outer_envelope_preserves_canonical_private_nested_field_names() {
         let envelope: super::Envelope = serde_json::from_value(serde_json::json!({
             "profilesJson":"{}", "region":"international",
@@ -275,7 +369,8 @@ mod source_error_tests {
             "kind":"capabilities", "request":{}
         })).unwrap();
         assert_eq!(
-            envelope.credentials["provider_account_home"],
+            serde_json::from_str::<serde_json::Value>(envelope.credentials.get()).unwrap()
+                ["provider_account_home"],
             "/fixture-brand-home"
         );
     }

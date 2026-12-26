@@ -26,7 +26,7 @@ import { requireLocalApps } from '../../shared/releaseFeatures.js';
 
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, realpathSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { BotActivityScanner } from './activity.js';
 import { basename, isAbsolute, join, resolve } from 'node:path';
 
 import type { SessionRowDto } from '@lingxi/bridge-client';
@@ -141,6 +141,8 @@ export interface BotLocalApps {
 
 export interface BotServiceOptions {
   store: BotStore;
+  /** The Desktop host rebuilds sibling isolation in a dedicated worker. */
+  rebuildSettings?: (store: BotStore, except?: string) => Promise<string[]>;
   runtimes: BotRuntimes;
   catalogFor(configHome: string): BotCatalog;
   /** The routine scheduler; absent where nothing is scheduled. */
@@ -172,7 +174,6 @@ export interface BotServiceOptions {
   warn?: (message: string) => void;
 }
 
-const MAX_ACTIVITY_FILES = 500;
 const DEFAULT_RETRY_MS = 3000;
 const MAX_REMEMBERED_MISSES = 2000;
 
@@ -226,6 +227,7 @@ function realOrSame(path: string): string {
 }
 
 export class BotService {
+  private readonly activity = new BotActivityScanner();
   private readonly store: BotStore;
   private readonly catalogs = new Map<string, BotCatalog>();
   private readonly deleting = new Set<string>();
@@ -349,6 +351,16 @@ export class BotService {
   list(): BotRecord[] {
     this.assertAvailable();
     return this.store.list();
+  }
+
+  async listAfterRecovery(): Promise<BotRecord[]> {
+    this.assertAvailable();
+    return this.store.listAfterRecovery();
+  }
+
+  async getAfterRecovery(botId: string): Promise<BotRecord> {
+    this.assertAvailable();
+    return this.store.getAfterRecovery(botId);
   }
 
   get(botId: string): BotRecord {
@@ -509,12 +521,37 @@ export class BotService {
     this.syncSoon(botId);
   }
 
+  private settingsBatch?: Promise<void>;
+  private isolationVersion = 0;
+
+  /** Keep lookup and creation synchronous inside the admission gate. A second
+   * market receipt must see the first one's record after waiting for its batch. */
+  async commitCreation(commit: () => BotRecord): Promise<BotRecord> {
+    while (this.settingsBatch) await this.settingsBatch;
+    const record = commit();
+    await this.settingsBatch;
+    return record;
+  }
+
+  private refreshIsolation(except?: string): void {
+    this.isolationVersion++;
+    const rebuild = this.options.rebuildSettings;
+    if (!rebuild) return writeAllBotSettings(this.store, message => this.warn(message), except);
+    // Creation/deletion already committed. Surface a failed rebuild, retaining
+    // the synchronous per-Bot validation and rewrite on every engine launch.
+    this.settingsBatch = rebuild(this.store, except).then(warnings => {
+      for (const message of warnings) this.warn(message);
+    }).catch(error => this.warn(`Bot isolation settings were not updated: ${String(error)}`))
+      .finally(() => { this.settingsBatch = undefined; });
+  }
+
   create(input: BotCreateInput): BotRecord {
+    if (this.settingsBatch) throw new Error('Bot settings are being updated.');
     this.assertAvailable();
     if (input.scope?.localApps.length) requireLocalApps();
     const record = this.store.create(input, (draft) => { this.assertSandboxPossible(draft); this.writeSettings(draft); });
     // Every other Bot must now keep out of this one.
-    writeAllBotSettings(this.store, (message) => this.warn(message), record.bot_id);
+    this.refreshIsolation(record.bot_id);
     this.changed();
     return record;
   }
@@ -524,7 +561,7 @@ export class BotService {
     this.assertAvailable();
     if (input.scope?.localApps.length) requireLocalApps();
     const record = this.store.createFromMarket(input, origin, draft => { this.assertSandboxPossible(draft); prepare(draft); this.writeSettings(draft); });
-    writeAllBotSettings(this.store, message => this.warn(message), record.bot_id);
+    this.refreshIsolation(record.bot_id);
     this.changed();
     return record;
   }
@@ -567,6 +604,7 @@ export class BotService {
 
   /** Bind one more folder to a Bot. Its open chats are launched again, when they are not working, to be given it. */
   async addWorkspace(botId: string, input: BotWorkspaceInput): Promise<BotRecord> {
+    while (this.settingsBatch) await this.settingsBatch;
     this.assertAvailable();
     this.assertNotDeleting(botId);
     this.options.teamRevoking?.(botId);
@@ -626,7 +664,11 @@ export class BotService {
       if (this.openChatsOf(botId).some(chat => this.working(chat.sessionId))) throw new Error('BOT_UPGRADE_BUSY');
     };
     verify();
-    const record = await this.store.upgradeFromMarket(botId, expectedRevision, release, files, verify);
+    while (this.settingsBatch) await this.settingsBatch;
+    verify();
+    const upgrade = this.store.upgradeFromMarket(botId, expectedRevision, release, files, verify);
+    this.settingsBatch = upgrade.then(() => {}, () => {}).finally(() => { this.settingsBatch = undefined; });
+    const record = await upgrade;
     if (files.some(edit => edit.path.startsWith('home/skills/') && edit.before !== edit.after)) this.skillFilesChanged(botId);
     this.changed();
     return record;
@@ -657,6 +699,7 @@ export class BotService {
       try { await this.options.localApps?.revoke(botId); } catch (error) {
         this.warn(`Bot ${botId}: its Local Apps could not be taken back cleanly: ${error instanceof Error ? error.message : String(error)}`);
       }
+      while (this.settingsBatch) await this.settingsBatch;
       this.store.trash(botId);
       this.options.teamRevoking?.(botId);
       this.catalogs.delete(botId);
@@ -666,7 +709,8 @@ export class BotService {
       this.deleting.delete(botId);
     }
     // The others no longer need to keep out of it.
-    writeAllBotSettings(this.store, (message) => this.warn(message));
+    this.refreshIsolation();
+    await this.settingsBatch;
     try { this.options.deleted?.(botId); } catch (error) { this.warn(`a deleted Bot could not be forgotten: ${error instanceof Error ? error.message : String(error)}`); }
     this.changed();
   }
@@ -756,6 +800,8 @@ export class BotService {
 
   /** Every engine of this Bot inherited its bound directories, regardless of its working directory. */
   private async changeWorkspaceAccess(botId: string, revoked: boolean, removed: readonly BotWorkspace[], save: () => BotRecord): Promise<BotRecord> {
+    while (this.settingsBatch) await this.settingsBatch;
+    this.assertNotDeleting(botId);
     if (!revoked) {
       this.options.teamRevoking?.(botId);
       return save();
@@ -772,6 +818,7 @@ export class BotService {
         : this.options.runtimes.get?.(chat.sessionId)?.stop()));
       const failed = stopped.find(result => result.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
+      while (this.settingsBatch) await this.settingsBatch;
       return save();
     } finally {
       this.changingWorkspaceAccess.delete(botId);
@@ -1062,30 +1109,7 @@ export class BotService {
     this.assertAvailable();
     const projects = join(this.store.homeDir(botId), 'projects');
     const workspace = this.store.workspaceDir(botId);
-    const files: string[] = [];
-    try {
-      for (const folder of await readdir(projects)) {
-        if (files.length >= MAX_ACTIVITY_FILES) break;
-        let names: string[];
-        try { names = await readdir(join(projects, folder)); } catch { continue; }
-        for (const name of names) {
-          if (name.endsWith('.jsonl') && !this.options.routines?.isControllerSession(workspace, name.slice(0, -'.jsonl'.length))) files.push(join(projects, folder, name));
-        }
-      }
-    } catch { return undefined; }
-    const times = await Promise.all(files.slice(0, MAX_ACTIVITY_FILES).map(async (file) => {
-      try {
-        const { mtimeMs } = await stat(file);
-        return mtimeMs;
-      } catch {
-        return undefined;
-      }
-    }));
-    let newest: number | undefined;
-    for (const mtimeMs of times) {
-      if (mtimeMs !== undefined && (newest === undefined || mtimeMs > newest)) newest = mtimeMs;
-    }
-    return newest === undefined ? undefined : Math.floor(newest);
+    return this.activity.latest(projects, sessionId => !!this.options.routines?.isControllerSession(workspace, sessionId));
   }
 
   // What the app asks when it launches or looks after a session
@@ -1282,6 +1306,8 @@ export class BotService {
    * with its other folders granted.
    */
   async launchSettings(projectPath: string, sessionId?: string): Promise<WorkspaceLaunchSettings> {
+    while (this.settingsBatch) await this.settingsBatch;
+    const isolationVersion = this.isolationVersion;
     this.assertAvailable();
     const botId = sessionId === undefined ? this.store.botIdForWorkspace(projectPath) : this.botIdForSession({ projectPath, sessionId });
     if (botId === undefined) throw new Error('not the workspace of a Bot');
@@ -1302,7 +1328,7 @@ export class BotService {
     const globalConfigPath = join(home, '.lingxi.json');
     const router = await this.routerEnvironment(botId, sessionId, globalConfigPath);
     this.assertNotDeleting(botId);
-    if (launchKeyOf(this.store.get(botId)) !== launchKeyOf(record)) throw new Error('Bot settings changed during launch. Open the chat again.');
+    if (this.settingsBatch || isolationVersion !== this.isolationVersion || launchKeyOf(this.store.get(botId)) !== launchKeyOf(record)) throw new Error('Bot settings changed during launch. Open the chat again.');
     const grants = this.grantsFor(record, bound, folder.path);
     if (sessionId !== undefined) {
       this.claimSession(botId, sessionId);

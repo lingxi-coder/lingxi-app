@@ -1,3 +1,4 @@
+import { requestDeadline } from '../utils/requestDeadline';
 import type { User } from 'firebase/auth';
 import { auth, catalogApiOrigin } from './firebase';
 
@@ -19,16 +20,20 @@ export interface Model {
 export interface Catalog { schemaVersion: 2; providers: Provider[]; models: Model[] }
 export interface Draft { revision: number; updatedAt: number | null; catalog: Catalog }
 export interface Release { id: string; label: string; createdAt: number; revision: number }
-export async function catalogRequest<T>(user: User, path: string, body?: object, method = 'POST', signal?: AbortSignal): Promise<T> {
-  if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed. Sign in again.');
-  const token = await user.getIdToken();
-  const response = await fetch(`${catalogApiOrigin}${path}`, {
-    method: body ? method : 'GET', signal,
-    headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  });
-  const data = await response.json();
-  if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed. Sign in again.');
-  if (!response.ok) throw new Error(data.error?.message || data.error?.code || `HTTP ${response.status}`);
-  return data as T;
+export async function catalogRequest<T>(user: User, path: string, body?: object, method = 'POST', outer?: AbortSignal): Promise<T> {
+  return requestDeadline(async signal => {
+    if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed. Sign in again.');
+    const token = await user.getIdToken();
+    signal.throwIfAborted();
+    if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed. Sign in again.');
+    const response = await fetch(`${catalogApiOrigin}${path}`, {
+      method: body ? method : 'GET', signal,
+      headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    const data = await response.json();
+    if (auth.currentUser?.uid !== user.uid) throw new Error('Session changed. Sign in again.');
+    if (!response.ok) throw new Error(data.error?.message || data.error?.code || `HTTP ${response.status}`);
+    return data as T;
+  }, outer);
 }

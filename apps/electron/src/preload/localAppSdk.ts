@@ -587,6 +587,7 @@ const localAppBootstrap = String.raw`(() => {
     },
     pickDirectory: () => bridge.files.pickDirectory(),
     read: (root, path) => bridge.files.read(root, path),
+    readChunk: (root, path, offset = 0) => bridge.files.readChunk(root, path, offset),
     write: (root, path, text) => bridge.files.write(root, path, text),
     list: (root, path) => bridge.files.list(root, path === undefined ? '.' : path),
   });
@@ -678,7 +679,7 @@ const remoteBridge = String.raw`(() => {
         };
         input.oncancel = () => { cleanup(); resolve({files:[]}); };
         try { input.click(); } catch (error) { cleanup(); reject(error); }
-      }), pickDirectory: unsupported, read: unsupported, write: unsupported, list: unsupported,
+      }), pickDirectory: unsupported, read: unsupported, readChunk: unsupported, write: unsupported, list: unsupported,
     }),
     serviceSocketUrl: async (name, path = '/') => {
       if (typeof name !== 'string' || !/^[\w-]+$/.test(name) || typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//') || /[\\#]/.test(path)) throw new TypeError('Invalid service URL');

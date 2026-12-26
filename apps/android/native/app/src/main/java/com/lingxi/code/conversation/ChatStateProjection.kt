@@ -151,9 +151,68 @@ private data class MergedTranscriptMessage(
 private fun Message.persistedIdentities(): Set<String> =
     transcriptAliases + listOfNotNull(transcriptUuid)
 
+/** Keys for UI ids and persisted ids are intentionally separate. Slots never
+ * move during a batch, so an alias joining several rows keeps the first slot. */
+private class TranscriptIndex(history: List<Message>) {
+    private val rows = history.toMutableList<Message?>()
+    private data class Identity(val role: Role, val key: String, val persisted: Boolean)
+    private val positions = HashMap<Identity, java.util.TreeSet<Int>>()
+
+    init { history.forEachIndexed(::add) }
+
+    private inline fun keys(row: Message, visit: (Identity) -> Unit) {
+        visit(Identity(row.role, row.id, false))
+        row.transcriptAliases.forEach { visit(Identity(row.role, it, true)) }
+        row.transcriptUuid?.takeUnless { it in row.transcriptAliases }?.let { visit(Identity(row.role, it, true)) }
+    }
+
+    private fun add(slot: Int, row: Message) = keys(row) { key ->
+        positions.getOrPut(key) { java.util.TreeSet() }.add(slot)
+    }
+
+    private fun remove(slot: Int) {
+        keys(checkNotNull(rows[slot])) { key ->
+            val hits = positions.getValue(key)
+            hits.remove(slot)
+            if (hits.isEmpty()) positions.remove(key)
+        }
+        rows[slot] = null
+    }
+
+    fun first(row: Message, consume: Boolean = false): Message? {
+        var first = Int.MAX_VALUE
+        keys(row) { key -> positions[key]?.let { first = minOf(first, it.first()) } }
+        if (first == Int.MAX_VALUE) return null
+        val match = checkNotNull(rows[first])
+        if (consume) remove(first)
+        return match
+    }
+
+    fun merge(updates: List<Message>): List<Message> {
+        for (incoming in updates) {
+            val hits = sortedSetOf<Int>()
+            keys(incoming) { key -> positions[key]?.let(hits::addAll) }
+            if (hits.isEmpty()) {
+                add(rows.size, incoming)
+                rows.add(incoming)
+                continue
+            }
+            val merged = combineTranscriptRows(hits.map { checkNotNull(rows[it]) }, incoming)
+            hits.forEach(::remove)
+            rows[hits.first()] = merged
+            add(hits.first(), merged)
+        }
+        return rows.filterNotNull()
+    }
+}
+
 /** Snapshot and replay overlap by durable identity, never by matching prose. */
 internal fun mergeTranscriptHistory(history: List<Message>, updates: List<Message>): List<Message> =
-    updates.fold(history) { rows, message -> mergeTranscriptMessage(rows, message).messages }
+    when (updates.size) {
+        0 -> history
+        1 -> mergeTranscriptMessage(history, updates.single()).messages
+        else -> TranscriptIndex(history).merge(updates)
+    }
 
 /** A display-only snapshot must not discard rows delivered while it was read. */
 internal fun mergeHeadlessSnapshotMessages(
@@ -172,20 +231,19 @@ internal fun mergeHeadlessSnapshotMessages(
     }
     // A bootstrap row that did not change while the snapshot was read cannot
     // overwrite the newer disk projection. Keep genuinely new live rows/tails.
+    val snapshotIndex = TranscriptIndex(snapshot)
     val updates = live.filterNot { row ->
-        baselineById[row.id] == row && snapshot.any { it.sameTranscriptRow(row) }
+        baselineById[row.id] == row && snapshotIndex.first(row) != null
     }
+    val liveIndex = TranscriptIndex(live)
     val retainedIds = mutableSetOf<String>()
-    return mergeTranscriptHistory(snapshot, updates).map { merged ->
-        // Snapshot decoding mints UI ids. Keep the id of a row already on
-        // screen so its terminal run and optimistic-user bookkeeping survive.
-        val retained = live.firstOrNull { row ->
-            row.id !in retainedIds && row.sameTranscriptRow(merged)
+    return snapshotIndex.merge(updates).map { merged ->
+        // A single aggregate live row may match several distinct snapshot rows.
+        var retained = liveIndex.first(merged, consume = true)
+        while (retained != null && !retainedIds.add(retained.id)) {
+            retained = liveIndex.first(merged, consume = true)
         }
-        if (retained == null) merged else {
-            retainedIds += retained.id
-            merged.copy(id = retained.id)
-        }
+        if (retained == null || retained.id == merged.id) merged else merged.copy(id = retained.id)
     }
 }
 
@@ -195,10 +253,13 @@ internal fun mergeHeadlessSnapshotAgentRuns(
     previousRuns: Map<String, AgentRunState>,
     messages: List<Message>,
 ): Map<String, AgentRunState> = reconstructTerminalAgentRuns(messages).toMutableMap().apply {
+    if (previousRuns.isEmpty()) return@apply
+    val byId = HashMap<String, Message>()
+    messages.forEach { byId.putIfAbsent(it.id, it) }
+    val index by lazy(LazyThreadSafetyMode.NONE) { TranscriptIndex(messages) }
     previousMessages.forEach { previous ->
         val run = previousRuns[previous.id] ?: return@forEach
-        val retained = messages.firstOrNull { it.id == previous.id }
-            ?: messages.firstOrNull { it.sameTranscriptRow(previous) }
+        val retained = byId[previous.id] ?: index.first(previous)
             ?: return@forEach
         if (run.outcome != AgentRunOutcome.Finished || get(retained.id)?.outcome == AgentRunOutcome.Finished) {
             put(retained.id, run)
@@ -214,10 +275,22 @@ private fun Message.sameTranscriptRow(other: Message): Boolean {
 }
 
 private fun mergeTranscriptMessage(history: List<Message>, incoming: Message): MergedTranscriptMessage {
-    val identities = incoming.persistedIdentities()
     val matches = history.withIndex().filter { (_, row) -> row.sameTranscriptRow(incoming) }
     if (matches.isEmpty()) return MergedTranscriptMessage(history + incoming, incoming, emptySet())
     val previous = matches.map { it.value }
+    val merged = combineTranscriptRows(previous, incoming)
+    val indices = matches.mapTo(mutableSetOf()) { it.index }
+    val rows = history.mapIndexedNotNull { index, row ->
+        when {
+            index == matches.first().index -> merged
+            index in indices -> null
+            else -> row
+        }
+    }
+    return MergedTranscriptMessage(rows, merged, previous.drop(1).mapTo(mutableSetOf()) { it.id })
+}
+
+private fun combineTranscriptRows(previous: List<Message>, incoming: Message): Message {
     val retained = previous.first()
     val tools = previous.flatMap { it.blocks.filterIsInstance<MessageContent.Tool>() }
         .associate { it.call.id to it.call }
@@ -232,23 +305,14 @@ private fun mergeTranscriptMessage(history: List<Message>, incoming: Message): M
     val missingTools = tools.filterKeys { it !in seenTools }.values.map { MessageContent.Tool(it) }
     val combinedBlocks = if (missingTools.isEmpty()) blocks else
         blocks.ifEmpty { incoming.text.takeIf(String::isNotEmpty)?.let { listOf(MessageContent.Text(it)) }.orEmpty() } + missingTools
-    val merged = incoming.copy(
+    return incoming.copy(
         id = retained.id,
         transcriptUuid = incoming.transcriptUuid ?: retained.transcriptUuid,
-        transcriptAliases = identities + previous.flatMap { it.persistedIdentities() },
+        transcriptAliases = incoming.persistedIdentities() + previous.flatMap { it.persistedIdentities() },
         sentAtMs = incoming.sentAtMs ?: retained.sentAtMs,
         blocks = combinedBlocks,
         streamed = incoming.streamed || previous.any { it.streamed },
     )
-    val indices = matches.mapTo(mutableSetOf()) { it.index }
-    val rows = history.mapIndexedNotNull { index, row ->
-        when {
-            index == matches.first().index -> merged
-            index in indices -> null
-            else -> row
-        }
-    }
-    return MergedTranscriptMessage(rows, merged, previous.drop(1).mapTo(mutableSetOf()) { it.id })
 }
 
 /** Earlier replay cannot turn an already persisted result back into a spinner. */

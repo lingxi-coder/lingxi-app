@@ -107,6 +107,7 @@ class NotificationStorageCleanupTest {
                 disk.admit("bob", listOf(preserved, exact), now)
                 disk.acknowledge("alice", emptyList(), mapOf(exact.id to now + 1000), now, null)
                 disk.writableDatabase.execSQL("DROP INDEX seen_expiry")
+                disk.writableDatabase.execSQL("DROP INDEX pending_owner_expiry")
                 disk.writableDatabase.version = 2
             }
             NotificationDisk(context).use { disk ->
@@ -118,6 +119,34 @@ class NotificationStorageCleanupTest {
                 assertEquals(listOf(preserved, exact), disk.load("bob", now).reads)
                 disk.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE type='index' AND name='seen_expiry'", null)
                     .use { assertTrue(it.moveToFirst()) }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun v3UpgradeIndexesDrainExpiryWithoutChangingExplicitReadsOrOtherOwners() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = app.cacheDir.resolve("notification-expiry-${UUID.randomUUID()}").apply { mkdirs() }
+        val context = object : ContextWrapper(app) { override fun getNoBackupFilesDir(): File = directory }
+        val team = InboxRef("team", "one", "general", 1)
+        val exact = NotificationRead(null, "b".repeat(64))
+        val expired = NotificationRead(team, "expired")
+        val fresh = NotificationRead(team, "fresh")
+        try {
+            NotificationDisk(context).use { disk ->
+                for (owner in listOf("alice", "bob")) {
+                    disk.admit(owner, listOf(expired, exact), 1000)
+                    disk.admit(owner, listOf(fresh), 1001)
+                }
+                disk.writableDatabase.execSQL("DROP INDEX pending_owner_expiry")
+                disk.writableDatabase.version = 3
+            }
+            NotificationDisk(context).use { disk ->
+                val now = NOTIFICATION_HISTORY_MS + 1000
+                disk.readableDatabase.rawQuery("SELECT 1 FROM sqlite_master WHERE type='index' AND name='pending_owner_expiry'", null)
+                    .use { assertTrue(it.moveToFirst()) }
+                assertEquals(setOf(expired), disk.expireObservations("alice", now))
+                assertTrue(disk.expireObservations("bob", now).isEmpty()) // global deletion
+                for (owner in listOf("alice", "bob")) assertEquals(listOf(exact, fresh), disk.load(owner, now).reads)
             }
         } finally { directory.deleteRecursively() }
     }

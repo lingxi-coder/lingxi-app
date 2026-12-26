@@ -11,6 +11,25 @@ export type StartTeamVoice = (signal: AbortSignal) => Promise<TeamVoiceSession>;
 
 export function voiceWav(samples: readonly Float32Array[], sampleRate: number): Blob {
   const total = samples.reduce((size, samples) => size + samples.length, 0);
+  const captured = samples.length === 1 ? samples[0]! : new Float32Array(total);
+  if (samples.length !== 1) {
+    let offset = 0;
+    for (const chunk of samples) { captured.set(chunk, offset); offset += chunk.length; }
+  }
+  return new Blob([encodeWave(total, sampleRate, i => captured[i]!)], { type: 'audio/wav' });
+}
+
+/** The desktop synthesizer already produces signed little-endian PCM16.
+ * Preserve the Float32 capture path's interpolation and rounding exactly. */
+export function pcm16VoiceWave(pcm: Uint8Array, sampleRate: number): ArrayBuffer {
+  const view = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  return encodeWave(pcm.byteLength / 2, sampleRate, index => {
+    const sample = view.getInt16(index * 2, true);
+    return Math.fround(sample / (sample < 0 ? 32768 : 32767));
+  }, pcm);
+}
+
+function encodeWave(total: number, sampleRate: number, read: (index: number) => number, pcm?: Uint8Array): ArrayBuffer {
   const frames = Math.min(VOICE_SECONDS * WAV_RATE, Math.floor(total * WAV_RATE / sampleRate));
   const wav = new DataView(new ArrayBuffer(WAV_HEADER_BYTES + frames * 2));
   wav.setUint32(0, 0x52494646); wav.setUint32(4, wav.byteLength - 8, true);
@@ -18,10 +37,9 @@ export function voiceWav(samples: readonly Float32Array[], sampleRate: number): 
   wav.setUint16(20, 1, true); wav.setUint16(22, 1, true); wav.setUint32(24, WAV_RATE, true);
   wav.setUint32(28, WAV_RATE * 2, true); wav.setUint16(32, 2, true); wav.setUint16(34, 16, true);
   wav.setUint32(36, 0x64617461); wav.setUint32(40, frames * 2, true);
-  const captured = samples.length === 1 ? samples[0]! : new Float32Array(total);
-  if (samples.length !== 1) {
-    let offset = 0;
-    for (const chunk of samples) { captured.set(chunk, offset); offset += chunk.length; }
+  if (pcm && sampleRate === WAV_RATE) {
+    new Uint8Array(wav.buffer, WAV_HEADER_BYTES).set(pcm.subarray(0, frames * 2));
+    return wav.buffer;
   }
   const write = (i: number, value: number) => {
     const sample = Math.min(1, Math.max(-1, value));
@@ -30,16 +48,16 @@ export function voiceWav(samples: readonly Float32Array[], sampleRate: number): 
     wav.setInt16(WAV_HEADER_BYTES + i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
   };
   if (sampleRate === WAV_RATE) {
-    for (let i = 0; i < frames; i++) write(i, captured[i]!);
+    for (let i = 0; i < frames; i++) write(i, read(i));
   } else {
     const ratio = sampleRate / WAV_RATE;
     for (let i = 0; i < frames; i++) {
       const position = i * ratio, left = Math.floor(position), fraction = position - left;
-      const first = captured[left]!, second = captured[left + 1] ?? first;
+      const first = read(left), second = left + 1 < total ? read(left + 1) : first;
       write(i, first + (second - first) * fraction);
     }
   }
-  return new Blob([wav.buffer], { type: 'audio/wav' });
+  return wav.buffer;
 }
 
 // The Desktop recorder writes PCM with a fixed WAV header. Its stop command

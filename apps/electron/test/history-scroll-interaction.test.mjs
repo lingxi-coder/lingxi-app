@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import electronBinary from 'electron';
+import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -18,25 +19,15 @@ test('history pagination and delayed message growth keep every painted reading p
     plugins: [react()], resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom'] },
     server: { host: '127.0.0.1', port: 0, hmr: false },
   });
-  let child;
   try {
     await server.listen();
     const port = server.httpServer.address().port;
-    const result = await new Promise((accept, reject) => {
-      let output = '', errors = '';
-      child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(root, 'test/fixtures/history-scroll-electron.mjs'), `http://127.0.0.1:${port}/stage-scroll-fixture.html`], {
-        cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`History scroll fixture timed out\n${errors}`)); }, 40_000);
-      child.stdout.on('data', chunk => { output += chunk; });
-      child.stderr.on('data', chunk => { errors += chunk; });
-      child.once('error', error => { clearTimeout(timeout); reject(error); });
-      child.once('exit', code => {
-        clearTimeout(timeout);
-        if (code !== 0) { reject(new Error(`History scroll fixture exited ${code}\n${errors}\n${output}`)); return; }
-        try { accept(JSON.parse(output.trim().split('\n').at(-1))); } catch (error) { reject(error); }
-      });
+    const result = await runSettingsScreenProcess(electronBinary, [
+      join(root, 'test/fixtures/history-scroll-electron.mjs'),
+      `http://127.0.0.1:${port}/stage-scroll-fixture.html`,
+    ], {
+      scenario: 'history-scroll', timeoutMs: 90_000, cwd: root,
+      env: { ...process.env, LINGXI_TEST_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0' },
     });
     if (process.env.LINGXI_SCROLL_EVIDENCE_FILE) writeFileSync(process.env.LINGXI_SCROLL_EVIDENCE_FILE, JSON.stringify(result, null, 2) + '\n');
     t.diagnostic(JSON.stringify(result.map(({ count, phases, wheelEvents }) => ({ count, wheelEvents, phases: phases.map(({ phase, maxDrift }) => ({ phase, maxDrift })) }))));
@@ -54,7 +45,6 @@ test('history pagination and delayed message growth keep every painted reading p
       }
     }
   } finally {
-    if (child?.exitCode === null) child.kill('SIGTERM');
     await server.close();
     rmSync(cacheDir, { recursive: true, force: true });
     rmSync(userData, { recursive: true, force: true });

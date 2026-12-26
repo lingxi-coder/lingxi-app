@@ -199,7 +199,7 @@
 .rc-session-title p { margin: 0; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-stage { position: relative; display: flex; flex: 1; min-block-size: 0; }
 .rc-scroll { flex: 1; min-inline-size: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable both-edges; }
-.rc-scroll[data-following="true"] { overflow-anchor: none; }
+.rc-scroll[data-following="true"], .rc-scroll:has(.rc-transcript) { overflow-anchor: none; }
 .rc-scroll:focus-visible { outline: none; background: color-mix(in srgb, var(--bg) 86%, var(--surface-2)); }
 .rc-chat-column {
   box-sizing: border-box;
@@ -225,11 +225,11 @@
 }
 .rc-dock:empty { display: none; }
 .rc-dock > .rc-pending { max-block-size: 28vh; max-block-size: 28dvh; overflow-y: auto; }
-.rc-transcript { display: flex; flex-direction: column; gap: 12px; }
+.rc-transcript { display: flex; flex-direction: column; }
 
 .rc-user, .rc-assistant, .rc-bubble, .rc-plain, .rc-code, .rc-note { unicode-bidi: isolate; }
 .rc-user { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.rc-transcript > .rc-user:not(:first-child) { margin-block-start: 12px; }
+.rc-transcript > [data-remote-row] { min-inline-size: 0; display: flow-root; }
 .rc-origin { color: var(--ink-3); font-size: .75rem; padding-inline: 4px; }
 .rc-bubble { min-inline-size: 0; max-inline-size: min(90%, 43.75rem); padding: 12px 18px; border-radius: 16px; background: var(--surface-2); overflow-wrap: anywhere; }
 .rc-outgoing { opacity: .8; }

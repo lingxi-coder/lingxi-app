@@ -17,6 +17,7 @@ import {
   buildCredentialEnvelope,
   canonicalWorkspace,
   defaultSettings,
+  diagnosticEvent,
   parseSettings,
   publicSettings,
   resolveModBunExecutable,
@@ -534,6 +535,41 @@ test('diagnostics redact secrets, strip control characters, truncate, and remain
   assert.equal(buffer.snapshot()[0]?.message, '5');
 });
 
+test('structured diagnostics redact before escaping and truncate only field values', async () => {
+  const path = join(temporaryDirectory(), 'desktop.jsonl');
+  const buffer = new DiagnosticBuffer(path);
+  const secret = 'dummy-"credential\\value';
+  const payload = {
+    sessionId: 'fixture',
+    projectPath: '/folder/' + secret,
+    generation: 1,
+    nested: [{ apiKey: 'dummy-api', token: 'dummy-token', password: 'dummy-pass' }],
+    message: 'Authorization: Bearer dummy-bearer password="dummy phrase" ' + secret + '\n' + '"\\🙂'.repeat(2_000),
+  };
+  buffer.addEvent('warn', 'bridge', 'engine_log', payload, [secret]);
+  buffer.add('info', 'bridge', diagnosticEvent('engine_log', { ...payload, message: secret + 'x'.repeat(1_900) }), [secret]);
+  buffer.addEvent('info', 'bridge', 'engine_log', { message: 'short "\\' });
+  await buffer.flush();
+  const raw = readFileSync(path, 'utf8');
+  assert.doesNotMatch(raw, /dummy|credential|phrase/);
+  const records = raw.trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(records.length, 3);
+  for (const entry of records.slice(0, 2)) {
+    assert.ok(entry.message.length <= 2_000);
+    const event = JSON.parse(entry.message);
+    assert.equal(event.event, 'engine_log');
+    assert.equal(event.sessionId, 'fixture');
+    assert.equal(event.generation, 1);
+    assert.equal(event.truncated, true);
+    assert.ok(event.message.endsWith('…'));
+    assert.match(event.projectPath, /REDACTED/);
+  }
+  assert.deepEqual(JSON.parse(records[2].message), { event: 'engine_log', message: 'short "\\' });
+  const restored = new DiagnosticBuffer(path);
+  await restored.ready;
+  assert.deepEqual(restored.snapshot().map(row => JSON.parse(row.message)), records.map(row => JSON.parse(row.message)));
+});
+
 test('sanitized diagnostics persist across host restarts without secret plaintext', async () => {
   const logPath = join(temporaryDirectory(), 'logs', 'desktop.jsonl');
   const secret = 'sk-persisted-secret-value';
@@ -547,6 +583,7 @@ test('sanitized diagnostics persist across host restarts without secret plaintex
   assertPrivateMode(logPath, 0o600);
   assertPrivateMode(`${logPath}.errors`, 0o600);
   const second = new DiagnosticBuffer(logPath);
+  await second.ready;
   assert.equal(second.snapshot().length, 1);
   assert.match(second.snapshot()[0]?.message ?? '', /REDACTED/);
 });
@@ -618,7 +655,9 @@ test('live diagnostic rotation includes each in-flight and future entry once', a
   const rows = readFileSync(logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(rows.map(row => row.message), ['before rotation', ...Array.from({ length: 100 }, (_, i) => `during rotation ${i}`)]);
   assert.equal(readFileSync(`${logPath}.1`, 'utf8').length, 2_000_000);
-  assert.equal(new DiagnosticBuffer(logPath).snapshot().length, 101);
+  const restored = new DiagnosticBuffer(logPath);
+  await restored.ready;
+  assert.equal(restored.snapshot().length, 101);
   assertPrivateMode(logPath, 0o600);
 });
 
@@ -846,4 +885,19 @@ test('a timeout is only a remote runtime\'s: without Remote Control the engine k
     assert.ok(!args.includes('--permission-timeout-secs'), JSON.stringify(config));
     assert.ok(!args.includes('--ask-user-question-timeout'), JSON.stringify(config));
   }
+});
+
+test('history restores off the startup path, merges before queued events and survives a broken tail', async () => {
+  const path = join(temporaryDirectory(), 'desktop.jsonl');
+  const row = (message: string) => JSON.stringify({ timestamp: 'old', message, level: 'info', source: 'host' });
+  writeFileSync(path, [row('old token=private'), 'bad', row('last'), '{"partial"'].join('\n'));
+  const buffer = new DiagnosticBuffer(path);
+  buffer.add('warn', 'bridge', 'during restore');
+  assert.deepEqual(buffer.snapshot().map(row => row.message), ['during restore']);
+  await Promise.all([buffer.ready, buffer.flush(), buffer.flush()]);
+  assert.deepEqual(buffer.snapshot().map(row => row.message), ['old token=[REDACTED]', 'last', 'during restore']);
+  const restored = new DiagnosticBuffer(path);
+  await restored.ready;
+  assert.deepEqual(restored.snapshot(), buffer.snapshot());
+  assert.equal(readFileSync(path, 'utf8').match(/during restore/g)?.length, 1);
 });

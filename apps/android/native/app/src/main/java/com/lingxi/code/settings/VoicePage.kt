@@ -53,6 +53,7 @@ import com.lingxi.code.voice.audio.AudioSource
 import com.lingxi.code.voice.audio.AudioRouteResolution
 import com.lingxi.code.voice.audio.ProviderAudioCapability
 import com.lingxi.code.voice.audio.ProviderAudioProfileOption
+import com.lingxi.code.voice.audio.AudioAccountIssue
 import com.lingxi.code.voice.audio.resolveAudioLanguage
 import com.lingxi.code.voice.offline.GeneratedModelKind
 import com.lingxi.code.voice.offline.GeneratedOfflineModelEntry
@@ -76,6 +77,7 @@ import java.util.Locale
 fun VoicePage(
     voice: AudioConfigurationV4,
     capability: VoiceCapabilitySnapshot,
+    accounts: List<ProviderAccountRow> = emptyList(),
     revision: Long = 0,
     saving: Boolean = false,
     saveError: String? = null,
@@ -168,7 +170,7 @@ fun VoicePage(
             if (voice.recognition.source == AudioSource.PROVIDER) {
                 ProviderAudioControls(
                     voice.recognition.cloud, capability.providerRecognition, capability.providerRecognitionProfiles,
-                    onProviderSettings,
+                    accounts, onProviderSettings,
                 ) { cloud -> onChange { it.copy(recognition = it.recognition.copy(cloud = cloud)) } }
             }
             AudioTrialRow(trial, true, capability.recognitionRoute?.effective?.source ?: voice.recognition.source, saving || saveError != null)
@@ -220,7 +222,7 @@ fun VoicePage(
             if (voice.speech.source == AudioSource.PROVIDER) {
                 ProviderAudioControls(
                     voice.speech.cloud, capability.providerSpeech, capability.providerSpeechProfiles,
-                    onProviderSettings,
+                    accounts, onProviderSettings,
                 ) { cloud -> onChange { it.copy(speech = it.speech.copy(cloud = cloud, voice = null)) } }
             }
             val voiceChoices = when (voice.speech.source) {
@@ -321,7 +323,7 @@ fun VoicePage(
                     sub = stringResource(R.string.audio_independent_guide), chevron = false)
                 ProviderAudioControls(
                     voice.conversation.cloud, capability.providerRealtime, capability.providerRealtimeProfiles,
-                    onProviderSettings,
+                    accounts, onProviderSettings,
                 ) { cloud -> onChange { it.copy(conversation = it.conversation.copy(cloud = cloud, voice = null)) } }
                 if ((voice.conversation.cloud.modelId ?: capability.providerRealtime?.modelId)?.startsWith("qwen") == true) {
                     androidx.compose.material3.OutlinedTextField(
@@ -627,14 +629,31 @@ private val ModelState.isBusy: Boolean
     get() = this is ModelState.Queued || this is ModelState.Downloading ||
         this == ModelState.Verifying || this == ModelState.Extracting
 
+/** Keep provider-level automatic routing alongside distinct, stable account choices. */
+internal fun voiceAccountOptions(
+    profiles: List<ProviderAudioProfileOption>, accounts: List<ProviderAccountRow>,
+): List<RadioOption> {
+    val labels = profiles.associate { it.profileId to it.label }
+    val eligible = accounts.filter { it.enabled && it.executionBindingId in labels }
+    val names = eligible.groupingBy { it.executionBindingId to it.displayName }.eachCount()
+    return eligible.map { row ->
+        val suffix = if (names[row.executionBindingId to row.displayName] != 1) " · ${row.accountId.takeLast(6)}" else ""
+        RadioOption("account.${row.accountId}", "${labels[row.executionBindingId]} · ${row.displayName}$suffix")
+    }
+}
+
 @Composable
 private fun ProviderAudioControls(
     cloud: AudioCloudBinding,
     capability: ProviderAudioCapability?,
     profiles: List<ProviderAudioProfileOption>,
+    accounts: List<ProviderAccountRow>,
     onProviderSettings: () -> Unit,
     onChange: (AudioCloudBinding) -> Unit,
 ) {
+    val accountOptions = remember(profiles, accounts) { voiceAccountOptions(profiles, accounts) }
+    // During refresh, never show the previous account's catalog or health on the new selection.
+    val current = capability?.takeIf { cloud.binding != "explicit_profile" || it.profileId == cloud.profileId }
     VoiceChoiceRow(
         label = stringResource(R.string.audio_provider_binding),
         options = listOf(
@@ -643,7 +662,7 @@ private fun ProviderAudioControls(
         ),
         selected = cloud.binding,
         detail = if (cloud.binding == "follow_session") capability?.profileId?.let { id ->
-            profiles.firstOrNull { it.profileId == id }?.label ?: id
+            accountOptions.firstOrNull { it.value == id }?.label ?: profiles.firstOrNull { it.profileId == id }?.label ?: id
         } else null,
         onSelect = { onChange(cloud.copy(binding = it, modelId = null, workspaceId = null)) },
     )
@@ -651,26 +670,32 @@ private fun ProviderAudioControls(
         VoiceChoiceRow(
             label = stringResource(R.string.audio_provider_profile),
             options = listOf(RadioOption("", stringResource(R.string.audio_choose_profile))) +
-                profiles.map { RadioOption(it.profileId, it.label, null) },
+                profiles.map { RadioOption(it.profileId, it.label, null) } + accountOptions,
             selected = cloud.profileId.orEmpty(),
             onSelect = { onChange(cloud.copy(profileId = it.ifBlank { null }, modelId = null, workspaceId = null)) },
         )
     }
-    val models = capability?.modelIds.orEmpty().filterNotNull()
+    val models = current?.modelIds.orEmpty().filterNotNull()
     if (models.isNotEmpty()) {
         VoiceChoiceRow(
             label = stringResource(R.string.audio_model),
             options = listOf(RadioOption("", stringResource(R.string.audio_catalog_default))) +
                 models.map { RadioOption(it, it) },
             selected = cloud.modelId.orEmpty(),
-            detail = capability?.modelId.takeIf { cloud.modelId == null },
+            detail = current?.modelId.takeIf { cloud.modelId == null },
             onSelect = { onChange(cloud.copy(modelId = it.ifBlank { null })) },
         )
     }
     SettingsRow(
         label = stringResource(R.string.audio_settings_account),
         value = stringResource(
-            if (capability?.readiness == "ready") R.string.audio_settings_connected else R.string.audio_guide_configuration_title,
+            when (current?.accountIssue) {
+                AudioAccountIssue.Quota -> R.string.provider_account_quota
+                AudioAccountIssue.RateLimited -> R.string.provider_account_rate_limited
+                AudioAccountIssue.Authentication -> R.string.provider_account_needs_auth
+                AudioAccountIssue.Unavailable -> R.string.audio_guide_configuration_title
+                null -> if (current?.available == true) R.string.audio_settings_connected else R.string.audio_guide_configuration_title
+            },
         ),
         onTap = onProviderSettings,
     )

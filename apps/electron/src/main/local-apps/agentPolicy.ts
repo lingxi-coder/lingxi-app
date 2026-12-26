@@ -139,25 +139,11 @@ function validateProtocolCapabilities(input: RunAgentInput, original: unknown): 
   if (input.resume?.length) throw new LocalAppAgentError('resume_unsupported', 'RunAgentInput.resume is not supported by this Local App host.');
 }
 
-function messageDigest(message: Message): string {
-  const normalized = structuredClone(message) as unknown as Record<string, unknown>;
-  const content = normalized.content;
-  if (Array.isArray(content)) {
-    for (const value of content) {
-      const part = record(value);
-      if (!part || (part.type !== 'image' && part.type !== 'document')) continue;
-      const source = record(part.source);
-      if (!source || source.type !== 'data') throw new LocalAppAgentError('invalid_message', 'The Local App user message has an unsupported attachment source.');
-      const bytes = decodeInlineAgentData(source.value, LOCAL_APP_AGENT_MAX_FILE_BYTES);
-      source.value = { sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length };
-    }
-  }
-  return createHash('sha256').update(canonicalJson(normalized)).digest('hex');
-}
 function mapCurrentMessage(message: Message, threadId: string, runId: string, inputDigest: string, options: LocalAppAgentRunOptions): LocalAppAgentExecutionInput {
   if (message.role !== 'user') throw new LocalAppAgentError('unsupported_message_role', 'A Local App Agent run must end with one user message.');
   const parts: LocalAppAgentContentPart[] = [];
   const content = message.content;
+  const digestParts: unknown[] = [];
   let attachmentCount = 0;
   let attachmentBytes = 0;
   if (typeof content === 'string') {
@@ -166,7 +152,7 @@ function mapCurrentMessage(message: Message, threadId: string, runId: string, in
     if (!Array.isArray(content) || content.length > MAX_MESSAGE_PARTS) throw new LocalAppAgentError('invalid_message', 'The user message contains too many content parts.');
     let attachmentIndex = 0;
     for (const part of content) {
-      if (part.type === 'text') { parts.push({ kind: 'text', text: part.text }); continue; }
+      if (part.type === 'text') { digestParts.push(part); parts.push({ kind: 'text', text: part.text }); continue; }
       if (part.type !== 'image' && part.type !== 'document') throw new LocalAppAgentError('unsupported_content_part', `AG-UI ${part.type} content parts are not supported by this Local App host.`);
       if (part.source.type !== 'data') throw new LocalAppAgentError('unsupported_attachment_source', 'Only inline DataSource parts are supported.');
       if (/^audio\//i.test(part.source.mimeType ?? '')) throw new LocalAppAgentError('unsupported_content_part', 'Agent file requests do not accept recordings.');
@@ -174,6 +160,8 @@ function mapCurrentMessage(message: Message, threadId: string, runId: string, in
       attachmentCount += 1;
       attachmentBytes += data.length;
       if (attachmentCount > LOCAL_APP_AGENT_MAX_FILES || attachmentBytes > LOCAL_APP_AGENT_MAX_TOTAL_FILE_BYTES) throw new LocalAppAgentError('invalid_attachment', 'Agent attachments must contain at most eight files and total 50 MiB.');
+      const value = { sha256: createHash('sha256').update(data).digest('hex'), byteLength: data.length };
+      digestParts.push({ ...part, source: { ...part.source, value } });
       const metadata = record(part.metadata);
       const appMetadata = metadata?.[EXTENSION_KEY] === undefined ? undefined : record(metadata[EXTENSION_KEY]);
       if (metadata?.[EXTENSION_KEY] !== undefined && (!appMetadata || appMetadata.version !== 1
@@ -196,7 +184,7 @@ function mapCurrentMessage(message: Message, threadId: string, runId: string, in
     requestId: runId,
     protocolThreadId: threadId,
     protocolInputDigest: inputDigest,
-    protocolMessageSha256: messageDigest(message),
+    protocolMessageSha256: agentDigest(typeof content === 'string' ? message : { ...message, content: digestParts }),
     prompt: text,
     contentParts: parts,
     tools: options.tools ?? [], skills: options.skills ?? [],

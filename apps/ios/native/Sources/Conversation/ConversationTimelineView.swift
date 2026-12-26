@@ -274,70 +274,79 @@ struct ConversationTimelineView: View {
             return row.id
         }
 
-        func containsAnchor(_ anchor: String, in group: ConversationTimelineGroup) -> Bool {
-            group.rows.contains { anchorID(for: $0) == anchor } || group.id == anchor
+        // Identify each placement by its final visible row. A tool anchor can
+        // recur across runs, and a group id can coincide with its last row id.
+        var positions: [String: [Int]] = [:]
+        var offset = 0
+        let anchors = Set(children.compactMap { transcriptAgentAnchors[$0.id] })
+        if !anchors.isEmpty {
+            for group in visibleGroups where !group.rows.isEmpty {
+                for row in group.rows {
+                    let anchor = anchorID(for: row)
+                    if anchors.contains(anchor) { positions[anchor, default: []].append(offset) }
+                    offset += 1
+                }
+                if anchors.contains(group.id), positions[group.id]?.last != offset - 1 {
+                    positions[group.id, default: []].append(offset - 1)
+                }
+            }
+        }
+        var top: [ConversationAgentSummary] = []
+        var attached: [Int: [ConversationAgentSummary]] = [:]
+        var represented: [String: Set<String>] = [:]
+        for child in children {
+            guard let anchor = transcriptAgentAnchors[child.id], !anchor.isEmpty, let targets = positions[anchor] else {
+                top.append(child)
+                continue
+            }
+            for target in targets { attached[target, default: []].append(child) }
+            represented[anchor, default: []].insert(child.id.replacingOccurrences(of: "agent:", with: ""))
+        }
+        // An adjacent launch without an intervening visible row joins the
+        // previous card and retains its original identity.
+        var pending = top
+        var pendingID = "agents:start"
+        func flushAgents() {
+            guard !pending.isEmpty else { return }
+            result.append(.agents(id: pendingID, agents: pending))
+            pending = []
         }
 
-        let top = children.filter { agent in
-            guard let anchor = transcriptAgentAnchors[agent.id], !anchor.isEmpty else { return true }
-            return !visibleGroups.contains { containsAnchor(anchor, in: $0) }
-        }
-        if !top.isEmpty { result.append(.agents(id: "agents:start", agents: top)) }
-
+        offset = 0
         for group in visibleGroups {
-            // Only concrete row ids split a group. In particular, a run id is
-            // never treated as a wildcard that could match multiple groups.
-            let anchoredRowIDs = Set(children.compactMap { transcriptAgentAnchors[$0.id] })
-                .filter { anchor in group.rows.contains { anchorID(for: $0) == anchor } }
-            var chunks: [[ConversationTimelineRow]] = [[]]
-            for row in group.rows {
-                chunks[chunks.count - 1].append(row)
-                if anchoredRowIDs.contains(anchorID(for: row)) { chunks.append([]) }
-            }
-            if chunks.last?.isEmpty == true { chunks.removeLast() }
+            var rows: [ConversationTimelineRow] = []
+            var chunkIndex = 0
+            for (index, row) in group.rows.enumerated() {
+                let target = offset
+                offset += 1
+                let replaced: Bool
+                if case let .tool(_, trace) = row, trace.status == .completed,
+                   let spawned = trace.spawnedAgentID, let agents = represented[trace.id] {
+                    replaced = agents.contains(spawned.replacingOccurrences(of: "agent:", with: ""))
+                } else { replaced = false }
+                if !replaced { rows.append(row) }
+                guard index == group.rows.count - 1 || attached[target] != nil else { continue }
 
-            for (chunkIndex, rows) in chunks.enumerated() {
-                let chunk = ConversationTimelineGroup(
-                    id: "\(group.id):chunk:\(chunkIndex)",
-                    runID: group.runID,
-                    rows: rows,
-                    status: group.status
-                )
-                let represented = rows.filter { row in
-                    guard case let .tool(_, trace) = row, trace.status == .completed,
-                          let spawned = trace.spawnedAgentID else { return true }
-                    let key = spawned.replacingOccurrences(of: "agent:", with: "")
-                    return !children.contains { $0.id.replacingOccurrences(of: "agent:", with: "") == key && transcriptAgentAnchors[$0.id] == trace.id }
+                let chunk = ConversationTimelineGroup(id: "\(group.id):chunk:\(chunkIndex)",
+                    runID: group.runID, rows: rows, status: group.status)
+                let visible = Self.segments(in: chunk)
+                if !visible.isEmpty {
+                    flushAgents()
+                    result.append(contentsOf: visible)
                 }
-                result.append(contentsOf: Self.segments(in: ConversationTimelineGroup(
-                    id: chunk.id, runID: chunk.runID, rows: represented, status: chunk.status)))
-                let attached = children.filter { agent in
-                    guard let anchor = transcriptAgentAnchors[agent.id], !anchor.isEmpty else { return false }
-                    if rows.contains(where: { anchorID(for: $0) == anchor }) { return true }
-                    // A group-id anchor is already concrete. Attach it after
-                    // that group's final chunk, exactly once.
-                    return chunkIndex == chunks.count - 1 && group.id == anchor
-                }
-                if !attached.isEmpty {
-                    var anchorIDs: [String] = []
-                    for anchor in attached.compactMap({ transcriptAgentAnchors[$0.id] })
-                        where !anchorIDs.contains(anchor) {
-                        anchorIDs.append(anchor)
+                chunkIndex += 1
+                rows = []
+                if let agents = attached[target] {
+                    if pending.isEmpty {
+                        var seen = Set<String>()
+                        let ids = agents.compactMap { transcriptAgentAnchors[$0.id] }.filter { seen.insert($0).inserted }
+                        pendingID = "agents:after:\(ids.joined(separator: ","))"
                     }
-                    let stableID = "agents:after:\(anchorIDs.joined(separator: ","))"
-                    result.append(.agents(id: stableID, agents: attached))
+                    pending.append(contentsOf: agents)
                 }
             }
         }
-        // Merge only adjacent visible launch rows; prose/tools preserve their boundaries.
-        var merged: [Segment] = []
-        for segment in result {
-            if case let .agents(_, agents) = segment,
-               let last = merged.last, case let .agents(id, previous) = last {
-                merged[merged.count - 1] = .agents(id: id, agents: previous + agents)
-            } else { merged.append(segment) }
-        }
-        result = merged
+        flushAgents()
         var previousTool: ConversationToolTrace?
         for index in result.indices {
             switch result[index] {

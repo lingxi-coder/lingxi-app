@@ -15,6 +15,38 @@ package com.lingxi.code.conversation
  * the renderer is never wrong — only less rich.
  */
 
+/** Each instance belongs to one prose segment of one live message. */
+internal class StreamingMarkdown {
+    private var source = ""
+    private var boundary = 0
+    private var stable: List<MdBlock> = emptyList()
+    internal var parsedChars = 0L
+        private set
+
+    fun update(text: String): List<MdBlock> {
+        if (!text.startsWith(source)) {
+            boundary = 0
+            stable = emptyList()
+        }
+        val tail = text.substring(boundary)
+        parsedChars += tail.length
+        var completeLines = 0
+        var completeBlocks = 0
+        val parsed = parseMarkdownBlocks(tail) { lines, blocks ->
+            completeLines = lines
+            completeBlocks = blocks
+        }
+        val result = stable + parsed
+        if (completeLines > 0) {
+            // Count actual source offsets, including CR in CRLF pairs.
+            repeat(completeLines) { boundary = text.indexOf('\n', boundary) + 1 }
+            stable = stable + parsed.take(completeBlocks)
+        }
+        source = text
+        return result
+    }
+}
+
 /** A block-level element. The document is a flat list of these. */
 sealed interface MdBlock {
     data class Table(val header: List<List<MdInline>>, val rows: List<List<List<MdInline>>>,
@@ -76,7 +108,9 @@ private val FENCE_RE = Regex("""^ {0,3}(`{3,}|~{3,})(.*)$""")
  * a blank line separates paragraphs; runs of bullet / numbered lines coalesce
  * into a single list block.
  */
-fun parseMarkdownBlocks(src: String): List<MdBlock> {
+fun parseMarkdownBlocks(src: String): List<MdBlock> = parseMarkdownBlocks(src, null)
+
+private fun parseMarkdownBlocks(src: String, checkpoint: ((Int, Int) -> Unit)?): List<MdBlock> {
     val lines = src.replace("\r\n", "\n").split("\n")
     val blocks = mutableListOf<MdBlock>()
 
@@ -186,6 +220,12 @@ fun parseMarkdownBlocks(src: String): List<MdBlock> {
                 paragraph.append(line)
                 i++
             }
+        }
+        // A blank separator ends any paragraph. Other blocks may inspect one
+        // following line (notably a table delimiter), so keep that line mutable.
+        if (checkpoint != null && paragraph.isEmpty() &&
+            (i < lines.lastIndex || i == lines.lastIndex && line.isBlank())) {
+            checkpoint(i, blocks.size)
         }
     }
     flushParagraph()

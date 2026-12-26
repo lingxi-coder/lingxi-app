@@ -14,6 +14,7 @@ import { DELIVERY_RETENTION_MS, NotificationDeliveryLedger } from '../src/main/i
 import { LocalNotifications, localNotificationID } from '../src/main/inbox/localNotifications.js';
 import { NoticeDelivery } from '../src/main/inbox/notificationDelivery.js';
 import { LocalInboxStore, loadPendingAssistantActions, localEntry } from '../src/main/inbox/local.js';
+import { SummaryPublisher } from '../src/main/inbox/publisher.js';
 import type { AccountSessionStore } from '../src/main/account.js';
 import { desktopTeamEnvironment } from '../src/main/teams/environment.js';
 import { FriendsService } from '../src/main/teams/friends.js';
@@ -49,6 +50,89 @@ function row(id = 'session', time = 100): DesktopInboxSession {
     },
   };
 }
+test('settled inbox rows use batched SQL and pending reads recheck consent before advancing', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-settled-'));
+  const store = new LocalInboxStore(dir);
+  const uid = 'owner';
+  store.setEnabled(uid, true);
+  store.bind(uid, 'source', 1, true);
+  store.confirm(uid, 'source', store.consentRevision(uid));
+  const db = (store as any).db as import('node:sqlite').DatabaseSync;
+  const entries = new Map<string, NonNullable<ReturnType<typeof localEntry>>>();
+  const calls: string[] = [];
+  let revoke = false;
+  let retry = true;
+  const publisher = new SummaryPublisher(store, {
+    persistent: true, async read() { return 'a'.repeat(43); }, async write() {}, async remove() {},
+  }, () => ({ uid, epoch: 1 }), async () => entries, async <T>(_uid: string, _epoch: number, command: object) => {
+    const { action, key } = command as { action: string; key: string };
+    calls.push(action);
+    if (action === 'get') {
+      if (revoke) store.setChatConsent(uid, key, false);
+      return { item: { readThrough: 10, manualUnreadRevision: 0 } } as T;
+    }
+    assert.equal(action, 'markRead');
+    if (retry) { retry = false; throw new Error('temporary'); }
+    return { item: { readThrough: 12 } } as T;
+  }, () => {}, () => {}, () => ({}));
+  t.after(() => { publisher.close(); closeAndRemove(dir, store); });
+  db.exec('BEGIN');
+  const confirm = db.prepare('INSERT INTO chat_confirm VALUES(?,?,1,1)');
+  for (let i = 0; i < 1_000; i++) {
+    const entry = localEntry(row('item' + i))!;
+    const { key } = entry.item;
+    entries.set(key, entry);
+    store.published(uid, key, 1, 2, createHash('sha256').update(JSON.stringify(entry.summary)).digest('hex'));
+    confirm.run(uid, key);
+  }
+  db.exec('COMMIT');
+  const prepare = t.mock.method(db, 'prepare');
+  await publisher.request();
+  const selects = prepare.mock.calls.filter(call => /^\s*SELECT\b/i.test(call.arguments[0]));
+  assert.ok(selects.length < 40, `unexpected SELECT count ${selects.length}`);
+  assert.deepEqual(calls, []);
+  prepare.mock.restore();
+  const target = 'assistant:source:item500';
+  assert.equal(store.settledPublications('other', 1, [target]).size, 0);
+  assert.equal(store.settledPublications(uid, 2, [target]).size, 0);
+  const promote = db.prepare('INSERT INTO promoted_read VALUES(?,?,12)');
+  promote.run(uid, target);
+  await assert.rejects(publisher.request(), /temporary/);
+  assert.equal(store.promotedRead(uid, target), 12);
+  await publisher.request();
+  assert.equal(store.promotedRead(uid, target), 0);
+  assert.deepEqual(calls, ['get', 'markRead', 'get', 'markRead']);
+  promote.run(uid, target);
+  revoke = true;
+  await assert.rejects(publisher.request(), /STALE_CONSENT/);
+  assert.equal(store.promotedRead(uid, target), 12);
+  assert.deepEqual(calls.slice(4), ['get']);
+});
+
+test('all-read pages batch private states and resample the publishing account and chat consent per page', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-all-read-'));
+  const store = new LocalInboxStore(dir);
+  t.after(() => closeAndRemove(dir, store));
+  const entries = new Map<string, NonNullable<ReturnType<typeof localEntry>>>();
+  store.setEnabled('owner', true);
+  for (let i = 0; i < 51; i++) {
+    const entry = localEntry(row('batch' + String(i).padStart(2, '0')))!;
+    entries.set(entry.item.key, entry);
+    if (i !== 1) store.attempt('owner', entry.item.key, 1);
+    if (i === 2) store.setChatConsent('owner', entry.item.key, false);
+  }
+  store.freezeBatch('local', 'id', 'snapshot', [...entries.values()].map(entry => entry.item));
+  const db = (store as any).db as import('node:sqlite').DatabaseSync;
+  const prepare = t.mock.method(db, 'prepare');
+  assert.equal(store.applyBatchPage('local', 'id', entries, 'owner').processed, 50);
+  assert.equal(prepare.mock.calls.filter(call => /^\s*SELECT\b/i.test(call.arguments[0])).length, 2);
+  prepare.mock.restore();
+  store.setEnabled('owner', false);
+  assert.equal(store.applyBatchPage('local', 'id', entries, 'owner').processed, 51);
+  const through = (id: string) => store.promotedRead('owner', 'assistant:source:batch' + id);
+  assert.deepEqual(['00', '01', '02', '49', '50'].map(through), [12, 0, 0, 12, 0]);
+});
+
 function fixture(
   initial: string | null,
   rows: DesktopInboxSession[],
@@ -1610,4 +1694,76 @@ test('an HTTP outage leaves the account subscription enabled', async (t) => {
   available = true;
   assert.equal((await f.service.request<InboxPage>('owner', { action: 'list' })).items[0].key, key);
   assert.equal(watches, 1);
+});
+
+test('one mirror page uses one keyed lookup, a single transaction and only writes changed state', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-inbox-mirror-page-'));
+  let store = new LocalInboxStore(dir);
+  t.after(() => closeAndRemove(dir, store));
+  const items = Array.from({ length: 50 }, (_, n): InboxItem => {
+    const item = localEntry(row('session' + n))!.item;
+    return { ...item, ref: { ...item.ref, generation: 2 }, readThrough: 12, unreadCount: 0,
+      preferencesRevision: 4, notificationMode: 'none', manualUnread: true, manualUnreadRevision: 3 };
+  });
+  const db = (store as any).db as import('node:sqlite').DatabaseSync;
+  const prepare = t.mock.method(db, 'prepare');
+  const exec = t.mock.method(db, 'exec');
+  assert.equal(store.rememberMirrors('me', items).size, 50);
+  assert.equal(prepare.mock.calls.length, 2);
+  assert.deepEqual(exec.mock.calls.map(call => call.arguments[0]), ['BEGIN', 'COMMIT']);
+  prepare.mock.resetCalls();
+  assert.equal(store.rememberMirrors('me', items).size, 50);
+  assert.equal(prepare.mock.calls.length, 1);
+  assert.match(prepare.mock.calls[0]!.arguments[0], /SELECT key,state FROM personal WHERE uid=\? AND key IN/);
+  prepare.mock.restore();
+  exec.mock.restore();
+  const count = () => db.prepare('SELECT total_changes() AS n').get()!.n;
+  const before = count();
+  const first = items[0]!, second = items[1]!;
+  const page = store.rememberMirrors('me', [
+    { ...first, ref: { ...first.ref, generation: 1 } },
+    { ...second, readThrough: 10, manualUnread: false, manualUnreadRevision: 4, notificationMode: 'all', preferencesRevision: 1 },
+    ...items.slice(2),
+  ]);
+  assert.equal(count(), Number(before) + 1);
+  assert.equal(page.has(first.key), false);
+  assert.equal(page.get(second.key)?.readThrough, 12);
+  assert.equal(page.get(second.key)?.notificationMode, 'none');
+  assert.equal(page.get(second.key)?.manualUnread, false);
+  assert.equal(store.personalRows('other').size, 0);
+  db.exec("CREATE TRIGGER refuse BEFORE INSERT ON personal WHEN NEW.key = 'assistant:source:session1' BEGIN SELECT RAISE(ABORT,'failed write'); END");
+  assert.throws(() => store.rememberMirrors('me', [first, second].map(item => ({ ...item, preferencesRevision: 5 }))), /failed write/);
+  store.close();
+  store = new LocalInboxStore(dir);
+  const saved = store.personalRows('me');
+  assert.equal(saved.size, 50);
+  assert.equal(saved.get(first.key)?.preferencesRevision, 4);
+  assert.equal(saved.get(second.key)?.manualUnread, false);
+});
+
+test('list and inboxItems route matched local mirrors through one batch and retain local titles', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'inbox-mirror-queries-'));
+  const sessions = Array.from({ length: 50 }, (_, n) => row('r' + n, 100 + n));
+  const rows = sessions.map(session => ({ ...localEntry(session)!.item, title: 'cloud' }));
+  const { service } = fixture('owner', sessions, dir, { fetcher: async (_, init) => {
+    const command = JSON.parse(String(init?.body));
+    if (command.action === 'assistantSource') return Response.json({ enabled: true, generation: 1 });
+    if (command.action === 'assistantPublish') return Response.json({ sourceRevision: command.sourceRevision, sourceCursor: command.sourceCursor });
+    if (command.action === 'list' || command.action === 'inboxItems') return Response.json({ items: rows, next: null });
+    return Response.json({ ok: true });
+  } });
+  t.after(() => closeAndRemove(dir, service));
+  await service.setSummarySync('owner', true);
+  const store = (service as any).store as LocalInboxStore;
+  const batched = t.mock.method(store, 'rememberMirrors');
+  const single = t.mock.method(store, 'rememberMirror');
+  for (let i = 0; i < 2; ++i) {
+    const list = await service.request<InboxPage>('owner', { action: 'list' });
+    const keyed = await service.request<InboxPage>('owner', { action: 'inboxItems', keys: rows.map(r => r.key) });
+    assert.equal(list.items.length, 50);
+    assert.equal(keyed.items.length, 50);
+    assert.ok([...list.items, ...keyed.items].every(item => item.title !== 'cloud'));
+  }
+  assert.deepEqual(batched.mock.calls.map(call => call.arguments[1].length), [50, 50, 50, 50]);
+  assert.equal(single.mock.calls.length, 0);
 });

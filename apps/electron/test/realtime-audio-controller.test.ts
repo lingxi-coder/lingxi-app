@@ -388,13 +388,62 @@ test('separate native voice recording pins the selected profile without changing
   configuration.conversation.cloud = { binding: 'explicit_profile', profileId: 'voice', modelId: null };
   const sessionContext = { sessionId: 's', profileId: 'chat', accountScope: 'chat-account' };
   for (const [providerId, defaultModelId] of [['zhipu','glm-realtime'],['qwen','qwen3.8-omni-flash-realtime'],['qwen','qwen3.5-omni-plus-realtime']]) {
-    const realtimeReadiness = { supported: true, ready: true, providerId, profileId:'voice', defaultModelId };
+    const realtimeReadiness = { supported: true, ready: true, providerId, profileId:'voice', defaultModelId, accountScope: 'voice-account' };
     const target = recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8);
     assert.equal(target?.isolated, true);
+    assert.equal(target?.accountScope, 'voice-account');
     assert.equal(target?.profileId, 'voice');
     assert.equal(sessionContext.profileId, 'chat');
     realtimeReadiness.profileId = 'changed';
     assert.equal(recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8), undefined);
+  }
+});
+
+test('a session switch or configuration edit during connection rejects a reviewed clip before the first byte', async () => {
+  const f = setup();
+  const clip = { ...recordedTurn(), reviewId: '00000000-0000-4000-8000-000000000002' };
+  let current = true;
+  await f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, clip, () => current);
+  current = false;
+  f.send({ ...ready, model: clip.model, accountScope: clip.accountScope, profileId: clip.profileId });
+  assert.deepEqual(f.inputs, []);
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.states.at(-1)?.rejectedReviewId, clip.reviewId);
+  await f.controller.stop();
+});
+
+test('reviewed recordings bind the voice account generation, including explicit groups', async () => {
+  const scope = (id: string, generation: number) => JSON.stringify({ store_scope: 's', account_id: id, identity_generation: generation });
+  const sessionContext = { sessionId: 's', profileId: 'account.A', accountScope: scope('A', 1) };
+  for (const profileId of ['openai', 'account.B']) {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    config.conversation.cloud = { binding: 'explicit_profile', profileId, modelId: null };
+    const target = (accountScope?: string) => recordingDestination({ sessionContext, realtimeReadiness: {
+      supported: true, ready: true, providerId: 'openai', profileId, defaultModelId: 'gpt-realtime-2.1', accountScope,
+    } }, config, 's', 8);
+    assert.equal(target(), undefined);
+    assert.equal(target('unbound'), undefined);
+    const clip = { ...recordedTurn(), ...target(scope('B', 1))!, reviewId: '00000000-0000-4000-8000-000000000001' };
+    assert.equal(isRecordedTurn(clip), true);
+    assert.equal(isRecordedTurn({ ...clip, reviewId: 'invalid' }), false);
+    assert.equal(clip.accountScope, scope('B', 1));
+    assert.notEqual(target(scope('B', 2))!.accountScope, clip.accountScope);
+    for (const accountScope of [scope('B', 1), scope('B', 2), scope('A', 1), undefined]) {
+      const f = setup();
+      await f.controller.start(config, undefined, f.runtime, clip);
+      f.send({ ...ready, isolated: true, model: clip.model, requestedProfileId: profileId, profileId: 'account.B', accountScope });
+      await tick();
+      assert.deepEqual(f.inputs.map(i => i.type), accountScope === clip.accountScope ? ['audio', 'audio', 'commit'] : []);
+      if (accountScope !== clip.accountScope) {
+        assert.equal(f.states.at(-1)?.phase, 'failed');
+        assert.equal(f.states.at(-1)?.rejectedReviewId, clip.reviewId);
+      } else {
+        f.send({ type: 'error', message: 'after commit' });
+        assert.equal(f.states.at(-1)?.rejectedReviewId, undefined);
+      }
+      await f.controller.stop();
+    }
   }
 });
 
@@ -411,7 +460,7 @@ test('isolated GLM and Qwen native replies require explicit isolation and never 
       config.conversation.cloud = { binding: 'explicit_profile', profileId: turn.profileId, modelId: model };
       await f.controller.start(config, undefined, f.runtime, turn);
       f.send({ ...ready, isolated, model, requestedProfileId: turn.profileId, profileId: 'account.fixture',
-        accountScope: 'account.voice', inputFormat: { ...ready.inputFormat, sampleRateHz: 16_000 } });
+        accountScope: turn.accountScope, inputFormat: { ...ready.inputFormat, sampleRateHz: 16_000 } });
       if (isolated) {
         assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
         f.send(delta);
@@ -455,7 +504,7 @@ test('ordinary Chat voice binds the reviewed question without starting a microph
     await f.controller.start(config, undefined, f.runtime, turn);
     assert.equal(f.starts[0].interaction, 'chat_voice');
     assert.equal(f.starts[0].question, 'describe');
-    f.send({ ...ready, model, isolated: true, requestedProfileId: turn.profileId, accountScope: 'selected',
+    f.send({ ...ready, model, isolated: true, requestedProfileId: turn.profileId, accountScope: turn.accountScope,
       inputFormat: { ...ready.inputFormat, sampleRateHz: 16000 } });
     assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
     f.send(delta); f.send({type: 'turn_completed'});

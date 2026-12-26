@@ -11,6 +11,62 @@ import { PublicationIntents } from '../src/main/local-apps/publicationIntents.ts
 const id = 'a0123456789abcdef0123456789abcdef';
 const manifest = { schema: 2, name: 'App', entry: { type: 'static', path: 'index.html' }, targets: [{ platform: 'macos', environment: 'web' }], capabilities: [] };
 
+test('agent authorization reads the running release only once and checks fresh permissions after async work', async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'local-app-agent-check-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const requests: unknown[] = [];
+  const files = [{ path: 'skills/demo/SKILL.md', sha256: 'a'.repeat(64), bytes: 4, executable: false }];
+  let deleted = false;
+  const store = new CoreLocalAppStore(root, { dispose: async () => {}, async request<T>(input: Record<string, unknown>) {
+    requests.push(input.op);
+    if (deleted) throw new Error('deleted');
+    if (input.op === 'get') return { appId: id, latestRevision: 2, executionGrants: [] } as T;
+    if (input.op === 'getRelease') {
+      assert.equal(input.revision, 1);
+      return { appId: id, revision: 1, digest: 'running', files, manifest: { ...manifest, capabilities: ['agent'] } } as T;
+    }
+    if (input.op === 'layout') return { sourcePath: '/source' } as T;
+    throw new Error('unexpected request');
+  } });
+  await fs.mkdir(store.directory(id), { recursive: true });
+  const save = async (grants: string[], enabled: boolean) => fs.writeFile(join(store.directory(id), 'preferences.json'),
+    JSON.stringify({ grantsByDigest: { running: grants }, agent: { enabled } }));
+  await save(['agent'], true);
+  const current = await store.agentRevision(id, 1);
+  assert.deepEqual(current.files, files);
+  assert.equal(current.row.agent?.enabled, true);
+  assert.equal((await store.currentAgentSettings(id, 1, 'running'))?.enabled, true);
+  assert.deepEqual(requests, ['get', 'getRelease', 'layout', 'get']);
+  await save(['agent'], false);
+  assert.equal((await store.currentAgentSettings(id, 1, 'running'))?.enabled, false);
+  await save([], true);
+  assert.equal(await store.currentAgentSettings(id, 1, 'running'), undefined);
+  deleted = true;
+  await assert.rejects(store.currentAgentSettings(id, 1, 'running'), /deleted/);
+});
+
+test('list observes invalid preferences immediately even while the release lookup is pending', async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'local-app-bad-preferences-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let delayed = Promise.resolve();
+  const store = new CoreLocalAppStore(root, { dispose: async () => {}, async request<T>(input: Record<string, unknown>) {
+    if (input.op === 'list') return [{ appId: id, latestRevision: 1, executionGrants: [] }] as T;
+    if (input.op === 'layout') return {} as T;
+    if (input.op === 'getRelease') { await delayed; return { appId: id, revision: 1, digest: 'd', manifest } as T; }
+    throw new Error('unexpected request');
+  } });
+  assert.equal((await store.list())[0].background, false);
+  await fs.mkdir(store.directory(id), { recursive: true });
+  await fs.writeFile(join(store.directory(id), 'preferences.json'), '{broken');
+  for (const rejectRelease of [false, true]) {
+    const release = Promise.withResolvers<void>();
+    delayed = release.promise;
+    try { await assert.rejects(store.list(), SyntaxError); }
+    finally { if (rejectRelease) release.reject(new Error('release failed')); else release.resolve(); }
+  }
+  await new Promise(resolve => setImmediate(resolve));
+});
+
 test('Desktop adapter uses canonical digest consent and rejects stale authoring publication', async t => {
   const root = await fs.mkdtemp(join(tmpdir(), 'local-app-core-test-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
   const calls: Record<string, unknown>[] = [];
@@ -515,4 +571,56 @@ test('Agent preferences survive updates but grants remain bound to exact release
   assert.deepEqual(revoked.grants, []);
   assert.equal(revoked.agent?.enabled, false);
   assert.deepEqual(revoked.agent?.tools, []);
+});
+
+test('slow native stdin stops new pipe writes until drain and preserves the phase boundary', { skip: process.platform === 'win32' }, async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'local-app-pipe-order-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = join(root, 'server.mjs'), executable = join(root, 'bridge');
+  await fs.writeFile(source, `import {createInterface} from 'node:readline';
+    const order = [];
+    setTimeout(() => createInterface({input:process.stdin}).on('line', line => {
+      const { id, request } = JSON.parse(line);
+      order.push(request.op);
+      process.stdout.write(JSON.stringify({id,ok:true,value:order})+'\\n');
+    }), 100);`);
+  await fs.writeFile(executable, `#!/bin/sh\nexec '${process.execPath}' '${source}' "$@"\n`, { mode: 0o700 });
+  const client = new LocalAppCoreClient(executable, root);
+  t.after(() => client.dispose());
+  const log = client.request({ op: 'appendLog', text: 'x'.repeat(1024 * 1024) });
+  const update = client.request({ op: 'updateRun' });
+  const internal = client as unknown as { draining: boolean; outgoing: Map<string, string> };
+  assert.equal(internal.draining, true);
+  assert.equal(internal.outgoing.size, 1);
+  assert.deepEqual(await log, ['appendLog']);
+  assert.deepEqual(await update, ['appendLog', 'updateRun']);
+  assert.equal(internal.outgoing.size, 0);
+});
+
+test('remote revision checks skip layout and load a manifest only to resolve migration', async t => {
+  const root = await fs.mkdtemp(join(tmpdir(), 'remote-revision-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  let latest = 1, schema = 1, deleted = false;
+  const operations: unknown[] = [];
+  const store = new CoreLocalAppStore(root, { dispose: async () => {}, async request<T>(input: Record<string, unknown>) {
+    operations.push(input.op);
+    if (deleted) throw new Error('deleted');
+    if (input.op === 'get') return { appId: id, currentRevision: 1, latestRevision: latest, dataSchemaVersion: 1 } as T;
+    assert.equal(input.op, 'getRelease');
+    assert.equal(input.revision, latest);
+    return { appId: id, revision: latest, manifest: { ...manifest, dataSchema: { version: schema } } } as T;
+  } });
+  assert.equal(await store.runnableRevision(id), 1);
+  assert.deepEqual(operations, ['get']);
+  latest = 2;
+  assert.equal(await store.runnableRevision(id), 2);
+  schema = 2;
+  assert.equal(await store.runnableRevision(id), 1);
+  assert.deepEqual(operations, ['get', 'get', 'getRelease', 'get', 'getRelease']);
+  deleted = true;
+  await assert.rejects(store.runnableRevision(id), /deleted/);
+  deleted = false;
+  await fs.mkdir(store.directory(id), { recursive: true });
+  await fs.writeFile(join(store.directory(id), 'preferences.json'), '{broken');
+  await assert.rejects(store.runnableRevision(id), SyntaxError);
 });

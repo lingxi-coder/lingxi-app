@@ -110,6 +110,9 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
                     .reset(tokio::time::Instant::now() + Duration::from_millis(200));
                 RealtimeEvent::SessionReady
             }
+            ref event if super::isolated_quota(event) => {
+                return Err(OrchestratorError::Internal(super::QUOTA_MESSAGE.into()))
+            }
             RealtimeEvent::Closed { .. } => return Ok(End::Closed),
             RealtimeEvent::ConnectionInterrupted { .. }
             | RealtimeEvent::ProviderError { .. }

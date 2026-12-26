@@ -582,7 +582,7 @@ export interface ViewerRequests {
   'file.offer': { params: FileOffer; result: FileCheckpoint };
   'file.commit': { params: { session_id: string; transfer_id: string }; result: FileReceipt };
   'file.cancel': { params: { session_id: string; transfer_id: string }; result: EmptyResult };
-  'file.list': { params: { session_id: string }; result: { files: FileReceipt[] } };
+  'file.list': { params: { session_id: string; after?: string; limit?: number }; result: { files: FileReceipt[]; next?: string } };
   'file.download': { params: { session_id: string; transfer_id: string; offset: number }; result: FileReceipt };
   initialize: { params: InitializeParams; result: InitializeResult };
   'sessions.list': { params: SessionsListParams; result: SessionsListResult };

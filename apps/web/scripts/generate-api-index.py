@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
@@ -29,6 +30,8 @@ import subprocess
 import tomllib
 from urllib.parse import quote
 
+from docs_git import blob_reader
+
 
 @dataclass
 class Scope:
@@ -38,6 +41,22 @@ class Scope:
     owner: str = ""
     public: bool = False
     test: bool = False
+
+
+def scoped_matches(matches, scopes: list[Scope]):
+    """Sweep in source order. Only the enclosing chain is live at a match."""
+    ordered = iter(sorted(scopes, key=lambda scope: scope.start))
+    pending = next(ordered, None)
+    stack: list[Scope] = []
+    for match in matches:
+        pos = match.start()
+        while stack and stack[-1].end <= pos:
+            stack.pop()
+        while pending is not None and pending.start < pos:
+            if pending.end > pos:
+                stack.append(pending)
+            pending = next(ordered, None)
+        yield match, stack
 
 
 def git(repo: Path, *args: str) -> str:
@@ -84,20 +103,21 @@ def brace_pairs(code: str) -> dict[int, int]:
 
 def preceding(source: str, pos: int) -> str:
     """Comments and attributes immediately preceding a declaration."""
-    prefix = source[:pos].rstrip()
     chunks: list[str] = []
     # Walk backwards so an earlier attribute cannot consume unrelated code.
-    while prefix:
-        line_start = prefix.rfind("\n") + 1
-        line = prefix[line_start:]
+    while pos:
+        while pos and source[pos - 1].isspace():
+            pos -= 1
+        line_start = source.rfind("\n", 0, pos) + 1
+        line = source[line_start:pos]
         if line.lstrip().startswith("///"):
-            chunks.insert(0, line)
-            prefix = prefix[:line_start].rstrip()
+            chunks.append(line)
+            pos = line_start
             continue
-        if prefix.endswith("]"):
-            start = prefix.rfind("#[")
+        if source.endswith("]", 0, pos):
+            start = source.rfind("#[", 0, pos)
             if start >= 0:
-                attr = prefix[start:]
+                attr = source[start:pos]
                 cleaned = masked(attr)
                 depth = 0
                 closing = -1
@@ -107,26 +127,25 @@ def preceding(source: str, pos: int) -> str:
                         closing = index
                         break
                 if closing == len(cleaned) - 1:
-                    chunks.insert(0, attr)
-                    prefix = prefix[:start].rstrip()
+                    chunks.append(attr)
+                    pos = start
                     continue
         break
     if chunks:
-        return "\n".join(chunks)
+        return "\n".join(reversed(chunks))
     # Only the nearest, immediately preceding block can describe this item.
     # Searching from an earlier opening comment could span multiple blocks and
     # attribute the module overview to every declaration in the file.
-    if prefix.endswith("*/"):
-        start = prefix.rfind("/**")
+    if source.endswith("*/", 0, pos):
+        start = source.rfind("/**", 0, pos)
         if start >= 0:
-            block = prefix[start:]
+            block = source[start:pos]
             if block.find("*/") == len(block) - 2:
                 return block
     return ""
 
 
-def summary(source: str, pos: int) -> str:
-    docs = preceding(source, pos)
+def summary(docs: str) -> str:
     if docs.startswith("/**"):
         lines = [re.sub(r"^\s*\* ?", "", line).strip() for line in docs[3:-2].splitlines()]
     else:
@@ -140,8 +159,7 @@ def summary(source: str, pos: int) -> str:
     return " ".join(paragraph)[:800]
 
 
-def test_attribute(source: str, pos: int) -> bool:
-    attrs = preceding(source, pos)
+def test_attribute(attrs: str) -> bool:
     return bool(re.search(r"#\[(?:test\b|(?:\w+::)?test\b)|#\[cfg\s*\(\s*(?:test\b|(?:all|any)\s*\([^\]]*\btest\b)|test-support", attrs))
 
 
@@ -187,11 +205,15 @@ def rust_declarations(source: str, known_public_types: set[str] | None = None) -
     declarations = list(heads.finditer(code))
     public_types = {m.group("name") for m in declarations if m.group("public") and m.group("kind") in ("struct", "enum", "trait")}
     public_types.update(known_public_types or set())
+    details = {}
     for match in declarations:
         end = signature_end(code, match.start(), match.group("kind"), "rust")
+        docs = preceding(source, match.start())
+        is_test = test_attribute(docs)
+        details[match.start()] = end, docs, is_test
         brace = end if end < len(code) and code[end] == "{" else -1
         if brace in pairs and match.group("kind") in ("struct", "enum", "trait", "fn", "mod"):
-            scopes.append(Scope(brace, pairs[brace], match.group("kind"), match.group("name"), bool(match.group("public")), test_attribute(source, match.start()) or match.group("name") in ("tests", "test_support")))
+            scopes.append(Scope(brace, pairs[brace], match.group("kind"), match.group("name"), bool(match.group("public")), is_test or match.group("name") in ("tests", "test_support")))
     for match in re.finditer(r"^[ \t]*impl\b", code, re.M):
         end = signature_end(code, match.start(), "impl", "rust")
         if end not in pairs:
@@ -209,12 +231,12 @@ def rust_declarations(source: str, known_public_types: set[str] | None = None) -
             target = target.rsplit(" for ", 1)[1]
         owner_match = re.match(r"(?:[\w]+::)*([A-Za-z_]\w*)", target)
         owner = owner_match.group(1) if owner_match else ""
-        scopes.append(Scope(end, pairs[end], "impl", owner, owner in public_types, test_attribute(source, match.start())))
+        scopes.append(Scope(end, pairs[end], "impl", owner, owner in public_types, test_attribute(preceding(source, match.start()))))
 
     output: list[tuple[str, str, str, str, int]] = []
-    for match in declarations:
-        containing = sorted((s for s in scopes if s.start < match.start() < s.end), key=lambda s: s.start)
-        if any(s.test or s.kind == "fn" for s in containing) or test_attribute(source, match.start()):
+    for match, containing in scoped_matches(declarations, scopes):
+        end, docs, is_test = details[match.start()]
+        if is_test or any(s.test or s.kind == "fn" for s in containing):
             continue
         scope = containing[-1] if containing else None
         implicit_trait = scope and scope.kind == "trait" and scope.public
@@ -228,8 +250,7 @@ def rust_declarations(source: str, known_public_types: set[str] | None = None) -
             name = scope.owner + "::" + name
             if kind == "fn":
                 kind = "method"
-        end = signature_end(code, match.start(), match.group("kind"), "rust")
-        output.append((name, kind, source[match.start():end].strip(), summary(source, match.start()), match.start()))
+        output.append((name, kind, source[match.start():end].strip(), summary(docs), match.start()))
     return output
 
 
@@ -256,10 +277,9 @@ def native_declarations(source: str, language: str) -> list[tuple[str, str, str,
             # Kotlin data classes can end after their constructor without braces.
             scopes.append(Scope(match.start(), end, kind, match.group("name") or "init", not private))
     result = []
-    for match in matches:
+    for match, inside in scoped_matches(matches, scopes):
         if match.groupdict().get("private"):
             continue
-        inside = [scope for scope in scopes if scope.start < match.start() < scope.end]
         if any(not scope.public or scope.kind in ("function", "fun", "func", "init") for scope in inside):
             continue
         kind, name = match.group("kind"), match.group("name") or "init"
@@ -268,21 +288,19 @@ def native_declarations(source: str, language: str) -> list[tuple[str, str, str,
         if kind in ("func", "fun"):
             kind = "method" if inside else "function"
         end = signature_end(code, match.start(), match.group("kind"), language)
-        result.append((name, kind, source[match.start():end].strip(), summary(source, match.start()), match.start()))
+        result.append((name, kind, source[match.start():end].strip(), summary(preceding(source, match.start())), match.start()))
 
     if language == "typescript":
         methods = re.compile(r"^[ \t]*(?!(?:private|protected)\b)(?:(?:public|override|async|static|readonly)\s+)*(?:(?P<accessor>get|set)\s+)?(?P<name>[A-Za-z_$]\w*)(?:<[^;{}]*>)?\s*\(", re.M)
-        for match in methods.finditer(code):
-            inside = [scope for scope in scopes if scope.start < match.start() < scope.end and scope.kind == "class"]
-            if not inside:
+        # A class member starts directly in the class, never in a method body.
+        classes = {scope.start: scope for scope in scopes if scope.kind == "class"}
+        blocks = [*classes.values(), *(Scope(start, end, "block") for start, end in pairs.items() if start not in classes)]
+        for match, inside in scoped_matches(methods.finditer(code), blocks):
+            if not inside or inside[-1].kind != "class":
                 continue
             owner = inside[-1]
-            # A class member starts directly in the class, never in a method body.
-            depth = sum(1 for start, end in pairs.items() if owner.start < start < match.start() < end < owner.end)
-            if depth:
-                continue
             end = signature_end(code, match.start(), "method", language)
-            result.append((owner.owner + "." + match.group("name"), "accessor" if match.group("accessor") else "method", source[match.start():end].strip(), summary(source, match.start()), match.start()))
+            result.append((owner.owner + "." + match.group("name"), "accessor" if match.group("accessor") else "method", source[match.start():end].strip(), summary(preceding(source, match.start())), match.start()))
     return result
 
 
@@ -345,23 +363,26 @@ def source_files(repo: Path, sdk: str, revision: str, source_mode: str) -> dict[
     else:
         files = git_bytes(repo, "ls-files", "--cached", "--others", "--exclude-standard", "-z").decode().split("\0")
     sources = {}
-    for file in sorted(set(files)):
-        if not file or not selected(sdk, file):
-            continue
-        if source_mode == "committed":
-            content = git_bytes(repo, "show", f"{revision}:{file}")
-        else:
-            path = repo / file
-            # Deleted tracked files have no working-tree input. Never follow a
-            # symlink into a different checkout when collecting source files.
-            if not path.is_file() or path.is_symlink():
+    with blob_reader(repo) if source_mode == "committed" else nullcontext() as read_blob:
+        for file in sorted(set(files)):
+            if not file or not selected(sdk, file):
                 continue
-            content = path.read_bytes()
-        try:
-            content.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        sources[file] = content
+            if read_blob is not None:
+                content = read_blob(revision, file)
+                if content is None:
+                    raise ValueError(f"{repo.name}: missing blob for {revision}:{file}")
+            else:
+                path = repo / file
+                # Deleted tracked files have no working-tree input. Never follow a
+                # symlink into a different checkout when collecting source files.
+                if not path.is_file() or path.is_symlink():
+                    continue
+                content = path.read_bytes()
+            try:
+                content.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            sources[file] = content
     return sources
 
 

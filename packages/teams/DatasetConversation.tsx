@@ -6,17 +6,18 @@ import type { ProviderPlane } from './data-providers.js';
 import type { TeamsApi } from './index.js';
 import { useTeamsText } from './i18n.js';
 import { DatasetActivity } from './DatasetActivity.js';
-import { LiveRecords } from './LiveDataset.js';
+import { lazyDataset } from './lazyDataset.js';
 import { dataText } from './data-text.js';
 import { liveFailure, partitionsOffered, shareModes } from './provider-model.js';
 import { channelWriteScope, type TeamConversation } from './messages.js';
 // Desktop IPC delivers refusals as `Error(code)` without `.code`; the shared reader accepts both shapes.
 import { codeOf } from './dataset-workspace-model.js';
 
+const LiveRecords = lazyDataset(() => import('./LiveDataset.js').then(module => module.LiveRecords));
+
 type Mode = 'pinned' | 'live' | 'edit';
 export type Destination = { team: string; conversation: string };
 type DataRef = Exclude<ResourceRef, { kind: 'pageVersion' | 'provider' }>;
-type DatasetRef = Extract<DataRef, { kind: 'dataset' }>;
 export type Resource = { reference: DataRef; via?: string | null; access: Mode; canShare: boolean };
 type Discovery = { resources: Resource[]; cursor: string | null };
 type Description = {
@@ -42,56 +43,6 @@ type ShareIntent = {
 
 function request(dataset: string, action: string, fields: Record<string, unknown> = {}, via?: string | null) {
   return { protocol: DATA_PROTOCOL_VERSION, dataset, ...(via ? { via } : {}), command: { action, ...fields } };
-}
-
-export function PersonalDatasetPicker({ api, locale, disabled, onPick }: {
-  api: Pick<TeamsApi, 'datasets'>; locale: string; disabled?: boolean; onPick(reference: DatasetRef): void;
-}) {
-  const t = useTeamsText(locale);
-  const dialog = useRef<HTMLDialogElement>(null);
-  const heading = useId();
-  const sequence = useRef(0);
-  const [items, setItems] = useState<DatasetRef[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  async function list(after?: string): Promise<void> {
-    if (!api.datasets) return;
-    const current = ++sequence.current;
-    if (!after) { setItems([]); setCursor(null); }
-    setBusy(true);
-    setError('');
-    try {
-      const result = await api.datasets<Discovery>(request('', 'discover', { scope: { kind: 'mine' }, ...(after ? { after } : {}) }));
-      if (sequence.current !== current) return;
-      const personal = result.resources.flatMap(({ reference, via }) => reference.kind === 'dataset' && !via ? [reference] : []);
-      setItems(previous => after ? [...previous, ...personal] : personal);
-      setCursor(result.cursor);
-    } catch (failure) {
-      if (sequence.current === current) setError(codeOf(failure));
-    } finally {
-      if (sequence.current === current) setBusy(false);
-    }
-  }
-
-  return <>
-    <button type="button" className="tw-link" disabled={disabled} onClick={() => { dialog.current?.showModal(); void list(); }}>
-      {t('tw_dataset_add')}
-    </button>
-    <dialog ref={dialog} className="tw-dialog tw-data-record" aria-labelledby={heading} onClose={() => { ++sequence.current; }}>
-      <div className="tw-dialog-panel">
-        <h2 id={heading} className="tw-dialog-title">{t('tw_dataset_mine')}</h2>
-        {error && <p role="alert">{messageErrorText(error, locale)}</p>}
-        {!busy && !items.length && !error && <p>{t('tw_dataset_empty')}</p>}
-        <ul>{items.map(reference => <li key={reference.dataset}>
-          <button type="button" className="tw-link" onClick={() => { onPick(reference); dialog.current?.close(); }}>{reference.dataset}</button>
-        </li>)}</ul>
-        {cursor && <button type="button" className="tw-link" disabled={busy} onClick={() => void list(cursor)}>{t('tw_dataset_more')}</button>}
-        <form method="dialog"><button type="submit" className="tw-btn">{t('common_close')}</button></form>
-      </div>
-    </dialog>
-  </>;
 }
 
 type ChannelSource = { conversation: TeamConversation; uid: string };

@@ -22,6 +22,19 @@ class ProjectPagesTest {
         assertFalse(selectedTranscriptPathMatches(selected.transcriptPath, changed.transcriptPath))
     }
 
+    @Test fun rowIdentitiesSurviveFilteringAndDistinguishTranscriptLocations() {
+        val rows = List(1_000) {
+            session("id-$it", if (it % 2 == 0) SessionMode.Chat else SessionMode.Code, it.toLong())
+        }
+        val project = project("many", sessions = rows)
+        val all = projectSessionsFor(project, RecentsFilter.All)
+        val chat = projectSessionsFor(project, RecentsFilter.Chat)
+        assertEquals(1_000, all.map(::projectSessionRowKey).toSet().size)
+        assertEquals(all.filter { it.mode == SessionMode.Chat }.map(::projectSessionRowKey), chat.map(::projectSessionRowKey))
+        assertEquals("id-0", chat.last().id)
+        assertFalse(projectSessionRowKey(chat.first()) == projectSessionRowKey(chat.first().copy(transcriptPath = "/updated")))
+    }
+
     private fun session(id: String, mode: SessionMode, updatedAtEpochMillis: Long) = ProjectSession(
         id = id,
         title = id,

@@ -145,6 +145,8 @@ struct IOSRealtimeCapability {
     let modelID: String?
     let models: [String?]
     let voices: [String]
+    var accountIssue: AudioAccountIssue? = nil
+    var accountScope: String? = nil
 }
 
 struct IOSAudioCloudCapability {
@@ -152,6 +154,15 @@ struct IOSAudioCloudCapability {
     let route: AudioProviderCapability
     let voices: [String]
     let reason: String?
+    var accountIssue: AudioAccountIssue? = nil
+    var accountScope: String? = nil
+
+    var availableRoute: AudioProviderCapability {
+        guard accountIssue != nil else { return route }
+        return AudioProviderCapability(profileId: route.profileId, providerId: route.providerId, kind: route.kind,
+                                       supported: route.supported, readiness: "unavailable",
+                                       defaultModelId: route.defaultModelId, modelIds: route.modelIds)
+    }
 }
 
 @Observable
@@ -201,7 +212,8 @@ final class IOSAudioProviderService {
     private(set) var sessionContext: IOSAudioSessionContext?
     private(set) var capabilities: [AudioProviderKind: IOSAudioCloudCapability] = [:]
     private(set) var realtimeCapability: IOSRealtimeCapability?
-    private(set) var lastError: String?
+    private(set) var capabilityErrors: [AudioProviderKind: String] = [:]
+    var lastError: String? { capabilityErrors[.recognition] ?? capabilityErrors[.speech] }
 
     func installHostBuilder(_ builder: @escaping HostBuilder) {
         hostBuilder = builder
@@ -377,7 +389,7 @@ final class IOSAudioProviderService {
         return sessionRoutes.context(for: owner) != nil
     }
 
-    var routeCapabilities: [AudioProviderCapability] { capabilities.values.map(\.route) }
+    var routeCapabilities: [AudioProviderCapability] { capabilities.values.map(\.availableRoute) }
 
     func profileID(for binding: AudioCloudBinding) -> String? {
         switch binding.binding {
@@ -413,32 +425,44 @@ final class IOSAudioProviderService {
         if let latestConfigurationRevision, snapshot.revision < latestConfigurationRevision { return }
         if latestConfigurationRevision != snapshot.revision {
             capabilities.removeAll()
+            capabilityErrors.removeAll()
             realtimeCapability = nil
         }
         latestConfigurationRevision = snapshot.revision
         refreshEpoch &+= 1
         let epoch = refreshEpoch
         let version = generation
-        for kind in [AudioProviderKind.recognition, .speech] {
-            let binding = Self.binding(for: kind, configuration: snapshot.configuration)
-            let profileID = profileID(for: binding)
-            do {
-                let request = try requestJSON(binding: binding, kind: kind.rawValue, operationID: UUID().uuidString.lowercased(), snapshot: snapshot)
-                let host = try obtainHost(binding: binding)
-                let response = try await host.capabilities(requestJson: request)
-                guard version == generation, epoch == refreshEpoch, latestConfigurationRevision == snapshot.revision else { return }
-                capabilities[kind] = try Self.parseCapability(response, kind: kind, profileID: profileID)
-                lastError = nil
-            } catch {
-                guard version == generation, epoch == refreshEpoch, latestConfigurationRevision == snapshot.revision else { return }
-                capabilities.removeValue(forKey: kind)
-                lastError = error.localizedDescription
-            }
+        // Each operation publishes its own result without waiting for a sibling
+        // credential check. Revisions still fence late responses after a switch.
+        async let input: Void = refreshOperation(.recognition, snapshot: snapshot, epoch: epoch, version: version)
+        async let output: Void = refreshOperation(.speech, snapshot: snapshot, epoch: epoch, version: version)
+        async let live: Void = refreshRealtime(snapshot: snapshot, epoch: epoch, version: version)
+        _ = await (input, output, live)
+    }
+
+    private func refreshOperation(_ kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot, epoch: UInt64, version: UInt64) async {
+        let binding = Self.binding(for: kind, configuration: snapshot.configuration)
+        let profileID = profileID(for: binding)
+        do {
+            let request = try requestJSON(binding: binding, kind: kind.rawValue, operationID: UUID().uuidString.lowercased(), snapshot: snapshot)
+            let host = try obtainHost(binding: binding)
+            let response = try await host.capabilities(requestJson: request)
+            guard version == generation, epoch == refreshEpoch, latestConfigurationRevision == snapshot.revision else { return }
+            capabilities[kind] = try Self.parseCapability(response, kind: kind, profileID: profileID, request: request)
+            capabilityErrors.removeValue(forKey: kind)
+        } catch {
+            guard version == generation, epoch == refreshEpoch, latestConfigurationRevision == snapshot.revision else { return }
+            capabilities.removeValue(forKey: kind)
+            capabilityErrors[kind] = error.localizedDescription
         }
+        IOSAudioService.shared.publishCapabilitySnapshot()
+    }
+
+    private func refreshRealtime(snapshot: AudioConfigurationSnapshot, epoch: UInt64, version: UInt64) async {
         do {
             let request = try requestJSON(binding: snapshot.configuration.conversation.cloud, kind: "realtime", operationID: UUID().uuidString.lowercased(), snapshot: snapshot, voice: snapshot.configuration.conversation.voice?.id)
             let host = try obtainHost(binding: snapshot.configuration.conversation.cloud)
-            let response = try Self.object(try await host.capabilities(requestJson: request))
+            let response = try Self.object(try await host.capabilities(requestJson: request), request: request)
             guard version == generation, epoch == refreshEpoch, latestConfigurationRevision == snapshot.revision else { return }
             realtimeCapability = Self.parseRealtimeCapability(response)
         } catch {
@@ -460,10 +484,11 @@ final class IOSAudioProviderService {
         let transport = try obtainHost(binding: binding, owner: routeOwner)
         guard let adapter = transport as? IOSAudioProviderHost else { throw AudioServiceFailure.unsupported }
         let request = try requestJSON(binding: binding, kind: "realtime", operationID: UUID().uuidString.lowercased(), snapshot: snapshot, voice: snapshot.configuration.conversation.voice?.id, sessionContext: capturedContext)
-        var object = try Self.object(try await transport.capabilities(requestJson: request))
+        var object = try Self.object(try await transport.capabilities(requestJson: request), request: request)
         guard sessionRoutes.context(for: routeOwner) == capturedContext else { throw CancellationError() }
         let capability = Self.parseRealtimeCapability(object)
         let modelID = binding.modelId ?? capability.modelID
+        if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
         guard capability.supported, capability.readiness == "ready", capability.models.contains(modelID) else {
             throw AudioServiceFailure.nativeFailure(capability.reason ?? "Native realtime audio is unavailable for this profile.")
         }
@@ -475,6 +500,10 @@ final class IOSAudioProviderService {
         var cloud = object["cloud"] as? [String: Any] ?? [:]
         cloud["modelId"] = modelID as Any? ?? NSNull()
         object["cloud"] = cloud
+        if binding.binding == "explicit_profile", profileID.hasPrefix("account.") {
+            guard let scope = capability.accountScope else { throw AudioServiceFailure.unavailable }
+            object["expectedAccountScope"] = scope
+        }
         return (adapter.host, String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self), routeOwner)
     }
 
@@ -483,7 +512,9 @@ final class IOSAudioProviderService {
         let modelID = object["modelId"] as? String
         let selected = values.first { $0["id"] as? String == modelID }
         let voices = (selected?["voices"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []
-        return IOSRealtimeCapability(supportsTruncation: (object["capabilities"] as? [String: Any])?["audioTruncation"] as? Bool ?? false, supported: object["supported"] as? Bool ?? false, readiness: object["readiness"] as? String ?? "unavailable", reason: object["reason"] as? String, modelID: modelID, models: values.map { $0["id"] as? String }, voices: voices)
+        return IOSRealtimeCapability(supportsTruncation: (object["capabilities"] as? [String: Any])?["audioTruncation"] as? Bool ?? false, supported: object["supported"] as? Bool ?? false, readiness: object["readiness"] as? String ?? "unavailable", reason: object["reason"] as? String, modelID: modelID, models: values.map { $0["id"] as? String }, voices: voices,
+            accountIssue: (object["accountIssue"] as? String).map { AudioAccountIssue.code($0) ?? .unavailable },
+            accountScope: object["accountScope"] as? String)
     }
 
     /// Only a preflight can choose local fallback. A pinned operation is never replayed.
@@ -528,8 +559,9 @@ final class IOSAudioProviderService {
             voice: voice, maximumBytes: maximumBytes, timeoutBudgetMs: timeoutBudgetMs,
             sessionContext: sessionRoutes.context(for: owner)
         )
-        let capability = try Self.parseCapability(try await host.capabilities(requestJson: request), kind: kind, profileID: profile)
+        let capability = try Self.parseCapability(try await host.capabilities(requestJson: request), kind: kind, profileID: profile, request: request)
         guard capability.route.supported, capability.route.profileId == profile else { throw AudioServiceFailure.unsupported }
+        if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
         guard capability.route.readiness == "ready" else {
             throw AudioServiceFailure.nativeFailure(capability.reason ?? "The selected audio profile is unavailable. Check its credentials and connection.")
         }
@@ -544,6 +576,10 @@ final class IOSAudioProviderService {
         // Catalog defaults are materialized once, before capture or synthesis.
         cloud["modelId"] = model as Any? ?? NSNull()
         pinnedRequest["cloud"] = cloud
+        if binding.binding == "explicit_profile", profile.hasPrefix("account.") {
+            guard let scope = capability.accountScope else { throw AudioServiceFailure.unavailable }
+            pinnedRequest["expectedAccountScope"] = scope
+        }
         let pinnedJSON = String(decoding: try JSONSerialization.data(withJSONObject: pinnedRequest, options: .sortedKeys), as: UTF8.self)
         return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, maxDurationSeconds: capability.maxDurationSeconds, owner: owner)
     }
@@ -568,7 +604,7 @@ final class IOSAudioProviderService {
         recording: IOSAudioRecording
     ) async throws -> IOSCloudTranscript {
         let response = try await operation.host.transcribe(requestJson: operation.requestJSON, audio: recording.audioBytes, mimeType: recording.mimeType)
-        let object = try Self.object(response)
+        let object = try Self.object(response, request: operation.requestJSON)
         recordUsage(object, operation: operation)
         try Task.checkCancellation()
         guard let text = object["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -601,7 +637,7 @@ final class IOSAudioProviderService {
         maximumBytes: UInt64
     ) async throws -> AudioPcmOutput {
         let response = try await operation.host.synthesize(requestJson: operation.requestJSON, text: text)
-        let object = try Self.object(response)
+        let object = try Self.object(response, request: operation.requestJSON)
         recordUsage(object, operation: operation)
         try Task.checkCancellation()
         guard let base64 = object["pcmBase64"] as? String,
@@ -763,6 +799,7 @@ final class IOSAudioProviderService {
         refreshEpoch &+= 1
         latestConfigurationRevision = nil
         capabilities.removeAll()
+        capabilityErrors.removeAll()
         realtimeCapability = nil
     }
 
@@ -811,13 +848,27 @@ final class IOSAudioProviderService {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func object(_ json: String) throws -> [String: Any] {
+    static func realtimeFailure(_ json: String, request: String) -> AudioServiceFailure {
+        do { _ = try object(json, request: request) }
+        catch let error as AudioServiceFailure { return error }
+        catch { return .unavailable }
+        return .unavailable
+    }
+
+    private static func object(_ json: String, request: String? = nil) throws -> [String: Any] {
         guard let data = json.data(using: .utf8), let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw AudioServiceFailure.nativeFailure("The audio host returned an invalid response.")
         }
-        if let error = object["error"] as? String { throw AudioServiceFailure.nativeFailure(error) }
+        if let error = object["error"] as? String {
+            throw AudioServiceFailure.nativeFailure(AudioAccountIssue.legacy(error)?.message ?? "The audio provider failed.")
+        }
         if let error = object["error"] as? [String: Any] {
-            switch error["kind"] as? String {
+            let kind = error["kind"] as? String
+            if kind != "cancelled", kind != "timeout",
+               let issue = AudioAccountIssue.failure(error, selected: AudioAccountIssue.selectedAccount(in: request)) {
+                throw AudioServiceFailure.nativeFailure(issue.message)
+            }
+            switch kind {
             case "unsupported": throw AudioServiceFailure.unsupported
             case "cancelled": throw AudioServiceFailure.cancelled
             case "timeout": throw AudioServiceFailure.timeout
@@ -825,13 +876,13 @@ final class IOSAudioProviderService {
             case "invalid_request": throw AudioServiceFailure.invalidRequest
             default: break
             }
-            throw AudioServiceFailure.nativeFailure(error["message"] as? String ?? "The audio provider failed.")
+            throw AudioServiceFailure.nativeFailure("The audio provider failed.")
         }
         return object
     }
 
-    static func parseCapability(_ json: String, kind: AudioProviderKind, profileID: String?) throws -> IOSAudioCloudCapability {
-        let object = try object(json)
+    static func parseCapability(_ json: String, kind: AudioProviderKind, profileID: String?, request: String? = nil) throws -> IOSAudioCloudCapability {
+        let object = try object(json, request: request)
         let modelValues = (object["models"] as? [[String: Any]]) ?? []
         let models = modelValues.map { $0["id"] as? String }
         let selectedModelID = object["modelId"] as? String
@@ -851,7 +902,9 @@ final class IOSAudioProviderService {
                 modelIds: models
             ),
             voices: voices,
-            reason: object["reason"] as? String
+            reason: object["reason"] as? String,
+            accountIssue: (object["accountIssue"] as? String).map { AudioAccountIssue.code($0) ?? .unavailable },
+            accountScope: object["accountScope"] as? String
         )
     }
 }

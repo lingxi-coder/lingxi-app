@@ -11,6 +11,10 @@ use client::protocol::text::ClientTextDto;
 /// maps one-to-one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaskRow {
+    /// The registry marks local shell tasks that represent monitors.
+    pub is_monitor: bool,
+    /// A completed persistent agent can still be stopped while parked.
+    pub is_parked: bool,
     /// Result is still unread by its owner.
     pub unread: bool,
     /// Concrete agent model and optional string effort.

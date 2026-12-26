@@ -264,6 +264,28 @@ internal class TeamTriageReader(private val limit: Int = TeamTriageRules.PAGE, p
 }
 
 internal object TeamTriageSearch {
+    suspend fun lookup(
+        taskIds: Collection<String>,
+        byId: suspend (List<String>) -> TeamTriagePage,
+        legacy: TeamTriageRead,
+    ): Map<String, TeamTriageItem> {
+        val found = linkedMapOf<String, TeamTriageItem>()
+        val wanted = taskIds.toSet()
+        for (ids in wanted.chunked(TeamExecutionContract.TRIAGE_LIMIT)) {
+            try {
+                for (item in byId(ids).items) if (item.taskId in ids) found.putIfAbsent(item.taskId, item)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (failure is TeamMessageFailure && failure.code == "INVALID_INPUT")
+                    found.putAll(find(wanted - found.keys, read = legacy))
+                break
+            }
+        }
+        return found
+    }
+
+
     /**
      * The rows of the log for these tasks, read from the newest verdict down until every task has its row, the log ends, or [pages] pages were read. A task that
      * has no row is not in the answer. A read that fails ends the search with what it has found: the reason of a silence is a courtesy, never an error. Being

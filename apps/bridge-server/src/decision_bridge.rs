@@ -1,5 +1,6 @@
 //! Foreground Decision proxy over the existing authenticated host connection.
 use crate::audio_bridge::AudioRequestSink;
+use crate::tool_request_order::{ToolConnection, ToolRequestOrder};
 use async_trait::async_trait;
 use client::protocol::events::ClientEvent;
 use decision_api::{DecisionService, Error, Input, InvocationContext, Response};
@@ -16,13 +17,16 @@ type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Response, Error>
 /// Request half injected into the runtime's ordinary Decision tool.
 pub struct DecisionBridge {
     sink: Arc<dyn AudioRequestSink>,
+    order: ToolRequestOrder,
     pending: Pending,
+    connection: ToolConnection,
     configured: Arc<AtomicBool>,
 }
 /// Completion half owned by exactly one authenticated bridge connection.
 #[derive(Clone)]
 pub struct DecisionResponder {
     pending: Pending,
+    connection: ToolConnection,
     configured: Arc<AtomicBool>,
 }
 
@@ -31,15 +35,19 @@ pub fn new_decision_bridge(
     sink: Arc<dyn AudioRequestSink>,
 ) -> (Arc<DecisionBridge>, DecisionResponder) {
     let pending = Arc::new(Mutex::new(HashMap::new()));
+    let connection = ToolConnection::default();
     let configured = Arc::new(AtomicBool::new(false));
     (
         Arc::new(DecisionBridge {
             sink,
+            order: ToolRequestOrder::new(),
             pending: pending.clone(),
+            connection: connection.clone(),
             configured: configured.clone(),
         }),
         DecisionResponder {
             pending,
+            connection,
             configured,
         },
     )
@@ -49,7 +57,7 @@ impl DecisionResponder {
     pub fn configure(&self, configured: bool) {
         self.configured.store(configured, Ordering::Release);
     }
-    /// IDs are random and scoped to this connection; late/duplicate replies are ignored.
+    /// IDs are scoped to this connection; late/duplicate replies are ignored.
     pub fn resolve(&self, request_id: &str, result_json: &str) -> bool {
         let sender = self
             .pending
@@ -86,6 +94,7 @@ impl DecisionResponder {
     }
     /// Connection teardown terminates all callers; it never replays an evaluation.
     pub fn drain(&self) {
+        self.connection.retire();
         self.configure(false);
         self.pending
             .lock()
@@ -139,22 +148,25 @@ impl DecisionService for DecisionBridge {
             return Err(Error::Invalid("Decision input exceeds 16 MiB".into()));
         }
         let timeout = context.timeout.min(Duration::from_secs(30));
-        let request_id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        {
-            let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if pending.len() >= 8 {
-                return Err(Error::Backend("Decision service is busy".into()));
-            }
-            pending.insert(request_id.clone(), tx);
-        }
-        let _guard = PendingCall {
-            runtime: tokio::runtime::Handle::current(),
-            request_id: request_id.clone(),
-            pending: self.pending.clone(),
-            sink: self.sink.clone(),
-        };
+        let retired = self.connection.current();
+        let _permit = self
+            .order
+            .slots
+            .try_acquire()
+            .map_err(|_| Error::Backend("Decision service is busy".into()))?;
         let operation = async {
+            let (request_id, sending) = self.order.next().await.ok_or(Error::Unavailable)?;
+            let (tx, rx) = oneshot::channel();
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(request_id.clone(), tx);
+            let _guard = PendingCall {
+                runtime: tokio::runtime::Handle::current(),
+                request_id: request_id.clone(),
+                pending: self.pending.clone(),
+                sink: self.sink.clone(),
+            };
             if !self
                 .sink
                 .emit_request(ClientEvent::DecisionRequest {
@@ -166,10 +178,12 @@ impl DecisionService for DecisionBridge {
             {
                 return Err(Error::Unavailable);
             }
+            drop(sending);
             rx.await.map_err(|_| Error::Unavailable)?
         };
         let response = tokio::select! {
             biased;
+            _ = retired.cancelled() => return Err(Error::Unavailable),
             _ = context.cancellation.cancelled() => return Err(Error::Cancelled),
             result = tokio::time::timeout(timeout, operation) => result.map_err(|_| Error::Timeout)??,
         };

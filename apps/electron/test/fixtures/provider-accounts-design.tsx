@@ -163,6 +163,20 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     bridge.running = running;
     await (window as any).accountDesign.show(running);
   },
+  removeWhileRunning: async () => {
+    await (window as any).accountDesign.running(true);
+    await until(() => document.querySelectorAll('.pa-account').length === 3);
+    const first = state.accounts.find(account => account.userPriority === 0)!;
+    const before = calls.length;
+    click('.pa-account:first-child .pa-more summary');
+    click('.pa-account:first-child .pa-destructive');
+    await until(() => Boolean(document.querySelector('dialog[open] .pa-danger-button')));
+    if (calls.length !== before) throw new Error('Removal skipped confirmation');
+    click('dialog[open] .pa-danger-button');
+    await until(() => !document.querySelector('dialog[open]') && document.querySelectorAll('.pa-account').length === 2);
+    if (calls.length !== before + 1 || calls[before].action !== 'remove' || calls[before].accountId !== first.accountId)
+      throw new Error('Wrong account removed during a request');
+  },
   identityReads: () => identityReads,
   reorderPending: () => Boolean(releaseReorder),
   finishReorder: () => {

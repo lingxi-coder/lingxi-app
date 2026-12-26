@@ -93,7 +93,6 @@ import com.lingxi.code.model.ModelOption
 import com.lingxi.code.model.ModelProviderStatus
 import com.lingxi.code.settings.ModelRecentsStore
 import com.lingxi.code.settings.ProviderAccountModelAvailability
-import com.lingxi.code.settings.findModelAvailability
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.voice.voiceHold
@@ -624,11 +623,17 @@ private fun ModelChip(
     var open by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var selectedDetails by remember { mutableStateOf<CatalogModelDetails?>(null) }
-    val visibleModels = remember(models, providerStatuses, accountAvailability) {
-        val projectedIds = accountAvailability.map { "${it.executionBindingId}/${it.modelId}" }
-        val projectedModels = EngineModelCatalog.options(projectedIds.filter { id -> models.none { it.id == id } })
+    val availabilityById = remember(accountAvailability) {
+        buildMap {
+            accountAvailability.forEach { row -> putIfAbsent("${row.executionBindingId}/${row.modelId}", row) }
+        }
+    }
+    val visibleModels = remember(models, providerStatuses, availabilityById) {
+        val known = models.mapTo(HashSet()) { it.id }
+        val projectedModels = EngineModelCatalog.options(availabilityById.keys.filterNot { it in known })
+        val hosts = availabilityById.values.groupBy({ it.executionBindingId }, { it.modelId })
         val visibility = providerStatuses.map { provider ->
-            val hostIds = accountAvailability.filter { it.executionBindingId == provider.profileId }.map { it.modelId }
+            val hostIds = hosts[provider.profileId].orEmpty()
             provider.copy(catalogModelIds = provider.catalogModelIds?.let { (it + hostIds).distinct() })
         }
         EngineModelCatalog.visibleModels(models + projectedModels, visibility)
@@ -710,7 +715,7 @@ private fun ModelChip(
                         items(recents, key = { "recent:${it.id}" }) { m ->
                             ModelPickerRow(
                                 model = m, active = m.id == model.id,
-                                providerStatuses = providerStatuses, accountAvailability = accountAvailability, remoteModelSelection = remoteModelSelection,
+                                providerStatuses = providerStatuses, canSelect = availabilityById[m.id]?.hasEligibleAccounts == true, remoteModelSelection = remoteModelSelection,
                                 onShowDetails = { selectedDetails = it },
                                 onSelected = {
                                     open = false
@@ -736,7 +741,7 @@ private fun ModelChip(
                         items(group.models, key = { "provider:${it.id}" }) { m ->
                             ModelPickerRow(
                                 model = m, active = m.id == model.id,
-                                providerStatuses = providerStatuses, accountAvailability = accountAvailability, remoteModelSelection = remoteModelSelection,
+                                providerStatuses = providerStatuses, canSelect = availabilityById[m.id]?.hasEligibleAccounts == true, remoteModelSelection = remoteModelSelection,
                                 onShowDetails = { selectedDetails = it },
                                 onSelected = {
                                     open = false
@@ -778,14 +783,13 @@ private fun ModelPickerRow(
     model: ModelOption,
     active: Boolean,
     providerStatuses: List<ModelProviderStatus>,
-    accountAvailability: List<ProviderAccountModelAvailability>,
+    canSelect: Boolean,
     remoteModelSelection: Boolean,
     onShowDetails: (CatalogModelDetails) -> Unit,
     onSelected: () -> Unit,
     onOpenProviderSettings: (String?) -> Unit,
 ) {
     val t = LingXiTheme.palette
-    val canSelect = findModelAvailability(accountAvailability, model.id)?.hasEligibleAccounts == true
     val currentLabel = stringResource(R.string.composer_current_model)
     ListItem(
         headlineContent = { Text(model.name) },

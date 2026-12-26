@@ -99,9 +99,12 @@ export function Composer({ workspace, callTasks, snapshot, conversation, label, 
   const list = useRef<HTMLUListElement>(null);
   const beforeInput = useRef<{ text: string; range: MentionEditRange }>();
   const [firstRow, setFirstRow] = useState(0);
-  const [text, setText] = useState(() => answering?.text ?? workspace.draft(conversation.id));
-  const [entities, setEntities] = useState(() => answering ? [] : workspace.draftMentions(conversation.id));
-  const [formats, setFormats] = useState(() => answering?.formats ?? workspace.draftFormats(conversation.id));
+  const [initialDraft] = useState(() => answering
+    ? { text: answering.text, entities: [], formats: answering.formats }
+    : workspace.readDraft(conversation.id));
+  const [text, setText] = useState(initialDraft.text);
+  const [entities, setEntities] = useState<MentionEntity[]>(initialDraft.entities);
+  const [formats, setFormats] = useState(initialDraft.formats);
   const [queuedAnswer, setQueuedAnswer] = useState<{
     waitId: string; changeId: string; draft: { text: string; entities: MentionEntity[]; formats: MessageFormat[] };
   }>();
@@ -176,11 +179,11 @@ export function Composer({ workspace, callTasks, snapshot, conversation, label, 
 
   // Observe each example intent, including identical text after a local edit or after the DM mounted.
   useEffect(() => {
-    const draft = workspace.draft(conversation.id);
-    if (!editing && !answering && draft !== latest.current.text) {
-      const draftEntities = workspace.draftMentions(conversation.id), draftFormats = workspace.draftFormats(conversation.id);
-      latest.current = { text: draft, entities: draftEntities, formats: draftFormats };
-      setText(draft); setEntities(draftEntities); setFormats(draftFormats); caretTo.current = draft.length; input.current?.focus();
+    if (editing || answering) return;
+    const draft = workspace.readDraft(conversation.id);
+    if (draft.text !== latest.current.text) {
+      latest.current = draft;
+      setText(draft.text); setEntities(draft.entities); setFormats(draft.formats); caretTo.current = draft.text.length; input.current?.focus();
     }
   }, [workspace, conversation.id, snapshot.draftText, snapshot.draftFillRevision, editing?.id, answering?.waitId]);
 

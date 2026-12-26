@@ -240,3 +240,25 @@ final class ComposerTextInputTests: XCTestCase {
     }
 
 }
+
+extension ComposerTextInputTests {
+    func testDraftDisplayUsesCodeUnitIdentity() {
+        let texts = ["", "A", "e\u{301}", "é", "👩🏽‍💻", String(decoding: [0xd800], as: UTF16.self), "voice append"]
+        for lhs in texts {
+            for rhs in texts {
+                XCTAssertEqual(DraftDisplayText(text: lhs) == DraftDisplayText(text: rhs), Array(lhs.utf16) == Array(rhs.utf16))
+            }
+        }
+        #if canImport(harness_runtimeFFI)
+        let owner = RemoteDraftOwner()
+        owner.draft.text = "é"
+        let initial = owner.draftRevision
+        owner.draft.text = "é"
+        XCTAssertEqual(owner.draftRevision, initial)
+        owner.draft.text = "e\u{301}"
+        owner.draft.text = "é"
+        owner.draft.sourceCodeUnits = [0xd800]
+        XCTAssertEqual(owner.draftRevision, initial + 3)
+        #endif
+    }
+}

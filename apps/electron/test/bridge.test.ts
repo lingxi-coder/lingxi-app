@@ -2479,6 +2479,26 @@ test('engine warnings and errors retain severity and their originating session',
   stdout.destroy(); stderr.destroy();
 });
 
+test('engine diagnostics redact split UTF-8 secrets and never log the tail of an oversized line', () => {
+  const diagnostics = new DiagnosticBuffer();
+  const runtime = new SessionRuntime({ projectPath: '/workspace', diagnostics,
+    launchConfig: () => ({ workspace: '/workspace', trusted: true }) });
+  const stdout = new PassThrough();
+  (runtime as any).captureLogs({ stdout }, ['🙂fake-key', 'dummy-private']);
+  const line = Buffer.from('🙂fake-key\n');
+  stdout.write(line.subarray(0, 2));
+  stdout.write(line.subarray(2));
+  stdout.write('WARN ' + 'a'.repeat(8_000) + 'dummy-');
+  stdout.write('private\nok\n');
+  const entries = diagnostics.snapshot().map(entry => JSON.parse(entry.message));
+  assert.equal(entries.length, 3);
+  assert.equal(entries[0].message, '[REDACTED]');
+  assert.equal(entries[1].truncated, true);
+  assert.equal(entries[2].message, 'ok');
+  assert.doesNotMatch(JSON.stringify(entries), /fake-key|dummy|private/);
+  stdout.destroy();
+});
+
 test('bridge error diagnostics identify the session and preserve sanitized failure details', () => {
   const diagnostics = new DiagnosticBuffer();
   const runtime = new SessionRuntime({
@@ -3137,6 +3157,27 @@ test('account-only bridge launch writes the canonical private envelope even with
   const deferred = await capture({ providerAccountHome: '/canonical/account-home', providerAccountBackend: 'desktop-broker:development' });
   assert.ok(deferred.args.includes('--credential-stdin'));
   assert.deepEqual(deferred.input, { provider_account_home: '/canonical/account-home', provider_account_backend: 'desktop-broker:development', plugin_secrets: {} });
+});
+
+test('daily usage follows credential scope changes and releases on runtime replacement', async () => {
+  const sessionId = '12121212-3434-4567-8899-aaaaaaaaaaaa';
+  const events: string[] = [];
+  const runtime = new SessionRuntime({
+    sessionId, projectPath: '/workspace',
+    launchConfig: () => ({ workspace: '/workspace', sessionId, trusted: true }),
+    retainDailyUsage: (scope, session) => {
+      assert.equal(session, sessionId);
+      events.push('retain ' + scope);
+      return () => { events.push('release ' + scope); };
+    },
+  });
+  const internal = runtime as any;
+  internal.setUsageStoreScope('first');
+  internal.setUsageStoreScope('first');
+  internal.setUsageStoreScope('second');
+  await runtime.dispose({ replacing: true });
+  await runtime.dispose();
+  assert.deepEqual(events, ['retain first', 'release first', 'retain second', 'release second']);
 });
 
 test('daily usage captures the first draft turn and identifies the first restored snapshot', () => {

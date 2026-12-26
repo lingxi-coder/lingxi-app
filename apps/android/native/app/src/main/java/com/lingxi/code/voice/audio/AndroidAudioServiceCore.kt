@@ -18,6 +18,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -375,7 +377,17 @@ internal class AndroidAudioServiceCore(
     private val cancellationLock = Any()
     private val seenOperations = LinkedHashSet<AudioOperationIdentity>()
     private val operationDiagnostics = ConcurrentLinkedDeque<DeviceAudioOperationDiagnostic>()
-    private val providerCapabilities = ConcurrentHashMap<String, Pair<AudioConfigurationV4, ProviderAudioCapability>>()
+    // Only the foreground selection publishes readiness. Per-operation probes can belong
+    // to a different engine, session or account, even with identical preferences.
+    class ProviderPreview(val serviceEpoch: Long, val configuration: VersionedAudioConfiguration)
+    private data class ProviderCapabilities(
+        val owner: ProviderPreview,
+        val recognition: ProviderAudioCapability?,
+        val speech: ProviderAudioCapability?,
+    )
+    private var providerCapabilities: ProviderCapabilities? = null
+    private val previewEpoch = MutableStateFlow(initialEpoch)
+    val providerPreviewEpoch = previewEpoch.asStateFlow()
     private val recordingSessions = ConcurrentHashMap<String, RecordingSession>()
     private val leaseOperations = ConcurrentHashMap<Long, OperationState>()
     private val playbackByOwner = ConcurrentHashMap<AudioOwnerKey, AudioLease>()
@@ -1014,11 +1026,17 @@ internal class AndroidAudioServiceCore(
     }
 
     fun capabilities(): DeviceAudioCapabilities {
-        val config = runtime.configuration()
+        val configuration = runtime.configurationSnapshot()
+        val config = configuration.configuration
         val recognition = runtime.resolveRecognition(config)
         val speech = runtime.resolveSpeech(config)
-        val cloudRecognition = providerCapabilities["recognition"]?.takeIf { it.first == config }?.second
-        val cloudSpeech = providerCapabilities["speech"]?.takeIf { it.first == config }?.second
+        val (serviceEpoch, revision, preview) = synchronized(this) {
+            Triple(epoch, supportRevision, providerCapabilities?.takeIf {
+                it.owner.serviceEpoch == epoch && it.owner.configuration == configuration
+            })
+        }
+        val cloudRecognition = preview?.recognition
+        val cloudSpeech = preview?.speech
         val autoRecognition = config.recognition.source == AudioSource.AUTOMATIC && cloudRecognition?.readyForAutomatic == true
         val autoSpeech = config.speech.source == AudioSource.AUTOMATIC && config.speech.voice == null && cloudSpeech?.readyForAutomatic == true
         val micGranted = runtime.microphonePermissionGranted()
@@ -1032,7 +1050,7 @@ internal class AndroidAudioServiceCore(
             put(DeviceAudioOperationKind.PLAY, if (activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) }) DeviceAudioReadiness.BUSY else DeviceAudioReadiness.READY)
             put(DeviceAudioOperationKind.TRANSCRIBE, when {
                 autoRecognition -> DeviceAudioReadiness.READY
-                config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
+                config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.available == true) DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 config.recognition.source == AudioSource.SYSTEM -> DeviceAudioReadiness.UNAVAILABLE
                 runtime.resolveRecognition(config, systemStatusOverride = AudioReadiness.UNAVAILABLE).status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 else -> DeviceAudioReadiness.MISSING_MODEL
@@ -1046,7 +1064,7 @@ internal class AndroidAudioServiceCore(
                 !micGranted -> DeviceAudioReadiness.NEEDS_PERMISSION
                 activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) } -> DeviceAudioReadiness.BUSY
                 autoRecognition -> DeviceAudioReadiness.READY
-                config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
+                config.recognition.source == AudioSource.PROVIDER -> if (cloudRecognition?.available == true) DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 recognition.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 recognition.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
                 else -> DeviceAudioReadiness.UNAVAILABLE
@@ -1054,7 +1072,7 @@ internal class AndroidAudioServiceCore(
             put(DeviceAudioOperationKind.SYNTHESIZE, when {
                 activeLeases.any { it.resource == AudioResource.SystemRender } -> DeviceAudioReadiness.BUSY
                 autoSpeech -> DeviceAudioReadiness.READY
-                config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
+                config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.available == true) DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 speech.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 speech.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
                 else -> DeviceAudioReadiness.UNAVAILABLE
@@ -1062,15 +1080,15 @@ internal class AndroidAudioServiceCore(
             put(DeviceAudioOperationKind.SPEAK, when {
                 activeLeases.any { it.resource in setOf(AudioResource.Capture, AudioResource.Playback, AudioResource.SystemRender) } -> DeviceAudioReadiness.BUSY
                 autoSpeech -> DeviceAudioReadiness.READY
-                config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.readiness == "ready") DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
+                config.speech.source == AudioSource.PROVIDER -> if (cloudSpeech?.available == true) DeviceAudioReadiness.READY else DeviceAudioReadiness.UNAVAILABLE
                 speech.status == AudioRouteStatus.READY -> DeviceAudioReadiness.READY
                 speech.reason.startsWith("offlineModel") -> DeviceAudioReadiness.MISSING_MODEL
                 else -> DeviceAudioReadiness.UNAVAILABLE
             })
         }
         return DeviceAudioCapabilities(
-            serviceEpoch = epoch,
-            supportRevision = supportRevision,
+            serviceEpoch = serviceEpoch,
+            supportRevision = revision,
             supported = DeviceAudioOperationKind.entries.filterNot {
                 (config.recognition.source == AudioSource.SYSTEM && it == DeviceAudioOperationKind.TRANSCRIBE) ||
                 (config.recognition.source == AudioSource.PROVIDER && cloudRecognition?.supported == false && it in listOf(DeviceAudioOperationKind.LISTEN, DeviceAudioOperationKind.TRANSCRIBE)) ||
@@ -1114,6 +1132,7 @@ internal class AndroidAudioServiceCore(
                 val capability = provider?.capabilities(request, configuration, "realtime")
                     ?: throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Realtime Agent audio is unavailable.")
                 requireLive(state)
+                capability.accountIssue?.let { throw AudioOperationException(DeviceAudioErrorKind.Unavailable, it.message) }
                 if (!capability.supported) throw AudioOperationException(DeviceAudioErrorKind.Unsupported, capability.reason ?: "The current Agent provider does not support realtime conversation.")
                 if (capability.readiness != "ready") throw AudioOperationException(DeviceAudioErrorKind.Unavailable, capability.reason ?: "Configure the selected realtime audio profile in provider settings.")
                 state.requestedSource = AudioSource.PROVIDER.value
@@ -1179,9 +1198,26 @@ internal class AndroidAudioServiceCore(
         }
     }
 
-    @Synchronized fun rememberProviderCapability(configuration: AudioConfigurationV4, kind: String, capability: ProviderAudioCapability) {
-        val previous = providerCapabilities.put(kind, configuration to capability)
-        if (previous != (configuration to capability)) supportRevision += 1
+    @Synchronized fun beginProviderPreview(owner: ProviderPreview) {
+        if (owner.serviceEpoch != epoch) return
+        providerCapabilities = ProviderCapabilities(owner, null, null)
+        supportRevision++
+    }
+
+    @Synchronized fun publishProviderPreview(
+        owner: ProviderPreview, recognition: ProviderAudioCapability?, speech: ProviderAudioCapability?,
+    ) {
+        if (owner.serviceEpoch != epoch || providerCapabilities?.owner !== owner) return
+        val next = ProviderCapabilities(owner, recognition, speech)
+        if (providerCapabilities == next) return
+        providerCapabilities = next
+        supportRevision++
+    }
+
+    @Synchronized fun endProviderPreview(owner: ProviderPreview) {
+        if (providerCapabilities?.owner !== owner) return
+        providerCapabilities = null
+        supportRevision++
     }
 
     fun diagnostics(): DeviceAudioServiceDiagnostics = DeviceAudioServiceDiagnostics(
@@ -1237,9 +1273,13 @@ internal class AndroidAudioServiceCore(
             }
             leaseOperations.clear()
             nativeStopCompletion.clear()
-            epoch = nextEpoch
+            synchronized(this) {
+                epoch = nextEpoch
+                providerCapabilities = null
+                supportRevision++
+            }
+            previewEpoch.value = nextEpoch
             endingOwners.clear()
-            supportRevision += 1L
             invalidationSucceeded = true
             epoch
         } finally {
@@ -2051,9 +2091,9 @@ internal class AndroidAudioServiceCore(
             requireLive(state)
             return null
         }
-        rememberProviderCapability(configuration, kind, capability)
         requireLive(state)
         if (automatic && !capability.readyForAutomatic) return null
+        capability.accountIssue?.let { throw AudioOperationException(DeviceAudioErrorKind.Unavailable, it.message) }
         if (!capability.supported) throw AudioOperationException(DeviceAudioErrorKind.Unsupported,
             capability.reason ?: "The selected session provider does not support $kind audio. Choose an explicit audio provider in settings.")
         if (capability.readiness != "ready") throw AudioOperationException(DeviceAudioErrorKind.Unavailable,

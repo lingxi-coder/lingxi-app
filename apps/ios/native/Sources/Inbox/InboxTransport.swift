@@ -3,6 +3,7 @@ import FirebaseAuth
 import FirebaseFirestore
 import Foundation
 import Security
+import SQLite3
 
 enum InboxTransportError: Error {
     case response(InboxAuthorityFailure)
@@ -67,11 +68,13 @@ struct InboxTransport {
     }
     func noticeMessage(_ preview: InboxNotificationPreview) async throws -> TeamMessage? {
         let ref = preview.row.ref
-        guard ref.kind != .assistant, let before = preview.target.exclusiveBefore else { return nil }
-        let body: [String: Any] = [
-            "action": "history", "generation": ref.generation, "conversationId": ref.conversationId,
-            "before": before, ref.kind == .service ? "serviceId" : "teamId": ref.sourceId
+        guard ref.kind != .assistant, preview.target.exclusiveBefore != nil else { return nil }
+        var body: [String: Any] = [
+            "action": "noticeMessage", "generation": ref.generation, "conversationId": ref.conversationId,
+            "seq": preview.target.through, ref.kind == .service ? "serviceId" : "teamId": ref.sourceId
         ]
+        if let messageID = preview.target.messageId { body["messageId"] = messageID }
+        if let taskID = preview.target.taskId { body["taskId"] = taskID }
         let history: HostedServiceHistory = try await request(body, endpoint: "/v1/teams/messages")
         return history.messages.reversed().first { message in
             message.recalled != true && preview.target.matches(seq: message.seq, messageID: message.id,
@@ -325,14 +328,168 @@ final class InboxDrafts {
     }
 }
 
+/// One account, one serialized connection. The old JSON file is imported
+/// inside the first transaction. Until commit succeeds it remains authoritative.
+final class InboxOperationJournal: @unchecked Sendable {
+    private let lock = NSLock()
+    private let legacyURL: URL
+    private var connection: OpaquePointer?
+    private var revision: Int64 = -1
+    init(legacyURL: URL) { self.legacyURL = legacyURL }
+    deinit { if let connection { sqlite3_close(connection) } }
+
+    private func open() throws {
+        if connection != nil { return }
+        let directory = legacyURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var db: OpaquePointer?
+        var flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        #if os(iOS)
+        flags |= SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
+        #endif
+        guard sqlite3_open_v2(directory.appendingPathComponent("outbox.sqlite").path, &db, flags, nil) == SQLITE_OK else {
+            if let db { sqlite3_close(db) }
+            throw InboxStorageError.invalidJournal
+        }
+        connection = db
+        do {
+            try execute("PRAGMA synchronous = FULL")
+            try execute("CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+            try execute("CREATE TABLE IF NOT EXISTS operation (position INTEGER PRIMARY KEY, body BLOB NOT NULL)")
+            try execute("CREATE TABLE IF NOT EXISTS generation (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)")
+            try execute("INSERT OR IGNORE INTO generation VALUES (1, 0)")
+        } catch {
+            sqlite3_close(db)
+            connection = nil
+            throw error
+        }
+    }
+
+    private func execute(_ sql: String, data: Data? = nil, row: ((OpaquePointer) throws -> Void)? = nil) throws {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            throw InboxStorageError.invalidJournal
+        }
+        defer { sqlite3_finalize(statement) }
+        if let data {
+            let status = data.withUnsafeBytes { buffer in
+                sqlite3_bind_blob64(statement, 1, buffer.baseAddress, UInt64(buffer.count), unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+            }
+            guard status == SQLITE_OK else { throw InboxStorageError.invalidJournal }
+        }
+        while true {
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return
+            case SQLITE_ROW: try row?(statement)
+            default: throw InboxStorageError.invalidJournal
+            }
+        }
+    }
+
+    private func transaction<T>(_ body: () throws -> T) throws -> T {
+        try open()
+        try execute("BEGIN IMMEDIATE")
+        do {
+            let result = try body()
+            try execute("COMMIT")
+            return result
+        } catch {
+            try? execute("ROLLBACK")
+            throw error
+        }
+    }
+
+    private static func data(_ statement: OpaquePointer) throws -> Data {
+        guard let bytes = sqlite3_column_blob(statement, 1) else { throw InboxStorageError.invalidJournal }
+        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 1)))
+    }
+
+    private func metadata(_ state: InboxAccountState) -> InboxAccountState {
+        var copy = state
+        copy.queue = []
+        return copy
+    }
+
+    private func write(_ state: InboxAccountState, replacing old: InboxAccountState?) throws {
+        if old.map(metadata) != metadata(state) {
+            try execute("INSERT OR REPLACE INTO account VALUES (1, ?)", data: JSONEncoder().encode(metadata(state)))
+        }
+        let queue = state.queue
+        if queue.rebuilt || old == nil { try execute("DELETE FROM operation") }
+        let changes = queue.rebuilt || old == nil ? Array(queue.indices) : queue.changed.sorted()
+        for position in changes {
+            if queue.indices.contains(position) {
+                try execute("INSERT OR REPLACE INTO operation VALUES (\(position), ?)", data: queue.encoded(at: position))
+            } else {
+                try execute("DELETE FROM operation WHERE position = \(position)")
+            }
+        }
+    }
+
+    func load() throws -> InboxAccountState {
+        lock.lock(); defer { lock.unlock() }
+        var version: Int64 = -1
+        var importedBytes: Data?
+        let state: InboxAccountState = try transaction {
+            try execute("SELECT version FROM generation WHERE id = 1") { version = sqlite3_column_int64($0, 0) }
+            guard version >= 0 else { throw InboxStorageError.invalidJournal }
+            let decoder = JSONDecoder()
+            var loaded: InboxAccountState?
+            try execute("SELECT id, body FROM account WHERE id = 1") {
+                loaded = try decoder.decode(InboxAccountState.self, from: Self.data($0))
+            }
+            if var loaded {
+                guard loaded.queue.isEmpty else { throw InboxStorageError.invalidJournal }
+                try execute("SELECT position, body FROM operation ORDER BY position") { statement in
+                    let data = try Self.data(statement)
+                    try loaded.queue.restore(decoder.decode(InboxOperation.self, from: data), data: data,
+                                             position: Int(sqlite3_column_int64(statement, 0)))
+                }
+                loaded.queue.markPersisted()
+                return loaded
+            }
+            guard version == 0 else { throw InboxStorageError.invalidJournal }
+            var imported: InboxAccountState
+            do {
+                let bytes = try Data(contentsOf: legacyURL)
+                imported = try decoder.decode(InboxAccountState.self, from: bytes)
+                importedBytes = bytes
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                imported = InboxAccountState()
+            }
+            try write(imported, replacing: nil)
+            imported.queue.markPersisted()
+            return imported
+        }
+        revision = version
+        // Only retire the bytes this transaction actually imported. A later
+        // launch can find a separate state.json restored by a backup or downgrade.
+        if let importedBytes, (try? Data(contentsOf: legacyURL)) == importedBytes {
+            _ = unlink(legacyURL.path)
+        }
+        return state
+    }
+
+    func save(_ candidate: InboxAccountState, replacing old: InboxAccountState) throws {
+        lock.lock(); defer { lock.unlock() }
+        guard revision >= 0 else { throw InboxStorageError.invalidJournal }
+        try transaction {
+            try execute("UPDATE generation SET version = version + 1 WHERE id = 1 AND version = \(revision)")
+            guard sqlite3_changes(connection) == 1 else { throw InboxStorageError.invalidJournal }
+            try write(candidate, replacing: old)
+        }
+        revision += 1
+    }
+}
+
 struct InboxFiles: Sendable {
     static let cacheBudget = 4 * 1024 * 1024
-    let stateURL: URL?
+    private let journal: InboxOperationJournal
     let cacheURL: URL?
 
     init(uid: String?) {
         let component = Self.accountKey(uid ?? "guest")
-        stateURL = URL.applicationSupportDirectory.appending(path: "UnifiedInbox/" + component + "/state.json")
+        journal = InboxOperationJournal(legacyURL: URL.applicationSupportDirectory.appending(path: "UnifiedInbox/" + component + "/state.json"))
         cacheURL = URL.cachesDirectory.appending(path: "UnifiedInbox/" + component + "/rows.json")
     }
 
@@ -340,33 +497,35 @@ struct InboxFiles: Sendable {
         SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func load() throws -> InboxAccountState {
-        guard let stateURL, FileManager.default.fileExists(atPath: stateURL.path) else { return InboxAccountState() }
-        return try JSONDecoder().decode(InboxAccountState.self, from: Data(contentsOf: stateURL))
-    }
+    func load() throws -> InboxAccountState { try journal.load() }
 
     func cached(now: Int64) -> [InboxCachedRow] {
         guard let cacheURL, let values = try? Data(contentsOf: cacheURL), values.count <= Self.cacheBudget else { return [] }
         return (try? JSONDecoder().decode([InboxCachedRow].self, from: values))?.filter { $0.isAuthorized(at: now) } ?? []
     }
 
-    func save(_ state: InboxAccountState) throws {
-        guard let stateURL else { return }
-        try Self.write(JSONEncoder().encode(state), to: stateURL)
+    func save(_ state: InboxAccountState, replacing old: InboxAccountState) throws {
+        try journal.save(state, replacing: old)
+    }
+
+    static func encodeCache(_ rows: [InboxCachedRow], budget: Int = cacheBudget) -> Data {
+        let encoder = JSONEncoder()
+        var data = Data("[".utf8)
+        // Preserve the original conservative budget of brackets plus one separator per row.
+        var bytes = 2
+        for row in rows {
+            guard let encoded = try? encoder.encode(row) else { continue }
+            bytes += encoded.count + 1
+            if bytes > budget { break }
+            if data.count > 1 { data.append(UInt8(ascii: ",")) }
+            data.append(encoded)
+        }
+        data.append(UInt8(ascii: "]"))
+        return data
     }
 
     func saveCache(_ rows: [InboxCachedRow]) {
-        guard let cacheURL else { return }
-        let encoder = JSONEncoder()
-        var retained: [InboxCachedRow] = []
-        var bytes = 2
-        for row in rows {
-            guard let size = try? encoder.encode(row).count else { continue }
-            bytes += size + 1
-            if bytes > Self.cacheBudget { break }
-            retained.append(row)
-        }
-        guard let data = try? encoder.encode(retained), (try? Self.write(data, to: cacheURL)) != nil else { return }
+        guard let cacheURL, (try? Self.write(Self.encodeCache(rows), to: cacheURL)) != nil else { return }
         let root = cacheURL.deletingLastPathComponent().deletingLastPathComponent()
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         let entries = folders.compactMap { folder -> (URL, Int, Date)? in

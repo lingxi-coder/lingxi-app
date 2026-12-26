@@ -2,6 +2,8 @@ package com.lingxi.code.teams
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -34,10 +36,13 @@ import org.json.JSONObject
  * The columns are the ones the service returns for this reader. [read] sends one `queryLive` query and returns the reply.
  */
 @Composable
-internal fun TeamLiveRecords(table: LiveTable, onReauthorize: () -> Unit, read: suspend (JSONObject) -> JSONObject) {
+internal fun TeamLiveRecords(
+    table: LiveTable, onReauthorize: () -> Unit, header: @Composable () -> Unit,
+    read: suspend (JSONObject) -> JSONObject,
+) {
     var query by remember(table) { mutableStateOf(LiveQuery()) }
-    var filterColumn by remember(table) { mutableStateOf<String?>(null) }
-    var filterText by remember(table) { mutableStateOf("") }
+    // Retain an unsubmitted draft when the controls scroll out of the composition.
+    val filter = remember(table) { LiveFilterDraft() }
     var records by remember(table) { mutableStateOf(LiveRecords()) }
     var loading by remember(table) { mutableStateOf(false) }
     var failure by remember(table) { mutableStateOf<LiveFailure?>(null) }
@@ -74,64 +79,89 @@ internal fun TeamLiveRecords(table: LiveTable, onReauthorize: () -> Unit, read: 
         page(LiveRecords(), null, ++runs[0])
     }
 
-    if (failure == LiveFailure.Access) {
-        Text(stringResource(LiveFailure.Access.message), color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = onReauthorize) { Text(stringResource(R.string.common_retry)) }
-        return
+    // Keep paging state and the initial read alive when the header scrolls off screen.
+    val pageRows = records.rows
+    LazyColumn {
+        item(key = "provider") { header() }
+        if (failure == LiveFailure.Access) {
+            item(key = "access") {
+                Text(stringResource(LiveFailure.Access.message), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = onReauthorize) { Text(stringResource(R.string.common_retry)) }
+            }
+            return@LazyColumn
+        }
+        item(key = "controls") {
+            LiveControls(table, query, filter) { query = it }
+        }
+        failure?.let { reason ->
+            item(key = "failure") {
+                Text(stringResource(reason.message), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.common_retry)) }
+            }
+        }
+        items(pageRows, key = { it.id }, contentType = { "record" }) { row -> LiveRecordRow(row) }
+        item(key = "paging") {
+            if (loading) CircularProgressIndicator()
+            else if (pageRows.isEmpty() && failure == null) Text(stringResource(R.string.teams_live_no_rows), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (records.hasMore && !loading) {
+                TextButton(onClick = { val run = runs[0]; coroutine.launch { page(records, records.after, run) } }) { Text(stringResource(R.string.teams_live_load_more)) }
+            }
+        }
     }
-    val draft = query.copy(filterColumn = filterColumn, filterText = filterText)
-    fun applyFilter() { if (draft.valid(table)) query = draft }
+}
 
+private class LiveFilterDraft {
+    var column by mutableStateOf<String?>(null)
+    var text by mutableStateOf("")
+}
+
+@Composable
+private fun LiveControls(table: LiveTable, query: LiveQuery, filter: LiveFilterDraft, apply: (LiveQuery) -> Unit) {
+    val draft = query.copy(filterColumn = filter.column, filterText = filter.text)
+    val valid = draft.valid(table)
     Column {
         Row {
             ColumnMenu(stringResource(R.string.teams_live_sort), query.sort, stringResource(R.string.teams_live_sort_default), table) {
-                query = query.copy(sort = it)
+                apply(query.copy(sort = it))
             }
-            TextButton(onClick = { query = query.copy(descending = !query.descending) }) {
+            TextButton(onClick = { apply(query.copy(descending = !query.descending)) }) {
                 Text(stringResource(if (query.descending) R.string.teams_live_descending else R.string.teams_live_ascending))
             }
         }
         Row {
-            ColumnMenu(stringResource(R.string.teams_live_filter), filterColumn, stringResource(R.string.teams_live_filter_none), table) {
-                filterColumn = it
-                if (it == null) { filterText = ""; query = query.copy(filterColumn = null, filterText = "") }
+            ColumnMenu(stringResource(R.string.teams_live_filter), filter.column, stringResource(R.string.teams_live_filter_none), table) {
+                filter.column = it
+                if (it == null) { filter.text = ""; apply(query.copy(filterColumn = null, filterText = "")) }
             }
-            if (filterColumn != null) {
-                TextButton(enabled = draft.valid(table), onClick = ::applyFilter) { Text(stringResource(R.string.teams_live_apply)) }
+            if (filter.column != null) {
+                TextButton(enabled = valid, onClick = { apply(draft) }) { Text(stringResource(R.string.teams_live_apply)) }
             }
         }
-        if (filterColumn != null) {
-            OutlinedTextField(value = filterText, onValueChange = { filterText = it }, singleLine = true,
+        if (filter.column != null) {
+            OutlinedTextField(value = filter.text, onValueChange = { filter.text = it }, singleLine = true,
                 label = { Text(stringResource(R.string.teams_live_filter_value)) }, colors = lingxiOutlinedColors(),
-                isError = !draft.valid(table))
+                isError = !valid)
         }
-        failure?.let {
-            Text(stringResource(it.message), color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.common_retry)) }
-        }
-        records.rows.forEach { row ->
-            val description = row.cells.joinToString(", ") { it.column + " " + (it.value ?: "") }
-            Column(Modifier.semantics(mergeDescendants = true) { contentDescription = description }) {
-                SelectionContainer {
-                    Column {
-                        row.cells.forEach { cell ->
-                            Row {
-                                Text(cell.column + "  ", style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(cell.value ?: "—")
-                            }
-                        }
+    }
+}
+
+@Composable
+private fun LiveRecordRow(row: LiveRow) {
+    val description = remember(row) { row.cells.joinToString(", ") { it.column + " " + (it.value ?: "") } }
+    Column(Modifier.semantics(mergeDescendants = true) { contentDescription = description }) {
+        SelectionContainer {
+            Column {
+                row.cells.forEach { cell ->
+                    Row {
+                        Text(cell.column + "  ", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(cell.value ?: "—")
                     }
                 }
             }
-            HorizontalDivider()
-        }
-        if (loading) CircularProgressIndicator()
-        else if (records.rows.isEmpty() && failure == null) Text(stringResource(R.string.teams_live_no_rows), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (records.hasMore && !loading) {
-            TextButton(onClick = { val run = runs[0]; coroutine.launch { page(records, records.after, run) } }) { Text(stringResource(R.string.teams_live_load_more)) }
         }
     }
+    HorizontalDivider()
 }
 
 /** A button that names [label] and the current choice, and opens the table's columns, with [none] first. */

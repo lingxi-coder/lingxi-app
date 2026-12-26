@@ -2,10 +2,53 @@ package com.lingxi.code.teams
 
 import org.junit.Test
 import org.junit.Assert.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class BotSpeechCoreTest {
+    @Test fun playbackSkipsRecognitionOverlapAndClearsEachChunk() = runBlocking {
+        for (seconds in listOf(25, 26, 51)) {
+            val bytes = wave(seconds)
+            val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            for (i in 0 until seconds * 8000) input.putShort(44 + i * 2, (i % 32767).toShort())
+            val source = BotWave(bytes)
+            val expected = (0 until source.count).map { source.decode(it) }
+            var chunks = 0
+            var previous: ByteArray? = null
+            BotWave.play(bytes) { pcm ->
+                previous?.let { assertTrue(it.all { byte -> byte == 0.toByte() }) }
+                val window = chunks / 25
+                val start = (chunks % 25) * 32000 + if (window == 0) 0 else 20800
+                assertArrayEquals(expected[window].copyOfRange(start, start + 32000), pcm)
+                previous = pcm
+                chunks++
+            }
+            assertEquals(seconds, chunks)
+            assertTrue(bytes.all { it == 0.toByte() })
+            assertTrue(checkNotNull(previous).all { it == 0.toByte() })
+        }
+    }
+
+    @Test fun playbackStopsOnFirstRejectedChunkAndClearsInput() = runBlocking {
+        val input = wave(51)
+        input.fill(7, 44)
+        var writes = 0
+        var rejected: ByteArray? = null
+        val failure = runCatching {
+            BotWave.play(input) { chunk ->
+                writes++
+                rejected = chunk
+                throw CancellationException("reply revoked")
+            }
+        }.exceptionOrNull()
+        assertTrue(failure is CancellationException)
+        assertEquals(1, writes)
+        assertTrue(checkNotNull(rejected).all { it == 0.toByte() })
+        assertTrue(input.all { it == 0.toByte() })
+    }
+
     private fun wave(seconds: Int): ByteArray {
         val size = seconds * 16000
         return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN).apply {

@@ -1,6 +1,7 @@
 import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
 const url = process.argv.find(arg => arg.startsWith('http://'));

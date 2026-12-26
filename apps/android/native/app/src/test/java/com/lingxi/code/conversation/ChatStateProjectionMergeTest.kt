@@ -150,4 +150,34 @@ class ChatStateProjectionMergeTest {
             assertEquals(terminal, runs["ui-prefix"])
         }
     }
+
+    @Test fun largeSnapshotsPreserveUiIdsUnchangedRowsAndNewLiveTails() {
+        for (size in listOf(500, 1_000, 2_000)) {
+            val history = List(size) { row("$it", "old", id = "ui-$it") }
+            val fresh = List(size) { row("$it", "fresh", id = "disk-$it") }
+            val live = history.mapIndexed { index, message -> if (index % 2 == 0) message.copy(text = "changed") else message } +
+                row("new", "new")
+            val merged = mergeHeadlessSnapshotMessages(fresh, live, history)
+            assertEquals(live.map { it.id }, merged.map { it.id })
+            assertEquals(size / 2, merged.count { it.text == "fresh" })
+            assertEquals(size / 2, merged.count { it.text == "changed" })
+            assertEquals("new", merged.last().text)
+            val runs = reconstructTerminalAgentRuns(history)
+            val restored = mergeHeadlessSnapshotAgentRuns(history, runs, merged)
+            assertTrue(runs.all { (id, run) -> restored[id] == run })
+        }
+    }
+
+    @Test fun joinedRowsRemainAddressableByAliasesButNotDiscardedUiIds() {
+        val rows = listOf(row("a", "first", id = "visible"), row("b", "second", id = "transient"))
+        val updates = listOf(
+            row("a", "joined").copy(transcriptAliases = setOf("b")),
+            row("b", "renamed").copy(transcriptAliases = setOf("c")),
+            row("c", "new content"),
+            row("new", "separate", id = "transient"),
+        )
+        val batch = mergeTranscriptHistory(rows, updates)
+        assertEquals(listOf("visible", "transient"), batch.map { it.id })
+        assertEquals(updates.fold(rows) { prior, update -> mergeTranscriptHistory(prior, listOf(update)) }, batch)
+    }
 }

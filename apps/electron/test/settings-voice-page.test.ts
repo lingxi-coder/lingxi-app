@@ -11,6 +11,7 @@ import { test } from 'node:test';
 
 import {
   Voice,
+  withVoiceDeviceState,
   saveVoiceDraftIfUnchanged,
   voicePageModel,
   voicePreviewRequest,
@@ -769,4 +770,66 @@ test('custom account IDs remain text even when they match object property names'
     createElement(Voice, props)));
   assert.ok(html.includes('__proto__'));
   assert.ok(html.includes(tr('audio_operation_unsupported')));
+});
+
+test('voice settings show two accounts on one binding, preserve the selected key and show quota', () => {
+  const voice = prefs();
+  voice.recognition.source = 'provider';
+  voice.recognition.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };
+  const accounts = ['A', 'B'].map(accountId => ({ accountId, enabled: true, displayName: 'Studio ' + accountId,
+    credentialRef: {storeScope:'s'}, executionBindingId: 'openai' }));
+  const props = { bridge: { audioSnapshot: snapshot({providerIssues: {recognition:'quota_exhausted'}}),
+    bootstrap: { settings: {voice}, providerAccountSnapshot: {storeScope:'s', accounts} } } } as ComponentProps<typeof Voice>;
+  const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(true) }, createElement(Voice, props)));
+  assert.match(html, /value="account.A"/);
+  assert.match(html, /value="account.B" selected=""/);
+  assert.ok(html.includes('Studio A') && html.includes('Studio B'));
+  assert.ok(html.includes(tr('desktop_flow_cloud_quota_exhausted')));
+});
+
+test('a selected empty account is flagged before IPC while siblings, expired limits and new credentials are unaffected', () => {
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  voice.recognition.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };
+  const accounts = ['A', 'B'].map(accountId => ({ accountId, enabled: true, displayName: 'Studio ' + accountId,
+    credentialRef: { storeScope: 's' }, executionBindingId: 'openai', identityGeneration: 1 }));
+  const health = [{ accountId: 'B', identityGeneration: 1, status: 'quota_exhausted', cooldownUntilMs: Date.now() + 60000 }];
+  const render = (id: string, scope?: string) => {
+    voice.recognition.cloud = { binding: scope ? 'follow_session' : 'explicit_profile', profileId: scope ? null : id, modelId: null };
+    const props = { bridge: { audioSnapshot: snapshot({ providerCapabilities: [],
+      sessionContext: { sessionId: 'voice', profileId: 'openai', accountScope: scope } }),
+      bootstrap: { settings: { voice }, providerAccountSnapshot: { storeScope: 's', accounts, health } } } } as ComponentProps<typeof Voice>;
+    return renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(true) }, createElement(Voice, props)))
+      .includes(tr('desktop_flow_cloud_quota_exhausted'));
+  };
+  assert.equal(render('account.B'), true);
+  assert.equal(render('account.A'), false);
+  assert.equal(render('openai'), false);
+  assert.equal(render('openai', JSON.stringify({ store_scope: 's', account_id: 'B', identity_generation: 1 })), true);
+  assert.equal(render('openai', JSON.stringify({ store_scope: 'other', account_id: 'B', identity_generation: 1 })), false);
+  accounts[1].identityGeneration++;
+  assert.equal(render('account.B'), false);
+  accounts[1].identityGeneration--;
+  health[0].cooldownUntilMs = Date.now() - 1;
+  assert.equal(render('account.B'), false);
+});
+
+test('device authorization, playback or model updates cannot replace an unsaved account preview', () => {
+  for (const blocked of ['A', 'B']) {
+    const state = (account: string): NativeAudioSnapshot => ({
+      ...defaultNativeAudioSnapshot(),
+      providerIssues: blocked === account ? { speech: 'quota_exhausted' } : {},
+      quotaScopes: blocked === account ? { speech: account } : {},
+      realtimeReadiness: { profileId: account, ready: account !== blocked, supported: true },
+      providerCatalog: [{ kind: 'speech', profileId: account, models: [] }],
+    });
+    const device = state('A');
+    device.permissions.microphone = 'granted';
+    const merged = withVoiceDeviceState(state('B'), device);
+    assert.equal(merged.permissions.microphone, 'granted');
+    assert.equal(merged.providerCatalog?.[0].profileId, 'B');
+    assert.equal(merged.realtimeReadiness?.profileId, 'B');
+    assert.equal(merged.providerIssues?.speech, blocked === 'B' ? 'quota_exhausted' : undefined);
+    assert.equal(merged.quotaScopes?.speech, blocked === 'B' ? 'B' : undefined);
+  }
 });

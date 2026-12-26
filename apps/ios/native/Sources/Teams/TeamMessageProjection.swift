@@ -505,19 +505,31 @@ actor TeamCommandFiles {
     }
 
     func pendingScopes(uid: String) throws -> [TeamCommandScope] {
+        try discoverPending(uid: uid).scopes
+    }
+
+    struct Discovery: Sendable {
+        var scopes: [TeamCommandScope] = []
+        var incomplete = false
+    }
+
+    func discoverPending(uid: String) throws -> Discovery {
         let directory = try storageDirectory()
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .compactMap { file in
-                guard let data = try? Data(contentsOf: file),
-                      let value = try? JSONDecoder().decode(TeamMessageProjection.self, from: data),
-                      value.uid == uid, value.version == 1,
-                      value.outbox.contains(where: { $0.error == nil }) ||
-                          value.creation.map({ $0.error == nil }) == true ||
-                          value.commands?.contains(where: { $0.error == nil }) == true
-                else { return nil }
-                return TeamCommandScope(teamId: value.teamId, generation: value.generation)
-            }
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        var result = Discovery(), seen = Set<TeamCommandScope>()
+        for file in files where file.pathExtension == "json" {
+            try Task.checkCancellation()
+            guard let data = try? Data(contentsOf: file) else { result.incomplete = true; continue }
+            // A readable but incompatible journal is never rewritten or retried on a timer.
+            guard let value = try? JSONDecoder().decode(TeamMessageProjection.self, from: data),
+                  value.uid == uid, value.version == 1,
+                  value.outbox.contains(where: { $0.error == nil }) ||
+                    value.creation.map({ $0.error == nil }) == true ||
+                    value.commands?.contains(where: { $0.error == nil }) == true else { continue }
+            let scope = TeamCommandScope(teamId: value.teamId, generation: value.generation)
+            if seen.insert(scope).inserted { result.scopes.append(scope) }
+        }
+        return result
     }
     func url(uid: String, teamId: String, generation: Int) throws -> URL {
         let directory = try storageDirectory()

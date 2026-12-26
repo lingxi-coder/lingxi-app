@@ -71,32 +71,50 @@ export class TeamRoom {
   private allowedAudience(bot: string) {
     return this.members.size > 0 && [...this.members.keys()].every((uid) => this.host.canInvite(uid, bot));
   }
-  view(member: string) {
-    const seat = this.members.get(member);
+  private snapshot() {
+    const members = [...this.members.values()].map((m) => ({
+      uid: m.who.uid,
+      name: m.who.displayName,
+      muted: this.seats.status(m.lease) === 'muted',
+    }));
+    const bots = this.host.bots().map(({ sharedBotId: id, name }) => {
+      const eligible = new Set<string>();
+      for (const { uid } of members) if (this.host.canInvite(uid, id)) eligible.add(uid);
+      const invite = members.length > 0 && eligible.size === members.length;
+      const consent = this.consent.broadcast(id, (by) => invite && this.members.has(by));
+      return { id, name, eligible, invite, consent };
+    });
+    return { members, bots };
+  }
+  private memberView(member: string, snapshot: ReturnType<TeamRoom['snapshot']>) {
     return {
       revision: this.revision,
-      members: [...this.members.values()].map((m) => ({
-        name: m.who.displayName,
-        me: m === seat,
-        muted: this.seats.status(m.lease) === 'muted',
-      })),
-      bots: this.host
-        .bots()
-        .filter((bot) => this.host.canInvite(member, bot.sharedBotId) || this.host.canManage(member, bot.sharedBotId))
-        .map((bot) => ({
-          id: bot.sharedBotId,
-          name: bot.name,
-          invite: this.allowedAudience(bot.sharedBotId),
-          consent: this.consent.memberStatus(bot.sharedBotId, member),
+      members: snapshot.members.map(({ uid, name, muted }) => ({ name, me: uid === member, muted })),
+      bots: snapshot.bots
+        .filter(({ eligible, id }) => eligible.has(member) || this.host.canManage(member, id))
+        .map(({ id, name, invite, consent }) => ({
+          id,
+          name,
+          invite,
+          consent: consent?.memberStatus(member),
           rawAvailable: !!this.host.original,
-          speaking: this.speech?.bot === bot.sharedBotId,
+          speaking: this.speech?.bot === id,
         })),
     };
   }
+  view(member: string) {
+    return this.memberView(member, this.snapshot());
+  }
   private update() {
-    this.revision++;
-    this.media.listen(!this.closed && [...this.invited].some((id) => this.consent.status(id)?.listening));
-    for (const m of this.members.values()) m.listener.state(this.view(m.who.uid));
+    const revision = ++this.revision;
+    const snapshot = this.snapshot();
+    this.media.listen(!this.closed && snapshot.bots.some(({ id, consent }) => this.invited.has(id) && consent?.listening));
+    for (const m of this.members.values()) {
+      // A listener can synchronously leave, change consent or reconcile a policy
+      // update. The nested broadcast then owns the remaining deliveries.
+      if (this.closed || revision !== this.revision) return;
+      m.listener.state(this.memberView(m.who.uid, snapshot));
+    }
   }
   private cut() {
     this.media.cut();
@@ -321,6 +339,7 @@ export class TeamRoom {
       this.consent.status(bot)?.listening === true &&
       this.host.candidate(bot, m.who)?.eligible === true;
     let round: ReturnType<typeof callRound> | undefined;
+    let admitted: Promise<ReadonlySet<string>> | undefined;
     let transcript = '';
     const host = this.host;
     try {
@@ -348,8 +367,20 @@ export class TeamRoom {
           const config = host.candidate(bot, m.who);
           const identity = host.bots().find((b) => b.sharedBotId === bot);
           if (!target || !config || !identity || !eligible(bot)) return;
-          const audience = Array.from(this.members.values(), (seat) => seat.who);
-          if (!(await host.mayBid(bot, m.who, AbortSignal.any([signal, stop]), audience))) return;
+          if (host.mayBidMany && round) {
+            // Only this utterance shares committed reads. A single Bot's
+            // revocation must not cancel the remaining candidates' checks.
+            admitted ??= host.mayBidMany(
+              round.candidates.map((entry: { id: string }) => entry.id),
+              m.who,
+              signal,
+              Array.from(this.members.values(), (seat) => seat.who),
+            );
+            if (!(await admitted).has(bot)) return;
+          } else {
+            const audience = Array.from(this.members.values(), (seat) => seat.who);
+            if (!(await host.mayBid(bot, m.who, AbortSignal.any([signal, stop]), audience))) return;
+          }
           if (stop.aborted || !eligible(bot)) return;
           const bid =
             'decide' in config

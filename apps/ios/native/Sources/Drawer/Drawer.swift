@@ -110,6 +110,7 @@ struct Drawer: View {
     /// Every workspace's session catalog. Scheduled-run sessions are never
     /// listed here — their results live under 定时任务.
     private var seeds: [WorkspaceGroupSeed] {
+        guard let ownership = projectStore.sessionListingIndex() else { return [] }
         let globalSeed = WorkspaceGroupSeed(
             scope: .global,
             kind: .global,
@@ -117,8 +118,8 @@ struct Drawer: View {
             subtitle: nil,
             updatedAt: nil,
             sessions: WorkspaceGroupBuilder.mergedSessionRows(
-                live: activeScope == .global ? convo.engineSessions.filter { projectStore.allowsSession($0.id, in: .global) } : [],
-                cached: projectStore.globalSessions.filter { projectStore.allowsSession($0.sessionId, in: .global) }
+                live: activeScope == .global ? convo.engineSessions.filter { ownership.allows($0.id, in: .global) } : [],
+                cached: projectStore.globalSessions.filter { ownership.allows($0.sessionId, in: .global) }
             )
         )
         let projectSeeds = projectStore.projects.filter { $0.record.visibleModes.contains(activeMode) }.map { project in
@@ -130,8 +131,8 @@ struct Drawer: View {
                 subtitle: project.record.syncState.label,
                 updatedAt: project.record.updatedAt,
                 sessions: WorkspaceGroupBuilder.mergedSessionRows(
-                    live: activeScope == scope ? convo.engineSessions.filter { projectStore.allowsSession($0.id, in: scope) } : [],
-                    cached: project.sessions.filter { projectStore.allowsSession($0.sessionId, in: scope) }
+                    live: activeScope == scope ? convo.engineSessions.filter { ownership.allows($0.id, in: scope) } : [],
+                    cached: project.sessions.filter { ownership.allows($0.sessionId, in: scope) }
                 )
             )
         }
@@ -193,7 +194,7 @@ struct Drawer: View {
         VStack(spacing: 0) {
             searchBar
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 6) {
+                LazyVStack(alignment: .leading, spacing: 6) {
                     if searching {
                         searchResults
                     } else {

@@ -18,7 +18,7 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class WorkspaceFileDocumentsTest {
-    @Test fun recoveryPreservesRuntimeBrandSchedulerArtifacts() = runBlocking {
+    @Test fun sharedTreeScanPreservesAllUnclaimedDocumentsAndIdentifiesMissingBackupTargets() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val authority = "${instrumentation.context.packageName}.filesfixtures"
@@ -42,23 +42,39 @@ class WorkspaceFileDocumentsTest {
             val ledgerBackup = "scheduled_owner_reservations.jsonl.__lingxi_backup__$suffix"
             val ownerTemp = "scheduled_tasks.lock.__lingxi_temp__$suffix"
             val nestedBackup = "scheduled_tasks.lock.__lingxi_backup__$suffix"
+            val displaced = "edited.txt.__lingxi_backup__$suffix"
+            val unclaimed = "notes.txt.__lingxi_temp__$suffix"
+            val abbreviated = "short.txt.__lingxi_temp__1-1-1-1-1"
+            val backup = "notes.txt.__lingxi_backup__$suffix"
             for ((directory, name) in listOf(
                 brand to "scheduled_tasks.lock", brand to ownerBackup, brand to ledgerBackup,
-                brand to ownerTemp, brand to "notes.txt.__lingxi_backup__$suffix", nested to nestedBackup,
+                brand to ownerTemp, brand to backup, nested to nestedBackup,
+                brand to unclaimed, brand to abbreviated,
+                brand to "edited.txt", brand to displaced,
             )) requireNotNull(directory.createFile("application/octet-stream", name))
             val fixtureTree = DocumentsContract.buildTreeDocumentUri(authority, DocumentsContract.getDocumentId(fixture.uri))
             val repository = ProjectRepository(native, userHome = native,
                 projectsGuestRoot = "/home/test/projects", userHomeGuestPath = "/home/test")
-            SafProjectSynchronizer(context, repository, ".atlas").recoverExternalTransactions(fixtureTree)
+            val scan = SafProjectSynchronizer(context, repository, ".atlas").scanExternal(fixtureTree)
 
             assertNotNull(brand.findFile("scheduled_tasks.lock"))
             assertNotNull(brand.findFile(ownerBackup))
             assertNotNull(brand.findFile(ledgerBackup))
             assertNotNull(brand.findFile(ownerTemp))
             assertNull(brand.findFile("scheduled_owner_reservations.jsonl"))
-            assertNotNull(brand.findFile("notes.txt"))
-            assertNotNull(nested.findFile("scheduled_tasks.lock"))
-            assertNull(nested.findFile(nestedBackup))
+            assertNull(brand.findFile("notes.txt"))
+            assertNotNull(brand.findFile(backup))
+            assertNotNull(brand.findFile(unclaimed))
+            assertNotNull(brand.findFile(abbreviated))
+            assertFalse(".atlas/$unclaimed" in scan.files)
+            assertTrue(".atlas/$abbreviated" in scan.files)
+            assertEquals(".atlas/$backup", scan.missingOriginal(setOf(".atlas/notes.txt"), emptySet()))
+            assertEquals(".atlas/$backup", scan.missingOriginal(emptySet(), setOf(".atlas/notes.txt")))
+            assertNull(scan.missingOriginal(setOf(".atlas/edited.txt", ".atlas/scheduled_owner_reservations.jsonl"), emptySet()))
+            assertNotNull(brand.findFile("edited.txt"))
+            assertNotNull("Unknown backups can hold a more recent external edit", brand.findFile(displaced))
+            assertNull(nested.findFile("scheduled_tasks.lock"))
+            assertNotNull(nested.findFile(nestedBackup))
         } finally { fixture.delete(); native.deleteRecursively() }
     }
 

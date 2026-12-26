@@ -26,6 +26,8 @@ class SherpaTts private constructor(
     private val tts: OfflineTts,
     private val sampleRateHz: Int,
 ) {
+    internal fun close() = tts.release()
+
     suspend fun renderToPcm(
         text: String,
         sid: Int = 0,

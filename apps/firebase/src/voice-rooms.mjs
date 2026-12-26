@@ -117,58 +117,164 @@ function deploymentPolicy(d) {
   ];
 }
 
+// The database handle fixes the backend's credential scope. Only the team
+// directory is common. Each conversation keeps its own channel grants, presence,
+// provider subscriptions, policy comparison and admission decisions.
+const directories = new WeakMap();
+function teamDirectory(db, team, listener) {
+  let teams = directories.get(db);
+  if (!teams) directories.set(db, (teams = new Map()));
+  let feed = teams.get(team.path);
+  if (!feed) {
+    const members = new Map(),
+      bots = new Map(),
+      labels = new Map(),
+      grants = new Map(),
+      deployments = new Map();
+    const listeners = new Set(),
+      stops = [];
+    const directory = {
+      members,
+      bots,
+      labels,
+      grants,
+      deployments,
+      listeners,
+      active: false,
+      closed: false,
+      close() {
+        if (directory.closed) return;
+        directory.closed = true;
+        if (teams.get(team.path) === directory) teams.delete(team.path);
+        for (const stop of stops) stop();
+      },
+    };
+    feed = directory;
+    teams.set(team.path, feed);
+    const update = (kind, snapshot) => {
+      const ids = new Set();
+      if (kind === 'team') {
+        directory.active = snapshot.data()?.state === 'active';
+        return ids;
+      }
+      for (const { type, doc } of snapshot.docChanges()) {
+        const id = doc.id;
+        ids.add(id);
+        if (kind === 'sharedBots') {
+          if (type === 'removed') {
+            bots.delete(id);
+            labels.delete(id);
+            grants.delete(id);
+          } else {
+            const row = doc.data();
+            bots.set(id, row.identity);
+            grants.set(id, row.grants);
+            labels.set(id, { name: row.name, description: row.description ?? '' });
+          }
+        } else {
+          const rows = kind === 'members' ? members : deployments;
+          if (type === 'removed') rows.delete(id);
+          else rows.set(id, doc.data());
+        }
+      }
+      return ids;
+    };
+    // All joiners share the initial snapshots, including concurrent opens.
+    directory.ready = Promise.all(
+      ['team', 'members', 'sharedBots', 'deployments'].map(
+        (kind) =>
+          new Promise((resolve, reject) => {
+            const fail = () => {
+              if (directory.closed) return;
+              directory.close();
+              reject(Error('CALL_ACCESS_LOST'));
+              for (const room of [...listeners]) room.fail();
+            };
+            try {
+              const ref = kind === 'team' ? team : team.collection(kind);
+              const stop = ref.onSnapshot((snapshot) => {
+                if (directory.closed) return;
+                try {
+                  const ids = update(kind, snapshot);
+                  if (kind === 'team' || ids.size) {
+                    for (const room of [...listeners]) room.update(kind, ids);
+                  }
+                  resolve();
+                } catch {
+                  fail();
+                }
+              }, fail);
+              if (directory.closed) stop();
+              else stops.push(stop);
+            } catch {
+              fail();
+            }
+          }),
+      ),
+    );
+  }
+  feed.listeners.add(listener);
+  return {
+    directory: feed,
+    release() {
+      feed.listeners.delete(listener);
+      if (!feed.listeners.size) feed.close();
+    },
+  };
+}
+
 /** Materialize only admission data. A lost policy listener ends the call. */
 export async function watchRoomAuthority(db, scope, provider, changed, lost, candidate) {
   const { team, chat } = refs(db, scope);
-  const members = new Map(),
-    bots = new Map(),
-    labels = new Map();
   let conversation,
-    teamPresent = false,
-    stopped = false;
+    stopped = false,
+    initialized = false,
+    revision = 0,
+    rejectOpening;
+  const openingFailure = new Promise((_, reject) => {
+    rejectOpening = reject;
+  });
   const stops = [];
   const close = () => {
+    if (stopped) return;
     stopped = true;
     for (const off of stops) off();
   };
-  const grants = new Map(),
-    deployments = new Map();
-  const channels = [
-    team,
-    chat,
-    team.collection('members'),
-    team.collection('sharedBots'),
-    team.collection('deployments'),
-  ];
-  const assign = [
-    (snap) => {
-      teamPresent = snap.data()?.state === 'active';
-    },
-    (snap) => {
-      conversation = snap.data();
-    },
-    (snap) => {
-      members.clear();
-      for (const doc of snap.docs) members.set(doc.id, doc.data());
-    },
-    (snap) => {
-      bots.clear();
-      labels.clear();
-      grants.clear();
-      for (const doc of snap.docs) {
-        const { identity, name, description } = doc.data();
-        grants.set(doc.id, doc.data().grants);
-        bots.set(doc.id, identity);
-        labels.set(doc.id, { name, description: description ?? '' });
+  const fail = () => {
+    if (stopped) return;
+    close();
+    if (initialized) lost();
+    else rejectOpening(Error('CALL_ACCESS_LOST'));
+  };
+  const relevant = (kind, ids) =>
+    kind === 'team' ||
+    conversation?.participants?.some((key) => {
+      if (key.startsWith('user:')) return kind === 'members' && ids.has(key.slice(5));
+      if (!key.startsWith('shared_bot:')) return false;
+      const id = key.slice('shared_bot:'.length);
+      if (kind === 'sharedBots') return ids.has(id);
+      const bot = bots.get(id);
+      return ids.has(kind === 'members' ? bot?.maintainer?.uid : bot?.activeDeploymentId);
+    });
+  const { directory, release } = teamDirectory(db, team, {
+    fail,
+    update(kind, ids) {
+      if (stopped) return;
+      try {
+        if (!relevant(kind, ids)) return;
+        if (!initialized) {
+          revision++;
+          return;
+        }
+        if (kind === 'deployments' || kind === 'sharedBots') void refreshPresence().catch(fail);
+        checkPolicy();
+      } catch {
+        fail();
       }
     },
-    (snap) => {
-      deployments.clear();
-      for (const doc of snap.docs) deployments.set(doc.id, doc.data());
-    },
-  ];
-  let initialized = false,
-    failed = false;
+  });
+  stops.push(release);
+  const { members, bots, labels, grants, deployments } = directory;
   // Watch only this conversation's host leases. A renewal reschedules the
   // safety deadline without interrupting current speech or resetting consent.
   const presence = new Map();
@@ -243,15 +349,13 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
                 publishAvailability();
                 resolve();
               } catch {
-                failed = true;
                 reject(Error('CALL_ACCESS_LOST'));
-                if (initialized) lost();
+                fail();
               }
             },
             () => {
-              failed = true;
               reject(Error('CALL_ACCESS_LOST'));
-              if (initialized) lost();
+              fail();
             },
           );
         }),
@@ -277,7 +381,7 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
   let previous = '';
   const policyState = () =>
     JSON.stringify([
-      teamPresent,
+      directory.active,
       channelPolicy(conversation),
       (conversation?.participants ?? []).map((key) => {
         if (key.startsWith('user:')) {
@@ -307,48 +411,55 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
     if (initialized) changed();
   };
   try {
-    await Promise.all(
-      channels.map(
-        (ref, i) =>
-          new Promise((resolve, reject) => {
-            stops.push(
-              ref.onSnapshot(
-                (snapshot) => {
-                  if (stopped) return;
-                  try {
-                    assign[i](snapshot);
-                    if (initialized) void refreshPresence().catch(lost);
-                    checkPolicy();
-                    resolve();
-                  } catch {
-                    failed = true;
-                    reject(new Error('CALL_ACCESS_LOST'));
-                    if (initialized) lost();
-                  }
-                },
-                () => {
-                  failed = true;
-                  reject(new Error('CALL_ACCESS_LOST'));
-                  if (initialized) lost();
-                },
-              ),
-            );
-          }),
-      ),
-    );
-    await refreshPresence();
-    if (failed) throw new Error('CALL_ACCESS_LOST');
+    const chatReady = new Promise((resolve) => {
+      const off = chat.onSnapshot((snapshot) => {
+        if (stopped) return;
+        try {
+          conversation = snapshot.data();
+          revision++;
+          if (initialized) {
+            void refreshPresence().catch(fail);
+            checkPolicy();
+          }
+          resolve();
+        } catch {
+          fail();
+        }
+      }, fail);
+      if (stopped) off();
+      else stops.push(off);
+    });
+    await Promise.race([Promise.all([directory.ready, chatReady]), openingFailure]);
+    // A publication can change while its previous host's initial lease loads.
+    // Reconcile the latest directory before allowing the first admission.
+    let seen;
+    do {
+      if (stopped || directory.closed) throw Error('CALL_ACCESS_LOST');
+      seen = revision;
+      checkPolicy();
+      await Promise.race([refreshPresence(), openingFailure]);
+    } while (seen !== revision);
+    if (stopped) throw Error('CALL_ACCESS_LOST');
     initialized = true;
     // The registry notifies the whole team. Only this channel's exact
     // publication epochs can interrupt a pending room approval.
-    stops.push(provider.subscribe(checkPolicy, lost));
+    const off = provider.subscribe(checkPolicy, fail);
+    if (stopped) {
+      off();
+      throw Error('CALL_ACCESS_LOST');
+    }
+    stops.push(off);
   } catch (e) {
     close();
     throw e;
   }
   const reader = (uid) => members.get(uid);
   const participant = (uid) =>
-    !stopped && teamPresent && !!reader(uid) && readerIn(conversation, uid) && maySpeak(conversation, 'user:' + uid);
+    !stopped &&
+    directory.active &&
+    !!reader(uid) &&
+    readerIn(conversation, uid) &&
+    maySpeak(conversation, 'user:' + uid);
   const identity = (uid) => ({ uid, generation: reader(uid)?.generation });
   const available = (bot) => {
     const b = bots.get(bot);
@@ -378,74 +489,124 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
   };
   // Check the committed audience and publication before disclosing a transcript.
   // Run the same checks again when reserving quota for an actual reply.
-  async function authorize(bot, who, signal, audience, reserve) {
-    if (!host.current(who) || !canUse(who.uid, bot) || signal.aborted) return false;
-    const saved = bots.get(bot),
-      target = host.destination(bot),
-      now = Date.now();
+  async function authorize(botIds, who, signal, audience, reserve) {
+    const denied = new Set();
     if (
-      !target ||
+      signal.aborted ||
+      !host.current(who) ||
       !audience.some((m) => m.uid === who.uid) ||
-      audience.some((m) => !host.current(m) || !canUse(m.uid, bot))
+      audience.some((m) => !host.current(m))
     )
-      return false;
+      return denied;
+    const day = new Date().toISOString().slice(0, 10);
     const expectedChannel = hash(channelPolicy(conversation));
-    const expectedDeployment = hash(deploymentPolicy(currentDeployment(bot)));
-    const expectedGrants = hash(grants.get(bot));
-    const people = [...new Set([...audience.map((m) => m.uid), saved.maintainer.uid])];
-    const day = new Date(now).toISOString().slice(0, 10);
-    // Exactly the same daily counter as an unasked text reply. No voice
-    // draft, speech or media is written with the reservation.
-    const counter = team.collection('requestQuotas').doc(hash([day, 'auto', bot]));
+    const docs = new Map();
+    const include = (ref) => {
+      docs.set(ref.path, ref);
+      return ref.path;
+    };
+    include(team);
+    include(chat);
+    const member = (uid) => include(team.collection('members').doc(uid));
+    const listeners = audience.map((m) => ({ who: m, path: member(m.uid) }));
+    const proposals = [];
+    for (const bot of new Set(botIds)) {
+      if (!canUse(who.uid, bot) || audience.some((m) => !canUse(m.uid, bot))) continue;
+      const target = host.destination(bot);
+      if (!target) continue;
+      const saved = bots.get(bot);
+      proposals.push({
+        bot,
+        saved,
+        target,
+        expectedDeployment: hash(deploymentPolicy(currentDeployment(bot))),
+        expectedGrants: hash(grants.get(bot)),
+        maintainer: member(saved.maintainer.uid),
+        publication: include(team.collection('sharedBots').doc(bot)),
+        deployment: include(team.collection('deployments').doc(saved.activeDeploymentId)),
+        // The daily counter is shared with unasked text replies.
+        counter: include(team.collection('requestQuotas').doc(hash([day, 'auto', bot]))),
+      });
+    }
+    if (!proposals.length || (reserve && proposals.length !== 1)) return denied;
     const admitted = await db.runTransaction(
       async (tx) => {
-        const [botDoc, d, q, channel, root, ...readers] = await tx.getAll(
-          team.collection('sharedBots').doc(bot),
-          team.collection('deployments').doc(saved.activeDeploymentId),
-          counter,
-          chat,
-          team,
-          ...people.map((uid) => team.collection('members').doc(uid)),
-        );
-        const currentMembers = new Map(people.map((uid, index) => [uid, readers[index].data()]));
-        const row = botDoc.data(),
-          deployment = d.data(),
-          limit = row?.autoReply?.daily,
-          used = q.data()?.used ?? 0;
+        const snapshots = await tx.getAll(...docs.values());
+        const rows = new Map(snapshots.map((snap) => [snap.ref.path, snap.data()]));
+        const channel = rows.get(chat.path);
         if (
           signal.aborted ||
-          root.data()?.state !== 'active' ||
-          hash(channelPolicy(channel.data())) !== expectedChannel ||
-          hash(deploymentPolicy(deployment)) !== expectedDeployment ||
-          audience.some((m) => !allowed(m, currentMembers.get(m.uid), channel.data())) ||
-          !row ||
-          hash(row.identity) !== hash(saved) ||
-          hash(row.grants) !== expectedGrants ||
-          currentMembers.get(saved.maintainer.uid)?.generation !== saved.maintainer.generation ||
-          !maySpeak(channel.data(), 'shared_bot:' + bot) ||
-          !readerIn(channel.data(), saved.maintainer.uid) ||
-          !channel.data()?.autoReply?.targets?.includes(bot) ||
-          !deployment?.enabled ||
-          !deployment.ready ||
-          deployment.onlineUntil <= Date.now() ||
-          deployment.owner?.uid !== saved.maintainer.uid ||
-          deployment.owner.generation !== saved.maintainer.generation ||
-          deployment.sharedBotId !== bot ||
-          deployment.revision !== saved.revision ||
-          !deployment.hostSession ||
-          !(await hostGates(tx, db, [deployment], Date.now()))[0] ||
-          !Number.isSafeInteger(limit) ||
-          !Number.isSafeInteger(used) ||
-          used < 0 ||
-          used >= limit
+          rows.get(team.path)?.state !== 'active' ||
+          hash(channelPolicy(channel)) !== expectedChannel ||
+          listeners.some(({ who, path }) => !allowed(who, rows.get(path), channel))
         )
-          return false;
-        if (reserve) tx.set(counter, { day, used: used + 1, limit });
-        return true;
+          return [];
+        const checked = [];
+        for (const proposal of proposals) {
+          const { bot, saved, expectedDeployment, expectedGrants, maintainer, publication, deployment, counter } =
+            proposal;
+          const row = rows.get(publication),
+            current = rows.get(deployment);
+          const limit = row?.autoReply?.daily,
+            used = rows.get(counter)?.used ?? 0;
+          if (
+            !row?.identity ||
+            !Array.isArray(row.grants) ||
+            hash(row.identity) !== hash(saved) ||
+            hash(row.grants) !== expectedGrants ||
+            rows.get(maintainer)?.generation !== saved.maintainer.generation ||
+            !maySpeak(channel, 'shared_bot:' + bot) ||
+            !readerIn(channel, saved.maintainer.uid) ||
+            !channel?.autoReply?.targets?.includes(bot) ||
+            !current?.enabled ||
+            !current.ready ||
+            hash(deploymentPolicy(current)) !== expectedDeployment ||
+            current.onlineUntil <= Date.now() ||
+            current.owner?.uid !== saved.maintainer.uid ||
+            current.owner.generation !== saved.maintainer.generation ||
+            current.sharedBotId !== bot ||
+            current.revision !== saved.revision ||
+            !current.hostSession ||
+            !Number.isSafeInteger(limit) ||
+            !Number.isSafeInteger(used) ||
+            used < 0 ||
+            used >= limit
+          )
+            continue;
+          checked.push({ proposal, current, limit, used });
+        }
+        // hostGates deduplicates lease paths while preserving candidate order.
+        const hosts = await hostGates(
+          tx,
+          db,
+          checked.map(({ current }) => current),
+          Date.now(),
+        );
+        if (signal.aborted) return [];
+        const approved = [];
+        for (const [i, { proposal, current, limit, used }] of checked.entries()) {
+          if (!hosts[i] || current.onlineUntil <= Date.now()) continue;
+          if (reserve) tx.set(docs.get(proposal.counter), { day, used: used + 1, limit });
+          approved.push(proposal);
+        }
+        return approved;
       },
       { readOnly: !reserve },
     );
-    return admitted && !signal.aborted && host.current(who) && target === host.destination(bot) && canUse(who.uid, bot);
+    if (signal.aborted || !host.current(who) || hash(channelPolicy(conversation)) !== expectedChannel) return denied;
+    const result = new Set();
+    for (const { bot, saved, target, expectedGrants, expectedDeployment } of admitted) {
+      if (
+        target === host.destination(bot) &&
+        canUse(who.uid, bot) &&
+        audience.every((m) => host.current(m) && canUse(m.uid, bot)) &&
+        hash(bots.get(bot)) === hash(saved) &&
+        hash(grants.get(bot)) === expectedGrants &&
+        hash(deploymentPolicy(currentDeployment(bot))) === expectedDeployment
+      )
+        result.add(bot);
+    }
+    return result;
   }
   const host = {
     participant,
@@ -479,11 +640,15 @@ export async function watchRoomAuthority(db, scope, provider, changed, lost, can
         .filter(([id]) => conversation?.participants?.includes('shared_bot:' + id))
         .map(([sharedBotId, label]) => ({ sharedBotId, name: label.name })),
     candidate: (bot, speaker) => (canUse(speaker.uid, bot) ? candidate(bot, speaker) : undefined),
-    mayBid: (bot, speaker, signal, audience) => authorize(bot, speaker, signal, audience, false),
+    mayBid: async (bot, speaker, signal, audience) =>
+      (await authorize([bot], speaker, signal, audience, false)).has(bot),
+    mayBidMany: (ids, speaker, signal, audience) => authorize(ids, speaker, signal, audience, false),
     mentionsPerson: (text) => [...members.values()].some((m) => m.displayName && text.includes('@' + m.displayName)),
     transcribe: (...args) => provider.transcribe(...args),
     async permit(bot, who, id, hold, signal, audience) {
-      return (await authorize(bot, who, signal, audience, true)) && provider.permit(bot, who, id, hold, signal);
+      return (
+        (await authorize([bot], who, signal, audience, true)).has(bot) && provider.permit(bot, who, id, hold, signal)
+      );
     },
     speak: (...args) => provider.speak(...args),
     ...(provider.original && { original: (...args) => provider.original(...args) }),

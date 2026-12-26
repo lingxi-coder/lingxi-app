@@ -56,7 +56,7 @@ use crate::history_cell::message::AssistantTextCell;
 use crate::renderable::Renderable;
 use crate::session::SessionInfo;
 use crate::spinner;
-use crate::transcript::Transcript;
+use crate::transcript::{FullscreenLines, Transcript};
 
 const FOCUS_VIEW_ENABLED_NOTICE: &str = "Focus view enabled";
 const FOCUS_VIEW_DISABLED_NOTICE: &str = "Focus view disabled";
@@ -721,12 +721,9 @@ pub struct ChatWidget {
     /// <condition>` — status/clear would always report "No goal set". Storing
     /// one instance and passing a cheap `.clone()` (shared-`Arc` state) into
     /// `run_core_command` keeps the goal alive across invocations.
-    /// Live background-task registry handle (`None` until the embedder wires one
-    /// via [`Self::set_task_registry`]). [`Self::cmd_tasks`] reads a live
-    /// snapshot through it (the proven-safe throwaway-`block_on` in-memory read)
-    /// to seed the `/tasks` picker; the picker's stop action goes off-loop via
-    /// [`ChatOutcome::TaskAction`]. `None` (every test widget) makes `/tasks` a
-    /// graceful "unavailable" line.
+    /// Task snapshots arrive from the host registry poller, even while the
+    /// picker is closed. Keep the registry handle for actions only.
+    task_rows: Vec<tui_core::multiagent::TaskRow>,
     task_registry: Option<std::sync::Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>>,
     /// Composition-root-supplied live agents snapshot provider for the fleet
     /// pane. `None` degrades to an empty agents pane.
@@ -839,6 +836,7 @@ impl ChatWidget {
             shell_expansion: None,
             orchestrator: None,
             task_registry: None,
+            task_rows: Vec::new(),
             agents_snapshot_provider: None,
             agents_snapshot_cache: crate::bottom_pane::view::AgentsSnapshot::default(),
             agents_snapshot_last_refresh: None,
@@ -2520,6 +2518,9 @@ impl ChatWidget {
             }
             TurnEvent::MultiAgent(event) => {
                 self.bottom_pane.apply_multiagent_event(&event);
+                if let tui_core::multiagent::MultiAgentEvent::TasksRefreshed(rows) = event {
+                    self.task_rows = rows;
+                }
             }
             TurnEvent::HookProgressStarted { id, text } => {
                 self.bottom_pane.set_running_hook(id, text);
@@ -3370,9 +3371,7 @@ impl ChatWidget {
                     .saturating_sub(usize::from(history_area.height))
             });
         for (row, line) in history
-            .iter()
-            .skip(skip)
-            .take(usize::from(history_area.height))
+            .rows(skip, usize::from(history_area.height))
             .enumerate()
         {
             let row_area = Rect::new(
@@ -3451,21 +3450,23 @@ impl ChatWidget {
         width: u16,
         hyperlinks_enabled: bool,
         hyperlink_cwd: Option<&std::path::Path>,
-    ) -> Vec<ratatui::text::Line<'static>> {
+    ) -> FullscreenLines {
         if !self.brief_transcript {
-            return self.transcript.visible_fullscreen_lines_with_hyperlinks(
+            return self.transcript.fullscreen_snapshot(
                 width,
                 &self.theme,
                 hyperlinks_enabled,
                 hyperlink_cwd,
             );
         }
-        self.focus_projection
-            .lines
-            .iter()
-            .flat_map(|line| crate::screen_reader::word_wrap(line, usize::from(width.max(1))))
-            .map(ratatui::text::Line::raw)
-            .collect()
+        FullscreenLines::brief(
+            self.focus_projection
+                .lines
+                .iter()
+                .flat_map(|line| crate::screen_reader::word_wrap(line, usize::from(width.max(1))))
+                .map(ratatui::text::Line::raw)
+                .collect(),
+        )
     }
 
     /// Commit finalized transcript cells into the terminal's native scrollback
@@ -4574,13 +4575,8 @@ impl ChatWidget {
         ChatOutcome::Continue
     }
 
-    /// `/tasks` (alias `/bashes`): open the interactive background-task picker
-    /// over a LIVE snapshot of the registry. The snapshot is read with a
-    /// throwaway current-thread runtime (the sync render loop is off the async
-    /// runtime, and `TaskRegistryHandle::list` is a pure in-memory read — the
-    /// same proven-safe `block_on` idiom as `run_core_command`). An empty list
-    /// stays inside the dialog; only a missing handle renders an error line.
-    /// Stopping a task goes off-loop via [`ChatOutcome::TaskAction`].
+    /// Open the picker from the latest snapshot. Before the first poll the
+    /// mounted picker starts empty and receives the first nonempty event.
     pub(crate) fn cmd_tasks(&mut self, args: &str) -> ChatOutcome {
         if let Some(parsed) = lingxi_core::host::human_task_message::parse(args) {
             return match parsed {
@@ -4591,15 +4587,10 @@ impl ChatWidget {
                 Err(error) => self.show_system_text(error, true),
             };
         }
-        let rows = match self.task_snapshot() {
-            Ok(rows) => rows,
-            Err(message) => return self.show_system_text(&message, true),
-        };
-        if let Some(registry) = self.task_registry.clone() {
-            self.bottom_pane.show_live_tasks(rows, registry);
-        } else {
-            self.bottom_pane.show_tasks(rows);
+        if self.task_registry.is_none() {
+            return self.show_system_text("/tasks is unavailable (no engine handle wired)", true);
         }
+        self.bottom_pane.show_tasks(self.task_rows.clone());
         ChatOutcome::Continue
     }
 
@@ -4624,26 +4615,6 @@ impl ChatWidget {
             }
             registry.background_all_tasks().await > 0
         })
-    }
-
-    /// A live snapshot of the background-task registry, or the system-line text
-    /// for a missing handle / un-buildable runtime. Shared by [`Self::cmd_tasks`]
-    /// and [`Self::open_agents_view`].
-    fn task_snapshot(&self) -> Result<Vec<tui_core::multiagent::TaskRow>, String> {
-        let Some(registry) = self.task_registry.clone() else {
-            return Err("/tasks is unavailable (no engine handle wired)".to_string());
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|err| format!("/tasks failed: {err}"))?;
-        Ok(runtime
-            .block_on(registry.list(lingxi_core::host::task_registry::TaskListFilter::default()))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(tui_core::multiagent::poller::task_visible)
-            .map(tui_core::multiagent::task_row_from_record)
-            .collect())
     }
 
     /// Open the agents view over the current conversation — the ←-on-empty
@@ -7599,6 +7570,37 @@ mod tests {
             ChatOutcome::Continue
         ));
         assert!(view.bottom_pane.view_stack().active().is_none());
+    }
+
+    #[tokio::test]
+    async fn opening_tasks_uses_the_last_pushed_snapshot_without_a_nested_runtime() {
+        let mut w = widget();
+        w.set_task_registry(std::sync::Arc::new(BackgroundStubRegistry {
+            backgroundable: false,
+            background_all_calls: std::sync::atomic::AtomicUsize::new(0),
+        }));
+        w.apply_turn_event(TurnEvent::MultiAgent(
+            tui_core::multiagent::MultiAgentEvent::TasksRefreshed(vec![
+                tui_core::multiagent::TaskRow {
+                    task_id: "cached".into(),
+                    status: "running".into(),
+                    ..Default::default()
+                },
+            ]),
+        ));
+        w.cmd_tasks("");
+        let picker = w
+            .bottom_pane()
+            .view_stack()
+            .active()
+            .unwrap()
+            .as_any()
+            .downcast_ref::<crate::bottom_pane::tasks_view::TasksView>()
+            .unwrap();
+        assert_eq!(picker.rows()[0].task_id, "cached");
+        assert!(!crate::bottom_pane::view::BottomPaneView::needs_redraw(
+            picker
+        ));
     }
 
     #[test]

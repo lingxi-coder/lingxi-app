@@ -144,12 +144,20 @@ export function createDatasetAgentTurn({ turns, model, data, clock = Date.now })
       generation.throwIfAborted();
       const started = await model(uid, { ...acquired.chat, system, tools: datasetAgentTools, rounds,
         providerRevision: acquired.providerRevision, maxTokens: 4096 }, AbortSignal.any([AbortSignal.timeout(55_000), generation]));
-      let text = '', terminal;
+      let text = '', textBytes = 0, terminal;
+      let trailingHighSurrogate = false;
       const approval = randomUUID();
       for await (const event of started.events) {
-        if (event.type === 'delta') text += event.text;
+        if (event.type === 'delta' && event.text.length) {
+          // Separately encoded halves cost six bytes as replacement characters, a joined pair costs four.
+          textBytes += Buffer.byteLength(event.text);
+          if (trailingHighSurrogate && /^[\uDC00-\uDFFF]/u.test(event.text)) textBytes -= 2;
+          if (textBytes > 32_768) throw new VaultError(413, 'AGENT_TURN_TOO_LARGE');
+          const last = event.text.charCodeAt(event.text.length - 1);
+          trailingHighSurrogate = last >= 0xD800 && last <= 0xDBFF;
+          text += event.text;
+        }
         if (event.type === 'error' || event.type === 'done' || event.type === 'toolRound') terminal = event;
-        if (Buffer.byteLength(text) > 32_768) throw new VaultError(413, 'AGENT_TURN_TOO_LARGE');
       }
       if (terminal?.type === 'toolRound') {
         if (rounds.length >= MAX_ROUNDS) throw new VaultError(409, 'AGENT_TOOL_LIMIT');

@@ -25,7 +25,7 @@ import { readBotAnswer, saveBotAnswer, type BotAnswerDraft } from './drafts.js';
 import { Composer, composerLock } from './Composer';
 import { messageErrorText } from './errors.js';
 import { ApprovalCard } from './ApprovalCard';
-import { DatasetConversationPicker, SharedDatasetCard } from './DatasetConversation.js';
+import { lazyDataset } from './lazyDataset.js';
 import { DatasetPageCard, DatasetPagePublisher } from './DatasetPage.js';
 import { BotVoiceNotice } from './BotVoiceNotice';
 import { MessageFiles } from './MessageFiles';
@@ -52,6 +52,8 @@ import { Avatar, ConversationLead, Dialog, Icon, PopupMenu, TeamMark, platformNo
 import { conversationLabel, unreadCount, type Identity, type TeamsSnapshot, type TeamsWorkspace } from './workspace.js';
 import { intlTag, teamsText, useTeamsText } from './i18n.js';
 
+const DatasetConversationPicker = lazyDataset(() => import('./DatasetConversation.js').then(module => module.DatasetConversationPicker));
+const SharedDatasetCard = lazyDataset(() => import('./DatasetConversation.js').then(module => module.SharedDatasetCard));
 const ChatSchedulesContent = lazy(() => import('./ChatSchedulesDialog.js').then(module => ({ default: module.ChatSchedulesContent })));
 
 function ChatSchedulesDialog({ onClose, conversationTitle, ...props }: Parameters<typeof ChatSchedulesContent>[0] & {

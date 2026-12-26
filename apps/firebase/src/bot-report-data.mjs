@@ -62,26 +62,25 @@ export function createBotReportData({ db, core, clock = Date.now }) {
   const authorize = (uid, proof) => db.runTransaction(tx => taskAuthority(tx, db.collection('teams').doc(proof.teamId), uid, proof));
 
   /** The reports shared into the task's conversation that the host's user reads through a share every member reads alike. */
-  async function sharedReports(token, proof, status) {
+  async function sharedReports(token, proof, status, target) {
     const destination = { team: proof.teamId, conversation: status.task.conversationId };
     const found = [];
     let after;
     for (let page = 0; page < maxPages; page++) {
       const result = await call(token, '', { action: 'discover', scope: { kind: 'conversation', destination }, limit: 50, ...(after ? { after } : {}) });
       for (const { reference, via } of result.resources) {
-        if (reference?.kind === 'reportRelease' && typeof via === 'string' && id.safeParse(via).success) {
+        if (reference?.kind === 'reportRelease' && typeof via === 'string' && id.safeParse(via).success
+            && (!target || (reference.dataset === target.dataset && (target.release === null || reference.release === target.release)))) {
           found.push({ dataset: reference.dataset, release: reference.release, via });
         }
       }
       if (!result.cursor) break;
       after = result.cursor;
     }
-    const grants = found.length ? await db.getAll(...found.map(entry => db.doc(`datasetV2/${entry.dataset}/grants/${entry.via}`))) : [];
-    const uniform = found.map((entry, index) => ({ ...entry, grant: grants[index].data() }))
+    const grants = found.length ? await db.getAll(...found.map(entry => db.doc(`datasetV2/${entry.dataset}/grants/${entry.via}`)),
+      { fieldMask: ['readers', 'message'] }) : [];
+    return found.map((entry, index) => ({ ...entry, grant: grants[index].data() }))
       .filter(({ grant }) => grant && Object.keys(grant.readers ?? {}).length === 0);
-    const messages = uniform.length ? await db.getAll(...uniform.map(({ grant }) =>
-      db.doc(`teams/${proof.teamId}/conversations/${status.task.conversationId}/messages/${grant.message}`))) : [];
-    return uniform.map(({ dataset, release, via }, index) => ({ dataset, release, via, seq: messages[index].data()?.seq ?? 0 }));
   }
   const scopeRow = (status, dataset) => status.scope.datasets.find(row => row.dataset === dataset);
   const canReview = (status, row) => Boolean(row?.write && row.reportReview && status.deployment.capabilities.writeOperations);
@@ -106,19 +105,20 @@ export function createBotReportData({ db, core, clock = Date.now }) {
   }
 
   async function read(token, proof, status, operation) {
-    const reports = (await sharedReports(token, proof, status)).filter(report => report.dataset === operation.dataset
-      && (operation.release === null || report.release === operation.release));
-    // The newest report shared into the conversation, by the sequence of its message.
-    const report = reports.sort((a, b) => b.seq - a.seq)[0];
-    if (!report) deny(404, 'DATA_NOT_FOUND');
-    const { release, via } = report;
+    const reports = await sharedReports(token, proof, status, operation);
+    if (!reports.length) deny(404, 'DATA_NOT_FOUND');
+    // Only reads need to compare message order. Preserve discovery order for ties.
+    const messages = await db.getAll(...reports.map(({ grant }) =>
+      db.doc(`teams/${proof.teamId}/conversations/${status.task.conversationId}/messages/${grant.message}`)), { fieldMask: ['seq'] });
+    const newest = messages.reduce((best, doc, i) => (doc.get('seq') ?? 0) > (messages[best].get('seq') ?? 0) ? i : best, 0);
+    const { release, via } = reports[newest];
     const result = await core(token, { protocol: DATA_PROTOCOL_VERSION, dataset: operation.dataset, via,
       command: { action: 'openReport', release, ...(operation.after ? { after: operation.after } : {}), ...(operation.limit ? { limit: operation.limit } : {}) } });
     return { dataset: operation.dataset, release, ...result };
   }
 
   async function hasGroup(token, proof, status, { dataset, release, group }) {
-    const { via } = (await sharedReports(token, proof, status)).find(report => report.dataset === dataset && report.release === release) ?? deny(404, 'DATA_NOT_FOUND');
+    const { via } = (await sharedReports(token, proof, status, { dataset, release }))[0] ?? deny(404, 'DATA_NOT_FOUND');
     let after;
     for (let page = 0; page < maxGroupPages; page++) {
       const result = await core(token, { protocol: DATA_PROTOCOL_VERSION, dataset, via,

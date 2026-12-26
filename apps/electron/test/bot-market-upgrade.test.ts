@@ -620,3 +620,20 @@ test('taking a market version retires the imported source marker with the same t
   assert.equal(f.skill('weekly'), 'market');
   assert.equal(existsSync(source), false);
 });
+
+test('native async recovery removes an interrupted pre-commit journal before publishing a Bot', async t => {
+  const { store } = botFixture(t);
+  const bot = store.create({ name: 'Before interrupted upgrade' });
+  const old = readFileSync(store.recordPath(bot.bot_id));
+  const journal = join(store.botDir(bot.bot_id), '.market-upgrade.json');
+  writeFileSync(journal, JSON.stringify({
+    transaction: '8d62801a-7295-4ece-a7a7-dc93052c270b',
+    edits: [{ path: 'bot.json', before: old.toString('base64'), after: Buffer.from('uncommitted').toString('base64') }],
+  }));
+  assert.throws(() => store.get(bot.bot_id), /BOT_UPGRADE_BUSY/);
+  const [detail, list] = await Promise.all([store.getAfterRecovery(bot.bot_id), store.listAfterRecovery()]);
+  assert.equal(detail.name, bot.name);
+  assert.deepEqual(list, [detail]);
+  assert.equal(existsSync(journal), false);
+  assert.deepEqual(readFileSync(store.recordPath(bot.bot_id)), old);
+});

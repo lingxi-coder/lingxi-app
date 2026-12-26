@@ -12,7 +12,7 @@ const reference = { kind: 'dataset', dataset: 'orders' };
 const target = { dataset: 'orders', via: 'via', destination };
 const document = 'datasetPages/page/versions/' + scope.version;
 
-function fixture() {
+function fixture(onDatasetCheck) {
   const audience = { user: 1 };
   const rows = new Map([
     ['teams/team', { state: 'active' }],
@@ -27,15 +27,25 @@ function fixture() {
   ]);
   function snapshot(ref) {
     const value = rows.get(ref.path);
-    return { ref, exists: !!value, data: () => value, get: key => value?.[key] };
+    return { ref, exists: !!value, updateTime: value, data: () => value, get: key => value?.[key] };
   }
   function collection(path) {
-    return { doc: name => doc(path + '/' + name), select() { return this; }, limit() { return this; },
-      where() { return this; }, orderBy() { return this; },
-      get: () => ({ docs: [...rows.keys()].filter(key => key.startsWith(path + '/')).map(key => snapshot(doc(key))) }) };
+    const compare = (a, b) => a.get('expiresAt') - b.get('expiresAt') || a.ref.path.localeCompare(b.ref.path);
+    return { doc: name => doc(path + '/' + name), select() { return this; }, limit(max) { this.max = max; return this; },
+      where(key, op, cutoff) { assert.equal(op, '<='); this.due = item => item.get(key) <= cutoff; return this; },
+      orderBy() { return this; }, startAfter(cursor) { return { ...this, cursor }; },
+      get() {
+        const docs = [...rows.keys()].filter(key => key.startsWith(path + '/')).map(key => snapshot(doc(key)));
+        return { docs: docs.filter(item => (!this.due || this.due(item)) && (!this.cursor || compare(item, this.cursor) > 0))
+          .sort(compare).slice(0, this.max) };
+      } };
   }
   function doc(path) {
-    return { path, id: path.split('/').at(-1), firestore: db, collection: name => collection(path + '/' + name) };
+    return { path, id: path.split('/').at(-1), firestore: db, collection: name => collection(path + '/' + name),
+      update(changes, { lastUpdateTime }) {
+        if (rows.get(path) !== lastUpdateTime) throw Object.assign(new Error('stale'), { code: 9 });
+        tx.update(this, changes);
+      } };
   }
   const tx = {
     get: ref => ref.get ? ref.get() : snapshot(ref), getAll: (...refs) => refs.map(snapshot),
@@ -49,6 +59,7 @@ function fixture() {
     delete: async () => { files.delete(key); },
   }) };
   const datasets = async (_db, _user, _token, { command }) => {
+    if (command.action === 'describe') onDatasetCheck?.(rows);
     const record = { value: { qty: 1, note: 'private' } };
     if (command.action === 'openSnapshot') return { records: [record], nextBlock: 1 };
     if (['read', 'latest'].includes(command.action)) return record;
@@ -58,6 +69,67 @@ function fixture() {
   return { rows, files, db, tx, invoke: request => api.execute(viewer, '', request), approve: request => api.executeApprovedAction(viewer, '', request),
     sweep: now => sweepDatasetPages(db, bucket, now) };
 }
+
+test('idle page verification checks both sides of the dataset request without reading or returning reader state', async () => {
+  let checks = 0, revoke = false;
+  const { tx, invoke, rows } = fixture(values => {
+    checks++;
+    if (revoke) values.get(thread + '/messages/page').recalled = true;
+  });
+  const reads = [], get = tx.get;
+  tx.get = ref => { reads.push(ref.path); return get(ref); };
+  rows.get(document).title = 'Orders';
+  const state = JSON.stringify({ search: 'x'.repeat(16000) });
+  await invoke({ ...scope, action: 'saveState', expected: 0, state });
+  const legacy = await invoke({ ...scope, action: 'describe' });
+  assert.equal(legacy.state, state);
+  assert.equal(legacy.title, 'Orders');
+  checks = 0;
+  reads.length = 0;
+  const verify = () => invoke({ ...scope, action: 'verify' });
+  for (let i = 0; i < 4; i++) assert.deepEqual(await verify(), { verified: true });
+  assert.equal(checks, 4);
+  assert.equal(reads.filter(path => path === document).length, 8);
+  assert.equal(reads.filter(path => path.includes('/readerStates/')).length, 0);
+  revoke = true;
+  await assert.rejects(verify(), { status: 403 });
+  await assert.rejects(verify(), { status: 403 });
+  assert.equal(checks, 5, 'a revoked page fails before checking the dataset');
+});
+
+test('a page of failures backs off without blocking healthy jobs at the same due time or charging them twice', async () => {
+  const { rows, sweep } = fixture();
+  for (let i = 0; i <= 40; i++) {
+    const page = 'test' + String(i).padStart(2, '0');
+    rows.set('datasetPageCleanup/' + page, { page, version: 'v', team: 'team', expiresAt: 1 });
+    rows.set('datasetPages/' + page + '/versions/v', { page, destination, version: 'v', uid: 'u', bytes: i < 40 ? -1 : 10 });
+  }
+  rows.set('datasetPageQuotas/team', { bytes: 100 });
+  await assert.rejects(sweep(1), error => error.errors.length === 40);
+  const next = () => rows.get('datasetPageCleanup/test00');
+  assert.equal(rows.get('datasetPages/test40/versions/v').status, 'retired');
+  assert.equal(next().failures, 1);
+  await sweep(next().expiresAt - 1);
+  assert.equal(next().failures, 1);
+  await assert.rejects(sweep(next().expiresAt), /cleanup failed/);
+  assert.equal(next().failures, 2);
+  await assert.rejects(sweep(next().expiresAt), /40 jobs failed at least three times/);
+  assert.equal(rows.get('datasetPageQuotas/team').bytes, 90);
+});
+
+test('backoff cannot overwrite a concurrent recall with the same deadline', async () => {
+  const { rows, db, sweep } = fixture();
+  const path = 'datasetPageCleanup/test';
+  const job = { page: 'page', version: scope.version, team: 'team', expiresAt: 100 };
+  rows.set(path, job);
+  const transaction = db.runTransaction;
+  db.runTransaction = async fn => {
+    try { return await transaction(fn); }
+    finally { rows.set(path, { ...job, retire: true }); }
+  };
+  await assert.rejects(sweep(100), /cleanup failed/);
+  assert.deepEqual(rows.get(path), { ...job, retire: true });
+});
 
 test('page reads narrow fields on current, fixed and snapshot rows', async () => {
   const { rows, invoke } = fixture();

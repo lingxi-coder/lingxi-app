@@ -312,6 +312,22 @@ class TeamTriageLogTest {
         assertTrue("what the closed read would have brought is not there", reader.list.items.isEmpty())
     }
 
+    @Test fun directLookupChunksDistinctIdsAndOnlyFallsBackOnUnsupportedInput() = runBlocking {
+        val wanted = (1..52).map(::item)
+        val batches = mutableListOf<Int>()
+        val found = TeamTriageSearch.lookup(wanted.map { it.taskId } + wanted[0].taskId, { ids ->
+            batches += ids.size
+            TeamTriagePage(wanted.filter { it.taskId in ids })
+        }) { _, _ -> error("not a legacy server") }
+        assertEquals(listOf(50, 2), batches)
+        assertEquals(52, found.size)
+        val first = wanted.first()
+        val old = TeamTriageSearch.lookup(listOf(first.taskId), { throw TeamMessageFailure("INVALID_INPUT") }) { _, _ -> TeamTriagePage(listOf(first)) }
+        assertEquals(first, old[first.taskId])
+        val refused = TeamTriageSearch.lookup(listOf(first.taskId), { throw TeamMessageFailure("MAINTAINER_REQUIRED") }) { _, _ -> TeamTriagePage(listOf(first)) }
+        assertTrue(refused.isEmpty())
+    }
+
     // Why a Bot stayed silent
 
     @Test fun theReasonOfASilenceIsLookedForFromTheNewestVerdictDownOnlyAsFarAsItMust() = runBlocking {

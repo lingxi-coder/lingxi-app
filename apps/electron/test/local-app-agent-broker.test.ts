@@ -1632,6 +1632,40 @@ test('partial tool events isolate only their task and Chat across restarts', asy
   await terminal(broker, principal, input.runId);
 });
 
+test('reopening a stable Chat preserves the checkpoint without serializing or rewriting its history', async t => {
+  const { root, broker, options } = await fixture(t);
+  const chat = await broker.createChat(principal, { requestId: '11a2afab-77ac-48e2-9859-015084b328ce' });
+  const input = runInput('stable-recovery', chat.chatId);
+  await broker.sendChat(principal, chat.chatId, input);
+  assert.equal((await terminal(broker, principal, input.runId)).state, 'succeeded');
+  await broker.dispose();
+  const path = join(root, 'apps', principal.appId, 'agent', 'agui-v1', 'chats', chat.chatId, 'chat.json');
+  const original = JSON.parse(await fs.readFile(path, 'utf8'));
+  assert.ok(original.committedCheckpoint);
+  // A field-order difference is semantically identical to the task's proof.
+  original.committedCheckpoint = Object.fromEntries(Object.entries(original.committedCheckpoint).reverse());
+  await fs.writeFile(path, JSON.stringify(original));
+  const before = await fs.stat(path, { bigint: true });
+  const stringify = JSON.stringify;
+  let serializations = 0;
+  t.mock.method(JSON, 'stringify', (value: any, ...args: any[]) => {
+    if (value?.chatId === chat.chatId && Array.isArray(value.messages) && value.sessionId) serializations++;
+    return stringify(value, ...args);
+  });
+  for (let restart = 0; restart < 2; restart++) {
+    const resumed = new LocalAppAgentBroker(options);
+    try {
+      await resumed.initialize();
+      assert.equal((await resumed.get(principal, input.runId)).state, 'succeeded');
+      assert.equal((await resumed.chatHistory(principal, chat.chatId)).messages.length, original.messages.length);
+    } finally { await resumed.dispose(); }
+    const after = await fs.stat(path, { bigint: true });
+    assert.equal(after.ino, before.ino);
+    assert.equal(after.mtimeNs, before.mtimeNs);
+  }
+  assert.equal(serializations, 0);
+});
+
 test('a failed generation never becomes the next Chat base and restart retains the last confirmed success', async t => {
   const bases: Array<{ runId: string; generation?: string }> = [];
   const { root, broker, options } = await fixture(t, { execute: async execution => {
@@ -1936,4 +1970,27 @@ test('Dataset v2 normal Local App AG-UI task publishes its approved output', { s
   const result = await broker.get(principal, input.runId);
   assert.equal(result.state, 'succeeded', JSON.stringify(result));
   await staging.assertOutput('AG-UI result');
+});
+
+test('current attachments decode once, preserving the normalized message and full history digests', async t => {
+  const { createHash } = await import('node:crypto');
+  const input = structuredClone(AGUI_FIXTURE);
+  const current = input.messages[0];
+  current.content.push({ type: 'document', source: { type: 'data', value: 'YWJj', mimeType: 'text/plain' } });
+  const normalized = structuredClone(current);
+  for (const part of normalized.content.slice(1)) {
+    const bytes = Buffer.from(part.source.value, 'base64');
+    part.source.value = { sha256: createHash('sha256').update(bytes).digest('hex'), byteLength: bytes.length };
+  }
+  const decode = t.mock.method(Buffer, 'from');
+  const first = parseRunAgentInput(input);
+  const calls = decode.mock.calls.filter(c => c.arguments[1] === 'base64');
+  decode.mock.restore();
+  assert.equal(calls.length, 2);
+  assert.equal(first.executionInput.protocolMessageSha256, agentDigest(normalized));
+  assert.equal(first.executionInput.protocolInputDigest, agentDigest(input));
+  input.messages.unshift({ id: 'prior', role: 'assistant', content: 'prior response' });
+  const second = parseRunAgentInput(input, { persistentChat: true });
+  assert.equal(second.executionInput.protocolMessageSha256, first.executionInput.protocolMessageSha256);
+  assert.notEqual(second.executionInput.protocolInputDigest, first.executionInput.protocolInputDigest);
 });

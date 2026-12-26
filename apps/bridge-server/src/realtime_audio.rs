@@ -559,8 +559,29 @@ async fn emit_closed(sink: &dyn ClientEventSink, session: &str, operation: &str)
     })
     .await;
 }
+fn confirmed_quota(error: &Value) -> bool {
+    error["reasonCode"] == "quota_exhausted"
+        || (error["kind"] == "all_accounts_unavailable"
+            && error["accounts"].as_array().is_some_and(|accounts| {
+                !accounts.is_empty()
+                    && accounts
+                        .iter()
+                        .all(|account| account["reasonCode"] == "quota_exhausted")
+            }))
+}
+
 async fn emit_failure(sink: &dyn ClientEventSink, session: &str, operation: &str, failure: Value) {
     let error = failure.get("error").unwrap_or(&failure);
+    if confirmed_quota(error) {
+        return emit_error(
+            sink,
+            session,
+            operation,
+            "provider_error",
+            "Cloud audio quota exhausted",
+        )
+        .await;
+    }
     let kind = error
         .get("kind")
         .and_then(Value::as_str)
@@ -574,6 +595,20 @@ async fn emit_failure(sink: &dyn ClientEventSink, session: &str, operation: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_and_unanimous_quota_reasons_survive_the_bridge() {
+        assert!(confirmed_quota(&json!({"reasonCode":"quota_exhausted"})));
+        assert!(confirmed_quota(
+            &json!({"kind":"all_accounts_unavailable","accounts":[{"reasonCode":"quota_exhausted"}]})
+        ));
+        assert!(!confirmed_quota(
+            &json!({"kind":"all_accounts_unavailable","accounts":[{"reasonCode":"quota_exhausted"},{"reasonCode":"rate_limited"}]})
+        ));
+        assert!(!confirmed_quota(
+            &json!({"kind":"all_accounts_unavailable","accounts":[]})
+        ));
+    }
+
     #[test]
     fn microphone_lane_accepts_only_bounded_capture_and_playback_controls() {
         assert!(matches!(

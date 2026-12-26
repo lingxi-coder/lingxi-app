@@ -2482,12 +2482,17 @@ async fn session_agent_main_snapshot_uses_the_shared_writer_identity_without_rew
     let events = sink.events().await;
     let [ClientEvent::SessionAgentTranscript {
         messages,
+        revision,
         next_message_index,
         ..
     }] = events.as_slice()
     else {
         panic!("expected main transcript snapshot: {events:?}");
     };
+    assert_eq!(
+        *revision,
+        harness_runtime::desktop::session_agents::transcript_revision(&before)
+    );
     assert_eq!(*next_message_index, 1);
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].message_uuid, message_id);

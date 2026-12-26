@@ -145,10 +145,20 @@ fn parse_initial(bytes: &[u8]) -> Result<InitialRequest, &'static str> {
         #[serde(rename = "type")]
         kind: String,
     }
-    let header: Header = serde_json::from_slice(bytes).map_err(|_| "invalid_start")?;
+    // Electron writes the compact type field first. Use that prefix only
+    // for dispatch. The strict typed parse still validates the entire frame.
+    let header;
+    let kind = if bytes.starts_with(br#"{"type":"start","#) {
+        "start"
+    } else if bytes.starts_with(br#"{"type":"catalog","#) {
+        "catalog"
+    } else {
+        header = serde_json::from_slice::<Header>(bytes).map_err(|_| "invalid_start")?;
+        header.kind.as_str()
+    };
     // Parse directly from source rather than serde's internally-tagged enum
     // buffer, which cannot preserve RawValue JSON schemas (including UTF-16).
-    match header.kind.as_str() {
+    match kind {
         "start" => serde_json::from_slice(bytes)
             .map(InitialRequest::Start)
             .map_err(|_| "invalid_start"),
@@ -2687,6 +2697,32 @@ mod tests {
     }
 
     #[test]
+    fn initial_dispatch_only_uses_the_prefix_as_a_hint() {
+        let fields = r#""protocolVersion":1,"cwd":"a","configHome":"b""#;
+        for frame in [
+            format!(r#"{{"type":"catalog",{fields}}}"#),
+            format!(r#"{{{fields}, "type":"catalog"}}"#),
+            format!(r#"{{"type":"cata\u006cog",{fields}}}"#),
+        ] {
+            assert!(matches!(
+                parse_initial(frame.as_bytes()),
+                Ok(InitialRequest::Catalog(_))
+            ));
+        }
+        for frame in [
+            format!(r#"{{"type":"catalog",{fields},"type":"catalog"}}"#),
+            format!(r#"{{"type":"catalog",{fields},"unknown":true}}"#),
+            format!(r#"{{"type":"catalog",{fields}}} extra"#),
+            format!(r#"{{"type":"start",{fields}}}"#),
+        ] {
+            assert!(matches!(
+                parse_initial(frame.as_bytes()),
+                Err("invalid_start")
+            ));
+        }
+    }
+
+    #[test]
     fn start_wire_is_explicit_and_rejects_foreign_chat_authority() {
         let config_home =
             std::env::temp_dir().join(format!("app-agent-wire-{}", uuid::Uuid::new_v4()));
@@ -2721,6 +2757,13 @@ mod tests {
         else {
             panic!("expected start");
         };
+        let mut rest = start.clone();
+        rest.as_object_mut().unwrap().remove("type");
+        let wire = format!(r#"{{"type":"start",{}"#, &rest.to_string()[1..]);
+        assert!(matches!(
+            parse_initial(wire.as_bytes()),
+            Ok(InitialRequest::Start(_))
+        ));
         assert_eq!(request.max_turns, DEFAULT_MAX_TURNS);
         assert_eq!(request.timeout_ms, DEFAULT_TIMEOUT_MS);
         assert!(validate_start(&request).is_ok());

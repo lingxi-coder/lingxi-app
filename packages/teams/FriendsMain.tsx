@@ -1,10 +1,21 @@
-import type { ReactElement } from 'react';
+import { lazy, Suspense, useMemo, useState, type ReactElement } from 'react';
 import { AddFriendView } from './AddFriendView';
 import { BlockedList } from './BlockedList';
 import { FriendChatView, type FriendChatViewProps } from './FriendChatView';
 import { FriendProfileSettings } from './FriendProfileSettings';
-import { MyFriendCard } from './MyFriendCard';
 import { useTeamsText } from './i18n.js';
+
+function FriendCardPage(props: FriendChatViewProps) {
+  const t = useTeamsText(props.locale);
+  const [attempt, retry] = useState(0);
+  const Card = useMemo(() => lazy(() => import('./MyFriendCard').then(module => ({ default: module.MyFriendCard }))
+    .catch(() => ({ default: () => <div role="alert" className="tw-empty">
+      {t('friends_error_network')} <button type="button" onClick={() => retry(n => n + 1)}>{t('common_retry')}</button>
+    </div> }))), [attempt, t]);
+  return <Suspense fallback={<div role="status" className="tw-empty">{t('teams_loading_messages')}</div>}>
+    <Card {...props} />
+  </Suspense>;
+}
 
 /**
  * The main area next to {@link FriendsSidebar}: the chat or the page the workspace is showing (D1). With nothing open it is the empty
@@ -16,7 +27,7 @@ export function FriendsMain(props: FriendChatViewProps & { onAddFriend?(): void 
   switch (snapshot.page) {
     case 'chat': return <FriendChatView {...props} />;
     case 'add': return <AddFriendView key={snapshot.uid} {...props} />;
-    case 'me': return <MyFriendCard key={snapshot.uid} {...props} />;
+    case 'me': return <FriendCardPage key={snapshot.uid} {...props} />;
     case 'profile': return <FriendProfileSettings {...props} />;
     case 'blocked': return <BlockedList {...props} />;
     default: return <section className="tw-scope tw-conv tw-conv-empty">

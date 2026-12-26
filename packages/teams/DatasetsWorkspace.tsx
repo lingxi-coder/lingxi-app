@@ -425,13 +425,13 @@ export function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [problem, setProblem] = useState('');
-  /** One attempt per unchanged input: a retry repeats the dataset and operation IDs, so Core replays what already went through. */
-  const attempt = useRef<{ dataset: string; token: string; created: boolean }>();
+  /** Save acknowledgements by original CSV position, including lanes that finish after another lane fails. */
+  const attempt = useRef<{ dataset: string; token: string; created: boolean; confirmed: Set<number> }>();
   const mounted = useRef(true);
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const draft = useMemo(() => schemaDraft ? draftFromSchema(schemaDraft) : undefined, [schemaDraft]);
-  const touch = () => { attempt.current = undefined; setError(''); setProblem(''); };
+  const touch = () => { attempt.current = undefined; setProgress(undefined); setError(''); setProblem(''); };
   const lock = (value: boolean) => { setBusy(value); onLock(value); };
   const columns = source === 'csv' ? csv?.fields : fields;
 
@@ -458,7 +458,9 @@ export function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, on
       return;
     }
     const schema = schemaOf(name, typed);
-    const current = attempt.current ??= { dataset: randomId('ds'), token: crypto.randomUUID().replace(/-/gu, ''), created: false };
+    const current = attempt.current ??= {
+      dataset: randomId('ds'), token: crypto.randomUUID().replace(/-/gu, ''), created: false, confirmed: new Set<number>(),
+    };
     lock(true); setError(''); setProblem('');
     try {
       if (!current.created) {
@@ -467,12 +469,15 @@ export function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, on
       }
       const total = records.records.length;
       if (total) {
-        let done = 0;
-        setProgress({ done, total });
-        await inBatches(records.records, IMPORT_CONCURRENCY, async (row, index) => {
+        const pending: number[] = [];
+        for (let index = 0; index < total; index++) if (!current.confirmed.has(index)) pending.push(index);
+        setProgress({ done: current.confirmed.size, total });
+        await inBatches(pending, IMPORT_CONCURRENCY, async index => {
+          const row = records.records[index]!;
           await call(current.dataset, 'put', { record: row.record, expectedRevision: 0, schemaVersion: 1, partition: DEFAULT_PARTITION, value: row.value },
             importOperation(current.token, index));
-          if (mounted.current) setProgress({ done: ++done, total });
+          current.confirmed.add(index);
+          if (mounted.current) setProgress({ done: current.confirmed.size, total });
         });
       }
       attempt.current = undefined;
@@ -480,7 +485,7 @@ export function CreateDataset({ call, locale, schemaDraft, onLock, onChanged, on
     } catch (failure) {
       if (mounted.current) setError(codeOf(failure));
       if (current.created) onChanged();
-    } finally { if (mounted.current) { lock(false); setProgress(undefined); } else onLock(false); }
+    } finally { if (mounted.current) lock(false); else onLock(false); }
   }
 
   return <form className="tw-form tw-dsw-create" onSubmit={event => void submit(event)} noValidate>
@@ -826,8 +831,10 @@ function readAttempt(uid: string, dataset: string): MigrationAttempt | undefined
     return text ? JSON.parse(text) as MigrationAttempt : undefined;
   } catch { return undefined; }
 }
-function storeAttempt(uid: string, dataset: string, attempt?: MigrationAttempt): void {
+function storeAttempt(uid: string, dataset: string, attempt: MigrationAttempt | undefined, expectedOperation?: string): void {
   try {
+    // Another tab may already have moved on to a different plan.
+    if (expectedOperation && readAttempt(uid, dataset)?.operation !== expectedOperation) return;
     if (attempt) window.localStorage.setItem(attemptKey(uid, dataset), JSON.stringify(attempt));
     else window.localStorage.removeItem(attemptKey(uid, dataset));
   } catch { /* The migration still runs in this window. */ }
@@ -837,8 +844,10 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   call: Call; uid: string; locale: string; dataset: string; described: Described; onChanged(): void;
 }): ReactElement {
   const t = useTeamsText(locale);
-  const [title, setTitle] = useState(described.schema.title ?? '');
-  const [fields, setFields] = useState(() => fieldsOf(described.schema));
+  const [draftTitle, setTitle] = useState<string>();
+  const [draftFields, setFields] = useState<FieldDraft[]>();
+  const title = draftTitle ?? described.schema.title ?? '';
+  const fields = useMemo(() => draftFields ?? fieldsOf(described.schema), [draftFields, described.schema]);
   const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<Preview>();
   const [state, setState] = useState<MigrationState>();
@@ -905,18 +914,49 @@ function StructureTab({ call, uid, locale, dataset, described, onChanged }: {
   /** Begin (or pick up again) a migration, then advance it page by page until it ends. */
   async function advance(attempt: MigrationAttempt, cancel = false): Promise<void> {
     cancelling.current = cancel;
-    storeAttempt(uid, dataset, attempt);
-    setResume(attempt);
-    const begun = await call<{ migration: string; state: MigrationState['state'] }>(dataset, 'beginMigration', {
-      expectedVersion: attempt.expectedVersion, schema: attempt.schema, mapping: attempt.mapping, planDigest: attempt.planDigest }, attempt.operation);
-    let current: MigrationState = { state: begun.state };
+    const saved = readAttempt(uid, dataset);
+    if (saved && saved.operation !== attempt.operation) {
+      setResume(saved);
+      throw new Error('DATA_CONFLICT');
+    }
+    if (!resume) {
+      storeAttempt(uid, dataset, attempt);
+      setResume(attempt);
+    }
+    let migration = attempt.migration ?? saved?.migration;
+    let current: MigrationState = { state: 'building' };
+    if (!migration) {
+      // Protocol 5 looks up an existing build by operation before checking the schema version.
+      // After an ambiguous failure, replay only that exact operation until we have its migration ID.
+      try {
+        const begun = await call<MigrationState & { migration: string }>(dataset, 'beginMigration', {
+          expectedVersion: attempt.expectedVersion, schema: attempt.schema, mapping: attempt.mapping, planDigest: attempt.planDigest }, attempt.operation);
+        migration = begun.migration;
+        current = begun;
+      } catch (failure) {
+        if (codeOf(failure) === 'DATA_CONFLICT') {
+          storeAttempt(uid, dataset, undefined, attempt.operation);
+          if (live.current) {
+            setResume(readAttempt(uid, dataset)); setState(undefined); setPreview(undefined);
+            setFields(undefined); setTitle(undefined); setDefaults({});
+            onChanged();
+          }
+        }
+        throw failure;
+      }
+      if (current.state === 'building') {
+        const started = { ...attempt, migration };
+        storeAttempt(uid, dataset, started, attempt.operation);
+        if (live.current) setResume(started);
+      }
+    }
     while (current.state === 'building' && live.current) {
-      current = await call<MigrationState>(dataset, cancelling.current ? 'cancelMigration' : 'advanceMigration', { migration: begun.migration });
+      current = await call<MigrationState>(dataset, cancelling.current ? 'cancelMigration' : 'advanceMigration', { migration });
       if (live.current) setState(current);
     }
     if (!['published', 'failed', 'cancelled'].includes(current.state)) return;
-    if (readAttempt(uid, dataset)?.operation === attempt.operation) storeAttempt(uid, dataset, undefined);
-    if (live.current) { setResume(undefined); setState(current); if (current.state === 'published') onChanged(); }
+    storeAttempt(uid, dataset, undefined, attempt.operation);
+    if (live.current) { setResume(readAttempt(uid, dataset)); setState(current); if (current.state === 'published') onChanged(); }
   }
 
   async function migrate(): Promise<void> {

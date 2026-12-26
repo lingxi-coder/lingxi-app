@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BotActivityScanner } from '../src/main/bots/activity.js';
 
 import { pathRule } from '../src/main/bots/botSettings.js';
 import { BotSandboxUnavailableError, sandboxAvailability } from '../src/main/bots/sandboxAvailability.js';
@@ -34,7 +35,7 @@ function chatOf(s: { store: BotStore }, botId: string, uuid: string, folder = s.
   return row(uuid, { path: join(s.store.transcriptsDirOf(botId, folder), `${uuid}.jsonl`), workspace_path: folder, ...extra });
 }
 
-function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptions, 'openProject' | 'changed' | 'teamRevoking' | 'retryMs' | 'skillsChanged' | 'deleted' | 'localApps'> = {}) {
+function setup(t: { after(fn: () => void): void }, options: Pick<BotServiceOptions, 'rebuildSettings' | 'openProject' | 'changed' | 'teamRevoking' | 'retryMs' | 'skillsChanged' | 'deleted' | 'localApps'> = {}) {
   const f = botFixture(t);
   const calls: unknown[][] = [];
   const warnings: string[] = [];
@@ -544,6 +545,28 @@ test('listing the sessions reads the home again instead of what was listed a few
   const home = s.store.homeDir(bot.bot_id);
   assert.deepEqual(s.calls.map((call) => call[0]), ['invalidate', 'list']);
   assert.deepEqual(s.calls[0], ['invalidate', home]);
+});
+
+test('activity scans share a bounded pool across Bots and overlapping reads only', async () => {
+  let calls = 0, active = 0, peak = 0;
+  const scanner = new BotActivityScanner({
+    list: async path => path.endsWith('directory') ? Array.from({ length: 520 }, (_, i) => i + '.jsonl') : ['directory'],
+    modified: async path => {
+      calls++;
+      peak = Math.max(peak, ++active);
+      await new Promise(resolve => setImmediate(resolve));
+      active--;
+      const n = Number(/(\d+)\.jsonl$/.exec(path)![1]);
+      if (n === 500) throw new Error('disappeared');
+      return n + 0.75;
+    },
+  });
+  const scan = (key: string) => scanner.latest(key, id => id === '1');
+  assert.deepEqual(await Promise.all([scan('a'), scan('b'), scan('a'), scan('c')]), [499, 499, 499, 499]);
+  assert.equal(calls, 1500);
+  assert.equal(peak, 8);
+  await scan('a');
+  assert.equal(calls, 2000);
 });
 
 test('a Bot was last active when its newest transcript last changed', async (t) => {
@@ -1458,4 +1481,43 @@ test('without a gateway a Bot launches and changes as before', async (t) => {
   await s.service.update(bot.bot_id, 1, { scope: { localApps: [], datasets: [] } });
   await s.service.delete(bot.bot_id);
   assert.deepEqual(s.warnings, []);
+});
+
+test('background membership changes serialize with launches and settings edits and recover after failures', async t => {
+  const { rebuildBotSettings } = await import('../src/main/bots/backgroundSettings.js');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let active = 0, peak = 0, batches = 0;
+  const s = setup(t, { rebuildSettings: async (store, except) => {
+    peak = Math.max(peak, ++active);
+    try {
+      await gate;
+      if (++batches === 3) throw new Error('injected worker failure');
+      return await rebuildBotSettings(store, except, entry);
+    } finally { active--; }
+  } });
+  const entry = join(s.root, 'settings.mjs');
+  const loader = new URL('../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs', import.meta.url);
+  writeFileSync(entry, `import ${JSON.stringify(loader.href)}; await import(${JSON.stringify(new URL('../src/main/bots/botSettingsWorker.ts', import.meta.url).href)});`);
+  const make = (name: string) => s.service.commitCreation(() => s.service.create({ name }));
+  const a = make('a');
+  const first = s.service.list()[0]!;
+  const b = make('b');
+  const edit = s.service.update(first.bot_id, 1, { model: 'owner/changed' });
+  const launch = s.service.launchSettings(s.store.workspaceDir(first.bot_id));
+  assert.equal(s.catalogs.size, 0);
+  assert.equal(s.service.list().length, 1);
+  assert.equal(s.service.get(first.bot_id).revision, 1);
+  release();
+  const [, second] = await Promise.all([a, b, edit, launch]);
+  assert.deepEqual(s.warnings, []);
+  assert.equal(peak, 1);
+  assert.equal(s.settingsOf(first.bot_id).model, 'owner/changed');
+  assert.ok(s.settingsOf(first.bot_id).permissions.deny.includes(pathRule('Read', s.store.botDir(second.bot_id))));
+  await make('third');
+  assert.match(s.warnings.join(' '), /injected worker failure/);
+  await s.service.delete(second.bot_id);
+  assert.equal(batches, 4);
+  assert.ok(!s.settingsOf(first.bot_id).permissions.deny.some((rule: string) => rule.includes(second.bot_id)));
+  assert.equal(s.settingsOf(first.bot_id).model, 'owner/changed');
 });

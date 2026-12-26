@@ -857,8 +857,25 @@ final class ConversationTurnCompletionTests: XCTestCase {
             await listener.waitUntilIdle()
 
             XCTAssertEqual(source.model.messages.map(\.text), [deltas.joined()])
+            XCTAssertLessThanOrEqual(listener.peakResidentCountForTesting, 512)
+            XCTAssertGreaterThan(listener.spooledCountForTesting, 0)
             XCTAssertEqual(listener.pumpInvocationsForTesting, 32)
             XCTAssertEqual(listener.pumpYieldCountForTesting, 31)
+            XCTAssertTrue(listener.isIdleForTesting)
+        }
+
+        func testCallbackSpoolPreservesDeltaBoundariesAndOrderAcrossLargeEvents() async {
+            let source = makeSource()
+            source.beginTurnForTesting(turnId: 902, sessionId: "test-session")
+            let listener = source.makeEventListenerForTesting()
+            let large = String(repeating: "a", count: 400_000)
+            for delta in ["first", large, large, large, "last"] {
+                listener.enqueueForTesting(.textDelta(text: delta.clientTextDto))
+            }
+            XCTAssertLessThanOrEqual(listener.peakResidentBytesForTesting, 2 * 1024 * 1024)
+            XCTAssertGreaterThan(listener.spooledCountForTesting, 0)
+            await listener.waitUntilIdle()
+            XCTAssertEqual(source.model.messages.map(\.text), ["first" + large + large + large + "last"])
             XCTAssertTrue(listener.isIdleForTesting)
         }
 

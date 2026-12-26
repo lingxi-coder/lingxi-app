@@ -63,11 +63,14 @@ final class VoiceModelStore {
 
     static let didChangeNotification = Notification.Name("LingxiVoiceModelStoreDidChange")
 
+    // Readiness is observed independently of the progress shown in settings.
+    private(set) var readyModelIDs: Set<String> = []
     private(set) var states: [String: VoiceModelState] = [:] {
         didSet {
-            let oldReadyModels = Set(oldValue.compactMap { modelID, state in state.isReady ? modelID : nil })
             let readyModels = Set(states.compactMap { modelID, state in state.isReady ? modelID : nil })
-            guard oldReadyModels != readyModels else { return }
+            guard readyModelIDs != readyModels else { return }
+            for modelID in readyModelIDs.subtracting(readyModels) { SherpaModels.invalidate(modelID) }
+            readyModelIDs = readyModels
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -97,7 +100,7 @@ final class VoiceModelStore {
     }
 
     func isRecognitionReady(languageIdentifier: String) -> Bool {
-        recognitionModel(for: languageIdentifier).map { state(for: $0.id).isReady } == true
+        recognitionModel(for: languageIdentifier).map { readyModelIDs.contains($0.id) } == true
     }
 
     func downloadPack(languageIdentifier: String) {
@@ -202,7 +205,9 @@ final class VoiceModelStore {
                 resumeDataURL: resumeDataURL
             ) { [weak self] received, total in
                 Task { @MainActor [weak self] in
-                    self?.updateDownloadState(.downloading(
+                    guard let self, case let .downloading(previous, _) = self.state(for: entry.id),
+                          received >= previous else { return }
+                    self.updateDownloadState(.downloading(
                         receivedBytes: received,
                         totalBytes: max(total, entry.approxSizeBytes)
                     ), modelID: entry.id, downloadID: downloadID)
@@ -240,6 +245,8 @@ final class VoiceModelStore {
             try FileManager.default.moveItem(at: modelRoot, to: activationURL)
             defer { try? FileManager.default.removeItem(at: activationURL) }
             if FileManager.default.fileExists(atPath: finalURL.path) {
+                guard canRemove(entry.id) else { throw VoiceModelInstallError.modelInUse }
+                SherpaModels.invalidate(entry.id)
                 _ = try FileManager.default.replaceItemAt(
                     finalURL,
                     withItemAt: activationURL,
@@ -322,6 +329,9 @@ private final class ResumableVoiceModelDownload: NSObject, URLSessionDownloadDel
     private var task: URLSessionDownloadTask?
     private var response: URLResponse?
     private var finished = false
+    // URLSession uses a serial delegate queue. Only enqueue visible percent
+    // changes on the main actor, or coarse byte progress for unknown lengths.
+    private var lastProgress: Int64 = -1
 
     init(destinationURL: URL, resumeDataURL: URL, progress: @escaping Progress) {
         self.destinationURL = destinationURL
@@ -355,6 +365,11 @@ private final class ResumableVoiceModelDownload: NSObject, URLSessionDownloadDel
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
+        let current = totalBytesExpectedToWrite > 0
+            ? Int64(min(100, 100 * Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
+            : totalBytesWritten / (256 * 1024)
+        guard current != lastProgress else { return }
+        lastProgress = current
         progress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
@@ -422,6 +437,7 @@ private final class ResumableVoiceModelDownload: NSObject, URLSessionDownloadDel
 
 private enum VoiceModelInstallError: LocalizedError {
     case invalidURL
+    case modelInUse
     case downloadFailed
     case checksumMismatch
     case invalidArchive
@@ -429,6 +445,7 @@ private enum VoiceModelInstallError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidURL: "Invalid model download URL."
+        case .modelInUse: "The model is currently in use."
         case .downloadFailed: "The model download failed."
         case .checksumMismatch: "The downloaded model did not pass integrity verification."
         case .invalidArchive: "The model archive is incomplete or invalid."

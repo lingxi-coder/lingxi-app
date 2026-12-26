@@ -1,3 +1,4 @@
+import { providerAccountPoll } from './providerAccountPoll';
 import { DragDropProvider } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
@@ -213,6 +214,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot>();
   const [identities, setIdentities] = useState<{ key: string; rows: ProviderDisplayIdentity[] }>();
   const [identityRefresh, setIdentityRefresh] = useState(0);
+  const refreshedIdentity = useRef(0);
   const [editingAlias, setEditingAlias] = useState<string>();
   const [name, setName] = useState('');
   const [showName, setShowName] = useState(false);
@@ -285,11 +287,13 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     if (identities?.key === identityKey || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
       (identityProvider !== 'openai' && identityProvider !== 'github-copilot')) return;
     let cancelled = false;
-    void api.displayIdentities(identityProvider, scope, revision).then(rows => {
+    const force = refreshedIdentity.current !== identityRefresh;
+    refreshedIdentity.current = identityRefresh;
+    void api.displayIdentities(identityProvider, scope, revision, force ? 'refresh' : undefined).then(rows => {
       if (!cancelled) setIdentities({ key: identityKey, rows });
     }).catch(() => { if (!cancelled) setIdentities(undefined); });
     return () => { cancelled = true; };
-  }, [api, identityProvider, scope, revision, identityKey, identities?.key, accounts.length]);
+  }, [api, identityProvider, scope, revision, identityKey, identityRefresh, identities?.key, accounts.length]);
   function identityFor(account: ProviderAccountMetadata) {
     if (identities?.key !== identityKey || account.providerId !== identityProvider ||
         !snapshot || !canDisplayProviderIdentity(snapshot, account)) return;
@@ -331,8 +335,9 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     }
     return map;
   }, [snapshot]);
-  const locked = busy || providerBusy || running || !snapshot;
-  const formLocked = busy || providerBusy || !snapshot || (running && Boolean(replacementId));
+  const mutationBusy = busy || providerBusy || !snapshot;
+  const locked = mutationBusy || running;
+  const formLocked = mutationBusy || (running && Boolean(replacementId));
   const supportsKey = provider.authMethods.includes('api_key') || provider.authMethods.includes('token');
   const supportsOAuth = provider.authMethods.includes('oauth');
   const showForm = Boolean(snapshot) && provider.available && formOpen && (!replacementId || Boolean(selected));
@@ -481,8 +486,8 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
         </ProviderInfo>
       </div>
       <div className="pa-toolbar">
-        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); refresh(true); }}><Icon name="refresh" size={16} /></button>
-        {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || providerBusy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
+        <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); poll.current?.refresh(true); }}><Icon name="refresh" size={16} /></button>
+        {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={mutationBusy} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
       </div>
     </header>
     {running && <p className="pa-dialog-note" role="status">{tr(sortable ? 'provider_accounts_running_sortable' : 'provider_accounts_running')}</p>}
@@ -560,7 +565,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
                   <button data-testid={`provider-account-test-${account.accountId}`} disabled={locked} onClick={event => menuAction(event.currentTarget, testConnection)}>{tr('provider_accounts_test')}</button>
                   <button className="pa-rename" disabled={locked} onClick={event => menuAction(event.currentTarget, () => setEditingAlias(account.accountId))}>{tr('desktop_rename')}</button>
                   <button disabled={locked} onClick={event => menuAction(event.currentTarget, () => openForm(account.accountId))}>{tr('provider_accounts_reconnect')}</button>
-                  <button className="pa-destructive" disabled={locked} onClick={event => menuAction(event.currentTarget, () => { setError(undefined); selectTarget('remove', account); })}>{tr('provider_accounts_remove')}</button>
+                  <button className="pa-destructive" disabled={mutationBusy} onClick={event => menuAction(event.currentTarget, () => { setError(undefined); selectTarget('remove', account); })}>{tr('provider_accounts_remove')}</button>
                 </div>
               </details>
             </div>
@@ -644,6 +649,6 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
         </footer>
       </form>}
     </dialog>
-    <dialog ref={confirmation} className="pa-dialog" aria-labelledby="pa-remove-title" onCancel={event => { event.preventDefault(); if (!busy) { setError(undefined); setTarget(undefined); } }} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}><h3 id="pa-remove-title">{tr('provider_accounts_remove')} {targetLabel}?</h3><p className="pa-dialog-note">{tr('provider_accounts_remove_hint')}</p>{error && <p className="pa-feedback pa-error" role="alert">{error}</p>}<footer><button className="pa-button" disabled={busy} onClick={() => { setError(undefined); setTarget(undefined); }}>{tr('provider_accounts_cancel')}</button><button className="pa-button pa-danger-button" disabled={locked || !selected} onClick={() => removalId && selected && void perform({ action: 'remove', accountId: removalId })}>{tr('provider_accounts_remove')}</button></footer></dialog>
+    <dialog ref={confirmation} className="pa-dialog" aria-labelledby="pa-remove-title" onCancel={event => { event.preventDefault(); if (!busy) { setError(undefined); setTarget(undefined); } }} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}><h3 id="pa-remove-title">{tr('provider_accounts_remove')} {targetLabel}?</h3><p className="pa-dialog-note">{tr('provider_accounts_remove_hint')}</p>{error && <p className="pa-feedback pa-error" role="alert">{error}</p>}<footer><button className="pa-button" disabled={busy} onClick={() => { setError(undefined); setTarget(undefined); }}>{tr('provider_accounts_cancel')}</button><button className="pa-button pa-danger-button" disabled={mutationBusy || !selected} onClick={() => removalId && selected && void perform({ action: 'remove', accountId: removalId })}>{tr('provider_accounts_remove')}</button></footer></dialog>
   </section>;
 }

@@ -7,6 +7,39 @@ import XCTest
 /// (`apps/web/test/teams-attachments.test.ts`), and the commands that carry them.
 final class TeamAttachmentsTests: XCTestCase {
     @MainActor
+    func testThumbnailBudgetLimitsOriginalBytesAndSlotsAndReturnsCapacityAfterErrors() async throws {
+        let budget = TeamThumbnailBudget()
+        func blocked(_ bytes: Int) async {
+            let began = expectation(description: "thumbnail queued")
+            let waiter = Task { @MainActor in
+                began.fulfill()
+                try await budget.withCapacity(bytes: bytes) { XCTFail("preview exceeded its budget") }
+            }
+            await fulfillment(of: [began], timeout: 2)
+            waiter.cancel()
+            do { try await waiter.value; XCTFail("queued preview should be cancelled") }
+            catch is CancellationError {}
+            catch { XCTFail("unexpected error \(error)") }
+        }
+
+        try await budget.withCapacity(bytes: 10 * mib) {
+            await blocked(3 * mib)
+            try await budget.withCapacity(bytes: mib) {
+                try await budget.withCapacity(bytes: 1) { await blocked(1) }
+            }
+        }
+        do {
+            try await budget.withCapacity(bytes: 10 * mib) { throw TeamMessageFailure(code: "ATTACHMENT_DAMAGED") }
+            XCTFail("expected download failure")
+        } catch let failure as TeamMessageFailure {
+            XCTAssertEqual(failure.code, "ATTACHMENT_DAMAGED")
+        }
+        try await budget.withCapacity(bytes: 10 * mib) {
+            try await budget.withCapacity(bytes: 2 * mib) { await blocked(1) }
+        }
+    }
+
+    @MainActor
     func testThumbnailCacheBudgetsDecodedRowsAndKeepsRecentlyViewedPictures() throws {
         func image(height: Int) throws -> CGImage {
             let context = try XCTUnwrap(CGContext(data: nil, width: 5, height: height, bitsPerComponent: 8,

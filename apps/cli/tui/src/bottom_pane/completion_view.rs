@@ -387,7 +387,7 @@ pub fn command_items_merged<'a>(
                     Cand::Builtin(command)
                 }),
         );
-        commands.sort_by_key(Cand::name_units);
+        commands.sort_by_cached_key(Cand::name_units);
         return commands
             .into_iter()
             .map(|c| item_source(&c.source_name(), c.display_desc(), None))
@@ -436,69 +436,57 @@ pub fn command_items_merged<'a>(
                 Cand::Builtin(command)
             }),
     );
-    candidates.retain(|c| {
-        let name = lowercase_units(bare_units(&c.name_units()));
-        contains_units(&name, &query)
-            || c.aliases()
-                .iter()
-                .any(|alias| contains_units(&lowercase_units(bare_units(alias)), &query))
-            || name
-                .split(|unit| {
-                    *unit == u16::from(b'-') || *unit == u16::from(b'_') || *unit == u16::from(b':')
-                })
-                .any(|part| part.starts_with(&query))
-            || description_has_word_prefix(&c.description_units(), &query)
+    // Normalize each candidate once. Ranking uses the shortest matching
+    // alias, while the label deliberately uses the first matching alias.
+    let mut ranked: Vec<_> =
+        candidates
+            .into_iter()
+            .filter_map(|c| {
+                let source = c.source_name();
+                let name = lowercase_units(bare_units(&source.code_units));
+                let mut tier = if name == query {
+                    (0, 0)
+                } else if name.starts_with(&query) {
+                    (2, name.len())
+                } else {
+                    (4, 0)
+                };
+                let mut matched_alias = None;
+                let mut matches = contains_units(&name, &query);
+                for alias in c.aliases() {
+                    let bare = bare_units(&alias);
+                    let lower = lowercase_units(bare);
+                    if lower.starts_with(&query) {
+                        matched_alias.get_or_insert_with(|| bare.to_vec());
+                        tier = tier.min(if lower == query {
+                            (1, 0)
+                        } else {
+                            (3, lower.len())
+                        });
+                        matches = true;
+                    } else if !matches {
+                        matches = contains_units(&lower, &query);
+                    }
+                }
+                // A name-part prefix is already a name substring.
+                (matches || description_has_word_prefix(&c.description_units(), &query))
+                    .then_some((tier, source, matched_alias, c))
+            })
+            .collect();
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.code_units.cmp(&b.1.code_units))
     });
 
-    // Rank tiers (the reference comparator, minus the Fuse-score tail).
-    let tier = |c: &Cand| -> (u8, usize) {
-        let name = lowercase_units(bare_units(&c.name_units()));
-        if name == query {
-            return (0, 0);
-        }
-        if c.aliases()
-            .iter()
-            .any(|alias| lowercase_units(bare_units(alias)) == query)
-        {
-            return (1, 0);
-        }
-        if name.starts_with(&query) {
-            return (2, name.len());
-        }
-        if let Some(alias) = c
-            .aliases()
-            .iter()
-            .map(|alias| lowercase_units(bare_units(alias)))
-            .filter(|alias| alias.starts_with(&query))
-            .min_by_key(Vec::len)
-        {
-            return (3, alias.len());
-        }
-        (4, 0)
-    };
-    candidates.sort_by(|a, b| {
-        tier(a)
-            .cmp(&tier(b))
-            .then(a.name_units().cmp(&b.name_units()))
-    });
-
-    let mut items: Vec<CompletionItem> = candidates
+    let mut items: Vec<CompletionItem> = ranked
         .into_iter()
-        .map(|c| {
-            // Show the alias in parens only when the user typed it.
-            let matched_alias = c
-                .aliases()
-                .into_iter()
-                .find(|alias| lowercase_units(bare_units(alias)).starts_with(&query))
-                .map(|alias| bare_units(&alias).to_vec());
-            let mut suggestion =
-                item_source(&c.source_name(), c.display_desc(), matched_alias.as_deref());
-            let selected_name = c.name_units();
+        .map(|(_, source, matched_alias, c)| {
+            let mut suggestion = item_source(&source, c.display_desc(), matched_alias.as_deref());
             if matched_alias.is_some()
                 && resolve_catalog_name_units(&suggestion.insert.code_units, registry).as_deref()
-                    != Some(selected_name.as_slice())
+                    != Some(source.code_units.as_slice())
             {
-                suggestion.insert = c.source_name();
+                suggestion.insert = source;
             }
             suggestion
         })
@@ -997,6 +985,17 @@ mod tests {
             .find(|item| item.label.starts_with("/deploy "))
             .unwrap();
         assert_eq!(selected.insert, ClientTextDto::from_utf8("/SHIP-prod"));
+    }
+
+    #[test]
+    fn ranking_uses_the_shortest_alias_but_displays_the_first_match() {
+        let mut registry = rows(&[("/z-rank-fixture", ""), ("/a-rank-fixture", "")]);
+        registry[0].aliases = vec!["/azprefixed".into(), "/azp".into()];
+        registry[1].aliases = vec!["/azprefix".into()];
+        let items = command_items_merged(&"/azp".into(), &registry);
+        assert!(items[0].label.contains("z-rank-fixture"));
+        assert!(items[0].label.contains("azprefixed"));
+        assert!(items[1].label.contains("a-rank-fixture"));
     }
 
     #[test]

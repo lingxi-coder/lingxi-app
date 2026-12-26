@@ -358,6 +358,14 @@ def render_teams_text(locales: dict[str, dict], refs: dict[str, list[str]], type
         lines.extend(f"  {key}: {_ts_string(locales[locale][key])}," for key in keys)
         lines += ["};", ""]
         files[Path("i18n") / f"{locale}.generated.ts"] = "\n".join(lines)
+    # The browser viewer needs only these labels, independently of the Teams UI.
+    tools = sorted(key for key in locales["en"] if key.startswith("chat_tool_group_"))
+    if tools:
+        lines = [header, "", "export const toolLabels: Readonly<Record<string, { en: string; zh: string }>> = {"]
+        for key in tools:
+            en, zh = _ts_string(locales["en"][key]), _ts_string(locales["zh-Hans"][key])
+            lines.append(f"  {key}: {{ en: {en}, zh: {zh} }},")
+        files[Path("i18n/tool-groups.generated.ts")] = "\n".join([*lines, "};", ""])
     return files
 
 

@@ -112,6 +112,10 @@ function serverOrigin(server) {
   return url.origin
 }
 
+class MatrixGapError extends Error {
+  constructor() { super('Matrix sync gap') }
+}
+
 export function matrix(server, token, user, rooms, send = request) {
   const api = serverOrigin(server) + '/_matrix/client/v3'
   const allowedRooms = [...new Set(rooms)]
@@ -127,6 +131,44 @@ export function matrix(server, token, user, rooms, send = request) {
     const state = await send(api + '/rooms/' + encodeURIComponent(room) + '/state', { headers })
     return Array.isArray(state) && !state.some((e) => e.type === 'm.room.encryption')
   }
+  // Incremental sync may omit a prefix. Walk backwards to the last committed
+  // sync token before dispatching anything from this room. Never silently
+  // advance past a malformed response, a pagination cycle or the batch cap.
+  async function timelineEvents(room, timeline, cursor) {
+    const tail = timeline?.events ?? []
+    if (!timeline?.limited) return tail
+    const before = []
+    let from = timeline.prev_batch
+    const pages = new Set()
+    while (from !== cursor) {
+      if (typeof from !== 'string' || !from || pages.has(from) || pages.size >= 10) throw new MatrixGapError()
+      pages.add(from)
+      const query = new URLSearchParams({ dir: 'b', from, to: cursor, limit: '100',
+        filter: JSON.stringify({ types: ['m.room.message'] }) })
+      const page = await send(api + '/rooms/' + encodeURIComponent(room) + '/messages?' + query, { headers })
+      if (!Array.isArray(page.chunk) || page.chunk.length > 100) throw new MatrixGapError()
+      for (const event of page.chunk) {
+        // Don't retain arbitrary attachments, unsigned data or relations
+        // from every page while walking backwards.
+        const { type, sender, event_id, content } = event
+        if (type === 'm.room.message' && content?.msgtype === 'm.text' &&
+            typeof content.body === 'string' && content.body.length <= 16000 &&
+            typeof sender === 'string' && sender.length <= 2048 &&
+            typeof event_id === 'string' && event_id.length <= 2048 &&
+            content['m.relates_to']?.rel_type !== 'm.replace') {
+          before.push({ type, sender, event_id, content: { msgtype: 'm.text', body: content.body } })
+        }
+      }
+      if (page.end == null) break
+      from = page.end
+    }
+    const seen = new Set()
+    return before.reverse().concat(tail).filter(event => {
+      if (!event.event_id || seen.has(event.event_id)) return false
+      seen.add(event.event_id)
+      return true
+    })
+  }
   return async (cursor, receive) => {
     const data = await send(
       sync + (cursor ? '&since=' + encodeURIComponent(cursor) : ''),
@@ -135,7 +177,7 @@ export function matrix(server, token, user, rooms, send = request) {
     if (!data.next_batch) throw Error('matrix sync')
     if (cursor)
       for (const room of allowedRooms) {
-        const events = data.rooms?.join?.[room]?.timeline?.events ?? []
+        const events = await timelineEvents(room, data.rooms?.join?.[room]?.timeline, cursor)
         let checked = false
         for (const event of events) {
           if (
@@ -155,8 +197,10 @@ export function matrix(server, token, user, rooms, send = request) {
             room,
             id: event.event_id,
             text: event.content.body,
-            reply: async (body) => {
+            prepareReply: async () => {
               if (!(await plaintext(room))) throw Error('Encrypted room')
+            },
+            reply: (body) => {
               return send(
                 api +
                   '/rooms/' +
@@ -198,8 +242,9 @@ export async function poll(next, receive, root, account, status = () => {}) {
       await Bun.sleep(250)
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) throw error
-      status('retrying')
-      console.error('Channel poll failed, retrying')
+      const gap = error instanceof MatrixGapError
+      status(gap ? 'syncGap' : 'retrying')
+      console.error(gap ? 'Matrix history incomplete, keeping cursor and retrying' : 'Channel poll failed, retrying')
       await Bun.sleep(Math.max(delay, error?.retryAfter ?? 0))
       delay = Math.min(60000, delay * 2)
     }

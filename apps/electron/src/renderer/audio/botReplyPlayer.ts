@@ -1,3 +1,6 @@
+import { botSpeechPreview, botVoiceProblem, type BotVoiceProblem } from './botVoiceStatus.js';
+import { voiceSelection } from './voiceAccounts.js';
+import type { ProviderAccountSnapshot } from '../../shared/providerAccounts.js';
 import { botReplyFormat, resolveBotVoice, type BotInputKind, type BotVoice } from '../../shared/botVoice.js';
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
 import type { NativeAudioSnapshot, NativeBotReplyLease } from '../../shared/nativeAudio.js';
@@ -8,7 +11,7 @@ import { sanitizeSpeakableText } from './flow/segmenter.js';
 
 type Tracked = NonNullable<ReturnType<UseBridge['sendTrackedPrompt']>>;
 type Host = Pick<UseBridge, 'subscribeTrackedSpeech' | 'audioExecute' | 'audioCancel' | 'audioRequest'>;
-export type BotSpeechEnvironment = { global: AudioConfigurationV4; preferences: BotVoice; owner: Omit<NativeBotReplyLease, 'kind' | 'playbackId'>; snapshot: NativeAudioSnapshot };
+export type BotSpeechEnvironment = { directory?: ProviderAccountSnapshot; global: AudioConfigurationV4; preferences: BotVoice; owner: Omit<NativeBotReplyLease, 'kind' | 'playbackId'>; snapshot: NativeAudioSnapshot };
 export type BotSpeechState = 'idle' | 'ready' | 'playing' | 'stopping' | 'failed' | 'unconfirmed';
 
 export function botSpeechRequest({ global, preferences, snapshot }: BotSpeechEnvironment, text: string) {
@@ -29,6 +32,53 @@ export function botSpeechRequest({ global, preferences, snapshot }: BotSpeechEnv
   return { type: 'speak' as const, text };
 }
 
+/** Shared by reply playback and personal calls. Never attach text to a
+ * capability check. An early rejection wins even if the final IPC reply lags. */
+export function prepareBotSpeech(
+  host: Pick<Host, 'audioRequest'>, environment: () => BotSpeechEnvironment | undefined,
+  active: () => boolean, ready: (env: BotSpeechEnvironment) => void | Promise<void>,
+  fail: (problem?: BotVoiceProblem) => void,
+) {
+  const env = environment();
+  if (!env) { fail(); return; }
+  const { configuration, issue } = resolveBotVoice(env.global, env.preferences, env.snapshot.sessionContext?.accountScope);
+  if (issue === 'account') { fail({ code: issue }); return; }
+  const blocked = botVoiceProblem(configuration, env.snapshot, env.directory);
+  if (blocked) { fail(blocked); return; }
+  if (issue) { fail({ code: issue === 'model' ? 'missing_model' : 'rate' }); return; }
+  if (configuration.speech.source !== 'provider') return ready(env);
+
+  const selectionKey = (value: BotSpeechEnvironment) => JSON.stringify([value.directory?.configRevision,
+    voiceSelection(configuration.speech, value.snapshot, value.directory).key]);
+  const key = selectionKey(env);
+  const owner = env.owner;
+  function inspect(snapshot: NativeAudioSnapshot, failure?: unknown) {
+    if (!active()) return;
+    const latest = environment();
+    const context = snapshot.sessionContext;
+    if (!latest || context?.accountScope !== owner.accountScope || context?.profileId !== owner.profileId
+      || context?.sessionId !== owner.sessionId || latest.owner.sessionId !== owner.sessionId
+      || latest.owner.botRevision !== owner.botRevision || latest.owner.botId !== owner.botId
+      || latest.owner.voiceRevision !== owner.voiceRevision || latest.owner.accountScope !== owner.accountScope
+      || latest.owner.profileId !== owner.profileId || key !== selectionKey(latest)) {
+      fail(latest && botVoiceProblem(configuration, latest.snapshot, latest.directory));
+      return;
+    }
+    const problem = botVoiceProblem(configuration, snapshot, latest.directory, true, failure);
+    if (problem || failure !== undefined) { fail(problem); return; }
+    return { ...latest, snapshot };
+  }
+  return host.audioRequest({ type: 'get_snapshot', configuration: botSpeechPreview(configuration) },
+    snapshot => { if (snapshot.providerIssues?.speech) inspect(snapshot); }).then(response => {
+    const checked = inspect(response.snapshot, response.type === 'error' ? response.error.message : undefined);
+    if (checked) return ready(checked);
+  }, error => {
+    // A rejected IPC operation has no preview. Do not attribute an issue
+    // from the global speech snapshot to a different pinned Bot account.
+    if (active()) inspect({ ...env.snapshot, providerIssues: undefined, quotaScopes: undefined }, error);
+  });
+}
+
 /** One local playback owner. No send/cancel-task API is exposed here.
  * The last reply lives only as long as this Bot/session/revision. */
 export class BotReplyPlayer {
@@ -41,13 +91,13 @@ export class BotReplyPlayer {
   private state: BotSpeechState = 'idle';
   private readonly host: Host;
   private readonly environment: () => BotSpeechEnvironment | undefined;
-  private readonly publish: (state: BotSpeechState) => void;
-  constructor(host: Host, environment: () => BotSpeechEnvironment | undefined, publish: (state: BotSpeechState) => void) {
+  private readonly publish: (state: BotSpeechState, problem?: BotVoiceProblem) => void;
+  constructor(host: Host, environment: () => BotSpeechEnvironment | undefined, publish: (state: BotSpeechState, problem?: BotVoiceProblem) => void) {
     this.host = host;
     this.environment = environment;
     this.publish = publish;
   }
-  private show(state: BotSpeechState) { this.state = state; this.publish(state); }
+  private show(state: BotSpeechState, problem?: BotVoiceProblem) { this.state = state; this.publish(state, problem); }
   track(tracked: Tracked, input: BotInputKind) {
     this.clear();
     const version = this.generation;
@@ -75,41 +125,35 @@ export class BotReplyPlayer {
     if (this.inFlight || this.preparing || !this.text || this.state === 'unconfirmed' || this.state === 'stopping') return;
     const env = this.environment();
     if (!env) return;
-    const { configuration, issue } = resolveBotVoice(env.global, env.preferences, env.snapshot.sessionContext?.accountScope);
-    if (issue) { this.show('failed'); return; }
-    // A pinned provider may be different from the one whose models appear
-    // in the global snapshot. Query it once, with no reply text attached.
-    if (configuration.speech.source === 'provider') {
-      const pending = {};
-      this.preparing = pending;
-      this.show('playing');
-      return this.host.audioRequest({ type: 'get_snapshot', configuration }).then(response => {
-        if (this.preparing !== pending) return;
-        this.preparing = undefined;
-        const latest = this.environment();
-        const context = response.snapshot.sessionContext;
-        if (!latest || response.type === 'error' || context?.accountScope !== env.owner.accountScope
-          || context?.profileId !== env.owner.profileId || context?.sessionId !== env.owner.sessionId) {
-          this.show('failed');
-          return;
-        }
-        return this.execute({ ...latest, snapshot: response.snapshot });
-      }).catch(() => {
-        if (this.preparing === pending) { this.preparing = undefined; this.show('failed'); }
-      });
-    }
-    return this.execute(env);
+    const pending = {};
+    this.preparing = pending;
+    const isCurrent = () => this.preparing === pending;
+    const result = prepareBotSpeech(this.host, this.environment, isCurrent, ready => {
+      this.preparing = undefined;
+      return this.execute(ready);
+    }, problem => {
+      this.preparing = undefined;
+      this.show('failed', problem);
+    });
+    if (isCurrent()) this.show('playing');
+    return result;
   }
   private execute(env: BotSpeechEnvironment) {
     const request = botSpeechRequest(env, this.text);
-    if (!request) { this.show('failed'); return; }
+    const { configuration } = resolveBotVoice(env.global, env.preferences, env.snapshot.sessionContext?.accountScope);
+    const problemFor = (cause: unknown) => botVoiceProblem(configuration, env.snapshot, env.directory, false, cause);
+    if (!request) { this.show('failed', botVoiceProblem(configuration, env.snapshot, env.directory, true)); return; }
     this.show('playing');
     this.lease = { ...env.owner, kind: 'bot-reply', playbackId: crypto.randomUUID() };
     this.inFlight = this.host.audioExecute(request, undefined, undefined, this.lease).then(({ result }) => {
       if (result.type === 'playback_completed' || result.type === 'owner_ended'
         || result.type === 'failed_without_resource' && result.error.kind === 'cancelled') this.show(this.text ? 'ready' : 'idle');
-      else this.show(result.type === 'failed_without_resource' ? (this.text ? 'failed' : 'idle') : 'unconfirmed');
-    }).catch(() => this.show('unconfirmed')).finally(() => { this.inFlight = undefined; });
+      else {
+        const problem = this.text && (result.type === 'failed' || result.type === 'failed_without_resource')
+          ? problemFor(result.error.message) : undefined;
+        this.show(result.type === 'failed_without_resource' ? (this.text ? 'failed' : 'idle') : 'unconfirmed', problem);
+      }
+    }).catch(error => this.show('unconfirmed', problemFor(error))).finally(() => { this.inFlight = undefined; });
     return this.inFlight;
   }
   stop() {

@@ -45,33 +45,30 @@ struct DesktopHooksPage: View {
 struct DesktopPluginsPage: View {
     let host: SettingsHost
     @State private var repository = DesktopSettingsRepository.shared
-    private var catalog: [String: Any] { DesktopSettingsRepository.object(repository.catalogs["plugin"] ?? "{}") ?? [:] }
-    private var installed: [[String: Any]] { catalog["installed"] as? [[String: Any]] ?? [] }
-    private var marketplaces: [[String: Any]] { catalog["marketplaces"] as? [[String: Any]] ?? [] }
-    private var available: [[String: Any]] { catalog["available"] as? [[String: Any]] ?? [] }
+    private var catalog: PluginCatalog { repository.pluginCatalog }
     @State private var layer = DesktopSettingsLayer.user
     @State private var marketplaceSource = ""
     @State private var previewPayload: [String: Any]?
     @State private var previewRevision: String?
     @State private var previewSummary: String?
     private var writable: Bool { repository.canEdit(key: "enabledPlugins", layer: layer) }
-    private var currentRevision: String? { (catalog["revisions"] as? [String: String])?[layer.rawValue] }
+    private var currentRevision: String? { catalog.revisions[layer.rawValue] }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingsConnectionStatus()
             Button(String(localized: "plugins_refresh_all")) { Task { await load() } }.disabled(!repository.connected)
             SettingsLayerPicker(selection: $layer)
-            ForEach(installed.compactMap { $0["id"] as? String }, id: \.self) { id in
-                let row = installed.first { $0["id"] as? String == id }
-                GroupBox(row?["display_name"] as? String ?? id) {
+            ForEach(catalog.installed) { row in
+                let id = row.id
+                GroupBox(row.displayName.isEmpty ? id : row.displayName) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(row?["version"] as? String ?? "")
-                        PluginSensitiveFields(pluginID: id, schemaJSON: row?["config_schema_json"] as? String,
+                        Text(row.version)
+                        PluginSensitiveFields(pluginID: id, schemaJSON: row.configSchemaJSON,
                                               readOnly: !repository.canEdit(key: "pluginConfigs", layer: layer), reconnect: host.onReconnectAfterSecretChange)
                         HStack {
                             Button(String(localized: "settings_provider_enable")) { preview(action: "enable", target: ["plugin": id]) }
                             Button(String(localized: "plugins_action_disable")) { preview(action: "disable", target: ["plugin": id]) }
-                            if row?["source"] as? String != "builtin" {
+                            if !row.builtin {
                                 Button(String(localized: "plugins_action_update")) { preview(action: "update", target: ["plugin": id]) }
                                 Button(String(localized: "plugins_action_uninstall"), role: .destructive) { preview(action: "uninstall", target: ["plugin": id]) }
                             }
@@ -79,7 +76,8 @@ struct DesktopPluginsPage: View {
                     }
                 }
             }
-            ForEach(marketplaces.compactMap { $0["name"] as? String }, id: \.self) { name in
+            ForEach(catalog.marketplaces) { item in
+                let name = item.name
                 HStack {
                     Label(name, systemImage: "shippingbox")
                     Spacer()
@@ -87,12 +85,13 @@ struct DesktopPluginsPage: View {
                     Button("settings_parity_remove", role: .destructive) { preview(action: "marketplace_remove", target: ["name": name]) }
                 }.disabled(!writable)
             }
-            if repository.catalogs["plugin"] != nil && installed.isEmpty { Text(String(localized: "plugins_installed_empty")).foregroundStyle(.secondary) }
-            ForEach(available.compactMap { $0["id"] as? String }, id: \.self) { id in
+            if repository.catalogs["plugin"] != nil && catalog.installed.isEmpty { Text(String(localized: "plugins_installed_empty")).foregroundStyle(.secondary) }
+            ForEach(catalog.available) { row in
+                let id = row.id
                 HStack {
                     Text(id)
                     Spacer()
-                    Button(String(localized: "plugins_install_or_update")) { preview(action: available.first { $0["id"] as? String == id }?["installed"] as? Bool == true ? "update" : "install", target: ["plugin": id]) }.disabled(!writable)
+                    Button(String(localized: "plugins_install_or_update")) { preview(action: row.installed ? "update" : "install", target: ["plugin": id]) }.disabled(!writable)
                 }
             }
             TextField("settings_parity_marketplace_source", text: $marketplaceSource).textFieldStyle(.roundedBorder)
@@ -589,8 +588,7 @@ private struct PluginConfigurationEditor: View {
     @State private var original = "{}"
     @State private var expectedRevision: String?
     private var currentRevision: String? {
-        let catalog = DesktopSettingsRepository.object(repository.catalogs["plugin"] ?? "{}") ?? [:]
-        return (catalog["revisions"] as? [String: String])?[layer.rawValue]
+        repository.pluginCatalog.revisions[layer.rawValue]
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {

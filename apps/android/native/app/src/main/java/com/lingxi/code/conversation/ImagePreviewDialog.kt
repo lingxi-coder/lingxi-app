@@ -43,6 +43,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lingxi.code.R
+import com.lingxi.code.project.FileSnapshot
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,11 +58,11 @@ import kotlin.math.roundToInt
 internal sealed interface ImagePreviewSource {
     val mediaType: String
     data class Encoded(val base64: String, override val mediaType: String) : ImagePreviewSource
-    data class LocalFile(val file: File, override val mediaType: String) : ImagePreviewSource
+    data class LocalFile(val file: File, override val mediaType: String, val snapshot: FileSnapshot? = null) : ImagePreviewSource
     data class Remote(val reference: String, override val mediaType: String, val load: suspend () -> ByteArray) : ImagePreviewSource
 }
 
-private data class PreviewAsset(val bitmap: ImageBitmap, val bytes: ByteArray, val width: Int, val height: Int)
+private data class PreviewAsset(val bitmap: ImageBitmap, val bytes: ByteArray?, val width: Int, val height: Int)
 private data class PreviewLoad(val asset: PreviewAsset? = null, val failed: Boolean = false)
 
 @Composable
@@ -72,16 +75,21 @@ internal fun ImagePreviewDialog(source: ImagePreviewSource, onDismiss: () -> Uni
             withContext(Dispatchers.IO) {
                 val bytes = when (source) {
                     is ImagePreviewSource.Encoded -> Base64.decode(source.base64, Base64.DEFAULT)
-                    is ImagePreviewSource.LocalFile -> source.file.readBytes()
+                    is ImagePreviewSource.LocalFile -> null
                     is ImagePreviewSource.Remote -> source.load()
                 }
                 var width = 0
                 var height = 0
-                val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, info, _ ->
-                    width = info.size.width; height = info.size.height
-                    val target = imagePreviewDecodeSize(width, height)
-                    decoder.setTargetSize(target.first, target.second)
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val local = source as? ImagePreviewSource.LocalFile
+                val bitmap = local?.snapshot?.retain().use {
+                    val input = if (local != null) ImageDecoder.createSource(local.file)
+                        else ImageDecoder.createSource(ByteBuffer.wrap(checkNotNull(bytes)))
+                    ImageDecoder.decodeBitmap(input) { decoder, info, _ ->
+                        width = info.size.width; height = info.size.height
+                        val target = imagePreviewDecodeSize(width, height)
+                        decoder.setTargetSize(target.first, target.second)
+                        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    }
                 }
                 PreviewLoad(PreviewAsset(bitmap.asImageBitmap(), bytes, width, height))
             }
@@ -98,12 +106,21 @@ internal fun ImagePreviewDialog(source: ImagePreviewSource, onDismiss: () -> Uni
     val scale = transform.scale ?: geometry.fit
     LaunchedEffect(bounds, source) { transform = ImagePreviewTransform() }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(source.mediaType)) { uri: Uri? ->
-        if (uri != null && asset != null) scope.launch {
+        if (uri != null && asset != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
             saving = true
             status = null
             try {
-                withContext(Dispatchers.IO) {
-                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(asset.bytes) }
+                // Acquire before dispatch so dismissing the preview cannot remove
+                // the backing snapshot while the approved export is in flight.
+                val local = source as? ImagePreviewSource.LocalFile
+                val lease = local?.snapshot?.retain()
+                withContext(NonCancellable + Dispatchers.IO) {
+                    lease.use {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { output ->
+                            if (local != null) local.file.inputStream().use { it.copyTo(output) }
+                            else output.write(checkNotNull(asset.bytes))
+                        }
+                    }
                 }
                 status = context.getString(R.string.image_preview_saved)
             } catch (cancelled: CancellationException) { throw cancelled }

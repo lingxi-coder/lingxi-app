@@ -1,4 +1,5 @@
 import type { ProviderAccountModelAvailability } from '../../../../shared/providerAccounts';
+import { hasEligibleModel } from '../../../bridge/modelCatalog';
 import { useI18n } from '../../../i18n/useI18n';
 import { tr } from '../../../i18n/locale';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
@@ -98,8 +99,7 @@ export function candidatesFromCatalog(
 
 /** Shared runtime eligibility includes the exact account and model permissions. */
 export function configuredCandidates(rows: readonly CandidateRow[], availability: readonly ProviderAccountModelAvailability[] = []): CandidateRow[] {
-  return rows.filter(row => availability.some(entry => entry.executionBindingId === (row.choice.profile === 'builtin' ? 'anthropic' : row.choice.profile)
-    && entry.modelId === row.choice.model && entry.eligibleAccountIds.length > 0));
+  return rows.filter(row => hasEligibleModel(availability, row.choice.profile, row.choice.model));
 }
 
 export function ChoiceSelect({

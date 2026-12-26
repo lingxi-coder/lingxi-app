@@ -83,22 +83,57 @@ pub use view::{
     PluginAction, RewindScope, TaskAction, ViewAction, ViewOutcome,
 };
 
-fn utf16_unit_offset_for_display_char(units: &[u16], target: usize) -> usize {
+/// Expand only original, generated labels. No label contains another label's
+/// opening delimiter, so the longest match at each start wins (including #20
+/// over #2). Display U+FFFD occupies one unit, just like a lone surrogate.
+fn expand_submission(
+    source: &Utf16JsonProjection,
+    pending: &[(String, String)],
+) -> Utf16JsonProjection {
+    let text = source.string_at("").unwrap_or_default();
+    let original = source.string_units("").unwrap_or_default();
+    let mut expanded = Vec::new();
+    let mut byte = 0;
     let mut unit = 0;
-    let mut character = 0;
-    while unit < units.len() && character < target {
-        if (0xd800..=0xdbff).contains(&units[unit])
-            && units
-                .get(unit + 1)
-                .is_some_and(|next| (0xdc00..=0xdfff).contains(next))
-        {
-            unit += 2;
-        } else {
-            unit += 1;
+    if !pending.is_empty() && text.contains("[Pasted Content ") {
+        let labels: std::collections::HashMap<_, _> = pending
+            .iter()
+            .map(|(label, actual)| (label.as_str(), actual.as_str()))
+            .collect();
+        // Generated labels are ASCII, bounded by two usize decimal fields.
+        let longest = labels.keys().map(|label| label.len()).max().unwrap_or(0);
+        for (start, _) in text.match_indices("[Pasted Content ") {
+            let tail = &text[start..];
+            let Some((label, actual)) = (1..=longest.min(tail.len()))
+                .rev()
+                .find_map(|n| labels.get_key_value(tail.get(..n)?))
+            else {
+                continue;
+            };
+            let end = unit + text[byte..start].encode_utf16().count();
+            expanded.extend_from_slice(&original[unit..end]);
+            expanded.extend(actual.encode_utf16());
+            byte = start + label.len();
+            unit = end + label.len();
         }
-        character += 1;
     }
-    unit
+    let mut units = if byte == 0 {
+        original
+    } else {
+        expanded.extend_from_slice(&original[unit..]);
+        expanded
+    };
+    // Only whitespace is removed. Work from the two ends so the interior
+    // never needs re-encoding, even when it contains unpaired surrogates.
+    let mut display = String::from_utf16_lossy(&units);
+    let end = display.trim_end().len();
+    units.truncate(units.len() - display[end..].encode_utf16().count());
+    display.truncate(end);
+    let start = display.len() - display.trim_start().len();
+    units.drain(..display[..start].encode_utf16().count());
+    display.drain(..start);
+    Utf16JsonProjection::root_string(display, units)
+        .expect("trimmed display matches the exact source units")
 }
 
 /// How long an idle Ctrl-C stays "armed" before a second press quits.
@@ -1127,7 +1162,7 @@ impl BottomPane {
     /// pre-filtered by `query` when non-empty (the `/resume <term>` argument).
     /// The picker paints with the pane's active `theme`.
     /// Open the `/tasks` background-task picker over `rows` (a live snapshot of
-    /// the registry taken by `ChatWidget::cmd_tasks`). The picker paints with
+    /// the registry supplied by the host pump). The picker paints with
     /// the pane's active `theme`.
     pub fn show_tasks(&mut self, rows: Vec<tui_core::multiagent::TaskRow>) {
         self.view_stack
@@ -1440,15 +1475,14 @@ impl BottomPane {
         if self.composer.is_blank() {
             return None;
         }
-        let mut source = self.composer.take();
-        let mut text = source.string_at("").unwrap_or_default().to_owned();
+        let source = self.composer.take();
         // Persist the typed prompt (claude-code `cgr` → queue + background
         // flush). The PRE-expansion text is stored — CC's `display` field also
         // carries the paste placeholders, with contents externalised into
         // `pastedContents` (unported). Flush off-thread so the render loop
         // never blocks on the history lockfile.
         if let Some(store) = &self.history_store {
-            store.enqueue(&text);
+            store.enqueue(source.string_at("").unwrap_or_default());
             let store = store.clone();
             std::thread::spawn(move || {
                 let _ = store.flush();
@@ -1461,51 +1495,7 @@ impl BottomPane {
         // are KEPT after submit — the composer's recall history stores the
         // placeholder text, so a recalled entry must re-expand on resubmit
         // (codex keeps pending_pastes with its history entries).
-        let mut pending: Vec<&(String, String)> = self.pending_pastes.iter().collect();
-        pending.sort_by_key(|(placeholder, _)| std::cmp::Reverse(placeholder.len()));
-        // Locate every non-overlapping occurrence on the PRE-expansion text
-        // (longest placeholder first so the bare label never matches inside
-        // its own ` #N` variants), then splice from the END: earlier
-        // positions stay valid and no scan ever crosses expanded content.
-        let mut matches: Vec<(usize, usize, &str)> = Vec::new();
-        for (placeholder, actual) in pending {
-            let mut from = 0;
-            while let Some(rel) = text[from..].find(placeholder.as_str()) {
-                let start = from + rel;
-                let end = start + placeholder.len();
-                if matches.iter().all(|&(s, e, _)| end <= s || start >= e) {
-                    matches.push((start, end, actual.as_str()));
-                }
-                from = end;
-            }
-        }
-        matches.sort_by_key(|&(start, _, _)| std::cmp::Reverse(start));
-        for (start, end, actual) in matches {
-            let start_character = text[..start].chars().count();
-            let end_character = text[..end].chars().count();
-            let mut units = source.string_units("").unwrap_or_default();
-            let start_unit = utf16_unit_offset_for_display_char(&units, start_character);
-            let end_unit = utf16_unit_offset_for_display_char(&units, end_character);
-            units.splice(start_unit..end_unit, actual.encode_utf16());
-            text.replace_range(start..end, actual);
-            source = Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units)
-                .expect("display is derived from the exact UTF-16 units");
-        }
-        let trimmed_start = text.trim_start();
-        let leading_characters = text.chars().count() - trimmed_start.chars().count();
-        let trimmed = trimmed_start.trim_end();
-        let trailing_characters = trimmed_start.chars().count() - trimmed.chars().count();
-        let units = source.string_units("").unwrap_or_default();
-        let start_unit = utf16_unit_offset_for_display_char(&units, leading_characters);
-        let end_unit = utf16_unit_offset_for_display_char(
-            &units,
-            text.chars().count().saturating_sub(trailing_characters),
-        );
-        let units = units[start_unit..end_unit].to_vec();
-        Some(
-            Utf16JsonProjection::root_string(trimmed.to_owned(), units)
-                .expect("trimmed display matches the exact source units"),
-        )
+        Some(expand_submission(&source, &self.pending_pastes))
     }
 
     /// Toggle vim editing mode; returns whether vim is now enabled.
@@ -3406,6 +3396,59 @@ mod tests {
     }
 
     // ===== Large-paste placeholders (codex pending_pastes) =====
+
+    #[test]
+    fn paste_expansion_is_nonrecursive_and_preserves_exact_units_and_numbering() {
+        let base = "[Pasted Content 1200 chars]";
+        let pending = vec![
+            (base.to_owned(), "🙂".to_owned()),
+            (format!("{base} #2"), "two".to_owned()),
+            (format!("{base} #20"), base.to_owned()),
+        ];
+        let mut units = vec![32, 0xd800];
+        units.extend(format!("中🙂{base} #20{base} #2{base}").encode_utf16());
+        units.extend([0xdc00, 32]);
+        let source =
+            Utf16JsonProjection::root_string(String::from_utf16_lossy(&units), units).unwrap();
+        let result = expand_submission(&source, &pending);
+        let mut expected = vec![0xd800];
+        expected.extend(format!("中🙂{base}two🙂").encode_utf16());
+        expected.push(0xdc00);
+        assert_eq!(result.string_units("").unwrap(), expected);
+        assert_eq!(
+            result.string_at("").unwrap(),
+            String::from_utf16_lossy(&expected)
+        );
+    }
+
+    #[test]
+    fn many_equal_and_mixed_length_pastes_expand_only_the_surviving_labels_on_recall() {
+        let mut pending = Vec::new();
+        let mut input = String::from("  ");
+        let mut expected = String::new();
+        for number in 1..=128 {
+            let size = if number % 2 == 0 { 1100 } else { 1100 + number };
+            let mut label = format!("[Pasted Content {size} chars]");
+            if number % 2 == 0 && number > 2 {
+                label.push_str(&format!(" #{}", number / 2));
+            }
+            let actual = if number % 3 == 0 { "界" } else { "🙂" }.repeat(size);
+            if number % 7 != 0 {
+                input.push_str(&label);
+                expected.push_str(&actual);
+            }
+            pending.push((label, actual));
+        }
+        let source = Utf16JsonProjection::from(input.as_str());
+        for _ in 0..2 {
+            let result = expand_submission(&source, &pending);
+            assert_eq!(result.string_at(""), Some(expected.as_str()));
+            assert_eq!(
+                result.string_units("").unwrap(),
+                expected.encode_utf16().collect::<Vec<_>>()
+            );
+        }
+    }
 
     #[test]
     fn large_paste_collapses_to_placeholder_and_expands_on_submit() {

@@ -4,12 +4,13 @@ import { TeamRoom, type RoomHost } from '../src/teamRoom.js';
 import { AudioSeats } from '../src/audioSeats.js';
 import { samples } from '../src/livekitRoom.js';
 
-for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 'spent']) {
+for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 'spent', 'batch']) {
   test('two selected Bots keep independent decisions on ' + failure, async () => {
     const targets = ['first', 'second'];
     const attempts: string[] = [];
     const decisions: string[] = [];
     let recognized = 0;
+    let checks = 0;
     const host: RoomHost = {
       current: () => true,
       canManage: () => false,
@@ -23,6 +24,13 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
         { sharedBotId: 'other', name: 'Offline' },
       ],
       mayBid: async () => failure !== 'spent',
+      ...(failure === 'batch' && {
+        async mayBidMany(bots: readonly string[]) {
+          checks++;
+          assert.deepEqual(bots, targets);
+          return new Set(['second']);
+        },
+      }),
       conversation: () => ({
         kind: 'group',
         participants: [...targets, 'other'].map((t) => 'shared_bot:' + t),
@@ -98,6 +106,13 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
     await room.tick();
     room.close();
     assert.equal(recognized, 1);
+    if (failure === 'batch') {
+      assert.equal(checks, 1);
+      assert.deepEqual(decisions, ['second']);
+      assert.deepEqual(attempts, ['permit:second:true', 'speak:second']);
+      assert.deepEqual(heard, [600]);
+      return;
+    }
     if (failure === 'offline' || failure === 'spent') {
       assert.deepEqual(decisions, []);
       assert.deepEqual(attempts, []);
@@ -112,3 +127,38 @@ for (const failure of ['approval', 'quota', 'revoke', 'other-muted', 'offline', 
     assert.deepEqual(heard, failure === 'revoke' ? [] : [600]);
   });
 }
+
+test('broadcast checks each member and bot once and recomputes eligibility on the next update', () => {
+  const targets = ['a', 'b', 'c', 'd'];
+  const views = new Map<string, ReturnType<TeamRoom['view']>>();
+  let checks = 0, blocked = '';
+  const room = new TeamRoom('test', {
+    current: () => true, participant: () => true, canManage: () => false,
+    canInvite: (uid: string) => { checks++; return uid !== blocked; },
+    bots: () => targets.map(sharedBotId => ({ sharedBotId, name: sharedBotId, description: '' })),
+  } as RoomHost, new AudioSeats(), {
+    seat() { throw new Error('unexpected media admission'); },
+    listen() {}, cut() {}, async close() {}, async play() {},
+  });
+  try {
+    for (let n = 0; n < 8; ++n) {
+      const uid = 'member' + n;
+      room.join({ uid, generation: 1, device: 'test', displayName: uid }, {
+        state: view => views.set(uid, view), close() {},
+      });
+    }
+    for (const denied of ['', 'member3', '']) {
+      checks = 0;
+      blocked = denied;
+      views.clear();
+      room.reconcile();
+      assert.equal(views.size, 8);
+      assert.equal(checks, 8 * targets.length);
+      for (const [uid, view] of views) {
+        assert.equal(view.members.find(m => m.me)?.name, uid);
+        assert.equal(view.bots.length, uid === denied ? 0 : targets.length);
+        assert.ok(view.bots.every(bot => bot.invite === !denied));
+      }
+    }
+  } finally { room.close(); }
+});

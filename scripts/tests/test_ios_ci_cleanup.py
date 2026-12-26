@@ -16,6 +16,10 @@ import sys
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+import shared_ios_ffi as shared
+import shared_ios_linux as linux
+
 SPEC = importlib.util.spec_from_file_location("ios_ci_cleanup", ROOT / "scripts/ci/reclaim_ios_ci_build_space.py")
 assert SPEC and SPEC.loader
 cleanup = importlib.util.module_from_spec(SPEC)
@@ -186,9 +190,89 @@ class CleanupTests(unittest.TestCase):
             self.reclaim()
         self.assertFalse(self.target.exists())
 
+    def test_shared_slice_and_bindings_must_match_the_producer(self):
+        self.framework = self.framework.rename(self.frameworks / "LingxiCodeFFI.xcframework")
+        self.libraries = self.libraries[1:]
+        self.libraries[0]["SupportedArchitectures"] = ["arm64"]
+        self.write_plist()
+        (self.generated / "module.modulemap").write_text("module")
+        destination = self.runner_temp / "Generated"
+        with patch("reclaim_ios_ci_build_space._archive_architectures", return_value={"arm64"}), \
+             patch.object(shared, "provenance", return_value={"commit": "a", "run": "1"}) as inputs:
+            digest, archive = shared.fingerprint(self.native)
+            self.assertEqual(shared.restore(self.native, digest, destination), archive)
+            self.assertEqual((destination / "client.swift").read_text(), "bindings")
+            with self.assertRaises(FileExistsError):
+                shared.restore(self.native, digest, destination)
+            rejected = self.runner_temp / "rejected"
+            for path in (archive, self.generated / "client.swift"):
+                old = path.read_bytes()
+                path.write_bytes(b"wrong input")
+                with self.assertRaisesRegex(ValueError, "differ from the producer"):
+                    shared.restore(self.native, digest, rejected)
+                path.write_bytes(old)
+            inputs.return_value = {"commit": "a", "run": "2"}
+            with self.assertRaisesRegex(ValueError, "differ from the producer"):
+                shared.restore(self.native, digest, rejected)
+            (self.generated / "foreign.h").symlink_to(self.evidence)
+            with self.assertRaisesRegex(ValueError, "unexpected iOS artifact"):
+                shared.restore(self.native, digest, rejected)
+            self.assertFalse(rejected.exists())
+
+    @patch.object(linux, "provenance", return_value={"commit": "a", "run": "1", "cargo": "locked"})
+    @patch.object(linux.subprocess, "check_output", return_value="device")
+    def test_runtime_artifact_is_scoped_and_bound_to_this_build(self, sdk, inputs):
+        for entry in linux.MEMBERS:
+            path = self.native / entry
+            if entry.name in (linux.FRAMEWORK, "licenses", "source-provenance", "RootfsPatch.bundle", "default_mount"):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("payload")
+        device = linux.SDK / linux.FRAMEWORK / "device"
+        (self.native / device).write_text("ARM64")
+        expanded = linux.STAGE / "resources/alpine-rootfs"
+        (self.native / expanded).mkdir()
+        archive = self.runner_temp / "ios-linux.tar"
+        digest = linux.publish(self.native, archive)
+        restored = self.runner_temp / "restored"
+        linux.restore(restored, archive, digest)
+        self.assertFalse((restored / expanded).exists())
+        self.assertTrue((restored / linux.STAGE / "resources/default_mount").is_dir())
+        self.assertEqual((restored / "Frameworks" / linux.FRAMEWORK / "device").read_text(), "ARM64")
+        with self.assertRaisesRegex(ValueError, "refusing to merge"):
+            linux.restore(restored, archive, digest)
+        rejected = self.runner_temp / "rejected"
+        for field in ("run", "cargo"):
+            with patch.dict(inputs.return_value, {field: "different"}), self.assertRaisesRegex(ValueError, "differ"):
+                linux.restore(rejected, archive, digest)
+        sdk.return_value = "wrong SDK"
+        with self.assertRaisesRegex(ValueError, "differ"):
+            linux.restore(rejected, archive, digest)
+        sdk.return_value = "device"
+        for item in [device, linux.STAGE / "resources/alpine-rootfs.zip"]:
+            target = self.native / item
+            original = target.read_bytes()
+            target.write_bytes(b"changed")
+            other = self.runner_temp / (item.name + ".tar")
+            linux.publish(self.native, other)
+            with self.assertRaisesRegex(ValueError, "differ"):
+                linux.restore(rejected, other, digest)
+            target.write_bytes(original)
+        self.assertFalse(rejected.exists())
+        (self.native / device.parent / "link").symlink_to(self.evidence)
+        with self.assertRaisesRegex(ValueError, "unexpected native runtime artifact"):
+            linux.publish(self.native, self.runner_temp / "linked.tar")
+
     def test_workflow_keeps_full_build_then_cleans_before_xcode_test(self):
         workflow = (ROOT / ".github/workflows/clients.yml").read_text()
         ios = workflow.split("  ios:\n", 1)[1]
+        producer = workflow.split("  ios-shared:\n", 1)[1].split("  ios:\n", 1)[0]
+        self.assertIn('LINGXI_SIM_ARM64_ONLY: "1"', producer)
+        self.assertLess(producer.index("shared_ios_ffi.py publish"), producer.index("actions/upload-artifact"))
+        self.assertIn("suite: [goal, regressions]", ios)
+        self.assertIn("IOS_SHARED_FFI_DIGEST: ${{ needs.ios-shared.outputs.digest }}", ios)
+        self.assertLess(ios.index("actions/download-artifact"), ios.index("Build XCFramework + Swift bindings"))
         self.assertIn("CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}", ios)
         self.assertLess(ios.index("Build XCFramework + Swift bindings"), ios.index("Reclaim completed iOS build intermediates"))
         self.assertLess(ios.index("Reclaim completed iOS build intermediates"), ios.index("python3 scripts/tests/run_goal_mobile_ci.py ios"))

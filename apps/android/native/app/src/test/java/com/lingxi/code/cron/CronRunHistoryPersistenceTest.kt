@@ -395,6 +395,35 @@ class CronRunHistoryPersistenceTest {
     }
 
     @Test
+    fun deliveredSnapshotDoesNotInterfereWithConcurrentRecoveryOrFailedPostRetry() {
+        val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
+        fun terminal(id: String): String {
+            val run = checkNotNull(store.enqueue(scope, id, "prompt", 900L))
+            store.attachExecution(run.runId, notificationPolicy = "all")
+            store.markTerminal(run.runId, CronRunStatus.Succeeded)
+            return run.runId
+        }
+        val delivered = terminal("already-posted")
+        assertTrue(store.claimNotification(delivered))
+        val pending = terminal("pending")
+        val attempts = mutableListOf<String>()
+        store.postPendingNotifications(onFailure = {}) {
+            attempts.add(it.runId)
+            error("permission denied")
+        }
+        assertEquals(listOf(pending), attempts)
+        val posted = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            List(2) { pool.submit { CronRunHistoryStore(root).postPendingNotifications { posted.add(it.runId) } } }
+                .forEach { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            assertEquals(listOf(pending), posted.toList())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
     fun workerTerminalRedeliveryAndRecoveryShareDurableClaim() {
         val scope = CronScope("global", null, "None", root.path, "/home/lingxi/lingxi/global")
         val run = store.enqueue(scope, "task", "prompt", 900L)!!

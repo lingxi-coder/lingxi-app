@@ -117,6 +117,7 @@ import {
   CH_NATIVE_AUDIO_FINISH_LISTEN,
   CH_NATIVE_AUDIO_FLOW_LEASE,
   CH_NATIVE_AUDIO_OPERATION,
+  CH_NATIVE_AUDIO_PREVIEW,
   CH_NATIVE_AUDIO_REQUEST,
 } from '../shared/nativeAudio.js';
 import type {
@@ -266,7 +267,7 @@ export interface NativeAudioApi {
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   realtime(command: NativeRealtimeAudioCommand): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
-  request(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
+  request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioCommandResult>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
   cancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   finishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
@@ -377,7 +378,8 @@ export interface LingxiApi {
   openSessionWithPreview?(projectPath: string, sessionId: string, selection: SessionOpenSelection | undefined, linkedMode: ConversationSpace | undefined, requestId: string): Promise<BootstrapState>;
   onSessionResumePreview?(callback: (preview: SessionResumePreview) => void): Unsubscribe;
   onStartupRestoreChanged?(callback: () => void): Unsubscribe;
-  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor): Promise<TranscriptHistoryPage>;
+  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor, requestId?: string): Promise<TranscriptHistoryRead>;
+  cancelSessionHistory(requestId: string): Promise<void>;
   loadSessionImage(sessionId: string, reference: string, size: SessionImageSize, requestId?: string): Promise<SessionImagePayload>;
   cancelSessionImage(requestId: string): Promise<void>;
   prepareSessionMetadata(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<SessionMetadataSelection>;
@@ -586,6 +588,8 @@ const api: LingxiApi = {
   },
   terminal: {
     list: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'list', scope }),
+    listTabs: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'listTabs', scope }),
+    snapshot: (scope, terminalId) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'snapshot', scope, terminalId }),
     create: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'create', scope }),
     input: (terminalId, data) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'input', terminalId, data }),
     resize: (terminalId, cols, rows) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'resize', terminalId, cols, rows }),
@@ -834,7 +838,8 @@ const api: LingxiApi = {
   onConversationShown: (callback) => subscribe(CH_CONVERSATION_SHOWN, callback),
   onSessionResumePreview: (callback) => subscribe(CH_SESSION_RESUME_PREVIEW, callback),
   onStartupRestoreChanged: (callback) => subscribe(CH_STARTUP_RESTORE_CHANGED, callback),
-  loadSessionHistory: (sessionId, before) => ipcRenderer.invoke(CH_SESSION_HISTORY, sessionId, before),
+  loadSessionHistory: (sessionId, before, requestId) => ipcRenderer.invoke(CH_SESSION_HISTORY, sessionId, before, requestId),
+  cancelSessionHistory: requestId => ipcRenderer.invoke(CH_SESSION_HISTORY_CANCEL, requestId),
   loadSessionImage: (sessionId, reference, size, requestId) => ipcRenderer.invoke(CH_SESSION_IMAGE, sessionId, reference, size, requestId),
   cancelSessionImage: (requestId) => ipcRenderer.invoke(CH_SESSION_IMAGE_CANCEL, requestId),
   openSession: (projectPath, sessionId, selection, linkedMode, authoringAppId, authoringVersion) => (authoringAppId !== undefined
@@ -918,7 +923,18 @@ const api: LingxiApi = {
     } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
     realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
-    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),    request: (command) => ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command) as Promise<NativeAudioCommandResult>,
+    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),
+    request: async (command, onPreview) => {
+      if (command.type !== 'get_snapshot' || !command.configuration || !onPreview) {
+        return ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command);
+      }
+      const previewId = crypto.randomUUID();
+      const off = subscribe<{ previewId: string; snapshot: NativeAudioResponse['snapshot'] }>(CH_NATIVE_AUDIO_PREVIEW, value => {
+        if (value.previewId === previewId) onPreview(value.snapshot);
+      });
+      try { return await ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command, previewId); }
+      finally { off(); }
+    },
     execute: (operation, configurationRevision, configurationOverride, flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_OPERATION, operation, configurationRevision, configurationOverride, flow) as Promise<NativeAudioOperationResponse>,
     cancel: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_CANCEL, flow) as Promise<void>,
     finishListen: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FINISH_LISTEN, flow) as Promise<void>,

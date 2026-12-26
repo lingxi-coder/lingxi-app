@@ -52,7 +52,8 @@ function openDatabase() {
     oldDatabaseDeletionStarted = true;
     deletion.onerror = () => { oldDatabaseDeletionStarted = false; };
   }
-  return (database ??= new Promise((resolve, reject) => {
+  if (database) return database;
+  const pending = new Promise<IDBDatabase>((resolve, reject) => {
     const open = indexedDB.open('lingxi-notifications-v2', 2);
     let blocked = false;
     open.onblocked = () => {
@@ -72,17 +73,24 @@ function openDatabase() {
     open.onsuccess = () => {
       if (blocked) {
         open.result.close();
-        database = undefined;
         return;
       }
-      open.result.onversionchange = () => {
-        open.result.close();
-        database = undefined;
+      const db = open.result;
+      db.onclose = invalidate;
+      db.onversionchange = () => {
+        invalidate();
+        db.close();
       };
-      resolve(open.result);
+      resolve(db);
     };
-    open.onerror = () => { database = undefined; reject(open.error); };
-  }));
+    open.onerror = () => reject(open.error);
+  });
+  function invalidate() {
+    if (database === pending) database = undefined;
+  }
+  database = pending;
+  void pending.catch(invalidate);
+  return pending;
 }
 
 async function transact<T>(
@@ -90,9 +98,22 @@ async function transact<T>(
   mode: IDBTransactionMode,
   run: (tx: IDBTransaction, result: (value: T) => void) => void,
 ): Promise<T> {
-  const db = await openDatabase();
+  let tx: IDBTransaction;
+  for (let attempt = 0; ; attempt++) {
+    const connection = openDatabase();
+    const db = await connection;
+    try {
+      tx = db.transaction(names, mode);
+      break;
+    } catch (error) {
+      // A forced close can precede the close event. Never replay a transaction
+      // once it exists, even if the subsequent lease or outbox write aborts.
+      if (!(error instanceof DOMException && error.name === 'InvalidStateError')) throw error;
+      if (database === connection) database = undefined;
+      if (attempt) throw error;
+    }
+  }
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(names, mode);
     let result: T;
     tx.oncomplete = () => resolve(result);
     tx.onabort = () => reject(tx.error ?? new Error('NOTIFICATION_STORAGE_FAILED'));

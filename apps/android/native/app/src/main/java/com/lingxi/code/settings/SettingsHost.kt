@@ -32,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
@@ -66,7 +65,6 @@ import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.tabs.SettingsJump
 import com.lingxi.code.theme.AppearanceStore
 import com.lingxi.code.theme.LingXiTheme
-import com.lingxi.code.voice.offline.VoiceModelDownloader
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
@@ -132,7 +130,7 @@ fun SettingsHost(
     }
     val t = LingXiTheme.palette
     val state by resolvedStore.state.collectAsStateWithLifecycle()
-    val modelStates by VoiceModelDownloader.states.collectAsStateWithLifecycle()
+    val voiceAccounts by resolvedStore.providerAccounts.state.collectAsStateWithLifecycle()
     val audioRoutingSession = engineSource?.activeSessionState?.collectAsStateWithLifecycle()?.value
     val activeModelState = engineSource?.modelState?.collectAsStateWithLifecycle()?.value
     val runtimeMcpServers = engineSource?.mcpServers?.collectAsStateWithLifecycle()?.value.orEmpty()
@@ -196,9 +194,12 @@ fun SettingsHost(
         }
     }
 
-    LaunchedEffect(probedVoiceCapability) {
-        resolvedStore.setVoiceCapability(probedVoiceCapability)
-    }
+    val voiceCapability = if (route == SettingsRoutes.VOICE || route == SettingsRoutes.COMPUTER_USE) {
+        rememberVoiceCapability(
+            context.applicationContext, state, voiceAccounts, engineSource, audioRoutingSession?.sessionId,
+            audioRoutingModel?.active, audioResume, catalogRequested = route == SettingsRoutes.VOICE,
+        )
+    } else VoiceCapabilitySnapshot()
 
     // Back from the top bar's arrow, or from a system press that ends a jump (see the handler below).
     val backAction = settingsBackAction(pagesAboveRoot, origin)
@@ -412,7 +413,8 @@ fun SettingsHost(
                 page(SettingsRoutes.VOICE) {
                     VoicePage(
                         voice = state.voice,
-                        capability = state.voiceCapability,
+                        capability = voiceCapability,
+                        accounts = voiceAccounts.accounts,
                         revision = state.voiceRevision,
                         saving = state.voiceSaving,
                         saveError = state.voiceSaveError,
@@ -503,7 +505,7 @@ fun SettingsHost(
                 page(SettingsRoutes.COMPUTER_USE) {
                     ComputerUseSettingsPage(
                         voice = state.voice,
-                        capability = state.voiceCapability,
+                        capability = voiceCapability,
                         onOpenAudioSettings = {
                             navController.navigate(SettingsRoutes.VOICE)
                         },

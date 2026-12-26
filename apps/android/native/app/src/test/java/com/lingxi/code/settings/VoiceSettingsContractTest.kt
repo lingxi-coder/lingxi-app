@@ -33,6 +33,31 @@ class VoiceSettingsContractTest {
     }
 
     @Test
+    fun blockedManualProfileDoesNotBlockAutomaticLocalFallbackOrHealthySpeech() {
+        val speech = com.lingxi.code.voice.audio.ProviderAudioCapability(true,"ready",null,"account.B","openai","m",listOf("m"))
+        val input = speech.copy(profileId = "account.A", accountIssue = com.lingxi.code.voice.audio.AudioAccountIssue.Quota)
+        val automatic = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(), platformSnapshot(), input, speech)
+        assertEquals(AudioSource.SYSTEM, automatic.recognitionRoute?.effective?.source)
+        assertEquals(AudioSource.PROVIDER, automatic.speechRoute?.effective?.source)
+        val manual = VoiceSettingsCapabilityResolver.resolve(AudioConfigurationV4(recognition = AudioRecognitionPreference(
+            source = AudioSource.PROVIDER, cloud = com.lingxi.code.voice.audio.AudioCloudBinding("explicit_profile", "account.A")
+        )), platformSnapshot(), input, speech)
+        assertEquals(AudioReadiness.UNAVAILABLE, manual.recognitionReadiness)
+        assertEquals(AudioReadiness.AVAILABLE, manual.speechReadiness)
+    }
+
+    @Test
+    fun voiceAccountOptionsKeepDistinctIdsAcrossReorderingAndFilterDisabledBindings() {
+        val profiles = listOf(com.lingxi.code.voice.audio.ProviderAudioProfileOption("openai", "OpenAI"))
+        val a = ProviderAccountRow("one","openai","same","api_key","openai",true,1,1,"ready",null,null)
+        val b = a.copy(accountId="two")
+        val options = voiceAccountOptions(profiles, listOf(a, b, a.copy(accountId="off",enabled=false),a.copy(executionBindingId="other")))
+        assertEquals(listOf("account.one", "account.two"), options.map { it.value })
+        assertEquals(2, options.map { it.label }.distinct().size)
+        assertEquals(options, voiceAccountOptions(profiles, listOf(b, a)).reversed())
+    }
+
+    @Test
     fun automaticPreviewUsesEachSessionCapabilityIndependently() {
         val provider = com.lingxi.code.voice.audio.ProviderAudioCapability(
             true, "ready", null, "profile", "example", "asr", listOf("asr"),

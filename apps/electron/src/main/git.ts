@@ -11,6 +11,8 @@ interface Repository {
     commonDir: string;
 }
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+const STATUS_STAT_BATCH = 32;
+const CONFLICT_PREVIEW_BYTES = 8 * 1024 * 1024;
 const writing = new Set(['init', 'stage', 'unstage', 'discard', 'commit', 'checkout', 'fetch', 'pull', 'push', 'merge', 'mergeContinue', 'mergeAbort', 'stashCreate', 'stashApply', 'stashDrop', 'conflictSave', 'conflictResolve']);
 const rewriting = new Set(['checkout', 'discard', 'pull', 'merge', 'mergeContinue', 'mergeAbort', 'stashCreate', 'stashApply', 'conflictSave', 'conflictResolve']);
 function byPath(files: readonly GitFile[]): Map<string, GitFile> {
@@ -185,17 +187,32 @@ export class GitService {
             }
             catch { }
         }
-        try {
-            hash.update(await readFile(path.join(repo.gitDir, 'index')));
+        // An unborn repository has no index. Any failure after opening must
+        // abort the token rather than publishing a digest of a partial read.
+        const index = await open(path.join(repo.gitDir, 'index'), 'r').catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return undefined;
+        });
+        if (index) {
+            try {
+                const { size } = await index.stat();
+                const buffer = Buffer.allocUnsafe(Math.min(size, 128 * 1024));
+                for (let position = 0; position < size;) {
+                    this.assertActive();
+                    const { bytesRead } = await index.read(buffer, 0, Math.min(buffer.length, size - position), position);
+                    if (!bytesRead) throw new Error('Git index changed during refresh');
+                    hash.update(buffer.subarray(0, bytesRead));
+                    position += bytesRead;
+                }
+            } finally { await index.close(); }
         }
-        catch { }
         // Identity comes from the stat triple, never the bytes. `token` is
-        // computed inside `status`, which runs at the head of EVERY request and
+        // computed inside `status`, which runs before mutations and
         // on every debounced watcher tick, so hashing file contents made one
         // refresh read the whole dirty tree — untracked build output included,
         // since `files` comes from `--untracked-files=all` — in the main
         // process. size+mtime+ctime changes on every write git itself can see.
-        await Promise.all(files.map(async (file) => {
+        const identity = async (file: GitFile) => {
             try {
                 const stat = await lstat(path.join(repo.root, file.path));
                 return `${file.path}:${stat.isFile() ? `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}` : `${stat.mode}:${stat.mtimeMs}`}`;
@@ -203,7 +220,13 @@ export class GitService {
             catch {
                 return `${file.path}:missing`;
             }
-        })).then((entries) => { for (const entry of entries) hash.update(entry); });
+        };
+        // Bound outstanding filesystem work and keep the original token order.
+        for (let start = 0; start < files.length; start += STATUS_STAT_BATCH) {
+            this.assertActive();
+            const entries = await Promise.all(files.slice(start, start + STATUS_STAT_BATCH).map(identity));
+            for (const entry of entries) hash.update(entry);
+        }
         return hash.digest('hex');
     }
     private async status(repo: Repository): Promise<GitStatus> {
@@ -370,16 +393,72 @@ export class GitService {
         const lines = (await this.text(cwd, ['for-each-ref', '--format=%(refname)%00%(upstream:short)', 'refs/heads/', 'refs/remotes/'])).split('\n').filter(Boolean);
         return lines.filter(l => !l.split('\0')[0].endsWith('/HEAD')).map(line => { const [ref, upstream] = line.split('\0'); const remote = ref.startsWith('refs/remotes/'); const name = ref.slice(remote ? 13 : 11); return { name, remote, current: !remote && name === branch, upstream: upstream || undefined, worktree: occupied.get(name) }; });
     }
+    private async conflictStages(cwd: string, file: string) {
+        const stages = new Map<number, string>();
+        const entries = (await this.git(cwd, ['ls-files', '--unmerged', '-z', '--', file])).stdout.toString().split('\0');
+        for (const entry of entries) {
+            if (!entry) continue;
+            const match = /^100[0-7]{3} ([0-9a-f]+) ([123])\t([\s\S]*)$/.exec(entry);
+            if (!match || match[3] !== file) throw new Error('Resolve non-regular file conflicts using the terminal');
+            stages.set(Number(match[2]), match[1]);
+        }
+        if (!stages.size) throw new Error('File is no longer conflicted');
+        return stages;
+    }
+    private async saveConflictVersion(repo: Repository, file: string, before: Stats | null, oid: string) {
+        // Stream into a private sibling so neither the preview limit nor a failed
+        // Git command can leave the user with a partial or empty working file.
+        const target = path.join(repo.root, file);
+        const expected = Number(await this.text(repo.root, ['cat-file', '-s', oid]));
+        if (!Number.isSafeInteger(expected) || expected < 0) throw new Error('Unable to determine conflict size');
+        const temp = path.join(path.dirname(target), `.lingxi-${randomUUID()}.tmp`);
+        const handle = await open(temp, 'wx', 0o600);
+        try {
+            try {
+                this.assertActive();
+                await runGit(repo.root, ['cat-file', 'blob', oid], undefined, false, undefined, handle.fd);
+                if ((await handle.stat()).size !== expected) throw new Error('Incomplete conflict version');
+                if (before && process.platform !== 'win32') await handle.chmod(before.mode & 0o777);
+            } finally { await handle.close(); }
+            await this.checkedPath(repo, file);
+            const after = await lstat(target).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
+            if (before?.dev !== after?.dev || before?.ino !== after?.ino || before?.ctimeMs !== after?.ctimeMs || before?.mtimeMs !== after?.mtimeMs)
+                throw new Error('File changed. Refresh before retrying this operation.');
+            this.assertActive();
+            await rename(temp, target);
+        } finally { await rm(temp, { force: true }); }
+    }
     private async perform(repo: Repository, request: GitRequest): Promise<GitResult> {
         this.assertActive();
+        const cwd = repo.root;
+        if (request.kind === 'stashList') return { stashes: await this.stashes(repo) };
+        if (request.kind === 'history') {
+            const head = await this.text(cwd, ['rev-parse', '--verify', 'HEAD'], true);
+            if (!head) return { commits: [] };
+            const skip = Math.max(0, Math.floor(request.skip || 0)), limit = Math.max(1, Math.min(100, Math.floor(request.limit || 40)));
+            const raw = await this.text(cwd, ['log', `--skip=${skip}`, `--max-count=${limit}`, '--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b%x00', head]);
+            const fields = raw.split('\0');
+            const commits = [];
+            for (let i = 0; i + 5 < fields.length; i += 6) {
+                commits.push({ id: fields[i].trim(), parents: fields[i + 1].split(' ').filter(Boolean), author: fields[i + 2], date: fields[i + 3], subject: fields[i + 4], body: fields[i + 5] });
+            }
+            return { commits };
+        }
         const current = await this.status(repo);
         this.assertActive();
-        if ('token' in request && request.token !== current.token)
+        if ((request.kind === 'conflictSave' || request.kind === 'conflictResolve' || 'token' in request) && request.token !== current.token)
             throw new Error('Repository changed. Refresh before retrying this operation.');
         if (rewriting.has(request.kind) && current.busy)
             throw new Error('An agent is using this worktree. Wait for it to finish before changing the working tree.');
-        const cwd = repo.root;
-        const paths = async (values: string[]) => Promise.all(values.map(p => this.checkedPath(repo, p)));
+        const paths = async (values: string[]) => {
+            const checked: string[] = [];
+            for (let start = 0; start < values.length; start += STATUS_STAT_BATCH) {
+                this.assertActive();
+                const batch = values.slice(start, start + STATUS_STAT_BATCH);
+                checked.push(...await Promise.all(batch.map(p => this.checkedPath(repo, p))));
+            }
+            return checked;
+        };
         switch (request.kind) {
             case 'init': return { status: current };
             case 'status': {
@@ -391,18 +470,6 @@ export class GitService {
                     this.assertActive();
                     return { status: current, branches: [], branchError: error instanceof Error ? error.message : String(error) };
                 }
-            }
-            case 'history': {
-                if (!current.head)
-                    return { commits: [] };
-                const skip = Math.max(0, Math.floor(request.skip || 0)), limit = Math.max(1, Math.min(100, Math.floor(request.limit || 40)));
-                const raw = await this.text(cwd, ['log', `--skip=${skip}`, `--max-count=${limit}`, '--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b%x00']);
-                const fields = raw.split('\0');
-                const commits = [];
-                for (let i = 0; i + 5 < fields.length; i += 6) {
-                    commits.push({ id: fields[i].trim(), parents: fields[i + 1].split(' ').filter(Boolean), author: fields[i + 2], date: fields[i + 3], subject: fields[i + 4], body: fields[i + 5] });
-                }
-                return { commits };
             }
             case 'diff': return { diff: await this.diff(repo, request, current) };
             case 'stage':
@@ -542,7 +609,6 @@ export class GitService {
             case 'stashCreate':
                 await this.git(cwd, ['stash', 'push', ...(request.includeUntracked ? ['--include-untracked'] : []), '--message', request.message || 'Desktop stash']);
                 break;
-            case 'stashList': return { stashes: await this.stashes(repo) };
             case 'stashApply':
             case 'stashDrop': {
                 const stash = (await this.stashes(repo)).find(s => s.id === request.id);
@@ -555,32 +621,58 @@ export class GitService {
                 const p = await this.checkedPath(repo, request.path);
                 if (!current.files.some(f => f.path === p && f.conflict))
                     throw new Error('File is not conflicted');
-                const parts = await Promise.all([1, 2, 3].map(n => this.git(cwd, ['show', `:${n}:${p}`], undefined, true)));
-                if ((await lstat(path.join(cwd, p)).catch(() => null))?.isSymbolicLink())
-                    throw new Error('Resolve symbolic links using the terminal');
-                const result = await readFile(path.join(cwd, p)).catch(() => Buffer.alloc(0));
-                return { conflict: { path: p, baseExists: parts[0].code === 0, oursExists: parts[1].code === 0, theirsExists: parts[2].code === 0, base: parts[0].stdout.toString(), ours: parts[1].stdout.toString(), theirs: parts[2].stdout.toString(), result: result.toString(), binary: [...parts.map(p => p.stdout), result].some(b => b.includes(0)), token: current.token } };
+                const stages = await this.conflictStages(cwd, p);
+                const versions = { path: p, baseExists: stages.has(1), oursExists: stages.has(2), theirsExists: stages.has(3), token: current.token };
+                // The same side picker handles binary and oversized conflicts. Never
+                // expose truncated text to the editor, even when saving custom text.
+                const sideOnly = (binary: boolean) => ({ conflict: { ...versions, binary, previewTooLarge: !binary, base: '', ours: '', theirs: '', result: '' } });
+                const result = await readBoundedFile(path.join(cwd, p), CONFLICT_PREVIEW_BYTES).catch(error => {
+                    if (error.code === 'ENOENT') return { bytes: Buffer.alloc(0) };
+                    throw error;
+                });
+                if (!result) return sideOnly(false);
+                if (result.bytes.includes(0)) return sideOnly(true);
+                let remaining = CONFLICT_PREVIEW_BYTES - result.bytes.length;
+                const sizes = await this.git(cwd, ['cat-file', '--batch-check=%(objectsize)'], [...stages.values()].join('\n') + '\n');
+                const lengths = sizes.stdout.toString().trimEnd().split('\n').map(Number);
+                if (lengths.length !== stages.size || lengths.some(length => !Number.isSafeInteger(length) || length < 0))
+                    throw new Error('Unable to determine conflict sizes');
+                if (lengths.reduce((total, length) => total + length, 0) > remaining) return sideOnly(false);
+                const parts: Buffer[] = [];
+                for (const stage of [1, 2, 3]) {
+                    const oid = stages.get(stage);
+                    if (!oid) { parts.push(Buffer.alloc(0)); continue; }
+                    const part = await this.git(cwd, ['cat-file', 'blob', oid], undefined, false, remaining);
+                    if (part.truncated) return sideOnly(false);
+                    if (part.stdout.includes(0)) return sideOnly(true);
+                    remaining -= part.stdout.length;
+                    parts.push(part.stdout);
+                }
+                return { conflict: { ...versions, binary: false, base: parts[0].toString(), ours: parts[1].toString(), theirs: parts[2].toString(), result: result.bytes.toString() } };
             }
             case 'conflictSave': {
                 const p = await this.checkedPath(repo, request.path);
                 if (!current.files.some(f => f.path === p && f.conflict))
                     throw new Error('File is not conflicted');
-                const stat = await lstat(path.join(cwd, p)).catch(() => null);
+                const stat = await lstat(path.join(cwd, p)).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
                 if (stat?.isSymbolicLink())
                     throw new Error('Resolve symbolic links using the terminal');
+                if (stat && !stat.isFile()) throw new Error('Expected a regular conflict file');
                 if (request.side) {
-                    const version = await this.git(cwd, ['show', `:${request.side === 'ours' ? 2 : 3}:${p}`], undefined, true);
-                    if (version.code !== 0)
+                    if (request.side !== 'ours' && request.side !== 'theirs') throw new Error('Invalid conflict side');
+                    const oid = (await this.conflictStages(cwd, p)).get(request.side === 'ours' ? 2 : 3);
+                    if (!oid)
                         await this.remove(path.join(cwd, p), { force: true });
                     else
-                        await this.write(path.join(cwd, p), version.stdout);
+                        await this.saveConflictVersion(repo, p, stat, oid);
                 }
                 else {
                     if (typeof request.content !== 'string' || request.content.length > 8 * 1024 * 1024)
                         throw new Error('Invalid conflict content');
                     const conflict = await this.perform(repo, { kind: 'conflictRead', path: p });
-                    if (conflict.conflict?.binary)
-                        throw new Error('Binary conflicts require choosing a version');
+                    if (conflict.conflict?.token !== request.token) throw new Error('Repository changed. Refresh before retrying this operation.');
+                    if (conflict.conflict.binary || conflict.conflict.previewTooLarge)
+                        throw new Error('Binary or oversized conflicts require choosing a version');
                     await this.write(path.join(cwd, p), request.content);
                 }
                 break;

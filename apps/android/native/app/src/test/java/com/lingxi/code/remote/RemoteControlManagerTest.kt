@@ -745,6 +745,81 @@ class RemoteControlManagerTest {
         assertEquals(2, received.size)
     }
 
+    @Test fun aSlowSubscriberBackpressuresTheCallbackAndCancellationReleasesIt() = runTest(UnconfinedTestDispatcher()) {
+        val harness = Harness(this, "u1")
+        runCurrent()
+        val client = harness.clients.single()
+        val held = CompletableDeferred<Unit>()
+        val slow = launch { harness.manager.followSession("h", "s1").collect { held.await() } }
+        val received = mutableListOf<Boolean>()
+        val fast = launch { harness.manager.followSession("h", "s1").collect { received += it.replace } }
+        runCurrent()
+        var acknowledged = 0
+        val burst = launch {
+            repeat(100) {
+                client.listener.onSessionUpdate(remoteUpdate(sessionId = "s1", replace = it == 0))
+                acknowledged++
+            }
+        }
+        runCurrent()
+        assertEquals(1, acknowledged)
+        slow.cancel()
+        burst.join()
+        assertEquals(100, acknowledged)
+        assertEquals(List(100) { it == 0 }, received)
+        fast.cancel()
+    }
+
+    @Test fun hostSwitchWhileWaitingDoesNotDeliverTheOldDeltaToTheNewConnection() = runTest(UnconfinedTestDispatcher()) {
+        val harness = Harness(this, "u1")
+        runCurrent()
+        val client = harness.clients.single()
+        val held = CompletableDeferred<Unit>()
+        val seen = mutableListOf<Boolean>()
+        val reader = launch {
+            harness.manager.followSession("h", "s1").collect {
+                seen += it.replace
+                held.await()
+            }
+        }
+        runCurrent()
+        client.listener.onSessionUpdate(remoteUpdate(replace = true))
+        val waiting = launch { client.listener.onSessionUpdate(remoteUpdate()) }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        harness.manager.connect("other")
+        held.complete(Unit)
+        waiting.join()
+        runCurrent()
+        assertEquals(listOf(true), seen)
+        reader.cancel()
+    }
+
+    @Test fun accountReplacementUnblocksPendingDeliveryWithoutLeakingToTheNewOwner() = runTest(UnconfinedTestDispatcher()) {
+        val harness = Harness(this, "u1")
+        runCurrent()
+        val listener = harness.clients.single().listener
+        val held = CompletableDeferred<Unit>()
+        val slow = launch { harness.manager.followSession("h", "s1").collect { held.await() } }
+        runCurrent()
+        listener.onSessionUpdate(remoteUpdate())
+        val waiting = launch { listener.onSessionUpdate(remoteUpdate()) }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        harness.account.mutableUid.value = "u2"
+        runCurrent()
+        assertTrue(waiting.isCompleted)
+        val received = mutableListOf<Boolean>()
+        val next = launch { harness.manager.followSession("h", "s1").collect { received += it.replace } }
+        runCurrent()
+        listener.onSessionUpdate(remoteUpdate())
+        harness.clients.last().listener.onSessionUpdate(remoteUpdate(replace = true))
+        runCurrent()
+        assertEquals(listOf(true), received)
+        slow.cancel()
+        next.cancel()
+    }
+
     @Test fun anAlreadyConnectedHostIsNotDialledAgain() = runTest(UnconfinedTestDispatcher()) {
         val harness = Harness(this, "u1")
         runCurrent()
@@ -1218,6 +1293,26 @@ class RemoteControlManagerTest {
         harness.manager.foreground()
         runCurrent()
         assertEquals(listOf("connect:host", "attach:session", "foreground:session:true"), client.calls)
+        following.cancel()
+    }
+
+    @Test fun resumingDoesNotBringDepartingSessionsToTheForeground() = runTest {
+        val harness = Harness(this, "A")
+        runCurrent()
+        val client = harness.clients.single()
+        val following = backgroundScope.launch { harness.manager.followSession("host", "session").collect {} }
+        runCurrent()
+        val port = harness.manager.sessionPort("host", "session")
+        port.setPageVisible(false)
+        client.calls.clear()
+        harness.manager.foreground()
+        runCurrent()
+        assertFalse("foreground:session:true" in client.calls)
+        assertFalse("attach:session" in client.calls)
+        port.setPageVisible(true)
+        harness.manager.foreground()
+        runCurrent()
+        assertTrue("foreground:session:true" in client.calls)
         following.cancel()
     }
 

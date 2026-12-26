@@ -30,7 +30,15 @@ class TerminalEmulator(columns: Int = 80, rows: Int = 24) {
     var cursorShape = CursorShape.BLOCK; private set
     var title = ""; private set
     var scrollOffset = 0
-        set(value) { field = value.coerceIn(0, activeBuffer.scrollback.size); redraw() }
+        get() = field.coerceAtMost(activeBuffer.scrollback.size)
+        set(value) {
+            val next = value.coerceIn(0, activeBuffer.scrollback.size)
+            if (field != next) {
+                field = next
+                redraw()
+            }
+        }
+    internal val cursorInViewport get() = cursorVisible && scrollOffset == 0
     var onResponse: ((ByteArray) -> Unit)? = null
     var onOpenUrl: ((String) -> Unit)? = null
 
@@ -51,10 +59,11 @@ class TerminalEmulator(columns: Int = 80, rows: Int = 24) {
 
     fun visibleLines(): List<Array<TerminalCell>> {
         val buffer = activeBuffer
-        if (scrollOffset == 0) return buffer.grid.toList()
-        val all = buffer.scrollback.toList() + buffer.grid.toList()
-        val start = (all.size - rows - scrollOffset).coerceAtLeast(0)
-        return (start until start + rows).map { all.getOrElse(it) { Array(columns) { TerminalCell.BLANK } } }
+        val offset = scrollOffset
+        val start = buffer.scrollback.size - offset
+        return List(rows) { row ->
+            if (row < offset) buffer.scrollback[start + row] else buffer.grid[row - offset]
+        }
     }
 
     fun setSelection(startColumn: Int, startRow: Int, endColumn: Int, endRow: Int) {
@@ -145,7 +154,11 @@ class TerminalEmulator(columns: Int = 80, rows: Int = 24) {
             'F' -> { activeBuffer.up(param(0)); activeBuffer.carriageReturn() }
             'G' -> activeBuffer.moveColumn(param(0) - 1)
             'H', 'f' -> activeBuffer.moveTo(param(1) - 1, param(0) - 1)
-            'J' -> activeBuffer.eraseDisplay(p.getOrElse(0) { 0 })
+            'J' -> {
+                val mode = p.getOrElse(0) { 0 }
+                activeBuffer.eraseDisplay(mode)
+                if (mode == 3 && !alternate) scrollOffset = 0
+            }
             'K' -> activeBuffer.eraseLine(p.getOrElse(0) { 0 })
             'X' -> activeBuffer.eraseCharacters(param(0))
             'L' -> activeBuffer.insertLines(param(0)); 'M' -> activeBuffer.deleteLines(param(0))

@@ -422,7 +422,7 @@ impl Inner {
                 if st.closed {
                     break;
                 }
-                let _ = self.events.send(LinkEvent::Fragment(fragment));
+                let _ = self.events.send(LinkEvent::Fragment(fragment.into()));
             }
         }
         self.update_gap_timer(st);

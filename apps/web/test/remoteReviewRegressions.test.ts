@@ -15,6 +15,9 @@ import type { RemoteClient } from '../src/remote/remoteClient';
 import { SessionController, questionAnswers, type SessionIo } from '../src/remote/remoteClient';
 
 const { create, act } = createRequire(import.meta.url)('react-test-renderer');
+function imageFixture() {
+  return new Blob([Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+bK1sAAAAASUVORK5CYII=', 'base64'))], { type: 'image/png' });
+}
 const noPending = { permissions: [], questions: [], computer_access: [] };
 const message = (text: string): MessageDto => ({ role: 'assistant', blocks: [{ type: 'text', text }] });
 
@@ -40,7 +43,7 @@ function deferred<T>() {
 test('a delayed file listing preserves a receipt uploaded after the listing started', async () => {
   const listing = deferred<any[]>();
   const receipt = { transfer_id: 'ab'.repeat(16), ref: 'ab'.repeat(16), session_id: 's', name: 'new.bin', size: 0, sha256: '0'.repeat(64) };
-  const client = { listFiles: () => listing.promise, uploadFile: async () => receipt } as unknown as RemoteClient;
+  const client = { listFilesPage: async () => ({ files: await listing.promise }), uploadFile: async () => receipt } as unknown as RemoteClient;
   let renderer: any;
   await act(async () => { renderer = create(createElement(Files, { client, session: 's', locale: 'en', disabled: false, onAttach() {} })); });
   try {
@@ -49,6 +52,24 @@ test('a delayed file listing preserves a receipt uploaded after the listing star
     await act(async () => { renderer.root.findByType('input').props.onChange({ target: { files: [new File([], 'new.bin')], value: '' } }); });
     assert.equal(renderer.root.findAllByType('li').length, 1);
     await act(async () => { listing.resolve([]); await listing.promise; });
+    assert.equal(renderer.root.findAllByType('li').length, 1);
+  } finally { await act(async () => renderer.unmount()); }
+});
+test('an empty file page still offers the next page and deduplicates receipts', async () => {
+  const seen: Array<string | undefined> = [];
+  const ref = 'ab'.repeat(16);
+  const receipt = { transfer_id: ref, ref, session_id: 's', name: 'new.bin', size: 0, sha256: '0'.repeat(64) };
+  const client = { listFilesPage: async (_session: string, after?: string) => {
+    seen.push(after);
+    return after ? { files: [receipt, receipt] } : { files: [], next: ref };
+  } } as unknown as RemoteClient;
+  let renderer: any;
+  await act(async () => { renderer = create(createElement(Files, { client, session: 's', locale: 'en', disabled: false, onAttach() {} })); });
+  try {
+    const more = () => renderer.root.findAllByType('button').find((button: any) => button.children.includes('Load more files'));
+    await act(async () => { more().props.onClick(); });
+    assert.deepEqual(seen, [undefined, ref]);
+    assert.equal(more(), undefined);
     assert.equal(renderer.root.findAllByType('li').length, 1);
   } finally { await act(async () => renderer.unmount()); }
 });
@@ -115,7 +136,7 @@ test('a text follow-up while running preserves the prepared image draft for the 
   let renderer: any;
   try {
     await act(async () => { renderer = create(createElement(Composer, { ...props, running: false })); });
-    await act(async () => { await renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [new Blob(['red'], { type: 'image/png' })] } }); });
+    await act(async () => { await renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [imageFixture()] } }); });
     assert.equal(renderer.root.findAllByType('img').length, 1);
     await act(async () => { renderer.update(createElement(Composer, { ...props, running: true })); });
     await act(async () => { renderer.root.findByType('textarea').props.onChange({ target: { value: 'follow-up' } }); });
@@ -142,7 +163,7 @@ test('a rejected remote admission preserves the original text and prepared image
     await act(async () => { renderer = create(createElement(Composer, {
       locale: 'en', disabled: false, running: false, onStop() {}, onSend: () => false,
     })); });
-    await act(async () => { await renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [new Blob(['red'], { type: 'image/png' })] } }); });
+    await act(async () => { await renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [imageFixture()] } }); });
     await act(async () => { renderer.root.findByType('textarea').props.onChange({ target: { value: text } }); });
     await act(async () => { renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
     assert.equal(renderer.root.findByType('textarea').props.value, text);
@@ -165,7 +186,7 @@ test('a mode conflict between render and send retains the session file attachmen
   const state = { sessions: [], bots: [] };
   const client = {
     session: () => controller, getState: () => state, subscribe: () => () => {}, botOfThread: () => undefined,
-    models: async () => ({ models: [], current: '' }), listFiles: async () => [], uploadFile: async () => receipt,
+    models: async () => ({ models: [], current: '' }), listFilesPage: async () => ({ files: [] }), uploadFile: async () => receipt,
   } as unknown as RemoteClient;
   let renderer: any;
   const text = 'keep \ud800';
@@ -212,7 +233,7 @@ test('adding a fifth file keeps the four existing draft attachments', async () =
   const state = { sessions: [], bots: [] };
   const client = {
     session: () => controller, getState: () => state, subscribe: () => () => {}, botOfThread: () => undefined,
-    models: async () => ({ models: [], current: '' }), listFiles: async () => receipts,
+    models: async () => ({ models: [], current: '' }), listFilesPage: async () => ({ files: receipts }),
   } as unknown as RemoteClient;
   let renderer: any;
   try {
@@ -252,7 +273,7 @@ test('a turn starting between render and send retains files for the next idle tu
   const state = { sessions: [], bots: [] };
   const client = {
     session: () => controller, getState: () => state, subscribe: () => () => {}, botOfThread: () => undefined,
-    models: async () => ({ models: [], current: '' }), listFiles: async () => [], uploadFile: async () => receipt,
+    models: async () => ({ models: [], current: '' }), listFilesPage: async () => ({ files: [] }), uploadFile: async () => receipt,
   } as unknown as RemoteClient;
   let renderer: any;
   try {
@@ -331,7 +352,7 @@ test('starting a turn during image preparation does not drop or prematurely send
   let renderer: any;
   try {
     await act(async () => { renderer = create(createElement(Composer, { ...props, running: false })); });
-    await act(async () => { renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [new Blob(['red'], { type: 'image/png' })] } }); });
+    await act(async () => { renderer.root.findByProps({ type: 'file' }).props.onChange({ target: { files: [imageFixture()] } }); });
     await act(async () => { renderer.update(createElement(Composer, { ...props, running: true })); });
     await act(async () => { renderer.root.findByType('textarea').props.onChange({ target: { value: 'follow-up' } }); });
     await act(async () => { renderer.root.findByType('form').props.onSubmit({ preventDefault() {} }); });

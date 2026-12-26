@@ -2,11 +2,25 @@ import { createServer, type Server as HttpServer, type IncomingMessage, type Ser
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ErrorCode, McpError, CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { atomicJson } from './store.js';
 import type { LocalAppFilter, LocalAppMcpManager } from './mcp.js';
+
+function importMcpServer() {
+  return Promise.all([
+    import('@modelcontextprotocol/sdk/server/index.js'),
+    import('@modelcontextprotocol/sdk/server/streamableHttp.js'),
+  ]);
+}
+let serverModules: ReturnType<typeof importMcpServer> | undefined;
+function loadMcpServer() {
+  return serverModules ??= importMcpServer().catch(error => {
+    serverModules = undefined;
+    throw error;
+  });
+}
 
 export const LOCAL_APP_MCP_DESCRIPTOR = 'desktop-local-app-mcp.json';
 /** The name the engine gives this server: a tool of it reaches the model as `mcp__lingxi-local-apps__<tool>`. */
@@ -171,9 +185,17 @@ export class LocalAppMcpGateway {
     if (id && (!session || session.audience !== audience)) { response.writeHead(404).end(); return; }
     if (!session) {
       if (request.method !== 'POST' || !isInitializeRequest(body)) { response.writeHead(400).end(); return; }
-      // The credential may have been revoked while the body was read.
-      if (!this.current(audience)) { response.writeHead(403).end(); return; }
-      if (this.sessions.size + this.pending.size >= 128) { response.writeHead(429).end(); return; }
+      // Both body consumption and first-use imports can race withdrawal,
+      // shutdown or another client reserving the last slot.
+      const admitted = () => {
+        if (response.destroyed) return false;
+        if (this.closed || !this.current(audience)) { response.writeHead(403).end(); return false; }
+        if (this.sessions.size + this.pending.size >= 128) { response.writeHead(429).end(); return false; }
+        return true;
+      };
+      if (!admitted()) return;
+      const [{ Server }, { StreamableHTTPServerTransport }] = await loadMcpServer();
+      if (!admitted()) return;
       const server = new Server({ name: LOCAL_APP_MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true,
         onsessioninitialized: id => { if (this.closed) return; this.sessions.set(id, session!); this.pending.delete(session!); },

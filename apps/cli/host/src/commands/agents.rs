@@ -887,7 +887,7 @@ async fn run_agents_connect_flow(cli: &Cli) -> Result<(), String> {
     let backend = tui::CrosstermBackend::new(std::io::stdout());
     let mut terminal = tui::terminal::Terminal::with_options_at_origin(backend)
         .map_err(|error| format!("terminal setup failed: {error}"))?;
-    let (turn_tx, mut turn_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (turn_tx, mut turn_rx) = tui_core::orchestrator_bridge::turn_channel();
     let result = (|| -> Result<Option<tui::bottom_pane::ConnectAction>, String> {
         loop {
             while let Ok(event) = turn_rx.try_recv() {

@@ -19,6 +19,14 @@ struct LXOnlineRecognizer {
     const SherpaOnnxOnlineRecognizer *value;
 };
 
+struct LXOfflineMoonshine {
+    const SherpaOnnxOfflineRecognizer *value;
+};
+
+struct LXSherpaTts {
+    const SherpaOnnxOfflineTts *value;
+};
+
 struct LXOnlineStream {
     const SherpaOnnxOnlineStream *value;
 };
@@ -31,6 +39,10 @@ LXAudioCancellationToken *LXAudioCancellationTokenCreate(void) {
     LXAudioCancellationToken *token = calloc(1, sizeof(*token));
     if (token != NULL) atomic_init(&token->cancelled, false);
     return token;
+}
+
+int32_t LXAudioCancellationTokenIsCancelled(const LXAudioCancellationToken *token) {
+    return token != NULL && atomic_load_explicit(&token->cancelled, memory_order_acquire);
 }
 
 void LXAudioCancellationTokenCancel(LXAudioCancellationToken *token) {
@@ -100,19 +112,22 @@ void LXOnlineStreamAccept(
     LXOnlineStream *stream,
     const float *samples,
     int32_t sample_count,
-    int32_t sample_rate
+    int32_t sample_rate,
+    LXAudioCancellationToken *cancellation
 ) {
     if (recognizer == NULL || stream == NULL || samples == NULL || sample_count <= 0) return;
     SherpaOnnxOnlineStreamAcceptWaveform(stream->value, sample_rate, samples, sample_count);
-    while (SherpaOnnxIsOnlineStreamReady(recognizer->value, stream->value)) {
+    while (!LXAudioCancellationTokenIsCancelled(cancellation) &&
+           SherpaOnnxIsOnlineStreamReady(recognizer->value, stream->value)) {
         SherpaOnnxDecodeOnlineStream(recognizer->value, stream->value);
     }
 }
 
-void LXOnlineStreamFinish(LXOnlineRecognizer *recognizer, LXOnlineStream *stream) {
+void LXOnlineStreamFinish(LXOnlineRecognizer *recognizer, LXOnlineStream *stream, LXAudioCancellationToken *cancellation) {
     if (recognizer == NULL || stream == NULL) return;
     SherpaOnnxOnlineStreamInputFinished(stream->value);
-    while (SherpaOnnxIsOnlineStreamReady(recognizer->value, stream->value)) {
+    while (!LXAudioCancellationTokenIsCancelled(cancellation) &&
+           SherpaOnnxIsOnlineStreamReady(recognizer->value, stream->value)) {
         SherpaOnnxDecodeOnlineStream(recognizer->value, stream->value);
     }
 }
@@ -133,13 +148,8 @@ void LXOnlineStreamDestroy(LXOnlineStream *stream) {
     free(stream);
 }
 
-char *LXOfflineMoonshineCopyText(
-    const char *model_directory,
-    const float *samples,
-    int32_t sample_count,
-    int32_t sample_rate
-) {
-    if (model_directory == NULL || samples == NULL || sample_count <= 0) return NULL;
+LXOfflineMoonshine *LXOfflineMoonshineCreate(const char *model_directory) {
+    if (model_directory == NULL) return NULL;
     char preprocessor[PATH_MAX], encoder[PATH_MAX], uncached[PATH_MAX], cached[PATH_MAX], tokens[PATH_MAX];
     LXPath(preprocessor, sizeof(preprocessor), model_directory, "preprocess.onnx");
     LXPath(encoder, sizeof(encoder), model_directory, "encode.int8.onnx");
@@ -160,20 +170,37 @@ char *LXOfflineMoonshineCopyText(
     config.model_config.provider = "cpu";
     config.decoding_method = "greedy_search";
 
-    const SherpaOnnxOfflineRecognizer *recognizer = SherpaOnnxCreateOfflineRecognizer(&config);
-    if (recognizer == NULL) return NULL;
-    const SherpaOnnxOfflineStream *stream = SherpaOnnxCreateOfflineStream(recognizer);
-    if (stream == NULL) {
-        SherpaOnnxDestroyOfflineRecognizer(recognizer);
+    LXOfflineMoonshine *model = calloc(1, sizeof(*model));
+    if (model == NULL) return NULL;
+    model->value = SherpaOnnxCreateOfflineRecognizer(&config);
+    if (model->value == NULL) {
+        free(model);
         return NULL;
     }
+    return model;
+}
+
+void LXOfflineMoonshineDestroy(LXOfflineMoonshine *model) {
+    if (model == NULL) return;
+    SherpaOnnxDestroyOfflineRecognizer(model->value);
+    free(model);
+}
+
+char *LXOfflineMoonshineCopyText(
+    LXOfflineMoonshine *model,
+    const float *samples,
+    int32_t sample_count,
+    int32_t sample_rate
+) {
+    if (model == NULL || samples == NULL || sample_count <= 0) return NULL;
+    const SherpaOnnxOfflineStream *stream = SherpaOnnxCreateOfflineStream(model->value);
+    if (stream == NULL) return NULL;
     SherpaOnnxAcceptWaveformOffline(stream, sample_rate, samples, sample_count);
-    SherpaOnnxDecodeOfflineStream(recognizer, stream);
+    SherpaOnnxDecodeOfflineStream(model->value, stream);
     const SherpaOnnxOfflineRecognizerResult *result = SherpaOnnxGetOfflineStreamResult(stream);
     char *text = result == NULL || result->text == NULL ? strdup("") : strdup(result->text);
     if (result != NULL) SherpaOnnxDestroyOfflineRecognizerResult(result);
     SherpaOnnxDestroyOfflineStream(stream);
-    SherpaOnnxDestroyOfflineRecognizer(recognizer);
     return text;
 }
 
@@ -205,29 +232,8 @@ static int32_t LXCollectTtsChunk(const float *samples, int32_t count, float prog
     return 1;
 }
 
-int32_t LXSherpaTtsCopyPCM16(
-    const char *model_directory,
-    const char *model_id,
-    const char *text,
-    int32_t speaker_id,
-    float speed,
-    uint64_t maximum_raw_bytes,
-    LXAudioCancellationToken *cancellation_token,
-    int16_t **samples,
-    int32_t *sample_count,
-    int32_t *sample_rate
-) {
-    if (model_directory == NULL || model_id == NULL || text == NULL ||
-        samples == NULL || sample_count == NULL || sample_rate == NULL) return 0;
-    *samples = NULL;
-    *sample_count = 0;
-    *sample_rate = 0;
-    if (maximum_raw_bytes < sizeof(int16_t)) return LX_SHERPA_TTS_MEDIA_TOO_LARGE;
-    if (cancellation_token != NULL &&
-        atomic_load_explicit(&cancellation_token->cancelled, memory_order_acquire)) {
-        return LX_SHERPA_TTS_CANCELLED;
-    }
-
+LXSherpaTts *LXSherpaTtsCreate(const char *model_directory, const char *model_id) {
+    if (model_directory == NULL || model_id == NULL) return NULL;
     SherpaOnnxOfflineTtsConfig config;
     memset(&config, 0, sizeof(config));
     config.model.num_threads = 2;
@@ -265,8 +271,44 @@ int32_t LXSherpaTtsCopyPCM16(
         config.rule_fsts = rule_fsts;
     }
 
-    const SherpaOnnxOfflineTts *tts = SherpaOnnxCreateOfflineTts(&config);
-    if (tts == NULL) return 0;
+    LXSherpaTts *engine = calloc(1, sizeof(*engine));
+    if (engine == NULL) return NULL;
+    engine->value = SherpaOnnxCreateOfflineTts(&config);
+    if (engine->value == NULL) {
+        free(engine);
+        return NULL;
+    }
+    return engine;
+}
+
+void LXSherpaTtsDestroy(LXSherpaTts *model) {
+    if (model == NULL) return;
+    SherpaOnnxDestroyOfflineTts(model->value);
+    free(model);
+}
+
+int32_t LXSherpaTtsCopyPCM16(
+    LXSherpaTts *model,
+    const char *text,
+    int32_t speaker_id,
+    float speed,
+    uint64_t maximum_raw_bytes,
+    LXAudioCancellationToken *cancellation_token,
+    int16_t **samples,
+    int32_t *sample_count,
+    int32_t *sample_rate
+) {
+    if (model == NULL || text == NULL ||
+        samples == NULL || sample_count == NULL || sample_rate == NULL) return 0;
+    *samples = NULL;
+    *sample_count = 0;
+    *sample_rate = 0;
+    if (maximum_raw_bytes < sizeof(int16_t)) return LX_SHERPA_TTS_MEDIA_TOO_LARGE;
+    if (cancellation_token != NULL &&
+        atomic_load_explicit(&cancellation_token->cancelled, memory_order_acquire)) {
+        return LX_SHERPA_TTS_CANCELLED;
+    }
+
     SherpaOnnxGenerationConfig generation;
     memset(&generation, 0, sizeof(generation));
     generation.sid = speaker_id;
@@ -281,7 +323,7 @@ int32_t LXSherpaTtsCopyPCM16(
     };
     const SherpaOnnxGeneratedAudio *audio =
         SherpaOnnxOfflineTtsGenerateWithConfig(
-            tts,
+            model->value,
             text,
             &generation,
             LXCollectTtsChunk,
@@ -289,35 +331,29 @@ int32_t LXSherpaTtsCopyPCM16(
         );
     if (callback_context.exceeded_limit) {
         if (audio != NULL) SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_MEDIA_TOO_LARGE;
     }
     if (callback_context.invalid_chunk) {
         if (audio != NULL) SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_FAILURE;
     }
     if (callback_context.cancellation_token != NULL &&
         atomic_load_explicit(&callback_context.cancellation_token->cancelled, memory_order_acquire)) {
         if (audio != NULL) SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_CANCELLED;
     }
     if (audio == NULL || audio->samples == NULL || audio->n <= 0) {
         if (audio != NULL) SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_FAILURE;
     }
     if ((uint64_t)audio->n > callback_context.maximum_samples || audio->sample_rate <= 0 ||
         (uint64_t)audio->n > SIZE_MAX / sizeof(int16_t)) {
         SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_MEDIA_TOO_LARGE;
     }
     int16_t *pcm = malloc((size_t)audio->n * sizeof(int16_t));
     if (pcm == NULL) {
         SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-        SherpaOnnxDestroyOfflineTts(tts);
         return LX_SHERPA_TTS_FAILURE;
     }
     for (int32_t i = 0; i < audio->n; ++i) {
@@ -328,7 +364,6 @@ int32_t LXSherpaTtsCopyPCM16(
     *sample_count = audio->n;
     *sample_rate = audio->sample_rate;
     SherpaOnnxDestroyOfflineTtsGeneratedAudio(audio);
-    SherpaOnnxDestroyOfflineTts(tts);
     return LX_SHERPA_TTS_SUCCESS;
 }
 

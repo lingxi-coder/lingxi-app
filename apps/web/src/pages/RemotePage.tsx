@@ -9,7 +9,6 @@ import { ConnectionScreen } from '../remote/ConnectionScreen';
 import { HostList } from '../remote/HostList';
 import { LocalApps } from '../remote/LocalApps';
 import { SessionList } from '../remote/SessionList';
-import { SessionView } from '../remote/SessionView';
 import { t } from '../remote/strings';
 import { browserDeviceName } from '../remote/deviceKey';
 import {
@@ -84,11 +83,27 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
   const hosts = useHosts(uid, rtdb);
   const target = parseRemoteRoute(route);
   const botTarget = parseRemoteBotRoute(route);
+  const [SessionView, setSessionView] = useState<typeof import('../remote/SessionView').SessionView>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const needsSession = target !== null && !SessionView;
+  useEffect(() => {
+    if (!needsSession) return;
+    // Load alongside the connection, including for direct links. Keep the device pane usable on failure.
+    let active = true;
+    setLoadFailed(false);
+    void import('../remote/SessionView').then(
+      module => { if (active) setSessionView(() => module.SessionView); },
+      () => { if (active) setLoadFailed(true); },
+    );
+    return () => { active = false; };
+  }, [needsSession, retry]);
   const [chosen, setChosen] = useState<string | null>(null);
   const hostId = target?.hostId ?? botTarget?.hostId ?? chosen;
   const remote = useRemoteHost(uid, rtdb, hostId);
   const state = useConnectionState(remote?.connection ?? null);
   const [pinVersion, setPinVersion] = useState(0);
+  const [forgetFailed, setForgetFailed] = useState<string>();
   const pins = usePins(`${pinVersion}:${hostId}:${state?.phase}`);
   const usable = remote !== null && state !== null
     && (state.phase === 'ready' || (state.everReady && state.phase === 'reconnecting'));
@@ -104,8 +119,9 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
   };
   const forget = (id: string): void => {
     void getDeviceKeys().unpair(id).then(() => {
+      setForgetFailed(previous => previous === id ? undefined : previous);
       setPinVersion(version => version + 1);
-    }, () => undefined);
+    }, () => setForgetFailed(id));
     if (id === hostId) leave();
   };
 
@@ -128,6 +144,12 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
     );
     const toComputer = () => selectHost(hostId);
     if (target !== null) {
+      if (!SessionView) return (
+        <div className="rc-main">{loadFailed
+          ? <div role="alert"><p>{t(locale, 'sessionLoadFailed')}</p>
+              <button className="button" type="button" onClick={() => setRetry(n => n + 1)}>{t(locale, 'retry')}</button></div>
+          : <p className="rc-note" role="status">{t(locale, 'loading')}</p>}</div>
+      );
       return (
         <SessionView
           key={`${uid}:${hostId}:${target.sessionId}`}
@@ -166,6 +188,9 @@ function SignedIn({ uid, locale, route }: { uid: string; locale: Locale; route: 
 
   return (
     <div className="rc-device-workspace">
+      {forgetFailed && <p className="rc-banner" role="alert">
+        {t(locale, 'forgetFailed')} <button type="button" className="rc-link" onClick={() => forget(forgetFailed)}>{t(locale, 'retry')}</button>
+      </p>}
       <div className="rc-device-split" data-pane={detailRoute ? 'detail' : hostId === null ? 'list' : 'overview'}>
         <HostList locale={locale} hosts={hosts} pins={pins} selectedHostId={hostId}
           onConnect={selectHost} onForget={forget} onRetry={hosts.retry}>

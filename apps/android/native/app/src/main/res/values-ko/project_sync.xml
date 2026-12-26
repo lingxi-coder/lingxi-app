@@ -1,0 +1,3 @@
+<resources>
+    <string name="project_sync_review_backup">원본 파일이 없습니다. 외부 폴더의 백업 “%1$s”을 확인하세요. 원본을 복원하거나 백업을 옮긴 후 다시 내보내세요.</string>
+</resources>

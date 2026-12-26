@@ -19,7 +19,7 @@ struct WorkspaceFilePreview: View {
         if ["jpg", "jpeg", "png", "gif", "heic", "webp", "bmp", "tiff"].contains(snapshot.url.pathExtension.lowercased()) {
             NativeImagePreview(source: snapshot.url.absoluteString,
                                mediaType: UTType(filenameExtension: snapshot.url.pathExtension)?.preferredMIMEType ?? "image/png",
-                               closeIdentifier: "files.preview.close")
+                               closeIdentifier: "files.preview.close", snapshot: snapshot)
         } else if nativeFile && QLPreviewController.canPreview(snapshot.url as NSURL) {
             WorkspaceQuickLook(url: snapshot.url, onClose: { dismiss() })
         } else { fallbackContent }

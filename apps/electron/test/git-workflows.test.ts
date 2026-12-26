@@ -96,6 +96,85 @@ test('owned merge abort restores original head and worktree', async t => {
   assert.equal((await f.status()).merging, false);
 });
 
+test('history pages and stashes skip status even with a large dirty worktree', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.root, 'file.txt'), 'second\n');
+  git(f.root, 'commit', '-am', 'second');
+  await Promise.all(Array.from({ length: 129 }, (_, i) => writeFile(join(f.root, 'dirty-' + i), 'pending')));
+  const snapshot = await f.status();
+  assert.equal(snapshot.files.length, 129);
+  assert.equal((await f.status()).token, snapshot.token);
+  const status = t.mock.method(f.service as unknown as { status(): Promise<GitStatus> }, 'status');
+  assert.equal((await f.request({ kind: 'history', skip: 0, limit: 1 })).commits![0]!.subject, 'second');
+  assert.equal((await f.request({ kind: 'history', skip: 1, limit: 1 })).commits![0]!.subject, 'base');
+  assert.deepEqual((await f.request({ kind: 'stashList' })).stashes, []);
+  assert.equal(status.mock.callCount(), 0);
+  await writeFile(join(f.root, 'dirty-128'), 'changed since preview');
+  await assert.rejects(f.request({ kind: 'stage', token: snapshot.token }), /changed/);
+  assert.equal(git(f.root, 'diff', '--cached', '--name-only'), '');
+});
+
+test('a binary conflict exposes only the side picker and saves the chosen bytes intact', async t => {
+  const f = await fixture(t);
+  const path = join(f.root, 'file.txt');
+  const ours = Buffer.from([0, 255, 10]), theirs = Buffer.from([1, 0, 222]);
+  git(f.root, 'checkout', '-b', 'incoming');
+  await writeFile(path, theirs); git(f.root, 'commit', '-am', 'incoming');
+  git(f.root, 'checkout', 'main');
+  await writeFile(path, ours); git(f.root, 'commit', '-am', 'current');
+  assert.throws(() => git(f.root, 'merge', 'incoming'));
+  await writeFile(path, 'external marker\n'); // Detect binary stages even when the workspace file is text.
+  const preview = (await f.request({ kind: 'conflictRead', path: 'file.txt' })).conflict!;
+  assert.equal(preview.binary, true);
+  assert.deepEqual([preview.base, preview.ours, preview.theirs, preview.result], ['', '', '', '']);
+  await assert.rejects(f.request({ kind: 'conflictSave', path: 'file.txt', content: 'bad', token: preview.token }), /choosing a version/);
+  for (const side of ['ours', 'theirs'] as const) {
+    await f.request({ kind: 'conflictSave', path: 'file.txt', side, token: (await f.status()).token });
+    assert.deepEqual(await readFile(path), side === 'ours' ? ours : theirs);
+  }
+});
+
+test('the conflict preview budget covers the workspace and all three versions together', async t => {
+  const f = await fixture(t); await conflictingBranches(f.root);
+  assert.throws(() => git(f.root, 'merge', 'incoming'));
+  const path = join(f.root, 'file.txt');
+  for (const size of [8 * 1024 * 1024 + 1, 8 * 1024 * 1024 - 8]) {
+    const text = Buffer.alloc(size, 65);
+    await writeFile(path, text);
+    const preview = (await f.request({ kind: 'conflictRead', path: 'file.txt' })).conflict!;
+    assert.equal(preview.previewTooLarge, true);
+    assert.equal(preview.result, '');
+    await assert.rejects(f.request({ kind: 'conflictSave', path: 'file.txt', content: 'bad', token: preview.token }), /choosing a version/);
+    assert.ok((await readFile(path)).equals(text));
+  }
+  await f.request({ kind: 'conflictSave', path: 'file.txt', side: 'theirs', token: (await f.status()).token });
+  assert.equal(await readFile(path, 'utf8'), 'incoming\n');
+});
+
+test('a selected conflict stage above the preview limit is saved in full without staging it', async t => {
+  const f = await fixture(t);
+  const path = join(f.root, 'file.txt');
+  const large = Buffer.alloc(8 * 1024 * 1024 + 17, 66);
+  large[0] = 0;
+  git(f.root, 'checkout', '-b', 'incoming');
+  await writeFile(path, large); git(f.root, 'commit', '-am', 'large');
+  git(f.root, 'checkout', 'main');
+  await writeFile(path, 'current\n'); git(f.root, 'commit', '-am', 'current');
+  assert.throws(() => git(f.root, 'merge', 'incoming'));
+  const preview = (await f.request({ kind: 'conflictRead', path: 'file.txt' })).conflict!;
+  assert.equal(preview.previewTooLarge, true);
+  await writeFile(path, 'external edit\n');
+  await assert.rejects(f.request({ kind: 'conflictSave', path: 'file.txt', side: 'theirs', token: preview.token }), /changed/);
+  await assert.rejects(f.request({ kind: 'conflictSave', path: 'file.txt', side: 'theirs' } as GitRequest), /changed/);
+  assert.equal(await readFile(path, 'utf8'), 'external edit\n');
+  const refreshed = (await f.request({ kind: 'conflictRead', path: 'file.txt' })).conflict!;
+  await assert.rejects(f.request({ kind: 'conflictSave', path: 'file.txt', content: '', token: refreshed.token }), /choosing a version/);
+  assert.equal(await readFile(path, 'utf8'), 'external edit\n');
+  const saved = await f.request({ kind: 'conflictSave', path: 'file.txt', side: 'theirs', token: refreshed.token });
+  assert.ok((await readFile(path)).equals(large));
+  assert.deepEqual(saved.status!.files.map(row => [row.path, row.conflict]), [['file.txt', true]]);
+});
+
 test('stash preserves untracked option and apply retains stash until explicit drop', async t => {
   const f = await fixture(t);
   await writeFile(join(f.root, 'file.txt'), 'stashed\n');

@@ -107,3 +107,32 @@ test('negative: a Node builtin is reported even if the manifest names it', () =>
     repo.cleanup();
   }
 });
+
+
+test('the remote route cannot pull in the desktop locale module or complete dictionaries', () => {
+  const graph = collectImportGraph({ entries, webRoot, followDynamicImports: false });
+  assert.deepEqual([...graph.files].filter(name => name.includes('/renderer/i18n/locale.') || name.includes('/resources/translations/')), []);
+  assert.ok([...graph.files].some(name => name.endsWith('/tool-groups.generated.ts')));
+});
+
+test('friend chat excludes the QR generator until the personal card opens', () => {
+  const entry = path.resolve(webRoot, '../../packages/teams/FriendsMain.tsx');
+  const graph = collectImportGraph({ entries: [entry], webRoot, followDynamicImports: false });
+  assert.equal(graph.bare.some(item => item.pkg === 'qrcode-generator'), false);
+  const card = collectImportGraph({ entries: [path.resolve(webRoot, '../../packages/teams/MyFriendCard.tsx')], webRoot });
+  assert.ok(card.bare.some(item => item.pkg === 'qrcode-generator'));
+});
+
+test('inbox and service sign-in shells defer workspace code until authenticated', () => {
+  for (const [page, body] of [['InboxPage', 'SignedInInbox'], ['ServicesPage', 'SignedInServices']]) {
+    const entries = [path.resolve(webRoot, 'src/pages', page + '.tsx')];
+    const shell = collectImportGraph({ entries, webRoot, followDynamicImports: false });
+    assert.equal(shell.bare.some(item => item.specifier === 'firebase/firestore'), false, page);
+    assert.deepEqual([...shell.files].filter(name => /\/(inbox\/controller\.ts|HostedServices\.tsx|SignedIn(Inbox|Services)\.tsx)$/u.test(name)), []);
+    const auth = collectImportGraph({ entries, webRoot });
+    assert.ok([...auth.files].some(name => name.endsWith('/' + body + '.tsx')));
+    assert.ok([...auth.files].some(name => name.endsWith('/inbox/controller.ts')));
+    if (page === 'InboxPage') assert.ok(auth.bare.some(item => item.specifier === 'firebase/firestore'));
+    else assert.ok([...auth.files].some(name => name.endsWith('/HostedServices.tsx')));
+  }
+});

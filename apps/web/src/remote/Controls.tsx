@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { PermissionMenuChoice } from '../../../../packages/chat-ui/PermissionMenuChoice';
 import type { ConversationControlsDto, PermissionModeId, ReasoningSelectionDto } from '@lingxi/bridge-client';
@@ -176,6 +176,26 @@ export function Controls({ locale, client, controller, controls, disabled }: Con
     };
   }, [open, submenu, query, disabled, controls === undefined]);
 
+  const reference = controls?.qualified_model;
+  const details = useMemo(() => new Map(models?.details?.map(detail => [detail.reference, detail])), [models]);
+  const modelLabel = (reference: string) => displayText(details.get(reference)?.display_name || reference, 80);
+  const needle = query.trim().toLocaleLowerCase();
+  const showModels = open === 'model' && submenu === 'models' && !!controls;
+  const groups = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    if (!showModels) return groups;
+    const current = reference;
+    for (const reference of new Set([...(models?.models ?? []), ...(current ? [current] : [])])) {
+      const provider = details.get(reference)?.provider_label || (reference.includes('/') ? reference.split('/')[0] : t(locale, 'otherModels'));
+      if (needle && ![reference, modelLabel(reference), provider].some(text => text.toLocaleLowerCase().includes(needle))) continue;
+      const group = displayText(provider, 60);
+      const entries = groups.get(group);
+      if (entries) entries.push(reference);
+      else groups.set(group, [reference]);
+    }
+    return groups;
+  }, [showModels, models, details, reference, needle, locale]);
+
   if (controls === undefined) return null;
 
   const apply = (action: Promise<void>): void => {
@@ -223,19 +243,6 @@ export function Controls({ locale, client, controller, controls, disabled }: Con
   const current = controls.qualified_model;
   const currentMode = permissionMode(controls.permission.requested);
   const modes = selectablePermissionModes(controls);
-  const details = new Map(models?.details?.map(detail => [detail.reference, detail]));
-  const modelLabel = (reference: string) => displayText(details.get(reference)?.display_name || reference, 80);
-  const groups = new Map<string, string[]>();
-  const needle = query.trim().toLocaleLowerCase();
-  for (const reference of new Set([...(models?.models ?? []), ...(current ? [current] : [])])) {
-    const provider = details.get(reference)?.provider_label || (reference.includes('/') ? reference.split('/')[0] : t(locale, 'otherModels'));
-    if (needle && ![reference, modelLabel(reference), provider].some(text => text.toLocaleLowerCase().includes(needle))) continue;
-    const group = displayText(provider, 60);
-    const entries = groups.get(group);
-    if (entries) entries.push(reference);
-    else groups.set(group, [reference]);
-  }
-
   const rootLabel = t(locale, open === 'permission' ? 'permissionMode' : 'modelSettings');
   const placement = geometry && modelPickerSubmenuPlacement(submenu === 'models' ? MODEL_LIST_WIDTH : EFFORT_LIST_WIDTH,
     { anchorRight: geometry.right, boundaryLeft: geometry.boundaryLeft });

@@ -5,6 +5,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShellToolCardStateTest {
+    @Test fun longOutputAliasesAndMalformedCompatibility() {
+        val output = "result\\n".repeat(5000)
+        val nested = shellFinished("long", """{"error":"outer","data":{"stdout":"$output","interrupted":true,"code":9,"elapsed_ms":41}}""", false)
+        assertEquals("result\n".repeat(5000), nested.stdout)
+        assertEquals("outer", nested.stderr)
+        assertEquals(ShellToolStatus.Cancelled, nested.status)
+        assertEquals(41L, nested.elapsedMs)
+        assertEquals(9, nested.exitCode)
+        assertEquals("short", shellFinished("partial", """partial "stdout":"short" """, false).stdout)
+    }
+
     @Test
     fun startParsesCommandAndCwd() {
         val update = shellStarted(

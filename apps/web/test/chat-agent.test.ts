@@ -6,7 +6,8 @@ import { createElement } from 'react';
 import type { ChatEvent, ChatTurn, VaultProvider, VaultUpsert } from '../../../packages/llm-vault/contracts';
 import { protocolOfDesktopType, desktopTypeOfProtocol, isProviderId, isVaultBaseUrl } from '../../../packages/llm-vault/contracts';
 import baseUrls from '../../../packages/llm-vault/fixtures/base-urls.json' with { type: 'json' };
-import { AgentHost, useModelServices } from '../src/chat/agent/AgentPane';
+import { AgentHost } from '../src/chat/agent/AgentPane';
+import { useModelServices } from '../src/chat/agent/modelServices';
 import { createLlmClient, LlmError, type DatasetTurnRequest, type LlmClient } from '../src/chat/agent/client';
 import { contextOf, memoryHistory, titleOf, type AgentMessage } from '../src/chat/agent/history';
 import { PRESETS } from '../src/chat/agent/ProviderSettings';
@@ -410,4 +411,173 @@ test('model settings: saved services show where their key came from and never th
 test('contracts: clients refuse the base URLs the vault refuses, by the same table', () => {
   for (const ok of baseUrls.accept) assert.equal(isVaultBaseUrl(ok), true, ok);
   for (const bad of baseUrls.reject) assert.equal(isVaultBaseUrl(bad), false, bad);
+});
+
+test('provider requests bound token, transport, and JSON. A late token cannot start a write', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const phase of ['token', 'transport', 'body']) {
+    let release!: (token: string) => void, calls = 0;
+    const client = createLlmClient(async () => phase === 'token' ? new Promise<string>(resolve => { release = resolve; }) : 'token',
+      'https://unused.test', async () => {
+        calls++;
+        if (phase === 'transport') return new Promise<Response>(() => {});
+        return { ok: true, json: () => new Promise(() => {}) } as Response;
+      });
+    const pending = assert.rejects(client.deleteProvider('test', 1), { name: 'TimeoutError' });
+    await new Promise(resolve => setImmediate(resolve));
+    context.mock.timers.tick(20_001);
+    await pending;
+    if (phase === 'token') release('late');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, phase === 'token' ? 0 : 1);
+  }
+});
+
+test('provider reload ignores a previous generation and aborts on unmount', async () => {
+  const { client } = fakeClient([]);
+  const requests: { signal: AbortSignal; done(list: VaultProvider[]): void }[] = [];
+  client.listProviders = signal => new Promise(resolve => requests.push({ signal: signal!, done: resolve }));
+  let model!: ReturnType<typeof useModelServices>, root: any;
+  const Host = () => { model = useModelServices(client); return null; };
+  act(() => { root = create(createElement(Host)); });
+  act(() => model.load());
+  assert.equal(requests[0].signal.aborted, true);
+  requests[1].done([deepseek]); await flush();
+  requests[0].done([]); await flush();
+  assert.deepEqual(model.providers, { state: 'ready', list: [deepseek] });
+  act(() => root.unmount());
+  assert.equal(requests[1].signal.aborted, true);
+});
+
+test('provider write timeout refreshes the list once without resubmitting the key', async () => {
+  const { client } = fakeClient([]);
+  let writes = 0, reads = 0;
+  client.listProviders = async () => ++reads === 1 ? [] : [deepseek];
+  client.upsertProvider = async () => { writes++; throw new DOMException('Timed out', 'TimeoutError'); };
+  const { root } = mount(client, { kind: 'providers' });
+  await flush();
+  act(() => root.root.find((n: any) => n.type === 'button' && /^DeepSeek/u.test(n.props['aria-label'] ?? '')).props.onClick());
+  act(() => root.root.findByProps({ type: 'password' }).props.onChange({ target: { value: 'fixture-value' } }));
+  act(() => root.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  await flush();
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+  assert.match(textOf(root.toJSON()), /timed out/u);
+  assert.equal(button(root, 'Check').props.disabled, false);
+  act(() => root.unmount());
+});
+
+test('a long agent thread pages older rows and only the live answer updates between frames', async () => {
+  let chunk!: (event: ChatEvent) => void;
+  const { client } = fakeClient([deepseek], (_turn, onEvent, signal) => new Promise((_, reject) => {
+    chunk = onEvent;
+    signal?.addEventListener('abort', () => reject(signal.reason));
+  }));
+  const history = memoryHistory();
+  await history.put({ id: 'long', uid: 'alice', title: 'Chat', createdAt: 1, updatedAt: 1,
+    messages: Array.from({ length: 1000 }, (_, i) => ({ id: String(i), at: i, role: i % 2 ? 'assistant' : 'user', content: 'text-' + i })) });
+  const { root } = mount(client, { kind: 'agent', id: 'long' }, history);
+  await flush();
+  const rows = () => root.root.findByProps({ className: 'agent-transcript' }).findAllByType('li');
+  assert.equal(rows().length, 60);
+  act(() => button(root, 'Show earlier messages').props.onClick());
+  assert.equal(rows().length, 120);
+  type(root, 'next');
+  act(() => button(root, 'Send').props.onClick());
+  await flush();
+  const prior = rows()[0].props;
+  for (const text of ['hello', ' again']) act(() => chunk({ type: 'delta', text }));
+  assert.equal(rows()[0].props, prior, 'unchanged historical elements were not recreated');
+  assert.match(textOf(root.toJSON()), /hello again/u);
+  act(() => button(root, 'Stop').props.onClick()); await flush();
+  const saved = await history.get('alice', 'long');
+  assert.equal(saved?.messages.length, 1002);
+  assert.equal(saved?.messages.at(-1)?.content, 'hello again');
+  assert.equal(saved?.messages.at(-1)?.stopped, true);
+  act(() => root.unmount());
+});
+
+test('model services wait for first Agent use, survive pane switches and cancel on account change', async () => {
+  const { client } = fakeClient([]);
+  const signals: AbortSignal[] = [];
+  client.listProviders = async signal => { signals.push(signal!); return [deepseek]; };
+  let model!: ReturnType<typeof useModelServices>, root: any;
+  const Host = ({ enabled }: { enabled: boolean }) => { model = useModelServices(client, enabled); return null; };
+  const render = (enabled: boolean, key = 'alice') => createElement(Host, { enabled, key });
+  act(() => { root = create(render(false)); });
+  assert.equal(signals.length, 0);
+  act(() => root.update(render(true)));
+  await flush();
+  act(() => root.update(render(false)));
+  act(() => root.update(render(true)));
+  assert.equal(signals.length, 1);
+  assert.deepEqual(model.providers, { state: 'ready', list: [deepseek] });
+  act(() => root.update(render(false, 'bob')));
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals.length, 1);
+  act(() => root.update(render(true, 'bob')));
+  await flush();
+  assert.equal(signals.length, 2);
+  act(() => root.unmount());
+});
+
+
+test('failed final writes keep the latest answer under the right account and retry after switching chats', async () => {
+  const store = memoryHistory(), { client } = fakeClient([deepseek]);
+  let full = true;
+  const history = { ...store, persistent: true, async put(chat: Parameters<typeof store.put>[0]) {
+    if (full && chat.messages.at(-1)?.content) throw new DOMException('full', 'QuotaExceededError');
+    return store.put(chat);
+  } };
+  const { root, opened, rerender } = mount(client, { kind: 'home' }, history);
+  await flush();
+  type(root, 'Question');
+  act(() => button(root, 'Send').props.onClick());
+  await flush();
+  const target = opened[0]![0] as { kind: 'agent'; id: string };
+  assert.equal((await store.get('alice', target.id))?.messages.at(-1)?.content, '');
+  assert.match(textOf(root.toJSON()), /Retry save/);
+  rerender({ kind: 'home' });
+  await flush();
+  rerender(target);
+  await flush();
+  assert.match(textOf(root.toJSON()), /Hello/);
+  assert.equal(await store.get('bob', target.id), undefined);
+  full = false;
+  act(() => button(root, 'Retry save').props.onClick());
+  await flush();
+  assert.doesNotMatch(textOf(root.toJSON()), /Retry save/);
+  assert.equal((await store.get('alice', target.id))?.messages.at(-1)?.content, 'Hello **there**');
+  act(() => root.unmount());
+});
+
+test('a failed deletion stays on the chat and permits more writes before a successful retry', async () => {
+  const store = memoryHistory(), { client } = fakeClient([deepseek]);
+  let abort = true;
+  const history = { ...store, async remove(uid: string, id: string) {
+    if (abort) throw new DOMException('abort', 'AbortError');
+    await store.remove(uid, id);
+  } };
+  const { root, opened, rerender } = mount(client, { kind: 'home' }, history);
+  await flush();
+  type(root, 'First');
+  act(() => button(root, 'Send').props.onClick());
+  await flush();
+  const target = opened[0]![0] as { kind: 'agent'; id: string };
+  rerender(target);
+  await flush();
+  act(() => button(root, 'Delete this chat').props.onClick());
+  await flush();
+  assert.equal(opened.length, 1);
+  assert.match(textOf(root.toJSON()), /Retry delete/);
+  type(root, 'Second');
+  act(() => button(root, 'Send').props.onClick());
+  await flush();
+  assert.equal((await store.get('alice', target.id))?.messages.length, 4);
+  abort = false;
+  act(() => button(root, 'Retry delete').props.onClick());
+  await flush();
+  assert.deepEqual(opened.at(-1), [{ kind: 'home' }, true]);
+  assert.equal(await store.get('alice', target.id), undefined);
+  act(() => root.unmount());
 });

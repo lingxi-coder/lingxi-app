@@ -64,3 +64,21 @@ test('unsubscribed windows receive no terminal data and closing clears queued ti
   assert.equal(delivery.has('a'), false);
   delivery.dispose();
 });
+
+test('restoring just one terminal drops covered bytes but keeps later bytes and other tabs', async () => {
+  const events: TerminalEvent[] = [];
+  const delivery = new TerminalDelivery(event => events.push(event));
+  try {
+    delivery.watch(snapshot());
+    delivery.watch({ ...snapshot(), id: 'b' });
+    delivery.push({ kind: 'output', terminalId: 'a', sequence: 1, data: 'already in snapshot' });
+    delivery.push({ kind: 'output', terminalId: 'b', sequence: 1, data: 'other' });
+    delivery.restore(snapshot(1, 'already in snapshot'));
+    delivery.push({ kind: 'output', terminalId: 'a', sequence: 2, data: 'later' });
+    await delay(50);
+    assert.deepEqual(events.map(e => e.kind === 'output' ? e.data : e.kind).sort(), ['later', 'other']);
+    delivery.push({ kind: 'closed', terminalId: 'a' });
+    assert.equal(delivery.has('a'), false);
+    assert.equal(delivery.has('b'), true);
+  } finally { delivery.dispose(); }
+});

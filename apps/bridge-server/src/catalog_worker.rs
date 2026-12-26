@@ -52,6 +52,45 @@ struct ResponseHeader {
     kind: &'static str,
 }
 
+fn encode_activity_preview(
+    messages: Vec<session::jsonl::activity::PreviewMessage>,
+    string_blocks: bool,
+) -> Result<String, String> {
+    #[derive(Serialize)]
+    #[serde(untagged)]
+    enum Block {
+        Text(String),
+        Units(Vec<u16>),
+    }
+    #[derive(Serialize)]
+    struct Row {
+        uuid: String,
+        at: i64,
+        blocks: Vec<Block>,
+    }
+    let rows = messages
+        .into_iter()
+        .map(|message| Row {
+            uuid: message.uuid,
+            at: message.at,
+            blocks: message
+                .blocks
+                .into_iter()
+                .map(|units| {
+                    if string_blocks {
+                        if let Ok(text) = String::from_utf16(&units) {
+                            return Block::Text(text);
+                        }
+                    }
+                    // Never substitute U+FFFD for a lone surrogate.
+                    Block::Units(units)
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&rows).map_err(|error| error.to_string())
+}
+
 struct Adapter {
     cwd: PathBuf,
     home: PathBuf,
@@ -298,8 +337,7 @@ impl CatalogWorker {
                     let asset = super::history_image::read(source, operation)?;
                     return serde_json::to_string(&asset).map_err(|error| error.to_string());
                 }
-                let body =
-                    serde_json::to_string(&source.read(id)?).map_err(|error| error.to_string())?;
+                let body = source.read(id)?.json;
                 if body.len() > super::history_page::MAX_PREVIEW_BYTES {
                     return Err("History preview exceeds the output limit".into());
                 }
@@ -328,9 +366,10 @@ impl CatalogWorker {
             return tokio::task::spawn_blocking(move || {
                 if let Some(cursor) = activity_preview {
                     let messages = session::jsonl::activity::preview(&source, cursor).map_err(|e| e.to_string())?;
-                    return serde_json::to_string(&messages.into_iter().map(|message| {
-                        serde_json::json!({"uuid": message.uuid, "at": message.at, "blocks": message.blocks})
-                    }).collect::<Vec<_>>()).map_err(|e| e.to_string());
+                    // Older v2 clients only accept arrays. Older workers reject
+                    // unknown request fields, so opt in at process launch.
+                    let strings = std::env::var("LINGXI_CATALOG_STRING_PREVIEWS").as_deref() == Ok("1");
+                    return encode_activity_preview(messages, strings);
                 }
                 let page = session::jsonl::activity::page(&source, activity_after.unwrap_or_default())
                     .map_err(|e| e.to_string())?;
@@ -350,12 +389,12 @@ impl CatalogWorker {
                 .and_then(|id| uuid::Uuid::parse_str(id).ok())
                 .ok_or("Invalid history session")?;
             let limit = request.history_limit;
-            let page = tokio::task::spawn_blocking(move || {
+            let output = tokio::task::spawn_blocking(move || {
                 super::history_page::read_limited(&source, session_id, cursor, limit)
+                    .map(|page| page.json)
             })
             .await
             .map_err(|error| error.to_string())??;
-            let output = serde_json::to_string(&page).map_err(|error| error.to_string())?;
             if output.len() > MAX_OUTPUT_BYTES {
                 return Err("History page exceeds the output limit".into());
             }
@@ -400,8 +439,8 @@ impl CatalogWorker {
                         source
                             .read(uuid)
                             .ok()
-                            .filter(|page| !page.messages.is_empty())
-                            .and_then(|page| serde_json::to_string(&page).ok())
+                            .filter(|page| page.has_messages)
+                            .map(|page| page.json)
                             .filter(|page| page.len() <= super::history_page::MAX_PREVIEW_BYTES)
                     })
                     .await
@@ -618,6 +657,29 @@ mod tests {
                 .is_err());
             assert!(output.is_empty());
         }
+    }
+
+    #[test]
+    fn activity_preview_preserves_lone_surrogates_and_legacy_clients() {
+        let text = "Hello 世界😀";
+        let units = text.encode_utf16().collect::<Vec<_>>();
+        let encode = |compact| {
+            let message = session::jsonl::activity::PreviewMessage {
+                uuid: "example".into(),
+                at: 123,
+                blocks: vec![units.clone(), vec![65, 0xd800, 66]],
+            };
+            let body = encode_activity_preview(vec![message], compact).unwrap();
+            serde_json::from_str::<serde_json::Value>(&body).unwrap()
+        };
+        assert_eq!(
+            encode(true)[0]["blocks"],
+            serde_json::json!([text, [65, 0xd800, 66]])
+        );
+        assert_eq!(
+            encode(false)[0]["blocks"],
+            serde_json::json!([units, [65, 0xd800, 66]])
+        );
     }
 
     #[tokio::test]

@@ -10,6 +10,8 @@ interface PendingGrant extends RemoteRun { owner: RemoteOwner; revoked: boolean 
 export interface RemoteGatewayAdapter {
   current(run: RemoteRun): Promise<boolean>;
   resource(run: RemoteRun, request: Request): Promise<Response>;
+  /** GET/HEAD only, dispatched synchronously after authorization without a body read. */
+  authorizedRead?(run: RemoteRun, request: Request): Promise<Response>;
   invoke(run: RemoteRun, method: string, args: Record<string, unknown>, signal: AbortSignal, sessionId: string, owner: RemoteOwner): Promise<unknown>;
   /** Capture a trusted synchronous check to run immediately before writing the response. */
   invokeGuard(run: RemoteRun, method: string): () => boolean;
@@ -286,7 +288,9 @@ export class LocalAppRemoteGateway {
         const request = new Request(session.origin + path, { method: req.method, headers, signal: requestSignal, ...(body ? { body, duplex: 'half' } : {}) } as RequestInit);
         response = path === '/__lingxi_remote_rtc' && this.adapter.rtc
           ? await this.adapter.rtc(session, request, session.sessionId, session.controller.signal)
-          : await this.adapter.resource(session, request);
+          : !hasBody && this.adapter.authorizedRead
+            ? await this.adapter.authorizedRead(session, request)
+            : await this.adapter.resource(session, request);
       } finally {
         if (bufferedControl) { requestSignal.removeEventListener('abort', bufferedControl.release); bufferedControl.release(); }
       }

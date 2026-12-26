@@ -478,7 +478,7 @@ export function gatewayFixture(options: {
     ...(options.botFolders ? { botFolders: options.botFolders } : {}),
     files: options.files,
     commands,
-    titleOf: async (ref) => titles.get(ref.sessionId),
+    sessionInfo: async (ref) => ({ title: titles.get(ref.sessionId) }),
     modelOf: () => 'saved-model',
     clock,
     diagnostics: (_level, message) => diagnostics.push(message),

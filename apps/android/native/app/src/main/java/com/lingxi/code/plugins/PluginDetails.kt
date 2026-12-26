@@ -52,6 +52,18 @@ object PluginDetailsReader {
         author(readJson(File(pluginDir, "$MANIFEST_DIR/plugin.json")) ?: JSONObject())
             ?: marketplaceDir?.let(::marketplaceOwner)
 
+    /** Owned by one catalog load, so a missing owner is cached only until refresh. */
+    internal class VendorLookup {
+        private val owners = mutableMapOf<File, String?>()
+
+        fun vendor(pluginDir: File, marketplaceDir: File?): String? {
+            PluginDetailsReader.vendor(pluginDir)?.let { return it }
+            val market = marketplaceDir ?: return null
+            if (market !in owners) owners[market] = marketplaceOwner(market)
+            return owners[market]
+        }
+    }
+
     private const val MANIFEST_DIR = ".lingxi-plugin"
 
     /** Frontmatter only ever sits at the top; a long body is never read. */

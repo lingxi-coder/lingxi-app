@@ -7,10 +7,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConnectRepositoryTest {
+    @Test fun editorRetainsDraftOnlyWithinItsOwnerAndUntilDismissal() {
+        val model = ConnectEditorModel()
+        model.open("A", null)
+        val first = checkNotNull(model.sheet)
+        first.selected = catalog.single { it.id == "matrix" }
+        first.draft = mapOf("ACCESS_TOKEN" to "fixture")
+        model.bindOwner("A")
+        assertSame(first, model.sheet)
+        assertEquals("fixture", model.sheet?.draft?.get("ACCESS_TOKEN"))
+        model.bindOwner("B")
+        assertNull(model.sheet)
+        assertTrue(first.draft.isEmpty())
+        model.open("B", first.selected)
+        val second = checkNotNull(model.sheet)
+        model.close(first)
+        assertSame(second, model.sheet)
+        model.close(second)
+        assertNull(model.sheet)
+    }
+
+    @Test fun hintStopsRequestingASecretWhenAReplacementHasBeenTyped() {
+        val fields = mapOf("SERVER" to "https://one.example")
+        val saved = ConnectRecord(fields, setOf("ACCESS_TOKEN"))
+        val changed = mapOf("SERVER" to "https://two.example")
+        assertEquals(com.lingxi.code.R.string.connect_new_server, savedSecretHint("ACCESS_TOKEN", saved, changed))
+        assertNull(savedSecretHint("ACCESS_TOKEN", saved, changed + ("ACCESS_TOKEN" to "fixture")))
+        assertEquals(com.lingxi.code.R.string.connect_saved, savedSecretHint("ACCESS_TOKEN", saved, fields))
+    }
+
     private val catalog = connectChannels(checkNotNull(javaClass.getResourceAsStream("/channels.json"))
         .bufferedReader().use { it.readText() })
 
     @Test fun catalogAndFieldValidation() {
+        for (channel in listOf("feishu", "lark")) {
+            assertTrue(connectValueValid("APP_ID", "cli_0123456789abcdef", channel))
+            assertFalse(connectValueValid("APP_ID", "cli_bad", channel))
+        }
         assertEquals(17, catalog.map { it.id }.distinct().size)
         assertEquals(listOf("PORT"), catalog.single { it.id == "fakechat" }.fields)
         assertFalse(connectValueValid("PORT", "65536"))

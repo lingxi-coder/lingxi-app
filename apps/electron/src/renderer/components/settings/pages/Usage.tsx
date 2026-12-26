@@ -1,5 +1,5 @@
-import { DailyUsageChart } from './DailyUsageChart';
-import { useCallback, useState, useEffect, type CSSProperties } from 'react';
+import { DailyUsageChart, type ChartPreferences } from './DailyUsageChart';
+import { useCallback, useRef, useState, useEffect, type CSSProperties } from 'react';
 import '../../../../../../../packages/usage/usage.css';
 import { UsageDashboard, UsageLoading } from '../../../../../../../packages/usage/UsageDashboard';
 import { useAccountState } from '../../../bridge/useAccountState';
@@ -14,32 +14,42 @@ import { tr } from '../../../i18n/locale';
 import { providerCopy } from '../../../../../../../packages/usage/providerCopy';
 import { usageCopy } from '../../../../../../../packages/usage/strings';
 
-function SessionKeys({ bridge }: Pick<PageContentProps, 'bridge'>) {
+type UsagePreferences = { selection: string; chart?: ChartPreferences };
+
+function SessionKeys({ bridge, preferences }: Pick<PageContentProps, 'bridge'> & { preferences: UsagePreferences }) {
   const { locale } = useI18n();
   const t = usageCopy(locale);
   const api = bridge.providerAccounts;
   const [fallback, setFallback] = useState<ProviderAccountSnapshot>();
   const snapshot = bridge.bootstrap?.providerAccountSnapshot ?? fallback;
   const [route, setRoute] = useState<ProviderAccountRouting>();
-  const [selection, setSelection] = useState('');
+  const [selection, setSelection] = useState(preferences.selection);
+  const [routing, setRouting] = useState(!!api?.routing && !selection);
   const [failed, setFailed] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
-    if (!api) return;
+    if (!api) { setRouting(false); return; }
+    // Let a slow optional route hint fall back to the model's preferred account.
+    const fallback = setTimeout(() => setRouting(false), 1000);
     let current = true,
       received = false;
     const unsubscribe = api.onRouting?.((next) => {
+      if (!current) return;
       received = true;
+      clearTimeout(fallback);
       setRoute(next);
+      setRouting(false);
     });
     void api
       .routing?.()
       .then((next) => {
         if (current && !received) setRoute(next);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => { clearTimeout(fallback); if (current) setRouting(false); });
     return () => {
       current = false;
+      clearTimeout(fallback);
       unsubscribe?.();
     };
   }, [api]);
@@ -77,6 +87,7 @@ function SessionKeys({ bridge }: Pick<PageContentProps, 'bridge'>) {
     );
   if (!snapshot) return <UsageLoading label={t.loading} />;
   const keys = snapshot.accounts.filter((a) => a.authKind === 'api_key' && a.enabled);
+  if (routing && keys.length > 1) return <UsageLoading label={t.loading} />;
   const preferred = preferredUsageKey(
     keys,
     route,
@@ -110,7 +121,10 @@ function SessionKeys({ bridge }: Pick<PageContentProps, 'bridge'>) {
           <select
             aria-label={providerCopy(locale).api_key}
             value={key.accountId}
-            onChange={(e) => setSelection(e.target.value === preferred.accountId ? '' : e.target.value)}
+            onChange={(e) => {
+              preferences.selection = e.target.value === preferred.accountId ? '' : e.target.value;
+              setSelection(preferences.selection);
+            }}
           >
             {keys.map((a) => (
               <option key={a.accountId} value={a.accountId}>
@@ -131,6 +145,7 @@ function SessionKeys({ bridge }: Pick<PageContentProps, 'bridge'>) {
         key={JSON.stringify([snapshot.storeScope, key.accountId, key.identityGeneration])}
         locale={locale}
         account={{ scope: snapshot.storeScope, id: key.accountId, generation: key.identityGeneration }}
+        preferences={preferences}
         read={api?.dailyUsage}
         subscribe={api?.onDailyUsageChanged}
       />
@@ -149,9 +164,15 @@ function SessionKeys({ bridge }: Pick<PageContentProps, 'bridge'>) {
 }
 
 export function Usage({ bridge }: PageContentProps) {
+  const uid = useAccountState().state?.user?.uid;
+  return <UsageWorkspace key={uid ?? ''} uid={uid} bridge={bridge} />;
+}
+
+function UsageWorkspace({ bridge, uid }: Pick<PageContentProps, 'bridge'> & { uid?: string }) {
   const { locale } = useI18n(),
     theme = useT();
-  const uid = useAccountState().state?.user?.uid;
+  // Retain display choices across tab changes, never a report or a live subscription.
+  const preferences = useRef<UsagePreferences>({ selection: '' });
   const read = bridge.providerAccounts?.usage,
     sync = bridge.providerAccounts?.syncUsage;
   const load = useCallback(async () => {
@@ -171,8 +192,7 @@ export function Usage({ bridge }: PageContentProps) {
   return (
     <div style={style}>
       <UsageDashboard
-        key={uid ?? ''}
-        sessionKeys={<SessionKeys bridge={bridge} />}
+        sessionKeys={<SessionKeys bridge={bridge} preferences={preferences.current} />}
         source="desktop"
         locale={locale}
         load={load}

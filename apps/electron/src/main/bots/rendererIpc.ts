@@ -347,9 +347,9 @@ export class BotsUi {
     const present = async (record: BotRecord): Promise<BotUi> => botUi(record, await service.lastActivityAt(record.bot_id));
     const handlers: Record<string, BotsIpcHandler> = {
       [CH_BOTS_MARKET]: request => { if (!this.deps.market) throw new Error('Bot market unavailable'); return this.deps.market.handle(request); },
-      [CH_BOTS_LIST]: async (): Promise<BotUi[]> => Promise.all(service.list().map(present)),
-      [CH_BOTS_GET]: (id): Promise<BotUi> => present(service.get(botId(id))),
-      [CH_BOTS_CREATE]: (request): Promise<BotUi> => present(service.create(createRequest(request))),
+      [CH_BOTS_LIST]: async (): Promise<BotUi[]> => Promise.all((await service.listAfterRecovery()).map(present)),
+      [CH_BOTS_GET]: async (id): Promise<BotUi> => present(await service.getAfterRecovery(botId(id))),
+      [CH_BOTS_CREATE]: async (request): Promise<BotUi> => present(await service.commitCreation(() => service.create(createRequest(request)))),
       [CH_BOTS_UPDATE]: async (id, expectedRevision, patch): Promise<BotUi> => {
         const owner = botId(id);
         const expected = revision(expectedRevision);

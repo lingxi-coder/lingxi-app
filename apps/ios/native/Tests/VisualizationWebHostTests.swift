@@ -357,6 +357,30 @@ final class TeamVisualizationTransferTests: XCTestCase {
         XCTAssertEqual(completed, [1, 2, 0])
     }
 
+    func testNegotiatedBinaryUploadAndMixedDownload() async throws {
+        XCTAssertFalse(TeamVisualizationTransfer.acceptsBinary("application/json"))
+        XCTAssertTrue(TeamVisualizationTransfer.acceptsBinary("application/json, application/octet-stream"))
+        let (prepared, html) = try await package()
+        var parts = [Int: Data]()
+        try await TeamVisualizationTransfer.upload(prepared, plan: ["version": "v", "message": "m",
+            "missing": [0, 1, 2], "binaryParts": true]) { command in
+            let bytes = try XCTUnwrap(command["data"] as? Data)
+            let header = try TeamVisualizationTransfer.partLocator(command, teamID: "t", generation: 4, conversation: "c")
+            let locator = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(header.utf8)) as? [String: Any])
+            XCTAssertNil(locator["data"])
+            XCTAssertEqual(locator["conversationId"] as? String, "c")
+            parts[try XCTUnwrap(locator["index"] as? Int)] = bytes
+            return [:]
+        }
+        let result = try await TeamVisualizationTransfer.open { command in
+            guard let index = command["index"] as? Int else { return ["package": prepared.manifest, "state": [:]] }
+            let bytes = try XCTUnwrap(parts[index])
+            if index == 1 { return ["data": bytes.base64EncodedString()] }
+            return ["data": bytes]
+        }
+        XCTAssertEqual((result["bundle"] as? [String: Any])?["html"] as? String, html)
+    }
+
     func testUploadBodyKeepsDestinationAndBase64() async throws {
         let body = try await TeamVisualizationTransfer.uploadBody(teamID: "team", generation: 12,
             conversationID: "chat", message: "m", version: "v", index: 3, data: "//8=")

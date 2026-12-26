@@ -22,11 +22,11 @@ serde = { workspace = true, features = ["derive"] }
 thiserror = { workspace = true }
 tracing = { workspace = true }
 async-trait = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util"] }
 uuid = { version = "1", features = ["v4"] }
 dirs = "6"
 crossterm = { workspace = true, features = ["event-stream"] }
-rustix = { workspace = true, features = ["event"] }
+rustix = { workspace = true, features = ["event", "process"] }
 unicode-segmentation = "=1.12.0"
 unicode-normalization = "=0.1.25"
 

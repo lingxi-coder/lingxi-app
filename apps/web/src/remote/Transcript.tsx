@@ -1,5 +1,6 @@
 import { fileTypeIcon, transcriptRowUuids } from './reuse';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { useRemoteWindow } from './useRemoteWindow';
 import { createPortal } from 'react-dom';
 import type { SessionAgentSummaryDto, StructuredDiffDto } from '@lingxi/bridge-client';
 import { SessionThumbnail } from '../../../../packages/chat-ui/SessionThumbnail';
@@ -17,6 +18,8 @@ function FileTypeIcon({ path }: { path: string }) {
 type FetchImage = (ref: string, size?: 'thumbnail' | 'original', signal?: AbortSignal) => Promise<string>;
 
 interface TranscriptViewProps {
+  viewport?: RefObject<HTMLDivElement>;
+  following?: MutableRefObject<boolean>;
   locale: Locale;
   transcript: Transcript;
   running: boolean;
@@ -38,35 +41,77 @@ function originLabel(locale: Locale, meta: PromptMeta, thisDevice: string): stri
   return meta.deviceName ? t(locale, 'fromDevice', { name: meta.deviceName }) : t(locale, 'fromDevice', { name: '?' });
 }
 
-/** The conversation as rows: the reducer's items, grouped the way the desktop groups them. */
-export const TranscriptView = memo(function TranscriptView({ locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
-  const rows = useMemo(
-    () => {
-      const items = itemsWithExtras(transcript.conversation.items, transcript.extras, (extra) => describeExtra(locale, extra));
-      return placeTranscriptAgents(transcriptRows(items, running), items, transcript.agents ?? [],
-        transcript.agentAnchors ?? anchorTranscriptAgents(new Map(), items, transcript.agents ?? []));
-    },
-    [transcript, running, locale],
-  );
-  return (
-    <div className="rc-transcript">
-      {rows.map((row) => (
-        <Row key={row.id} locale={locale} row={row} transcript={transcript} deviceName={deviceName} fetchImage={fetchImage} />
-      ))}
+const untrimmed: ReadonlySet<string> = new Set();
+const Choices = createContext<Map<string, boolean> | null>(null);
+
+function useDisclosure(id: string, fallback: boolean) {
+  const choices = useContext(Choices);
+  const [choice, set] = useState(() => choices?.get(id));
+  return [choice ?? fallback, (open: boolean) => { choices?.set(id, open); set(open); }] as const;
+}
+
+function retainGroup(previous: AgentTranscriptRow | undefined, next: AgentTranscriptRow) {
+  if (previous?.type === 'tool-group' && next.type === 'tool-group'
+    && previous.tools.length === next.tools.length && next.tools.every((tool, i) => previous.tools[i] === tool)) return previous;
+  if (previous?.type === 'agents' && next.type === 'agents' && previous.agents.length === next.agents.length
+    && next.agents.every((agent, i) => previous.agents[i] === agent
+      && previous.launches.get(agent.agent_id) === next.launches.get(agent.agent_id))
+    && previous.sourceIds.length === next.sourceIds.length && next.sourceIds.every((id, i) => previous.sourceIds[i] === id)) return previous;
+  return next;
+}
+
+/** Structural changes rebuild placement. A token for the same open block
+ * only substitutes that block in the mounted slice, even with trailing agents. */
+export const TranscriptView = memo(function TranscriptView({ viewport, following, locale, transcript, running, deviceName, fetchImage }: TranscriptViewProps) {
+  const choices = useRef(new Map<string, boolean>());
+  const previous = useRef(new Map<string, AgentTranscriptRow>());
+  const structure = transcript.stream ?? transcript;
+  const rows = useMemo(() => {
+    const items = itemsWithExtras(transcript.conversation.items, transcript.extras, (extra) => describeExtra(locale, extra));
+    const placed = placeTranscriptAgents(transcriptRows(items, running), items, transcript.agents ?? [],
+      transcript.agentAnchors ?? anchorTranscriptAgents(new Map(), items, transcript.agents ?? []));
+    return placed.map(row => retainGroup(previous.current.get(row.id), row)).filter(row =>
+      row.type === 'narration' || row.type === 'agents' || row.type === 'tool-group' || row.type === 'thinking'
+      || row.type === 'command' || row.type === 'compaction' || (row.type === 'meta' && (row.dur || row.files?.length)));
+  }, [structure, running, locale, transcript.agents, transcript.agentAnchors, transcript.extras]);
+  useLayoutEffect(() => { previous.current = new Map(rows.map(row => [row.id, row])); }, [rows]);
+  const trimmedByGroup = useMemo(() => {
+    const groups = new Map<string, ReadonlySet<string>>();
+    if (transcript.truncatedTools.size) {
+      for (const row of rows) if (row.type === 'tool-group') {
+        const ids = row.tools.filter(tool => transcript.truncatedTools.has(tool.id)).map(tool => tool.id);
+        if (ids.length) groups.set(row.id, new Set(ids));
+      }
+    }
+    return groups;
+  }, [rows, transcript.truncatedTools]);
+  const live = transcript.stream && transcript.conversation.items[transcript.stream.index];
+  const { feed, start, end, before, after } = useRemoteWindow(rows, viewport, following);
+  return <Choices.Provider value={choices.current}>
+    <div className="rc-transcript" ref={feed} style={{ paddingBlockStart: before, paddingBlockEnd: after }}>
+      {rows.slice(start, end).map((base, index) => {
+        const row = live?.id === base.id && (live.type === 'narration' || live.type === 'thinking') ? live : base;
+        return <div key={row.id} data-remote-row={row.id} style={{ paddingTop: start + index === 0 ? 0 : row.type === 'narration' && row.role === 'user' ? 24 : 12 }}>
+          <Row locale={locale} row={row} meta={transcript.promptMeta.get(row.id)}
+            trimmed={trimmedByGroup.get(row.id)} deviceName={deviceName} fetchImage={fetchImage} />
+        </div>;
+      })}
     </div>
-  );
+  </Choices.Provider>;
 });
 
-function Row({ locale, row, transcript, deviceName, fetchImage }: { locale: Locale; row: AgentTranscriptRow; transcript: Transcript; deviceName: string; fetchImage: FetchImage }) {
+const Row = memo(function Row({ locale, row, meta, trimmed, deviceName, fetchImage }: {
+  locale: Locale; row: AgentTranscriptRow; meta?: PromptMeta; trimmed?: ReadonlySet<string>; deviceName: string; fetchImage: FetchImage;
+}) {
   switch (row.type) {
     case 'agents':
       return <AgentGroup locale={locale} agents={row.agents} launches={row.launches} />;
     case 'tool-group':
       return (
-        <ToolGroup fetchImage={fetchImage} locale={locale} tools={row.tools} trimmed={transcript.truncatedTools} />
+        <ToolGroup fetchImage={fetchImage} locale={locale} tools={row.tools} trimmed={trimmed ?? untrimmed} />
       );
     case 'narration':
-      return <Narration locale={locale} item={row} meta={transcript.promptMeta.get(row.id)} deviceName={deviceName} fetchImage={fetchImage} />;
+      return <Narration locale={locale} item={row} meta={meta} deviceName={deviceName} fetchImage={fetchImage} />;
     case 'thinking':
       return <p className="rc-thinking" role="status">{t(locale, 'thinking')}</p>;
     case 'meta':
@@ -88,7 +133,7 @@ function Row({ locale, row, transcript, deviceName, fetchImage }: { locale: Loca
     default:
       return null;
   }
-}
+});
 
 const compactionLabels = {
   running: 'compacting',
@@ -239,7 +284,8 @@ function ToolGlyph({ tool }: { tool: ToolRunItem }) {
 }
 
 function AgentGroup({ locale, agents, launches }: { locale: Locale; agents: readonly SessionAgentSummaryDto[]; launches: ReadonlyMap<string, ToolRunItem> }) {
-  const [open, setOpen] = useState(false);
+  const choices = useContext(Choices);
+  const [open, setOpen] = useDisclosure(`agents:${agents[0]!.agent_id}`, false);
   const status = (agent: SessionAgentSummaryDto): string => {
     if (['running', 'working'].includes(agent.status)) return t(locale, 'agentStarted');
     if (agent.report_delivery === 'withheld') return t(locale, 'agentWithheld');
@@ -257,7 +303,9 @@ function AgentGroup({ locale, agents, launches }: { locale: Locale; agents: read
     <img className="rc-avatar-dark" src={AGENT_AVATARS[agentAvatarIndex(agent.agent_id)].dark} width="18" height="18" alt="" />
     <img className="rc-avatar-light" src={AGENT_AVATARS[agentAvatarIndex(agent.agent_id)].light} width="18" height="18" alt="" />
   </picture>;
-  const member = (agent: SessionAgentSummaryDto) => <details className="rc-agent-member" key={agent.agent_id}>
+  const member = (agent: SessionAgentSummaryDto) => <details className="rc-agent-member" key={agent.agent_id}
+    open={choices?.get(`member:${agent.agent_id}`)}
+    onToggle={event => choices?.set(`member:${agent.agent_id}`, event.currentTarget.open)}>
     <summary>{avatar(agent)}<span className="rc-inline-label">{name(agent)}</span><span className={attention(agent) ? 'rc-danger' : 'rc-inline-state'}>{status(agent)}</span><span className="rc-inline-arrow" aria-hidden="true">›</span></summary>
     <p className="rc-note">{[agent.agent_type, launches.get(agent.agent_id)?.view.primary, agent.latest_activity !== 'SubagentHandback' && agent.latest_activity].filter(Boolean).join(' · ') || status(agent)}</p>
     {launches.get(agent.agent_id)?.result?.body ? <pre className="rc-code">{launches.get(agent.agent_id)!.result!.body}</pre> : null}
@@ -275,7 +323,7 @@ function AgentGroup({ locale, agents, launches }: { locale: Locale; agents: read
 }
 
 function ToolGroup({ locale, tools, trimmed, fetchImage }: { fetchImage: FetchImage; locale: Locale; tools: ToolRunItem[]; trimmed: ReadonlySet<string> }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useDisclosure(`group:${tools[0]!.id}`, false);
   if (tools.length === 1) return <ToolCard fetchImage={fetchImage} locale={locale} tool={tools[0]!} trimmed={trimmed.has(tools[0]!.id)} />;
   const workflow = tools.every(isTaskWorkflowTool);
   const first = tools[0]!;
@@ -283,7 +331,7 @@ function ToolGroup({ locale, tools, trimmed, fetchImage }: { fetchImage: FetchIm
   const failed = tools.every(tool => tool.status === 'error');
   const label = toolGroupSummary(tools, key => toolSummaryText(locale, key));
   return <div className="rc-tools">
-    <button className="rc-inline-row" type="button" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+    <button className="rc-inline-row" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
       <ToolGlyph tool={workflow ? { ...first, tool: 'TaskList' } : first} />
       <span className="rc-inline-label" title={label}>{label}</span>{' '}
       <span className="rc-inline-state rc-tool-group-status" role="status">{running ? t(locale, 'toolRunning') : failed ? t(locale, 'toolFailed') : ''}</span>
@@ -314,8 +362,7 @@ function toolLabel(locale: Locale, tool: ToolRunItem): string {
 
 function ToolCard({ locale, tool, trimmed, fetchImage }: { fetchImage: FetchImage; locale: Locale; tool: ToolRunItem; trimmed: boolean }) {
   const images = toolImages(tool);
-  const [choice, setOpen] = useState<boolean>();
-  const open = choice ?? (images.length > 0);
+  const [open, setOpen] = useDisclosure(`tool:${tool.id}`, images.length > 0);
   const body = images.length > 0 || toolHasBody(tool);
   const notice = toolTruncationNotice(tool);
   const label = images.length === 1 ? t(locale, 'viewedImage')

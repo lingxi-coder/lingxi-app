@@ -368,6 +368,30 @@ scenario('Stop sharing asks first, names the Bot and can be cancelled; confirmin
   await page.click(page.button('Stop sharing')); await page.click(inDialog('Stop sharing'));
   const command = pauses()[0]; assert.equal(command?.action, 'pauseSharedBot'); if (command?.action === 'pauseSharedBot') assert.deepEqual(command.payload, { sharedBotId: 'assistant-fixture', expectedRevision: 1 }); assert.doesNotMatch(page.text(), /Settle request|Send answer/);
 });
+scenario('usage formatters are shared across task cards and separated by locale and currency', async context => {
+  const original = Intl.NumberFormat;
+  let created = 0;
+  context.after(() => { Intl.NumberFormat = original; });
+  Intl.NumberFormat = new Proxy(original, { construct(target, args) {
+    created++;
+    return Reflect.construct(target, args);
+  } });
+  const usage = { status: 'complete' as const, inputTokens: 1000, outputTokens: 200, costMicros: 1250000 };
+  usageText(undefined, 'en-CA');
+  assert.equal(created, 0);
+  for (let i = 0; i < 20; i++) {
+    assert.match(usageText({ ...usage, currency: i % 2 ? 'CAD' : ' cad ' }, 'en-CA'), /1\.2K tokens · \$1\.25/);
+  }
+  assert.equal(created, 2);
+  assert.match(usageText({ ...usage, currency: 'EUR' }, 'en-CA'), /€1\.25/);
+  assert.equal(created, 3);
+  assert.match(usageText({ ...usage, currency: 'invalid' }, 'en-CA'), /1\.25 INVALID$/);
+  assert.match(usageText(usage, 'en-CA'), /1\.25 currency unknown$/);
+  assert.equal(created, 4);
+  usageText({ ...usage, currency: 'CAD' }, 'fr-CA');
+  assert.equal(created, 6);
+});
+
 scenario('Usage reads like the phones say it: the total of the tokens in the compact number of the language, then the cost, and nothing is invented', async () => {
   const done = (usage: Record<string, unknown>) => ({ status: 'complete', inputTokens: 1, outputTokens: 1, ...usage }) as never;
   const english = (usage: unknown) => usageText(usage as never, 'en'), chinese = (usage: unknown) => usageText(usage as never, 'zh-Hans');
@@ -863,6 +887,13 @@ scenario('A task whose outside action is unconfirmed says so; only the maintaine
   };
   const maintainer = await openChat(context, () => unchecked('bob'), answer, 'alice');
   assert.match(maintainer.page.text(), /Needs checking/); assert.match(maintainer.page.text(), /Check it and confirm the result/); assert.equal(maintainer.buttons('Cancel').length, 0);
+  const original = Intl.DateTimeFormat;
+  let dates = 0;
+  context.after(() => { Intl.DateTimeFormat = original; });
+  Intl.DateTimeFormat = new Proxy(original, { construct(target, args) {
+    if (args[1]?.dateStyle === 'medium' && args[1]?.timeStyle === 'short') dates++;
+    return Reflect.construct(target, args);
+  } });
   await maintainer.page.click(maintainer.page.button('Review actions'));
   assert.match(maintainer.page.text(), /email\.send · Result unknown/); assert.match(maintainer.page.text(), /shared_list\.add · Happened/);
   assert.equal(maintainer.buttons('It happened').length, 1, 'only the unconfirmed action is decided');
@@ -871,6 +902,7 @@ scenario('A task whose outside action is unconfirmed says so; only the maintaine
   await maintainer.page.click(maintainer.page.button('It did not happen'));
   assert.deepEqual(maintainer.sent.flatMap(c => c.action === 'resolveOperation' ? [c.payload] : []).at(-1), { taskId: 'task-test', operationId: 'b'.repeat(64), resolution: 'failed' });
   assert.match(maintainer.page.text(), /email\.send · Did not happen/); assert.match(maintainer.page.text(), /confirmed by Alice/); assert.equal(maintainer.buttons('It happened').length, 0);
+  assert.equal(dates, 1, 'all actions and their updates share one formatter while the dialog is open');
   assert.ok(maintainer.sent.filter(c => c.action === 'listTasks').length > before, 'the task is fetched again');
   operations[1] = { ...operations[1]!, state: 'unknown' }; delete (operations[1] as Record<string, unknown>).resolvedBy;
   const requester = await openChat(context, () => unchecked('alice'), answer, 'owner');
@@ -1251,4 +1283,22 @@ scenario('ArrowUp skips visualization and decision records when choosing a messa
   ] });
   await chat.page.key(chat.box(), 'ArrowUp');
   assert.equal(chat.page.editorText(), 'Plan my trip');
+});
+
+scenario('typing in either shared-list form preserves the rows and history already mounted', async context => {
+  const list = await openList(context), { page } = list;
+  list.store.items = Array.from({ length: 500 }, (_, i) => ({ itemId: 'item_' + String(i).padStart(4, '0'), text: 'Entry ' + i, done: false }));
+  list.store.history = [{ dataRevision: 1, author: { kind: 'user', uid: 'alice', generation: 1 }, createdAt: 1,
+    changes: [{ op: 'add', itemId: 'item_0001', text: 'Entry 1' }] }];
+  await page.click(page.button('List: Groceries'));
+  await page.during(() => page.oneByClass('tw-list-history').props.onToggle({ currentTarget: { open: true } }));
+  const historyTime = () => page.oneByClass('tw-list-history').findByType('time').props;
+  const lastRow = () => page.oneByLabel('Edit “Entry 499”').props;
+  for (const edit of [false, true]) {
+    if (edit) await page.click(page.oneByLabel('Edit “Entry 0”'));
+    const time = historyTime(), row = lastRow();
+    await page.type(edit ? page.oneByLabel('Item text') : list.add.box(), 'new text');
+    assert.equal(historyTime(), time);
+    assert.equal(lastRow(), row);
+  }
 });

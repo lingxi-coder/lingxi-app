@@ -90,6 +90,8 @@ export class InboxController {
   private running?: Promise<void>;
   private batchTimer?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
+  private storageDelay = 1000;
+  private storageFailure?: string;
   private expiry?: ReturnType<typeof setTimeout>;
   private refreshTimer?: ReturnType<typeof setTimeout>;
   private stop?: () => void;
@@ -708,6 +710,10 @@ export class InboxController {
     this.set({ pending });
     await this.drain();
   }
+  private retryDrain(delay: number) {
+    clearTimeout(this.retry);
+    if (!this.closed) this.retry = setTimeout(() => void this.drain(), delay);
+  }
   private drain(): Promise<void> {
     if (this.running) {
       this.rerun = true;
@@ -717,8 +723,22 @@ export class InboxController {
       try {
         do {
           this.rerun = false;
-          try { await this.deliver(); }
-          catch (error) { this.set({ error: message(error) }); }
+          try {
+            await this.deliver();
+            this.storageDelay = 1000;
+            if (this.storageFailure && this.state.error === this.storageFailure) this.set({ error: '' });
+            this.storageFailure = undefined;
+          } catch (error) {
+            const reason = message(error);
+            this.set({ error: reason });
+            const transient = reason === 'INBOX_STORAGE_FAILED' ||
+              (error instanceof Error && ['AbortError', 'UnknownError', 'InvalidStateError', 'TimeoutError'].includes(error.name));
+            if (transient && !this.closed) {
+              this.storageFailure = reason;
+              this.retryDrain(this.storageDelay);
+              this.storageDelay = Math.min(60_000, this.storageDelay * 2);
+            }
+          }
         } while (this.rerun && !this.closed);
       } finally {
         this.running = undefined;
@@ -741,7 +761,7 @@ export class InboxController {
       }
       if (pending !== this.state.pending) this.set({ pending });
       if (!head) {
-        if (busyUntil !== undefined) this.retry = setTimeout(() => void this.drain(), Math.max(1, busyUntil - Date.now()));
+        if (busyUntil !== undefined) this.retryDrain(Math.max(1, busyUntil - Date.now()));
         break;
       }
       if ('key' in head.command) touched.add(head.command.key);
@@ -771,7 +791,9 @@ export class InboxController {
       } catch (error) {
         const reason = message(error);
         if (this.closed || ['INVALID_SESSION', 'SIGN_IN_REQUIRED', 'unauthenticated'].includes(reason)) {
-          await outbox.finish(uid, head, { action: 'release' });
+          // The lease expires even if storage is unavailable. Never replay an invalid session.
+          this.rerun = false;
+          await outbox.finish(uid, head, { action: 'release' }).catch(() => undefined);
           this.set({ items: [], hasMore: false, badge: 0, messageBadge: 0, error: reason });
           break;
         }
@@ -788,7 +810,7 @@ export class InboxController {
           !['INBOX_ITEM_MISSING', 'INVALID_INPUT', 'INVALID_READ_CURSOR',
             'MANUAL_REVISION_REQUIRED', 'MANUAL_REVISION_CONFLICT'].includes(reason)
         ) {
-          this.retry = setTimeout(() => void this.drain(), 5000);
+          this.retryDrain(5000);
           break;
         }
         // A revoked membership terminates only its rejected intent. Other frozen batch entries are idempotently retried separately.

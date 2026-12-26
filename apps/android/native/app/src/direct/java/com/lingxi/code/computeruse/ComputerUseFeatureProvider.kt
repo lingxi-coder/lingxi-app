@@ -29,6 +29,9 @@ import com.lingxi.code.voice.audio.DeviceAudioErrorKind
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,9 +88,6 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     private var emergencyStop: (() -> Unit)? = null
 
     @Volatile
-    private var auditStore: ComputerUseAuditStore? = null
-
-    @Volatile
     private var settingsStore: ComputerUseSettingsStore? = null
 
     @Volatile
@@ -102,10 +102,8 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     @Volatile
     private var stopping = false
 
-    private val audit: ComputerUseAuditStore
-        get() = auditStore ?: ComputerUseAuditStore(checkNotNull(applicationContext)).also {
-            auditStore = it
-        }
+    private val audit by lazy { ComputerUseAuditStore(checkNotNull(applicationContext)) }
+    private val auditScope = CoroutineScope(Dispatchers.Main.immediate)
 
     override val available: Boolean = true
     override val state: StateFlow<ComputerUseUiState> = mutableState
@@ -114,7 +112,6 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
 
     override fun attach(context: Context, onEmergencyStop: () -> Unit) {
         applicationContext = context.applicationContext
-        if (auditStore == null) auditStore = ComputerUseAuditStore(context.applicationContext)
         if (settingsStore == null) {
             settingsStore = ComputerUseSettingsStore(context.applicationContext).also {
                 mutableConfiguration.value = it.load()
@@ -279,7 +276,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
 
     override fun clearAudit(context: Context) {
         attach(context, emergencyStop ?: {})
-        audit.clear()
+        auditScope.launch(start = CoroutineStart.UNDISPATCHED) { audit.clear() }
     }
 
     override fun updateConfiguration(

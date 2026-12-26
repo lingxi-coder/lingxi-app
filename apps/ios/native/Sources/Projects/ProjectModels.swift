@@ -32,6 +32,8 @@ struct ProjectExternalBookmark: Codable, Equatable, Sendable {
     var displayName: String?
     var pathHint: String?
     var isStale: Bool = false
+    // Remains set across a restart if a renewed import did not commit.
+    var pendingReimport: Bool?
 }
 
 enum LocalAppSourceRequestOperation: String, Codable, Sendable {
@@ -163,6 +165,9 @@ struct ProjectRecord: Identifiable, Codable, Equatable, Sendable {
     var sourceBookmark: ProjectExternalBookmark? = nil
     var lastSyncAt: Date? = nil
     var syncState: ProjectSyncState
+    // Publish the review and state in the same atomic project manifest.
+    // Older manifests have only the state and require a read-only rescan.
+    var syncConflicts: [ProjectSyncConflict]?
     var directory: String
     var activeDirectory: String
     var additionalDirectories: [String]
@@ -311,14 +316,17 @@ struct ProjectSyncFile: Codable, Equatable, Sendable {
 
 struct ProjectSyncBaseline: Codable, Equatable, Sendable {
     var files: [String: ProjectSyncFile] = [:]
+    var directoryIdentity: String?
+    var workspaceIdentity: String?
 }
 
-struct ProjectSyncConflict: Identifiable, Equatable, Sendable {
+struct ProjectSyncConflict: Identifiable, Codable, Equatable, Sendable {
     var projectId: String
     var relativePath: String
     var internalSha256: String?
     var externalSha256: String?
     var baselineSha256: String?
+    var reviewID: UUID?
 
     var id: String { "\(projectId):\(relativePath)" }
 }

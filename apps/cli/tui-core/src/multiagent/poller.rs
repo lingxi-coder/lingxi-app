@@ -21,6 +21,23 @@ pub fn task_visible(record: &TaskRecord) -> bool {
     FUSION_AVAILABLE || record.task_type != "local_fusion"
 }
 
+/// The interactive picker hides foreground and terminal rows, except for
+/// agents that the registry explicitly marks resumable. Preserve the general
+/// feed's wider projection for other consumers.
+#[must_use]
+pub fn task_picker_rows(records: &[TaskRecord]) -> Vec<TaskRow> {
+    records
+        .iter()
+        .filter(|record| {
+            task_visible(record)
+                && (record.completed_agent_visible
+                    || (matches!(record.status.as_str(), "running" | "pending")
+                        && record.is_backgrounded != Some(false)))
+        })
+        .map(task_row_from_record_ref)
+        .collect()
+}
+
 fn client_text_from_projection(
     value: &lingxi_core::types::utf16_json::Utf16JsonProjection,
 ) -> ClientTextDto {
@@ -36,6 +53,8 @@ fn client_text_from_projection(
 #[must_use]
 pub fn task_row_from_record(r: TaskRecord) -> TaskRow {
     TaskRow {
+        is_monitor: r.kind.as_deref() == Some("monitor"),
+        is_parked: r.is_parked,
         unread: !r.notified,
         model: r.model,
         effort: r.effort,
@@ -60,6 +79,8 @@ pub fn task_row_from_record(r: TaskRecord) -> TaskRow {
 #[must_use]
 pub fn task_row_from_record_ref(r: &TaskRecord) -> TaskRow {
     TaskRow {
+        is_monitor: r.kind.as_deref() == Some("monitor"),
+        is_parked: r.is_parked,
         unread: !r.notified,
         model: r.model.clone(),
         effort: r.effort.clone(),
@@ -215,6 +236,46 @@ mod tests {
         ) -> Result<TaskOutputChunk, TaskRegistryError> {
             Ok(TaskOutputChunk::default())
         }
+    }
+
+    #[test]
+    fn picker_preserves_monitor_and_resumability_metadata_and_filters_foreground_tasks() {
+        let base = TaskRecord {
+            task_type: "local_bash".into(),
+            status: "running".into(),
+            description: "fixture".into(),
+            ..Default::default()
+        };
+        let rows = task_picker_rows(&[
+            TaskRecord {
+                task_id: "monitor".into(),
+                kind: Some("monitor".into()),
+                ..base.clone()
+            },
+            TaskRecord {
+                is_backgrounded: Some(false),
+                ..base.clone()
+            },
+            TaskRecord {
+                status: "completed".into(),
+                ..base.clone()
+            },
+            TaskRecord {
+                task_id: "agent".into(),
+                task_type: "local_agent".into(),
+                status: "completed".into(),
+                is_parked: true,
+                completed_agent_visible: true,
+                ..base.clone()
+            },
+            TaskRecord {
+                task_type: "local_fusion".into(),
+                ..base
+            },
+        ]);
+        assert_eq!(rows.len(), if FUSION_AVAILABLE { 3 } else { 2 });
+        assert!(rows[0].is_monitor);
+        assert!(rows[1].is_parked);
     }
 
     #[test]

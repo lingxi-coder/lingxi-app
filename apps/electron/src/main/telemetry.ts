@@ -4,9 +4,20 @@ import type { FirebaseTelemetry, TelemetryUploads } from './firebaseTelemetry.js
 import { ROOT_CONTEXT, SpanStatusCode, type Span } from '@opentelemetry/api';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { BasicTracerProvider, BatchSpanProcessor, type SpanExporter } from '@opentelemetry/sdk-trace-base';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
+import { createRequire } from 'node:module';
 import type { BridgeTraceContext, ClientEvent } from '@lingxi/bridge-client';
 import { traceHeadersBound, telemetryPrivacyDisabled, type DesktopTelemetryConfig } from './telemetryPolicy.js';
+
+// Keep the optional protobuf exporter out of Firebase-only startup. The main
+// process resolves this external package synchronously when constructing an OTLP provider.
+function otlpExporter(config: DesktopTelemetryConfig): SpanExporter {
+  const { OTLPTraceExporter } = createRequire(import.meta.url)('@opentelemetry/exporter-trace-otlp-proto') as
+    typeof import('@opentelemetry/exporter-trace-otlp-proto');
+  return new OTLPTraceExporter({
+    url: `${config.endpoint}/v1/traces`, headers: config.headers,
+    timeoutMillis: 1000, concurrencyLimit: 1,
+  });
+}
 
 /** A real host root span, exported by the SDK and continued by the Rust bridge. */
 export class DesktopTelemetry {
@@ -22,10 +33,7 @@ export class DesktopTelemetry {
     this.allowed = config.enabled && (config.otlpEnabled || !!this.uploads);
     if (!this.allowed) return;
     try {
-      const output = !config.otlpEnabled ? undefined : exporter ?? (traceHeadersBound(config.endpoint, process.env) ? new OTLPTraceExporter({
-        url: `${config.endpoint}/v1/traces`, headers: config.headers,
-        timeoutMillis: 1000, concurrencyLimit: 1,
-      }) : undefined);
+      const output = !config.otlpEnabled ? undefined : exporter ?? (traceHeadersBound(config.endpoint, process.env) ? otlpExporter(config) : undefined);
       // Revocation is checked at export time too, including shutdown's queue drain.
       const guarded: SpanExporter = {
         export: (spans, callback) => {

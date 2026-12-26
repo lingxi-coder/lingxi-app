@@ -24,7 +24,10 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -81,8 +84,7 @@ import java.util.TimeZone
  *
  * `null` means that capability has not been connected yet; an empty list means
  * the real source loaded successfully but currently has no rows. Defaults are
- * deliberately unavailable so preview/prototype [com.lingxi.code.model.MockData]
- * can never leak into a production session or conversation callback.
+ * deliberately unavailable until a repository supplies its snapshot.
  */
 data class DrawerProductionData(
     val workspaces: List<Workspace>? = null,
@@ -275,16 +277,12 @@ fun DrawerContent(
         }
 
         // Scrolling body — fills the space above the bottom bar.
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp)
-                .padding(top = 4.dp, bottom = 8.dp),
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
         ) {
             if (searching) {
-                SearchResults(
+                searchResults(
                     groups = groups,
                     apps = matchingApps,
                     projects = matchingProjects,
@@ -299,7 +297,7 @@ fun DrawerContent(
                     onContinue = onContinueSession,
                 )
             } else {
-                RecentList(
+                recentList(
                     groups = groups,
                     state = engineSessions,
                     activeSession = ui.activeSession,
@@ -511,8 +509,7 @@ private fun bucketTitle(bucket: RecentBucket): String = stringResource(
     },
 )
 
-@Composable
-private fun RecentList(
+private fun LazyListScope.recentList(
     groups: List<RecentGroup>,
     state: EngineSessionState,
     activeSession: String,
@@ -521,25 +518,26 @@ private fun RecentList(
     onTogglePinned: (String) -> Unit,
     onContinue: (ConversationScope, SessionRow, SessionMode) -> Unit,
 ) {
-    val t = LingXiTheme.palette
     if (groups.isEmpty()) {
-        Text(
-            text = when {
-                state.isLoading -> stringResource(R.string.drawer_sessions_loading)
-                state.isError -> state.errorMessage ?: stringResource(R.string.drawer_sessions_load_failed)
-                else -> stringResource(R.string.drawer_no_sessions)
-            },
-            color = t.text4,
-            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-        )
+        item {
+            Text(
+                text = when {
+                    state.isLoading -> stringResource(R.string.drawer_sessions_loading)
+                    state.isError -> state.errorMessage ?: stringResource(R.string.drawer_sessions_load_failed)
+                    else -> stringResource(R.string.drawer_no_sessions)
+                },
+                color = LingXiTheme.palette.text4,
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+            )
+        }
         return
     }
     groups.forEach { group ->
-        SectionHeader(bucketTitle(group.bucket))
-        group.sessions.forEach { session ->
+        item(key = "bucket:${group.bucket}") { SectionHeader(bucketTitle(group.bucket)) }
+        items(group.sessions, key = { "session:${it.uuid}" }, contentType = { "session" }) { session ->
             RecentRow(
                 session = session,
                 active = session.uuid == activeSession,
@@ -693,8 +691,7 @@ private fun StatusPill(label: String, color: Color) {
 
 // MARK: - search results ----------------------------------------------------
 
-@Composable
-private fun SearchResults(
+private fun LazyListScope.searchResults(
     groups: List<RecentGroup>,
     apps: List<MyApp>,
     projects: List<Project>,
@@ -708,29 +705,32 @@ private fun SearchResults(
     onTogglePinned: (String) -> Unit,
     onContinue: (ConversationScope, SessionRow, SessionMode) -> Unit,
 ) {
-    val t = LingXiTheme.palette
     if (groups.isEmpty() && apps.isEmpty() && projects.isEmpty() && crons.isEmpty()) {
-        Text(
-            text = stringResource(R.string.drawer_no_match),
-            color = t.text4,
-            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 12.dp),
-        )
+        item {
+            Text(
+                text = stringResource(R.string.drawer_no_match),
+                color = LingXiTheme.palette.text4,
+                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 12.dp),
+            )
+        }
         return
     }
     if (groups.isNotEmpty()) {
-        SectionHeader(stringResource(R.string.drawer_search_section_sessions))
-        groups.flatMap { it.sessions }.forEach { session ->
-            RecentRow(
-                session = session,
-                active = session.uuid == activeSession,
-                pinned = isPinned(session.uuid),
-                onClick = { onOpenSession(session) },
-                onTogglePinned = { onTogglePinned(session.uuid) },
-                onContinue = onContinue,
-            )
+        item(key = "drawer_search_section_sessions") { SectionHeader(stringResource(R.string.drawer_search_section_sessions)) }
+        groups.forEach { group ->
+            items(group.sessions, key = { "session:${it.uuid}" }, contentType = { "session" }) { session ->
+                RecentRow(
+                    session = session,
+                    active = session.uuid == activeSession,
+                    pinned = isPinned(session.uuid),
+                    onClick = { onOpenSession(session) },
+                    onTogglePinned = { onTogglePinned(session.uuid) },
+                    onContinue = onContinue,
+                )
+            }
         }
     }
     if (com.lingxi.code.distribution.localApps && apps.isNotEmpty()) {
@@ -745,8 +745,8 @@ private fun SearchResults(
         }
     }
     if (projects.isNotEmpty()) {
-        SectionHeader(stringResource(R.string.drawer_entry_projects))
-        projects.forEach { project ->
+        item(key = "drawer_entry_projects") { SectionHeader(stringResource(R.string.drawer_entry_projects)) }
+        items(projects, key = { "project:${it.id}" }) { project ->
             ResultRow(
                 icon = LXIconName.Folder,
                 title = project.name,
@@ -756,8 +756,8 @@ private fun SearchResults(
         }
     }
     if (crons.isNotEmpty()) {
-        SectionHeader(stringResource(R.string.settings_title_cron))
-        crons.forEach { cron ->
+        item(key = "settings_title_cron") { SectionHeader(stringResource(R.string.settings_title_cron)) }
+        items(crons, key = { "cron:${it.id}" }) { cron ->
             ResultRow(
                 icon = LXIconName.Clock,
                 title = cron.title,

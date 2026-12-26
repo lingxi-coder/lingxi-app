@@ -1,5 +1,7 @@
 import { KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { docGroups, getDocPage, searchDocs, type DocSearchResult } from '../data/docs';
+import { docGroups } from '../data/docs/navigation';
+import { getDocSummary, loadDocSearch } from '../data/docs/browser';
+import type { DocSearchResult } from '../data/docs/search';
 import { Locale } from '../utils/locale';
 import { IconArrowRight, IconClose, IconDocs, IconSearch } from './Icons';
 import { RouteLink } from './RouteLink';
@@ -23,10 +25,22 @@ export function DocsSearch({ locale, open, onClose, focus = 'product' }: DocsSea
   const instructionsId = useId();
   const countId = useId();
   const suggestedPages = focus === 'sdk' ? sdkSuggestions : productSuggestions;
-  const results = useMemo<DocSearchResult[]>(() => query.trim() ? searchDocs(query, locale) : suggestedPages.flatMap((id) => {
-    const page = getDocPage(id);
+  const [index, setIndex] = useState<{ locale: Locale; search?: (query: string) => DocSearchResult[] }>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    void loadDocSearch(locale).then(
+      search => { if (current) setIndex({ locale, search }); },
+      () => { if (current) setIndex({ locale }); },
+    );
+    return () => { current = false; };
+  }, [open, locale, attempt]);
+  const search = index?.locale === locale ? index.search : undefined;
+  const results = useMemo<DocSearchResult[]>(() => query.trim() ? search?.(query) ?? [] : suggestedPages.flatMap((id) => {
+    const page = getDocSummary(id);
     return page ? [{ page, excerpt: page.description[locale] }] : [];
-  }), [query, locale, suggestedPages]);
+  }), [query, locale, suggestedPages, search]);
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
 
   useEffect(() => {
@@ -90,7 +104,10 @@ export function DocsSearch({ locale, open, onClose, focus = 'product' }: DocsSea
     </div>
     <div ref={resultsRef} className="developer-search-results">
       <p id={countId} className="developer-search-caption" role="status" aria-live="polite">{query.trim() ? t(`${results.length} results`, `${results.length} 条结果`) : (focus === 'sdk' ? t('Explore the SDKs', '探索开发者文档') : t('Suggested guides', '推荐阅读'))}</p>
-      {results.length ? results.map(({ page, excerpt, sectionId }, index) => <RouteLink
+      {query.trim() && !search ? index?.locale === locale
+        ? <button type="button" onClick={() => { setIndex(undefined); retry(value => value + 1); }}>{t('Could not load search. Retry', '搜索加载失败，重试')}</button>
+        : <p role="status">{t('Loading search…', '正在加载搜索…')}</p>
+      : results.length ? results.map(({ page, excerpt, sectionId }, index) => <RouteLink
         key={page.id}
         href={page.id === 'overview' ? '/docs' : `/docs/${page.id}${sectionId ? '#' + sectionId : ''}`}
         className={`developer-search-result${index === activeIndex ? ' is-selected' : ''}`}

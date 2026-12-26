@@ -1,5 +1,23 @@
 import Foundation
 
+// Persistent configurations follow the UID. Deferred work belongs to just
+// one login, including when the same user signs out and back in.
+struct ConnectOwner: Equatable, Sendable {
+    let uid: String?
+    let generation: UUID
+
+    func owns<Value>(_ item: ConnectPending<Value>) -> Bool { item.owner == self }
+
+    static func isLocalSettings(route: String, params: [String: String]) -> Bool {
+        route == "settings/im-channels" && params.isEmpty
+    }
+}
+
+struct ConnectPending<Value: Equatable>: Equatable {
+    let owner: ConnectOwner
+    let value: Value
+}
+
 struct ConnectChannel: Decodable, Identifiable, Sendable {
     let id: String
     let label: String
@@ -46,6 +64,8 @@ struct ConnectChannel: Decodable, Identifiable, Sendable {
                     (key != "ALLOW" || !numericSenderChannels.contains(channel) || id.allSatisfy { $0.isASCII && $0.isNumber })
             }
         case "GRAPH_VERSION": return text.range(of: #"^v[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil
+        case "APP_ID" where channel == "feishu" || channel == "lark":
+            return text.range(of: #"^cli_[0-9a-fA-F]{16}$"#, options: .regularExpression) != nil
         case "PAGE_ID", "PHONE_ID", "ACCOUNT_ID": return text.allSatisfy { $0.isASCII && $0.isNumber }
         case "SERVER":
             let origin = #"^https://(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[1-9][0-9]{0,4})?/?$"#

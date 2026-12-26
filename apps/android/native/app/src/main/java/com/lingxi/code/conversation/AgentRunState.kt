@@ -166,8 +166,9 @@ internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunS
     if (id == null || tool == null || status == null) {
         return addNotice(AgentRunNotice(event.label))
     }
-    val existingIndex = tools.indexOfFirst { it.id == id }
-    val existing = tools.getOrNull(existingIndex)
+    val indexed = IndexedToolRows.from(tools)
+    val existingIndex = indexed.indexOfId(id)
+    val existing = indexed.getOrNull(existingIndex)
     val replacement = AgentToolRunState(
         id = id,
         tool = tool,
@@ -192,16 +193,11 @@ internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunS
     // unrecoverably (the engine keeps `ToolUse` out of the assistant message,
     // which is why `settleTurn` exists at all). The 50-row budget that used to
     // live here is a RENDER window now; see [toolDisplayWindow].
-    val updated = if (existingIndex >= 0) {
-        tools.toMutableList().apply { this[existingIndex] = replacement }
-    } else {
-        (tools + replacement).toMutableList()
-    }
     return copy(
         active = true,
         outcome = AgentRunOutcome.Running,
         reasoningActive = false,
-        tools = updated,
+        tools = indexed.put(existingIndex, replacement),
         revision = revision + 1,
     )
 }
@@ -215,8 +211,7 @@ internal fun AgentRunState.reduceTool(event: ReplyEvent.ToolActivity): AgentRunS
  * revision. Windowing here is safe precisely because it is not storage:
  * [AgentRunState.tools] still holds every call, `settleTurn` still absorbs
  * every call into the transcript, and a late `ToolUseResult` for a row that has
- * scrolled out of the window still finds it (`reduceTool` searches the FULL
- * list by id).
+ * scrolled out of the window still finds it via the full turn index.
  */
 internal fun AgentRunState.toolDisplayWindow(): List<AgentToolRunState> =
     if (tools.size <= MAX_TOOL_ROWS) tools else tools.takeLast(MAX_TOOL_ROWS)

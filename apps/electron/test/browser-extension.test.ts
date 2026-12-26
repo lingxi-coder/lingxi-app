@@ -7,7 +7,7 @@ import vm from 'node:vm';
 import { browserIdentity } from '../browser-extension/browserIdentity.js';
 import { pageAction } from '../browser-extension/pageActions.js';
 import { computerAction } from '../browser-extension/computer.js';
-import { diagnosticAction, diagnosticEvent } from '../browser-extension/diagnostics.js';
+import { clearDiagnostics, diagnosticAction, diagnosticEvent, directCommand } from '../browser-extension/diagnostics.js';
 
 test('extension identity distinguishes supported browsers and never assumes Chrome for an unknown host', () => {
   const brands = (...names: string[]) => ({ userAgentData: { brands: names.map(brand => ({ brand })) } });
@@ -134,7 +134,7 @@ function worker() {
     },
   };
   const source = readFileSync(new URL('../browser-extension/worker.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'');
-  vm.runInNewContext(source,{ browserIdentity,pageAction,computerAction,diagnosticAction,diagnosticEvent,navigator:{ userAgentData:{ brands:[{ brand:'Google Chrome' }] } },chrome,crypto:{ randomUUID },URL,setTimeout,clearTimeout,originOf,permitsNavigation,permittedCdpMethod,keyDescription,console });
+  vm.runInNewContext(source,{ browserIdentity,pageAction,computerAction,clearDiagnostics,diagnosticAction,diagnosticEvent,directCommand,navigator:{ userAgentData:{ brands:[{ brand:'Google Chrome' }] } },chrome,crypto:{ randomUUID },URL,setTimeout,clearTimeout,originOf,permitsNavigation,permittedCdpMethod,keyDescription,console });
   const command = (payload:any,revision = 'one') => {
     const id = randomUUID(); const result = new Promise<any>(resolve => replies.set(id,resolve));
     incoming.emit({ type:'command',id,revision,payload }); return result;
@@ -575,6 +575,7 @@ test('diagnostics are scoped to the approved tab and discarded on navigation and
   event({ tabId:1 });
   assert.match((await read()).result.text,/\/page/);
   await navigate();
+  assert.equal(w.commands.filter(command => command.method === 'Network.disable').length, 1);
   assert.match((await read()).result.text,/Started observing/);
   w.controls({ type:'cancel',sessionId:base.sessionId });
   assert.match((await read()).result.text,/Started observing/);

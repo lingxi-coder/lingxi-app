@@ -1526,7 +1526,11 @@ fn session_update(marker: &mut SentMarker, state: &SessionState) -> RemoteSessio
     if state.status == SessionStatus::Loading {
         marker.replace = true;
         let preview = state.preview.as_ref();
-        if let Some(preview) = preview {
+        if state.error.as_ref().is_some_and(|error| {
+            error.code == remote_control_client::session::SESSION_DELIVERY_RESYNC
+        }) {
+            update.replace = true;
+        } else if let Some(preview) = preview {
             if !marker.showing_preview {
                 update.replace = true;
                 update.session_mode = Some(preview.session_mode);
@@ -1654,7 +1658,12 @@ enum Out {
     Sessions(u64, String, Vec<RemoteSessionSummaryFfi>),
     Bots(u64, String, RemoteBotsStateFfi),
     BotThreads(u64, String, String, RemoteBotThreadsStateFfi),
-    Session(u64, Arc<AtomicBool>, Box<RemoteSessionUpdateFfi>),
+    Session(
+        u64,
+        Arc<AtomicBool>,
+        Box<RemoteSessionUpdateFfi>,
+        tokio::sync::oneshot::Sender<()>,
+    ),
 }
 
 type OutSender = mpsc::UnboundedSender<Out>;
@@ -1732,17 +1741,29 @@ struct SessionWatcher {
 
 impl SessionListener for SessionWatcher {
     fn on_session_state(&self, state: &SessionState) {
+        drop(self.deliver_session_state(state));
+    }
+
+    fn deliver_session_state(
+        &self,
+        state: &SessionState,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
         if !self.attached.load(Ordering::SeqCst) {
-            return;
+            return None;
         }
         // Computed and queued under one lock, so deltas leave in the order of the states.
         let mut marker = self.marker.lock().expect("marker");
         let update = session_update(&mut marker, state);
-        let _ = self.out.send(Out::Session(
-            self.generation,
-            Arc::clone(&self.attached),
-            Box::new(update),
-        ));
+        let (ack, consumed) = tokio::sync::oneshot::channel();
+        self.out
+            .send(Out::Session(
+                self.generation,
+                Arc::clone(&self.attached),
+                Box::new(update),
+                ack,
+            ))
+            .ok()?;
+        Some(consumed)
     }
 }
 
@@ -1781,11 +1802,12 @@ async fn deliver(
                     heard.on_bot_threads(host_id, bot_id, state).await;
                 }
             }
-            Out::Session(generation, attached, update)
+            Out::Session(generation, attached, update, ack)
                 if generation == current.load(Ordering::SeqCst)
                     && attached.load(Ordering::SeqCst) =>
             {
                 listener.on_session_update(*update).await;
+                let _ = ack.send(());
             }
             _ => {}
         }
@@ -2583,9 +2605,8 @@ impl RemoteControlCore {
                 attached: Arc::new(AtomicBool::new(true)),
                 marker: Mutex::new(SentMarker::new()),
             });
-            let id = controller.add_listener(Arc::clone(&watcher) as _);
+            let id = controller.add_listener_with_state(Arc::clone(&watcher) as _);
             slot.insert((Arc::clone(&watcher), id));
-            watcher.on_session_state(&controller.state());
         }
         controller.activate();
         Ok(())

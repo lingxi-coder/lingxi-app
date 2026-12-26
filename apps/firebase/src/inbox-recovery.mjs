@@ -46,6 +46,18 @@ async function advanceCheckpoint(db, previous, next) {
   });
 }
 
+// A failed item remains retryable without delaying unrelated pages. The continuation
+// has the same deterministic task ID on every retry of this page.
+async function resumePage(jobs, work, cutoff, page, cursor, resume, concurrency) {
+  const failures = [];
+  await pooled(page.docs, async doc => {
+    try { await resume(doc); }
+    catch (error) { failures.push(error); }
+  }, concurrency);
+  if (page.size === pageSize) await enqueuePage(jobs.enqueue, work, cutoff, cursor(page.docs.at(-1)));
+  if (failures.length) throw failures[0];
+}
+
 async function recoverUserJobs(jobs, { work, cutoff, after }) {
   const { db } = jobs.store;
   const cursor = Array.isArray(after) ? after : null;
@@ -53,16 +65,12 @@ async function recoverUserJobs(jobs, { work, cutoff, after }) {
     .orderBy('recoveryAt').orderBy('__name__').select('recoveryAt').limit(pageSize);
   const page = await (cursor ? query.startAfter(cursor[0], db.doc(cursor[1])) : query).get();
   let resumed = 0;
-  await pooled(page.docs, async doc => {
+  await resumePage(jobs, work, cutoff, page, last => [last.get('recoveryAt'), last.ref.path], async doc => {
     const payload = jobPayload(doc, work);
     if (!payload) return;
     await resumeUserJob(jobs, payload, doc.ref.path, cutoff);
     resumed++;
   });
-  if (page.size === pageSize) {
-    const last = page.docs.at(-1);
-    await enqueuePage(jobs.enqueue, work, cutoff, [last.get('recoveryAt'), last.ref.path]);
-  }
   return { work, scanned: page.size, resumed };
 }
 
@@ -117,26 +125,16 @@ async function recoverBotDeadlinePage(jobs, { work, cutoff, after }) {
     .where(deadline, '<=', cutoff).orderBy(deadline).orderBy('__name__').select(deadline).limit(pageSize);
   const page = await (after ? query.startAfter(after[0], db.doc(after[1])) : query).get();
   let resumed = 0;
-  const failures = [];
-  await pooled(page.docs, async doc => {
+  await resumePage(jobs, work, cutoff, page, last => [last.get(deadline), last.ref.path], async doc => {
     const team = doc.ref.parent.parent;
     if (team?.parent.path !== 'teams') return;
-    try {
-      if (held) {
-        if ((await jobs.held.expire({ teamId: team.id, taskId: doc.id })).ended) resumed++;
-      } else {
-        const phase = work === 'replyBids' ? 'bids' : 'start';
-        if ((await jobs.rounds.settle({ teamId: team.id, roundId: doc.id, phase })).settled) resumed++;
-      }
-    } catch (error) {
-      failures.push(error);
+    if (held) {
+      if ((await jobs.held.expire({ teamId: team.id, taskId: doc.id })).ended) resumed++;
+    } else {
+      const phase = work === 'replyBids' ? 'bids' : 'start';
+      if ((await jobs.rounds.settle({ teamId: team.id, roundId: doc.id, phase })).settled) resumed++;
     }
   }, 4);
-  if (page.size === pageSize) {
-    const last = page.docs.at(-1);
-    await enqueuePage(jobs.enqueue, work, cutoff, [last.get(deadline), last.ref.path]);
-  }
-  if (failures.length) throw failures[0];
   return { work, scanned: page.size, resumed };
 }
 
@@ -156,15 +154,11 @@ async function recoverFolds(jobs, { work, cutoff, after }) {
     .orderBy('expiresAt').orderBy('__name__').select('expiresAt', 'ref', 'ticket');
   const page = await (after ? query.startAfter(...after) : query).limit(pageSize).get();
   let resumed = 0;
-  await pooled(page.docs, async doc => {
+  await resumePage(jobs, work, cutoff, page, last => [last.get('expiresAt'), last.id], async doc => {
     const lease = doc.data();
     if (!lease.ticket || !lease.ref) return;
     if (jobs.foldLease(lease.ref).path === doc.ref.path && await jobs.wake(lease.ref, 0, lease.ticket)) resumed++;
   });
-  if (page.size === pageSize) {
-    const last = page.docs.at(-1);
-    await enqueuePage(jobs.enqueue, work, cutoff, [last.get('expiresAt'), last.id]);
-  }
   return { work, scanned: page.size, resumed };
 }
 

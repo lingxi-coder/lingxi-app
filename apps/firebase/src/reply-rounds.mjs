@@ -38,6 +38,7 @@ const wake = (tx, team, sharedBotId, now) => tx.set(team.collection('signals').d
 /** A task that can still take a seat of its round: waiting, never started, not out of time. */
 const belongs = (task, round) => task?.roundId === round.roundId && task.conversationId === round.conversationId && !!round.messageId && task.messageId === round.messageId;
 const standing = (task, round, now) => belongs(task, round) && task.state === 'queued' && task.epoch === 0 && !task.round && task.deadline > now;
+const standingFields = ['roundId', 'conversationId', 'messageId', 'state', 'epoch', 'round', 'deadline'];
 const tasksOf = async (tx, team, rounds) => {
   const refs = rounds.flatMap(round => round.candidates.map(({ taskId }) => taskRef(team, taskId)));
   return new Map((refs.length ? await tx.getAll(...refs) : []).map(doc => [doc.id, doc.data()]));
@@ -99,15 +100,25 @@ export async function bidReply(store, { tx, team, identity, command: { payload: 
   await store.assertQueuedHost(tx, deployment, now);
   await store.validateTask(tx, team, task);
   if (found.state !== 'open') deny(409, 'ROUND_CLOSED');
-  const tasks = await tasksOf(tx, team, [found]);
   let round = found;
   if (now < round.deadlineAt && !round.bids[p.taskId]) {
     const bid = { tier: p.tier, ...(p.score !== undefined ? { score: Math.round(p.score * 1000) / 1000 } : {}), source: p.source, at: now };
     round = { ...round, bids: { ...round.bids, [p.taskId]: bid } };
-    tx.update(roundDoc, { bids: round.bids });
   }
-  const waiting = round.candidates.filter(({ taskId }) => standing(tasks.get(taskId), round, now));
-  if (now < round.deadlineAt && !waiting.every(({ taskId }) => round.bids[taskId])) return { taskId: p.taskId, round: 'open' };
+  const tasks = new Map([[p.taskId, task]]);
+  async function readStanding(candidates) {
+    const refs = candidates.filter(({ taskId }) => !tasks.has(taskId)).map(({ taskId }) => taskRef(team, taskId));
+    if (!refs.length) return;
+    const docs = await tx.getAll(...refs, { fieldMask: standingFields });
+    for (const doc of docs) tasks.set(doc.id, doc.data());
+  }
+  // One queued non-bidder keeps the round open. If that task dropped out, check the rest in one batch.
+  const pending = now < round.deadlineAt && round.candidates.find(({ taskId }) => !round.bids[taskId]);
+  if (pending) await readStanding([pending]);
+  const waiting = ({ taskId }) => !round.bids[taskId] && standing(tasks.get(taskId), round, now);
+  if (!pending || !waiting(pending)) await readStanding(round.candidates);
+  if (round !== found) tx.update(roundDoc, { bids: round.bids });
+  if (pending && round.candidates.some(waiting)) return { taskId: p.taskId, round: 'open' };
   return { taskId: p.taskId, round: resolveRound(tx, team, round, tasks, now).get(p.taskId) };
 }
 

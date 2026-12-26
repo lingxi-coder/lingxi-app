@@ -89,3 +89,64 @@ test('stale tokens and invalid expanded rename paths fail before any Git mutatio
   await assert.rejects(f.internal.perform(f.repo, { kind: 'unstage', paths: ['new'], token: f.status.token }), /escapes repository/);
   assert.deepEqual(f.commands, []);
 });
+
+test('bulk validation uses bounded batches and stops at a failed batch before mutation', async t => {
+  const f = fixture(t);
+  const paths = Array.from({ length: 2048 }, (_, i) => 'f' + i);
+  let active = 0, peak = 0, visited = 0;
+  t.mock.method(f.internal, 'checkedPath', async (_repo: Repository, value: string) => {
+    ++visited;
+    peak = Math.max(++active, peak);
+    await Promise.resolve();
+    --active;
+    if (value === 'invalid') throw new Error('invalid');
+    return value;
+  });
+  for (const kind of ['stage', 'unstage'] as const) {
+    await f.internal.perform(f.repo, { kind, paths, token: f.status.token });
+    assert.deepEqual(f.commands.at(-1)?.slice(-paths.length), paths);
+  }
+  assert.ok(peak > 1 && peak <= 32);
+  visited = 0;
+  paths[33] = 'invalid';
+  await assert.rejects(f.internal.perform(f.repo, { kind: 'stage', paths, token: f.status.token }), /invalid/);
+  assert.ok(visited > 33 && visited <= 64);
+  assert.equal(f.commands.length, 2);
+  t.diagnostic(`peak in flight ${peak}, paths checked before failing ${visited}`);
+});
+
+test('index token matches the full digest with a bounded read buffer and no stale suffix', async t => {
+  const { open, writeFile, rename } = await import('node:fs/promises');
+  const { createHash } = await import('node:crypto');
+  const root = await mkdtemp(join(tmpdir(), 'lingxi-index-token-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const f = fixture(t, root);
+  const repo = { ...f.repo, gitDir: root };
+  const service = f.internal as unknown as { token(repo: Repository, files: GitFile[], head: string): Promise<string> };
+  const digest = (bytes: Buffer) => createHash('sha256').update('head').update('[]').update(bytes).digest('hex');
+  assert.equal(await service.token(repo, [], 'head'), digest(Buffer.alloc(0)));
+  const data = Buffer.alloc(4 * 1024 * 1024 + 27, 7);
+  const index = join(root, 'index');
+  await writeFile(index, data);
+  const sample = await open(index, 'r');
+  const prototype = Object.getPrototypeOf(sample);
+  await sample.close();
+  const original = prototype.read;
+  let peak = 0;
+  let reads = 0;
+  let fail = false;
+  t.mock.method(prototype, 'read', function(this: typeof sample, buffer: Buffer, ...args: unknown[]) {
+    peak = Math.max(peak, buffer.length);
+    ++reads;
+    if (fail && reads === 2) throw new Error('read interrupted');
+    return original.call(this, buffer, ...args);
+  });
+  assert.equal(await service.token(repo, [], 'head'), digest(data));
+  assert.ok(reads > 1 && peak <= 128 * 1024);
+  t.diagnostic(`index bytes ${data.length}, reads ${reads}, peak buffer bytes ${peak}`);
+  reads = 0; fail = true;
+  await assert.rejects(service.token(repo, [], 'head'), /read interrupted/);
+  await writeFile(join(root, 'new'), 'new index');
+  await rename(join(root, 'new'), index);
+  assert.equal(await service.token(repo, [], 'head'), digest(Buffer.from('new index')));
+});

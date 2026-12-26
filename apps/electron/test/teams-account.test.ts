@@ -212,3 +212,22 @@ test('a released listener or account change invalidates an in-flight membership 
     assert.deepEqual(h.received.map(row => row.kind === 'error' ? row.error : row.kind), changeAccount ? ['INVALID_SESSION'] : []);
   }
 });
+
+test('a notice preview goes directly through the authorized message API in both scopes without marking read', async context => {
+  const account = { snapshot: () => ({ user: { uid: 'alice' } }), getIdToken: async () => 'fixture',
+    onChanged() { return () => {}; } };
+  const service = new TeamsService(account, {});
+  context.after(() => service.close());
+  Object.assign(service, { connect: async () => {} });
+  const calls: unknown[] = [];
+  context.mock.method(globalThis, 'fetch', async (_url: unknown, options: RequestInit) => {
+    calls.push(JSON.parse(String(options.body)));
+    return Response.json({ messages: [] });
+  });
+  const command = { action: 'noticeMessage' as const, conversationId: 'thread_0123', generation: 1, seq: 4, messageId: 'target_01' };
+  const team = { ...command, teamId: 'team_0123' }, hosted = { ...command, serviceId: 's_service_0123' };
+  await service.messages(team, 'alice');
+  await service.serviceMessages(hosted, 'alice');
+  await assert.rejects(service.messages(team, 'bob'), /INVALID_SESSION/);
+  assert.deepEqual(calls, [team, hosted]);
+});

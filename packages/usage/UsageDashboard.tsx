@@ -526,7 +526,7 @@ export function UsageDashboard({ locale, source, load, query, sync, sessionKeys 
         {accounts}
       </section>
       <section role="tabpanel" id={id + '-panel-1'} aria-labelledby={id + '-tab-1'} hidden={tab !== 1}>
-        {sessionKeys}
+        {tab === 1 && sessionKeys}
       </section>
     </div>
   );

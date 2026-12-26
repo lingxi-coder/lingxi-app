@@ -1,3 +1,4 @@
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { hasTeamDuty } from './team-duties.mjs';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { FieldPath, FieldValue } from 'firebase-admin/firestore';
@@ -147,10 +148,21 @@ export class FriendsStore {
       tx.set(ref, { sentAt: [...recent, now], expiresAt: new Date(now + window) });
     });
   }
-  async prune() {
-    // A closed window is worthless, and so is an offer that has been expired for OFFER_GRACE_MS.
-    await this.sweep(this.db.collection('friendLimits').where('expiresAt', '<=', new Date(this.clock())));
-    await this.sweep(this.db.collectionGroup('teamOffers').where('expiresAt', '<=', new Date(this.clock() - OFFER_GRACE_MS)));
+  async prune(enqueue, now = this.clock()) {
+    await this.sweep(this.db.collection('friendLimits').where('expiresAt', '<=', new Date(now)));
+    await this.pruneOffers(enqueue, now - OFFER_GRACE_MS);
+  }
+  async pruneOffers(enqueue, cutoff, pass = 0) {
+    // Each continuation reuses the same retention boundary, even after retries or scheduler delays.
+    if (!Number.isSafeInteger(cutoff) || cutoff > this.clock() - OFFER_GRACE_MS || !Number.isSafeInteger(pass) || pass < 0) {
+      throw new Error('Invalid offer cleanup window');
+    }
+    const more = await this.sweep(this.db.collectionGroup('teamOffers').where('expiresAt', '<=', new Date(cutoff)));
+    if (more && enqueue) {
+      const task = { type: 'friendOfferExpiry', cutoff, pass: pass + 1 };
+      await enqueue(task, hash(JSON.stringify(task)), 2);
+    }
+    return more;
   }
   /** Deletes expired snapshots so concurrent renewals keep their new expiry. */
   sweep(query) { return deleteExpiredSnapshots(this.db, query); }
@@ -617,14 +629,15 @@ export class FriendsStore {
       const o = offer.data(), team = this.db.doc(`teams/${o.teamId}`);
       if (!versionMatches(input.expectedVersion, o.version)) fail(404, 'OFFER_UNAVAILABLE');
       const expiresAt = millis(o.expiresAt);
-      const authorised = expiresAt > this.clock() && await offerHasAuthority(tx, this.db, me, input.offerId, o);
+      const reader = batchDocumentReads(tx);
+      const authorised = expiresAt > this.clock() && await offerHasAuthority(reader, this.db, me, input.offerId, o);
       const now = new Date(this.clock());
       if (!authorised || expiresAt <= now.getTime()) {
         const resolve = await prepareOfferResolution(tx, offer, now.getTime(), 'unavailable');
         resolve();
         return { gone: true };
       }
-      const [teamDoc, epoch] = await tx.getAll(team, team.collection('membershipEpochs').doc(me));
+      const [teamDoc, epoch] = await reader.getAll(team, team.collection('membershipEpochs').doc(me));
       const generation = await admitMember(tx, this.db, { team: teamDoc, epoch, user, role: o.role, now, offer, offerAccepted: true });
       tx.create(receiptRef, { teamId: o.teamId, offerId: input.offerId, generation, version: o.version });
       return { teamId: o.teamId, generation, alreadyMember: false };

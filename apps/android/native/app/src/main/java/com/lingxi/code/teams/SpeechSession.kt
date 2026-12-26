@@ -9,7 +9,6 @@ import com.lingxi.code.R
 import com.lingxi.code.voice.offline.GeneratedModelKind
 import com.lingxi.code.voice.offline.GeneratedVoiceModelCatalog
 import com.lingxi.code.voice.offline.SherpaVoice
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.*
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.AndroidMediaAudioPortSession
@@ -354,40 +353,58 @@ internal class SpeechSession(
         pause(muted || !duplex)
         output = scope.launch {
             try {
-                val (pcm, rate) = when (update) {
-                    is BotVoiceReply.Team -> {
-                        val source = BotWave(target.audio(update.message, checkNotNull(update.file)))
-                        val chunks = ByteArrayOutputStream()
-                        // Avoid duplicating the 650ms recognition overlap during playback.
-                        for (i in 0 until source.count) {
-                            val segment = source.decode(i)
-                            val offset = if (i == 0) 0 else 20800
-                            chunks.write(segment, offset, segment.size - offset)
-                        }
-                        source.clear()
-                        chunks.toByteArray() to 16000
-                    }
-                    is BotVoiceReply.Personal -> withContext(Dispatchers.Default) {
-                        check(update.text.length <= 4096 && SherpaVoice.ttsReady(lang))
-                        checkNotNull(SherpaVoice.renderToPcm(lang, text = update.text, maxPcmBytes = 4_000_000))
-                    }
-                    else -> error("No speech")
-                }
-                ensureActive()
-                if (!active || key != turn || !target.current() || update != target.read(key)) return@launch
                 val player = checkNotNull(media)
-                try {
-                    for (start in pcm.indices step 32000) {
-                        ensureActive()
-                        check(active && key == turn && target.current())
-                        player.writeAudio(pcm.copyOfRange(start, minOf(start + 32000, pcm.size)), rate, 1)
+                var queued = 0
+                suspend fun write(chunk: ByteArray, rate: Int) {
+                    currentCoroutineContext().ensureActive()
+                    check(active && key == turn && target.current() && media === player)
+                    if (update is BotVoiceReply.Team || queued == 0) {
+                        if (update != target.read(key)) throw CancellationException("Speech reply changed")
+                        currentCoroutineContext().ensureActive()
+                        check(active && key == turn && target.current() && media === player)
                     }
-                    player.flushAudio()
-                } finally { pcm.fill(0) }
-            } catch (_: Exception) { if (isActive && active && key == turn) issue = R.string.teams_speech_playback }
-            finally { if (active && key == turn) { complete(); discard() } }
+                    player.writeAudio(chunk, rate, 1)
+                    // The media port retains normalized PCM until its write receipts settle.
+                    if (++queued % PLAYBACK_BATCH == 0) player.flushAudio()
+                }
+                try {
+                    when (update) {
+                        is BotVoiceReply.Team -> BotWave.play(target.audio(update.message, checkNotNull(update.file))) {
+                            write(it, BotWave.PLAYBACK_RATE)
+                        }
+                        is BotVoiceReply.Personal -> playPersonal(update.text, ::write)
+                        else -> error("No speech")
+                    }
+                    if (queued % PLAYBACK_BATCH != 0) player.flushAudio()
+                } catch (error: Exception) {
+                    if (active && key == turn && media === player) player.interruptAudio()
+                    throw error
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (isActive && active && key == turn) issue = R.string.teams_speech_playback
+            } finally {
+                if (active && key == turn) { complete(); discard() }
+            }
         }
     }
+
+    private suspend fun playPersonal(text: String, write: suspend (ByteArray, Int) -> Unit) {
+        val (pcm, rate) = withContext(Dispatchers.Default) {
+            check(text.length <= 4096 && SherpaVoice.ttsReady(lang))
+            checkNotNull(SherpaVoice.renderToPcm(lang, text = text, maxPcmBytes = 4_000_000))
+        }
+        try {
+            for (start in pcm.indices step 32000) {
+                val chunk = pcm.copyOfRange(start, minOf(start + 32000, pcm.size))
+                try { write(chunk, rate) } finally { chunk.fill(0) }
+            }
+        } finally { pcm.fill(0) }
+    }
+
+    private companion object { const val PLAYBACK_BATCH = 4 }
+
     fun interrupt(clear: Boolean = true) {
         if (direct) {
             if (active && phase == R.string.teams_speech_speaking) {

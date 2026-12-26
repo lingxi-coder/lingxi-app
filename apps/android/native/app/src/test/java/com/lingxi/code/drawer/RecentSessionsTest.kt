@@ -265,4 +265,15 @@ class RecentSessionsTest {
         assertEquals(RecentsFilter.All, RecentsFilter.fromKey("cron"))
         assertEquals(RecentsFilter.All, RecentsFilter.fromKey(null))
     }
+
+    @Test fun broadSearchKeepsStableUniqueKeysAndPinnedOrder() {
+        for (size in listOf(100, 1_000, 5_000)) {
+            val rows = List(size) { row("session-$it", title = "Same title") }
+            val sessions = build(rows + rows.last(), query = "same", pinned = mapOf(rows.last().uuid to 10L))
+                .flatMap { it.sessions }
+            assertEquals(size, sessions.size)
+            assertEquals(size, sessions.map { it.uuid }.distinct().size)
+            assertEquals(rows.last().uuid, sessions.first().uuid)
+        }
+    }
 }

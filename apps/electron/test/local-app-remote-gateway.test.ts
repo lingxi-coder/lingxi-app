@@ -485,6 +485,7 @@ test('real service broker streams chunked browser uploads', async () => {
   const backend=createServer((req,res)=>{let size=0;req.on('data',chunk=>{size+=chunk.length;});req.on('end',()=>res.end(JSON.stringify({size,transfer:req.headers['transfer-encoding']})));});
   await new Promise<void>(resolve=>backend.listen(0,'127.0.0.1',resolve));const backendPort=(backend.address() as {port:number}).port;
   const {port,gateway,adapter}=await setup();const broker=new LocalAppServiceBroker();
+  broker.activate(id, 'run');
   adapter.resource=async(run,req)=>broker.fetch(run.appId,run.runId,'api',backendPort,'/upload',req,'',true);
   try {
     const s=await session(gateway,port), chunk='z'.repeat(1024*1024);
@@ -541,6 +542,7 @@ test('compressed backend assets are forwarded with headers matching decoded byte
   await new Promise<void>(resolve=>backend.listen(0,'127.0.0.1',resolve));
   const backendPort=(backend.address() as {port:number}).port;
   const {port,gateway,adapter}=await setup(); const broker=new LocalAppServiceBroker();
+  broker.activate(id, 'run');
   adapter.resource=async(run,req)=>broker.fetch(run.appId,run.runId,'api',backendPort,'/style.css',req,'',true);
   try {
     const s=await session(gateway,port);

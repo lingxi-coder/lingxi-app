@@ -25,7 +25,7 @@ use tui_core::render::StyledLine;
 use tui_core::theme::Theme;
 
 use super::{colored_lines, ScrollbackEscape, StyledCell};
-use crate::term_image::ImageProtocol;
+use crate::term_image::{self, ImageProtocol};
 
 /// `⧉` selected-lines glyph (U+29C9), claude-code parity.
 pub(crate) const SELECTED_GLYPH: &str = "\u{29C9}";
@@ -212,7 +212,7 @@ const CELL_PIXEL_HEIGHT: u32 = 16;
 /// image from dwarfing the terminal; protocols scale it down to fit).
 const MAX_IMAGE_ROWS: u16 = 12;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 struct InlineImageKey {
     path: PathBuf,
     protocol: ImageProtocol,
@@ -220,9 +220,66 @@ struct InlineImageKey {
     modified: SystemTime,
 }
 
-static INLINE_IMAGES: LazyLock<Mutex<LruCache<InlineImageKey, ScrollbackEscape>>> =
+type PreviewCache = LruCache<InlineImageKey, Option<ScrollbackEscape>>;
+static INLINE_IMAGES: LazyLock<Mutex<PreviewCache>> =
     LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
 const MAX_CACHED_ESCAPE_BYTES: usize = 512 * 1024;
+const THUMBNAIL_INPUT_BYTES: u64 = 20 * 1024 * 1024;
+
+// One decoder and a bounded queue of paths. A busy or unavailable decoder
+// leaves the text fallback intact. A later replay can retry a rejected job.
+static THUMBNAILS: LazyLock<Option<std::sync::mpsc::SyncSender<InlineImageKey>>> =
+    LazyLock::new(|| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<InlineImageKey>(8);
+        std::thread::Builder::new()
+            .name("inline-thumbnail".into())
+            .spawn(move || {
+                while let Ok(key) = receiver.recv() {
+                    let image = inline_preview(&key, true);
+                    if let Ok(mut cache) = INLINE_IMAGES.lock() {
+                        cache.put(key, image);
+                    }
+                }
+            })
+            .ok()?;
+        Some(sender)
+    });
+
+fn inline_preview(key: &InlineImageKey, thumbnail: bool) -> Option<ScrollbackEscape> {
+    let limit = if thumbnail {
+        THUMBNAIL_INPUT_BYTES
+    } else {
+        term_image::INLINE_BYTES
+    };
+    let bytes = term_image::read_image(&key.path, limit)?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
+        .with_guessed_format()
+        .ok()?;
+    let (height, bytes) = if thumbnail {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(64 * 1024 * 1024);
+        reader.limits(limits);
+        let thumb = reader
+            .decode()
+            .ok()?
+            .thumbnail(320, MAX_IMAGE_ROWS as u32 * CELL_PIXEL_HEIGHT);
+        let mut png = std::io::Cursor::new(Vec::new());
+        thumb
+            .to_rgba8()
+            .write_to(&mut png, image::ImageFormat::Png)
+            .ok()?;
+        (thumb.height(), png.into_inner())
+    } else {
+        (reader.into_dimensions().ok()?.1, bytes)
+    };
+    let rows = u16::try_from(height.div_ceil(CELL_PIXEL_HEIGHT))
+        .unwrap_or(MAX_IMAGE_ROWS)
+        .clamp(1, MAX_IMAGE_ROWS);
+    let escape = term_image::encode_inline(&bytes, key.protocol, rows)?;
+    (escape.len() <= MAX_CACHED_ESCAPE_BYTES).then_some(ScrollbackEscape { rows, escape })
+}
 
 /// [`RenderedMessage::UserImage`](tui_core::message::RenderedMessage::UserImage)
 /// — the `[Image #N]` text placeholder, always visible. When the message
@@ -289,29 +346,34 @@ impl StyledCell for UserImageCell {
     /// read doubles as validation). Row count follows the image's pixel
     /// height at the fallback font metric, capped at [`MAX_IMAGE_ROWS`].
     fn scrollback_escape(&self) -> Option<ScrollbackEscape> {
-        if !self.protocol.supports_inline_images() {
+        if !self.protocol.has_encoder() {
             return None;
         }
         let path = Path::new(self.source_path.as_deref()?);
         let metadata = path.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > THUMBNAIL_INPUT_BYTES {
+            return None;
+        }
         let key = InlineImageKey {
             path: path.to_path_buf(),
             protocol: self.protocol,
             len: metadata.len(),
             modified: metadata.modified().ok()?,
         };
-        if let Some(image) = INLINE_IMAGES.lock().ok()?.get(&key) {
-            return Some(image.clone());
+        let mut cache = INLINE_IMAGES.lock().ok()?;
+        if let Some(image) = cache.get(&key) {
+            return image.clone();
         }
-        let (_, height_px) = image::image_dimensions(path).ok()?;
-        let rows = u16::try_from(height_px.div_ceil(CELL_PIXEL_HEIGHT))
-            .unwrap_or(MAX_IMAGE_ROWS)
-            .clamp(1, MAX_IMAGE_ROWS);
-        let escape = crate::term_image::render_inline_image(path, self.protocol, rows)?;
-        let image = ScrollbackEscape { rows, escape };
-        if image.escape.len() <= MAX_CACHED_ESCAPE_BYTES {
-            INLINE_IMAGES.lock().ok()?.put(key, image.clone());
+        if key.len > term_image::INLINE_BYTES {
+            // Reserve the key only for accepted jobs. The worker updates
+            // this entry when the preview is ready for scrollback replay.
+            THUMBNAILS.as_ref()?.try_send(key.clone()).ok()?;
+            cache.put(key, None);
+            return None;
         }
+        drop(cache);
+        let image = inline_preview(&key, false)?;
+        INLINE_IMAGES.lock().ok()?.put(key, Some(image.clone()));
         Some(image)
     }
 }
@@ -521,6 +583,34 @@ mod tests {
 
         std::fs::remove_file(&png).ok();
         std::fs::remove_file(&bogus).ok();
+    }
+
+    #[test]
+    fn large_image_is_thumbnailed_off_thread_and_cached_for_replay() {
+        let png = temp_png("large", 400, 240);
+        let file = std::fs::OpenOptions::new().write(true).open(&png).unwrap();
+        file.set_len(term_image::INLINE_BYTES + 1).unwrap();
+        for protocol in [ImageProtocol::Kitty, ImageProtocol::ITerm2] {
+            let cell = UserImageCell::with_protocol(
+                Some(1),
+                None,
+                Some(png.display().to_string()),
+                protocol,
+            );
+            assert_eq!(HistoryCell::scrollback_escape(&cell), None);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let image = loop {
+                if let Some(image) = HistoryCell::scrollback_escape(&cell) {
+                    break image;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            assert!(image.escape.len() <= MAX_CACHED_ESCAPE_BYTES);
+            assert_eq!(HistoryCell::scrollback_escape(&cell), Some(image));
+            assert_eq!(file.metadata().unwrap().len(), term_image::INLINE_BYTES + 1);
+        }
+        std::fs::remove_file(png).unwrap();
     }
 
     #[test]

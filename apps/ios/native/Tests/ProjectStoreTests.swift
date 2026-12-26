@@ -119,6 +119,52 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(1, failingResolver.initialStopCount)
     }
 
+    func testFailedRenewalCannotEraseOriginalOnExportAfterReopening() async throws {
+        try writeExternal("a.txt", "original")
+        let resolver = TrackingBookmarkResolver()
+        func openStore(capacity: Int64 = Int64.max) -> ProjectStore {
+            let repository = ProjectRepository(projectsRoot: managedRoot)
+            let sync = ProjectWorkspaceSynchronizer(repository: repository, bookmarkResolver: resolver,
+                coordinator: PassthroughCoordinator(), availableCapacity: { _ in capacity })
+            let store = ProjectStore(repository: repository, synchronizer: sync, bookmarkResolver: resolver)
+            store.publishActive(repository.load())
+            return store
+        }
+
+        let store = openStore()
+        let project = try await store.importExternal(name: "Repo", directoryURL: externalRoot)
+        let original = externalRoot.appendingPathComponent("a.txt")
+        let mirror = project.sourceWorkspace.hostURL.appendingPathComponent("a.txt")
+        let other = managedRoot.deletingLastPathComponent().appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: project.sourceWorkspace.hostURL.appendingPathComponent("zz.txt"),
+                                                withIntermediateDirectories: true)
+        try Data("collision".utf8).write(to: other.appendingPathComponent("zz.txt"))
+        let reopened = openStore()
+        await reopened.reauthorizeAsync(projectId: project.id, directoryURL: other)
+        XCTAssertEqual(reopened.errorMessage, ProjectSynchronizerError.wrongDirectory.localizedDescription)
+        XCTAssertEqual(try Data(contentsOf: mirror), Data("original".utf8))
+        await openStore().exportAsync(projectId: project.id)
+        XCTAssertEqual(try Data(contentsOf: original), Data("original".utf8))
+
+        try writeExternal("extra.txt", "later")
+        let full = openStore(capacity: 0)
+        await full.reauthorizeAsync(projectId: project.id, directoryURL: externalRoot)
+        XCTAssertNotNil(full.errorMessage)
+        try FileManager.default.removeItem(at: mirror)
+        let retry = openStore()
+        await retry.exportAsync(projectId: project.id)
+        XCTAssertEqual(retry.errorMessage, ProjectSynchronizerError.incompleteReimport.localizedDescription)
+        XCTAssertEqual(try Data(contentsOf: original), Data("original".utf8))
+        await retry.reimportAsync(projectId: project.id)
+        XCTAssertNil(retry.errorMessage)
+        XCTAssertEqual(try Data(contentsOf: mirror), Data("original".utf8))
+        let recovered = openStore()
+        await recovered.exportAsync(projectId: project.id)
+        XCTAssertNil(recovered.errorMessage)
+        XCTAssertEqual(try Data(contentsOf: original), Data("original".utf8))
+    }
+
     func testAsyncImportSetsOperationBeforeBackgroundWorkCompletes() async throws {
         let gate = DispatchSemaphore(value: 0)
         let repository = ProjectRepository(projectsRoot: managedRoot)

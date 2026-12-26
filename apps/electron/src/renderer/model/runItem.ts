@@ -335,21 +335,24 @@ export const ASSISTANT_NARRATION_COLLAPSE_MAX_LINES = 80;
 export function narrationShouldCollapse(item: NarrationRunItem): boolean {
   if (item.role !== 'user' && item.role !== 'assistant') return false;
   const text = item.text.trim();
-  if (!text) return false;
-  const characters = Array.from(text).length;
-  const lines = text.replace(/\r\n?/g, '\n').split('\n').length;
   const maxCharacters = item.role === 'assistant'
     ? ASSISTANT_NARRATION_COLLAPSE_MAX_CHARS
     : NARRATION_COLLAPSE_MAX_CHARS;
   const maxLines = item.role === 'assistant'
     ? ASSISTANT_NARRATION_COLLAPSE_MAX_LINES
     : NARRATION_COLLAPSE_MAX_LINES;
-  return characters > maxCharacters || lines > maxLines;
+  let characters = 0, lines = 1, previousCR = false;
+  for (const character of text) {
+    if (++characters > maxCharacters) return true;
+    if ((character === '\r' || (character === '\n' && !previousCR)) && ++lines > maxLines) return true;
+    previousCR = character === '\r';
+  }
+  return false;
 }
 
 /** Default disclosure state before the user's session-scoped choice wins. */
-export function narrationDefaultOpen(item: NarrationRunItem): boolean {
-  return !narrationShouldCollapse(item) || item.streamed === true;
+export function narrationDefaultOpen(item: NarrationRunItem, collapsible?: boolean): boolean {
+  return item.streamed === true || !(collapsible ?? narrationShouldCollapse(item));
 }
 
 /**

@@ -1,3 +1,4 @@
+import { decodeImage } from '../../../../packages/teams/image-bitmap';
 import type { ImageRefDto } from '@lingxi/bridge-client';
 import { bytesToBase64, isSupportedImageMediaType } from './reuse';
 
@@ -35,15 +36,15 @@ export class ImageRejected extends Error {
  */
 export async function shrinkImage(file: Blob): Promise<ImageRefDto> {
   if (!isSupportedImageMediaType(file.type)) throw new ImageRejected('type');
-  let bitmap: ImageBitmap;
+  let bitmap: ImageBitmap, resize: boolean;
   try {
-    bitmap = await createImageBitmap(file);
+    ({ bitmap, resize } = await decodeImage(file, MAX_UPLOAD_EDGE, 'upload'));
   } catch {
     throw new ImageRejected('decode');
   }
   try {
     const target = fitWithin(bitmap.width, bitmap.height, MAX_UPLOAD_EDGE);
-    if (file.size <= MAX_UPLOAD_BYTES && target.width === bitmap.width && target.height === bitmap.height) {
+    if (!resize && file.size <= MAX_UPLOAD_BYTES && target.width === bitmap.width && target.height === bitmap.height) {
       return { media_type: file.type, base64: bytesToBase64(new Uint8Array(await file.arrayBuffer())) };
     }
     let attempt = { quality: 0.9, scale: 1 };

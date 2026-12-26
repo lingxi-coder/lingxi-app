@@ -108,22 +108,21 @@ export class CallConsent {
     this.drop(bot);
     return true;
   }
-  private valid(bot: string, grant: Invitation) {
+  private valid(bot: string, grant: Invitation, broadcastInvite?: (by: string) => boolean) {
     return (
       !this.closed &&
       this.bots.get(bot) === grant &&
       !grant.abort.signal.aborted &&
       this.members.size > 0 &&
       [...this.members].every((member) => this.policy.participant(member)) &&
-      this.policy.canInvite(grant.by, bot) &&
+      (broadcastInvite ? broadcastInvite(grant.by) : this.policy.canInvite(grant.by, bot)) &&
       this.policy.destination(bot) === grant.destination
     );
   }
   private allowed(bot: string, grant: Invitation) {
     return this.valid(bot, grant) && [...this.members].every((member) => grant.text.has(member));
   }
-  private raw(grant: Invitation) {
-    const now = this.now();
+  private raw(grant: Invitation, now = this.now()) {
     return [...this.members].every((member) => (grant.raw.get(member) ?? -Infinity) > now);
   }
   /** This signal belongs to the exact grant, not a reusable Bot ID. Any
@@ -139,26 +138,39 @@ export class CallConsent {
   status(bot: string) {
     const grant = this.bots.get(bot);
     if (!grant || !this.valid(bot, grant)) return;
-    const listening = this.allowed(bot, grant);
+    return this.summary(grant, this.now());
+  }
+  private summary(grant: Invitation, now: number) {
+    const listening = [...this.members].every((member) => grant.text.has(member));
     return {
       version: grant.version,
       listening,
-      raw: listening && this.raw(grant),
+      raw: listening && this.raw(grant, now),
       agreed: grant.text.size,
       total: this.members.size,
     };
   }
-  memberStatus(bot: string, member: string) {
-    const state = this.status(bot),
-      grant = this.bots.get(bot);
-    if (!state || !grant || !this.members.has(member)) return;
-    const remaining = Math.max(0, (grant.raw.get(member) ?? 0) - this.now());
+  /** One synchronous state broadcast only. Capture, playback and control always
+   * check the live authority independently of this presentation snapshot. */
+  broadcast(bot: string, canInvite: (by: string) => boolean) {
+    const grant = this.bots.get(bot);
+    if (!grant || !this.valid(bot, grant, canInvite)) return;
+    const now = this.now();
+    const state = this.summary(grant, now);
+    let rawAgreed = 0;
+    for (const end of grant.raw.values()) if (end > now) rawAgreed++;
     return {
-      ...state,
-      mine: grant.text.has(member),
-      rawMine: remaining > 0,
-      rawAgreed: [...grant.raw.values()].filter((end) => end > this.now()).length,
-      canRemove: grant.by === member || this.policy.canManage(member, bot),
+      listening: state.listening,
+      memberStatus: (member: string) => {
+        if (!this.members.has(member)) return;
+        return {
+          ...state,
+          mine: grant.text.has(member),
+          rawMine: (grant.raw.get(member) ?? -Infinity) > now,
+          rawAgreed,
+          canRemove: grant.by === member || this.policy.canManage(member, bot),
+        };
+      },
     };
   }
   consent(member: string, bot: string, version: number, grantType: 'text' | 'raw', approve: boolean, durationMs = 0) {

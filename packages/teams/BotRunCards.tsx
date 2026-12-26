@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { executionCommand, isAutomaticReplyCopy, operationUnverified, type ExecutionScope, type OperationResolved, type TaskOperation, type TaskOperations, type TeamArtifact, type TeamTaskView, type TaskUsage, type TriageLogItem } from './execution.js';
 import { pendingPayload } from './messages.js';
 import type { TeamsApi } from './index.js';
@@ -40,14 +40,26 @@ export const runLook = (state: string): RunLook => Object.prototype.hasOwnProper
 
 /** A positive cost below this many micros reads "<" and the smallest amount (0.0001). */
 const SMALLEST_COST_MICROS = 100;
+const usageFormats = new Map<string, Intl.NumberFormat>();
+const digits = { minimumFractionDigits: 2, maximumFractionDigits: 4, roundingMode: 'halfEven' } as Intl.NumberFormatOptions;
+
+function usageFormat(tag: string, style: 'compact' | 'decimal' | 'currency', currency?: string) {
+  const key = `${tag}:${style}:${currency ?? ''}`;
+  let format = usageFormats.get(key);
+  if (!format) {
+    format = new Intl.NumberFormat(tag, style === 'compact' ? { notation: 'compact' }
+      : style === 'currency' ? { ...digits, style, currency } : digits);
+    // Both the locale and the currency may come from outside the app catalog.
+    if (usageFormats.size >= 64) usageFormats.clear();
+    usageFormats.set(key, format);
+  }
+  return format;
+}
 
 /** An amount with two to four decimals, in the currency of the task; without a currency it says so. Ties round to even, as on iOS and Android. */
-function amountText(value: number, currency: string | undefined, locale: string): string {
-  const t = teamsText(locale);
-  const digits = { minimumFractionDigits: 2, maximumFractionDigits: 4, roundingMode: 'halfEven' } as Intl.NumberFormatOptions;
-  if (!currency) return `${new Intl.NumberFormat(intlTag(locale), digits).format(value)} ${t('teams_usage_currency_unknown')}`;
-  try { return new Intl.NumberFormat(intlTag(locale), { ...digits, style: 'currency', currency: currency.toUpperCase() }).format(value); }
-  catch { return `${new Intl.NumberFormat(intlTag(locale), digits).format(value)} ${currency.toUpperCase()}`; }
+function amountText(value: number, currency: string | undefined, tag: string, locale: string): string {
+  if (currency && /^[A-Z]{3}$/u.test(currency)) return usageFormat(tag, 'currency', currency).format(value);
+  return `${usageFormat(tag, 'decimal').format(value)} ${currency || teamsText(locale)('teams_usage_currency_unknown')}`;
 }
 
 /**
@@ -59,12 +71,13 @@ function amountText(value: number, currency: string | undefined, locale: string)
 export function usageText(usage: TaskUsage | undefined, locale: string): string {
   const t = teamsText(locale);
   if (!usage || usage.status === 'missing') return t('teams_usage_missing');
-  const tokens = t('teams_usage_tokens_total_fmt', new Intl.NumberFormat(intlTag(locale), { notation: 'compact' }).format((usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)));
+  const tag = intlTag(locale);
+  const tokens = t('teams_usage_tokens_total_fmt', usageFormat(tag, 'compact').format((usage.inputTokens ?? 0) + (usage.outputTokens ?? 0)));
   const micros = usage.costMicros;
-  const currency = usage.currency?.trim() || undefined;
+  const currency = usage.currency?.trim().toUpperCase();
   const cost = micros === undefined || !Number.isFinite(micros) ? (t('teams_usage_cost_unknown'))
-    : micros > 0 && micros < SMALLEST_COST_MICROS ? `<${amountText(SMALLEST_COST_MICROS / 1_000_000, currency, locale)}`
-    : amountText(micros / 1_000_000, currency, locale);
+    : micros > 0 && micros < SMALLEST_COST_MICROS ? `<${amountText(SMALLEST_COST_MICROS / 1_000_000, currency, tag, locale)}`
+    : amountText(micros / 1_000_000, currency, tag, locale);
   return [usage.status === 'partial' ? (t('teams_usage_partial')) : '', tokens, cost].filter(Boolean).join(' · ');
 }
 
@@ -148,7 +161,7 @@ export function OperationsDialog({ api, scope, task, locale, canResolve, people,
   const stateText = (operation: TaskOperation) => operationUnverified(operation)
     ? (operation.state === 'unknown' ? t('teams_ops_state_unknown') : t('teams_ops_state_unreported'))
     : operation.state === 'succeeded' ? t('teams_ops_state_happened') : operation.state === 'failed' ? t('teams_ops_state_not_happened') : t('teams_ops_state_repeatable');
-  const when = (ms: number) => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }).format(ms);
+  const when = useMemo(() => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
   const open = rows?.filter(operationUnverified).length ?? 0;
   return <Dialog title={t('teams_ops_title')} onClose={onClose}>
     {rows && open ? <p>{canResolve
@@ -157,7 +170,7 @@ export function OperationsDialog({ api, scope, task, locale, canResolve, people,
     {rows && !rows.length ? <p>{t('teams_ops_empty')}</p> : null}
     {rows?.length ? <ol className="tw-doc-history">{rows.map(operation => <li key={operation.operationId}>
       <span><b>{operation.tool.name}</b> · {stateText(operation)}</span>
-      <span className="tw-hint">{when(operation.dispatchedAt)}{operation.resolvedBy ? ` · ${t('teams_ops_confirmed_by_fmt', people.directory.find(member => member.uid === operation.resolvedBy!.uid)?.displayName || t('teams_member'))}` : ''}</span>
+      <span className="tw-hint">{when.format(operation.dispatchedAt)}{operation.resolvedBy ? ` · ${t('teams_ops_confirmed_by_fmt', people.directory.find(member => member.uid === operation.resolvedBy!.uid)?.displayName || t('teams_member'))}` : ''}</span>
       {canResolve && operationUnverified(operation) ? <div className="teams-row-actions">
         <button type="button" disabled={busy} aria-label={t('teams_ops_happened_label_fmt', operation.tool.name)} onClick={() => void resolve(operation, 'succeeded')}>{t('teams_ops_happened')}</button>
         <button type="button" disabled={busy} aria-label={t('teams_ops_not_happened_label_fmt', operation.tool.name)} onClick={() => void resolve(operation, 'failed')}>{t('teams_ops_not_happened')}</button>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactElement } from 'react';
 import { Confirm, Modal } from './DatasetDialog.js';
 import {
   CLOUD_FORMS, cloudConnectionOf, cloudForm, cloudSecretOf, connectionFields, connectionValues, isCloudKind, sameConnection, secretFields,
@@ -12,8 +12,8 @@ import {
 import { dataText, type DataKey, type DataText } from './data-text.js';
 import { useTeamsText } from './i18n.js';
 import {
-  caProblem, canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, keyCandidates, liveFailure, missingFields,
-  partitionCandidates, providerFailure, registerDraftOf, registerInput, registerProblem, supabaseDirectHost, supportedColumns, withColumns, withoutSecrets,
+  caProblem, canPage, columnKind, connectionOf, filterOps, filterValue, formDefaults, gridQuery, isSupported, registerSelection, liveFailure, missingFields,
+  providerFailure, registerDraftOf, registerInput, registerProblem, supabaseDirectHost, supportedColumns, withColumns, withoutSecrets,
   type ColumnKind, type FilterOp, type FormValues, type GridFilter, type GridSort, type ProviderNode, type RegisterDraft,
 } from './provider-model.js';
 
@@ -80,6 +80,35 @@ export function LiveError({ code, locale, onRetry }: { code: string; locale: str
 
 export interface GridColumn { name: string; label: string; kind: ColumnKind }
 
+function GridFilterForm({ locale, columns, kinds, capabilities, busy, applied, onApply }: {
+  locale: string; columns: readonly GridColumn[]; kinds: Readonly<Record<string, ColumnKind>>; capabilities?: QueryCapabilities;
+  busy: boolean; applied: boolean; onApply(filter?: GridFilter): void;
+}): ReactElement {
+  const t = useTeamsText(locale), d = dataText(locale);
+  const [draft, setDraft] = useState<GridFilter>({ field: columns[0]?.name ?? '', op: 'eq', text: '' });
+  const ops = filterOps(capabilities, kinds[draft.field] ?? 'other');
+  return <form className="tw-dp-filter" onSubmit={event => { event.preventDefault(); onApply(draft); }} noValidate aria-label={d('g_filter')}>
+    <select aria-label={d('g_column')} value={draft.field} disabled={busy}
+      onChange={event => setDraft({ field: event.currentTarget.value, op: 'eq', text: '' })}>
+      {columns.map(column => <option key={column.name} value={column.name}>{column.label}</option>)}
+    </select>
+    <select aria-label={d('g_comparison')} value={draft.op} disabled={busy} onChange={event => setDraft({ ...draft, op: event.currentTarget.value as FilterOp })}>
+      {ops.map(op => <option key={op} value={op}>{op === 'eq' ? d('g_op_eq') : d('g_op_starts')}</option>)}
+    </select>
+    {kinds[draft.field] === 'boolean'
+      ? <select aria-label={d('g_value')} value={draft.text} disabled={busy} onChange={event => setDraft({ ...draft, text: event.currentTarget.value })}>
+        <option value="" /><option value="true">{t('tw_dsw_yes')}</option><option value="false">{t('tw_dsw_no')}</option>
+      </select>
+      : <input aria-label={d('g_value')} value={draft.text} disabled={busy} onChange={event => setDraft({ ...draft, text: event.currentTarget.value })} />}
+    <button type="submit" disabled={busy}>{d('g_apply')}</button>
+    {applied && <button type="button" disabled={busy} onClick={() => { setDraft({ ...draft, text: '' }); onApply(); }}>{d('g_clear')}</button>}
+  </form>;
+}
+
+const GridBody = memo(function GridBody({ rows, columns }: { rows: QueryPage['rows']; columns: readonly GridColumn[] }): ReactElement {
+  return <tbody>{rows.map((row, index) => <tr key={index}>{columns.map(column => <td key={column.name}>{cellText(row[column.name]) || '—'}</td>)}</tr>)}</tbody>;
+});
+
 /**
  * Rows read by a structured query: a provider's table before it is a dataset, or a live dataset. Filter and sort are offered only
  * where the provider's capabilities allow them, and pages continue by keyset (`after`).
@@ -93,7 +122,6 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
   const kinds = useMemo(() => Object.fromEntries(columns.map(column => [column.name, column.kind])), [columns]);
   const filtering = useMemo(() => filterable ? columns.filter(column => filterOps(capabilities, column.kind).length) : [], [filterable, columns, capabilities]);
   const sorting = useMemo(() => filterable ? columns.filter(column => column.kind !== 'other') : [], [filterable, columns]);
-  const [draft, setDraft] = useState<GridFilter>({ field: filtering[0]?.name ?? '', op: 'eq', text: '' });
   const [filter, setFilter] = useState<GridFilter>();
   const [sort, setSort] = useState<GridSort>();
   const [page, setPage] = useState<QueryPage>();
@@ -127,16 +155,10 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
 
   useEffect(() => { setPage(undefined); void read(undefined, [], {}); return () => { life.current++; }; }, [read]);
 
-  const ops = filterOps(capabilities, kinds[draft.field] ?? 'other');
-  function apply(event: FormEvent): void {
-    event.preventDefault();
-    if (filterValue(kinds[draft.field] ?? 'other', draft.text) === undefined) { setProblem(d('g_bad_value')); return; }
+  function apply(draft?: GridFilter): void {
+    if (draft && filterValue(kinds[draft.field] ?? 'other', draft.text) === undefined) { setProblem(d('g_bad_value')); return; }
     setProblem(''); setFilter(draft);
     void read(undefined, [], { filter: draft, sort });
-  }
-  function clear(): void {
-    setProblem(''); setFilter(undefined); setDraft({ ...draft, text: '' });
-    void read(undefined, [], { sort });
   }
   function resort(next: GridSort | undefined): void {
     setSort(next);
@@ -146,22 +168,8 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
   const next = page?.truncated ? page.after : undefined;
   return <div className="tw-dp-grid">
     {filterable && (filtering.length > 0 || sorting.length > 0) && <div className="tw-dsw-bar tw-dp-controls">
-      {filtering.length > 0 && <form className="tw-dp-filter" onSubmit={apply} noValidate aria-label={d('g_filter')}>
-        <select aria-label={d('g_column')} value={draft.field} disabled={busy}
-          onChange={event => setDraft({ field: event.currentTarget.value, op: 'eq', text: '' })}>
-          {filtering.map(column => <option key={column.name} value={column.name}>{column.label}</option>)}
-        </select>
-        <select aria-label={d('g_comparison')} value={draft.op} disabled={busy} onChange={event => setDraft({ ...draft, op: event.currentTarget.value as FilterOp })}>
-          {ops.map(op => <option key={op} value={op}>{op === 'eq' ? d('g_op_eq') : d('g_op_starts')}</option>)}
-        </select>
-        {kinds[draft.field] === 'boolean'
-          ? <select aria-label={d('g_value')} value={draft.text} disabled={busy} onChange={event => setDraft({ ...draft, text: event.currentTarget.value })}>
-            <option value="" /><option value="true">{t('tw_dsw_yes')}</option><option value="false">{t('tw_dsw_no')}</option>
-          </select>
-          : <input aria-label={d('g_value')} value={draft.text} disabled={busy} onChange={event => setDraft({ ...draft, text: event.currentTarget.value })} />}
-        <button type="submit" disabled={busy}>{d('g_apply')}</button>
-        {filter && <button type="button" disabled={busy} onClick={clear}>{d('g_clear')}</button>}
-      </form>}
+      {filtering.length > 0 && <GridFilterForm locale={locale} columns={filtering} kinds={kinds} capabilities={capabilities}
+        busy={busy} applied={!!filter} onApply={apply} />}
       {sorting.length > 0 && <div className="tw-dp-sort" role="group" aria-label={d('g_sort')}>
         <select aria-label={d('g_sort')} value={sort?.field ?? ''} disabled={busy}
           onChange={event => resort(event.currentTarget.value ? { field: event.currentTarget.value, dir: sort?.dir ?? 'asc' } : undefined)}>
@@ -182,7 +190,7 @@ export function QueryGrid({ locale, columns, keys, capabilities, filterable, cap
       <table className="tw-data-table" aria-busy={busy} aria-describedby={`${id}-pages`}>
         <caption className="tw-dsw-sr">{caption}</caption>
         <thead><tr>{columns.map(column => <th key={column.name} scope="col">{column.label}</th>)}</tr></thead>
-        <tbody>{page.rows.map((row, index) => <tr key={index}>{columns.map(column => <td key={column.name}>{cellText(row[column.name]) || '—'}</td>)}</tr>)}</tbody>
+        <GridBody rows={page.rows} columns={columns} />
       </table>
     </div>}
     {paged && (back.length > 0 || next) && <div className="tw-dsw-bar" id={`${id}-pages`}>
@@ -688,8 +696,7 @@ function RegisterDialog({ providers, cloud, locale, node, namespace, table, onCl
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
-  const shown = supportedColumns(table);
-  const keys = keyCandidates(table, draft), partitions = partitionCandidates(table, draft);
+  const { shown, selected, keys, partitions } = useMemo(() => registerSelection(table, draft.columns), [table, draft.columns]);
   const toggle = (list: string[], name: string, on: boolean) => on ? [...list, name] : list.filter(item => item !== name);
 
   async function submit(event: FormEvent): Promise<void> {
@@ -717,7 +724,7 @@ function RegisterDialog({ providers, cloud, locale, node, namespace, table, onCl
       <p className="tw-hint">{d('r_note')}</p>
       <fieldset disabled={busy}>
         <legend>{d('r_columns')}</legend>
-        {shown.map(column => <label key={column.name} className="tw-check"><input type="checkbox" checked={draft.columns.includes(column.name)}
+        {shown.map(column => <label key={column.name} className="tw-check"><input type="checkbox" checked={selected.has(column.name)}
           onChange={event => change(withColumns(table, draft, toggle(draft.columns, column.name, event.target.checked)))} /> {column.name}</label>)}
       </fieldset>
       <fieldset disabled={busy}>

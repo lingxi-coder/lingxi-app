@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { diagnosticAction, diagnosticEvent } from '../browser-extension/diagnostics.js';
+import { diagnosticAction, diagnosticEvent, directCommand, clearDiagnostics } from '../browser-extension/diagnostics.js';
 
 const origin = 'https://site.test';
 const tabId = 73;
@@ -36,8 +36,43 @@ function fixture() {
   };
   const run = async (action:string, fields:Record<string,unknown> = {}, verify = async () => {}) =>
     (await diagnosticAction({ action, tabId, expectedOrigin:origin, sessionId:'s', policy, ...fields },tabData,sendCommand,verify)).text;
-  return { tabData, current, commands, emit, context, log, request, run };
+  return { tabData, current, commands, emit, context, log, request, run, sendCommand };
 }
+
+test('navigation releases only diagnostic owners and serializes a rapid re-subscription', async () => {
+  const f = fixture();
+  await directCommand(f.tabData, f.sendCommand, 'Runtime.enable', {});
+  await f.run('read_console_messages');
+  f.log('shared');
+  assert.match(await f.run('read_console_messages'), /shared/);
+  await f.run('read_network_requests');
+  await f.run('read_network_requests', { clear:true });
+  assert.ok(!f.commands.some(c => c.method.endsWith('.disable')));
+  f.emit('Page.navigatedWithinDocument', { frameId:'top' });
+  await f.run('read_network_requests');
+  await f.run('read_console_messages');
+  f.log('new page');
+  assert.match(await f.run('read_console_messages'), /new page/);
+  assert.deepEqual(f.commands.filter(c => c.method.startsWith('Network.')).map(c => c.method), ['Network.enable', 'Network.disable', 'Network.enable']);
+  assert.ok(!f.commands.some(c => c.method === 'Runtime.disable'));
+  await directCommand(f.tabData, f.sendCommand, 'Network.enable', {});
+  await clearDiagnostics(f.tabData);
+  assert.equal(f.commands.filter(c => c.method === 'Network.disable').length, 1);
+  await directCommand(f.tabData, f.sendCommand, 'Network.disable', {});
+  assert.equal(f.commands.filter(c => c.method === 'Network.disable').length, 2);
+});
+
+test('failed observation releases an enabled domain without disrupting another one', async () => {
+  const f = fixture();
+  await f.run('read_network_requests');
+  let count = 0;
+  await assert.rejects(f.run('read_console_messages', {}, async () => {
+    if (++count === 2) throw new Error('revoked');
+  }), /revoked/);
+  assert.deepEqual(f.commands.filter(c => c.method.endsWith('.disable')).map(c => c.method), ['Runtime.disable']);
+  f.request(origin + '/still-live');
+  assert.match(await f.run('read_network_requests'), /still-live/);
+});
 
 test('diagnostics require the explicit CDP setting, a verified target and a bounded tab-only viewport', async () => {
   const f = fixture();

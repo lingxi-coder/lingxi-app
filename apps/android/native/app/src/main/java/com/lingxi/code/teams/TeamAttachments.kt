@@ -321,9 +321,10 @@ internal object TeamAttachments {
     }
 
     /** Whether the unsent message can be sent: every file is checked, and there is text or a file. */
-    fun canSend(text: String, files: List<TeamDraftFile>): Boolean {
+    fun canSend(text: String, files: List<TeamDraftFile>, measuredBytes: Int? = null): Boolean {
         if (files.any { it.state != TeamDraftFile.State.Ready }) return false
-        return if (files.isEmpty()) TeamsComposeLogic.canSendText(text) else TeamsComposeLogic.byteLength(text) <= TeamsComposeLogic.MESSAGE_BYTES
+        if (files.isEmpty() && text.isBlank()) return false
+        return (measuredBytes ?: TeamsComposeLogic.byteLength(text)) <= TeamsComposeLogic.MESSAGE_BYTES
     }
 
     /** What a pending bubble or a snippet says for a message of files alone. */

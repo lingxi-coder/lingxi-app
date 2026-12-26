@@ -23,6 +23,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,7 +48,7 @@ fun TerminalNativeView(
     )
 }
 
-class TerminalCanvasView(context: Context) : View(context) {
+class TerminalCanvasView(context: Context) : FrameLayout(context) {
     private var emulator: TerminalEmulator? = null
     private var onResize: (Int, Int) -> Unit = { _, _ -> }
     private var onTap: () -> Unit = {}
@@ -62,10 +63,22 @@ class TerminalCanvasView(context: Context) : View(context) {
     private var columns = 80
     private var rows = 24
     private var actionMode: ActionMode? = null
+    private val glyph = CharArray(2)
+    private var visibleToUser = false
+    private var blinking = false
     private var blinkOn = true
+    // A separate display list keeps the text and selection stable across blinks.
+    private val cursorLayer = object : View(context) {
+        override fun onDraw(canvas: Canvas) {
+            val terminal = emulator ?: return
+            if (blinkOn && terminal.cursorInViewport) drawCursor(canvas, terminal)
+        }
+    }
     private var lastVersion = -1L
 
     init {
+        setWillNotDraw(false)
+        addView(cursorLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         isFocusable = true
         isClickable = true
     }
@@ -76,30 +89,65 @@ class TerminalCanvasView(context: Context) : View(context) {
         onTap: () -> Unit,
         onOpenUrl: (String) -> Unit,
     ) {
-        this.emulator = emulator
         this.onResize = onResize
         this.onTap = onTap
         this.onOpenUrl = onOpenUrl
+        if (this.emulator !== emulator) {
+            this.emulator = emulator
+            refresh()
+        }
+    }
+
+    private fun refresh() {
+        lastVersion = emulator?.version?.value ?: -1
+        updateBlinking()
         invalidate()
+        cursorLayer.invalidate()
     }
 
     private val ticker = object : Runnable {
         override fun run() {
-            val current = emulator?.version?.value ?: -1
-            if (current != lastVersion) { lastVersion = current; invalidate() }
+            if (!visibleToUser) return
+            if ((emulator?.version?.value ?: -1) != lastVersion) refresh()
             postDelayed(this, 16)
         }
     }
     private val blinker = object : Runnable {
-        override fun run() { blinkOn = !blinkOn; invalidate(); postDelayed(this, 500) }
+        override fun run() {
+            updateBlinking()
+            if (!blinking) return
+            blinkOn = !blinkOn
+            cursorLayer.invalidate()
+            postDelayed(this, 500)
+        }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        post(ticker); post(blinker)
+    private fun updateBlinking() {
+        val next = visibleToUser && emulator?.cursorInViewport == true
+        if (next == blinking) return
+        blinking = next
+        blinkOn = true
+        if (next) postDelayed(blinker, 500) else removeCallbacks(blinker)
     }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (visibleToUser == isVisible) return
+        visibleToUser = isVisible
+        if (isVisible) {
+            refresh()
+            post(ticker)
+        } else stopTimers()
+    }
+
+    private fun stopTimers() {
+        visibleToUser = false
+        removeCallbacks(ticker)
+        updateBlinking()
+    }
+
     override fun onDetachedFromWindow() {
-        removeCallbacks(ticker); removeCallbacks(blinker)
+        stopTimers()
         actionMode?.finish()
         super.onDetachedFromWindow()
     }
@@ -202,7 +250,6 @@ class TerminalCanvasView(context: Context) : View(context) {
             }
         }
         drawSelection(canvas, emulator.selectionRect.value)
-        if (blinkOn && emulator.cursorVisible && emulator.scrollOffset == 0) drawCursor(canvas, emulator, lines)
     }
 
     private fun drawCell(canvas: Canvas, cell: TerminalCell, x: Float, y: Float) {
@@ -223,7 +270,7 @@ class TerminalCanvasView(context: Context) : View(context) {
             cell.attributes.has(TextAttributes.DIM) -> 128
             else -> 255
         }
-        canvas.drawText(String(Character.toChars(cell.codePoint)), x, y + baseline, paint)
+        canvas.drawText(glyph, 0, Character.toChars(cell.codePoint, glyph, 0), x, y + baseline, paint)
         paint.alpha = 255
     }
 
@@ -240,7 +287,7 @@ class TerminalCanvasView(context: Context) : View(context) {
         }
     }
 
-    private fun drawCursor(canvas: Canvas, emulator: TerminalEmulator, lines: List<Array<TerminalCell>>) {
+    private fun drawCursor(canvas: Canvas, emulator: TerminalEmulator) {
         val (column, row) = emulator.cursorPosition()
         val left = column * cellWidth; val top = row * cellHeight
         paint.color = TerminalPalette.DEFAULT_FOREGROUND
@@ -250,9 +297,9 @@ class TerminalCanvasView(context: Context) : View(context) {
             CursorShape.BAR -> canvas.drawRect(left, top, left + 2, top + cellHeight, paint)
         }
         if (emulator.cursorShape == CursorShape.BLOCK) {
-            val cell = lines.getOrNull(row)?.getOrNull(column) ?: return
+            val cell = emulator.activeBuffer.grid.getOrNull(row)?.getOrNull(column) ?: return
             paint.color = TerminalPalette.DEFAULT_BACKGROUND
-            canvas.drawText(String(Character.toChars(cell.codePoint)), left, top + baseline, paint)
+            canvas.drawText(glyph, 0, Character.toChars(cell.codePoint, glyph, 0), left, top + baseline, paint)
         }
     }
 

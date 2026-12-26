@@ -3,13 +3,12 @@ import type { ExecutionScope, SharedBotCard, TriageAction } from './execution.js
 import type { TeamsApi } from './index.js';
 import { messageErrorText } from './errors.js';
 import { Dialog, Icon, type IconName } from './ui';
-import { intlTag, useTeamsText } from './i18n.js';
+import { useLocalTime } from './useLocalTime.js';
+import { useTeamsText } from './i18n.js';
 import { useTriageLog } from './triage-hooks.js';
 import { triageActionText, triageApprovalText, triageDelegatedText, triageOutcome, triageOutcomeText, triageProbabilityText, triageReasonText, triageRoundText } from './triage-log.js';
 
 const VERDICT_ICON: Record<TriageAction, IconName> = { decline: 'pauseCircle', run: 'playCircle', run_may_decline: 'circleAlert' };
-/** A time in epoch milliseconds, as the maintainer reads dates: the day and the hour, in their language and their time zone. */
-const logTime = (at: number, locale: string): string => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'short', timeStyle: 'short' }).format(at);
 
 /**
  * What a Bot decided about the messages nobody asked it about, for the person who maintains it: newest first, a page at a time, in every Chat of
@@ -23,6 +22,7 @@ export function TriageLogDialog({ api, scope, bots, conversation, locale, onClos
   locale: string; onClose(): void; onDenied?(sharedBotId: string): void;
 }): ReactElement | null {
   const t = useTeamsText(locale);
+  const when = useLocalTime(locale, 'dateAndTime');
   const [chosen, setChosen] = useState(bots[0]?.sharedBotId);
   const bot = bots.find(candidate => candidate.sharedBotId === chosen) ?? bots[0];
   const { view, refresh, more } = useTriageLog(api, scope, { sharedBotId: bot?.sharedBotId ?? '', ...(conversation ? { conversationId: conversation.id } : {}) });
@@ -46,7 +46,7 @@ export function TriageLogDialog({ api, scope, bots, conversation, locale, onClos
           <span className="tw-triage-title">{triageActionText(t, item.triage.action)}
             {why ? <span className="tw-triage-why">{why}</span> : null}
             {item.triage.probability !== undefined ? <span className="tw-tag">{triageProbabilityText(t, item.triage.probability)}</span> : null}</span>
-          <span className="tw-triage-meta">{item.conversationTitle || t('teams_triage_chat_untitled')} · <time dateTime={new Date(item.triage.at).toISOString()}>{logTime(item.triage.at, locale)}</time>{decided ? ` · ${decided}` : ''}{round ? ` · ${round}` : ''}{delegated ? ` · ${delegated}` : ''}</span>
+          <span className="tw-triage-meta">{item.conversationTitle || t('teams_triage_chat_untitled')} · <time dateTime={new Date(item.triage.at).toISOString()}>{when.format(item.triage.at)}</time>{decided ? ` · ${decided}` : ''}{round ? ` · ${round}` : ''}{delegated ? ` · ${delegated}` : ''}</span>
         </div>
         <span className="tw-tag" data-outcome={outcome}>{triageOutcomeText(t, outcome)}</span>
       </li>;

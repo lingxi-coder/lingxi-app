@@ -8,7 +8,7 @@ use lingxi_core::host::rooted_fs::{opened_file_identity, RootIdentity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 #[derive(Deserialize)]
@@ -315,9 +315,10 @@ fn copy(
             .push(copy_one(&payload, existing.as_ref(), source, &name, size)?);
     }
     payload.sync()?;
-    let mut manifest = pending.create_file("manifest.tmp")?;
+    let mut manifest = BufWriter::new(pending.create_file("manifest.tmp")?);
     serde_json::to_writer(&mut manifest, &batch)?;
-    manifest.sync_all()?;
+    manifest.flush()?;
+    manifest.get_ref().sync_all()?;
     drop(manifest);
     pending.move_new("manifest.tmp", &pending, "manifest.json")?;
     pending.sync()?;
@@ -359,7 +360,7 @@ fn finish(to: &Path, task: &str, transfer: &str, keep: &[Retained]) -> Result<()
     };
     match pending.open_file("manifest.json") {
         Ok(manifest) => {
-            let batch: Batch = serde_json::from_reader(manifest.take(65_536))?;
+            let batch: Batch = serde_json::from_reader(BufReader::new(manifest.take(65_536)))?;
             if let Ok(workspace) = Directory::open(to) {
                 if opened_file_identity(workspace.handle())? == batch.workspace {
                     if let Ok(parent) = workspace.child("inbox", false) {

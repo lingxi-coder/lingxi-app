@@ -1,9 +1,7 @@
 //! `/tasks` (alias `/bashes`): an interactive picker of live background tasks,
 //! rendered as a full-frame [`BottomPaneView`] (same contract as
 //! [`crate::bottom_pane::resume_picker_view::ResumePickerView`]). It lists a
-//! snapshot of the live `TaskRegistry` (taken in
-//! [`crate::chat_widget::ChatWidget::cmd_tasks`] via the proven-safe in-memory
-//! `block_on` read idiom) with each task's status glyph + label. Pressing
+//! snapshot maintained by the host's task pump. Pressing
 //! `x`/`d`/Delete on a RUNNING row asks the owner to stop that task OFF-LOOP
 //! ([`ViewOutcome::RunTaskAction`] → `TaskRegistryHandle::kill`); the row is
 //! marked `killed` optimistically and the picker stays open so several tasks can
@@ -16,7 +14,6 @@
 //! refreshes against the live registry, including completed and parked agents.
 
 use std::any::Any;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,10 +33,8 @@ use crate::renderable::Renderable;
 pub struct TasksView {
     /// Current visible registry projection, grouped in oracle dialog order.
     rows: Vec<TaskRow>,
-    registry: Option<Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>>,
-    parked_agents: HashSet<String>,
-    monitors: HashSet<String>,
-    last_refresh: Option<Instant>,
+    /// Standalone embedders without a host pump can request a private feed.
+    standalone: Option<tokio::sync::watch::Receiver<Vec<TaskRow>>>,
     /// Index of the highlighted row.
     selected: usize,
     /// Active render palette (accent header + dim footer hint).
@@ -49,13 +44,11 @@ pub struct TasksView {
 impl TasksView {
     /// Build the picker over `rows`, selecting the first row.
     #[must_use]
-    pub fn new(rows: Vec<TaskRow>, theme: Theme) -> Self {
+    pub fn new(mut rows: Vec<TaskRow>, theme: Theme) -> Self {
+        rows.sort_by_key(|row| Self::group(row).0);
         Self {
             rows,
-            registry: None,
-            parked_agents: HashSet::new(),
-            monitors: HashSet::new(),
-            last_refresh: None,
+            standalone: None,
             selected: 0,
             theme,
         }
@@ -68,6 +61,7 @@ impl TasksView {
         let selected_id = self.rows.get(self.selected).map(|row| row.task_id.clone());
         let old_selected = self.selected;
         self.rows = rows;
+        self.rows.sort_by_key(|row| Self::group(row).0);
         self.selected = selected_id
             .as_deref()
             .and_then(|task_id| self.rows.iter().position(|row| row.task_id == task_id))
@@ -76,8 +70,7 @@ impl TasksView {
 
     /// Whether `status` denotes a still-running task that can be stopped.
     fn is_killable(&self, row: &TaskRow) -> bool {
-        row.status == "running"
-            || (row.task_type == "local_agent" && self.parked_agents.contains(&row.task_id))
+        row.status == "running" || (row.task_type == "local_agent" && row.is_parked)
     }
 
     /// Keep the mounted dialog synchronized with completion and rest transitions.
@@ -86,66 +79,49 @@ impl TasksView {
         mut self,
         registry: Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>,
     ) -> Self {
-        self.registry = Some(registry);
-        self.refresh(Instant::now());
+        // A standalone picker has no host pump. Use one worker for its
+        // lifetime and retain only the most recent snapshot.
+        let (tx, rx) = tokio::sync::watch::channel(self.rows.clone());
+        let poll = async move {
+            let mut timer = tokio::time::interval(Duration::from_millis(250));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tokio::select! {
+                _ = tx.closed() => {},
+                _ = async {
+                    loop {
+                        timer.tick().await;
+                        if let Ok(records) = registry.list(Default::default()).await {
+                            let rows = tui_core::multiagent::poller::task_picker_rows(&records);
+                            tx.send_if_modified(|current| {
+                                if *current == rows { return false; }
+                                *current = rows;
+                                true
+                            });
+                        }
+                    }
+                } => {}
+            }
+        };
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(poll);
+        } else {
+            std::thread::spawn(move || {
+                if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    runtime.block_on(poll);
+                }
+            });
+        }
+        self.standalone = Some(rx);
         self
     }
 
-    fn refresh(&mut self, now: Instant) {
-        let Some(registry) = &self.registry else {
-            return;
-        };
-        if self
-            .last_refresh
-            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(200))
-        {
-            return;
-        }
-        self.last_refresh = Some(now);
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        let Ok(mut records) = runtime
-            .block_on(registry.list(lingxi_core::host::task_registry::TaskListFilter::default()))
-        else {
-            return;
-        };
-        // 2.1.263 Cj/Vp: completed resumable agents are the explicit
-        // exception; terminal shells and foreground-only rows are hidden.
-        records.retain(|record| {
-            record.completed_agent_visible
-                || (matches!(record.status.as_str(), "running" | "pending")
-                    && record.is_backgrounded != Some(false))
-        });
-        self.monitors = records
-            .iter()
-            .filter(|record| record.kind.as_deref() == Some("monitor"))
-            .map(|record| record.task_id.clone())
-            .collect();
-        let selected_id = self.rows.get(self.selected).map(|row| row.task_id.clone());
-        self.parked_agents = records
-            .iter()
-            .filter(|record| record.is_parked)
-            .map(|record| record.task_id.clone())
-            .collect();
-        self.rows = records
-            .into_iter()
-            .map(tui_core::multiagent::task_row_from_record)
-            .collect();
-        let monitors = &self.monitors;
-        self.rows.sort_by_key(|row| Self::group(row, monitors).0);
-        self.selected = selected_id
-            .and_then(|id| self.rows.iter().position(|row| row.task_id == id))
-            .unwrap_or(self.selected.min(self.rows.len().saturating_sub(1)));
-    }
-
-    fn group(row: &TaskRow, monitors: &HashSet<String>) -> (u8, &'static str) {
+    fn group(row: &TaskRow) -> (u8, &'static str) {
         match row.task_type.as_str() {
             "in_process_teammate" => (0, "Agents"),
-            "local_bash" if !monitors.contains(&row.task_id) => (1, "Shells"),
+            "local_bash" if !row.is_monitor => (1, "Shells"),
             "local_bash" | "monitor_mcp" | "monitor_ws" => (2, "Monitors"),
             "mcp_task" => (3, "MCP tasks"),
             "remote_agent" => (4, "Cloud agents"),
@@ -200,22 +176,18 @@ impl TasksView {
         }
         let mut previous_group = None;
         for (i, r) in self.rows.iter().enumerate() {
-            let group = Self::group(r, &self.monitors);
+            let group = Self::group(r);
             if previous_group != Some(group.0) {
                 if previous_group.is_some() {
                     lines.push(Line::from(""));
                 }
                 if !group.1.is_empty()
-                    && !(group.0 == 1
-                        && self
-                            .rows
-                            .iter()
-                            .all(|row| Self::group(row, &self.monitors).0 == 1))
+                    && !(group.0 == 1 && self.rows.iter().all(|row| Self::group(row).0 == 1))
                 {
                     let count = self
                         .rows
                         .iter()
-                        .filter(|row| Self::group(row, &self.monitors).0 == group.0)
+                        .filter(|row| Self::group(row).0 == group.0)
                         .count();
                     lines.push(Line::from(Span::styled(
                         format!("{} ({count})", group.1),
@@ -229,7 +201,7 @@ impl TasksView {
             } else {
                 "  "
             };
-            let label = if self.monitors.contains(&r.task_id) {
+            let label = if r.is_monitor {
                 r.description.display()
             } else {
                 r.command.as_ref().unwrap_or(&r.description).display()
@@ -385,13 +357,15 @@ impl Renderable for TasksView {
 }
 
 impl BottomPaneView for TasksView {
-    fn handle_tick(&mut self, now: Instant) -> ViewOutcome {
-        self.refresh(now);
+    fn handle_tick(&mut self, _now: Instant) -> ViewOutcome {
+        if let Some(feed) = &mut self.standalone {
+            if feed.has_changed().unwrap_or(false) {
+                let rows = feed.borrow_and_update().clone();
+                self.refresh_rows(rows);
+                return ViewOutcome::Updated;
+            }
+        }
         ViewOutcome::Pending
-    }
-
-    fn needs_redraw(&self) -> bool {
-        self.registry.is_some()
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> ViewOutcome {
@@ -454,6 +428,8 @@ mod tests {
 
     fn row(id: &str, status: &str, desc: &str) -> TaskRow {
         TaskRow {
+            is_monitor: false,
+            is_parked: false,
             unread: false,
             model: None,
             effort: None,
@@ -804,8 +780,8 @@ mod tests {
         }
         let mut parked = row("agent1", "completed", "resting");
         parked.task_type = "local_agent".into();
+        parked.is_parked = true;
         let mut v = view(vec![parked]);
-        v.parked_agents.insert("agent1".into());
         assert!(matches!(
             v.handle_key(press(KeyCode::Char('x'))),
             ViewOutcome::RunTaskAction(TaskAction::Kill { .. })
@@ -897,6 +873,8 @@ mod tests {
         v.apply_multiagent_event(&MultiAgentEvent::TasksRefreshed(vec![
             row("a00000001", "running", "ordinary task"),
             TaskRow {
+                is_monitor: false,
+                is_parked: false,
                 unread: false,
                 model: None,
                 effort: None,
@@ -979,8 +957,14 @@ mod tests {
             ..Default::default()
         };
         *registry.0.lock().unwrap() = vec![record.clone(), finished, foreground];
-        let now = Instant::now() + Duration::from_secs(1);
-        view.handle_tick(now);
+        let await_refresh = |view: &mut TasksView| {
+            let start = Instant::now();
+            while !matches!(view.handle_tick(Instant::now()), ViewOutcome::Updated) {
+                assert!(start.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        await_refresh(&mut view);
         assert_eq!(
             view.rows().len(),
             1,
@@ -994,14 +978,14 @@ mod tests {
         // treating every parked row as a visible completed task.
         record.completed_agent_visible = true;
         *registry.0.lock().unwrap() = vec![record];
-        view.handle_tick(now + Duration::from_secs(1));
+        await_refresh(&mut view);
         assert_eq!(view.rows()[0].status, "completed");
         assert!(
             view.is_killable(&view.rows()[0]),
             "a parked persistent agent remains stoppable"
         );
         registry.0.lock().unwrap().clear();
-        view.handle_tick(now + Duration::from_secs(2));
+        await_refresh(&mut view);
         assert!(view.rows().is_empty());
         assert!(view
             .lines()

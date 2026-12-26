@@ -20,7 +20,7 @@ import type {
   UiJsonValue,
 } from '@lingxi/bridge-client';
 import { useT } from '../theme/ThemeContext';
-import { highlightCodeForDisplay } from './CodeBlock';
+import { canHighlightCode, highlightCodeForDisplay, useCodeHighlighter } from './CodeBlock';
 import { MarkdownContent } from './MarkdownContent';
 import { modUiBoxStyle, modUiForeground, modUiTextStyle, type ModUiClientIdentity } from './modUiClientTree';
 
@@ -937,6 +937,7 @@ function ParentCode({ props }: { props: ParentRecord }): React.ReactElement {
   const startLine = typeof props.startLine === 'number' ? props.startLine : undefined;
   const wrap = props.wrap === 'truncate-end' ? 'truncate-end' : 'wrap';
   const lines = source.split(/\r?\n/);
+  const ready = useCodeHighlighter(lines.some(line => canHighlightCode(line, language)), language);
   return <figure
     className="mod-ui-parent-code"
     data-path={props.path}
@@ -952,7 +953,7 @@ function ParentCode({ props }: { props: ParentRecord }): React.ReactElement {
     <pre className={`mod-ui-parent-code-pre mod-ui-parent-code-${wrap}`} style={{ margin: 0, minWidth: 0, overflowX: wrap === 'truncate-end' ? 'hidden' : 'auto', whiteSpace: 'normal' }}>
       <code data-language={language} style={{ display: 'block', minWidth: 0, color: theme.text }}>
         {lines.map((line, index) => {
-          const highlighted = highlightCodeForDisplay(line, language, true);
+          const highlighted = highlightCodeForDisplay(line, language, ready);
           return <span
             key={index}
             className="mod-ui-parent-code-line"

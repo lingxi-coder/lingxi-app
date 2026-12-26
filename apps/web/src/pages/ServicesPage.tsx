@@ -1,34 +1,15 @@
-import {noticeTargetFromSearch} from '../inbox/route';
-import { useEffect, useState } from 'react';
-import { signOut, type User } from 'firebase/auth';
+import { Suspense, useState } from 'react';
+import { signOut } from 'firebase/auth';
 import { useAuthUser } from '../app/useAuthUser';
 import { auth } from '../app/firebase';
-import { Markdown } from '../remote/markdown';
-import { webServicesApi } from '../services/api';
 import { SignInCard } from '../teams/SignInCard';
 import { ChatTopbarTarget } from '../../../../packages/teams/ChatTopbar';
-import { HostedServices } from '../../../../packages/teams/HostedServices';
-import { serviceLink } from '../../../../packages/teams/hosted-service';
 import { useTeamsText } from '../../../../packages/teams/i18n';
-import type { RenderMarkdown } from '../../../../packages/teams/ui';
+import { lazyWorkspace, WorkspaceLoadFailure } from '../utils/lazyWorkspace';
 import type { Locale } from '../utils/locale';
-import '../../../../packages/teams/styles';
 import '../teams/teams-web.css';
 
-const renderMarkdown: RenderMarkdown = text => <Markdown text={text} />;
-
-function SignedIn({ user, locale, serviceId }: { user: User; locale: string; serviceId?: string }) {
-  const [api, setApi] = useState<ReturnType<typeof webServicesApi>>();
-  const t = useTeamsText(locale);
-  useEffect(() => {
-    const next = webServicesApi(user, () => auth.currentUser?.uid);
-    setApi(next);
-    return () => next.close();
-  }, [user]);
-  if (!api) return <p role="status" className="teams-web-note">{t('teams_loading')}</p>;
-  return <div className="teams-web-services"><HostedServices notificationTarget={noticeTargetFromSearch(location.search)} api={api} uid={user.uid} locale={locale} renderMarkdown={renderMarkdown} initialServiceId={serviceId} initialSessionId={new URLSearchParams(location.search).get('session') ?? undefined}
-    link={id => serviceLink(location.origin, id)} /></div>;
-}
+const SignedInServices = lazyWorkspace(() => import('./SignedInServices'), WorkspaceLoadFailure);
 
 /** `/services` and `/services/<id>`: the Bots people offer outside their Teams, for a signed-in account. A link opens the service it names; nothing is entered before the person agrees. */
 export default function ServicesPage({ locale, serviceId, embedded = false }: { locale: Locale; serviceId?: string; embedded?: boolean }) {
@@ -38,7 +19,9 @@ export default function ServicesPage({ locale, serviceId, embedded = false }: { 
   const signOutNow = async () => { setBusy(true); try { await signOut(auth); } catch { /* The person stays signed in. */ } finally { setBusy(false); } };
   const content = <>
     {user === undefined ? <p role="status" className="teams-web-note">{t('teams_loading')}</p>
-      : user ? <SignedIn key={user.uid} user={user} locale={locale} serviceId={serviceId} />
+      : user ? <Suspense fallback={<p role="status" className="teams-web-note">{t('teams_loading')}</p>}>
+        <SignedInServices key={user.uid} user={user} locale={locale} serviceId={serviceId} />
+      </Suspense>
       : <SignInCard title={t('remote_sign_in')} auth={auth} locale={locale} note={serviceId ? t('tw_signin_note_service') : t('tw_signin_note_services')} />}
   </>;
   if (embedded) return content;

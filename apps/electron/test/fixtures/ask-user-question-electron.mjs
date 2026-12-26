@@ -1,10 +1,12 @@
 import { app, BrowserWindow } from 'electron';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeFileSync } from 'node:fs';
 
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
-app.whenReady().then(async () => {
+runSettingsFixture(app, async () => {
+  await app.whenReady();
   const win = new BrowserWindow({ show: false, width: 784, height: 520 });
   const run = expression => win.webContents.executeJavaScript(expression);
   const wait = async expression => {
@@ -60,8 +62,25 @@ app.whenReady().then(async () => {
   win.setContentSize(360, 520);
   await delay(100);
   assert.equal(await run('reply.clientWidth > 100 && send.getBoundingClientRect().right < innerWidth'), true);
-  app.exit(0);
-}).catch(error => {
-  console.error(error);
-  app.exit(1);
+  const submitted = await run('document.querySelector("output").textContent');
+  assert.match(submitted, /dictated answer/);
+  await run('document.querySelector("#quota").click()');
+  await wait('!document.querySelector(".ask-dialog-mic") && document.querySelector(".ask-dialog-error")?.innerText.includes("Studio A")');
+  assert.equal(await run('!!document.querySelector(".ask-dialog-error button") && !reply.hidden && send.disabled'), true);
+  await run('document.querySelector(".ask-dialog-error button:last-child").click()');
+  await wait('window.events.at(-1) === "refresh"');
+  assert.equal(await run('!document.querySelector(".ask-dialog-mic") && window.events.length === 9'), true);
+  await run('document.querySelector(".ask-dialog-error button").click()');
+  await wait('!document.querySelector(".ask-dialog-error") && !!document.querySelector(".ask-dialog-mic")');
+  assert.equal(await run('window.events.length'), 9);
+  await run('document.querySelector(".ask-dialog-mic").click()');
+  await wait('window.events.at(-1).startsWith("listen:") && listenerCount() === 1');
+  await run('failAndHoldRelease()');
+  await wait('window.events.at(-1).startsWith("release:") && !reply.hidden && !listenerCount()');
+  assert.equal(await run('document.querySelector(".ask-dialog-error")?.innerText.includes("Studio B")'), true);
+  await run('resumeRelease()');
+  assert.equal(await run('document.querySelector("output").textContent'), submitted);
+  assert.equal(await run('reply.value'), '');
+  win.destroy();
+  return { leases: events.length / 4, quotaBlocked: true, accountSwitched: true };
 });

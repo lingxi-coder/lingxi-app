@@ -12,6 +12,22 @@ test('streamed and restored plans keep stable identities and session isolation',
  assert.equal(narrationPlans([assistant('a','<proposed_plan>\n# Draft done\n</proposed_plan>')])[0]?.content,'# Draft done');
  assert.deepEqual(conversationPlans([],[]),[]);
 });
+test('streaming scans each historical assistant once, including a miss, and refreshes replaced rows', () => {
+  const reads = { ordinary: 0, plan: 0, user: 0 };
+  const history: RunItem[] = [
+    { type: 'narration', id: 'u', role: 'user', get text() { reads.user++; return '<proposed_plan>user'; } },
+    { type: 'narration', id: 'a', role: 'assistant', get text() { reads.ordinary++; return 'ordinary'; } },
+    { type: 'narration', id: 'p', role: 'assistant', get text() { reads.plan++; return '<proposed_plan>saved'; } },
+  ];
+  const tools = [{ id: 'a', content: 'tool', status: 'approved' as const },
+    { id: 'p', content: 'shadowed', status: 'approved' as const }];
+  for (const text of ['first', 'final']) {
+    const plans = conversationPlans([...history, assistant('tail', '<proposed_plan>' + text)], tools);
+    assert.deepEqual(plans.map(plan => plan.content), ['tool', 'saved', text]);
+  }
+  assert.deepEqual(reads, { ordinary: 1, plan: 1, user: 0 });
+  assert.deepEqual(conversationPlans([assistant('p', 'ordinary')], tools).map(plan => plan.content), ['shadowed', 'tool']);
+});
 test('latest plan follows transcript order across sources', () => {
  const calls=[{id:'tool',content:'# New',status:'approved' as const}];
  const items:RunItem[]=[assistant('old','<proposed_plan># Old</proposed_plan>'),{type:'tool',id:'tool',tool:'ExitPlanMode',status:'done',view:{label:'Plan'} as never}];

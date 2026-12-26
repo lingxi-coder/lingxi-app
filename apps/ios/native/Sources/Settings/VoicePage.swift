@@ -15,11 +15,16 @@ struct VoicePage: View {
     @State private var removal: VoiceOfflineModelStatus?
     @State private var transcript = ""
     @State private var previewTask: Task<Void, Never>?
+    private struct PreviewKey: Equatable {
+        let revision: UInt64
+        let accounts: ProviderAccountSnapshot
+    }
+
     let store: SettingsStore
 
     var body: some View {
         // Reading cloudProfiles builds a launch snapshot. Share it across all three sections.
-        let profiles = capability.cloudProfiles
+        let profiles = VoiceProfileOption.choices(capability.cloudProfiles, accounts: ProviderAccountRepository.shared.snapshot.accounts)
         Form {
             inputSection(profiles)
             outputSection(profiles)
@@ -46,17 +51,21 @@ struct VoicePage: View {
         }
         .scrollContentBackground(.hidden)
         .background(t.appBg)
-        .task {
+        .onAppear {
             capability.reloadFromDefaults()
             modelsExpanded = capability.mode == .onDevice
                 || capability.speechMode == .offline
                 || capability.allOfflineModels.contains(where: \.isBusyOrFailed)
             advancedExpanded = capability.microphonePermissionStatus != .granted
-            await capability.refreshCloudCapabilities()
         }
         .onChange(of: capability.mode) { _, mode in if mode == .onDevice { modelsExpanded = true } }
         .onChange(of: capability.speechMode) { _, mode in if mode == .offline { modelsExpanded = true } }
-        .task(id: capability.configurationRevision) { await capability.refreshCloudCapabilities() }
+        // One owner for the first preview, saved edits and account health changes.
+        .task(id: PreviewKey(revision: capability.configurationRevision,
+                             accounts: ProviderAccountRepository.shared.snapshot)) {
+            guard !Task.isCancelled else { return }
+            await capability.refreshCloudCapabilities()
+        }
         .onChange(of: capability.configurationRevision) { _, _ in stopTrials() }
         .task(id: trial?.phase) {
             guard let current = trial, current.phase == .listening else { return }
@@ -137,7 +146,7 @@ struct VoicePage: View {
         }
     }
 
-    private func routeDetail(_ route: AudioRouteResolution, profiles: [ProviderLaunchProfile]) -> String {
+    private func routeDetail(_ route: AudioRouteResolution, profiles: [VoiceProfileOption]) -> String {
         guard route.status == .ready, let effective = route.effective, route.requested.source == .automatic else {
             return capability.availabilityLabel(route.reason)
         }
@@ -154,7 +163,7 @@ struct VoicePage: View {
 
     // MARK: Input
 
-    private func inputSection(_ profiles: [ProviderLaunchProfile]) -> some View {
+    private func inputSection(_ profiles: [VoiceProfileOption]) -> some View {
         let route = capability.recognitionRoutePreview
         let automatic = capability.language == VoiceCapabilityModel.automaticLanguageIdentifier
         return Section {
@@ -200,7 +209,7 @@ struct VoicePage: View {
 
     // MARK: Output
 
-    private func outputSection(_ profiles: [ProviderLaunchProfile]) -> some View {
+    private func outputSection(_ profiles: [VoiceProfileOption]) -> some View {
         let route = capability.speechRoutePreview
         return Section {
             VoiceMenuRow(title: String(localized: "audio_source_title"), value: sourceTitle(capability.speechMode),
@@ -454,7 +463,7 @@ struct VoicePage: View {
         .listRowBackground(t.surface)
     }
 
-    @ViewBuilder private func conversationRows(_ profiles: [ProviderLaunchProfile]) -> some View {
+    @ViewBuilder private func conversationRows(_ profiles: [VoiceProfileOption]) -> some View {
         let preference = capability.conversationPreference
         let realtimeSupported = !profiles.isEmpty || capability.cloudService.realtimeCapability?.supported == true || preference.mode == "realtime"
         if realtimeSupported {
@@ -525,12 +534,12 @@ struct VoicePage: View {
                 Text(String(localized: "audio_duplex_hint")).font(.footnote)
             }
             LabeledContent {
-                Text(capability.availabilityLabel(capability.cloudService.realtimeCapability?.readiness ?? "unavailable"))
+                Text(realtime?.accountIssue == nil ? capability.availabilityLabel(realtime?.readiness ?? "unavailable") : String(localized: "settings_voice_unavailable_short"))
                     .foregroundStyle(t.text3)
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(String(localized: "audio_realtime_conversation")).foregroundStyle(t.text)
-                    if let reason = capability.cloudService.realtimeCapability?.reason
+                    if let reason = realtime?.accountIssue?.message ?? realtime?.reason
                         ?? (IOSRealtimeAudioService.shared.isAttached ? nil : String(localized: "audio_realtime_unavailable")) {
                         Text(reason).font(.footnote).foregroundStyle(t.text4)
                     }
@@ -615,7 +624,7 @@ private struct VoiceCloudRows: View {
     @Environment(\.theme) private var t
     let capability: VoiceCapabilityModel
     let kind: AudioProviderKind
-    let profiles: [ProviderLaunchProfile]
+    let profiles: [VoiceProfileOption]
 
     private var isActive: Bool {
         kind == .recognition ? capability.mode == .cloud : capability.speechMode == .cloud
@@ -662,7 +671,7 @@ private struct VoiceCloudRows: View {
                     )
                 })
             )
-            if let reason = capability.cloudService.capabilities[kind]?.reason ?? capability.cloudService.lastError {
+            if let reason = capability.cloudService.capabilities[kind]?.accountIssue?.message ?? capability.cloudService.capabilities[kind]?.reason ?? capability.cloudService.capabilityErrors[kind] {
                 Text(reason).font(.footnote).foregroundStyle(t.text4)
             }
         }
@@ -694,7 +703,7 @@ private struct VoiceCatalogRow: View {
 }
 
 private struct VoiceBindingRow: View {
-    let profiles: [ProviderLaunchProfile]
+    let profiles: [VoiceProfileOption]
     let profileID: String?
     @Binding var selection: String
 
@@ -717,8 +726,27 @@ private struct VoiceBindingRow: View {
     }
 }
 
+struct VoiceProfileOption: Equatable {
+    let id: String
+    let displayName: String
+
+    static func choices(_ profiles: [ProviderLaunchProfile], accounts: [ProviderAccount]) -> [Self] {
+        let eligible = accounts.filter(\.enabled)
+        let groups = Dictionary(grouping: eligible, by: \.executionBindingId)
+        return profiles.flatMap { profile -> [Self] in
+            let entries = groups[profile.id] ?? []
+            let names = Dictionary(grouping: entries, by: \.displayName)
+            let scoped = entries.map { account in
+                let suffix = names[account.displayName]?.count == 1 ? "" : " · \(account.accountId.suffix(6))"
+                return Self(id: "account.\(account.accountId)", displayName: "\(profile.displayName) · \(account.displayName)\(suffix)")
+            }
+            return [Self(id: profile.id, displayName: profile.displayName)] + scoped
+        }
+    }
+}
+
 private struct VoiceProfileRow: View {
-    let profiles: [ProviderLaunchProfile]
+    let profiles: [VoiceProfileOption]
     @Binding var selection: String
 
     var body: some View {
@@ -737,7 +765,7 @@ private struct VoiceProfileRow: View {
     }
 }
 
-private extension Array where Element == ProviderLaunchProfile {
+private extension Array where Element == VoiceProfileOption {
     func profileTitle(_ id: String) -> String {
         if id.isEmpty { return String(localized: "audio_choose_profile") }
         return first { $0.id == id }?.displayName ?? id

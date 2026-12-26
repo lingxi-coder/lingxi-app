@@ -15,7 +15,7 @@ import { useI18n } from '../i18n/useI18n';
  * request is pending.
  */
 
-import type { CSSProperties } from 'react';
+import { useMemo, type CSSProperties } from 'react';
 import type { PermissionRequest } from '@lingxi/bridge-client';
 // Subpath, not the barrel — see the note in `bridge/conversation.ts`.
 import { redactSensitiveText } from '@lingxi/bridge-client/toolview';
@@ -87,7 +87,7 @@ interface PermissionDescription {
 }
 
 /** Human title + detail for each {@link PermissionRequest} kind. */
-function describe(request: PermissionRequest): PermissionDescription {
+function describe(request: PermissionRequest, toolDetail: string): PermissionDescription {
   const kind = request.kind;
   switch (kind.type) {
     case 'tool_use_confirm':
@@ -97,7 +97,7 @@ function describe(request: PermissionRequest): PermissionDescription {
         // The FULL redacted payload — never a preview, and never a single
         // probed key. This dialog is a security decision, so showing MORE is
         // the safe failure mode; see `permissionDetail`.
-        detail: permissionDetail(kind.tool_input_json),
+        detail: toolDetail,
       };
     case 'exit_plan_mode':
       return {
@@ -145,9 +145,11 @@ export interface PermissionPromptProps {
 export function PermissionPrompt({ request, onApprove, onDeny, allowPersistentRules = true }: PermissionPromptProps) {
   const { tr } = useI18n();
   const t = useT();
+  const input = request?.kind.type === 'tool_use_confirm' ? request.kind.tool_input_json : undefined;
+  const toolDetail = useMemo(() => input === undefined ? '' : permissionDetail(input), [input]);
   if (!request) return null;
 
-  const description = describe(request);
+  const description = describe(request, toolDetail);
   const { title, summary, detail } = description;
   const worker = request.worker;
   const canChangePolicy = request.kind.type !== 'exit_plan_mode' && !request.suppress_always_allow_rule;

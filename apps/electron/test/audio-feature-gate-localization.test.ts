@@ -9,6 +9,8 @@ import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
+import { audioAccountMessages } from '../src/shared/audioAccountIssue';
+import { voiceFlowDetail } from '../src/renderer/audio/flow/controller';
 
 (globalThis as { React?: typeof React }).React = React;
 
@@ -44,6 +46,19 @@ test('saved audio guidance re-renders in every selected language without reclass
     assert.doesNotMatch(html, /desktop_audio_|private-canary/);
     if (locale === 'en') assert.doesNotMatch(html, /[\p{Script=Han}]/u);
   }
+});
+
+test('the overlay and setup guide show the same localized cloud audio error', () => {
+  for (const locale of DESKTOP_LOCALES) inLocale(locale, () => {
+    for (const [code, message] of Object.entries(audioAccountMessages)) {
+      const detail = voiceFlowDetail({ phase: 'configurationRequired', detail: 'unavailable: ' + message, generation: 1 });
+      const guide = audioSetupGuidance('unavailable', message)!;
+      assert.equal(guide.titleKey, 'desktop_flow_cloud_' + code);
+      assert.equal(guide.title, detail);
+      assert.doesNotMatch(detail, /desktop_flow|unavailable:/);
+      assert.equal(voiceFlowDetail({ phase: 'thinking', detail: message, generation: 1 }), message);
+    }
+  });
 });
 
 test('localized gate explanations retain stable permission, model, and busy guidance categories', () => {

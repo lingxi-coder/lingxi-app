@@ -11,17 +11,21 @@ import {
   sanitizeMarkdownHtml,
   standaloneJsonForDisplay,
 } from '../src/renderer/markdown';
+import { TrustedMarkdownContent } from '../src/renderer/components/TrustedMarkdownContent';
 import { MarkdownContent } from '../src/renderer/components/MarkdownContent';
+import { loadCodeHighlighter } from '../src/renderer/components/CodeBlock';
 import { Theme } from '../src/renderer/theme/ThemeContext';
 import { tokens } from '../src/renderer/theme/tokens';
 
 (globalThis as { React?: typeof React }).React = React;
+// Server rendering has no effects. Exercise settled code cards in this suite.
+await loadCodeHighlighter();
 
 const renderMarkdownContent = (text: string, trustedHtml = false, externalLinksOnly = false): string => withDesktopLocale('en', () => renderToStaticMarkup(
   React.createElement(
     Theme.Provider,
     { value: tokens(true) },
-    React.createElement(MarkdownContent, { text, trustedHtml, externalLinksOnly }),
+    React.createElement(trustedHtml ? TrustedMarkdownContent : MarkdownContent, { text, externalLinksOnly }),
   ),
 ));
 

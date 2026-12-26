@@ -99,7 +99,8 @@ export const CH_USAGE_LIMITS = 'lingxi:usage:account-limits';
 export const CH_USAGE_WEEK = 'lingxi:usage:account-week';
 export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
-// Desktop settings only. Not part of the shared account directory or runtime launch.
+// Local Desktop UI only. Never part of a shared directory or runtime launch.
+export type IdentityRead = 'saved' | 'refresh';
 export interface ProviderDisplayIdentity {
   accountId: string;
   identityGeneration: number;

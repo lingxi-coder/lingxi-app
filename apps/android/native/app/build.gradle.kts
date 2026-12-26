@@ -1,6 +1,9 @@
 import java.io.File
 import java.net.URI
 import java.util.Properties
+import org.gradle.api.attributes.Category
+import org.gradle.api.attributes.Usage
+import org.gradle.api.tasks.PathSensitivity
 import groovy.json.JsonSlurper
 import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
 
@@ -341,6 +344,7 @@ listOf("play", "direct").forEach { distribution ->
         dependsOn("verify${capitalized}MobileLinuxNative")
         commandLine(
             rootProject.file("scripts/stage-mobile-linux-assets.sh").absolutePath,
+            "--verified-by-gradle",
             "--variant", distribution,
             "--input", mobileLinuxRootfsEvidenceDir.get().absolutePath,
             "--apk-dir", layout.buildDirectory.get().asFile.absolutePath,
@@ -390,6 +394,30 @@ listOf("play", "direct").forEach { distribution ->
             finalizedBy(verifyApk)
         }
     }
+}
+
+// DEX shrinking is intentionally disabled for native bindings. Resolve the
+// original Android AAR only as an input, never as an app runtime dependency.
+val materialIconArchive = configurations.create("materialIconArchive") {
+    isCanBeConsumed = false
+    isTransitive = false
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named(Usage::class.java, Usage.JAVA_RUNTIME))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category::class.java, Category.LIBRARY))
+    }
+}
+val selectedIconJar = layout.buildDirectory.file("generated/material-icons/selected-icons.jar")
+val selectMaterialIcons = tasks.register<Exec>("selectMaterialIcons") {
+    val script = rootProject.file("scripts/select-material-icons.py")
+    val archive = materialIconArchive.incoming.files
+    val sources = fileTree("src") { include("**/*.kt") }
+    inputs.file(script).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files(archive).withPathSensitivity(PathSensitivity.NONE)
+    inputs.files(sources).withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.file(selectedIconJar)
+    outputs.cacheIf { true }
+    commandLine("python3", script.absolutePath, file("src").absolutePath, selectedIconJar.get().asFile.absolutePath)
+    argumentProviders.add(org.gradle.process.CommandLineArgumentProvider { listOf(archive.singleFile.absolutePath) })
 }
 
 dependencies {
@@ -457,7 +485,9 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.material.icons.core)
+    add(materialIconArchive.name, libs.androidx.material.icons.archive)
+    implementation(files(selectedIconJar).builtBy(selectMaterialIcons))
 
     // Navigation
     implementation(libs.androidx.navigation.compose)
@@ -478,12 +508,6 @@ dependencies {
     // flatDir repo in settings.gradle.kts). Carries the com.k2fsa.sherpa.onnx
     // Kotlin API + the static-linked onnxruntime JNI .so for on-device STT/TTS.
     implementation(group = "", name = "sherpa-onnx-static-link-onnxruntime-$sherpaRuntimeVersion", ext = "aar")
-
-    // Secure key store — the Anthropic API key + base URL are encrypted at rest
-    // via EncryptedSharedPreferences (AES-256 GCM, key wrapped by the Android
-    // Keystore). SHIP-BLOCKER #1: a shipped app has no process env, so the key
-    // must live in an encrypted on-device store, never plain DataStore/prefs.
-    implementation(libs.androidx.security.crypto)
 
     // Unit tests
     testImplementation(libs.junit)

@@ -1,9 +1,9 @@
-import { useId, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { useId, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Dialog } from '../../../../../packages/teams/ui';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
-import { groupModelReferences, modelBillingGroups, modelDisplayLabel, type ModelCatalogDetail } from '../bridge/modelCatalog';
+import { groupModelReferences, indexModelDetails, modelBillingGroups, modelDisplayLabel, type ModelCatalogDetail } from '../bridge/modelCatalog';
 import { BOT_REPLY_COOLDOWN_SEC_MAX, BOT_REPLY_KEYWORDS_MAX, BOT_REPLY_POLICY_CHARS_MAX, type BotSandboxAvailability, type BotUi, type BotWorkspaceUi } from '../../shared/bots';
 import { BOT_FOLDER_LABEL_MAX, folderBaseName, ownFolderTitle } from '../bridge/botFolders';
 import { BOT_DESCRIPTION_MAX, BOT_FOLDERS_MAX, ipcErrorMessage, permissionModeNeedsConfirmation, withAllowedHost, withFolder, type BotDraft, type BotDraftProblem, type BotDraftProblems, type BotHostAdd } from '../bridge/botForm';
@@ -120,7 +120,8 @@ interface FieldsProps {
 }
 
 export function BotGeneralFields({ draft, problems, models, disabled = false, onChange }: FieldsProps & { models: ModelChoices }) {
-  const groups = groupModelReferences(models.references);
+  const groups = useMemo(() => groupModelReferences(models.references), [models.references]);
+  const details = useMemo(() => indexModelDetails(models.details), [models.details]);
   const remaining = BOT_DESCRIPTION_MAX - draft.description.trim().length;
   return <div className="bots-fields bots-general-fields">
     <Field label={tr('bots_field_name')} problem={problems.name ? problemText(problems.name) : undefined}>
@@ -133,11 +134,11 @@ export function BotGeneralFields({ draft, problems, models, disabled = false, on
     <Field label={tr('bots_field_model')} hint={tr('bots_model_hint')}>
       {(control) => <select {...control} value={draft.model} disabled={disabled} onChange={(event) => onChange({ model: event.target.value })}>
         <option value="">{tr('bots_model_default')}</option>
-        {groups.flatMap((group) => modelBillingGroups(group, models.details).map((billingGroup) => {
+        {groups.flatMap((group) => modelBillingGroups(group, details).map((billingGroup) => {
           const billingLabel = billingGroup.label === 'subscription' ? tr('provider_accounts_subscription')
             : billingGroup.label === 'api_key' ? tr('provider_accounts_key') : billingGroup.label;
           return <optgroup key={`${group.providerId ?? ''}:${billingGroup.label ?? ''}`} label={billingLabel ? `${group.providerLabel} · ${billingLabel}` : group.providerLabel}>
-            {billingGroup.models.map((model) => <option key={model.reference} value={model.reference}>{modelDisplayLabel(model, models.details)}{billingLabel ? ` · ${billingLabel}` : ''}</option>)}
+            {billingGroup.models.map((model) => <option key={model.reference} value={model.reference}>{modelDisplayLabel(model, details)}{billingLabel ? ` · ${billingLabel}` : ''}</option>)}
           </optgroup>;
         }))}
         {draft.model && !models.references.includes(draft.model) ? <option value={draft.model}>{tr('bots_model_unavailable', draft.model)}</option> : null}

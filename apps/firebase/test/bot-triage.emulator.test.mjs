@@ -181,6 +181,11 @@ test('listTriage: the maintainer reads their Bot\'s verdicts newest first with w
   assert.doesNotMatch(JSON.stringify(page), /hotel|station|Station Inn/iu, 'the log holds codes and ids, not what anyone wrote');
   // The other Bot\'s tasks are not in it, and its verdicts are its maintainer\'s.
   assert.equal((await log()).items.length, 4);
+  const selected = await log({ conversationId: trip, taskIds: [
+    taskOf(trip, 4), taskOf(trip, 5), taskOf(lunch, 2), taskOf(trip, 1, otherBotId), 'missing_task',
+  ] });
+  assert.deepEqual(selected, { items: [page.items[0]] });
+  await assert.rejects(log({ conversationId: trip, taskIds: [taskOf(trip, 4)] }, member), { code: 'MAINTAINER_REQUIRED' });
   assert.deepEqual((await log({}, member, otherBotId)).items.map(item => item.taskId), [taskOf(trip, 1, otherBotId)]);
 });
 
@@ -241,5 +246,6 @@ test('listTriage: a Chat the maintainer no longer reads is left out of the log',
   await chatRef(lunch).update({ memberUids: FieldValue.arrayRemove(owner.uid) });
   const page = await log();
   assert.deepEqual(page.items.map(item => item.taskId), [taskOf(trip, 1)]);
+  assert.deepEqual((await log({ conversationId: lunch, taskIds: [taskOf(lunch, 2)] })).items, []);
   assert.deepEqual((await log({ conversationId: lunch })).items, [], 'asking for that Chat alone shows none of it');
 });

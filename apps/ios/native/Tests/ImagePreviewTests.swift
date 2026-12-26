@@ -18,6 +18,26 @@ final class ImagePreviewTests: XCTestCase {
         return view
     }
 
+    func testLocalImageSamplesPixelsAndKeepsOriginalUntilExportEnds() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("preview.png")
+        let original = try XCTUnwrap(makeView(width: 1024, height: 512).imageView.image?.pngData())
+        try original.write(to: url)
+        var snapshot: WorkspaceFileSnapshot? = .init(directory: directory, url: url, originalPath: "preview.png")
+        var export: PreviewImageFile? = .init(url: url, snapshot: snapshot)
+        let image = try export?.thumbnail(maxPixels: 128)
+        XCTAssertEqual(image?.cgImage?.width, 128)
+        XCTAssertEqual(image?.cgImage?.height, 64)
+        snapshot = nil
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(export?.url)), original)
+        export = nil
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: directory.path) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     func testPortraitFitsAndCentersWithoutCropping() {
         let view = makeView()
         XCTAssertEqual(view.zoomScale, 600 / 1688, accuracy: 0.0001)

@@ -7,7 +7,7 @@ import { desktopHost } from '../bridge/bridgeConnection';
 import { localAppErrorMessage } from '../bridge/localAppErrors';
 import { useI18n } from '../i18n/useI18n';
 import { tr } from '../i18n/locale';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { DesktopLocalApp, LocalAppLog, LocalAppPhase, LocalAppVersion } from '../../shared/localApps';
 import { localAppDataSchemaVersion } from '../../shared/localApps';
 import type { ToolRunItem } from '../model/runItem';
@@ -62,13 +62,18 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
     reportedErrors.current = current;
     if (fresh.length) setError(fresh.map(app => `${app.name}: ${app.error}`).join('\n'));
   }, [apps, visible]);
-  const refresh = useCallback(async () => {
-    const token = ++request.current;
+  const refresh = useMemo(() => coalescedRefresh(async token => {
+    if (request.current !== token) return;
     try {
-      const [rows, output, releases, sharing, configuration] = await Promise.all([appsApi().list(), selected ? appsApi().logs(selected) : Promise.resolve([]), selected ? appsApi().versions(selected) : Promise.resolve([]), appsApi().remoteSettings(), appsApi().remoteConfiguration()]);
-      if (request.current === token) { setApps(rows); setLogs(output); setVersions(releases); setRemoteSettings(sharing); setRemoteConfigured(configuration.configured); }
+      const [rows, releases, sharing, configuration] = await Promise.all([appsApi().list(), selected ? appsApi().versions(selected) : Promise.resolve([]), appsApi().remoteSettings(), appsApi().remoteConfiguration()]);
+      if (request.current === token) { setApps(rows); setVersions(releases); setRemoteSettings(sharing); setRemoteConfigured(configuration.configured); }
     } catch (error) { if (request.current === token) setError(localAppErrorMessage(error)); }
-  }, [selected, canDevelop]);
+  }, () => ++request.current), [selected, canDevelop]);
+  useEffect(() => {
+    setLogs([]);
+    if (!visible || !selected || !desktopHost()?.localApps) return;
+    return watchLocalAppLogs(appsApi(), selected, setLogs, error => setError(localAppErrorMessage(error)));
+  }, [selected, visible]);
   useEffect(() => {
     if (!visible || !desktopHost()?.localApps) return;
     void refresh(); const unsubscribe = appsApi().onChanged(() => { void refresh(); });
@@ -151,11 +156,19 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
       {apps.filter(app => app.id === selected && Object.keys(app.manifest.dataBindings ?? {}).length > 0).map(app =>
         <LocalAppDataSettings key={app.id + ':' + app.revision} app={app} api={appsApi()}/>)}
       <BotReachList target={{ kind: 'localApp', appId: selected }}/>
-      <h3>{tr('desktop_logs')}</h3><pre>{logs.length ? logs.map(l => `[${new Date(l.time).toLocaleTimeString(locale)}] ${l.process}: ${l.text}`).join('\n') : tr('desktop_apps_log_empty')}</pre></aside>}
+      <h3>{tr('desktop_logs')}</h3><pre>{logs.length ? <LogLines logs={logs} locale={locale}/> : tr('desktop_apps_log_empty')}</pre></aside>}
     {publication && <LocalAppPublish key={publication.id} app={publication} canDevelop={canDevelop} onClose={() => setPublication(undefined)}/>}
     {agentSettings && apps.find(app => app.id === agentSettings) && <LocalAppAgentSettingsDialog key={agentSettings} app={apps.find(app => app.id === agentSettings)!} onClose={() => setAgentSettings(null)} onSaved={() => void refresh()}/>}
     <LocalAppAgentQuestions/>
   </section></>;
+}
+
+function LogLines({ logs, locale }: { logs: LocalAppLog[]; locale: string }) {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const format = useMemo(() => localAppLogFormatter(locale, zone), [locale, zone]);
+  return <>{logs.map((line, index) => <Fragment key={`${line.runId}:${line.sequence}`}>
+    {index > 0 && '\n'}{format(line)}
+  </Fragment>)}</>;
 }
 
 export function LocalAppCard({ item }: { item: ToolRunItem }) {

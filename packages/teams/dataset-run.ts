@@ -84,7 +84,7 @@ export class DatasetRunSession {
       const opening = command.action === 'start';
       const credential = opening ? approval.credential : runCredential;
       if (!credential) throw new DatasetRunError(403, 'Run capability unavailable');
-      const signalForRequest = signal ?? options.signal;
+      const signalForRequest = signal && options.signal ? AbortSignal.any([options.signal, signal]) : signal ?? options.signal;
       const timeout = AbortSignal.timeout(30_000);
       const response = await fetcher(endpoint, { method: 'POST', redirect: 'error', cache: 'no-store',
         signal: signalForRequest ? AbortSignal.any([signalForRequest, timeout]) : timeout,
@@ -152,8 +152,14 @@ export class DatasetRunSession {
     if (this.finished) return [];
     const inputs: { resource: ResourceRef; content: string }[] = [];
     let remaining = 64 * 1024;
-    for (const [index, resource] of this.inputs.entries()) {
-      const data = await this.readInput(index, resource.kind === 'snapshot' ? 0 : undefined, signal);
+    const controller = new AbortController();
+    const active = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
+    const encoder = new TextEncoder();
+    let next = 0;
+    const read = async (index: number) => {
+      const resource = this.inputs[index]!;
+      const data = await this.readInput(index, resource.kind === 'snapshot' ? 0 : undefined, active);
+      active.throwIfAborted();
       let value: unknown;
       switch (resource.kind) {
         case 'record':
@@ -172,10 +178,24 @@ export class DatasetRunSession {
       }
       const content = JSON.stringify(value);
       if (content === undefined) throw new DatasetRunError(502, 'Invalid task input');
-      remaining -= new TextEncoder().encode(content).length;
+      remaining -= encoder.encode(content).length;
       if (remaining < 0) throw new DatasetRunError(413, 'Approved task inputs exceed the model input limit');
-      inputs.push({ resource, content });
-    }
+      inputs[index] = { resource, content };
+    };
+    // Only independent indices overlap. A snapshot's prepare and commit
+    // remain ordered inside readInput, and results keep their input order.
+    const worker = async () => {
+      try {
+        while (next < this.inputs.length) {
+          active.throwIfAborted();
+          await read(next++);
+        }
+      } catch (error) {
+        controller.abort(error);
+        throw error;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, this.inputs.length) }, worker));
     return inputs;
   }
 

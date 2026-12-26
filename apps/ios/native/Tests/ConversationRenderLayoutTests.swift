@@ -109,6 +109,27 @@ final class ConversationRenderLayoutTests: XCTestCase {
         ])
     }
 
+    func testTimelineIndexesKeepFirstValueAndWireBoundariesInLargeRuns() {
+        var active = run(id: "many", status: .running)
+        let tools = (0..<1000).map { tool(id: "t\($0)", name: "Read") }
+        let notice = ConversationExecutionNotice(id: "n", kind: .info, text: "first")
+        active.tools = tools + [tool(id: "t0", name: "Edit")]
+        active.notices = [notice, .init(id: "n", kind: .info, text: "second")]
+        let legacy = ConversationRenderLayout.timelineGroups([.run(active)])
+        XCTAssertEqual(legacy[0].rows.count, 1001)
+        XCTAssertEqual(legacy[0].rows.last, .tool(runID: "many", trace: tools[0]))
+        XCTAssertEqual(legacy[2].rows, [.notice(runID: "many", notice: notice)])
+
+        active.activities = [.tool(id: "t999"), .tool(id: "missing"), .notice(id: "unknown"),
+                             .tool(id: "t0"), .notice(id: "n")]
+        let groups = ConversationRenderLayout.timelineGroups([.run(active)])
+        XCTAssertEqual(groups.map(\.rows), [
+            [.tool(runID: "many", trace: tools[999])],
+            [.tool(runID: "many", trace: tools[0])],
+            [.notice(runID: "many", notice: notice)]
+        ])
+    }
+
     func testGrowingToolBatchKeepsStableGroupIdentity() {
         var active = run(id: "run-batch", status: .running)
         active.tools = [tool(id: "read-1", name: "Read"), tool(id: "read-2", name: "Read")]

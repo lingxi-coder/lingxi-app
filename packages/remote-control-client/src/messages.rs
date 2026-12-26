@@ -15,7 +15,7 @@ use client::protocol::permission::{PermissionRequest, PermissionResponseDto};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::decode::{decode_client_event, DecodedEvent};
+use crate::decode::{decode_client_event_ref, DecodedEvent};
 use crate::media::RemoteMediaCapabilities;
 use crate::signaling::DevicePlatform;
 
@@ -347,60 +347,71 @@ pub enum RemoteRecord {
 
 impl<'de> Deserialize<'de> for RemoteRecord {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_wire(&Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+// Read each field through serde_json directly, retaining RawValue support.
+fn required<'a>(object: &'a Value, name: &str) -> Result<&'a Value, serde_json::Error> {
+    object
+        .get(name)
+        .ok_or_else(|| serde::de::Error::custom(format!("missing {name}")))
+}
+
+fn field<T: serde::de::DeserializeOwned>(
+    object: &Value,
+    name: &str,
+) -> Result<T, serde_json::Error> {
+    T::deserialize(required(object, name)?)
+}
+
+fn optional<T: serde::de::DeserializeOwned>(
+    object: &Value,
+    name: &str,
+) -> Result<Option<T>, serde_json::Error> {
+    object
+        .get(name)
+        .filter(|value| !value.is_null())
+        .map(T::deserialize)
+        .transpose()
+}
+
+impl RemoteRecord {
+    fn from_wire(object: &Value) -> Result<Self, serde_json::Error> {
         use serde::de::Error;
-        let mut value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("record is not an object"))?;
+        if !object.is_object() {
+            return Err(serde_json::Error::custom("record is not an object"));
+        }
         let record_type = object
             .get("type")
             .and_then(Value::as_str)
-            .ok_or_else(|| D::Error::custom("record has no type"))?
-            .to_owned();
-        let mut take = |key: &str| object.remove(key);
-        fn field<T: serde::de::DeserializeOwned, E: Error>(
-            value: Option<Value>,
-            key: &str,
-        ) -> Result<T, E> {
-            serde_json::from_value(
-                value.ok_or_else(|| E::custom(format!("record: missing {key}")))?,
-            )
-            .map_err(E::custom)
-        }
-        fn optional<T: serde::de::DeserializeOwned, E: Error>(
-            value: Option<Value>,
-        ) -> Result<Option<T>, E> {
-            match value {
-                None | Some(Value::Null) => Ok(None),
-                Some(v) => serde_json::from_value(v).map(Some).map_err(E::custom),
-            }
-        }
-        Ok(match record_type.as_str() {
+            .ok_or_else(|| serde_json::Error::custom("record has no type"))?;
+        Ok(match record_type {
             "event" => Self::Event {
-                event: decode_client_event(
-                    take("event").ok_or_else(|| D::Error::custom("record: missing event"))?,
-                ),
-                truncated: optional::<bool, D::Error>(take("truncated"))?.unwrap_or(false),
+                event: decode_client_event_ref(required(object, "event")?),
+                truncated: optional::<bool>(object, "truncated")?.unwrap_or(false),
             },
             "prompt" => Self::Prompt {
-                turn_id: field(take("turn_id"), "turn_id")?,
-                text: field(take("text"), "text")?,
-                images: optional(take("images"))?.unwrap_or_default(),
-                origin: field(take("origin"), "origin")?,
-                device_name: optional(take("device_name"))?,
-                from_bot_name: optional(take("from_bot_name"))?,
+                turn_id: field(object, "turn_id")?,
+                text: field(object, "text")?,
+                images: optional(object, "images")?.unwrap_or_default(),
+                origin: field(object, "origin")?,
+                device_name: optional(object, "device_name")?,
+                from_bot_name: optional(object, "from_bot_name")?,
             },
             "permission_request" => Self::PermissionRequest {
-                request: field(take("request"), "request")?,
+                request: field(object, "request")?,
             },
             "computer_access_request" => Self::ComputerAccessRequest {
-                request: field(take("request"), "request")?,
+                request: field(object, "request")?,
             },
             "omitted" => Self::Omitted {
-                event_type: optional(take("event_type"))?,
-                size_bytes: optional(take("size_bytes"))?,
+                event_type: optional(object, "event_type")?,
+                size_bytes: optional(object, "size_bytes")?,
             },
-            _ => Self::Unsupported { record_type },
+            _ => Self::Unsupported {
+                record_type: record_type.to_owned(),
+            },
         })
     }
 }
@@ -635,34 +646,15 @@ pub enum SessionSnapshotParams {
 
 impl<'de> Deserialize<'de> for SessionSnapshotParams {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_wire(&Value::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+    }
+}
+
+impl SessionSnapshotParams {
+    pub(crate) fn from_wire(object: &Value) -> Result<Self, serde_json::Error> {
         use serde::de::Error;
-        // An internally tagged derive buffers fields through Serde's Content
-        // deserializer. Harness text/message DTOs need JSON's RawValue support,
-        // which that buffer does not provide. Decode each field from JSON Value
-        // directly instead, as we do for RemoteRecord above.
-        let mut value = Value::deserialize(deserializer)?;
-        let object = value
-            .as_object_mut()
-            .ok_or_else(|| D::Error::custom("snapshot is not an object"))?;
-        fn field<T: serde::de::DeserializeOwned, E: Error>(
-            object: &mut serde_json::Map<String, Value>,
-            name: &str,
-        ) -> Result<T, E> {
-            serde_json::from_value(
-                object
-                    .remove(name)
-                    .ok_or_else(|| E::custom(format!("snapshot: missing {name}")))?,
-            )
-            .map_err(E::custom)
-        }
-        fn optional<T: serde::de::DeserializeOwned, E: Error>(
-            object: &mut serde_json::Map<String, Value>,
-            name: &str,
-        ) -> Result<Option<T>, E> {
-            match object.remove(name) {
-                None | Some(Value::Null) => Ok(None),
-                Some(value) => serde_json::from_value(value).map(Some).map_err(E::custom),
-            }
+        if !object.is_object() {
+            return Err(serde_json::Error::custom("snapshot is not an object"));
         }
         let phase: String = field(object, "phase")?;
         let session_id = field(object, "session_id")?;
@@ -679,7 +671,12 @@ impl<'de> Deserialize<'de> for SessionSnapshotParams {
             },
             "records" => Self::Records {
                 session_id,
-                records: field(object, "records")?,
+                records: required(object, "records")?
+                    .as_array()
+                    .ok_or_else(|| serde_json::Error::custom("snapshot records must be an array"))?
+                    .iter()
+                    .map(RemoteSeqRecord::from_wire)
+                    .collect::<Result<_, _>>()?,
             },
             "end" => Self::End {
                 session_id,
@@ -688,7 +685,11 @@ impl<'de> Deserialize<'de> for SessionSnapshotParams {
                 turn: field(object, "turn")?,
                 controls: optional(object, "controls")?,
             },
-            _ => return Err(D::Error::custom(format!("unknown snapshot phase: {phase}"))),
+            _ => {
+                return Err(serde_json::Error::custom(format!(
+                    "unknown snapshot phase: {phase}"
+                )))
+            }
         })
     }
 }
@@ -702,6 +703,31 @@ pub struct SessionEventParams {
     pub seq: u64,
     /// The record.
     pub record: RemoteRecord,
+}
+
+impl RemoteSeqRecord {
+    fn from_wire(object: &Value) -> Result<Self, serde_json::Error> {
+        // Preserve the sequence representation accepted by Serde's struct derive.
+        if object.is_array() {
+            return Self::deserialize(object);
+        }
+        Ok(Self {
+            seq: field(object, "seq")?,
+            record: RemoteRecord::from_wire(required(object, "record")?)?,
+        })
+    }
+}
+
+impl SessionEventParams {
+    pub(crate) fn from_wire(object: &Value) -> Result<Self, serde_json::Error> {
+        let session_id = field(object, "session_id")?;
+        let RemoteSeqRecord { seq, record } = RemoteSeqRecord::from_wire(object)?;
+        Ok(Self {
+            session_id,
+            seq,
+            record,
+        })
+    }
 }
 
 /// `session.pending` (host to viewer): the pending set changed (replaces the previous one).
@@ -1316,6 +1342,53 @@ pub struct BotWorkspaceRequestDecideParams {
 #[cfg(test)]
 mod activity_page_tests {
     use super::*;
+
+    #[test]
+    fn borrowed_notification_and_snapshot_share_record_validation() {
+        use serde_json::json;
+        for event in [
+            json!({"type":"text_delta","text":"x".repeat(65536)}),
+            json!({"type":"message_complete","message":{"role":"assistant","blocks":[{"type":"text","text":"你好"}]}}),
+            json!({"type":"future","extra":{"unknown":[1,2,3]}}),
+            json!({"type":"turn_started","turn_id":"not a number"}),
+        ] {
+            let params = json!({"session_id":"s","seq":1,"record":{"type":"event","event":event,"truncated":true}});
+            let decoded = SessionEventParams::from_wire(&params).unwrap();
+            let RemoteRecord::Event {
+                event: decoded_event,
+                truncated,
+            } = &decoded.record
+            else {
+                panic!()
+            };
+            assert!(*truncated);
+            assert_eq!(
+                decoded_event.known().is_some(),
+                matches!(
+                    event["type"].as_str(),
+                    Some("message_complete" | "text_delta")
+                )
+            );
+            if decoded_event.known().is_none() {
+                assert_eq!(serde_json::to_value(decoded_event).unwrap(), event);
+            }
+            let snapshot = json!({"phase":"records","session_id":"s","records":[params]});
+            let SessionSnapshotParams::Records { records, .. } =
+                SessionSnapshotParams::from_wire(&snapshot).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(records[0].record, decoded.record);
+        }
+        for bad in [
+            json!({"session_id":3,"seq":1,"record":{"type":"event","event":3}}),
+            json!({"session_id":"s","seq":-1,"record":{"type":"future"}}),
+            json!({"session_id":"s","seq":1,"record":{"type":"event"}}),
+            json!({"session_id":"s","seq":1,"record":{"type":"event","event":{},"truncated":"yes"}}),
+        ] {
+            assert!(SessionEventParams::from_wire(&bad).is_err());
+        }
+    }
 
     #[test]
     fn preview_accepts_exact_text_and_rejects_other_payloads() {

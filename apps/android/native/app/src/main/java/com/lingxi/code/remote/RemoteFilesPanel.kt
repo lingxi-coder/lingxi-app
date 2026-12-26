@@ -108,20 +108,22 @@ private fun RemoteFilesContent(manager: RemoteControlManager, hostId: String, se
                 }
                 fileOperation { it.downloadFile(file, output.absolutePath) }
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openAssetFileDescriptor(uri, "wt").use { descriptor ->
-                        checkNotNull(descriptor) { "Cannot open destination" }
-                        val currentContext = coroutineContext
-                        descriptor.createOutputStream().use { target ->
-                            output.inputStream().use { input ->
-                                // A bounded asset can enforce an offset/length through
-                                // its stream wrapper. Do not bypass that wrapper via
-                                // the underlying channel's direct-transfer path.
-                                val channel = if (descriptor.startOffset == 0L && descriptor.declaredLength == AssetFileDescriptor.UNKNOWN_LENGTH) {
-                                    target.channel
-                                } else {
-                                    Channels.newChannel(target)
+                    exportRemoteDownload(root, file.transferId) { sourceFile ->
+                        context.contentResolver.openAssetFileDescriptor(uri, "wt").use { descriptor ->
+                            checkNotNull(descriptor) { "Cannot open destination" }
+                            val currentContext = coroutineContext
+                            descriptor.createOutputStream().use { target ->
+                                sourceFile.inputStream().use { input ->
+                                    // A bounded asset can enforce an offset/length through
+                                    // its stream wrapper. Do not bypass that wrapper via
+                                    // the underlying channel's direct-transfer path.
+                                    val channel = if (descriptor.startOffset == 0L && descriptor.declaredLength == AssetFileDescriptor.UNKNOWN_LENGTH) {
+                                        target.channel
+                                    } else {
+                                        Channels.newChannel(target)
+                                    }
+                                    copyVerifiedRemoteFile(input.channel, channel, ensureActive = { currentContext.ensureActive() })
                                 }
-                                copyVerifiedRemoteFile(input.channel, channel, ensureActive = { currentContext.ensureActive() })
                             }
                         }
                     }

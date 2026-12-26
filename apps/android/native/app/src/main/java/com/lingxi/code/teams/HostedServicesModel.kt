@@ -232,10 +232,13 @@ internal class HostedServicesModel(
             }
         }
     }
+    private var combinedSupported = true
+
     private suspend fun read() {
         val open = current.open ?: return
         val generation = open.generation ?: return
         val session = current.session
+        var combined: JSONObject? = null
         try {
             if (session != null) {
                 val initial = log.before == null
@@ -244,14 +247,29 @@ internal class HostedServicesModel(
                     if (current.open?.serviceId != open.serviceId || current.session != session) return
                     HostedServiceLog.fromHistory(history, current.uid, open.sharedBotId)
                 } else log
+                if (!initial && combinedSupported) {
+                    val request = HostedServiceCommands.sync(open.serviceId, generation, session, next.after)
+                        .put("action", "syncServiceSession")
+                    try {
+                        combined = call("/v1/teams/messages", request)
+                    } catch (failure: TeamMessageFailure) {
+                        if (failure.code != "SERVICE_SCOPE_UNSUPPORTED" && failure.code != "INVALID_INPUT") throw failure
+                        combinedSupported = false
+                    }
+                }
+                var first = combined?.getJSONObject("sync")
                 while (true) {
-                    val (read, more) = next.apply(call("/v1/teams/messages", HostedServiceCommands.sync(open.serviceId, generation, session, next.after)), current.uid, open.sharedBotId)
+                    val page = first ?: call("/v1/teams/messages", HostedServiceCommands.sync(open.serviceId, generation, session, next.after))
+                    first = null
+                    val (read, more) = next.apply(page, current.uid, open.sharedBotId)
                     next = read
                     if (!more) break
                 }
-                val listed = call("/v1/teams/messages", HostedServiceCommands.task(open.serviceId, generation, "listTasks", JSONObject().put("conversationId", session))).getJSONArray("tasks")
+                val listed = combined?.getJSONArray("tasks") ?: call("/v1/teams/messages",
+                    HostedServiceCommands.task(open.serviceId, generation, "listTasks", JSONObject().put("conversationId", session))).getJSONArray("tasks")
                 val tasks = (0 until listed.length()).map { TeamTask.parse(listed.getJSONObject(it)) }.sortedBy { it.createdAt }
-                if (current.open?.serviceId != open.serviceId || current.session != session) return
+                if (current.open?.serviceId != open.serviceId || current.open?.generation != generation || current.session != session) return
+                if (tasks.any { it.conversationId != session }) throw TeamMessageFailure("INVALID_DATA")
                 log = next
                 val messages = next.messages
                 mutableState.update { state ->
@@ -261,7 +279,8 @@ internal class HostedServicesModel(
                     state.copy(messages = messages, artifact = artifact, lastSeq = next.lastSeq, earlier = next.earlier, olderWindow = next.olderWindow, tasks = tasks)
                 }
             }
-            val now = HostedServiceView.lookup(call("/v1/services", HostedServiceCommands.service("getService", open.serviceId)))
+            val now = HostedServiceView.lookup(combined?.getJSONObject("service")
+                ?: call("/v1/services", HostedServiceCommands.service("getService", open.serviceId)))
             if (now != null && current.open?.serviceId == open.serviceId && current.open?.generation == generation) {
                 if (!now.entered || now.generation != null && now.generation != generation) closeService()
                 else mutableState.update { it.copy(open = now.copy(generation = generation)) }

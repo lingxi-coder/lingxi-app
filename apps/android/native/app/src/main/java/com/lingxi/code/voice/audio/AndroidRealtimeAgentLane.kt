@@ -261,7 +261,7 @@ internal class AndroidRealtimeAgentLane(
                         transcripts[key] = accumulated
                         callbacks.onTranscript(accumulated, assistant, event.optBoolean("final"))
                     }
-                    "error" -> throw AudioOperationException(DeviceAudioErrorKind.Unavailable, event.optString("message", "Realtime conversation failed."))
+                    "error" -> throw AudioOperationException(DeviceAudioErrorKind.Unavailable, AudioAccountIssue.fromError(event.optJSONObject("error") ?: event)?.message ?: "Realtime conversation failed.")
                     "closed" -> { synchronized(lifecycleGate) { closeCommitted = true }; closedNormally = true; break }
                 }
             }

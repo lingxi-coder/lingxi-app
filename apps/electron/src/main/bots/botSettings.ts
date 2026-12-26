@@ -101,18 +101,25 @@ export function pathRule(tool: 'Read' | 'Edit', absolutePath: string, directory 
 }
 
 /** Every place this Bot must not see: its siblings, the app's other data, the default configuration home and workspace root. */
-function isolatedPaths(store: BotStore, botId: string): string[] {
+function privatePaths(store: BotStore, siblings: string[]): string[] {
   const { userData, root, defaultConfigHomes, defaultWorkspaceRoots, defaultGlobalConfigs } = store.locations;
-  const paths = new Set<string>(store.otherEntries(botId));
-  paths.add(join(store.botDir(botId), TASK_TRANSFER_DIRECTORY));
-  // Every entry of the data folder but the Bots folder, whatever put it there:
-  // the bridge's lockfiles, the settings, the account, the logs, the trash.
+  const paths = new Set(siblings);
   for (const name of readdirSync(userData)) {
     const path = join(userData, name);
     if (path !== root) paths.add(path);
   }
   for (const path of [...defaultConfigHomes, ...defaultWorkspaceRoots, ...defaultGlobalConfigs]) paths.add(path);
   return [...paths].sort();
+}
+function isolatedPaths(store: BotStore, botId: string, snapshot?: readonly string[]): string[] {
+  const own = store.botDir(botId);
+  const paths = snapshot ? snapshot.filter(path => path !== own) : privatePaths(store, store.otherEntries(botId));
+  // The only per-Bot private path is its transfer staging directory.
+  const transfer = join(own, TASK_TRANSFER_DIRECTORY);
+  const insert = paths.findIndex(path => path >= transfer);
+  if (insert < 0) paths.push(transfer);
+  else if (paths[insert] !== transfer) paths.splice(insert, 0, transfer);
+  return paths;
 }
 
 /**
@@ -128,12 +135,12 @@ function projectConfigFiles(folder: string): string[] {
   return [join(folder, '.lingxi', 'settings.json'), join(folder, '.lingxi', 'settings.local.json'), join(folder, '.mcp.json')];
 }
 
-export function buildManagedSettings(store: BotStore, record: BotRecord, workspaces: readonly BotWorkspace[]): ManagedSettings {
+export function buildManagedSettings(store: BotStore, record: BotRecord, workspaces: readonly BotWorkspace[], snapshot?: readonly string[]): ManagedSettings {
   const botId = record.bot_id;
   const botDir = store.botDir(botId);
   const home = store.homeDir(botId);
   const workspace = store.workspaceDir(botId);
-  const isolated = isolatedPaths(store, botId);
+  const isolated = isolatedPaths(store, botId, snapshot);
   const memory = store.memoryDir(botId);
   const sandboxed = record.sandbox.enabled;
   const deny = [
@@ -250,7 +257,8 @@ function objectField(parent: Record<string, unknown>, key: string, what: string)
 /** The list at `parent[key]` without what we wrote before, followed by what we write now. */
 function mergeList(parent: Record<string, unknown>, key: string, what: string, previous: readonly string[] | undefined, next: readonly string[]): void {
   const current = stringList(parent[key], `settings.json: ${what}`);
-  const foreign = (current ?? []).filter((entry) => !previous?.includes(entry) && !next.includes(entry));
+  const managed = new Set([...(previous ?? []), ...next]);
+  const foreign = (current ?? []).filter(entry => !managed.has(entry));
   const merged = [...foreign, ...next];
   if (merged.length > 0 || current !== undefined) parent[key] = merged;
 }
@@ -300,10 +308,10 @@ export function applyManagedSettings(
  * were, if `settings.json` is not a JSON object or the entries it holds are not
  * of the shape the engine needs.
  */
-export function writeBotSettings(store: BotStore, record: BotRecord): { bound: BotWorkspace[]; skipped: BotWorkspace[] } {
+export function writeBotSettings(store: BotStore, record: BotRecord, snapshot?: readonly string[]): { bound: BotWorkspace[]; skipped: BotWorkspace[] } {
   const bound = record.workspaces.filter((workspace) => stillBound(store, workspace));
   const skipped = record.workspaces.filter((workspace) => !bound.includes(workspace));
-  const next = buildManagedSettings(store, record, bound);
+  const next = buildManagedSettings(store, record, bound, snapshot);
   const settingsPath = join(store.homeDir(record.bot_id), 'settings.json');
   const managedPath = join(store.homeDir(record.bot_id), MANAGED_FILE);
   const managedText = readText(managedPath);
@@ -326,14 +334,16 @@ export function writeBotSettings(store: BotStore, record: BotRecord): { bound: B
 
 /** Make every Bot's settings current, for when a Bot appears or goes: the others must now keep out of it, or stop doing so. */
 export function writeAllBotSettings(store: BotStore, warn: (message: string) => void, except?: string): void {
-  for (const entry of store.entries()) {
+  const names = readdirSync(store.root).sort();
+  const snapshot = privatePaths(store, names.map(name => join(store.root, name)));
+  for (const entry of store.entries(names)) {
     if (entry.botId === except || !existsSync(store.homeDir(entry.botId))) continue;
     if (entry.record === undefined) {
       warn(`Bot ${entry.botId} has a damaged record: ${entry.error?.message ?? 'unreadable'}`);
       continue;
     }
     try {
-      for (const workspace of writeBotSettings(store, entry.record).skipped) warn(`Bot ${entry.botId}: ${workspace.path} can no longer be used`);
+      for (const workspace of writeBotSettings(store, entry.record, snapshot).skipped) warn(`Bot ${entry.botId}: ${workspace.path} can no longer be used`);
     } catch (error) {
       warn(`Bot ${entry.botId}: settings were not updated: ${error instanceof Error ? error.message : String(error)}`);
     }

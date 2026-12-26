@@ -372,7 +372,7 @@ object VoiceModelDownloader {
     fun remove(entry: GeneratedOfflineModelEntry): Boolean {
         if (appContext == null || _states.value[entry.id] != ModelState.Ready) return false
         jobs.remove(entry.id)?.cancel()
-        val deleted = modelDir(entry.id).deleteRecursively()
+        val deleted = SherpaVoice.changeInstallation(entry) { modelDir(entry.id).deleteRecursively() }
         set(entry.id, if (deleted) ModelState.NotInstalled else ModelState.Failed("Model removal failed"))
         return deleted
     }
@@ -491,18 +491,21 @@ object VoiceModelDownloader {
         }
         val backup = File(destDir.parentFile, ".${entry.id}.previous")
         backup.deleteRecursively()
-        var published = false
         try {
             synchronized(this) {
-                checkCancellation()
-                if (destDir.exists()) moveDirectory(destDir, backup)
-                moveDirectory(staging, destDir)
-                published = true
+                SherpaVoice.changeInstallation(entry) {
+                    checkCancellation()
+                    if (destDir.exists()) moveDirectory(destDir, backup)
+                    try {
+                        moveDirectory(staging, destDir)
+                    } catch (error: Exception) {
+                        if (backup.exists()) runCatching { moveDirectory(backup, destDir) }
+                        throw error
+                    }
+                }
             }
             backup.deleteRecursively()
         } catch (error: Exception) {
-            if (published && destDir.exists()) destDir.deleteRecursively()
-            if (backup.exists()) runCatching { moveDirectory(backup, destDir) }
             staging.deleteRecursively()
             if (error is CancellationException) throw error
             throw IOException(

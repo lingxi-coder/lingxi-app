@@ -2,7 +2,29 @@ import XCTest
 @testable import LingxiCode
 
 final class ConnectRepositoryTests: XCTestCase {
+    func testDeferredDraftAndApprovalAreBoundToOneLogin() {
+        let owner = ConnectOwner(uid: "a", generation: UUID())
+        let pending = ConnectPending(owner: owner, value: "draft")
+        XCTAssertTrue(owner.owns(pending))
+        for uid in ["b", nil, "a"] as [String?] {
+            let next = ConnectOwner(uid: uid, generation: UUID())
+            XCTAssertFalse(next.owns(pending))
+            XCTAssertNotEqual(pending, ConnectPending(owner: next, value: "draft"))
+        }
+        XCTAssertFalse(ConnectOwner(uid: "b", generation: owner.generation).owns(pending))
+    }
+
+    func testOnlyPlainConnectLinkIsIndependentOfTheEngine() {
+        XCTAssertTrue(ConnectOwner.isLocalSettings(route: "settings/im-channels", params: [:]))
+        XCTAssertFalse(ConnectOwner.isLocalSettings(route: "settings/im-channels", params: ["workspace": "other"]))
+        XCTAssertFalse(ConnectOwner.isLocalSettings(route: "settings/other", params: [:]))
+    }
+
     func testValidation() {
+        for channel in ["lark", "feishu"] {
+            XCTAssertTrue(ConnectChannel.valid("APP_ID", "cli_0123456789abcdef", channel: channel))
+            XCTAssertFalse(ConnectChannel.valid("APP_ID", "wrong", channel: channel))
+        }
         XCTAssertFalse(ConnectChannel.valid("PORT", "65536"))
         XCTAssertTrue(ConnectChannel.valid("PORT", "1024"))
         XCTAssertFalse(ConnectChannel.valid("ALLOW", "user, *"))

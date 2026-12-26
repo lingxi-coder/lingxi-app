@@ -152,3 +152,43 @@ test('account reset before a claim and Bot changes during synthesis suppress all
   await queue.offer({ ...host, synthesize: async () => { valid = false; return 'stale'; } }, { ...work, current: () => valid });
   assert.deepEqual(receipts, []);
 });
+
+
+test('direct PCM16 encoding matches capture conversion at each supported rate and offset', async () => {
+  const { pcm16VoiceWave, voiceWav } = await import('../../../packages/teams/voice-capture.js');
+  const input = Buffer.alloc(2004).subarray(2, 2002);
+  const floats = new Float32Array(1000);
+  for (let i = 0; i < floats.length; i++) {
+    const n = [-32768, -1, 0, 1, 32767][i] ?? ((i * 763) & 65535) - 32768;
+    input.writeInt16LE(n, i * 2);
+    floats[i] = n / (n < 0 ? 32768 : 32767);
+  }
+  for (const rate of [8000, 16000, 22050, 24000, 44100, 48000]) {
+    assert.deepEqual(Buffer.from(pcm16VoiceWave(input, rate)), Buffer.from(await voiceWav([floats], rate).arrayBuffer()));
+  }
+});
+
+
+test('a cancelled call offer stops before registering any signalling listener', async () => {
+  const { VoiceExchange } = await import('../src/main/audio/voiceExchange.js');
+  let closeCount = 0, watchCount = 0;
+  let sent!: AbortSignal;
+  let complete!: () => void;
+  const exchange = new VoiceExchange({
+    voiceSeat: async (_uid: string, _body: unknown, signal: AbortSignal) => {
+      sent = signal;
+      await new Promise<void>(resolve => { complete = resolve; });
+      return {ok: true};
+    },
+    firestore: async () => { watchCount++; throw new Error('unexpected observer'); },
+  } as any, {offer: async () => 'offer', link: () => ({ close() { closeCount++; } })} as any);
+  const abort = new AbortController();
+  const pending = exchange.dial('fixture', {id:'call',bot:'bot',label:'A',model:'m'}, 'B', abort.signal);
+  await setImmediate();
+  abort.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.equal(sent.aborted, true);
+  complete(); await setImmediate();
+  assert.equal(watchCount, 0);
+  assert.equal(closeCount, 1);
+});

@@ -147,6 +147,7 @@ export class TeamsService {
   private readonly hostSignalRetries = new Map<string, number>();
   private readonly stopAccount: () => void;
   private host?: LocalTeamHost;
+  private hostStatusRequest?: { context: TeamAccountContext; status: Promise<SharedHostStatus> };
   constructor(private readonly account: Account, private readonly config: FirebaseOptions, private readonly base = 'https://lingxios.net',
     private readonly emulator?: TeamsFirestoreOptions['emulator'], private readonly watchSnapshot?: typeof import('firebase/firestore').onSnapshot) {
     this.uid = account.snapshot().user?.uid;
@@ -174,6 +175,8 @@ export class TeamsService {
   private reset(clearAuthentication = true): void {
     this.epoch++;
     this.listRequest = undefined;
+    this.serviceChat = undefined;
+    this.hostStatusRequest = undefined;
     this.listedMembership = undefined;
     clearTimeout(this.indexRetry);
     this.indexRetry = undefined;
@@ -355,8 +358,8 @@ export class TeamsService {
     return ()=>this.uid===uid && this.epoch===epoch && this.account.snapshot().user?.uid===uid &&
       this.authenticationEpoch===(this.account.sessionEpoch?.()??0);
   }
-  async voiceSeat<T>(uid: string, command: Record<string, unknown>): Promise<T> {
-    return this.checked<T>(uid, '/voice', command);
+  async voiceSeat<T>(uid: string, command: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    return this.checked<T>(uid, '/voice', command, signal);
   }
 
   async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
@@ -452,7 +455,7 @@ export class TeamsService {
       if (command.schemaVersion !== 1 || !['listSharedBots', 'createConversation', 'submit', 'pauseSharedBot', 'deleteSharedBot', 'answerWait', 'cancelTask', 'getTask', 'listTasks', 'listChatSchedules', 'changeChatSchedule', 'listTriage', 'listHeldReplies', 'approveReply', 'rejectReply', 'readArtifact', 'listArtifactRevisions', 'reviseArtifact', 'listOperations', 'resolveOperation', 'readList', 'writeList', 'listHistory', 'decideWait', 'setConversationPolicy', 'setConversationAutoReply', 'setConversationBotScope', 'endTransfer',
         'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment', 'retryReplyVoice'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
-    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
+    } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'noticeMessage', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
     await this.connect(expectedUid);
     signal?.throwIfAborted();
     const result = await this.checked<T>(expectedUid, '/messages', command, signal);
@@ -554,7 +557,21 @@ export class TeamsService {
   attachHost(host: LocalTeamHost): void { if (this.host) throw new Error('TEAM_HOST_ALREADY_ATTACHED'); this.host = host; }
   localBots(uid: string): Promise<LocalPublishableBot[]> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.localBots(uid); }
   selectSharedFiles(uid: string, instanceId: string): Promise<SelectedSharedFile[]> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.selectSharedFiles(uid, instanceId); }
-  hostStatus(uid: string): Promise<SharedHostStatus> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.status(uid); }
+  hostStatus(uid: string): Promise<SharedHostStatus> {
+    const context = { uid, epoch: this.epoch };
+    this.assertHostContext(context);
+    if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE');
+    const running = this.hostStatusRequest;
+    if (running?.context.uid === uid && running.context.epoch === context.epoch) return running.status;
+    const status = this.host.status(uid).then(value => {
+      this.assertHostContext(context);
+      return value;
+    }).finally(() => {
+      if (this.hostStatusRequest?.status === status) this.hostStatusRequest = undefined;
+    });
+    this.hostStatusRequest = { context, status };
+    return status;
+  }
   publishedKnowledge(uid: string, teamId: string, sharedBotId: string): Promise<PublishedKnowledge> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.publishedKnowledge(uid, teamId, sharedBotId); }
   triageTargets(uid: string, instanceId: string): Promise<TriageTarget[]> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.triageTargets(uid, instanceId); }
   triageLog(uid: string, request: TriageLogRequest): Promise<TriageLogPage> { this.assertHostContext({ uid, epoch: this.epoch }); if (!this.host) throw new Error('TEAM_HOST_UNAVAILABLE'); return this.host.triageLog(uid, request); }
@@ -631,7 +648,7 @@ export class TeamsService {
     for (const key of this.hostSignalRetries.keys()) if (!wanted.has(key)) this.hostSignalRetries.delete(key);
   }
 
-  async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T> {
+  async hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal, view?: 'scope'): Promise<T> {
     this.assertHostContext(context);
     if (command.schemaVersion !== 1 || ![
       'listSharedBots', 'publishSharedBot', 'heartbeatDeployment', 'activateDeployment', 'listHostTasks', 'publishChannelMessage',
@@ -679,14 +696,21 @@ export class TeamsService {
         return this.checked<V>(context.uid, path, body, signal);
       });
     }
-    const result = await this.checked<T>(context.uid, '/messages', command, signal); this.assertHostContext(context); return result;
+    // An older backend ignores the query and returns the complete validated context.
+    const path = command.action === 'validateTask' && view === 'scope' ? '/messages?view=scope' : '/messages';
+    const result = await this.checked<T>(context.uid, path, command, signal); this.assertHostContext(context); return result;
   }
   /** UI and every Bot read through the same UID/project message service and SDK cache. */
   async hostReadChat(context: TeamAccountContext, request: ChatReadRequest): Promise<ChatReadResult> {
     this.assertHostContext(context);
     // A hosted Bot service's sessions are read through the API: its records are not readable directly.
     if (isServiceId(request.teamId)) {
-      if (this.serviceChat?.epoch !== context.epoch) this.serviceChat = { epoch: context.epoch, reader: createServiceChatReader(command => this.checked(context.uid, '/messages', command)) };
+      if (this.serviceChat?.epoch !== context.epoch) this.serviceChat = { epoch: context.epoch, reader: createServiceChatReader(async command => {
+        this.assertHostContext(context);
+        const page = await this.checked(context.uid, '/messages', command);
+        this.assertHostContext(context);
+        return page;
+      }) };
       const result = await this.serviceChat.reader.read(request); this.assertHostContext(context); return result;
     }
     const session = await this.connectMessages(context.uid); this.assertHostContext(context);

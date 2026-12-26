@@ -181,14 +181,14 @@ export const ToolCall = memo(function ToolCall({ item, modUiSessionId, open, onS
 
   const headline = requiresCode ? tr('local_app_development_requires_code') : result?.headline;
   const body = images.length ? undefined : requiresCode ? tr('local_app_development_requires_code') : result?.body;
-  const jsonBody = body === undefined ? undefined : standaloneJsonForDisplay(body);
+  const jsonBody = isOpen && body !== undefined ? standaloneJsonForDisplay(body) : undefined;
   const diff = result?.diff;
 
   // Keep truncation visible in the compact response line and repeat the
   // detailed notice under the body once it is opened.
   const truncationNotice = toolTruncationNotice(item);
-  const shownLines = truncationNotice && body !== undefined ? body.replace(/\n$/, '').split('\n').length : 0;
-  const translatedTruncation = !truncationNotice ? null
+  const shownLines = isOpen && truncationNotice && body !== undefined ? body.replace(/\n$/, '').split('\n').length : 0;
+  const translatedTruncation = !isOpen || !truncationNotice ? null
     : result && body !== undefined && result.body_lines > shownLines
       ? tr('desktop_ui_truncated_lines', shownLines, result.body_lines)
       : tr('desktop_ui_output_truncated');

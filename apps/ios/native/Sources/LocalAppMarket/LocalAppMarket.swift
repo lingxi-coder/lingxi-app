@@ -73,14 +73,7 @@ final class UnifiedAppMarket {
     }
     func detail(_ id: String) async throws -> MarketApp { try await requireAPI().detail(id) }
     func distribution(_ id: String, versionID: String? = nil) async throws -> MarketDistribution {
-        let api = try requireAPI()
-        var compatible: [MarketDistribution] = []
-        for target in Self.targets {
-            do { compatible.append(try await api.distribution(id,target:target, versionID: versionID)) }
-            catch let error as MarketFailure where error.code == "NO_COMPATIBLE_RELEASE" { continue }
-        }
-        guard let result = compatible.max(by: { $0.sequence < $1.sequence }) else { throw MarketFailure("NO_COMPATIBLE_RELEASE", "No release supports this device and distribution channel.") }
-        return result
+        try await requireAPI().bestDistribution(id, targets: Self.targets, versionID: versionID)
     }
     func cancelInstall() { if !installCommitting { installTask?.cancel() } }
 
@@ -169,7 +162,7 @@ final class UnifiedAppMarket {
             let data = try Data(contentsOf:archive)
             guard Self.digest(data) == distribution.artifact.sha256.lowercased() else { throw MarketFailure("HASH_MISMATCH") }
             try FileManager.default.createDirectory(at:content,withIntermediateDirectories:true)
-            try MarketPackageFiles.extract(archive,to:content)
+            try MarketPackageFiles.extract(data, to: content)
             try Self.verify(content,distribution:distribution)
         }.value
         try Task.checkCancellation()
@@ -212,8 +205,8 @@ final class UnifiedAppMarket {
         let manifest = try JSONDecoder().decode(UnifiedAppManifest.self,from:Data(contentsOf:content.appendingPathComponent("lingxi-app.json")))
         guard manifest == distribution.manifest else { throw MarketFailure("MANIFEST_MISMATCH") }
     }
-    private func publicationReceipts() throws -> LocalAppPublicationReceipts {
-        try LocalAppPublicationReceipts(directory: URL(fileURLWithPath: MobileUserStorage.directories().configHome, isDirectory: true)
+    private func publicationReceipts() async throws -> LocalAppPublicationReceipts {
+        try await LocalAppPublicationReceipts.open(directory: URL(fileURLWithPath: MobileUserStorage.directories().configHome, isDirectory: true)
             .appendingPathComponent("local-app-market-publishing", isDirectory: true))
     }
     func parkPreparedPublication(_ publication: LocalAppMarketPublication) {
@@ -237,13 +230,14 @@ final class UnifiedAppMarket {
         guard !releaseSummary.isEmpty else { throw MarketFailure("SUMMARY_REQUIRED", "Add an app summary and publish a local release before publishing to the market.") }
         let exported = try await library.sourceArchive(app.appId, revision: app.currentRevision)
         guard exported.digest == currentRelease.digest, Auth.auth().currentUser?.uid == user.uid else { throw MarketFailure("PUBLICATION_CHANGED", "The app or author account changed. Review the source again.") }
-        let receipts = try publicationReceipts()
+        let receipts = try await publicationReceipts()
         let releaseKey = "local-app-market-publisher:\(user.uid):\(app.appId):\(exported.digest)"
         let cache = URL(fileURLWithPath: MobileUserStorage.directories().configHome, isDirectory: true)
             .appendingPathComponent("local-app-market-publishing", isDirectory: true)
             .appendingPathComponent(Self.digest(Data(releaseKey.utf8)), isDirectory: true)
         let archive = cache.appendingPathComponent("source.zip")
-        let bytes = try receipts.preparedArchive(archive, releaseKey: releaseKey, proposed: exported.bytes)
+        let bytes = try await receipts.preparedArchive(archive, releaseKey: releaseKey, proposed: exported.bytes)
+        guard Auth.auth().currentUser?.uid == user.uid else { throw MarketFailure("ACCOUNT_CHANGED") }
         let source = LocalAppSourceArchive(appID: exported.appID, revision: exported.revision, digest: exported.digest, files: exported.files, bytes: bytes)
         return .init(source: source, name: releaseName, summary: releaseSummary, uid: user.uid)
     }
@@ -261,56 +255,61 @@ final class UnifiedAppMarket {
         let releaseName = prepared.name, releaseSummary = prepared.summary
         let uid = user.uid; let token = try await user.getIDToken()
         let api = try requireAPI(); try await api.capabilities()
-        let receipts = try publicationReceipts()
+        let receipts = try await publicationReceipts()
         let key = "local-app-market-publisher:\(uid):\(app.appId)"
         let releaseKey = key + ":\(source.digest)"
         let cache = URL(fileURLWithPath: MobileUserStorage.directories().configHome, isDirectory: true)
             .appendingPathComponent("local-app-market-publishing", isDirectory: true)
             .appendingPathComponent(Self.digest(Data(releaseKey.utf8)), isDirectory: true)
         let archive = cache.appendingPathComponent("source.zip")
-        let bytes = try receipts.preparedArchive(archive, releaseKey: releaseKey, proposed: source.bytes)
-        guard bytes == source.bytes else { throw MarketFailure("PUBLISH_ARCHIVE_CHANGED", "Retry the reviewed publication or create a new local release.") }
-        var versionKey = releaseKey + (try receipts.get(releaseKey + ":attempt").map { ":" + $0 } ?? "")
-        func mutationKey(_ step: String) throws -> String {
-            try receipts.mutationKey(versionKey + ":" + step)
-        }
-        guard bytes.count <= 25 * 1024 * 1024 else { throw MarketFailure("UPLOAD_TOO_LARGE") }
+        let bytes = source.bytes
+        let archiveDigest = try await receipts.reviewedArchiveDigest(archive, releaseKey: releaseKey, reviewed: bytes)
+        let attempt = try await receipts.get(releaseKey + ":attempt")
+        var versionKey = releaseKey + (attempt.map { ":" + $0 } ?? "")
         func checkAccount() throws { guard Auth.auth().currentUser?.uid == uid else { throw MarketFailure("ACCOUNT_CHANGED") } }
         try checkAccount()
-        var marketID = try receipts.get(key)
+        var marketID = try await receipts.get(key)
         if marketID == nil {
             let proposed: [String: LocalAppJSON] = ["name": .string(String(releaseName.prefix(60))), "summary": .string(String(releaseSummary.prefix(160))), "category": .string("other")]
-            let original = try receipts.fixedValue(key + ":createBody", proposed: String(decoding: JSONEncoder().encode(proposed), as: UTF8.self))
+            let original = try await receipts.fixedValue(key + ":createBody", proposed: String(decoding: JSONEncoder().encode(proposed), as: UTF8.self))
             let body = try JSONDecoder().decode([String: LocalAppJSON].self, from: Data(original.utf8))
-            let created = try await api.publish("apps", body: body, bearer: token, idempotencyKey: receipts.mutationKey(key + ":createListing"))
+            let createKey = try await receipts.mutationKey(key + ":createListing")
+            try checkAccount()
+            let created = try await api.publish("apps", body: body, bearer: token, idempotencyKey: createKey)
             guard case .object(let result) = created, let id = result["id"]?.text else { throw MarketFailure("INVALID_CREATE_RESPONSE") }
-            marketID = id; try receipts.set(key, id)
+            marketID = id; try await receipts.set(key, id)
         }
         try checkAccount()
-        var versionID = try receipts.get(versionKey + ":versionID")
+        var versionID = try await receipts.get(versionKey + ":versionID")
         if let previous = versionID {
+            try checkAccount()
             let status = try await api.ownedVersion(previous, bearer: token)
             if case .object(let value) = status, value["status"]?.text == "failed",
                case .object(let error)? = value["error"], error["code"]?.text == "UPLOAD_EXPIRED" {
                 let attempt = UUID().uuidString
-                try receipts.set(releaseKey + ":attempt", attempt)
+                try await receipts.set(releaseKey + ":attempt", attempt)
                 versionKey = releaseKey + ":" + attempt
                 versionID = nil
             }
         }
         if versionID == nil {
             try checkAccount()
-            let proposed: [String: LocalAppJSON] = ["format": .string("zip"), "filename": .string("source.zip"), "sizeBytes": .number(Double(bytes.count)), "sha256": .string(Self.digest(bytes)), "notes": .string("Local release \(app.currentRevision)")]
-            let original = try receipts.fixedValue(versionKey + ":versionBody", proposed: String(decoding: JSONEncoder().encode(proposed), as: UTF8.self))
+            let proposed: [String: LocalAppJSON] = ["format": .string("zip"), "filename": .string("source.zip"), "sizeBytes": .number(Double(bytes.count)), "sha256": .string(archiveDigest), "notes": .string("Local release \(app.currentRevision)")]
+            let original = try await receipts.fixedValue(versionKey + ":versionBody", proposed: String(decoding: JSONEncoder().encode(proposed), as: UTF8.self))
             let body = try JSONDecoder().decode([String: LocalAppJSON].self, from: Data(original.utf8))
-            let version = try await api.publish("apps/\(marketID!)/versions",body:body,bearer:token,idempotencyKey:mutationKey("createVersion"))
+            let createKey = try await receipts.mutationKey(versionKey + ":createVersion")
+            try checkAccount()
+            let version = try await api.publish("apps/\(marketID!)/versions",body:body,bearer:token,idempotencyKey:createKey)
             guard case .object(let result) = version, let id = result["id"]?.text else { throw MarketFailure("INVALID_VERSION_RESPONSE") }
-            versionID = id; try receipts.set(versionKey + ":versionID", id)
+            versionID = id; try await receipts.set(versionKey + ":versionID", id)
         }
         let id = versionID!
         try checkAccount(); try await api.upload(versionID:id,artifact:bytes,bearer:token)
         try checkAccount()
-        let submitted = try await api.publish("versions/\(id)/publish",body:[:],bearer:token,idempotencyKey:mutationKey("publish"))
+        let publishKey = try await receipts.mutationKey(versionKey + ":publish")
+        try checkAccount()
+        let submitted = try await api.publish("versions/\(id)/publish",body:[:],bearer:token,idempotencyKey:publishKey)
+        try checkAccount()
         if case .object(let value) = submitted { publishStatus = value["status"]?.text ?? "Submitted" } else { publishStatus = "Submitted" }
     }
 }

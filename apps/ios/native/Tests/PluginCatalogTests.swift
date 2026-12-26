@@ -2,6 +2,13 @@
 import XCTest
 
 final class PluginCatalogTests: XCTestCase {
+    func testAdvancedRowsKeepFirstMatchingIDAndProtectBuiltins() {
+        let parsed = PluginCatalog.parse(#"{"installed":[{},{"id":"a","source":"builtin"},{"id":"a","source":"market"}],"available":[{"id":"b","installed":true},{"id":"b"}]}"#)
+        XCTAssertEqual(parsed.installed.map(\.id), ["a"])
+        XCTAssertEqual(parsed.installed.first?.builtin, true)
+        XCTAssertEqual(parsed.available.map(\.id), ["b"])
+        XCTAssertEqual(parsed.available.first?.installed, true)
+    }
     private let json = """
     {
       "installed": [
@@ -125,6 +132,24 @@ final class PluginDetailsTests: XCTestCase {
         // A string author counts too.
         try write("plugin/.lingxi-plugin/plugin.json", #"{"name":"p","author":"Acme"}"#)
         XCTAssertEqual(PluginDetailsReader.vendor(pluginDir: plugin, marketplaceDir: root.appending(path: "market")), "Acme")
+    }
+
+    func testVendorLookupCachesMissingAndPresentOwnersOnlyForOnePass() throws {
+        let first = root.appending(path: "first"), second = root.appending(path: "second")
+        let market = root.appending(path: "market")
+        let path = "market/.lingxi-plugin/marketplace.json"
+        var lookup = PluginDetailsReader.VendorLookup()
+        XCTAssertNil(lookup.vendor(pluginDir: first, marketplaceDir: market))
+        try write(path, #"{"owner":{"name":"Owner"}}"#)
+        XCTAssertNil(lookup.vendor(pluginDir: second, marketplaceDir: market))
+        lookup = PluginDetailsReader.VendorLookup()
+        XCTAssertEqual(lookup.vendor(pluginDir: first, marketplaceDir: market), "Owner")
+        try write(path, #"{"owner":{"name":"Updated"}}"#)
+        XCTAssertEqual(lookup.vendor(pluginDir: second, marketplaceDir: market), "Owner")
+        try write("second/.lingxi-plugin/plugin.json", #"{"author":"Local"}"#)
+        XCTAssertEqual(lookup.vendor(pluginDir: second, marketplaceDir: market), "Local")
+        lookup = PluginDetailsReader.VendorLookup()
+        XCTAssertEqual(lookup.vendor(pluginDir: first, marketplaceDir: market), "Updated")
     }
 
     func testFrontmatterHandlesQuotesAndBlockScalars() {

@@ -1,0 +1,9 @@
+steps:
+  - name: gcr.io/cloud-builders/docker
+    entrypoint: bash
+    args: [build-product-data.sh]
+    env:
+      - DOCKER_BUILDKIT=1
+      - IMAGE=${_IMAGE}
+      - BUILD_PROJECT=$PROJECT_ID
+images: ['${_IMAGE}']

@@ -117,3 +117,35 @@ async fn cancelling_sends_data_cancel_and_teardown_ends_calls() {
         DataError::Unavailable
     );
 }
+
+#[tokio::test]
+async fn ordered_ids_allow_reverse_completion_and_new_sockets() {
+    let (host, responder, mut events) = fixture();
+    let spawn = || {
+        let caller = host.clone();
+        tokio::spawn(async move { caller.call(call(), CancellationToken::new()).await })
+    };
+    let calls: Vec<_> = (0..8).map(|_| spawn()).collect();
+    let mut ids = vec![];
+    for n in 1..=8 {
+        let (id, _) = request(&mut events).await;
+        assert!(id.starts_with(&format!("00000000-{n:04x}-8")));
+        ids.push(id);
+    }
+    assert!(matches!(
+        host.call(call(), CancellationToken::new()).await,
+        Err(DataError::Refused { .. })
+    ));
+    for id in ids.iter().rev() {
+        assert!(responder.resolve(id, r#"{"result":true}"#));
+    }
+    for task in calls {
+        assert_eq!(task.await.unwrap().unwrap(), json!(true));
+    }
+    responder.drain();
+    let fresh = spawn();
+    let (id, _) = request(&mut events).await;
+    assert!(!responder.resolve(&ids[0], r#"{"result":false}"#));
+    assert!(responder.resolve(&id, r#"{"result":true}"#));
+    assert_eq!(fresh.await.unwrap().unwrap(), json!(true));
+}

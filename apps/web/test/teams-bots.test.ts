@@ -88,7 +88,7 @@ test('host-unavailable messages can be retried explicitly with their original co
 
 test('Shared member boundary vectors accept only the new strict envelope', () => { for (const vector of vectors.commands) assert.equal(isMemberExecutionCommand(vector.input), vector.valid, vector.name); });
 
-test('IndexedDB creates one journal and leaves pre-existing stores untouched', async context => {
+test('IndexedDB creates the journal and its sparse delivery index and leaves pre-existing stores untouched', async context => {
   const { indexedDbCommandStorage } = await import('../../../packages/teams/command-storage');
   const stores = new Set(['projections', 'commands-v2', 'protected-sentinel']);
   const deleted: string[] = [], opened: unknown[] = [];
@@ -106,18 +106,22 @@ test('IndexedDB creates one journal and leaves pre-existing stores untouched', a
   const before = Object.getOwnPropertyDescriptor(globalThis, 'indexedDB');
   Object.defineProperty(globalThis, 'indexedDB', { configurable: true, value: factory }); context.after(() => { if (before) Object.defineProperty(globalThis, 'indexedDB', before); else Reflect.deleteProperty(globalThis, 'indexedDB'); });
   assert.equal(await indexedDbCommandStorage().load('account-team-generation'), undefined);
-  assert.deepEqual(opened, [['lingxi-team-messages', 4]]); assert.deepEqual(deleted, []); assert.deepEqual([...stores], ['projections', 'commands-v2', 'protected-sentinel', 'commands']);
+  assert.deepEqual(opened, [['lingxi-team-messages', 5]]); assert.deepEqual(deleted, []); assert.deepEqual([...stores], ['projections', 'commands-v2', 'protected-sentinel', 'pending-scopes', 'commands']);
 });
 test('one account journal keeps ordered mixed messages, cancellations and receipts across tabs and restarts', async context => {
   const { indexedDbCommandStorage } = await import('../../../packages/teams/command-storage');
   const { emptyProjection, pendingCommands } = await import('../../../packages/teams/messages');
   const records = new Map<string, unknown>();
+  const delivery = new Map<string, unknown>();
   const factory = { open() {
     const request: Record<string, any> = { result: {
       transaction() {
         const tx: Record<string, any> = {};
         setImmediate(() => tx.oncomplete());
-        tx.objectStore = () => ({
+        tx.objectStore = (name: string) => name === 'pending-scopes' ? {
+          put(value: unknown, key: string) { delivery.set(key, value); },
+          delete(key: string) { delivery.delete(key); },
+        } : ({
           get(key: string) {
             const record: Record<string, any> = {};
             queueMicrotask(() => { record.result = structuredClone(records.get(key)); record.onsuccess?.(); });

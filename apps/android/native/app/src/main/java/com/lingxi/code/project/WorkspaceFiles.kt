@@ -50,30 +50,47 @@ internal class FileSnapshot(val directory: File, val file: File) : AutoCloseable
     }
 }
 
-internal fun naturalFileCompare(a: String, b: String): Int {
-    val parts = Regex("[0-9]+|[^0-9]+")
-    val x = parts.findAll(a.lowercase()).map { it.value }.toList()
-    val y = parts.findAll(b.lowercase()).map { it.value }.toList()
-    for (i in 0 until minOf(x.size, y.size)) {
-        val numeric = x[i].first().isDigit() && y[i].first().isDigit()
-        val result = if (numeric) {
-            val left = x[i].trimStart('0').ifEmpty { "0" }; val right = y[i].trimStart('0').ifEmpty { "0" }
-            left.length.compareTo(right.length).takeIf { it != 0 } ?: left.compareTo(right)
-        } else x[i].compareTo(y[i])
-        if (result != 0) return result
+private val fileNameParts = Regex("[0-9]+|[^0-9]+")
+
+/** The sort owns the cache. Unrelated searches and primary-key-only comparisons retain no keys. */
+private class NaturalFileOrder {
+    private val keys = mutableMapOf<String, List<String>>()
+
+    private fun key(name: String) = keys.getOrPut(name) {
+        fileNameParts.findAll(name.lowercase()).map { it.value }.toList()
     }
-    return x.size.compareTo(y.size).takeIf { it != 0 } ?: a.compareTo(b)
-}
-internal fun sortedFiles(rows: List<WorkspaceFileEntry>, sort: FileSort): List<WorkspaceFileEntry> = rows.sortedWith { a, b ->
-    if (a.directory != b.directory) return@sortedWith if (a.directory) -1 else 1
-    val result = when (sort) {
-        FileSort.Name -> 0
-        FileSort.Modified -> b.modified.compareTo(a.modified)
-        FileSort.Size -> b.bytes.compareTo(a.bytes)
-        FileSort.Type -> a.extension.compareTo(b.extension)
+
+    fun compare(a: String, b: String): Int {
+        if (a == b) return 0
+        val x = key(a)
+        val y = key(b)
+        for (i in 0 until minOf(x.size, y.size)) {
+            val numeric = x[i].first().isDigit() && y[i].first().isDigit()
+            val result = if (numeric) {
+                val left = x[i].trimStart('0').ifEmpty { "0" }
+                val right = y[i].trimStart('0').ifEmpty { "0" }
+                left.length.compareTo(right.length).takeIf { it != 0 } ?: left.compareTo(right)
+            } else x[i].compareTo(y[i])
+            if (result != 0) return result
+        }
+        return x.size.compareTo(y.size).takeIf { it != 0 } ?: a.compareTo(b)
     }
-    if (result != 0) result else naturalFileCompare(a.name, b.name).takeIf { it != 0 } ?: a.path.compareTo(b.path)
 }
+
+internal fun sortedFiles(rows: List<WorkspaceFileEntry>, sort: FileSort): List<WorkspaceFileEntry> {
+    val names = NaturalFileOrder()
+    return rows.sortedWith { a, b ->
+        if (a.directory != b.directory) return@sortedWith if (a.directory) -1 else 1
+        val result = when (sort) {
+            FileSort.Name -> 0
+            FileSort.Modified -> b.modified.compareTo(a.modified)
+            FileSort.Size -> b.bytes.compareTo(a.bytes)
+            FileSort.Type -> a.extension.compareTo(b.extension)
+        }
+        if (result != 0) result else names.compare(a.name, b.name).takeIf { it != 0 } ?: a.path.compareTo(b.path)
+    }
+}
+
 internal suspend fun WorkspaceDirectoryRepository.files(path: String, hidden: Boolean, query: String, recursive: Boolean): List<WorkspaceFileEntry> {
     val result = mutableListOf<WorkspaceFileEntry>()
     val pending = ArrayDeque<String>().apply { add(path) }

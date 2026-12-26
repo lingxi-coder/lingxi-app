@@ -4,7 +4,6 @@ import { createContext, memo, useContext, useId, useMemo, type CSSProperties, ty
 import type { Element } from 'hast';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import { openContextMention, parseContextMentionHref } from '../bridge/composerMentions';
-import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import type { Components } from 'react-markdown';
@@ -25,7 +24,7 @@ import {
 
 interface MarkdownContentProps {
   text: string;
-  trustedHtml?: boolean;
+  preview?: boolean;
   variant?: 'plan' | 'compact';
   /** Only assistant narration can offer a Bot configuration for review. */
   botProposals?: boolean;
@@ -48,8 +47,7 @@ type MarkdownComponentProps = {
 };
 
 const remarkPlugins: PluggableList = [remarkGfm, remarkDesktopMarkdown];
-const safePlugins: PluggableList = [[rehypeSanitize, sanitizeMarkdownHtml(false)]];
-const trustedPlugins: PluggableList = [rehypeRaw, [rehypeSanitize, sanitizeMarkdownHtml(true)]];
+const IsPreview = createContext(false);
 const InsideMarkdownLink = createContext(false);
 const BotProposalsEnabled = createContext(false);
 const ExternalLinksOnly = createContext(false);
@@ -70,6 +68,7 @@ const components = {
     ),
     pre: function MarkdownPre({ children, node, className, ...props }: MarkdownComponentProps) {
       const botProposals = useContext(BotProposalsEnabled);
+      const preview = useContext(IsPreview);
       const codeNode = node?.children[0];
       if (node?.children.length !== 1 || codeNode?.type !== 'element'
         || codeNode.tagName !== 'code' || !codeNode.children.every((child) => child.type === 'text')) {
@@ -83,6 +82,8 @@ const components = {
       const closed = codeNode.properties.dataFenceClosed;
       const unclosed = closed === false || closed === 'false';
 
+      // Never offer a copy action or run an interactive card on a cut fence.
+      if (preview && unclosed) return <pre className="markdown-pre">{children}</pre>;
       if (botProposals && rawLanguage === BOT_PROPOSAL_LANGUAGE && !unclosed) {
         const proposal = parseBotProposal(source);
         if (proposal) return <BotProposalCard proposal={proposal} />;
@@ -179,39 +180,49 @@ const compactComponents: Components = {
   h6: ({ children }) => <h6 style={compactHeadingStyle}>{children}</h6>,
 };
 
-export const MarkdownContent = memo(function MarkdownContent({ text, trustedHtml = false, variant, botProposals = false, externalLinksOnly = false }: MarkdownContentProps) {
-  const t = useT();
-  const { locale } = useI18n();
-  const instanceId = useId();
-  const rehypePlugins = useMemo<PluggableList>(() => [
-    ...(trustedHtml ? trustedPlugins : safePlugins),
-    [rehypeMarkdownAnchors, `markdown-${instanceId}-`],
-  ], [instanceId, trustedHtml]);
-  const parsed = useMemo(() => parseMarkdown(text), [text]);
-  const content = useMemo(() => (
-    <ReactMarkdown
-      children={parsed.source}
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      components={variant === 'compact' ? compactComponents : variant === 'plan' ? planComponents : components}
-      urlTransform={(url) => !externalLinksOnly && parseContextMentionHref(url) ? url : defaultUrlTransform(url)}
-    />
-  ), [parsed.source, rehypePlugins, variant, locale, externalLinksOnly]);
-  const variables = {
-    display: 'grid', gap: 10, minWidth: 0,
-    '--text': variant === 'compact' ? t.text2 : t.text,
-    '--text3': t.text3,
-    '--surface': t.surface,
-    '--surface-hover': t.surfaceHover,
-    '--accent-border': t.accentBorder,
-    '--code-bg': t.windowBg,
-    '--code-border': t.border,
-    '--syntax-string': t.syntax.string_lit,
-  } as CSSProperties;
+/** Raw HTML parsing is opt-in. Both entry points sanitize before rewriting anchors. */
+export function createMarkdownContent(rawPlugins: PluggableList) {
+  const plugins: PluggableList = [...rawPlugins, [rehypeSanitize, sanitizeMarkdownHtml(rawPlugins.length > 0)]];
+  return memo(function MarkdownContent({ text, preview = false, variant, botProposals = false, externalLinksOnly = false }: MarkdownContentProps) {
+    const t = useT();
+    const { locale } = useI18n();
+    const instanceId = useId();
+    const rehypePlugins = useMemo<PluggableList>(() => [
+      ...plugins,
+      [rehypeMarkdownAnchors, `markdown-${instanceId}-`],
+    ], [instanceId]);
+    const parsed = useMemo(() => parseMarkdown(text), [text]);
+    const content = useMemo(() => (
+      <ReactMarkdown
+        children={parsed.source}
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        components={variant === 'compact' ? compactComponents : variant === 'plan' ? planComponents : components}
+        urlTransform={(url) => !externalLinksOnly && parseContextMentionHref(url) ? url : defaultUrlTransform(url)}
+      />
+    ), [parsed.source, rehypePlugins, variant, locale, externalLinksOnly]);
+    const variables = {
+      display: 'grid', gap: 10, minWidth: 0,
+      '--text': variant === 'compact' ? t.text2 : t.text,
+      '--text3': t.text3,
+      '--surface': t.surface,
+      '--surface-hover': t.surfaceHover,
+      '--accent-border': t.accentBorder,
+      '--code-bg': t.windowBg,
+      '--code-border': t.border,
+      '--syntax-string': t.syntax.string_lit,
+    } as CSSProperties;
 
-  return (
-    <div className="markdown-content" style={variables}>
-      <ExternalLinksOnly.Provider value={externalLinksOnly}><BotProposalsEnabled.Provider value={botProposals}>{content}</BotProposalsEnabled.Provider></ExternalLinksOnly.Provider>
-    </div>
-  );
-});
+    return (
+      <div className="markdown-content" style={variables}>
+        <ExternalLinksOnly.Provider value={externalLinksOnly}>
+          <IsPreview.Provider value={preview}>
+            <BotProposalsEnabled.Provider value={botProposals}>{content}</BotProposalsEnabled.Provider>
+          </IsPreview.Provider>
+        </ExternalLinksOnly.Provider>
+      </div>
+    );
+  });
+}
+
+export const MarkdownContent = createMarkdownContent([]);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { crashCategory, isIsolatedCrashProbe } from '../src/main/crashReportingPolicy.js';
+import { crashCategory, crashLog, isIsolatedCrashProbe } from '../src/main/crashReportingPolicy.js';
 // @ts-expect-error Node packaging script has no TypeScript declarations.
 import { validateCrashlyticsConfig } from '../scripts/desktop-crashlytics.mjs';
 
@@ -28,4 +28,27 @@ test('intentional crash cannot target an ordinary or partially isolated user hom
   assert.equal(isIsolatedCrashProbe(root, '/private/tmp', '/Users/user/Library/Application Support/lingxi-code-desktop', `${root}/home`, `${root}/home`), false);
   assert.equal(isIsolatedCrashProbe(root, '/private/tmp', `${root}/userData`, '/Users/user', '/Users/user'), false);
   assert.equal(isIsolatedCrashProbe('/Users/user', '/private/tmp', '/Users/user/userData', '/Users/user/home', '/Users/user/home'), false);
+});
+
+test('crash logging survives directory failure, retries and writes a fatal record synchronously', async () => {
+  const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const root = mkdtempSync(join(tmpdir(), 'lingxi-diagnostics-'));
+  try {
+    const logs = join(root, 'logs');
+    const file = join(logs, 'crashes.jsonl');
+    writeFileSync(logs, 'blocked');
+    const output = crashLog(root);
+    output.record('renderer_exit', { category: 'renderer-crashed', exitCode: 1 });
+    await output.flush();
+    output.record('main-js-uncaught', { code: 0 });
+    assert.equal(readFileSync(logs, 'utf8'), 'blocked');
+    rmSync(logs);
+    output.record('main-js-uncaught', { code: 0 });
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).event, 'main-js-uncaught');
+    output.record('renderer_exit', { category: 'renderer-crashed', exitCode: 1 });
+    await output.flush();
+    assert.equal(readFileSync(file, 'utf8').trim().split('\n').length, 2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

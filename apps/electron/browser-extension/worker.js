@@ -2,7 +2,7 @@ import { originOf, permitsNavigation, permittedCdpMethod, keyDescription } from 
 import { browserIdentity } from './browserIdentity.js';
 import { pageAction } from './pageActions.js';
 import { computerAction } from './computer.js';
-import { diagnosticAction, diagnosticEvent } from './diagnostics.js';
+import { clearDiagnostics, diagnosticAction, diagnosticEvent, directCommand } from './diagnostics.js';
 
 const PROTOCOL = 'lingxi-browser/1';
 const HOST = 'com.lingxi.browser';
@@ -287,7 +287,14 @@ async function execute(message) {
       ? await createTab(state,input.sessionId,check) : await ownedTab(state,input.tabId);
     check(); await ensureAttached(tab.id,check); check();
     await ownedTab(state,tab.id); check();
-    state.tabData.delete(tab.id);
+    const previous = state.tabData.get(tab.id);
+    if (previous) {
+      const closing = clearDiagnostics(previous);
+      // Keep the attachment identity for direct CDP subscriptions across navigation.
+      for (const key of Object.keys(previous)) delete previous[key];
+      await closing;
+      check();
+    }
     let destination = input.expectedOrigin;
     let historyUrl;
     if (history) {
@@ -322,6 +329,7 @@ async function execute(message) {
   const tabData = state.tabData.get(tab.id);
   delete tabData.previewPoint;
   const sendCommand = (method,params) => {
+    if (state.tabData.get(tab.id) !== tabData || !attached.has(tab.id)) throw new Error('The browser target was detached');
     if (method === 'Input.dispatchMouseEvent') tabData.previewPoint = { x:params.x,y:params.y };
     check();
     return chrome.debugger.sendCommand({ tabId:tab.id },method,params);
@@ -367,7 +375,7 @@ async function execute(message) {
     result = { data:await evaluate(tab.id,expression) };
   } else if (input.action === 'cdp') {
     if (!state.policy.fullCdp || !permittedCdpMethod(input.method)) throw new Error('This CDP method is unavailable or would escape the authorized target');
-    result = await chrome.debugger.sendCommand({ tabId:tab.id },input.method,input.params ?? {});
+    result = await directCommand(tabData,sendCommand,input.method,input.params ?? {});
   } else throw new Error('Unknown browser action');
   check(); await verifyTarget(state,tab.id,input.expectedOrigin); check(); return result;
 }

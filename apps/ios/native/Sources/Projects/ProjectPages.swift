@@ -254,8 +254,9 @@ struct ProjectPage: View {
     private func content(_ project: ProjectSnapshot) -> some View {
         // The bound project's live catalog is fresher than the cached index.
         let scope = ConversationScope.project(projectID)
-        let live = activeScope == scope ? convo.engineSessions.filter { projectStore.allowsSession($0.id, in: scope) } : []
-        let cached = project.sessions.filter { projectStore.allowsSession($0.sessionId, in: scope) }
+        let index = projectStore.sessionListingIndex()
+        let live = activeScope == scope ? convo.engineSessions.filter { index?.allows($0.id, in: scope) == true } : []
+        let cached = project.sessions.filter { index?.allows($0.sessionId, in: scope) == true }
         let scopeRows = WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: cached)
         let rows = RecentSessionsBuilder.sessions(in: scopeRows, filter: mode == .chat ? .chat : .code)
         let tasks = cronState.tasks.filter { $0.scope.projectID == projectID }
@@ -359,10 +360,34 @@ struct ProjectPage: View {
 
             if project.record.storageKind == .externalBookmarkMirror {
                 Section {
+                    let needsReimport = project.record.sourceBookmark?.pendingReimport == true
                     Text(project.record.syncState.label).font(.footnote).foregroundStyle(t.text3)
+                    if project.record.syncState == .conflict {
+                        if let error = projectStore.conflictReviewError(projectID: projectID) {
+                            Text(verbatim: error).font(.footnote).foregroundStyle(t.text2)
+                        } else if let conflicts = projectStore.conflictDetails(for: project) {
+                            DisclosureGroup {
+                                ForEach(conflicts) { conflict in
+                                    Text(verbatim: conflict.relativePath)
+                                        .font(.footnote.monospaced()).textSelection(.enabled)
+                                }
+                            } label: {
+                                Text(String(format: String(localized: "project_conflict_dialog_title_fmt"), conflicts.count))
+                            }
+                            .accessibilityIdentifier("project.syncConflicts")
+                        } else {
+                            ProgressView("project_loading_message")
+                                .task(id: projectID) { await projectStore.reviewMissingConflicts(for: project) }
+                        }
+                    }
+                    if needsReimport {
+                        Text("project_incomplete_reimport").font(.footnote).foregroundStyle(t.text2)
+                            .accessibilityIdentifier("project.reimportRequired")
+                    }
                     Button("drawer_reimport") { projectStore.reimport(projectId: projectID) }
                         .accessibilityIdentifier("project.reimport")
                     Button("drawer_export_back") { projectStore.export(projectId: projectID) }
+                        .disabled(needsReimport)
                         .accessibilityIdentifier("project.export")
                     Button("drawer_reauthorize") { showFolderPicker = true }
                         .accessibilityIdentifier("project.reauthorize")

@@ -1,10 +1,13 @@
+import { readSessionModelAccount, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import { isAudioDuration } from '../shared/audioDuration.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import type { BotSkillProfile } from '../shared/bots.js';
 import type { RuntimeProviderAccountCredential } from './provider-accounts.js';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
-import { basename, isAbsolute, join, normalize, resolve } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
 import { parseTelemetryEndpoint } from './telemetryPolicy.js';
@@ -25,6 +28,8 @@ import type { NotificationPreferences } from '../shared/notificationPreferences.
 import { isPermissionModeId } from '../shared/permission.js';
 import type { SessionCatalogScope } from '../shared/sessionWorkspace.js';
 import { DiagnosticFileWriter } from './diagnostic-writer.js';
+import { diagnosticEvent, MAX_DIAGNOSTICS, sanitizeDiagnostic } from './diagnostic-format.js';
+export { diagnosticEvent, MAX_DIAGNOSTICS, MAX_DIAGNOSTIC_LENGTH, sanitizeDiagnostic } from './diagnostic-format.js';
 
 export { SETTINGS_VERSION } from '../shared/settings.js';
 export type {
@@ -56,8 +61,6 @@ const MAX_EXPANDED_BOTS = 200;
 const MIN_TEAMS_DRAWER_WIDTH = 200;
 const MAX_TEAMS_DRAWER_WIDTH = 1200;
 export const MAX_REMOTE_SESSIONS = 256;
-export const MAX_DIAGNOSTICS = 200;
-export const MAX_DIAGNOSTIC_LENGTH = 2_000;
 export const MAX_TRUST_FINGERPRINT_ENTRIES = 512;
 export const MAX_TRUST_FINGERPRINT_BYTES = 512 * 1024;
 export const MAX_TRUST_FINGERPRINT_DEPTH = 12;
@@ -128,7 +131,7 @@ export interface PersistedSettings {
   audioDurationSeconds?: number;
   model?: string;
   /** Explicit model selections are scoped to their owning session. */
-  sessionModels?: Array<SessionRef & { model: string }>;
+  sessionModels?: Array<SessionRef & { model: string; account?: SessionModelAccount }>;
   sessionTranscriptSelections?: SessionTranscriptSelection[];
   /** Last user-selected permission mode on this device. */
   lastPermissionMode?: PermissionModeId;
@@ -212,6 +215,10 @@ function boundedStringArray(value: unknown, maxItems: number): string[] {
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export function archiveKey(ref: SessionRef): string {
+  return ref.projectPath + '\0' + ref.sessionId;
+}
+
 export function parseSettings(value: unknown): PersistedSettings {
   if (!isPlainObject(value) || value['version'] !== SETTINGS_VERSION) {
     return defaultSettings();
@@ -250,7 +257,7 @@ export function parseSettings(value: unknown): PersistedSettings {
       const sessionId = boundedString(entry['sessionId'], 128);
       const model = boundedString(entry['model'], 256);
       return projectPath && sessionId && SESSION_ID_PATTERN.test(sessionId) && model
-        ? [{ projectPath, sessionId, model }] : [];
+        ? [{ projectPath, sessionId, model, account: readSessionModelAccount(entry['account']) }] : [];
     });
   }
   if (isPermissionModeId(value['lastPermissionMode'])) {
@@ -342,17 +349,21 @@ export function parseSettings(value: unknown): PersistedSettings {
     settings.sessionTranscriptSelections = [...selections.values()];
   }
 
+  const archived = new Set<string>();
   if (Array.isArray(value['archivedSessions'])) {
+    const knownProjects = new Set(settings.projects);
     settings.archivedSessions = [];
     for (const item of value['archivedSessions']) {
       if (!isPlainObject(item)) continue;
       const projectPath = boundedString(item['projectPath'], 32_768);
       const sessionId = boundedString(item['sessionId'], 64);
-      if (!projectPath || !sessionId || !settings.projects.includes(projectPath) || !SESSION_ID_PATTERN.test(sessionId)) continue;
-      if (settings.archivedSessions.some((item) => item.projectPath === projectPath && item.sessionId === sessionId)) continue;
+      if (!projectPath || !sessionId || !knownProjects.has(projectPath) || !SESSION_ID_PATTERN.test(sessionId)) continue;
+      const key = archiveKey({ projectPath, sessionId });
+      if (archived.has(key)) continue;
+      archived.add(key);
       settings.archivedSessions.push({ projectPath, sessionId, title: boundedString(item['title'], 512), archivedAt: boundedString(item['archivedAt'], 64) });
     }
-    if (settings.activeSession && settings.archivedSessions.some((item) => item.projectPath === settings.activeSession?.projectPath && item.sessionId === settings.activeSession?.sessionId)) delete settings.activeSession;
+    if (settings.activeSession && archived.has(archiveKey(settings.activeSession))) delete settings.activeSession;
   }
   if (Array.isArray(value['pinnedSessions'])) {
     const seen = new Set<string>();
@@ -381,7 +392,7 @@ export function parseSettings(value: unknown): PersistedSettings {
       if (fingerprint && trustedAt) settings.trustedWorkspaces[workspace] = { fingerprint, trustedAt };
     }
   }
-  settings.pinnedSessions = settings.pinnedSessions.filter((pin) => !settings.archivedSessions?.some((item) => item.projectPath === pin.projectPath && item.sessionId === pin.sessionId));
+  settings.pinnedSessions = settings.pinnedSessions.filter((pin) => !archived.has(archiveKey(pin)));
   return settings;
 }
 
@@ -881,70 +892,28 @@ export function buildCredentialEnvelope(config: {
   })}\n`;
 }
 
-export function sanitizeDiagnostic(input: unknown, secrets: readonly string[] = []): string {
-  let message = input instanceof Error ? input.message : String(input);
-  for (const secret of secrets) {
-    if (secret.length >= 4) message = message.split(secret).join('[REDACTED]');
-  }
-  message = message
-    // The value stops at `"` and `\` so a JSON-encoded diagnostic keeps its
-    // structure, but the opening quote (plain, or the `\"` of an
-    // already-escaped JSON string) is captured and re-emitted: without it a
-    // quoted value (`password: "hunter2"`) would not match at all and would be
-    // written out verbatim.
-    .replace(/(authorization|api[-_ ]?key|token|secret|password)(\s*[=:]\s*)(\\?"?)([^\s,;"\\]+)/gi, '$1$2$3[REDACTED]')
-    .replace(/\b(sk-[A-Za-z0-9_-]{8,})\b/g, '[REDACTED]')
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
-    .trim();
-  return message.length <= MAX_DIAGNOSTIC_LENGTH
-    ? message
-    : `${message.slice(0, MAX_DIAGNOSTIC_LENGTH - 1)}…`;
+interface DiagnosticHistory {
+  entries: DiagnosticEntry[];
+  lines: string[];
+  needsNewline: boolean;
 }
 
-function stableDiagnosticValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => stableDiagnosticValue(item));
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([key, item]) => [key, stableDiagnosticValue(item)]),
-    );
-  }
-  return value;
-}
-
-export function diagnosticEvent(event: string, details: Record<string, unknown>): string {
-  const stableDetails = stableDiagnosticValue(details) as Record<string, unknown>;
-  return sanitizeDiagnostic(JSON.stringify({
-    event,
-    ...stableDetails,
-  }));
-}
-
-const DIAGNOSTIC_FILE_BYTES = 2_000_000;
-
-/** Last complete lines of a diagnostics file. Files over 2 MiB are ignored, matching the loader cap. */
-function diagnosticTail(filePath: string): string[] {
-  const size = statSync(filePath).size;
-  if (size > DIAGNOSTIC_FILE_BYTES) return [];
-  const fd = openSync(filePath, 'r');
-  try {
-    const chunkSize = 64 * 1024;
-    let position = size;
-    let newlines = 0;
-    const pieces: Buffer[] = [];
-    while (position > 0 && newlines <= MAX_DIAGNOSTICS) {
-      const length = Math.min(chunkSize, position);
-      position -= length;
-      const buffer = Buffer.alloc(length);
-      readSync(fd, buffer, 0, length, position);
-      pieces.push(buffer);
-      for (let index = 0; index < buffer.length; index += 1) if (buffer[index] === 10) newlines += 1;
-    }
-    return Buffer.concat(pieces.reverse()).toString('utf8').split('\n').filter(Boolean).slice(-MAX_DIAGNOSTICS);
-  } finally {
-    closeSync(fd);
-  }
+function restoreDiagnostics(filePath: string): Promise<DiagnosticHistory> {
+  const empty: DiagnosticHistory = { entries: [], lines: [], needsNewline: false };
+  return new Promise<DiagnosticHistory>((resolveHistory, reject) => {
+    const source = fileURLToPath(import.meta.url);
+    const folder = dirname(source);
+    const root = basename(folder) === 'chunks' ? dirname(folder) : folder;
+    const inSource = source.endsWith('.ts');
+    const worker = new Worker(join(root, inSource ? 'diagnosticHistoryWorker.ts' : 'diagnosticHistoryWorker.js'), {
+      workerData: { filePath },
+      execArgv: inSource ? ['--import', join(root, '../../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs')] : [],
+    });
+    const timeout = setTimeout(() => { void worker.terminate(); resolveHistory(empty); }, 10_000);
+    worker.once('message', (history: DiagnosticHistory) => { clearTimeout(timeout); resolveHistory(history); });
+    worker.once('error', error => { clearTimeout(timeout); reject(error); });
+    worker.once('exit', () => { clearTimeout(timeout); resolveHistory(empty); });
+  }).catch(() => empty);
 }
 
 export class DiagnosticBuffer {
@@ -952,35 +921,32 @@ export class DiagnosticBuffer {
   private oldestEntry = 0;
   private readonly liveWriter: DiagnosticFileWriter | undefined;
   private readonly errorWriter: DiagnosticFileWriter | undefined;
+  readonly ready: Promise<void>;
 
   constructor(filePath?: string) {
-    if (!filePath) return;
-    try {
-      for (const line of diagnosticTail(filePath)) {
-        const entry = JSON.parse(line) as Partial<DiagnosticEntry>;
-        if (
-          typeof entry.timestamp === 'string'
-          && (entry.level === 'info' || entry.level === 'warn' || entry.level === 'error')
-          && (entry.source === 'host' || entry.source === 'bridge')
-          && typeof entry.message === 'string'
-        ) {
-          this.entries.push({
-            timestamp: entry.timestamp,
-            level: entry.level,
-            source: entry.source,
-            message: sanitizeDiagnostic(entry.message),
-          });
-        }
-      }
-    } catch {
-      // Missing, corrupt, or unreadable logs start with a clean bounded buffer.
-    }
-    this.liveWriter = new DiagnosticFileWriter(filePath, 'live', MAX_DIAGNOSTICS, this.entries.map(entry => `${JSON.stringify(entry)}\n`));
+    if (!filePath) { this.ready = Promise.resolve(); return; }
+    // No live appends until the worker has read the previous file. Both writer
+    // queues and the public ring remain bounded while startup events arrive.
+    const history = restoreDiagnostics(filePath);
+    this.ready = history.then(({ entries }) => {
+      const room = MAX_DIAGNOSTICS - this.entries.length;
+      if (room > 0) this.entries.unshift(...entries.slice(-room));
+    });
+    this.liveWriter = new DiagnosticFileWriter(filePath, 'live', MAX_DIAGNOSTICS, history);
     this.errorWriter = new DiagnosticFileWriter(`${filePath}.errors`, 'errors');
   }
 
   add(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], input: unknown, secrets: readonly string[] = []): void {
-    const entry = { timestamp: new Date().toISOString(), level, source, message: sanitizeDiagnostic(input, secrets) };
+    this.enqueue(level, source, sanitizeDiagnostic(input, secrets));
+  }
+
+  addEvent(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], event: string,
+    details: Record<string, unknown>, secrets: readonly string[] = []): void {
+    this.enqueue(level, source, diagnosticEvent(event, details, secrets));
+  }
+
+  private enqueue(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], message: string): void {
+    const entry = { timestamp: new Date().toISOString(), level, source, message };
     if (this.entries.length < MAX_DIAGNOSTICS) this.entries.push(entry);
     else {
       this.entries[this.oldestEntry] = entry;
@@ -1001,6 +967,6 @@ export class DiagnosticBuffer {
 
   /** Drain queued file writes after shutdown producers have stopped. */
   async flush(): Promise<void> {
-    await Promise.all([this.liveWriter?.flush(), this.errorWriter?.flush()]);
+    await Promise.all([this.ready, this.liveWriter?.flush(), this.errorWriter?.flush()]);
   }
 }

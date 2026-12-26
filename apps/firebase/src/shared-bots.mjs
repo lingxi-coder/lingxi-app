@@ -387,6 +387,11 @@ export class SharedBotError extends Error {
   constructor(status, code) { super(code); this.status = status; this.code = code; }
 }
 function identityPermitted(bot, identity) { return bot && sharedBotPermits(bot.identity, identity); }
+// Only an individual maintainer's detail view reads persona grants. Keep other grants out of directory pages.
+const directoryFields = [
+  'identity', 'name', 'description', 'examples', 'quotas', 'lastHandoverRevision', 'transfer', 'sharedList', 'autoReply',
+  'scope', 'acceptDelegation', 'acceptFrom', 'delegateTo', 'delegation',
+];
 export function ownerOf(bot, identity) { return bot && same(bot.identity.maintainer, identity); }
 /** The runtime's name of the list write; the ledger entry of a list write must carry it. */
 const listWriteTool = 'TeamListWrite', listItemLimit = 500, listBytes = 48 * 1024;
@@ -600,7 +605,7 @@ async function readableTaskConversations(tx, team, tasks, uid, fields = []) {
  * all admission/receipt/quota changes commit with their human message. It never
  * interprets old requests or reads old run/trigger collections. */
 export class SharedBotsStore {
-  constructor(db, clock = Date.now) { this.db = db; this.clock = clock; }
+  constructor(db, clock = Date.now, { validationView } = {}) { this.db = db; this.clock = clock; this.validationView = validationView; }
   async execute(user, raw, datasetShare, pageAuthority, visualizationOutput) {
     // The scope a command works in is a Team or a hosted Bot service. The two never mix: a command names exactly one,
     // and nothing below falls back from one to the other.
@@ -609,7 +614,7 @@ export class SharedBotsStore {
     const { generation, action, payload: p } = command;
     const scheduleRead = action === 'listChatSchedules' || (action === 'hostChatSchedule' && p.action === 'list');
     const directRead = scheduleRead || ['listSharedBots', 'listHostTasks', 'getHostTask', 'checkTask', 'validateTask'].includes(action)
-      || (!service && action === 'readAttachmentParts' && p.metadataOnly === true);
+      || (!service && action === 'readAttachmentParts' && (p.metadataOnly || p.previewOnly));
     const scheduleWrite = !scheduleRead && ['hostChatSchedule', 'changeChatSchedule'].includes(action);
     if ((datasetShare || pageAuthority) && (service || action !== 'submit')) deny(400, 'INVALID_INPUT');
     if (visualizationOutput && (service || action !== 'completeTask')) deny(400, 'INVALID_INPUT');
@@ -639,16 +644,18 @@ export class SharedBotsStore {
       }
       const teamDirectory = !service && teamDoc.data().kind !== 'pair';
       const verified = { root: teamDoc, member: selfDoc };
-      const context = { tx, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput, verified,
+      // Share the service admission reads with the ledger only inside this transaction attempt.
+      const reader = service && (action === 'createConversation' || action === 'submit') ? batchDocumentReads(tx, [teamDoc, selfDoc]) : tx;
+      const context = { tx, reader, team, self, identity, user, command, now, service, teamDirectory, datasetShare, fromPage: Boolean(pageAuthority), visualizationOutput, verified,
         replayed: Boolean(receipt), receipt };
       // A service takes only the commands its scope lists and applies its own gates; what it returns runs after the command.
-      const leave = service ? await serviceScope.enter({ tx, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
+      const leave = service ? await serviceScope.enter({ tx, reader, root: team, service: teamDoc.data(), self, identity, action, payload: p, now,
         liveState: task => taskView(task, now).state }) : undefined;
       let response;
       if (action === 'createConversation') {
         // A friendship's pair team (docs/FRIENDS.md) holds its friend chat and one Bot DM per shared Bot, never a group or channel.
         if (teamDoc.data().kind === 'pair' && p.kind !== 'bot_dm') deny(400, 'PAIR_TEAM');
-        const prepared = await prepareSharedConversation(tx, team, identity, p);
+        const prepared = await prepareSharedConversation(tx, team, identity, p, reader);
         prepared.write(); response = { conversationId: p.conversationId, readers: prepared.record.memberUids };
       }
       else if (action === 'publishSharedBot') response = await this.publish(context);
@@ -777,10 +784,24 @@ export class SharedBotsStore {
     if (previousDeployment && (!same(previousDeployment.owner, identity) || previousDeployment.sharedBotId !== p.sharedBotId
       || d.revision <= previousDeployment.revision)) deny(409, 'DEPLOYMENT_REVISION_CONFLICT');
     // A service's Bot is published for whoever holds an entitlement when they ask: its callers are not listed, and are not read here.
-    const members = service ? [identity] : (await tx.get(team.collection('members'))).docs.map(doc => memberIdentity(doc.id, doc.data()));
+    let members = [identity];
+    if (!service) {
+      const roster = team.collection('members');
+      let docs;
+      if (p.usePolicy.mode === 'listed') {
+        const refs = p.usePolicy.members.map(member => roster.doc(member.uid));
+        docs = refs.length ? await tx.getAll(...refs, { fieldMask: ['generation'] }) : [];
+      } else {
+        docs = (await tx.get(roster.select('generation'))).docs;
+      }
+      members = docs.filter(doc => doc.exists).map(doc => memberIdentity(doc.id, doc.data()));
+    }
     // An offer was made for the revision it names: a new publication ends it.
     const handover = await this.handover(tx, team, existing);
-    if (p.usePolicy.mode === 'listed' && p.usePolicy.members.some(value => !members.some(member => same(value, member)))) deny(403, 'CURRENT_RECIPIENT_REQUIRED');
+    if (p.usePolicy.mode === 'listed') {
+      const generations = new Map(members.map(member => [member.uid, member.generation]));
+      if (p.usePolicy.members.some(member => generations.get(member.uid) !== member.generation)) deny(403, 'CURRENT_RECIPIENT_REQUIRED');
+    }
     const audience = p.usePolicy.mode === 'all' ? members : p.usePolicy.members;
     // Persona is newly authored for this publication. Named files/Skills retain
     // their narrower source audience; publication cannot declassify private data.
@@ -843,10 +864,10 @@ export class SharedBotsStore {
       visible.push({ id: doc.id, bot, owned, transfer });
     };
     if (p.sharedBotId) consider(await tx.get(collection.doc(p.sharedBotId)));
-    else if (p.sharedBotIds) (await tx.getAll(...p.sharedBotIds.map(id => collection.doc(id)))).forEach(consider);
+    else if (p.sharedBotIds) (await tx.getAll(...p.sharedBotIds.map(id => collection.doc(id)), { fieldMask: directoryFields })).forEach(consider);
     else {
       const query = collection.where('directoryReaders', 'array-contains-any', ['public', directoryMember(identity)])
-        .orderBy('__name__').limit(pageSize + 1);
+        .orderBy('__name__').select(...directoryFields).limit(pageSize + 1);
       // Others' drafts and retired Bots still match the query but are not shown. Read on until a full page is
       // visible or the Bots run out, so a page of hidden Bots never ends the listing early.
       for (let after = p.after; ;) {
@@ -1329,11 +1350,14 @@ export class SharedBotsStore {
     sendPresence(tx, targets);
     return { accountEpoch, hostGeneration: reservation.hostGeneration };
   }
-  async conversation(tx, team, id, identity, mustParticipate = false) {
+  async conversation(tx, team, id, identity, mustParticipate = false, verifiedRoot) {
     const ref = team.collection('conversations').doc(id), doc = await tx.get(ref), value = doc.data();
     if (!value?.memberUids?.includes(identity.uid) || (mustParticipate && !value.participants.includes(`user:${identity.uid}`))) deny(403, 'CONVERSATION_REQUIRED');
-    if (team.parent.id === 'teams' && value.kind === 'dm' &&
-      (id !== PAIR_CONVERSATION_ID || (await tx.get(team)).get('kind') !== 'pair')) deny(403, 'FRIEND_REQUIRED');
+    if (team.parent.id === 'teams' && value.kind === 'dm') {
+      if (id !== PAIR_CONVERSATION_ID) deny(403, 'FRIEND_REQUIRED');
+      const root = team.path && verifiedRoot?.ref?.path === team.path ? verifiedRoot : await tx.get(team);
+      if (root.get('kind') !== 'pair') deny(403, 'FRIEND_REQUIRED');
+    }
     return { ref, value };
   }
   async publishChannelMessage({ tx, team, identity, command: { commandId, payload: p }, now, service }) {
@@ -1358,7 +1382,7 @@ export class SharedBotsStore {
       lastMessage: { id: messageId, seq, at, author, preview: messagePreview(p.text) } });
     return { messageId, changeId, changeSeq };
   }
-  async submit({ tx, team, identity, self, command: { payload: p }, now, service, delegation, datasetShare, fromPage }) {
+  async submit({ tx, reader = tx, team, identity, self, command: { payload: p }, now, service, delegation, datasetShare, fromPage }) {
     const { ref, value: c } = await this.conversation(tx, team, p.conversationId, identity, true);
     // A user-confirmed call task is an ordinary Bot DM request. The flag
     // selects a reply format only. Never grant extra authority or attachments.
@@ -1367,7 +1391,7 @@ export class SharedBotsStore {
     if (p.targets.some(id => !c.participants.includes(`shared_bot:${id}`))) deny(403, 'BOT_PARTICIPANT_REQUIRED');
     if (c.kind === 'bot_dm' && (p.targets.length !== 1 || p.targets[0] !== c.sharedBotId)) deny(400, 'INVALID_BOT_TARGET');
     if (c.executionPolicy && p.targets.some(id => !c.executionPolicy.targets.includes(id))) deny(403, 'CONVERSATION_POLICY_REQUIRED');
-    const [message, change] = await tx.getAll(ref.collection('messages').doc(p.messageId), ref.collection('changes').doc(p.changeId));
+    const [message, change] = await reader.getAll(ref.collection('messages').doc(p.messageId), ref.collection('changes').doc(p.changeId));
     if (datasetShare) {
       if (c.kind !== 'bot_dm' || delegation) deny(400, 'INVALID_INPUT');
       await confirmShareDelivery(tx, team, c, { teamId: team.id, conversationId: p.conversationId,
@@ -1615,13 +1639,16 @@ export class SharedBotsStore {
     }
     const conversation = await this.validateTask(tx, team, task, { source, pickupAt: action === 'prepareTask' ? now : undefined });
     if (action === 'checkTask') return { active: true };
-    const sessionPartition = conversation.get('kind') === 'channel' && !task.scheduledOccurrence && task.epoch === 0
-      ? (await tx.get(chatSessionRef(team, task))).get('partition') : task.sessionPartition;
     if (action === 'validateTask') {
       if (p.expectedLastChangeSeq > conversation.data().lastChangeSeq) deny(409, 'INVALID_CHANGE_CURSOR');
       // A newer caller watermark cannot erase an edit/recall after the input actually admitted for this task.
       if (!await this.sourceWatermarkCurrent(tx, conversation, task, Math.min(task.inputLastChangeSeq, p.expectedLastChangeSeq))) deny(409, 'SOURCE_CHANGED');
+      // A running frame needs only the current effective scope. Grant recovery
+      // still requests the complete context, including partition and delegates.
+      if (this.validationView === 'scope') return { scope: effectiveScope(bot.scope, conversation.get('botScopes')?.[task.sharedBotId]) };
     }
+    const sessionPartition = conversation.get('kind') === 'channel' && !task.scheduledOccurrence && task.epoch === 0
+      ? (await tx.get(chatSessionRef(team, task))).get('partition') : task.sessionPartition;
     // Read by every context a grant is made from (`prepareTask`, and `validateTask` when a lost answer is reconciled or an attempt is recovered), so each says what the run may ask.
     const delegates = await delegationOffers(this, { tx, team, task, bot, deployment, conversation });
     // A task that waited for another Bot's reply is answered by what the service recorded of it: the host keeps that before it asks to continue.
@@ -1988,7 +2015,10 @@ export class SharedBotsStore {
   }
   /** The result/question audience gate. A model-produced text enters a shared Chat only when
    * the source is still current and every present reader may see every published input. */
-  async outputGate(tx, team, task, bot, p) {
+  async outputGate(transaction, team, task, bot, p) {
+    // Validation, the audience and the post root must see the same complete snapshots.
+    // Keep this reader local to the current transaction attempt.
+    const tx = batchDocumentReads(transaction);
     const conversation = await this.validateTask(tx, team, task, { checkPost: false }), c = conversation.data();
     const sourceCurrent = await this.sourceWatermarkCurrent(tx, conversation, task, task.inputLastChangeSeq);
     const members = c.memberUids.length ? await tx.getAll(...c.memberUids.map(uid => team.collection('members').doc(uid))) : [];
@@ -2744,16 +2774,26 @@ export class SharedBotsStore {
   async triageLog({ tx, team, identity, command: { payload: p }, now }) {
     const bot = (await tx.get(team.collection('sharedBots').doc(p.sharedBotId))).data();
     if (!bot || !ownerOf(bot, identity)) deny(403, 'MAINTAINER_REQUIRED');
-    const limit = p.limit ?? 20;
-    let query = team.collection('tasks').where('sharedBotId', '==', p.sharedBotId);
-    if (p.conversationId) query = query.where('conversationId', '==', p.conversationId);
-    query = query.orderBy('triage.at', 'desc').orderBy('__name__').limit(limit + 1);
-    if (p.cursor) {
-      const cursor = (await tx.get(team.collection('tasks').doc(p.cursor))).data();
-      if (!cursor || cursor.sharedBotId !== p.sharedBotId || cursor.triage?.at === undefined || (p.conversationId && cursor.conversationId !== p.conversationId)) deny(400, 'INVALID_TRIAGE_CURSOR');
-      query = query.startAfter(cursor.triage.at, p.cursor);
+    let docs, nextCursor;
+    if (p.taskIds) {
+      const tasks = await tx.getAll(...p.taskIds.map(id => team.collection('tasks').doc(id)));
+      docs = tasks.filter(doc => doc.exists && doc.get('taskId') === doc.id
+        && doc.get('sharedBotId') === p.sharedBotId && doc.get('conversationId') === p.conversationId
+        && doc.get('triage.at') != null);
+    } else {
+      const limit = p.limit ?? 20;
+      let query = team.collection('tasks').where('sharedBotId', '==', p.sharedBotId);
+      if (p.conversationId) query = query.where('conversationId', '==', p.conversationId);
+      query = query.orderBy('triage.at', 'desc').orderBy('__name__').limit(limit + 1);
+      if (p.cursor) {
+        const cursor = (await tx.get(team.collection('tasks').doc(p.cursor))).data();
+        if (!cursor || cursor.sharedBotId !== p.sharedBotId || cursor.triage?.at === undefined || (p.conversationId && cursor.conversationId !== p.conversationId)) deny(400, 'INVALID_TRIAGE_CURSOR');
+        query = query.startAfter(cursor.triage.at, p.cursor);
+      }
+      const page = await tx.get(query);
+      docs = page.docs.slice(0, limit);
+      if (page.size > limit) nextCursor = docs.at(-1).id;
     }
-    const page = await tx.get(query), docs = page.docs.slice(0, limit);
     const chats = await readableTaskConversations(tx, team, docs, identity.uid, ['title']);
     const items = docs.flatMap(doc => {
       const t = doc.data(), chat = chats.get(t.conversationId);
@@ -2763,7 +2803,7 @@ export class SharedBotsStore {
         triage: t.triage, state, ...(approval ? { approval } : {}), ...(t.round ? { round: t.round } : {}), ...(t.delegation ? { delegation: t.delegation } : {}),
         ...(chat.title ? { conversationTitle: chat.title } : {}) }];
     });
-    return { items, ...(page.size > limit ? { nextCursor: docs.at(-1).id } : {}) };
+    return { items, ...(nextCursor ? { nextCursor } : {}) };
   }
   /** Any member taking part in the Chat chooses which of its Bots may answer unasked; each Bot must allow it itself. */
   async conversationAutoReply({ tx, team, identity, command: { payload: p } }) {

@@ -2,12 +2,16 @@
 """Cross-repository package identity and resource containment regressions."""
 
 import copy
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+import subprocess
 from pathlib import Path
 import unittest
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from mobile_linux_source import inspect_sdk_metadata
+import mobile_linux_source as sdk
 
 
 class MobileLinuxSourceTests(unittest.TestCase):
@@ -27,6 +31,26 @@ class MobileLinuxSourceTests(unittest.TestCase):
 
     def inspect(self):
         return inspect_sdk_metadata(self.metadata, self.dependency, self.inventory)
+
+    def test_native_verification_uses_one_resolution_and_propagates_failure(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Cargo.toml").write_text("manifest")
+            (root / "Cargo.lock").write_text("pins")
+            for platform in ("ios", "android"):
+                identity = {"root": tmp, "revision": "test", "source": "test"}
+                with patch.object(sdk, "resolve_sdk", return_value=identity) as resolve, \
+                        patch.object(sdk.subprocess, "run") as run:
+                    self.assertEqual(sdk.resolve_verified_sdk(platform, root, root), identity)
+                    resolve.assert_called_once_with(root)
+                    self.assertIn(f"verify-{platform}-native.py", run.call_args.args[0][1])
+                    self.assertTrue(run.call_args.kwargs["check"])
+                    run.side_effect = subprocess.CalledProcessError(1, "verify")
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        sdk.resolve_verified_sdk(platform, root, root)
+                    run.side_effect = lambda *a, **kw: (root / "Cargo.lock").write_text(platform)
+                    with self.assertRaisesRegex(ValueError, "pins changed"):
+                        sdk.resolve_verified_sdk(platform, root, root)
 
     def test_resolves_exact_source(self):
         self.assertEqual(self.inspect()["root"], str(Path("/tmp/locked-sdk").resolve()))

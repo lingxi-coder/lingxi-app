@@ -9,7 +9,7 @@ import { classes, mount, scenario, textOf, withDom } from './support/workspacePa
 // The Datasets workspace with Data providers: the provider groups, tables, a new live dataset, a live dataset's records and sharing, a report,
 // and what a host without the Desktop provider host (Web) shows instead.
 const { DatasetsWorkspace } = loadTeamsModule<typeof import('../../../packages/teams/DatasetsWorkspace')>('DatasetsWorkspace');
-const { liveProviderStateText } = loadTeamsModule<typeof import('../../../packages/teams/DatasetProviders')>('DatasetProviders');
+const { liveProviderStateText, QueryGrid } = loadTeamsModule<typeof import('../../../packages/teams/DatasetProviders')>('DatasetProviders');
 const { dataText } = loadTeamsModule<typeof import('../../../packages/teams/data-text')>('data-text');
 
 const still = { subscribe: () => () => {}, getSnapshot: () => 0 };
@@ -293,6 +293,48 @@ scenario('a table shows its columns with type, nullability and key, and a record
   await page.during(() => page.find(node => node.type === 'select' && node.props['aria-label'] === 'Sort by')[0].props.onChange({ currentTarget: { value: 'total' } }));
   assert.deepEqual(calls('query').at(-1).query.orderBy, [{ field: 'total', dir: 'asc' }, { field: 'id', dir: 'asc' }]);
   assert.deepEqual(calls('query').at(-1).query.where, { field: 'status', op: 'startsWith', value: 'pa' }, 'the filter stays when the sort changes');
+});
+
+scenario('editing a query filter leaves the wide table untouched until new results arrive', async context => {
+  withDom(context);
+  const columns = Array.from({ length: 20 }, (_, index) => ({ name: 'c' + index, label: 'Column ' + index, kind: 'text' as const }));
+  const queries: DataQuery[] = [];
+  let reads = 0;
+  const run = async (query: DataQuery): Promise<QueryPage> => {
+    queries.push(query);
+    const label = query.after ? 'next' : query.where ? 'filtered' : 'first';
+    const rows = Array.from({ length: 25 }, () => {
+      const row: Record<string, unknown> = {};
+      for (const column of columns) Object.defineProperty(row, column.name, {
+        get() { reads++; return column.name === 'c0' ? label : null; },
+      });
+      return row;
+    });
+    return { rows, truncated: !query.after, after: [25] };
+  };
+  let visible = columns, notify!: () => void;
+  const source = { subscribe(listener: () => void) { notify = listener; return () => {}; }, getSnapshot: () => visible };
+  const page = await mount(source, active => createElement(QueryGrid, { locale: 'en', columns: active, keys: ['c0'], filterable: true, caption: 'Preview', run }));
+  const cells = () => page.find(node => node.type === 'td').map(textOf);
+  assert.deepEqual(cells().slice(0, 2), ['first', '—']);
+  assert.equal(reads, 500);
+  for (const value of ['a', 'ab', 'abc']) await page.type(control(page, 'Value'), value);
+  assert.equal(queries.length, 1);
+  assert.equal(reads, 500);
+  await page.submit(page.oneByLabel('Filter'));
+  assert.deepEqual(queries[1]?.where, { field: 'c0', op: 'eq', value: 'abc' });
+  assert.equal(cells()[0], 'filtered');
+  assert.equal(reads, 1000, 'starting the read does not reformat the old rows');
+  await page.click(page.button('Next page'));
+  assert.deepEqual(queries[2]?.after, [25]);
+  assert.equal(cells()[0], 'next');
+  assert.equal(reads, 1500);
+  visible = columns.slice(0, 2);
+  await page.during(notify);
+  assert.deepEqual(queries.at(-1)?.select, ['c0', 'c1']);
+  assert.equal(cells().length, 50);
+  assert.deepEqual(cells().slice(0, 2), ['first', '—']);
+  await page.unmount();
 });
 
 scenario('what the provider cannot do is hidden: no prefix match without startsWith, no paging without keyset', async context => {

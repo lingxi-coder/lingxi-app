@@ -295,11 +295,10 @@ class EngineConversationSource internal constructor(
         }
     }
 
-    override suspend fun snapshotForQueuedHandoff(): List<Message>? = headlessSnapshotMutex.withLock {
-        activeSession.value
-    }?.let { captureUiSnapshot(it).transcript }
+    override suspend fun snapshotForQueuedHandoff(): List<Message>? =
+        activeSession.value?.let { captureUiSnapshot(it).transcript }
 
-    private suspend fun captureUiSnapshot(activation: ActivatedSession): ActivatedSession = eventScope.async {
+    private suspend fun captureUiSnapshot(activation: ActivatedSession): ActivatedSession = eventRelay.awaitSnapshot(eventScope.async {
         headlessSnapshotMutex.withLock {
             val capture = HeadlessSnapshotCapture(canonicalSessionId(activation.sessionId))
             check(snapshotCapture.compareAndSet(null, capture))
@@ -308,7 +307,7 @@ class EngineConversationSource internal constructor(
                     capture.replies, { command -> withContext(NonCancellable) { handle.submit(command) } }, strings)
             } finally { snapshotCapture.compareAndSet(capture, null) }
         }
-    }.await()
+    })
 
     internal fun ownsDurableTurn(sessionId: String, turnId: Long, generation: String): Boolean {
         val record = durableTurns.load() ?: return false
@@ -345,7 +344,7 @@ class EngineConversationSource internal constructor(
                         val selection = queuedTurns.recover(activated.sessionId)
                         selection.record?.takeIf { it.queuedOwner }?.let { ConversationServiceOwners.adoptQueuedExecutor(
                             recoverySpec, it.sessionId, it.turnId, selection.executorActive) }
-                        queuedTurns.rejectionNotice(selection)?.let(eventRelay::offer)
+                        queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
                         val record = selection.record ?: run {
                             selection.repairPendingId?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }
                             return@collect
@@ -419,7 +418,7 @@ class EngineConversationSource internal constructor(
         repeat(3) { attempt ->
             try {
                 val selection = queuedTurns.recover(session)
-                queuedTurns.rejectionNotice(selection)?.let(eventRelay::offer)
+                queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
                 val pending = selection.repairPendingId ?: return@withLock
                 handle.submit(ClientCommand.ResumeTurn(pending.toULong()))
                 return@withLock
@@ -427,7 +426,7 @@ class EngineConversationSource internal constructor(
                 throw cancelled
             } catch (_: Exception) {
                 if (attempt < 2) kotlinx.coroutines.delay(100)
-                else eventRelay.offer(ClientEvent.SystemNotice("The queued prompt delivery remains unconfirmed. Reopen the conversation to retry recovery.".toClientTextDto(), true))
+                else eventRelay.send(ClientEvent.SystemNotice("The queued prompt delivery remains unconfirmed. Reopen the conversation to retry recovery.".toClientTextDto(), true))
             }
         }
     }
@@ -463,7 +462,7 @@ class EngineConversationSource internal constructor(
         val selection = queuedTurns.recover(activeId)
         selection.record?.takeIf { it.queuedOwner }?.let { ConversationServiceOwners.adoptQueuedExecutor(
             recoverySpec, it.sessionId, it.turnId, selection.executorActive) }
-        queuedTurns.rejectionNotice(selection)?.let(eventRelay::offer)
+        queuedTurns.rejectionNotice(selection)?.let { eventRelay.send(it) }
         val record = selection.record?.takeIf { canonicalSessionId(it.sessionId) == canonicalSessionId(activeId) }
             ?: retainedUiTranscript.turnRecord(recoverySpec.scopeKey, activeId)
             ?: run { selection.repairPendingId?.let { handle.submit(ClientCommand.ResumeTurn(it.toULong())) }; return }
@@ -523,7 +522,7 @@ class EngineConversationSource internal constructor(
                 val current = queryQueuedAdmissions(handle, latest.sessionId, listOf(latest.turnId)).single()
                 if (current.settled && current.recovery != null) {
                     // No Resume of a historical owner while its successor runs.
-                    eventRelay.offer(ClientEvent.TurnRecoveryState(current.recovery))
+                    eventRelay.send(ClientEvent.TurnRecoveryState(current.recovery))
                     return@withLock
                 }
                 if (current.executorActive) {
@@ -1178,23 +1177,22 @@ class EngineConversationSource internal constructor(
             val queuedTurns = QueuedConversationTurns(durableTurns, { activeSession.value?.sessionId }) { session, ids ->
                 queryQueuedAdmissions(engineReady.await(), session, ids)
             }
-            lateinit var eventRelay: LosslessEventRelay<ClientEvent>
-            eventRelay = LosslessEventRelay(eventScope) { event ->
-                try {
-                    val forward = queuedTurns.beforeEvent(event)
-                    queuedTurns.ownerFor(event)?.let { id -> activeSession.value?.sessionId?.let { session ->
-                        ConversationServiceOwners.adoptQueuedExecutor(recoverySpec, session, id, queuedTurns.executorFor(event) != null)
-                    } }
-                    if (event is ClientEvent.TurnStarted) permissionIngress.confirmTurnStarted()
-                    if (event is ClientEvent.SlashCommandResult) clearDurableSlashCommandCheckpoint(durableTurns, event)
-                    forward
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    eventRelay.offer(ClientEvent.SystemNotice(
-                        "The queued conversation ownership could not be verified. Reopen the conversation to retry recovery.".toClientTextDto(), true))
-                    false
-                }
+            val eventRelay = LosslessEventRelay<ClientEvent>(
+                eventScope,
+                maxEvents = 256,
+                overflow = ClientEventOverflow(context.cacheDir, queuedTurns),
+                onFailure = {
+                    ClientEvent.SystemNotice(
+                        "The queued conversation ownership could not be verified. Reopen the conversation to retry recovery.".toClientTextDto(), true)
+                },
+            ) { event ->
+                val forward = queuedTurns.beforeEvent(event)
+                queuedTurns.ownerFor(event)?.let { id -> activeSession.value?.sessionId?.let { session ->
+                    ConversationServiceOwners.adoptQueuedExecutor(recoverySpec, session, id, queuedTurns.executorFor(event) != null)
+                } }
+                if (event is ClientEvent.TurnStarted) permissionIngress.confirmTurnStarted()
+                if (event is ClientEvent.SlashCommandResult) clearDurableSlashCommandCheckpoint(durableTurns, event)
+                forward
             }
             // The engine's REAL MCP listing (sibling of `models`). The listener
             // folds every inbound `McpServers` into this StateFlow; empty until a
@@ -1217,7 +1215,7 @@ class EngineConversationSource internal constructor(
                 } catch (error: Exception) {
                     if (error is kotlinx.coroutines.CancellationException) throw error
                     mediaContextBindings.removeEngine(engine)
-                    eventRelay.offer(ClientEvent.SystemNotice(
+                    eventRelay.send(ClientEvent.SystemNotice(
                         message = "Media provider routes are unavailable: ${error.message ?: error.javaClass.simpleName}".toClientTextDto(),
                         isError = true,
                     ))
@@ -1327,14 +1325,14 @@ class EngineConversationSource internal constructor(
                                 (event is ClientEvent.Error && !isCompactTurnRejection(event.message.displayText()))) {
                                 permissionIngress.endTurn()
                             }
-                            durableReplayGate.forward(event, eventRelay::offer)
+                            eventRelay.send(event) { durableReplayGate.shouldForward(event) }
                             if (event is ClientEvent.TurnRecoveryState && event.snapshot.state in setOf(
                                 TurnRecoveryStateDto.COMPLETED, TurnRecoveryStateDto.FAILED, TurnRecoveryStateDto.CANCELLED)) {
                                 eventScope.launch { sourceReady.await().repairQueuedDelivery() }
                             }
                         },
                         onWorkflowProgress = { originSessionId, taskId, runId, progress ->
-                            workflowRelay.offer(
+                            workflowRelay.send(
                                 WorkflowProgressUpdate(
                                     originSessionId = originSessionId,
                                     taskId = taskId,

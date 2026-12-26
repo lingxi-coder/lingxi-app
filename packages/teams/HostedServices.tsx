@@ -1,7 +1,7 @@
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
 import type {InboxNoticeTarget} from '../inbox/contracts';
 import { observeTranscript, VisibleReadFrontier } from '../inbox/visibility.js';
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../chat-ui/ComposerSurface';
 import { ChatConnectionStatus, ChatTopbarHeader, ChatTopbarTarget } from './ChatTopbar';
 import { visibleTaskMessageIds, type LocalPublishableBot, type SharedHostBot, type TeamArtifact, type TeamTaskView } from './execution.js';
@@ -11,6 +11,7 @@ import { availabilityText, finishHostedPublication, HostedPublicationClosed, new
   type ServiceList, type ServiceMessage, type ServiceReportReason, type ServiceScope, type ServiceSession, type ServiceSync, type ServiceView } from './hosted-service.js';
 import { Avatar, Dialog, Icon, PopupMenu, useIsoLayoutEffect, type RenderMarkdown } from './ui';
 import { intlTag, useTeamsText } from './i18n.js';
+import { useLocalTime } from './useLocalTime.js';
 
 /**
  * Bots offered outside Teams (hosted Bot services), for the person who uses one and, on a computer that hosts Bots, for
@@ -122,6 +123,28 @@ function ServiceTerms({ service, locale, busy, onEnter, onCancel }: { service: S
   </div></Dialog>;
 }
 
+const ServiceMessageRow = memo(function ServiceMessageRow({ message, locale, when, botId, botName, notice, disabled, renderMarkdown, openDocument }: {
+  message: ServiceMessage; locale: string; when: Intl.DateTimeFormat; botId: string; botName: string; notice: boolean;
+  disabled: boolean; renderMarkdown?: RenderMarkdown; openDocument(messageId: string, artifactId: string): void;
+}) {
+  const bot = message.author.kind === 'shared_bot', t = useTeamsText(locale);
+  const at = message.createdAt ? Date.parse(message.createdAt) : NaN;
+  const time = Number.isFinite(at) ? when.format(at) : '';
+  return <li className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}
+    data-recalled={message.recalled ? 'true' : undefined}
+    data-notification-candidate={bot && notice && !message.recalled ? 'true' : undefined}>
+    {bot ? <div className="tw-msg-lead"><Avatar identity={{ kind: 'bot', id: botId, name: botName }} size={32} /></div> : null}
+    <div className={bot ? 'tw-msg-main' : 'tw-msg-main tw-msg-bubble'}>
+      <div className="tw-msg-head"><b className="tw-msg-author">{bot ? botName : t('teams_you')}</b>{bot ? <span className="tw-tag">{t('teams_bot_tag')}</span> : null}
+        {message.waitId && bot ? <span className="tw-tag">{t('services_question')}</span> : null}
+        {message.createdAt ? <time className="tw-msg-time" dateTime={message.createdAt}>{time}</time> : null}</div>
+      {bot && renderMarkdown && !message.recalled ? <div className="tw-msg-body tw-md" data-markdown="true">{renderMarkdown(message.text)}</div>
+        : <p className="tw-msg-body">{message.recalled ? <em>{t('teams_message_recalled')}</em> : message.text}</p>}
+      {bot && !message.recalled && message.artifactId ? <button type="button" disabled={disabled}
+        onClick={() => openDocument(message.id, message.artifactId!)}>{t('teams_artifact_open')}</button> : null}
+    </div></li>;
+});
+
 /** A caller's sessions with a service's Bot. Everything is read through the API on a timer: a service's records cannot be watched. */
 function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMarkdown, refreshMs, onBack, onLeft, onAccessLost, onVisibleSession }: {
   api: HostedServicesApi; uid: string; locale: string; service: ServiceView; initialSessionId?:string; renderMarkdown?: RenderMarkdown; refreshMs: { answering: number; idle: number }; onBack(): void; onLeft(): void; onAccessLost(reason: string): void;
@@ -224,6 +247,18 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
   const notifications = useContext(NotificationsContext);
   const taskNoticeMessages = useMemo(() => new Set(tasks.flatMap(task =>
     visibleTaskMessageIds(task, uid, scope.generation))), [tasks, uid, scope.generation]);
+  const when = useLocalTime(locale, 'time');
+  const documentAction = useRef(openDocument);
+  useIsoLayoutEffect(() => { documentAction.current = openDocument; });
+  const showDocument = useCallback((messageId: string, artifactId: string) => {
+    void documentAction.current(messageId, artifactId);
+  }, []);
+  const documentDisabled = busy || !checks.entitled || !checks.conversation;
+  const messageRows = useMemo(() => messages.map(message => <ServiceMessageRow key={message.id}
+    message={message} locale={locale} when={when} botId={view.sharedBotId} botName={view.name}
+    notice={checks.tasks && taskNoticeMessages.has(message.id)} disabled={!!message.artifactId && documentDisabled}
+    renderMarkdown={renderMarkdown} openDocument={showDocument} />),
+  [messages, locale, when, view.sharedBotId, view.name, checks.tasks, taskNoticeMessages, documentDisabled, renderMarkdown, showDocument]);
   const currentRead=sessions?.find(s=>s.id===sessionId)?.lastReadSeq;
   const reading = useRef<{ selection: typeof selection; frontier: VisibleReadFrontier }>();
   const synchronizedRead = useRef<{ selection: typeof selection; through: number }>();
@@ -523,20 +558,7 @@ function ServiceSessions({ api, uid, locale, service, initialSessionId, renderMa
       {cursor.current.historical?<button type="button" onClick={()=>{cursor.current.key='';setTick(n=>n+1);}}>{t('tw_conv_latest')}</button>:null}
       {!messages.length && !tasks.length ? <p className="tw-empty-line" role="status">{t(sessionId && !transcriptReady ? 'teams_loading_messages' : 'services_empty')}</p> : null}
       <ol className="tw-messages">
-      {messages.map(message => { const bot = message.author.kind === 'shared_bot';
-        return <li key={message.id} className="tw-msg" data-grouped="false" data-mine={!bot} data-kind={bot ? 'bot' : 'user'} data-message-id={message.id} data-message-seq={message.seq}
-          data-recalled={message.recalled ? 'true' : undefined}
-          data-notification-candidate={bot && checks.tasks && taskNoticeMessages.has(message.id) && !message.recalled ? 'true' : undefined}>
-          {bot ? <div className="tw-msg-lead"><Avatar identity={{ kind: 'bot', id: view.sharedBotId, name: view.name }} size={32} /></div> : null}
-          <div className={bot ? 'tw-msg-main' : 'tw-msg-main tw-msg-bubble'}>
-            <div className="tw-msg-head"><b className="tw-msg-author">{bot ? view.name : t('teams_you')}</b>{bot ? <span className="tw-tag">{t('teams_bot_tag')}</span> : null}
-              {message.waitId && bot ? <span className="tw-tag">{t('services_question')}</span> : null}
-              {message.createdAt ? <time className="tw-msg-time" dateTime={message.createdAt}>{new Date(message.createdAt).toLocaleTimeString(intlTag(locale), { hour: '2-digit', minute: '2-digit' })}</time> : null}</div>
-            {bot && renderMarkdown && !message.recalled ? <div className="tw-msg-body tw-md" data-markdown="true">{renderMarkdown(message.text)}</div>
-              : <p className="tw-msg-body">{message.recalled ? <em>{t('teams_message_recalled')}</em> : message.text}</p>}
-            {bot && !message.recalled && message.artifactId ? <button type="button" disabled={busy || !checks.entitled || !checks.conversation}
-              onClick={() => void openDocument(message.id, message.artifactId!)}>{t('teams_artifact_open')}</button> : null}
-          </div></li>; })}
+      {messageRows}
       {tasks.filter(task => task.state !== 'completed').map(task => <li key={task.taskId} className="tw-msg hosted-service-task" data-state={task.state} role="status">
         <div className="tw-msg-lead" /><div className="tw-msg-main"><p className="tw-msg-body hosted-service-note">
           {task.state === 'queued' ? t('services_task_queued') : task.state === 'running' ? t('services_task_running')
@@ -614,10 +636,38 @@ function ServicePublisher({ api, uid, locale, busy, attempt, published, onChange
     try { return readHostedPublication(window.localStorage, uid); } catch { return undefined; }
   });
   const active = published.filter(service => service.state === 'active');
-  useEffect(() => { if (!api.hostStatus || !active.length) return; let closed = false;
-    const read = () => void api.hostStatus!().then(status => { if (!closed) setHosts(status.bots); }).catch(() => undefined);
-    read(); const timer = setInterval(read, 5000); return () => { closed = true; clearInterval(timer); };
-  }, [api, active.length]);
+  const publishing = active.length > 0;
+  useEffect(() => {
+    if (!api.hostStatus || !publishing) return;
+    let closed = false, pending = false, refresh = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const visible = () => typeof document === 'undefined' || !document.hidden;
+    const read = async () => {
+      clearTimeout(timer);
+      if (closed || !visible()) return;
+      if (pending) { refresh = true; return; }
+      pending = true;
+      try {
+        const status = await api.hostStatus!();
+        if (!closed && visible() && !refresh) setHosts(status.bots);
+      } catch { /* retry after the regular interval */ }
+      finally {
+        pending = false;
+        if (!closed && visible()) {
+          if (refresh) { refresh = false; void read(); }
+          else timer = setTimeout(read, 5000);
+        }
+      }
+    };
+    const visibility = () => { refresh = false; void read(); };
+    if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', visibility);
+    void read();
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', visibility);
+    };
+  }, [api, uid, publishing]);
   const hostText = (state?: SharedHostBot['state']) => state === 'ready' ? t('tw_service_state_answering') : state === 'not_ready' ? t('tw_service_state_cannot_run')
     : state === 'unreachable' ? t('tw_service_state_offline') : state === 'stopped' ? t('tw_service_state_not_served') : t('tw_checking');
   const remember = (draft: HostedPublication) => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { LIST_ITEM_BYTES } from './execution-validation.js';
 import { executionCommand, type ExecutionScope, type SharedBotCard, type SharedList, type SharedListAuthor, type SharedListChange, type SharedListHistory, type SharedListLoggedChange, type SharedListRevision, type SharedListWritten } from './execution.js';
 import type { TeamMember, TeamsApi } from './index.js';
@@ -39,7 +39,7 @@ export function listAuthorText(author: SharedListAuthor, { uid, members, botName
 export function SharedListDialog({ api, scope, bot, uid, members, locale, onClose }: {
   api: TeamsApi; scope: ExecutionScope; bot: Pick<SharedBotCard, 'sharedBotId' | 'name' | 'sharedList'>; uid: string; members: TeamMember[]; locale: string; onClose(): void;
 }) {
-  const [list, setList] = useState<SharedList>(), [text, setText] = useState(''), [editing, setEditing] = useState<{ itemId: string; text: string }>();
+  const [list, setList] = useState<SharedList>(), [editing, setEditing] = useState<string>();
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [moved, setMoved] = useState(false);
   /** One operation id per exact change of one revision, so repeating a save whose answer was lost changes nothing twice. */
   const operation = useRef<{ key: string; id: string }>();
@@ -50,7 +50,7 @@ export function SharedListDialog({ api, scope, bot, uid, members, locale, onClos
     const next = await api.messages<SharedList>(executionCommand(scope, 'readList', { sharedBotId: bot.sharedBotId }));
     if (next.dataRevision < latest.current) return;
     latest.current = next.dataRevision;
-    setList(next); setEditing(current => current && next.items.some(item => item.itemId === current.itemId) ? current : undefined);
+    setList(next); setEditing(current => current && next.items.some(item => item.itemId === current) ? current : undefined);
   };
   /** The history as far as it was opened: the newest page, and older pages when asked for. */
   const [history, setHistory] = useState<{ revisions: SharedListRevision[]; hasMore: boolean }>(), [historyError, setHistoryError] = useState('');
@@ -94,39 +94,27 @@ export function SharedListDialog({ api, scope, bot, uid, members, locale, onClos
     }
     saved?.(); await read();
   });
-  const usable = (value: string) => value.trim().length > 0 && fits(value);
-  const long = !fits(text) || !!editing && !fits(editing.text);
 
   return <Dialog title={list?.title ?? bot.sharedList?.title ?? t('teams_list_open')} onClose={onClose}><div className="tw-form tw-list">
     {list ? <>
       <p className="tw-hint">{t('teams_list_hint_fmt', bot.name, bot.name)}</p>
       {moved ? <p role="alert">{t('tw_list_moved_below')}</p> : null}
       {list.items.length ? <ul className="tw-list-items">{list.items.map(item => <li key={item.itemId}>
-        {editing?.itemId === item.itemId
-          ? <form onSubmit={event => { event.preventDefault(); if (usable(editing.text) && editing.text.trim() !== item.text) void write([{ op: 'update', itemId: item.itemId, text: editing.text }], () => setEditing(undefined)); }}>
-            <input aria-label={t('tw_list_item_text')} value={editing.text} onChange={event => setEditing({ itemId: item.itemId, text: event.target.value })} />
-            <button type="submit" disabled={busy || !usable(editing.text) || editing.text.trim() === item.text}>{t('common_save')}</button>
-            <button type="button" onClick={() => setEditing(undefined)}>{t('common_cancel')}</button>
-          </form>
+        {editing === item.itemId
+          ? <ItemForm locale={locale} busy={busy} original={item.text} cancel={() => setEditing(undefined)}
+            save={text => void write([{ op: 'update', itemId: item.itemId, text }], () => setEditing(current => current === item.itemId ? undefined : current))} />
           : <><label><input type="checkbox" checked={item.done} disabled={busy} onChange={event => void write([{ op: 'update', itemId: item.itemId, done: event.target.checked }])} /><span data-done={item.done}>{item.text}</span></label>
-            <button type="button" disabled={busy} aria-label={t('tw_list_edit_fmt', item.text)} onClick={() => setEditing({ itemId: item.itemId, text: item.text })}>{t('teams_list_edit')}</button>
+            <button type="button" disabled={busy} aria-label={t('tw_list_edit_fmt', item.text)} onClick={() => setEditing(item.itemId)}>{t('teams_list_edit')}</button>
             <button type="button" disabled={busy} aria-label={t('tw_list_remove_fmt', item.text)} onClick={() => void write([{ op: 'remove', itemId: item.itemId }])}>{t('teams_list_remove')}</button></>}
       </li>)}</ul> : <p className="tw-hint">{t('teams_list_empty')}</p>}
-      <form className="tw-list-add" onSubmit={event => { event.preventDefault(); if (usable(text)) void write([{ op: 'add', text }], () => setText('')); }}>
-        <input data-autofocus aria-label={t('tw_list_new_item')} placeholder={t('teams_list_add_placeholder')} value={text} onChange={event => setText(event.target.value)} />
-        <button type="submit" className="tw-primary" disabled={busy || !usable(text)}>{t('teams_list_add')}</button>
-      </form>
-      {long ? <p role="alert">{t('teams_list_too_long')}</p> : null}
+      <ItemForm locale={locale} busy={busy} save={(text, clear) => void write([{ op: 'add', text }], clear)} />
     </> : error ? null : <p role="status">{t('teams_list_loading')}</p>}
     {error ? <p role="alert">{messageErrorText(error, locale)}</p> : null}
     {list ? <details className="tw-list-history" onToggle={event => {
       if ((event.currentTarget as HTMLDetailsElement).open && !opened.current) { opened.current = true; void page(); }
     }}>
       <summary>{t('teams_list_history')}</summary>
-      {history ? history.revisions.length ? <ol>{history.revisions.map(revision => <li key={revision.dataRevision}>
-        <p><strong>{listAuthorText(revision.author, { uid, members, botName: bot.name, locale })}</strong> · <time dateTime={new Date(revision.createdAt).toISOString()}>{new Date(revision.createdAt).toLocaleString(intlTag(locale))}</time></p>
-        <ul>{revision.changes.map((change, index) => <li key={index}>{listChangeText(change, locale)}</li>)}</ul>
-      </li>)}</ol> : <p className="tw-hint">{t('teams_list_history_empty')}</p> : historyError ? null : <p role="status">{t('teams_list_history_loading')}</p>}
+      {history ? <HistoryRows revisions={history.revisions} uid={uid} members={members} botName={bot.name} locale={locale} /> : historyError ? null : <p role="status">{t('teams_list_history_loading')}</p>}
       {history?.hasMore ? <button type="button" onClick={() => void page(history.revisions.at(-1)?.dataRevision)}>{t('teams_list_history_older')}</button> : null}
       {historyError ? <p role="alert">{messageErrorText(historyError, locale)}</p> : null}
       <p className="tw-hint">{t('teams_list_history_kept')}</p>
@@ -137,3 +125,38 @@ export function SharedListDialog({ api, scope, bot, uid, members, locale, onClos
     </div>
   </div></Dialog>;
 }
+
+function ItemForm({ busy, original, save, cancel, locale }: {
+  busy: boolean; original?: string; save(text: string, clear: () => void): void; cancel?(): void; locale: string;
+}) {
+  const t = useTeamsText(locale);
+  const [text, setText] = useState(original ?? '');
+  const editing = original !== undefined;
+  const long = !fits(text);
+  const canSave = !busy && !long && !!text.trim() && text.trim() !== original;
+  return <>
+    <form className={editing ? undefined : 'tw-list-add'} onSubmit={event => {
+      event.preventDefault();
+      if (canSave) save(text, () => setText(value => value === text ? '' : value));
+    }}>
+      <input data-autofocus={editing ? undefined : true} aria-label={t(editing ? 'tw_list_item_text' : 'tw_list_new_item')}
+        placeholder={editing ? undefined : t('teams_list_add_placeholder')} value={text} onChange={event => setText(event.target.value)} />
+      <button type="submit" className={editing ? undefined : 'tw-primary'} disabled={!canSave}>{t(editing ? 'common_save' : 'teams_list_add')}</button>
+      {editing && <button type="button" onClick={cancel}>{t('common_cancel')}</button>}
+    </form>
+    {long && <p role="alert">{t('teams_list_too_long')}</p>}
+  </>;
+}
+
+const HistoryRows = memo(function HistoryRows({ revisions, uid, members, botName, locale }: {
+  revisions: SharedListRevision[]; uid: string; members: TeamMember[]; botName: string; locale: string;
+}) {
+  const t = useTeamsText(locale);
+  const time = new Intl.DateTimeFormat(intlTag(locale), {
+    year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric',
+  });
+  return revisions.length ? <ol>{revisions.map(revision => <li key={revision.dataRevision}>
+        <p><strong>{listAuthorText(revision.author, { uid, members, botName, locale })}</strong> · <time dateTime={new Date(revision.createdAt).toISOString()}>{time.format(revision.createdAt)}</time></p>
+        <ul>{revision.changes.map((change, index) => <li key={index}>{listChangeText(change, locale)}</li>)}</ul>
+      </li>)}</ol> : <p className="tw-hint">{t('teams_list_history_empty')}</p>;
+});

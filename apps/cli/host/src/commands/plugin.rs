@@ -1029,9 +1029,6 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
     }
 
     let dir = plugins_dir();
-    let archive_session = plugin::PluginArchiveSession::new();
-    let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
-
     if args.json {
         let (durable_installed, diagnostics) = installed_json_items(
             &dir,
@@ -1043,7 +1040,11 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
         for diagnostic in diagnostics {
             eprintln!("warning: {diagnostic}");
         }
-        let installed = durable_installed.unwrap_or_else(|| {
+        let installed = if let Some(rows) = durable_installed {
+            rows
+        } else {
+            let archive_session = plugin::PluginArchiveSession::new();
+            let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
             // Legacy/corrupt records cannot provide Claude's durable metadata;
             // preserve the previous best-effort manifest view as a fallback.
             discovered
@@ -1057,11 +1058,11 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
                     })
                 })
                 .collect()
-        });
+        };
 
         let installed_count = installed.len() as u64;
         let (value, available_count) = if args.available {
-            let (available, diagnostics) = available_plugins(&dir);
+            let (available, diagnostics) = available_plugins(&dir, &installed);
             for diagnostic in diagnostics {
                 eprintln!("warning: {diagnostic}");
             }
@@ -1120,6 +1121,8 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
             }
         }
     } else {
+        let archive_session = plugin::PluginArchiveSession::new();
+        let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
         if discovered.is_empty() {
             emit_plugin_command(
                 analytics_bus,
@@ -1308,46 +1311,12 @@ fn installed_json_item(
     serde_json::Value::Object(item)
 }
 
-/// Read the durable install database and return its full `plugin@marketplace`
-/// ids. Both the current v2 array shape and the legacy marketplace-nested shape
-/// are accepted so an older install is never offered as "available" again.
-fn installed_plugin_ids(plugins_dir: &std::path::Path) -> std::collections::BTreeSet<String> {
-    let Some(plugins) = std::fs::read_to_string(plugins_dir.join("installed_plugins.json"))
-        .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .and_then(|value| {
-            value
-                .get("plugins")
-                .and_then(serde_json::Value::as_object)
-                .cloned()
-        })
-    else {
-        return std::collections::BTreeSet::new();
-    };
-
-    let mut ids = std::collections::BTreeSet::new();
-    for (key, value) in plugins {
-        if let Some(records) = value.as_array() {
-            // Current schema: `plugins["name@marketplace"] = [records...]`.
-            // Match `installed_json_items`: empty arrays and arrays containing
-            // only malformed scalar records render no installed row, so they
-            // must not suppress a healthy marketplace entry.
-            if records.iter().any(serde_json::Value::is_object) {
-                ids.insert(key);
-            }
-        } else if let Some(nested) = value.as_object() {
-            // Legacy schema: `plugins["marketplace"]["name"] = record`.
-            // Mixed-schema rendering skips malformed legacy scalar records;
-            // apply the identical rule to availability suppression.
-            ids.extend(
-                nested
-                    .iter()
-                    .filter(|(_, record)| record.is_object())
-                    .map(|(name, _)| format!("{name}@{key}")),
-            );
-        }
-    }
-    ids
+/// Derive exclusions from exactly the validated rows being printed. Current and
+/// legacy records share the same normalization; malformed rows never hide entries.
+fn installed_plugin_ids(rows: &[serde_json::Value]) -> std::collections::BTreeSet<&str> {
+    rows.iter()
+        .filter_map(|row| row.get("id")?.as_str())
+        .collect()
 }
 
 /// Convert a marketplace catalog entry to the public `--available` JSON shape.
@@ -1388,7 +1357,10 @@ fn available_json_entry(
 /// diagnostic returned to the caller (stderr), while duplicate ids keep the
 /// first entry and report the conflict. This makes corruption visible without
 /// making a read-only list unusable.
-fn available_plugins(plugins_dir: &std::path::Path) -> (Vec<serde_json::Value>, Vec<String>) {
+fn available_plugins(
+    plugins_dir: &std::path::Path,
+    installed_rows: &[serde_json::Value],
+) -> (Vec<serde_json::Value>, Vec<String>) {
     let mut diagnostics = Vec::new();
     let registry_path = plugins_dir.join("known_marketplaces.json");
     let registry = match std::fs::read_to_string(&registry_path) {
@@ -1421,7 +1393,7 @@ fn available_plugins(plugins_dir: &std::path::Path) -> (Vec<serde_json::Value>, 
         }
     };
 
-    let installed = installed_plugin_ids(plugins_dir);
+    let installed = installed_plugin_ids(installed_rows);
     let mut seen = std::collections::BTreeSet::new();
     let mut available = Vec::new();
 
@@ -1483,7 +1455,7 @@ fn available_plugins(plugins_dir: &std::path::Path) -> (Vec<serde_json::Value>, 
                 continue;
             };
             let id = format!("{name}@{marketplace}");
-            if installed.contains(&id) {
+            if installed.contains(id.as_str()) {
                 continue;
             }
             if !seen.insert(id.clone()) {
@@ -4478,13 +4450,18 @@ mod list_tests {
             }),
         );
 
+        let (rows, _) = super::current_thread_runtime()
+            .block_on(installed_json_items(&plugins_dir, &plugins_dir, &plugins_dir, None));
+        let installed = rows.expect("valid install database");
+        // Changes after the list snapshot cannot produce contradictory availability.
+        fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
-            installed_plugin_ids(&plugins_dir),
-            ["current@example".to_string(), "legacy@example".to_string()]
+            installed_plugin_ids(&installed),
+            ["current@example", "legacy@example"]
                 .into_iter()
                 .collect()
         );
-        let (available, diagnostics) = available_plugins(&plugins_dir);
+        let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             available,
@@ -4534,16 +4511,21 @@ mod list_tests {
             }),
         );
 
+        let (rows, _) = super::current_thread_runtime()
+            .block_on(installed_json_items(&plugins_dir, &plugins_dir, &plugins_dir, None));
+        let installed = rows.expect("valid install database");
+        // Changes after the list snapshot cannot produce contradictory availability.
+        fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
-            installed_plugin_ids(&plugins_dir),
+            installed_plugin_ids(&installed),
             [
-                "legacy-valid@example".to_string(),
-                "valid@example".to_string()
+                "legacy-valid@example",
+                "valid@example"
             ]
             .into_iter()
             .collect()
         );
-        let (available, diagnostics) = available_plugins(&plugins_dir);
+        let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let ids: Vec<&str> = available
             .iter()
@@ -4664,7 +4646,7 @@ mod list_tests {
             }),
         );
 
-        let (available, diagnostics) = available_plugins(&plugins_dir);
+        let (available, diagnostics) = available_plugins(&plugins_dir, &[]);
         assert_eq!(available.len(), 1);
         assert_eq!(available[0]["pluginId"], "ok@good");
         assert!(
@@ -4692,7 +4674,7 @@ mod list_tests {
             ]),
         );
 
-        let (available, diagnostics) = available_plugins(&plugins_dir);
+        let (available, diagnostics) = available_plugins(&plugins_dir, &[]);
         assert_eq!(available.len(), 1);
         assert_eq!(available[0]["source"], "./one");
         assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
@@ -4709,7 +4691,7 @@ mod list_tests {
     fn absent_registry_is_an_empty_success() {
         let temp = tempfile::tempdir().unwrap();
         let plugins_dir = PathBuf::from(temp.path()).join("plugins");
-        let (available, diagnostics) = available_plugins(&plugins_dir);
+        let (available, diagnostics) = available_plugins(&plugins_dir, &[]);
         assert!(available.is_empty());
         assert!(diagnostics.is_empty());
     }

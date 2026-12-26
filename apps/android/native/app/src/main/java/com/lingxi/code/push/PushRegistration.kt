@@ -75,6 +75,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
 internal data class PushIdentity(
     val id: String, val secret: String, val revision: Long = 0, val mayBeBound: Boolean = false,
     val registrationId: String? = null,
+    val initialized: Boolean = false,
 )
 
 object PushRegistration {
@@ -145,10 +146,11 @@ object PushRegistration {
         }
     }
 
-    internal fun markBound(context: Context, revision: Long, bound: Boolean): Boolean = synchronized(lock) {
+    internal fun markBound(context: Context, expected: PushIdentity, bound: Boolean): Boolean = synchronized(lock) {
         val current = read(context)
-        if (current.revision != revision) return@synchronized false
-        write(context, current.copy(mayBeBound = bound))
+        if (current.id != expected.id || current.revision != expected.revision) return@synchronized false
+        val next = current.copy(mayBeBound = bound, initialized = current.initialized || bound)
+        if (next != current) write(context, next)
         true
     }
 
@@ -164,7 +166,8 @@ object PushRegistration {
         // Do not silently reset a corrupt identity: that would orphan a binding.
         val json = JSONObject(file.openRead().bufferedReader().use { it.readText() })
         return PushIdentity(json.getString("id"), json.getString("secret"), json.getLong("revision"), json.getBoolean("mayBeBound"),
-            json.optString("registrationId").takeIf(String::isNotEmpty))
+            json.optString("registrationId").takeIf(String::isNotEmpty),
+            json.optBoolean("initialized", json.getBoolean("mayBeBound")))
     }
     private fun write(context: Context, value: PushIdentity) {
         val file = file(context)
@@ -172,6 +175,7 @@ object PushRegistration {
         try {
             stream.write(JSONObject().put("id", value.id).put("secret", value.secret)
                 .put("revision", value.revision).put("mayBeBound", value.mayBeBound)
+                .put("initialized", value.initialized)
                 .put("registrationId", value.registrationId).toString().toByteArray())
             file.finishWrite(stream)
         } catch (error: Exception) { file.failWrite(stream); throw error }
@@ -193,15 +197,13 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
             val user = auth.currentUser
             if (user == null && !identity.mayBeBound) return Result.success()
             val body = JSONObject().put("installationSecret", identity.secret).put("revision", identity.revision)
-            val bearer = if (user != null) {
+            fun current(): Boolean {
+                val stored = PushRegistration.identity(applicationContext)
+                return auth.currentUser?.uid == user?.uid && stored.id == identity.id && stored.revision == identity.revision
+            }
+            val response = if (user != null) {
                 FirebaseMessaging.getInstance().register().await()
                 val fid = FirebaseInstallations.getInstance().id.await()
-                val idToken = checkNotNull(user.getIdToken(runAttemptCount > 0).await().token)
-                val initialized = request(identity.id, "POST", JSONObject().put("installationSecret", identity.secret), idToken, "/initialize")
-                if (initialized !in 200..299) return if (initialized == 401 || initialized == 429 || initialized >= 500) Result.retry() else Result.failure()
-                if (auth.currentUser?.uid != user.uid || !PushRegistration.markBound(applicationContext, identity.revision, true)) {
-                    return Result.success()
-                }
                 body.put("fcmInstallationId", fid).put("platform", "android").put("appId", BuildConfig.APPLICATION_ID)
                     .put("appVersion", BuildConfig.VERSION_NAME).put("osVersion", Build.VERSION.RELEASE)
                     .put("deviceModel", "${Build.MANUFACTURER} ${Build.MODEL}").put("locale", Locale.getDefault().toLanguageTag())
@@ -209,23 +211,30 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
                 body.put("notificationsEnabled", notificationPrefs.enabled &&
                     NotificationManagerCompat.from(applicationContext).areNotificationsEnabled())
                     .put("disabledNotificationKinds", org.json.JSONArray(notificationPrefs.disabledInboxKinds()))
-                idToken
-            } else null
-            if (PushRegistration.identity(applicationContext).revision != identity.revision) return Result.success()
-            val status = request(identity.id, if (user == null) "DELETE" else "PUT", body, bearer)
+                bindPushInstallation(identity.initialized, ::current,
+                    token = { force -> checkNotNull(user.getIdToken(force).await().token) },
+                    markBound = { PushRegistration.markBound(applicationContext, identity, true) },
+                ) { initialize, bearer ->
+                    if (initialize) request(identity.id, "POST", JSONObject().put("installationSecret", identity.secret), bearer, "/initialize")
+                    else request(identity.id, "PUT", body, bearer)
+                } ?: return Result.success()
+            } else {
+                if (!current()) return Result.success()
+                request(identity.id, "DELETE", body, null)
+            }
             when {
-                status in 200..299 -> {
-                    if (user == null) PushRegistration.markBound(applicationContext, identity.revision, false)
+                response.successful -> {
+                    if (user == null && current()) PushRegistration.markBound(applicationContext, identity, false)
                     Result.success()
                 }
-                status == 401 || status == 429 || status >= 500 -> Result.retry()
+                response.status == 401 || response.status == 429 || response.status >= 500 -> Result.retry()
                 else -> Result.failure()
             }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { Result.retry() }
     }
 
-    private suspend fun request(id: String, method: String, body: JSONObject, bearer: String?, suffix: String = ""): Int = withContext(Dispatchers.IO) {
+    private suspend fun request(id: String, method: String, body: JSONObject, bearer: String?, suffix: String = ""): PushResponse = withContext(Dispatchers.IO) {
         val connection = URL("https://us-central1-lingxi-5e4b2.cloudfunctions.net/pushApi/v1/push/installations/$id$suffix")
             .openConnection() as HttpURLConnection
         try {
@@ -237,7 +246,7 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
             bearer?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
             connection.doOutput = true
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
-            connection.responseCode
+            PushResponse.from(connection.responseCode, connection.errorStream)
         } finally { connection.disconnect() }
     }
 }

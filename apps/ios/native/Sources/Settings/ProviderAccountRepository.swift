@@ -266,6 +266,7 @@ final class ProviderAccountRepository {
 
     private(set) var generation: UInt64 = 0
     private var readRevision: UInt64 = 0
+    @ObservationIgnored private var catalogRead: (revision: UInt64, task: Task<Bool, Never>)?
     private var lastSelections: [String: (accountID: String, identityGeneration: UInt64)] = [:]
     private var localStoreID: String?
     private var pendingSelectionScope: String?
@@ -292,6 +293,8 @@ final class ProviderAccountRepository {
             pendingSelections = []
         }
         generation &+= 1
+        catalogRead?.task.cancel()
+        catalogRead = nil
         readRevision &+= 1
         loader = load
         commandHandler = command
@@ -421,23 +424,39 @@ final class ProviderAccountRepository {
         }
     }
 
-    func refreshAfterCatalogPublication() {
+    @discardableResult
+    func refreshAfterCatalogPublication() -> Task<Bool, Never> {
         let binding = generation
-        Task { [weak self] in
-            guard let self, self.foreground, self.generation == binding else { return }
-            await self.refresh()
+        // Fence the previous catalog immediately, before the task can yield.
+        readRevision &+= 1
+        let read = readRevision
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            defer { if self.catalogRead?.revision == read { self.catalogRead = nil } }
+            guard self.foreground, self.generation == binding, self.readRevision == read else { return false }
+            return await self.readSnapshot(binding: binding, read: read)
         }
+        catalogRead = (read, task)
+        return task
+    }
+
+    func waitForCatalogRead() async {
+        if let catalogRead, catalogRead.revision == readRevision { _ = await catalogRead.task.value }
     }
 
     @discardableResult
     func refresh() async -> Bool {
-        guard let loader else { return false }
-        let binding = generation
+        if let catalogRead, catalogRead.revision == readRevision { return await catalogRead.task.value }
         readRevision &+= 1
-        let read = readRevision
+        return await readSnapshot(binding: generation, read: readRevision)
+    }
+
+    private func readSnapshot(binding: UInt64, read: UInt64) async -> Bool {
+        guard let loader else { return false }
         do {
-            let result = try Self.decode(try await loader())
+            let json = try await loader()
             guard binding == generation, read == readRevision, !Task.isCancelled else { return false }
+            let result = try Self.decode(json)
             accept(result)
             snapshotReadFailed = false
             errorMessage = nil

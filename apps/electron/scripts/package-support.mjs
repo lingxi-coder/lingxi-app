@@ -303,6 +303,38 @@ export function assertArm64Architecture(architectures, label) {
   }
 }
 
+function readHeader(fd, position, size) {
+  const bytes = Buffer.alloc(size);
+  let offset = 0;
+  while (offset < size) {
+    const count = readSync(fd, bytes, offset, size - offset, position + offset);
+    if (!count) return null;
+    offset += count;
+  }
+  return bytes;
+}
+
+export function assertPortableBinaryArchitecture(path, target, label) {
+  const fd = openSync(path, 'r');
+  try {
+    if (target.platform === 'linux') {
+      const elf = readHeader(fd, 0, 20);
+      if (!elf || elf.readUInt32BE(0) !== 0x7f454c46) throw new Error(`${label} is not an ELF executable`);
+      const expected = target.arch === 'arm64' ? 0xb7 : 0x3e;
+      if (elf.readUInt16LE(18) !== expected) throw new Error(`${label} is not linux-${target.arch}`);
+      return;
+    }
+    const dos = readHeader(fd, 0, 64);
+    if (!dos || dos.readUInt16BE(0) !== 0x4d5a) throw new Error(`${label} is not a PE executable`);
+    const pe = readHeader(fd, dos.readUInt32LE(0x3c), 6);
+    if (!pe || pe.readUInt32BE(0) !== 0x50450000) throw new Error(`${label} has an invalid PE header`);
+    const expected = target.arch === 'arm64' ? 0xaa64 : 0x8664;
+    if (pe.readUInt16LE(4) !== expected) throw new Error(`${label} is not win32-${target.arch}`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function binaryArchitectures(path) {
   try {
     return execFileSync('/usr/bin/lipo', ['-archs', path], { encoding: 'utf8' }).trim().split(/\s+/);
@@ -347,6 +379,22 @@ function packageRootFor(name, fromRoot) {
   }
 }
 
+// Only the two standalone app/auth scripts are served by account-browser.
+// Node imports use dist modules. Re-audit the file set before adding a version.
+const UNUSED_FIREBASE_13_BROWSER_SCRIPTS = new Set([
+  'firebase-ai.js', 'firebase-analytics-compat.js', 'firebase-analytics.js',
+  'firebase-app-check-compat.js', 'firebase-app-check.js', 'firebase-app-compat.js',
+  'firebase-auth-compat.js', 'firebase-auth-cordova.js', 'firebase-auth-web-extension.js',
+  'firebase-compat.js', 'firebase-data-connect.js', 'firebase-database-compat.js',
+  'firebase-database.js', 'firebase-firestore-compat.js', 'firebase-firestore-lite-pipelines.js',
+  'firebase-firestore-lite.js', 'firebase-firestore-pipelines.js', 'firebase-firestore.js',
+  'firebase-functions-compat.js', 'firebase-functions.js', 'firebase-installations-compat.js',
+  'firebase-installations.js', 'firebase-messaging-compat.js', 'firebase-messaging-sw.js',
+  'firebase-messaging.js', 'firebase-performance-compat.js', 'firebase-performance-standalone-compat.js',
+  'firebase-performance.js', 'firebase-remote-config-compat.js', 'firebase-remote-config.js',
+  'firebase-storage-compat.js', 'firebase-storage.js',
+]);
+
 const OMIT_FROM_RUNTIME_PACKAGE = new Set([
   '.git',
   '.github',
@@ -359,7 +407,8 @@ const OMIT_FROM_RUNTIME_PACKAGE = new Set([
   'tests',
 ]);
 
-function copyPath(source, destination) {
+function copyPath(source, destination, filter) {
+  if (filter && !filter(source)) return;
   const sourceStat = lstatSync(source);
   mkdirSync(dirname(destination), { recursive: true });
   if (sourceStat.isSymbolicLink()) {
@@ -367,6 +416,7 @@ function copyPath(source, destination) {
     return;
   }
   cpSync(source, destination, {
+    ...(filter && { filter }),
     dereference: false,
     errorOnExist: true,
     force: false,
@@ -406,13 +456,26 @@ function copyPackagePayload(sourceRoot, destinationRoot, manifest) {
     parent !== entry && entry.startsWith(`${parent}/`)
       && existsSync(join(sourceRoot, parent)) && lstatSync(join(sourceRoot, parent)).isDirectory(),
   ));
+  // Only these two installed Firebase payloads ship known debug-only JS
+  // source maps. Keep unrelated maps and resources outside those paths.
+  const debugMaps = manifest.name === 'firebase' ? /^[^/]+\.[cm]?js\.map$/
+    : manifest.name === '@firebase/firestore' ? /^dist\/.*\.[cm]?js\.map$/ : undefined;
+  const explicit = new Set(debugMaps && Array.isArray(manifest.files)
+    ? manifest.files.map(entry => String(entry).replaceAll('\\', '/').replace(/^\.?\/+/, '')) : []);
+  const auditedFirebase = manifest.name === 'firebase' && manifest.version === '13.0.0';
+  const entryPoints = auditedFirebase ? JSON.stringify([manifest.exports, manifest.browser, manifest.main, manifest.module]) : '';
+  const keep = debugMaps && (path => {
+    const file = relative(sourceRoot, path).split(sep).join('/');
+    if (auditedFirebase && UNUSED_FIREBASE_13_BROWSER_SCRIPTS.has(file) && !explicit.has(file) && !entryPoints.includes(file)) return false;
+    return !debugMaps.test(file) || explicit.has(file);
+  });
   for (const entry of uniqueEntries) {
     // Dependency README examples can contain author workstation paths. They
     // are documentation, not runtime payload; retain license/notice files.
     if (/^readme(?:\..*)?$/i.test(basename(entry))) continue;
     const source = join(sourceRoot, entry);
     if (existsSync(source) && basename(source) !== 'package.json') {
-      copyPath(source, join(destinationRoot, entry));
+      copyPath(source, join(destinationRoot, entry), keep);
     }
   }
   for (const entry of readdirSync(sourceRoot)) {
@@ -424,6 +487,27 @@ function copyPackagePayload(sourceRoot, destinationRoot, manifest) {
     }
   }
   writeJson(join(destinationRoot, 'package.json'), runtimePackageJson(manifest));
+}
+
+// These exact AG-UI entries contain their SDK implementations. Keep the SDKs in
+// the development manifest for tsc and upstream checks. A new manifest or bundle
+// falls back to full dependency traversal until its self-contained build is verified.
+const bundledAgUiFiles = {
+  'package.json': 'eed3cf58a65e96fa990caabc67b3a09e93bce049f9a20ff165e8f6e04f325593',
+  'dist/client.bundle.js': 'be13b6712184880c187bfe8fa91471a1fb49bb2a92680de2eb780bfdf12437e4',
+  'dist/browser.entry.js': '29aace82e46cbc1b1d2c768bee1755fba1658c432242ec1a0ba92306c3e5810d',
+  'dist/browser.global.js': '97558f2db60de7a45fd5efc7a49f2b577144f4a4733b4e27d25ebc6e3a5c85b9',
+  'dist/browser.source.js': 'f080992eac662aa9a4169fa696624f1fa6815ffdc7a35f7003ae4cf816f15db8',
+};
+
+function runtimeDependencyManifest(root, manifest) {
+  if (manifest.name !== '@lingxi/local-app-agui' ||
+      !Object.entries(bundledAgUiFiles).every(([file, digest]) => {
+        const path = join(root, file);
+        return existsSync(path) && lstatSync(path).isFile() && sha256File(path) === digest;
+      })) return manifest;
+  const { '@ag-ui/client': _client, '@ag-ui/core': _core, ...dependencies } = manifest.dependencies;
+  return { ...manifest, dependencies };
 }
 
 export function copyProductionDependencies(dependencies, sourceRoot, targetNodeModules) {
@@ -442,7 +526,7 @@ export function copyProductionDependencies(dependencies, sourceRoot, targetNodeM
       if (optional) return;
       throw error;
     }
-    const manifest = readJson(join(dependencyRoot, 'package.json'));
+    const manifest = runtimeDependencyManifest(dependencyRoot, readJson(join(dependencyRoot, 'package.json')));
     const key = `${manifest.name}@${manifest.version}`;
     // Preserve npm's installed scopes. Hoisting every version to one directory
     // changes Node resolution and cannot represent valid nested dependencies.

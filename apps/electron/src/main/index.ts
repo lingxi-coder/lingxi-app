@@ -58,7 +58,7 @@ import { desktopUpdateManifestUrl } from '../shared/productConfig.js';
 import { seedDefaultPluginMarketplaces } from './defaultPluginMarketplaces.js';
 import { ipcMain } from 'electron';
 import { IM_COMMAND, type ImCommand } from '../shared/imChannels.js';
-import { ImChannels } from './imChannels.js';
+import { ImChannels, connectOwner } from './imChannels.js';
 import { CH_BOTS_PROMPT_SENT, CH_BOTS_SKILLS_CHANGED, CH_BOTS_TASKS_CHANGED, CH_BOTS_WORKSPACE_REQUESTS_CHANGED, type BotPromptSentUi, type BotTasksChangedUi, type BotWorkspaceRequestsChangedUi } from '../shared/bots.js';
 import { join } from 'node:path';
 import { dirname } from 'node:path';
@@ -85,6 +85,7 @@ import { modelPreferenceHooks, ownerPreferenceHooks } from './bots/ownerPreferen
 import { BotsUi } from './bots/rendererIpc.js';
 import { BotRouter } from './bots/router.js';
 import { BotService } from './bots/service.js';
+import { rebuildBotSettings } from './bots/backgroundSettings.js';
 import { BotStore } from './bots/store.js';
 import { TaskChangeAnnouncer } from './bots/taskChanges.js';
 import { BotTasks } from './bots/taskService.js';
@@ -411,11 +412,12 @@ function createWindow(): BrowserWindow | undefined {
   return mainWindow;
 }
 
-function makeImChannels(userData: string, owner: () => string): ImChannels {
+function makeImChannels(userData: string, owner: () => string, epoch?: () => number, legacyUid?: () => string | undefined): ImChannels {
   const suffix = process.platform === 'win32' ? '.exe' : '';
   const imBin = join(process.resourcesPath, 'bin');
   return new ImChannels({
-    root: join(userData, 'im-channels'), vault: safeStorage, account: owner,
+    root: join(userData, 'im-channels', 'v2'), vault: safeStorage, account: owner, epoch,
+    legacy: legacyUid ? { root: join(userData, 'im-channels'), uid: legacyUid } : undefined,
     openLocal: url => shell.openExternal(url),
     bun: app.isPackaged ? join(imBin, 'bun' + suffix) : 'bun',
     cli: app.isPackaged ? join(imBin, 'lingxi-cli' + suffix) : process.env.LINGXI_IM_CLI || 'lingxi-cli',
@@ -557,6 +559,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     onChanged: () => host?.sendToWindows(CH_COMPUTER_SETTINGS_CHANGED, computerSettings.snapshot()),
   });
   computerSettings.attachBrowser(browserIntegration);
+  app.once('will-quit', computerSettings.observePolicy());
   try { await browserIntegration.start(); }
   catch (error) {
     const failedBrowser = browserIntegration;
@@ -571,7 +574,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   };
   let providerAccounts: DesktopProviderAccounts | undefined;
   const providerAudio = new ProviderAudioHost({
-    resolveProviderAccounts: signal => providerAccounts?.launch(signal) ?? Promise.resolve(undefined),
+    resolveProviderAccounts: (signal, check) => providerAccounts?.launch(signal, check) ?? Promise.resolve(undefined),
     isPackaged: app.isPackaged,
     resourcesPath: process.resourcesPath,
     cwd: () => settings.getPublic().activeSession?.projectPath ?? settings.getWorkspace() ?? app.getPath('home'),
@@ -758,6 +761,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     assertTurnStartAllowed: workspace => git?.assertTurnStartAllowed(workspace),
     getPendingMessagePriority: (sessionId, flow) => host ? host.pendingMessagePriority(sessionId, flow) : settings.getPublic().pendingMessagePriority,
     onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
+    retainDailyUsage: (scope, session) => dailyUsage.retain(scope, session),
     onDailyUsage: (scope, session, rows, baseline) => {
       void dailyUsage.record(scope, session, rows, baseline).catch(() =>
         diagnostics.add('warn', 'host', 'Unable to save daily token usage.'));
@@ -1216,8 +1220,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       },
       clock: systemClock,
     }),
-    titleOf: async (ref) => (await sessionCatalog.find(ref.projectPath, ref.sessionId))?.title,
-    activityOf: async (ref) => (await sessionCatalog.find(ref.projectPath, ref.sessionId))?.activity_json ?? undefined,
+    sessionInfo: ref => sessionCatalog.find(ref.projectPath, ref.sessionId),
     activityPreview: async (ref, through) => {
       const row = await sessionCatalog.find(ref.projectPath, ref.sessionId);
       if (!row) throw new Error('SOURCE_ACCESS_REQUIRED');
@@ -1328,7 +1331,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }
     return paths;
   } });
-  const channels = makeImChannels(userData, () => account.snapshot().user?.uid ?? 'local');
+  const connectUid = () => account.snapshot().user?.uid;
+  const channels = makeImChannels(userData,
+    () => connectOwner(accountConfig.projectId, diagnosticAccountScope, connectUid()),
+    () => account.sessionEpoch(), staged || diagnosticAccountScope ? undefined : connectUid);
   imChannels = channels;
   account.onChanged(() => channels.accountChanged());
   host.imApi = command => channels.execute(command);
@@ -1368,8 +1374,9 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         // The engine's events carry no user prompts: the window shows the one the task began with.
         promptSent: (sessionId, text) => host?.sendToWindows(CH_BOTS_PROMPT_SENT, { sessionId, text } satisfies BotPromptSentUi),
       });
+      await tasks.load();
+      if (shutdownState !== 'running') return;
       botTasks = tasks;
-      tasks.load();
       // What the Bots ask of their owner: a folder to work in. The owner answers in the window.
       const workspaceRequests = new WorkspaceRequests({
         store: botStore,
@@ -1400,6 +1407,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       router.watchRuntimes(manager);
       bots = new BotService({
         store: botStore,
+        rebuildSettings: rebuildBotSettings,
         runtimes: bridge,
         router,
         delegation: tasks,

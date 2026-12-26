@@ -417,6 +417,9 @@ test('gateway requires approval scope, shared attached session and original-file
   });
   assert.equal(receipt.sha256, info.sha256);
   assert.equal((await f.call('file.list', { session_id: SESSION_A }, who)).files.length, 1);
+  assert.deepEqual(await f.call('file.list', { session_id: SESSION_A, limit: 1 }, who), { files: [receipt] });
+  await assert.rejects(f.call('file.list', { session_id: SESSION_A, limit: 257 }, who), /invalid file page/);
+  await assert.rejects(f.call('file.list', { session_id: SESSION_A, after: 'bogus' }, who), /invalid file page/);
   await f.call('session.attach', { session_id: SESSION_B }, who);
   await assert.rejects(f.call('prompt.send', { session_id: SESSION_B, text: 'file', file_refs: [receipt.ref] }, who));
   const other = { viewer: viewer({ account_uid: 'other-account', conn_id: 'other' }), channel: new RecordingChannel() };
@@ -455,6 +458,63 @@ for (const reason of ['file lane revoked', 'attachment replaced']) {
   }));
 }
 
+test('receipt scans bound concurrency, preserve order and page past incomplete transfers', async () => withStore(async (store, root) => {
+  const ids = Array.from({ length: 12 }, (_, index) => index.toString(16).padStart(32, '0'));
+  for (const id of ids) {
+    const sink = await store.accept('owner', await offer(0, id), authorize);
+    if (id === ids[0] || id === ids[1]) await sink.close();
+    else await sink.finish();
+  }
+  const parent = join(root, (await readdir(root))[0]!);
+  await writeFile(join(parent, ids[3]!, 'receipt.json'), '{bad');
+  await rm(join(parent, ids[4]!, 'data'));
+  const receipt = store.receipt.bind(store);
+  let active = 0, peak = 0;
+  store.receipt = async (...args) => {
+    peak = Math.max(peak, ++active);
+    try { return await receipt(...args); } finally { active--; }
+  };
+  const expected = ids.filter((_, i) => i === 2 || i >= 5);
+  assert.deepEqual((await store.list('owner', 'session')).map(file => file.ref), expected);
+  assert.equal(peak, 4);
+  const first = await store.listPage('owner', 'session', undefined, 2);
+  assert.deepEqual(first, { files: [], next: ids[1] });
+  const all = [];
+  let next = first.next;
+  while (next) {
+    const page = await store.listPage('owner', 'session', next, 3);
+    all.push(...page.files.map(file => file.ref));
+    next = page.next;
+  }
+  assert.deepEqual(all, expected);
+  assert.deepEqual(await store.listPage('other', 'session', undefined, 2), { files: [] });
+}));
+
+test('desktop reads one source window per sixteen negotiated frames from the resumed offset', async () => withStore(async store => {
+  const f = gatewayFixture({ files: store }); f.enable(SESSION_A);
+  f.runtimes.add(new FakeRuntime(SESSION_A)).resume();
+  const { a, b, bl } = pair();
+  const who = { viewer: viewer({ account_uid: 'account' }), channel: Object.assign(new RecordingChannel(), { files: b }) };
+  const offset = 7;
+  const info = { ...await offer(FILE_CHUNK_BYTES * 17 + offset), session_id: SESSION_A };
+  const reads: number[][] = [];
+  store.source = async () => ({ offer: { ...info, ref: info.transfer_id }, source: { size: info.size, read: async (at, length) => {
+    reads.push([at, length]);
+    return pattern(info.size).read(at, length);
+  } }, close: async () => {} });
+  let received = offset;
+  a.receive(info.transfer_id, { get offset() { return received; },
+    write: async (at, bytes) => { assert.equal(at, received); received += bytes.length; },
+    finish: async () => ({ ...info, ref: info.transfer_id }), close: async () => {}, cancel: async () => {} });
+  try {
+    await f.call('session.attach', { session_id: SESSION_A }, who);
+    await f.call('file.download', { session_id: SESSION_A, transfer_id: info.transfer_id, offset }, who);
+    assert.deepEqual(reads, [[offset, 16 * FILE_CHUNK_BYTES], [offset + 16 * FILE_CHUNK_BYTES, FILE_CHUNK_BYTES]]);
+    assert.equal(received, info.size);
+    assert.ok(bl.max <= 16384);
+  } finally { a.close(); b.close(); f.gateway.dispose(); }
+}));
+
 test('an in-flight file listing cannot survive withdrawal and reattachment', async () => withStore(async store => {
   const f = gatewayFixture({ files: store }); f.enable(SESSION_A);
   f.runtimes.add(new FakeRuntime(SESSION_A)).resume();
@@ -469,6 +529,23 @@ test('an in-flight file listing cannot survive withdrawal and reattachment', asy
     release();
     await assert.rejects(pending, /closed|authorization|attachment/);
   } finally { f.gateway.dispose(); }
+}));
+
+test('a prefetched window cannot send a frame under a replaced file channel after backpressure', async () => withStore(async store => {
+  const f = gatewayFixture({ files: store }); f.enable(SESSION_A);
+  f.runtimes.add(new FakeRuntime(SESSION_A)).resume();
+  const { a, b, bl } = pair();
+  const who = { viewer: viewer({ account_uid: 'account' }), channel: Object.assign(new RecordingChannel(), { files: b }) };
+  const info = { ...await offer(2 * FILE_CHUNK_BYTES), session_id: SESSION_A };
+  let closed = false;
+  store.source = async () => ({ offer: { ...info, ref: info.transfer_id }, source: pattern(info.size), close: async () => { closed = true; } });
+  bl.whenWritable = async () => { who.channel.files = a; };
+  try {
+    await f.call('session.attach', { session_id: SESSION_A }, who);
+    await assert.rejects(f.call('file.download', { session_id: SESSION_A, transfer_id: info.transfer_id, offset: 0 }, who), /authorization ended/);
+    assert.equal(closed, true);
+    assert.equal(bl.max, 0);
+  } finally { a.close(); b.close(); f.gateway.dispose(); }
 }));
 
 test('withdrawal during a disk read cannot send its late bytes under a replacement attachment', async () => withStore(async store => {

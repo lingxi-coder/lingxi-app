@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
 
-test('OpenAI OAuth models appear first and select the subscription binding without opening settings', async () => {
+test('OpenAI models appear once and the rail switches accounts without opening settings', async () => {
   const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
   const temporary = mkdtempSync(join(tmpdir(), 'lingxi-account-design-'));
   const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: join(temporary, 'vite'), configFile: false,

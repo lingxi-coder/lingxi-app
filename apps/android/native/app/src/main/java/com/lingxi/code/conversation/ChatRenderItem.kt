@@ -98,7 +98,38 @@ sealed interface ChatRenderItem {
  * assistant message. `AskUserQuestion` uses a modal sheet. Pure — unit-tested
  * on the JVM.
  */
-fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null): List<ChatRenderItem> = buildList<ChatRenderItem> {
+fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null): List<ChatRenderItem> =
+    buildChatHistory(state, anchoredMessageUuid).withTail(state)
+
+/** The live trace affects historical tools and captures, but its reasoning text and revision do not. */
+internal data class ChatHistoryKey(
+    val session: String,
+    val messages: List<com.lingxi.code.model.Message>,
+    val runs: Map<String, AgentRunState>,
+    val turn: Long?,
+    val active: Boolean,
+    val workers: Boolean,
+    val tools: List<AgentToolRunState>,
+    val anchor: String?,
+    val emptyHero: Boolean,
+)
+
+internal fun ChatState.historyKey(anchor: String?) = ChatHistoryKey(
+    session.id, messages, agentRunsByMessageId, agentRun?.turnId, agentRun?.active == true,
+    (agentRun?.activeWorkers ?: 0) > 0, agentRun?.tools.orEmpty(), anchor, isNew && messages.isEmpty() && !streaming,
+)
+
+internal class ChatHistory(val rows: List<ChatRenderItem>, val hidden: Set<String>)
+
+internal fun buildChatHistory(state: ChatState, anchoredMessageUuid: String?): ChatHistory {
+    val hidden = state.messages.flatMapTo(mutableSetOf()) { it.loopFoldedItemIds }
+    val rows = buildSettledRows(state, anchoredMessageUuid, hidden)
+    return ChatHistory(if (hidden.isEmpty()) rows else rows.filterNot { it.key in hidden }, hidden)
+}
+
+private fun buildSettledRows(
+    state: ChatState, anchoredMessageUuid: String?, hidden: MutableSet<String>,
+): List<ChatRenderItem> = buildList {
     val pinnedTurnId = agentRunForBottomPanel(state)?.turnId
     if (state.isNew && state.messages.isEmpty() && !state.streaming) {
         add(ChatRenderItem.Empty)
@@ -122,10 +153,10 @@ fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null):
         else { removeAt(lastIndex); add(previous.copy(calls = previous.calls + calls)) }
         canMergeTools = true
     }
-    val foldedMessageIds = state.messages.flatMap { it.loopFoldedItemIds }.toSet()
     state.messages.forEachIndexed { messageIndex, message ->
         val isLinkAnchor = anchoredMessageUuid?.let(message::matchesTranscriptUuid) == true
-        if (message.id in foldedMessageIds && !isLinkAnchor) return@forEachIndexed
+        if (isLinkAnchor) hidden.remove(message.id)
+        if (message.id in hidden) return@forEachIndexed
         if (isLinkAnchor) canMergeTools = false
         if (message.loopWakeupStreak != null) canMergeTools = false
         if (message.role == com.lingxi.code.model.Role.Ai && message.blocks.isNotEmpty()) {
@@ -195,6 +226,22 @@ fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null):
             }
         }
     }
+}
+
+// A concatenated view avoids copying the transcript on each delta. Compose also compares
+// updated lists for equality, so skip an identical prefix in that comparison.
+private class ChatRows(
+    private val history: List<ChatRenderItem>,
+    private val tail: List<ChatRenderItem>,
+) : AbstractList<ChatRenderItem>(), RandomAccess {
+    override val size get() = history.size + tail.size
+    override fun get(index: Int) = if (index < history.size) history[index] else tail[index - history.size]
+    override fun equals(other: Any?): Boolean =
+        if (other is ChatRows && history === other.history) tail == other.tail else super.equals(other)
+    override fun hashCode(): Int = super.hashCode()
+}
+
+internal fun ChatHistory.withTail(state: ChatState): List<ChatRenderItem> = buildList<ChatRenderItem> {
     state.streamingMessage?.copy(streamed = true)?.let { live ->
         // A visualization splits the live message into the same rows (and
         // keys) it will have once settled, so its WebView is not remounted.
@@ -218,10 +265,8 @@ fun buildChatRenderItems(state: ChatState, anchoredMessageUuid: String? = null):
     if (state.streaming && state.agentRun == null) {
         add(ChatRenderItem.StreamingIndicator)
     }
-}.let { rows ->
-    val anchoredIds = state.messages.filter { anchoredMessageUuid?.let(it::matchesTranscriptUuid) == true }.map { it.id }.toSet()
-    val hidden = state.messages.flatMap { it.loopFoldedItemIds }.toSet() - anchoredIds
-    if (hidden.isEmpty()) rows else rows.filterNot { it.key in hidden }
+}.let { tail ->
+    ChatRows(rows, if (hidden.isEmpty()) tail else tail.filterNot { it.key in hidden })
 }
 
 /** Live agent work belongs beside Tasks/Todos even if its parent turn ended. */

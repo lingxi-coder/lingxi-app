@@ -360,3 +360,35 @@ test('Fusion host rejection after connection reset reconstructs its message and 
   const pending = beginSlashCommand(emptyConversation(), '/fusion compare');
   assert.equal(failSlashCommand(pending, '/fusion compare', 'Failed').items.length, 2);
 });
+
+test('code review keeps the request and background receipt inline without taking over the main turn', () => {
+  const raw = '/code-review max --fix';
+  const display = '⍼ started code-review in background as fork-093b (8434)';
+  for (const running of [true, false]) {
+    const started = beginSlashCommand({ ...emptyConversation(), running }, raw);
+    const next = reduceEvent(started, { type: 'slash_command_result', display });
+    assert.equal(next.commandResult, null);
+    assert.equal(next.running, running);
+    assert.equal(next.pendingSlashName, null);
+    assert.equal(next.items[0]?.type === 'narration' && next.items[0].text, raw);
+    assert.equal(next.items[1]?.type === 'command' && next.items[1].output, display);
+    const late = reduceEvent({ ...emptyConversation(), running }, { type: 'slash_command_result', display });
+    assert.equal(late.running, running);
+    assert.equal(late.commandResult, null);
+  }
+});
+
+test('code review shows findings and errors as inline messages', () => {
+  for (const event of [
+    { type: 'slash_command_result' as const, display: '**P1** Check the new path' },
+    { type: 'error' as const, message: 'Review unavailable' },
+  ]) {
+    const state = reduceEvent(beginSlashCommand(emptyConversation(), '/code-review'), event);
+    assert.equal(state.commandResult, null);
+    assert.equal(state.running, false);
+    const reply = state.items[1];
+    assert.ok(reply?.type === 'narration');
+    assert.equal(reply.text, event.display ?? event.message);
+    assert.equal(reply.tone, event.type === 'error' ? 'danger' : undefined);
+  }
+});

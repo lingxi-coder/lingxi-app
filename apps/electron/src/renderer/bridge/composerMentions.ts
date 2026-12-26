@@ -48,12 +48,17 @@ export function mentionCatalog(input: {
       group: 'Plugins', icon: 'puzzle', mention: { kind: 'plugin', name, target: id } });
   }
   const discovered = input.skills ?? [];
-  const metadata = entries(envelope(input.skillCatalog).entries);
+  const metadata = new Map<string, Record<string, unknown>>();
+  if (discovered.length) {
+    for (const entry of entries(envelope(input.skillCatalog).entries)) {
+      if (typeof entry.directory === 'string' && !metadata.has(entry.directory)) metadata.set(entry.directory, entry);
+    }
+  }
   // The discovered listing is authoritative: disabled plugins' skills can still
   // appear in the administration catalog, which is used only for descriptions.
   for (const skill of discovered) {
     if (!string(skill.name) || !string(skill.source_dir)) continue;
-    const detail = metadata.find((entry) => entry.directory === skill.source_dir);
+    const detail = metadata.get(skill.source_dir);
     const target = `${skill.source_dir.replace(/[\\/]+$/, '')}/SKILL.md`;
     result.push({ id: `skill:${target}`, name: skill.name,
       description: string(detail?.description) || string(detail?.whenToUse) || skill.source_dir,

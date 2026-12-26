@@ -134,3 +134,43 @@ test('xAI is published once with Grok models on every supported platform', () =>
     assert.equal(catalog.models.some(model => model.providerId === 'xai' && model.id === 'grok-4.20'), true);
   }
 });
+
+test('the store validates once for reads, conditional requests, saves and restores while rejecting corrupt data', async t => {
+  const { CatalogStore } = await import('../src/store.mjs');
+  const { catalogSchema } = await import('../src/catalog.mjs');
+  const rows = new Map(), get = path => ({ exists: rows.has(path), data: () => rows.get(path) });
+  const tx = { get: ref => ref.get(), create: (ref, value) => rows.set(ref.path, value), set: (ref, value) => rows.set(ref.path, value) };
+  const store = new CatalogStore({ doc: path => ({ path, get: () => get(path) }),
+    getAll: (...refs) => refs.map(ref => ref.get()), runTransaction: fn => fn(tx) });
+  const parse = t.mock.method(catalogSchema, 'parse');
+  const handle = createHandler(store, admin, []);
+  const catalog = sample();
+  const save = await handle(request('/v1/admin/models', { method: 'PUT', headers: { Authorization: 'Bearer admin' },
+    body: JSON.stringify({ catalog, expectedRevision: 0 }) }));
+  assert.equal(save.status, 200);
+  assert.equal(parse.mock.callCount(), 1);
+  const release = await store.publish(1, 'published', 'admin');
+  const path = '/v1/model-catalog?platform=desktop&appVersion=1.0.0&schemaVersion=2';
+  const result = await handle(request(path));
+  const body = await result.text();
+  assert.equal(body, JSON.stringify({ releaseId: release.id, publishedAt: release.createdAt, ...select(validateCatalog(catalog), 'desktop', '1.0.0') }));
+  assert.equal(parse.mock.callCount(), 3); // save, current, explicit expected result
+  const etag = '"' + createHash('sha256').update(body).digest('hex') + '"';
+  assert.equal(result.headers.get('ETag'), etag);
+  assert.equal((await handle(request(path, { headers: { 'If-None-Match': etag } }))).status, 304);
+  assert.equal(parse.mock.callCount(), 4);
+  await store.restore(release.id, 1, 'admin');
+  assert.equal(parse.mock.callCount(), 5);
+  const invalid = sample();
+  invalid.models[0].status = 'disabled';
+  await assert.rejects(store.save(invalid, 2, 'admin'), { code: 'INVALID_DEFAULT_MODEL' });
+  const payload = rows.get('catalogV2State/current').payloadId;
+  const json = JSON.stringify(invalid);
+  rows.set('catalogV2Parts/' + payload + '-0', { json });
+  rows.set('catalogV2Payloads/' + payload, { parts: 1, digest: createHash('sha256').update(json).digest('hex') });
+  await assert.rejects(store.current(), { code: 'INVALID_DEFAULT_MODEL' });
+  await assert.rejects(store.restore(release.id, 2, 'admin'), { code: 'INVALID_DEFAULT_MODEL' });
+  const preview = await handle(request('/v1/admin/preview', { method: 'POST', headers: { Authorization: 'Bearer admin' },
+    body: JSON.stringify({ expectedRevision: 2, catalog: invalid }) }));
+  assert.equal((await preview.json()).error.code, 'INVALID_DEFAULT_MODEL');
+});

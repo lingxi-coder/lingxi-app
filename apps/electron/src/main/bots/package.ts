@@ -229,6 +229,11 @@ export interface PreparedBotPackage {
   sourceBotId: string;
   sourceRevision: number;
 }
+function textMetadata(file: { path: string; text: string }) {
+  const bytes = Buffer.from(file.text);
+  return { path: file.path, sizeBytes: bytes.byteLength, sha256: sha256(bytes) };
+}
+
 export async function prepareBotPackage(
   store: BotStore,
   selection: BotExportSelection,
@@ -313,17 +318,14 @@ export async function prepareBotPackage(
       memberClients: ['web', 'desktop', 'ios', 'android'],
     },
     examples: selection.examples,
-    files: files.map((f) => ({
-      path: f.path,
-      sizeBytes: Buffer.byteLength(f.text),
-      sha256: sha256(Buffer.from(f.text)),
-    })),
+    files: files.map(textMetadata),
   });
   const id = randomUUID(),
     directory = join(stagingRoot, id);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   try {
-    files.push({ path: 'lingxi-bot.json', text: canonical(manifest) });
+    const manifestFile = { path: 'lingxi-bot.json', text: canonical(manifest) };
+    files.push(manifestFile);
     for (const file of files) {
       await fs.mkdir(join(directory, file.path, '..'), {
         recursive: true,
@@ -334,13 +336,8 @@ export async function prepareBotPackage(
         mode: 0o600,
       });
     }
-    const inventory = files
-      .map((f) => ({
-        path: f.path,
-        sizeBytes: Buffer.byteLength(f.text),
-        sha256: sha256(Buffer.from(f.text)),
-        executable: false,
-      }))
+    const inventory = [...manifest.files, textMetadata(manifestFile)]
+      .map(file => ({ ...file, executable: false }))
       .sort((a, b) => (a.path < b.path ? -1 : 1));
     const archive = await packSource(directory, inventory);
     const digest = sha256(
@@ -395,22 +392,18 @@ export async function restoreBotPackage(
           throw new Error('Reviewed manifest changed');
       } else {
         validatePublicBotText(file.path, file.text);
-        const expected = declared.get(file.path);
-        if (
-          !expected ||
-          expected.sizeBytes !== Buffer.byteLength(file.text) ||
-          expected.sha256 !== sha256(Buffer.from(file.text))
-        )
-          throw new Error('Reviewed file changed');
       }
-      return {
-        path: file.path,
-        sizeBytes: Buffer.byteLength(file.text),
-        sha256: sha256(Buffer.from(file.text)),
-        executable: false,
-      };
+      const metadata = textMetadata(file);
+      if (file.path !== 'lingxi-bot.json') {
+        const expected = declared.get(file.path);
+        if (!expected || expected.sizeBytes !== metadata.sizeBytes || expected.sha256 !== metadata.sha256)
+          throw new Error('Reviewed file changed');
+        declared.delete(file.path);
+      }
+      return { ...metadata, executable: false };
     })
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+  if (declared.size !== 0) throw new Error('Reviewed file changed');
   const archive = await fs.readFile(join(publicationDirectory, 'source.zip'));
   const digest = sha256(
     Buffer.from(

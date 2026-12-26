@@ -79,6 +79,43 @@ beforeEach(async () => {
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
 
+test('one upload sweep crosses full pages with equal deadlines and skips live files', options, async () => {
+  const batch = db.batch();
+  for (let i = 0; i < 401; i++) {
+    const ref = db.doc(`teams/team_${i % 2}/uploads/expired_${i}`);
+    batch.set(ref, { state: 'cancelled', expiresAt: now });
+    if (i % 100 === 0) batch.set(ref.collection('parts').doc('0'), { data: 'old' });
+  }
+  const uploads = db.collection(`teams/${teamId}/uploads`);
+  batch.set(uploads.doc('revoked'), { state: 'revoked', expiresAt: now - 1 });
+  batch.set(uploads.doc('active'), { state: 'uploading', expiresAt: now + 1 });
+  batch.set(uploads.doc('attached'), { state: 'attached' });
+  await batch.commit();
+  assert.equal(await sweepUploads(db, now), 402);
+  assert.equal(await sweepUploads(db, now), 0);
+  assert.equal((await db.collectionGroup('parts').get()).empty, true);
+  assert.deepEqual((await db.collectionGroup('uploads').get()).docs.map(doc => doc.id).sort(),
+    ['active', 'attached', 'revoked']);
+  assert.deepEqual(await uploadData('revoked'), { state: 'revoked' });
+});
+
+test('a failed upload keeps its retry while the sweep reaches later pages', options, async () => {
+  const uploads = db.collection(`teams/${teamId}/uploads`);
+  await uploads.doc('first').set({ state: 'cancelled', expiresAt: now - 1 });
+  await uploads.doc('last').set({ state: 'cancelled', expiresAt: now });
+  let fail = true;
+  const retry = {
+    collectionGroup: name => db.collectionGroup(name),
+    runTransaction(work) {
+      if (fail) { fail = false; throw new Error('temporary failure'); }
+      return db.runTransaction(work);
+    }
+  };
+  await assert.rejects(sweepUploads(retry, now, 1), /temporary failure/);
+  assert.equal(await uploadData('last'), undefined);
+  assert.equal(await sweepUploads(db, now, 1), 1);
+});
+
 test('attachments: a picture and a document are uploaded in parts, sent, and read back whole by each reader of the Chat and by nobody else (L2)', options, async () => {
   const picture = png(attachmentLimits.partBytes * 2 + 4321), notes = Buffer.from('Flight CA 981, 9 March, 13:05, gate 12\n集合地点：三号航站楼', 'utf8');
   const first = await upload(picture), second = await upload(notes, { name: '行程 notes.txt', mime: 'text/plain' });
@@ -548,4 +585,60 @@ test('an incomplete channel upload cannot resume, seal or attach in the first ad
   const complete = await upload(png(100), channel);
   await db.doc(`teams/${teamId}/uploads/${complete.uploadId}`).update({ channelGeneration: FieldValue.delete() });
   await assert.rejects(send([complete.uploadId], channel), { code });
+});
+
+test('large text preview is authorized, bound to the verified prefix, and independent of full saves', options, async () => {
+  const bytes = Buffer.alloc(attachmentLimits.fileBytes, 0x61);
+  const size = 256 * 1024 - 2;
+  bytes.write('😀', size);
+  const file = await upload(bytes, { name: 'large.log', mime: 'text/plain' });
+  assert.equal(file.result.state, 'verified');
+  const attachmentId = file.uploadId;
+  await send([attachmentId]);
+  const request = { attachmentId, index: 0, previewOnly: true };
+  const preview = (actor = owner) => execute('readAttachmentParts', request, actor);
+  const result = await preview();
+  assert.equal(result.sha256, sha(bytes));
+  assert.equal(result.preview.sha256, sha(bytes.subarray(0, size)));
+  assert.deepEqual(Buffer.from(result.preview.data, 'base64'), bytes.subarray(0, size));
+  assert.ok(JSON.stringify(result).length < 350_000);
+  await assert.rejects(preview(other), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(execute('readAttachmentParts', { ...request, index: 1 }), { name: 'ZodError' });
+  await assert.rejects(execute('readAttachmentParts', { ...request, metadataOnly: true }), { name: 'ZodError' });
+  assert.deepEqual(await download(attachmentId, owner), bytes);
+  const ref = db.doc('teams/' + teamId + '/uploads/' + attachmentId);
+  await ref.update({ 'preview.sha256': sha('tampered') });
+  await assert.rejects(preview(), { code: 'ATTACHMENT_DAMAGED' });
+  await ref.update({ preview: FieldValue.delete() });
+  assert.equal((await preview()).preview, null);
+  await execute('revokeAttachment', { attachmentId, changeId: 'revoke_preview' });
+  await assert.rejects(preview(), { code: 'ATTACHMENT_REVOKED' });
+});
+
+test('pair attachment batches reuse one verified root per attempt and recheck membership, kind and recall', options, async t => {
+  const { traceReads } = await import('./transaction-reads.mjs');
+  const { PAIR_CONVERSATION_ID: conversationId } = await import('../src/team-paths.mjs');
+  const team = db.doc('teams/' + teamId);
+  await team.update({ kind: 'pair' });
+  await team.collection('conversations').doc(conversationId).set({ ...await chatData(), kind: 'dm', conversationId });
+  const attempts = traceReads(t, db);
+  async function checked(...args) {
+    const first = attempts.length;
+    try { return await execute(...args); }
+    finally {
+      assert.ok(attempts.length > first);
+      for (const paths of attempts.slice(first)) assert.equal(paths.filter(path => path === team.path).length, 1);
+    }
+  }
+  const bytes = png(attachmentLimits.fileBytes);
+  const { uploadId: attachmentId } = await upload(bytes, { conversationId }, member, checked);
+  await send([attachmentId], { conversationId });
+  assert.equal(sha(await download(attachmentId, owner, checked)), sha(bytes));
+  const part = { attachmentId, index: 0 };
+  await assert.rejects(checked('readAttachmentParts', part, owner, undefined, 2), { code: 'STALE_MEMBERSHIP' });
+  await team.update({ kind: 'team' });
+  await assert.rejects(checked('readAttachmentParts', part, owner), { code: 'FRIEND_REQUIRED' });
+  await team.update({ kind: 'pair' });
+  await checked('revokeAttachment', { attachmentId, changeId: 'change_revoke' }, member);
+  await assert.rejects(checked('readAttachmentParts', part, owner), { code: 'ATTACHMENT_REVOKED' });
 });

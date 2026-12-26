@@ -713,6 +713,27 @@ export const shellCatalog: Record<string, Record<string, string>> = {
     "ja": "LingXi がターミナル使用の許可を求めています",
     "ko": "LingXi가 터미널 사용 권한을 요청합니다"
   },
+  "desktop_review_started": {
+    "zh-Hans": "已启动代码审查",
+    "zh-Hant": "已啟動程式碼審查",
+    "en": "Code review started",
+    "ja": "コードレビューを開始しました",
+    "ko": "코드 리뷰 시작됨"
+  },
+  "desktop_review_running": {
+    "zh-Hans": "正在审查代码",
+    "zh-Hant": "正在審查程式碼",
+    "en": "Reviewing code",
+    "ja": "コードをレビュー中",
+    "ko": "코드 검토 중"
+  },
+  "desktop_review_completed": {
+    "zh-Hans": "代码审查完成",
+    "zh-Hant": "程式碼審查完成",
+    "en": "Code review completed",
+    "ja": "コードレビューが完了しました",
+    "ko": "코드 리뷰 완료"
+  },
   "desktop_shell_completed_preview": {
     "zh-Hans": "代码检查已完成，点按查看结果",
     "zh-Hant": "程式碼檢查已完成，點按查看結果",

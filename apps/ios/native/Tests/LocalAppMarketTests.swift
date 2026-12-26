@@ -289,50 +289,134 @@ final class LocalAppMarketTests: XCTestCase {
         let zip = root.appendingPathComponent("source.zip")
         try FileManager.default.zipItem(at:source,to:zip,shouldKeepParent:false)
         try MarketPackageFiles.extract(zip,to:extracted)
+        let bytes = try Data(contentsOf: zip)
+        let verified = root.appendingPathComponent("verified")
+        try FileManager.default.removeItem(at: zip)
+        try MarketPackageFiles.extract(bytes, to: verified)
+        XCTAssertEqual(try Data(contentsOf: verified.appendingPathComponent("index.html")),
+                       try Data(contentsOf: extracted.appendingPathComponent("index.html")))
+        var malformed = bytes
+        malformed[6] |= 1
+        XCTAssertThrowsError(try MarketPackageFiles.extract(malformed, to: root.appendingPathComponent("malformed")))
         XCTAssertEqual(try Data(contentsOf:source.appendingPathComponent("index.html")),try Data(contentsOf:extracted.appendingPathComponent("index.html")))
         XCTAssertTrue(FileManager.default.fileExists(atPath:source.appendingPathComponent("lingxi-app.json").path))
     }
-    @MainActor
-    func testPublicationIdentitySurvivesRecreationAndCorruptionStopsMutations() throws {
+    func testPublicationIdentitySurvivesRecreationAndCorruptionStopsMutations() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let first = try LocalAppPublicationReceipts(directory: directory)
-        let key = try first.mutationKey("release:createVersion")
-        let recreated = try LocalAppPublicationReceipts(directory: directory)
-        XCTAssertEqual(try recreated.mutationKey("release:createVersion"), key)
-        XCTAssertEqual(try first.fixedValue("listing:createBody", proposed: "original name"), "original name")
-        XCTAssertEqual(try recreated.fixedValue("listing:createBody", proposed: "renamed in another release"), "original name")
-        try recreated.set("listing", "market-id")
-        XCTAssertEqual(try first.get("listing"), "market-id")
+        let first = try await LocalAppPublicationReceipts.open(directory: directory)
+        let recreated = try await LocalAppPublicationReceipts.open(directory: directory)
+        async let originalKey = first.mutationKey("release:createVersion")
+        async let concurrentKey = recreated.mutationKey("release:createVersion")
+        let keys = try await (originalKey, concurrentKey)
+        XCTAssertEqual(keys.0, keys.1)
+        let original = try await first.fixedValue("listing:createBody", proposed: "original name")
+        let replayed = try await recreated.fixedValue("listing:createBody", proposed: "renamed in another release")
+        XCTAssertEqual(original, "original name")
+        XCTAssertEqual(replayed, original)
+        try await recreated.set("listing", "market-id")
+        let listing = try await first.get("listing")
+        XCTAssertEqual(listing, "market-id")
         try Data("invalid receipt".utf8).write(to: directory.appendingPathComponent("receipts.json"))
-        XCTAssertThrowsError(try recreated.mutationKey("release:publish"))
+        do { _ = try await recreated.mutationKey("release:publish"); XCTFail("Corrupt receipt accepted") } catch {}
         XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent("receipts.json")), Data("invalid receipt".utf8))
     }
-    @MainActor
-    func testUnsubmittedArchiveRecoveryAndSubmittedArchiveProtection() throws {
+
+    func testUnsubmittedArchiveRecoveryAndSubmittedArchiveProtection() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let receipts = try LocalAppPublicationReceipts(directory: directory)
+        let receipts = try await LocalAppPublicationReceipts.open(directory: directory)
         let archive = directory.appendingPathComponent("source.zip")
         try Data("orphan from failed receipt write".utf8).write(to: archive)
-        let original = Data("reviewed archive".utf8)
-        XCTAssertEqual(try receipts.preparedArchive(archive, releaseKey: "release", proposed: original), original)
-        XCTAssertEqual(try receipts.preparedArchive(archive, releaseKey: "release", proposed: Data("different ZIP timestamp".utf8)), original)
-        _ = try receipts.mutationKey("release:createVersion")
+        let original = Data(repeating: 17, count: 25 * 1024 * 1024)
+        let prepared = try await receipts.preparedArchive(archive, releaseKey: "release", proposed: original)
+        let retry = try await receipts.preparedArchive(archive, releaseKey: "release", proposed: Data("different ZIP timestamp".utf8))
+        XCTAssertEqual(prepared, original)
+        XCTAssertEqual(retry, original)
+        let digest = try await receipts.reviewedArchiveDigest(archive, releaseKey: "release", reviewed: original)
+        XCTAssertEqual(digest, UnifiedAppMarket.digest(original))
+        do {
+            _ = try await receipts.reviewedArchiveDigest(archive, releaseKey: "release", reviewed: Data())
+            XCTFail("Different review accepted")
+        } catch {}
+        _ = try await receipts.mutationKey("release:createVersion")
+        try Data("changed".utf8).write(to: archive)
+        do {
+            _ = try await receipts.preparedArchive(archive, releaseKey: "release", proposed: original)
+            XCTFail("Tampered archive accepted")
+        } catch {}
         try FileManager.default.removeItem(at: archive)
-        XCTAssertThrowsError(try receipts.preparedArchive(archive, releaseKey: "release", proposed: original))
+        do {
+            _ = try await receipts.preparedArchive(archive, releaseKey: "release", proposed: original)
+            XCTFail("Missing archive recreated after submission")
+        } catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: archive.path))
     }
-    @MainActor
-    func testUnwritablePublicationReceiptDoesNotIssueAnIdentity() throws {
+
+    func testUnwritablePublicationReceiptDoesNotIssueAnIdentity() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let receipts = try LocalAppPublicationReceipts(directory: directory)
+        let receipts = try await LocalAppPublicationReceipts.open(directory: directory)
         // Replacing the directory with a file models a failed local commit.
         try FileManager.default.removeItem(at: directory)
         try Data().write(to: directory)
-        XCTAssertThrowsError(try receipts.mutationKey("release:publish"))
+        do { _ = try await receipts.mutationKey("release:publish"); XCTFail("Undurable key returned") } catch {}
     }
+    func testDownloadPreservesBytesAndRejectsExtraOrMissingData() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [LocalAppMarketProtocol.self]
+        let url = try XCTUnwrap(URL(string: "https://fixture.test/file"))
+        let api = try MarketAPI(baseURL: url, configuration: config)
+        let destination = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        LocalAppMarketProtocol.response = String(repeating: "x", count: 1_048_576)
+        let original = Data(LocalAppMarketProtocol.response.utf8)
+        for count in [original.count, original.count + 1, original.count - 1] {
+            let artifact = MarketDistribution.Artifact(format: "zip", filename: "test.zip", sizeBytes: count, sha256: "", downloadUrl: url)
+            do {
+                try await api.download(artifact, to: destination) { _ in }
+                XCTAssertEqual(count, original.count)
+                XCTAssertEqual(try Data(contentsOf: destination), original)
+            } catch let error as MarketFailure {
+                XCTAssertNotEqual(count, original.count)
+                XCTAssertEqual(error.code, "SIZE_MISMATCH")
+            }
+        }
+    }
+
+    func testMarketQueriesOverlapAndResolveTiesInTargetOrder() async throws {
+        actor Starts {
+            var environments = Set<String>()
+            func begin(_ environment: String) { environments.insert(environment) }
+            func count() -> Int { environments.count }
+        }
+        let starts = Starts()
+        let targets = ["web", "mobile-linux"].map { UnifiedAppManifest.Target(platform: "ios", environment: $0) }
+        let template = #"{"schema":2,"appId":"a","versionId":"v1","sequence":1,"releaseDigest":"digest","manifest":\#(manifest),"files":[],"dependencies":[],"artifact":{"format":"zip","filename":"source.zip","sizeBytes":2,"sha256":"digest","downloadUrl":"https://fixture.test/source.zip"},"executionConsentRequired":false}"#
+        let result = try await MarketAPI.selectDistribution(targets: targets) { target in
+            await starts.begin(target.environment)
+            if target.environment == "web" {
+                for _ in 0..<100 {
+                    if await starts.count() == 2 { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                guard await starts.count() == 2 else { throw MarketFailure("SERIAL_REQUESTS") }
+            }
+            let body = template.replacingOccurrences(of: "v1", with: target.environment)
+            return try JSONDecoder().decode(MarketDistribution.self, from: Data(body.utf8))
+        }
+        XCTAssertEqual(result.versionId, "web")
+        let fallback = try await MarketAPI.selectDistribution(targets: targets) { target in
+            guard target.environment == "mobile-linux" else { throw MarketFailure("NO_COMPATIBLE_RELEASE") }
+            return result
+        }
+        XCTAssertEqual(fallback.sequence, 1)
+        do {
+            _ = try await MarketAPI.selectDistribution(targets: targets) { _ in throw MarketFailure("DENIED") }
+            XCTFail("must propagate errors")
+        } catch let error as MarketFailure { XCTAssertEqual(error.code, "DENIED") }
+    }
+
     func testDistributionSelectsPostTargetAndKeepsCatalogAnonymous() async throws {
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [LocalAppMarketProtocol.self]
         let api = try MarketAPI(baseURL:URL(string:"https://fixture.test/api/v2")!,configuration:config)

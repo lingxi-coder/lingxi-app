@@ -30,6 +30,7 @@ try {
     import {Theme} from './src/renderer/theme/ThemeContext'
     import {tokens} from './src/renderer/theme/tokens'
     localStorage.setItem('lingxi.desktop.language', 'en')
+    Object.defineProperty(document, 'hidden', {configurable:true, value:true})
     createRoot(document.getElementById('root')).render(<Theme.Provider value={tokens(false)}><ImConnections/></Theme.Provider>)
   `,
       resolveDir: packageRoot,

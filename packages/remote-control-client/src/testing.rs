@@ -13,8 +13,8 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, watch};
 
 use crate::peer::{
-    PeerAnswer, PeerConfig, PeerConnectionState, PeerConnector, PeerError, PeerEvent, PeerHandle,
-    PeerOfferer,
+    PeerAnswer, PeerConfig, PeerConnectionState, PeerConnector, PeerError, PeerEvent,
+    PeerEventSender, PeerEvents, PeerHandle, PeerOfferer,
 };
 use crate::transport::{FragmentLink, Link, LinkClosed, LinkEvent};
 
@@ -37,7 +37,7 @@ pub enum PeerBehavior {
 struct FakePeer {
     id: u64,
     behavior: PeerBehavior,
-    events: mpsc::UnboundedSender<PeerEvent>,
+    events: Mutex<PeerEventSender>,
     host_events: mpsc::UnboundedSender<LinkEvent>,
     host_receiver: Mutex<Option<mpsc::UnboundedReceiver<LinkEvent>>>,
     state: Mutex<PeerState>,
@@ -61,14 +61,15 @@ impl FakePeer {
             PeerBehavior::Connect => {
                 state.opened = true;
                 self.ready.send_replace(true);
-                let _ = self
-                    .events
-                    .send(PeerEvent::State(PeerConnectionState::Connected));
-                let _ = self.events.send(PeerEvent::Open);
+                let mut events = self.events.lock().expect("peer events");
+                let _ = events.send(PeerEvent::State(PeerConnectionState::Connected));
+                let _ = events.send(PeerEvent::Open);
             }
             PeerBehavior::IceFailed => {
                 let _ = self
                     .events
+                    .lock()
+                    .expect("peer events")
                     .send(PeerEvent::State(PeerConnectionState::Failed));
             }
             _ => {}
@@ -84,6 +85,8 @@ impl FakePeer {
         drop(state);
         let _ = self
             .events
+            .lock()
+            .expect("peer events")
             .send(PeerEvent::Closed(viewer_reason.to_owned()));
         let _ = self
             .host_events
@@ -130,7 +133,7 @@ impl PeerHandle for ViewerEnd {
             return Err(PeerError("channel is not open".into()));
         }
         drop(state);
-        let _ = self.0.host_events.send(LinkEvent::Fragment(data));
+        let _ = self.0.host_events.send(LinkEvent::Fragment(data.into()));
         Ok(())
     }
 
@@ -149,7 +152,16 @@ impl FragmentLink for HostEnd {
             return Err(LinkClosed("channel is not open".into()));
         }
         drop(state);
-        let _ = self.0.events.send(PeerEvent::Message(fragment));
+        let sent = self
+            .0
+            .events
+            .lock()
+            .expect("peer events")
+            .send(PeerEvent::Message(fragment.into()));
+        if let Err(reason) = sent {
+            self.0.end(reason, "peer_closed");
+            return Err(LinkClosed(reason.into()));
+        }
         Ok(())
     }
 
@@ -250,12 +262,12 @@ impl PeerConnector for FakePeerNetwork {
         }
         self.shared.created.fetch_add(1, Ordering::SeqCst);
         let id = self.shared.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let (events_tx, events) = mpsc::unbounded_channel();
+        let (events_tx, events) = PeerEvents::channel();
         let (host_tx, host_rx) = mpsc::unbounded_channel();
         let peer = Arc::new(FakePeer {
             id,
             behavior,
-            events: events_tx,
+            events: Mutex::new(events_tx),
             host_events: host_tx,
             host_receiver: Mutex::new(Some(host_rx)),
             state: Mutex::new(PeerState::default()),

@@ -35,6 +35,7 @@ function fixture(authorize: ConstructorParameters<typeof BotLiveRelay>[1] = asyn
     let listen: ((v:unknown)=>void)|undefined;
     let pcm: ((data:Int16Array)=>void)|undefined;
     let fail = false;
+    let hold: Promise<void> | undefined;
     const states: LiveState[] = [];
     const events: Body[] = [];
     const commands: Body[] = [];
@@ -47,14 +48,14 @@ function fixture(authorize: ConstructorParameters<typeof BotLiveRelay>[1] = asyn
       state=>states.push(state), async (_signal, feed) => {
         log.push(device+'.mic'); pcm=feed;
         return {duplex:true,mute(value){ log.push(device+'.mute.'+value); },
-          async close(){ if(fail) throw Error('not closed'); log.push(device+'.closed'); pcm=undefined; }};
+          async close(){ if (hold) await hold; if(fail) throw Error('not closed'); log.push(device+'.closed'); pcm=undefined; }};
       }, () => ({
         state:'running',currentTime:0, destination:{},async resume(){},
         async close(){this.state='closed'; log.push(device+'.speaker.closed');},
         createBuffer:()=>({duration:.01,getChannelData:()=>new Float32Array(1)}),
         createBufferSource:()=>({connect(){},disconnect(){},start(){ log.push(device+'.playing'); },stop(){ log.push(device+'.cut'); }}),
       } as unknown as AudioContext));
-    return {client,endpoint,commands,events,rpc,fail(value:boolean){fail=value;}, get state(){return states.at(-1)!;},
+    return {client,endpoint,commands,events,rpc,hold(value:Promise<void>){hold=value;},fail(value:boolean){fail=value;}, get state(){return states.at(-1)!;},
       say(){ for(let i=0;i<4;i++) pcm?.(new Int16Array(320).fill(1000)); }};
   }
   return {relay, input, log, device, event, ready, speak, revoke(){valid=false;}, advance(ms:number){clock+=ms;}};
@@ -198,4 +199,27 @@ test('no device capture on mismatched profile, isolated mode, malformed format, 
   const f=fixture(),a=f.device('phone');
   const offer=await a.client.probe(); f.revoke(); await a.client.start(offer!);await setImmediate();
   assert.deepEqual(f.log,['phone.speaker.closed']);
+});
+
+
+test('a late microphone receipt keeps the pending handoff and repeat stop sends no end', async t => {
+  const f = fixture(), a = f.device('Android'), b = f.device('Web');
+  await a.client.start((await a.client.probe())!); f.ready(); await setImmediate();
+  await b.client.start((await b.client.probe())!);
+  const transfer = a.state.offer!.request;
+  let resume!: () => void;
+  a.hold(new Promise<void>(resolve => { resume = resolve; }));
+  t.mock.timers.enable({apis:['setTimeout']});
+  try {
+    const stopping = a.client.stop(undefined, transfer);
+    await setImmediate();
+    t.mock.timers.tick(6500); await stopping;
+    assert.equal(a.state.phase, 'unconfirmed');
+    await a.client.stop();
+    resume(); await setImmediate(); await setImmediate();
+    assert.equal(a.state.phase, 'ended');
+    assert.deepEqual(a.commands.filter(c => c.action === 'release' || c.action === 'end').map(c => [c.action,c.request]),
+      [['release',transfer]]);
+    assert.equal(f.log.filter(line => line === 'Android.closed').length, 1);
+  } finally { t.mock.timers.reset(); resume(); await b.client.stop(); }
 });

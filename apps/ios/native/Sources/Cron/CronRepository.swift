@@ -1004,14 +1004,12 @@ final class CronRepository {
     }
 
     private func recoverTerminalNotifications() async throws {
-        let terminal = try await historyStore.records().filter {
-            $0.status.isTerminal && $0.notificationPolicy != nil && !ownsRun($0)
-        }
         // Terminal rows written before policy snapshots cannot tell us whether
         // an alert was already delivered. Do not replay those historic alerts.
         // Legacy unfinished rows capture their policy before transitioning.
-        for run in terminal {
+        for run in try await historyStore.notificationCandidates() {
             try Task.checkCancellation()
+            guard !ownsRun(run) else { continue }
             try await notifyTerminalRun(run, fallbackPolicy: nil)
         }
     }

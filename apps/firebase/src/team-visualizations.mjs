@@ -101,10 +101,16 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
   }
 
   async function authority(tx, input, user) {
-    const { ref, thread } = await threadAccess(tx, db, input, user.uid, { direct: true });
-    const refs = authorityRefs(ref, input);
-    if (input.action === 'open' || input.action === 'state') refs.push(stateRef(input, user.uid));
-    const docs = await tx.getAll(...refs);
+    const batchPart = input.action === 'readPart';
+    const { ref, thread, included } = await threadAccess(tx, db, input, user.uid, {
+      direct: true, include: batchPart ? ref => authorityRefs(ref, input) : undefined,
+    });
+    let docs = included;
+    if (!batchPart) {
+      const refs = authorityRefs(ref, input);
+      if (input.action === 'open' || input.action === 'state') refs.push(stateRef(input, user.uid));
+      docs = await tx.getAll(...refs);
+    }
     const value = authorized(input, user, thread, docs);
     if (!value) fail(403, 'DATA_ACCESS_REQUIRED');
     return { ...value, stateDoc: docs[2] };

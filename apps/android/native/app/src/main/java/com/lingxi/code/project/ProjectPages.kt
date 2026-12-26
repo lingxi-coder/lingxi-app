@@ -14,6 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,6 +82,9 @@ internal fun sortProjectsForList(
 )
 
 internal fun projectWorkspaceKey(projectId: String): String = "project.$projectId"
+
+internal fun projectSessionRowKey(session: ProjectSession): String =
+    "session/${session.mode}/${session.id}/${session.transcriptPath.orEmpty()}"
 
 /** The project's sessions for one filter chip, newest first. */
 internal fun projectSessionsFor(project: Project, filter: RecentsFilter): List<ProjectSession> =
@@ -244,102 +251,119 @@ fun ProjectPage(
             .testTag(UiTags.PROJECT_PAGE),
     ) {
         PageTopBar(title = project.name, onBack = onBack)
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
         ) {
-            if (project.desc.isNotBlank()) {
+            if (project.desc.isNotBlank()) item(key = "description") {
                 Text(project.desc, color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 12.dp))
             }
-            // The one primary action: a new conversation in this project.
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(t.accent)
-                    .testTag(UiTags.PROJECT_NEW_SESSION)
-                    .clickable { onNewSession(filter.mode) }
-                    .padding(vertical = 13.dp),
-            ) {
-                LXIcon(name = LXIconName.Edit, size = 16.dp, color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, stroke = 1.9f)
-                Text(
-                    stringResource(R.string.chat_new_chat),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            onRecoverAuthoring?.let { recover ->
-                TextButton(onClick = { if (canStartAuthoring()) recover() else requiresCode = true }) {
-                    Text(stringResource(R.string.local_app_authoring_recover))
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(top = 18.dp, bottom = 10.dp),
-            ) {
-                RecentsFilter.entries.forEach { option ->
-                    val tint = when (option) {
-                        RecentsFilter.All -> t.text
-                        RecentsFilter.Chat -> t.modeColor(SessionMode.Chat)
-                        RecentsFilter.Code -> t.modeColor(SessionMode.Code)
-                    }
-                    val active = option == filter
-                    val shape = RoundedCornerShape(50)
+            item(key = "actions") {
+                // The one primary action: a new conversation in this project.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(t.accent)
+                        .testTag(UiTags.PROJECT_NEW_SESSION)
+                        .clickable { onNewSession(filter.mode) }
+                        .padding(vertical = 13.dp),
+                ) {
+                    LXIcon(name = LXIconName.Edit, size = 16.dp, color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary, stroke = 1.9f)
                     Text(
-                        text = when (option) {
-                            RecentsFilter.All -> stringResource(R.string.drawer_filter_all)
-                            RecentsFilter.Chat -> stringResource(R.string.session_mode_chat)
-                            RecentsFilter.Code -> stringResource(R.string.session_mode_code)
-                        },
-                        color = if (active) tint else t.text3,
-                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(shape)
-                            .background(if (active) tint.copy(alpha = 0.16f) else t.surface)
-                            .border(0.5.dp, if (active) tint.copy(alpha = 0.4f) else t.border, shape)
-                            .clickable { filter = option }
-                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        stringResource(R.string.chat_new_chat),
+                        color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
+                onRecoverAuthoring?.let { recover ->
+                    TextButton(onClick = { if (canStartAuthoring()) recover() else requiresCode = true }) {
+                        Text(stringResource(R.string.local_app_authoring_recover))
+                    }
+                }
             }
-
-            if (sessions.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.drawer_no_sessions),
-                    color = t.text4,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(vertical = 10.dp),
-                )
-            } else {
-                SettingsSection {
-                    sessions.forEachIndexed { index, session ->
-                        SettingsRow(
-                            label = session.title,
-                            sub = stringResource(R.string.drawer_project_session_meta, session.activity, session.msgs),
-                            chevron = false,
-                            isLast = index == sessions.lastIndex,
-                            valueColor = t.modeColor(session.mode),
-                            value = when (session.mode) {
-                                SessionMode.Chat -> stringResource(R.string.session_mode_chat)
-                                SessionMode.Code -> stringResource(R.string.session_mode_code)
+            item(key = "filter") {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 18.dp, bottom = 10.dp),
+                ) {
+                    RecentsFilter.entries.forEach { option ->
+                        val tint = when (option) {
+                            RecentsFilter.All -> t.text
+                            RecentsFilter.Chat -> t.modeColor(SessionMode.Chat)
+                            RecentsFilter.Code -> t.modeColor(SessionMode.Code)
+                        }
+                        val active = option == filter
+                        val shape = RoundedCornerShape(50)
+                        Text(
+                            text = when (option) {
+                                RecentsFilter.All -> stringResource(R.string.drawer_filter_all)
+                                RecentsFilter.Chat -> stringResource(R.string.session_mode_chat)
+                                RecentsFilter.Code -> stringResource(R.string.session_mode_code)
                             },
-                            onTap = { onOpenSession(session) },
+                            color = if (active) tint else t.text3,
+                            style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                             modifier = Modifier
-                                .testTag(UiTags.drawerSession(session.id))
-                                .background(if (session.id == activeSession) t.surfaceActive else androidx.compose.ui.graphics.Color.Transparent),
+                                .clip(shape)
+                                .background(if (active) tint.copy(alpha = 0.16f) else t.surface)
+                                .border(0.5.dp, if (active) tint.copy(alpha = 0.4f) else t.border, shape)
+                                .clickable { filter = option }
+                                .padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
                 }
             }
+            if (sessions.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        text = stringResource(R.string.drawer_no_sessions),
+                        color = t.text4,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(vertical = 10.dp),
+                    )
+                }
+            } else {
+                itemsIndexed(
+                    sessions,
+                    key = { _, session -> projectSessionRowKey(session) },
+                    contentType = { _, _ -> "session" },
+                ) { index, session ->
+                    val first = index == 0
+                    val last = index == sessions.lastIndex
+                    val corners = androidx.compose.material3.MaterialTheme.shapes.large
+                    val square = CornerSize(0.dp)
+                    val shape = corners.copy(
+                        topStart = if (first) corners.topStart else square,
+                        topEnd = if (first) corners.topEnd else square,
+                        bottomStart = if (last) corners.bottomStart else square,
+                        bottomEnd = if (last) corners.bottomEnd else square,
+                    )
+                    SettingsRow(
+                        label = session.title,
+                        sub = stringResource(R.string.drawer_project_session_meta, session.activity, session.msgs),
+                        chevron = false,
+                        isLast = last,
+                        valueColor = t.modeColor(session.mode),
+                        value = when (session.mode) {
+                            SessionMode.Chat -> stringResource(R.string.session_mode_chat)
+                            SessionMode.Code -> stringResource(R.string.session_mode_code)
+                        },
+                        onTap = { onOpenSession(session) },
+                        modifier = Modifier
+                            .padding(bottom = if (last) 22.dp else 0.dp)
+                            .clip(shape)
+                            .background(t.surface)
+                            .testTag(UiTags.drawerSession(session.id))
+                            .background(if (session.id == activeSession) t.surfaceActive else androidx.compose.ui.graphics.Color.Transparent),
+                    )
+                }
+            }
 
-            if (crons.isNotEmpty()) {
+            if (crons.isNotEmpty()) item(key = "schedules") {
                 Spacer16()
                 SettingsSection(label = stringResource(R.string.project_page_crons)) {
                     crons.forEachIndexed { index, cron ->
@@ -354,7 +378,7 @@ fun ProjectPage(
                 }
             }
 
-            if (project.storageKind == "saf-mirror") {
+            if (project.storageKind == "saf-mirror") item(key = "management") {
                 Spacer16()
                 // `syncState` is the untranslated enum label of the sync state;
                 // only the rendered button text is localized.

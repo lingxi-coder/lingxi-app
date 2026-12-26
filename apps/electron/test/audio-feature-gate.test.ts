@@ -121,7 +121,7 @@ test('audio guidance distinguishes configuration, permissions, quota and retryab
   assert.equal(audioSetupGuidance('permission_denied')!.titleKey, 'audio_guide_permission_title');
   assert.equal(audioSetupGuidance('unavailable', 'systemUnavailable')!.titleKey, 'audio_guide_configuration_title');
   assert.equal(audioSetupGuidance('unavailable', 'No speech detected')!.descriptionKey, 'desktop_audio_guide_no_speech_detail');
-  assert.equal(audioSetupGuidance('unavailable', 'audio provider returned HTTP 429')!.descriptionKey, 'desktop_audio_guide_quota_detail');
+  assert.equal(audioSetupGuidance('unavailable', 'audio provider returned HTTP 429')!.titleKey, 'desktop_flow_cloud_rate_limited');
   assert.doesNotMatch(JSON.stringify(audioSetupGuidance('unavailable', 'private-canary request identifier')), /private-canary/);
 });
 
@@ -158,4 +158,42 @@ test('automatic provider audio requires recording permission but bypasses system
   snapshot.capabilities!.supported_operations = ['record'];
   snapshot.permissions.microphone = 'denied';
   assert.equal(canStartAudio(audioConversationGate(config, snapshot)), false);
+});
+
+
+test('the gate displays quota before generic configuration guidance and rechecks on retry', () => {
+  const config = audioConfigurationDefaults();
+  config.recognition.source = 'provider';
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.providerIssues = { recognition: 'quota_exhausted' };
+  snapshot.realtimeReadiness = { supported: true, ready: false, reason: 'Cloud audio quota exhausted' };
+  let refreshed = 0;
+  for (const mode of ['agent','realtime'] as const) {
+    config.conversation.mode = mode;
+    const gate = audioConversationGate(config, snapshot);
+    assert.equal(canStartAudio(gate), false);
+    assert.equal(blockedAudioGuidance(gate, async () => ++refreshed)?.titleKey, 'desktop_flow_cloud_quota_exhausted');
+  }
+  assert.equal(refreshed, 2);
+});
+
+test('runtime failures identify the affected voice operation even after IPC wrapping', () => {
+  for (const operation of ['realtime', 'speech', 'recognition'] as const) {
+    const guide = audioSetupGuidance('unavailable', "Error invoking remote method 'audio': Error: Cloud audio quota exhausted", operation);
+    assert.equal(guide?.quotaOperation, operation);
+    if (operation === 'realtime') assert.equal(guide.operationKey, 'audio_realtime_conversation');
+    assert.equal(guide?.titleKey, 'desktop_flow_cloud_quota_exhausted');
+    assert.equal(audioSetupGuidance('unavailable', 'Cloud audio is rate limited', operation)?.quotaOperation, undefined);
+  }
+});
+
+test('a speech quota block beats an incomplete input preview, with the affected operation identified', () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.speech.source = 'provider';
+  const snapshot = defaultNativeAudioSnapshot();
+  snapshot.providerIssues = { speech: 'quota_exhausted' };
+  const gate = audioConversationGate(configuration, snapshot);
+  assert.equal(gate.reasonCode, 'quota_exhausted');
+  assert.equal(blockedAudioGuidance(gate, async () => {})?.operationKey, 'desktop_voice_cloud_speech');
+  assert.notEqual(audioFeatureGate(configuration, snapshot, 'listen').reasonCode, 'quota_exhausted');
 });

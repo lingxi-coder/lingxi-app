@@ -284,7 +284,8 @@ internal class CronRunHistoryStore(
         onFailure: (Exception) -> Unit = { throw it },
         post: (CronRunRecord) -> Unit,
     ) {
-        records().filter { runId == null || it.runId == runId }.forEach { record ->
+        for (record in records()) {
+            if (record.notificationDelivered || (runId != null && record.runId != runId)) continue
             try {
                 if (shouldNotifyCronRun(record.notificationPolicy, record.status) &&
                     claimNotification(record.runId)) {

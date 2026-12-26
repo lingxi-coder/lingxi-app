@@ -1,8 +1,10 @@
 import { parseAudioUsageContext } from '../../shared/audioUsage.js';
+import { type AudioAccountIssue, AUDIO_ACCOUNT_CHECK_MS, audioAccountIssue, audioAccountMessages } from '../../shared/audioAccountIssue.js';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolveServerBin } from '../bridgeDiscovery.js';
-import type { ProviderAccountLaunch } from '../provider-accounts.js';
+import { builtinAccountGroup, type ProviderAccountSnapshot } from '../../shared/providerAccounts.js';
+import type { CredentialSelection, ProviderAccountLaunch } from '../provider-accounts.js';
 import { buildBridgeEnvironment, buildCredentialEnvelope } from '../host-utils.js';
 import type { AudioCloudBinding, AudioConfigurationV4, AudioProviderCapability } from '../../shared/generatedAudioConfiguration.js';
 import type { NativeAudioSnapshot } from '../../shared/nativeAudio.js';
@@ -14,6 +16,8 @@ interface ProviderAudioCapabilityResponse {
   supported: boolean;
   readiness: 'ready' | 'needs_configuration' | 'unavailable' | 'unsupported';
   reason?: string;
+  accountIssue?: string;
+  accountScope?: string;
   profileId?: string;
   providerId?: string;
   credentialId?: string;
@@ -60,18 +64,77 @@ export interface ProviderAudioHostOptions {
   cwd(): string;
   session(): ProviderAudioSession | undefined;
   realtimeSupported?(): boolean;
-  resolveProviderAccounts: (signal?: AbortSignal) => Promise<ProviderAccountLaunch | undefined>;
+  resolveProviderAccounts: (signal?: AbortSignal, check?: CredentialSelection) => Promise<ProviderAccountLaunch | undefined>;
   spawnProcess?: typeof spawn;
 }
 
-function failed(message: string, kind: 'unsupported' | 'unavailable' | 'invalid_request' | 'cancelled' | 'native_failure' = 'unavailable'): AudioOperationResultDto {
+// A session pin wins over any other account, including a healthy sibling.
+// Without a pin, restrict the directory to the profile's actual provider group.
+// Rust still owns selection, billing policy and model capability checks.
+function checkAudioQuota(snapshot: ProviderAccountSnapshot, request: Record<string, unknown>,
+  blockedAccount?: (scope: string) => void): ReadonlySet<string> | undefined {
+  const cloud = request['cloud'] as AudioCloudBinding;
+  const session = request['session'] as ProviderAudioSession | undefined;
+  const profile = cloud.binding === 'follow_session' ? session?.profileId : cloud.profileId;
+  if (!profile) return;
+  const enabled = snapshot.accounts.filter(account => account.enabled);
+  let candidates;
+  if (cloud.binding === 'follow_session' && session?.accountScope?.startsWith('{')) {
+    let scope;
+    try { scope = JSON.parse(session.accountScope); } catch { return new Set(); }
+    if (scope?.store_scope !== snapshot.storeScope) return new Set();
+    candidates = enabled.filter(a => a.accountId === scope.account_id && a.identityGeneration === scope.identity_generation
+      && a.credentialRef.storeScope === scope.store_scope);
+  } else if (profile.startsWith('account.')) {
+    candidates = enabled.filter(a => profile === `account.${a.accountId}` &&
+      a.credentialRef.storeScope === snapshot.storeScope);
+    if (!candidates.length) throw new Error(audioAccountMessages.accounts_unavailable);
+  } else {
+    const provider = snapshot.accounts.find(a => a.executionBindingId === profile)?.providerId ?? builtinAccountGroup(profile);
+    const group = enabled.filter(a => a.providerId === provider);
+    if (!group.length) return; // An unknown custom group needs the authoritative resolver.
+    candidates = group.filter(a => request['kind'] === 'realtime'
+      ? a.executionBindingId === profile
+      : a.executionBindingId !== 'openai-chatgpt');
+  }
+  const now = Date.now();
+  const health = new Map(snapshot.health.map(row => [row.accountId, row]));
+  const usable = candidates.filter(account => {
+    const row = health.get(account.accountId);
+    return !row || row.identityGeneration !== account.identityGeneration || row.status !== 'quota_exhausted'
+      || (row.cooldownUntilMs != null && row.cooldownUntilMs <= now);
+  });
+  if (candidates.length && !usable.length) {
+    // Attribute only an unambiguous rejection. A whole exhausted pool does
+    // not imply a particular sibling was the recipient.
+    if (candidates.length === 1) {
+      const account = candidates[0];
+      blockedAccount?.(JSON.stringify({ store_scope: account.credentialRef.storeScope,
+        account_id: account.accountId, identity_generation: account.identityGeneration }));
+    }
+    throw new Error(audioAccountMessages.quota_exhausted);
+  }
+  return new Set(usable.map(account => account.accountId));
+}
+
+function failed(message: string, kind: 'unsupported' | 'unavailable' | 'invalid_request' | 'cancelled' | 'native_failure' | 'timeout' = 'unavailable'): AudioOperationResultDto {
   return { type: 'failed', error: { kind, message } };
 }
 function failure(value: unknown): value is ProviderAudioFailure {
   return !!value && typeof value === 'object' && 'error' in value;
 }
+function providerErrorMessage({ error }: ProviderAudioFailure): string {
+  const issue = audioAccountIssue(error.reasonCode);
+  if (issue) return audioAccountMessages[issue];
+  if (error.kind === 'all_accounts_unavailable') {
+    const reasons = new Set(error.accounts?.map(account => audioAccountIssue(account.reasonCode)));
+    const reason = reasons.size === 1 ? [...reasons][0] : undefined;
+    return audioAccountMessages[reason ?? 'accounts_unavailable'];
+  }
+  return error.message;
+}
 function parseCapability(value: unknown): ProviderAudioCapabilityResponse {
-  if (!value || typeof value !== 'object' || failure(value)) throw new Error(failure(value) ? value.error.message : 'Invalid provider audio capabilities');
+  if (!value || typeof value !== 'object' || failure(value)) throw new Error(failure(value) ? providerErrorMessage(value) : 'Invalid provider audio capabilities');
   const item = value as ProviderAudioCapabilityResponse;
   if (typeof item.supported !== 'boolean' || !['ready', 'needs_configuration', 'unavailable', 'unsupported'].includes(item.readiness)
     || !Array.isArray(item.models) || item.models.length > 512 || item.models.some((model) => (model.id !== null && (typeof model.id !== 'string' || model.id.length > 256)) || !Array.isArray(model.voices) || model.voices.length > 512 || model.voices.some((voice) => !voice || typeof voice.id !== 'string' || voice.id.length > 512))
@@ -192,10 +255,10 @@ export class ProviderAudioHost {
     if (!profileId) return undefined;
     const capability: AudioProviderCapability = {
       profileId, providerId: result.providerId ?? profileId, kind, supported: result.supported,
-      readiness: result.readiness === 'ready' ? 'ready' : result.readiness === 'unavailable' ? 'unreachable' : result.readiness === 'unsupported' ? 'unsupported' : 'configurationRequired',
+      readiness: issue ? 'unreachable' : result.readiness === 'ready' ? 'ready' : result.readiness === 'unavailable' ? 'unreachable' : result.readiness === 'unsupported' ? 'unsupported' : 'configurationRequired',
       defaultModelId: result.modelId ?? null, modelIds: result.models.map((entry) => entry.id),
     };
-    return { capability, models: result.models, maxDurationSeconds: result.maxDurationSeconds ?? undefined, reason: result.reason };
+    return { capability, models: result.models, maxDurationSeconds: result.maxDurationSeconds ?? undefined, reason: issue ? audioAccountMessages[issue] : result.reason };
   }
 
   async probeOperation(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined, signal?: AbortSignal, revision?: number) {
@@ -267,8 +330,13 @@ export class ProviderAudioHost {
       const modelId = cloud.modelId ?? admission.modelId;
       if (!profileId) return failed(admission.reason ?? 'Choose a configured audio profile and model');
       const voice = kind === 'speech' ? configuration.speech.voice : null;
-      if (voice && (voice.source !== 'provider' || voice.profileId !== profileId || (voice.modelId ?? null) !== (modelId ?? null))) return failed('The selected voice belongs to a different audio profile or model', 'invalid_request');
-      const result = await this.run(kind === 'recognition' ? 'transcribe' : 'synthesize', { ...request, ...(voice ? { voice: voice.id } : {}) }, payload, signal);
+      if (voice && voice.source !== 'provider') return failed('The selected voice is not a provider voice', 'invalid_request');
+      const expectedVoice = voice ? { profileId: voice.profileId, modelId: voice.modelId ?? null } : undefined;
+      // The bridge rechecks account health, capability and voice binding with the
+      // same credential snapshot used for dispatch. No second account lookup.
+      const result = await this.run(kind === 'recognition' ? 'transcribe' : 'synthesize',
+        { ...request, ...(voice ? { voice: voice.id } : {}) },
+        { payload: { ...payload, expectedVoice }, signal, onDispatch: payload.onDispatch });
       if (signal.aborted) return failed('Audio operation cancelled', 'cancelled');
       if (failure(result)) {
         const prefix = dispatchedAccountPrefix(result.selectedAccountId);
@@ -285,17 +353,19 @@ export class ProviderAudioHost {
       if (kind === 'recognition') {
         const transcript = result as { text: unknown; language?: string };
         if (!isSendableAudioText(transcript.text, MAX_AUDIO_PAYLOAD_BYTES)) return failed('Provider audio returned an invalid transcript', 'native_failure');
-        payload.onResolvedRoute?.(actualRoute);
+        if (actualRoute) payload.onResolvedRoute?.(actualRoute);
         if (usageContext) payload.onUsage?.((result as { usage?: unknown }).usage, usageContext);
         return { type: 'transcript', text: transcript.text as string, ...(transcript.language ? { language: transcript.language } : {}) };
       }
       const synthesized = result as { pcmBase64: unknown; sampleRateHz: unknown };
       if (!isSendableAudioBase64(synthesized.pcmBase64) || typeof synthesized.sampleRateHz !== 'number' || !Number.isInteger(synthesized.sampleRateHz) || synthesized.sampleRateHz < 8_000 || synthesized.sampleRateHz > 768_000) return failed('Provider audio returned invalid PCM', 'native_failure');
-      payload.onResolvedRoute?.({ ...actualRoute, ...(voice ? { voiceId: voice.id } : {}) });
+      if (actualRoute) payload.onResolvedRoute?.({ ...actualRoute, ...(voice ? { voiceId: voice.id } : {}) });
       if (usageContext) payload.onUsage?.((result as { usage?: unknown }).usage, usageContext);
       return { type: 'synthesized', pcm_base64: synthesized.pcmBase64 as string, sample_rate_hz: synthesized.sampleRateHz };
     } catch (error) {
-      return failed(signal.aborted ? 'Audio operation cancelled' : error instanceof Error ? error.message : 'Provider audio host unavailable', signal.aborted ? 'cancelled' : 'unavailable');
+      if (signal.aborted) return failed('Audio operation cancelled', 'cancelled');
+      const issue = audioAccountIssue(error instanceof Error ? error.message : undefined) ?? 'service_error';
+      return failed(audioAccountMessages[issue], issue === 'check_timeout' || issue === 'request_timeout' ? 'timeout' : 'unavailable');
     }
   }
 }

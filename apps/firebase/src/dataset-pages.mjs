@@ -37,6 +37,7 @@ const input = z.discriminatedUnion('action', [
   z.object({ action: z.literal('publish'), page: id, operation: id, destination, generation, audienceDigest: id, dataset: id, via: id,
     bundle: packageInput }).strict(),
   z.object({ action: z.literal('describe'), ...scope }).strict(),
+  z.object({ action: z.literal('verify'), ...scope }).strict(),
   z.object({ action: z.literal('invoke'), ...scope, alias: id, operation: id.optional(), parameters: z.record(z.string(), z.unknown()).default({}) }).strict(),
   z.object({ action: z.literal('saveState'), ...scope, expected: z.number().int().nonnegative(),
     state: z.string().max(16_384).refine(text => Buffer.byteLength(text) <= 16_384) }).strict(),
@@ -272,6 +273,10 @@ export function createDatasetPages({ db, bucket, datasets, clock = Date.now }) {
       const { tenant, actions, ...view } = await describe(ref, user, token);
       return view;
     }
+    if (request.action === 'verify') {
+      await verifyRenderer(user, token, request.page, request.version);
+      return { verified: true };
+    }
     if (request.action === 'revoke') {
       return db.runTransaction(async tx => {
         const row = (await tx.get(ref)).data();
@@ -317,13 +322,14 @@ export function createDatasetPages({ db, bucket, datasets, clock = Date.now }) {
   function rendererView(user, token, page, version, mount) {
     return describe(storedPage(db, id.parse(page), digest.parse(version)), user, token, mount);
   }
-  return { execute, executeApprovedAction, openForRenderer: (user, token, page, version) => rendererView(user, token, page, version, true),
-    async verifyRenderer(user, token, page, version, final = true) {
-      const ref = storedPage(db, id.parse(page), digest.parse(version));
-      const { row } = await db.runTransaction(tx => authority(tx, ref, user));
-      await datasets(db, user, token, coreRequest(row, { action: 'describe' }));
-      if (final) await db.runTransaction(tx => authority(tx, ref, user));
-      return { tenant: row.destination.team, actions: row.actions };
-    },
+  async function verifyRenderer(user, token, page, version, final = true) {
+    const ref = storedPage(db, id.parse(page), digest.parse(version));
+    const { row } = await db.runTransaction(tx => authority(tx, ref, user));
+    await datasets(db, user, token, coreRequest(row, { action: 'describe' }));
+    if (final) await db.runTransaction(tx => authority(tx, ref, user));
+    return { tenant: row.destination.team, actions: row.actions };
+  }
+  return { execute, executeApprovedAction, verifyRenderer,
+    openForRenderer: (user, token, page, version) => rendererView(user, token, page, version, true),
   };
 }

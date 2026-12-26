@@ -45,7 +45,17 @@ enum MarketPackageFiles {
     }
     static func extract(_ source: URL, to destination: URL) throws {
         let expectedCount = try validateZIP(Data(contentsOf: source))
-        let archive = try Archive(url: source, accessMode: .read)
+        try extract(Archive(url: source, accessMode: .read), expectedCount: expectedCount, to: destination)
+    }
+
+    /// Keep digest verification, ZIP checks and extraction on the same bytes.
+    static func extract(_ data: Data, to destination: URL) throws {
+        try Task.checkCancellation()
+        let expectedCount = try validateZIP(data)
+        try extract(Archive(data: data, accessMode: .read), expectedCount: expectedCount, to: destination)
+    }
+
+    private static func extract(_ archive: Archive, expectedCount: Int, to destination: URL) throws {
         let entries = Array(archive)
         guard entries.count == expectedCount, entries.count <= 2000 else { throw MarketFailure("FILE_COUNT_LIMIT") }
         var paths = Set<String>(); var files = Set<String>(); var total: UInt64 = 0

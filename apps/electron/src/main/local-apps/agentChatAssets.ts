@@ -84,10 +84,14 @@ async function assertPrivateDirectory(path: string, mode: number): Promise<void>
   if (process.platform !== 'win32') await fs.chmod(path, mode);
 }
 
-async function readVerifiedAsset(path: string, digest: string, expectedBytes: number, maxFileBytes: number): Promise<Buffer> {
+function validateAsset(digest: string, expectedBytes: number, maxFileBytes: number): void {
   if (!HASH.test(digest) || !Number.isSafeInteger(expectedBytes) || expectedBytes < 1 || expectedBytes > maxFileBytes) {
     throw new LocalAppChatAssetError('asset_storage_invalid', 'The Agent chat attachment record is invalid.');
   }
+}
+
+async function readVerifiedAsset(path: string, digest: string, expectedBytes: number, maxFileBytes: number): Promise<Buffer> {
+  validateAsset(digest, expectedBytes, maxFileBytes);
   let handle;
   try {
     const stat = await fs.lstat(path);
@@ -170,120 +174,116 @@ export class LocalAppChatAssetJournal {
     }
   }
 
-  /** Canonical form for transcript-prefix comparison without writing bytes. */
-  canonicalizeMessage(message: unknown): unknown {
-    const clone = cloneJson(message);
-    const row = object(clone);
+  // Strip inline data before the JSON round trip. Finish copying every
+  // caller-owned field before any await, including nested metadata.
+  private prepareMessage(message: unknown, capture?: (digest: string, bytes: Buffer) => void): unknown {
+    const row = object(message);
     if (!row || Object.hasOwn(row, PRIVATE_ASSET)) throw new LocalAppChatAssetError('invalid_message', 'The Agent message is invalid.');
-    const content = row.content;
-    if (!Array.isArray(content)) return clone;
-    const canonicalContent = content.map(partValue => {
+    if (!Array.isArray(row.content)) return cloneJson(row);
+    const content = row.content.map(partValue => {
       const part = object(partValue);
       if (!part || (part.type !== 'image' && part.type !== 'document')) return partValue;
       const source = object(part.source);
-      if (!source || source.type !== 'data') throw new LocalAppChatAssetError('unsupported_attachment_source', 'Use inline image or document data in Agent messages.');
+      if (!source || source.type !== 'data' || (capture && Object.hasOwn(source, PRIVATE_ASSET))) {
+        throw new LocalAppChatAssetError('unsupported_attachment_source', 'Use inline image or document data in Agent messages.');
+      }
       if (Object.hasOwn(source, PRIVATE_ASSET)) {
         const ref = object(source[PRIVATE_ASSET]);
         if (!ref || typeof ref.sha256 !== 'string' || !HASH.test(ref.sha256) || !Number.isSafeInteger(ref.byteLength)
           || (ref.byteLength as number) < 1 || (ref.byteLength as number) > this.limits.maxFileBytes || Object.hasOwn(source, 'value')) {
           throw new LocalAppChatAssetError('asset_storage_invalid', 'The Agent chat history contains an invalid attachment record.');
         }
-        return { ...part, source: { ...source } };
+        return part;
       }
       const bytes = decodeInlineAgentData(source.value, this.limits.maxFileBytes);
+      const digest = sha256(bytes);
+      capture?.(digest, bytes);
       const canonicalSource = { ...source };
       delete canonicalSource.value;
-      canonicalSource[PRIVATE_ASSET] = { sha256: sha256(bytes), byteLength: bytes.length };
+      canonicalSource[PRIVATE_ASSET] = { sha256: digest, byteLength: bytes.length };
       return { ...part, source: canonicalSource };
     });
-    return { ...row, content: canonicalContent };
+    return cloneJson({ ...row, content });
+  }
+
+  /** Canonical form for transcript-prefix comparison without writing bytes. */
+  canonicalizeMessage(message: unknown): unknown {
+    return this.prepareMessage(message);
   }
 
   async storeMessage(message: unknown): Promise<StoredAgentMessage> {
-    await this.ensureDirectories();
-    const clone = cloneJson(message);
-    const row = object(clone);
-    if (!row || Object.hasOwn(row, PRIVATE_ASSET)) throw new LocalAppChatAssetError('invalid_message', 'The Agent message is invalid.');
-    const content = row.content;
-    if (!Array.isArray(content)) return { message: clone, assetHashes: [], newMessageBytes: 0 };
-
-    const { bytes: existingBytes, hashes: existingHashes } = await this.inventory();
-    const captured: Array<{ source: Record<string, unknown>; digest: string; bytes: Buffer }> = [];
+    const unique = new Map<string, Buffer>();
+    let count = 0;
     let inputBytes = 0;
-    for (const partValue of content) {
-      const part = object(partValue);
-      if (!part || (part.type !== 'image' && part.type !== 'document')) continue;
-      const source = object(part.source);
-      if (!source || source.type !== 'data' || Object.hasOwn(source, PRIVATE_ASSET)) {
-        throw new LocalAppChatAssetError('unsupported_attachment_source', 'Use inline image or document data in Agent messages.');
-      }
-      const bytes = decodeInlineAgentData(source.value, this.limits.maxFileBytes);
+    const storedMessage = this.prepareMessage(message, (digest, bytes) => {
       inputBytes += bytes.length;
-      captured.push({ source, bytes, digest: sha256(bytes) });
+      if (++count > this.limits.maxFilesPerMessage || inputBytes > this.limits.maxNewMessageBytes) {
+        throw new LocalAppChatAssetError('attachment_limit', 'The Agent message exceeds its attachment count or size limit.');
+      }
+      if (!unique.has(digest)) unique.set(digest, bytes);
+    });
+    if (!Array.isArray(object(storedMessage)?.content)) {
+      await this.ensureDirectories();
+      return { message: storedMessage, assetHashes: [], newMessageBytes: 0 };
     }
-    if (captured.length > this.limits.maxFilesPerMessage || inputBytes > this.limits.maxNewMessageBytes) {
-      throw new LocalAppChatAssetError('attachment_limit', 'The Agent message exceeds its attachment count or size limit.');
+    const { bytes: existingBytes, hashes: existingHashes } = await this.inventory();
+    let additionalBytes = 0;
+    for (const [digest, bytes] of unique) {
+      if (!existingHashes.has(digest)) additionalBytes += bytes.length;
     }
-    const additions = new Map<string, Buffer>();
-    for (const asset of captured) if (!existingHashes.has(asset.digest)) additions.set(asset.digest, asset.bytes);
-    const additionalBytes = [...additions.values()].reduce((sum, bytes) => sum + bytes.length, 0);
     if (existingBytes + additionalBytes > this.limits.maxChatAssetBytes) {
       throw new LocalAppChatAssetError('chat_asset_limit', 'This Agent chat has reached its attachment storage limit.');
     }
-
-    const storedContent = content.map(partValue => {
-      const part = object(partValue);
-      if (!part || (part.type !== 'image' && part.type !== 'document')) return partValue;
-      const source = object(part.source)!;
-      const asset = captured.find(row => row.source === source);
-      if (!asset) throw new LocalAppChatAssetError('invalid_attachment', 'An inline Agent attachment is invalid.');
-      const storedSource = { ...source };
-      delete storedSource.value;
-      storedSource[PRIVATE_ASSET] = { sha256: asset.digest, byteLength: asset.bytes.length };
-      return { ...part, source: storedSource };
-    });
-
-    const storedMessage = { ...row, content: storedContent };
-    for (const [digest, bytes] of additions) await this.writeAsset(digest, bytes, false);
-    for (const asset of captured) if (existingHashes.has(asset.digest)) await this.writeAsset(asset.digest, asset.bytes, true);
-    return { message: storedMessage, assetHashes: [...new Set(captured.map(asset => asset.digest))], newMessageBytes: inputBytes };
+    for (const [digest, bytes] of unique) await this.writeAsset(digest, bytes, existingHashes.has(digest));
+    return { message: storedMessage, assetHashes: [...unique.keys()], newMessageBytes: inputBytes };
   }
 
   async rehydrateMessage(storedMessage: unknown): Promise<unknown> {
+    return (await this.rehydrateWithSize(storedMessage)).message;
+  }
+
+  private async rehydrateWithSize(storedMessage: unknown, remaining = Infinity): Promise<{ message: unknown; bytes: number }> {
     const row = object(cloneJson(storedMessage));
     if (!row) throw new LocalAppChatAssetError('asset_storage_invalid', 'The Agent chat history is invalid.');
     const content = row.content;
-    if (!Array.isArray(content)) return row;
-    const hydrated = [];
-    for (const partValue of content) {
+    // Base64 never needs JSON escaping. Measure only the cloned metadata and
+    // empty strings, then add the exact encoded length of every occurrence.
+    const assets: { source: Record<string, unknown>; digest: string; size: number }[] = [];
+    let encodedBytes = 0;
+    for (const partValue of Array.isArray(content) ? content : []) {
       const part = object(partValue);
-      if (!part || (part.type !== 'image' && part.type !== 'document')) { hydrated.push(partValue); continue; }
+      if (!part || (part.type !== 'image' && part.type !== 'document')) continue;
       const source = object(part.source);
       const asset = object(source?.[PRIVATE_ASSET]);
       if (!source || !asset || typeof asset.sha256 !== 'string' || typeof asset.byteLength !== 'number' || Object.hasOwn(source, 'value')) {
         throw new LocalAppChatAssetError('asset_storage_invalid', 'The Agent chat history contains an invalid attachment record.');
       }
-      const bytes = await readVerifiedAsset(join(this.assetsDirectory, `${asset.sha256}.bin`), asset.sha256, asset.byteLength, this.limits.maxFileBytes);
-      const restoredSource: Record<string, unknown> = { ...source, value: bytes.toString('base64') };
-      delete restoredSource[PRIVATE_ASSET];
-      hydrated.push({ ...part, source: restoredSource });
+      validateAsset(asset.sha256, asset.byteLength, this.limits.maxFileBytes);
+      encodedBytes += 4 * Math.ceil(asset.byteLength / 3);
+      assets.push({ source, digest: asset.sha256, size: asset.byteLength });
+      delete source[PRIVATE_ASSET];
+      source.value = '';
     }
-    const message = { ...row, content: hydrated };
-    if (Buffer.byteLength(JSON.stringify(message)) > this.limits.maxHistoryResponseBytes) {
+    const bytes = Buffer.byteLength(JSON.stringify(row)) + encodedBytes;
+    if (Array.isArray(content) && bytes > this.limits.maxHistoryResponseBytes) {
       throw new LocalAppChatAssetError('history_message_too_large', 'This Agent history message is too large to return in one page.');
     }
-    return message;
+    if (bytes > remaining) {
+      throw new LocalAppChatAssetError('history_page_too_large', 'This Agent history page exceeds the response size limit. Use a smaller message page.');
+    }
+    for (const { source, digest, size } of assets) {
+      const data = await readVerifiedAsset(join(this.assetsDirectory, `${digest}.bin`), digest, size, this.limits.maxFileBytes);
+      source.value = data.toString('base64');
+    }
+    return { message: row, bytes };
   }
 
   async rehydrateMessages(messages: readonly unknown[]): Promise<{ messages: unknown[]; serializedBytes: number }> {
     const result: unknown[] = [];
     let serializedBytes = 2;
     for (const stored of messages) {
-      const message = await this.rehydrateMessage(stored);
-      const bytes = Buffer.byteLength(JSON.stringify(message)) + (result.length ? 1 : 0);
-      if (serializedBytes + bytes > this.limits.maxHistoryResponseBytes) {
-        throw new LocalAppChatAssetError('history_page_too_large', 'This Agent history page exceeds the response size limit. Use a smaller message page.');
-      }
+      if (result.length) serializedBytes++;
+      const { message, bytes } = await this.rehydrateWithSize(stored, this.limits.maxHistoryResponseBytes - serializedBytes);
       result.push(message); serializedBytes += bytes;
     }
     return { messages: result, serializedBytes };

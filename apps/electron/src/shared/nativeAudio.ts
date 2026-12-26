@@ -35,6 +35,7 @@ const MIN_RATE = 0.5;
 const MAX_RATE = 2.0;
 
 export const CH_NATIVE_AUDIO_REQUEST = 'lingxi:audio:request';
+export const CH_NATIVE_AUDIO_PREVIEW = 'lingxi:audio:preview';
 export const CH_NATIVE_AUDIO_EVENT = 'lingxi:audio:event';
 export const CH_NATIVE_AUDIO_OPERATION = 'lingxi:audio:execute';
 export const CH_NATIVE_AUDIO_CANCEL = 'lingxi:audio:cancel';
@@ -53,7 +54,14 @@ export interface NativeBotReplyLease {
   profileId?: string;
 }
 
-export interface NativeAudioFlowLease { sessionId: string; leaseId: string; localSpeechOnly?: true; flowStreamID?: string }
+export interface NativeAudioFlowLease {
+  sessionId: string;
+  leaseId: string;
+  localSpeechOnly?: true;
+  flowStreamID?: string;
+  /** Ordinary dictation shares the lease but waits for an explicit finish. */
+  agentFlow?: true;
+}
 
 export type SpeechPermissionStatus =
   | 'authorized'
@@ -164,8 +172,11 @@ export interface NativeAudioSnapshot {
   executedRoute?: { operationId: string; configurationRevision: number; source: 'provider'; kind: 'recognition' | 'speech'; profileId: string; providerId: string; modelId: string | null; voiceId?: string; sessionId?: string };
   sessionContext?: AudioProviderContext & { sessionId: string; accountScope?: string };
   providerCapabilities?: AudioProviderCapability[];
+  /** Host-only account signals. Never forward raw provider messages. */
+  providerIssues?: Partial<Record<'recognition' | 'speech', import('./audioAccountIssue.js').AudioAccountIssue>>;
+  quotaScopes?: Partial<Record<'recognition' | 'speech' | 'realtime', string>>;
   providerCatalog?: Array<{ profileId: string; kind: 'recognition' | 'speech'; models: NativeProviderAudioModel[] }>;
-  realtimeReadiness?: { supported: boolean; ready: boolean; reason?: string; profileId?: string; providerId?: string; defaultModelId?: string; modelIds?: (string | null)[]; models?: NativeProviderAudioModel[] };
+  realtimeReadiness?: { supported: boolean; ready: boolean; reason?: string; profileId?: string; providerId?: string; accountScope?: string; defaultModelId?: string; modelIds?: (string | null)[]; models?: NativeProviderAudioModel[] };
   helper: {
     state: 'stopped' | 'starting' | 'running' | 'failed';
     message?: string;

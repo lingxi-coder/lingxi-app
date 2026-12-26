@@ -397,6 +397,36 @@ test('pages hold at most 256 KiB each, and an oversized item gets a page of its 
   assert.deepEqual(pageBySize([]), []);
 });
 
+test('retained records are encoded only once within a snapshot, with no cross-snapshot cache', () => {
+  const runtime = new FakeRuntime();
+  runtime.resume();
+  let encodes = 0;
+  const event = { type: 'tool_use_started', id: 't', tool: 'Write', input_json: '中文', header };
+  runtime.push({ ...event, toJSON() { encodes++; return event; } } as any);
+  frames(runtime);
+  assert.equal(encodes, 1);
+  frames(runtime);
+  assert.equal(encodes, 2);
+});
+
+test('snapshot page boundaries agree with sizing complete wire records after coalescing and omission', () => {
+  const runtime = new FakeRuntime();
+  runtime.resume();
+  for (let i = 0; i < 104; i++) {
+    runtime.push({ type: 'tool_use_started', id: String(i), tool: 'Write', input_json: '汉字🎉\n"'.repeat(200), header } as any);
+  }
+  runtime.journal('问题🎉');
+  runtime.askPermission(permissionRequest(1));
+  runtime.push({ type: 'text_delta', text: 'x'.repeat(145_000) } as any);
+  runtime.push({ type: 'text_delta', text: '🤝'.repeat(20_000) } as any);
+  runtime.push({ type: 'model_changed', model: 'x'.repeat(EVENT_MAX_BYTES) } as any);
+  runtime.push({ type: 'tool_use_started', id: 't1', tool: 'Write', input_json: 'x'.repeat(TOOL_FIELD_MAX_BYTES + 1), header } as any);
+  const view = runtime.remoteView();
+  const pages = buildSnapshot(view).flatMap(frame => frame.phase === 'records' ? [frame.records] : []);
+  assert.deepEqual(pages, pageBySize(recordsAfter(view, view.baseSequence, true)));
+  assert.ok(pages.length > 1);
+});
+
 test('records are paged in snapshots too, in sequence order', () => {
   const runtime = new FakeRuntime();
   runtime.resume();

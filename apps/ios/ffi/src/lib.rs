@@ -103,7 +103,8 @@ mod linux_runtime;
 mod local_apps;
 #[cfg(feature = "uniffi")]
 pub use local_apps::{
-    build_ios_local_app_service, MobileLocalAppError, MobileLocalAppServiceHandle,
+    build_ios_local_app_service, ios_local_app_summaries, MobileLocalAppError,
+    MobileLocalAppServiceHandle,
 };
 
 mod linux_types;

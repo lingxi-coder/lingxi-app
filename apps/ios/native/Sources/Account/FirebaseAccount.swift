@@ -25,7 +25,13 @@ struct LingxiAccountProfile: Equatable {
 @Observable
 final class FirebaseAccount {
     static let shared = FirebaseAccount()
-    private(set) var user: LingxiAccountProfile?
+    private var loginGeneration = UUID()
+    private(set) var user: LingxiAccountProfile? {
+        didSet {
+            if user?.uid != oldValue?.uid { loginGeneration = UUID() }
+        }
+    }
+    var connectOwner: ConnectOwner { ConnectOwner(uid: user?.uid, generation: loginGeneration) }
     private(set) var busy = false
     private(set) var message: String?
     @ObservationIgnored private var listener: AuthStateDidChangeListenerHandle?

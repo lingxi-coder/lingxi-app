@@ -1,4 +1,4 @@
-import { inboxMembershipStart } from './inbox-model.mjs';
+import { id as noticeId, inboxMembershipStart } from './inbox-model.mjs';
 import { messageFormatsSchema, validMessageFormats } from './team-message-format.mjs';
 import { confirmShareDelivery } from './dataset-message-grant.mjs';
 import { confirmVisualizationDelivery } from './team-visualization-contract.mjs';
@@ -15,7 +15,8 @@ import { recallProtectedAnswer, SharedBotsStore } from './shared-bots.mjs';
 import { completeLastMessage, contentPreview, messagePreview } from './team-message-preview.mjs';
 import { recallAttachments } from './team-attachments.mjs';
 import { mentionEntitiesSchema, mentionFields, mentionMemberRefs, preserveMentionEntities, validMentionEntities } from './team-mentions.mjs';
-import { serviceMessageActions, serviceScope } from './hosted-bot-service.mjs';
+import { HostedBotServices, serviceMessageActions, serviceScope } from './hosted-bot-service.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { recalled } from './reply-rounds.mjs';
 import { requireChannelGeneration } from './team-duties.mjs';
 
@@ -32,6 +33,8 @@ export const messageCommand = z.discriminatedUnion('action', [
     title: z.string().trim().min(1).max(120), participantUids: z.array(uid).min(1).max(200) }).strict(),
   z.object({ action: z.literal('sync'), ...thread, after: cursor, limit: z.number().int().min(1).max(100).optional() }).strict(),
   z.object({ action: z.literal('history'), ...thread, before: cursor.optional() }).strict(),
+  z.object({ action: z.literal('noticeMessage'), ...thread, seq: cursor.min(1),
+    messageId: noticeId.optional(), taskId: noticeId.optional() }).strict(),
   z.object({ action: z.literal('postHistory'), ...thread, postId: id, before: cursor.optional() }).strict(),
   z.object({ action: z.literal('postInteraction'), ...thread, postId: id, liked: z.boolean().optional() }).strict(),
   z.object({ action: z.literal('mutate'), ...thread, messageId: id, changeId: id,
@@ -115,13 +118,18 @@ async function readStates(tx, db, team, uid, generation, ids, pair) {
 /** One canonical transaction protocol for all four clients, and the only message writer: rules deny
  * client writes. HTTP also binds queued mutations to the membership generation. */
 export class TeamMessagesStore {
-  constructor(db, clock = Date.now) { this.db = db; this.clock = clock; }
+  constructor(db, clock = Date.now, { validationView } = {}) { this.db = db; this.clock = clock; this.validationView = validationView; }
   async execute(user, raw, share, visualization) {
     if (raw?.action === 'channelSettings') return executeChannelCommand(this.db, user, channelCommand.parse(raw), this.clock);
-    if (raw?.schemaVersion !== undefined) return new SharedBotsStore(this.db, this.clock).execute(user, raw);
+    if (raw?.schemaVersion !== undefined) return new SharedBotsStore(this.db, this.clock, { validationView: this.validationView }).execute(user, raw);
     // A hosted Bot service's sessions are read with the same commands, addressed by `serviceId`. They are written only
     // through the execution ledger, so nothing but reading is taken here.
     const service = raw?.serviceId !== undefined;
+    const sessionPoll = service && raw.action === 'syncServiceSession';
+    if (sessionPoll) {
+      if (raw.teamId !== undefined) fail(400, 'INVALID_INPUT');
+      raw = { ...raw, action: 'sync' };
+    }
     if (service && !serviceMessageActions.has(raw.action)) fail(403, 'SERVICE_SCOPE_UNSUPPORTED');
     const { serviceId, ...rest } = service ? raw : {};
     const input = service ? { ...messageCommand.parse({ ...rest, teamId: id.parse(serviceId) }), teamId: undefined } : messageCommand.parse(raw);
@@ -175,6 +183,18 @@ export class TeamMessagesStore {
         const docs = page.docs.slice(0, 50);
         return { root: message(root), replies: docs.map(message).reverse(), next: page.size > 50 ? docs.at(-1).data().seq : null };
       }
+      if (input.action === 'noticeMessage') {
+        const messages = ref.collection('messages');
+        const doc = input.messageId ? await tx.get(messages.doc(input.messageId))
+          : (await tx.get(messages.where('seq', '==', input.seq).limit(1))).docs[0];
+        const value = doc?.exists ? message(doc) : undefined;
+        // An iOS task notice can have a through-cursor later than the explicitly named task message.
+        const matchesTask = !input.taskId || value?.taskId === input.taskId ||
+          (Array.isArray(value?.taskIds) && value.taskIds.includes(input.taskId));
+        const matched = value && matchesTask && (value.seq === input.seq ||
+          (input.taskId && input.messageId && value.seq > 0 && value.seq < input.seq));
+        return { messages: matched ? [value] : [], next: null, lastSeq: c.lastSeq, lastChangeSeq: c.lastChangeSeq };
+      }
       if (input.action === 'history') {
         let q = ref.collection('messages').orderBy('seq', 'desc');
         if (input.before !== undefined) q = q.startAfter(input.before);
@@ -189,9 +209,26 @@ export class TeamMessagesStore {
         const [read, ...snapshots] = await tx.getAll(readRef, ...ids.map(id => ref.collection('messages').doc(id)));
         if (page.docs.some((doc, index) => doc.data().seq !== input.after + index + 1) || snapshots.some(doc => !doc.exists)
           || (page.empty && input.after !== c.lastChangeSeq)) fail(503, 'CHANGE_GAP');
-        return { conversation: conversation(current, read.data(), input.generation),
+        const sync = { conversation: conversation(current, read.data(), input.generation),
           changes: page.docs.map(doc => ({ id: doc.id, ...doc.data(), at: time(doc.data().at) })),
           messages: snapshots.map(message), hasMore: (page.docs.at(-1)?.data().seq ?? input.after) < c.lastChangeSeq };
+        if (!sessionPoll) return sync;
+
+        // Reuse only complete snapshots from this read. The normal task and
+        // service checks still run, including conversation access and quotas.
+        const now = this.clock(), account = self.data(), value = team.data();
+        if (!serviceScope.permitsRequester(value, user.uid)) fail(404, 'NOT_FOUND');
+        const reader = batchDocumentReads(tx, [team, self, current]);
+        const identity = { uid: user.uid, generation: input.generation };
+        const command = { action: 'listTasks', payload: { conversationId: input.conversationId } };
+        await serviceScope.enter({ tx, reader, root: teamRef, service: value, self: account, identity, ...command, now });
+        const [{ tasks }, view] = await Promise.all([
+          new SharedBotsStore(this.db, this.clock).tasks({
+            tx: reader, team: teamRef, self: account, identity, command, now, service: true,
+          }),
+          new HostedBotServices(this.db, this.clock).view(tx, teamRef, value, account, user.uid, now),
+        ]);
+        return { sync, tasks, service: view };
       }
       if (!c.participants.includes(`user:${user.uid}`)) fail(403, 'CONVERSATION_REQUIRED');
       if (c.kind === 'bot_dm' && input.operation === 'create' && !visualization) fail(400, 'SUBMIT_REQUIRED');
@@ -293,6 +330,6 @@ export class TeamMessagesStore {
       }
       tx.update(ref, update); tx.create(changeRef, change); releaseFiles(); revokeAnswer(); recall.write(clock);
       return { messageId: input.messageId, changeId: input.changeId, changeSeq };
-    }, ['list', 'readStates', 'postHistory', 'history', 'sync'].includes(input.action) ? { readOnly: true } : undefined);
+    }, ['list', 'readStates', 'postHistory', 'history', 'noticeMessage', 'sync'].includes(input.action) ? { readOnly: true } : undefined);
   }
 }

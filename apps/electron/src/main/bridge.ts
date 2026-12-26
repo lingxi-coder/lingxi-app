@@ -9,7 +9,8 @@ import { replayCheckpointState, RuntimeEventReplay } from './runtimeEventReplay.
 import { canResume } from './remoteControl/snapshot.js';
 import { historyOverview, initialDisplayPage, initialHistory, recentTranscript } from '../shared/sessionHistory.js';
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
-import { parseProviderAccountRouting } from '../shared/providerAccounts.js';
+import { parseProviderAccountRouting, type ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+import { resolveSessionAccount, sameAccount, type SessionAccountState, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import type { ProviderAccountConfiguration } from './session-catalog.js';
 import type { DesktopTelemetry } from './telemetry.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
@@ -269,6 +270,11 @@ export class SessionRuntime {
   private archiving = false;
   private changingWorkspace = false;
   private confirmedTranscript?: { generation: number; path: string };
+
+  get liveHistoryPath(): string | undefined {
+    const path = this.ownedTranscriptPath;
+    return path && this.ownsLiveTranscript(path) ? path : undefined;
+  }
 
   ownsLiveTranscript(path: string): boolean {
     return this.remoteActionReady && !this.archiving && this.ownedTranscriptPath === path
@@ -677,24 +683,32 @@ export class SessionRuntime {
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void {
     this.realtimeAudioSubscribers.add(callback); return () => this.realtimeAudioSubscribers.delete(callback);
   }
-  private releaseRealtime?: () => void;
-  private finishRealtime(): void {
-    const release = this.releaseRealtime;
-    this.releaseRealtime = undefined;
-    release?.();
+  private activeRealtime?: { client: BridgeClient; generation: number; release(): void; disconnected?: () => void };
+  private finishRealtime(interrupted = false): void {
+    const active = this.activeRealtime;
+    if (!active) return;
+    // Clear ownership before notifying the controller. Its synchronous stop
+    // must never reach a new client or send back into a closed transport.
+    this.activeRealtime = undefined;
+    try { if (interrupted) active.disconnected?.(); }
+    finally { active.release(); }
   }
-  startRealtimeAudio(requestJson: string): void {
+  startRealtimeAudio(requestJson: string, disconnected?: () => void): void {
     const client = this.requireClient();
     if (this.releaseRealtime) throw new Error('A realtime call is active.');
     this.assertTurnStartAllowed();
     this.releaseRealtime = this.retainAudioOperation();
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
-    catch (error) { this.finishRealtime(); throw error; }
+    catch (error) { if (this.activeRealtime === active) this.finishRealtime(); throw error; }
   }
   realtimeAudioInput(inputJson: string): void { this.requireClient().sendCommand({ type: 'realtime_audio_input', input_json: inputJson }); }
   stopRealtimeAudio(): void {
-    try { this.client?.sendCommand({ type: 'stop_realtime_audio' }); }
-    finally { this.finishRealtime(); }
+    const active = this.activeRealtime;
+    if (!active) return;
+    this.finishRealtime();
+    if (active.client === this.client && active.generation === this.generation) {
+      active.client.sendCommand({ type: 'stop_realtime_audio' });
+    }
   }
 
   updateMediaAudioSettings(configurationJson: string): Promise<void> {
@@ -752,6 +766,8 @@ export class SessionRuntime {
     this.pendingAudioSessionContext = undefined;
     if (pending) { clearTimeout(pending.timer); pending.controller.abort(); pending.resolve(); }
     this.cachedAudioSessionContext = undefined;
+    this.audioContextLifetime.abort();
+    this.audioContextLifetime = new AbortController();
     const audioOwner = this.attachedAudioBinding;
     this.attachedAudioBinding = undefined;
     if (audioOwner) this.retiringAttachedAudioOwners.set(audioOwnerKey(audioOwner), audioOwner);
@@ -931,6 +947,8 @@ export class SessionRuntime {
 
   private cachedAudioSessionContext?: { sessionId: string; profileId: string; accountScope: string };
 
+  private audioContextLifetime = new AbortController();
+  get audioSessionSignal() { return this.audioContextLifetime.signal; }
   get audioSessionContext() { return this.cachedAudioSessionContext ? { ...this.cachedAudioSessionContext } : undefined; }
 
   private selectedModelReference: string | undefined;
@@ -1526,7 +1544,7 @@ export class SessionRuntime {
   }
 
   get turnActive(): boolean {
-    return this.foregroundTurnActive || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
+    return this.changingSessionAccount || this.foregroundTurnActive || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
   }
 
   /** Local preparation can keep a session busy without an engine turn. */
@@ -2815,6 +2833,8 @@ export class SessionRuntime {
     this.configuredCustomProviderIds = [];
     this.credentialRoutingSettings = undefined;
     this.selectedModelReference = undefined;
+    this.accountSnapshot = undefined;
+    this.appliedAccount = undefined;
     this.pendingCredentialSettings?.reject(new Error('Provider settings loading was interrupted.'));
     this.pendingCredentialSettings = undefined;
     let generation = ++this.generation;
@@ -2906,7 +2926,8 @@ export class SessionRuntime {
       generation,
       phase: 'launch_config',
     });
-    this.usageStoreScope = launch.providerAccounts?.storeScope;
+    if (this.disposed || generation !== this.generation) throw new Error('bridge launch superseded');
+    this.setUsageStoreScope(launch.providerAccounts?.storeScope);
     // Boot-owned drafts may never emit session_started.
     this.usageBaseline = Boolean(this.ownedTranscriptPath || this.sessionHasHistory || this.ownedSessionResumeRequired);
     this.accountBindings = new Set(launch.providerAccounts?.accounts.map(a => a.executionBindingId) ?? []);
@@ -3153,6 +3174,7 @@ export class SessionRuntime {
       { ...buildBridgeEnvironment(process.env, launch.apiBaseUrl), ...launch.settingsEnvironment },
       process.env, this.telemetryRevoked ? { ...telemetry, enabled: false } : telemetry,
     );
+    environment.LINGXI_DESKTOP_LAZY_DIFFS = '1';
     // Remote media ICE policy is a device-level Remote Control setting. Keep
     // it sourced from Electron's validated process configuration and prevent
     // project settings from replacing the product-owned resolver input.
@@ -3232,32 +3254,44 @@ export class SessionRuntime {
   private captureLogs(child: ChildProcess, secrets: readonly string[] = []): void {
     const generation = this.generation;
     const record = (line: string, fallbackLevel: 'info' | 'error'): void => {
-      const text = sanitizeDiagnostic(line.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, ''), secrets);
+      const text = line.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim();
       if (!text) return;
-      if (generation === this.generation && ENGINE_SANDBOX_REFUSAL.test(text)) this.sandboxRefusal = text;
+      if (generation === this.generation && ENGINE_SANDBOX_REFUSAL.test(text)) this.sandboxRefusal = sanitizeDiagnostic(text, secrets);
       const level = /\bERROR\b/.test(text) ? 'error' : /\bWARN\b/.test(text) ? 'warn' : fallbackLevel;
-      this.diagnostics.add(level, 'bridge', diagnosticEvent('engine_log', {
+      this.diagnostics.addEvent(level, 'bridge', 'engine_log', {
         sessionId: this.opts.sessionId,
         projectPath: this.opts.projectPath,
         generation,
         message: text,
-      }), secrets);
+      }, secrets);
     };
     const attach = (stream: NodeJS.ReadableStream | null, level: 'info' | 'error'): void => {
       if (!stream) return;
+      stream.setEncoding('utf8');
       let buffered = '';
+      let discardContinuation = false;
       const flush = (): void => {
         record(buffered, level);
         buffered = '';
       };
-      stream.on('data', (chunk: Buffer | string) => {
-        buffered += chunk.toString();
+      stream.on('data', (chunk: string) => {
+        if (discardContinuation) {
+          const newline = chunk.indexOf('\n');
+          if (newline < 0) return;
+          chunk = chunk.slice(newline + 1);
+          discardContinuation = false;
+        }
+        buffered += chunk;
         const lines = buffered.split(/\r?\n/);
         buffered = lines.pop() ?? '';
         for (const line of lines) {
           record(line, level);
         }
-        if (buffered.length > 8_000) flush();
+        if (buffered.length > 8_000) {
+          // Do not emit the tail of a split credential as a fresh, unlabelled log entry.
+          flush();
+          discardContinuation = true;
+        }
       });
       stream.on('end', flush);
     };
@@ -3346,6 +3380,9 @@ export class SessionRuntime {
   private wireClient(client: BridgeClient, generation: number): void {
     let connectedBeforeError = false;
     if (generation === this.generation && !this.disposed) {
+      if (this.activeRealtime && (this.activeRealtime.client !== client || this.activeRealtime.generation !== generation)) {
+        this.finishRealtime(true);
+      }
       this.client = client;
       this.decisionToolBridge?.dispose();
       this.decisionToolBridge = this.opts.decisionService ? new DecisionToolBridge(this.opts.decisionService, command => {
@@ -4259,6 +4296,7 @@ export class SessionRuntime {
   }
 
   private async teardownAudioGeneration(generation: number): Promise<void> {
+    if (this.activeRealtime?.generation === generation) this.finishRealtime(true);
     this.closedAudioGenerations.add(generation);
     if (this.closedAudioGenerations.size > 64) this.closedAudioGenerations.delete(this.closedAudioGenerations.values().next().value!);
     const existing = this.audioCleanupGenerations.get(generation);
@@ -4360,6 +4398,7 @@ export class SessionRuntime {
     if (this.accountDeliveryPending) this.refreshAccountSkills();
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
+    if (this.changingSessionAccount) throw new Error('Session account change in progress.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another prompt.');
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a prompt.');
@@ -4395,7 +4434,7 @@ export class SessionRuntime {
           if (this.pendingModelSwitch) await this.pendingModelSwitch.promise;
           if (this.opts.resolveProviderAccounts) {
             if (this.credentialRoutingSettings === undefined) await this.ensureCredentialSettings();
-            if (this.selectedModelReference) await this.ensureModelProviderCredential(this.selectedModelReference);
+            if (this.selectedModelReference || this.sessionAccountState().choice) await this.refreshProviderAccounts();
           }
           if (this.archiving || !this.pendingPromptHydrations.has(token) || generation !== this.generation || client !== this.client) throw new Error('Prompt credential loading was interrupted.');
           await this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission, token);
@@ -4839,6 +4878,7 @@ export class SessionRuntime {
    */
   async dispatchCommand(command: unknown, source?: PromptSource, authorize?: () => void): Promise<void> {
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
+    if (this.changingSessionAccount) throw new Error('Session account change in progress.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
@@ -5111,8 +5151,104 @@ export class SessionRuntime {
     if (this.opts.resolveProviderAccounts) await this.refreshProviderAccounts();
   }
 
+  private changingSessionAccount = false;
+  private accountSnapshot?: ProviderAccountSnapshot;
+  private appliedAccount?: { client: BridgeClient; selection: string };
+
+  sessionAccountState(): SessionAccountState {
+    const choice = this.opts.sessionAccounts?.get({ projectPath: this.projectPath, sessionId: this.sessionId });
+    const route = this.usageRoute;
+    const latest = route?.generation === this.generation && route.sessionId === this.sessionId ? route.selection : undefined;
+    const model = this.remoteModel;
+    const lastUsed = latest?.selectedAccountId && latest.identityGeneration !== null && model &&
+      (latest.model === model || latest.model === model.slice(model.indexOf('/') + 1))
+      ? { accountId: latest.selectedAccountId, identityGeneration: latest.identityGeneration } : undefined;
+    return { choice, lastUsed };
+  }
+
+  async changeSessionAccount(input: unknown, authorize: () => void): Promise<void> {
+    const preferences = this.opts.sessionAccounts;
+    const model = this.remoteModel;
+    if (!model || !preferences || !this.opts.resolveProviderAccounts || this.state.status !== 'connected'
+        || this.turnActive || this.pendingCompaction || this.archiving || this.resumeOperationInProgress) {
+      throw new Error('Session is not ready to change accounts.');
+    }
+    const client = this.requireClient();
+    const generation = this.generation;
+    const assertCurrent = () => {
+      authorize();
+      if (generation !== this.generation || client !== this.client || this.disposed || this.archiving)
+        throw new Error('Session account change interrupted.');
+    };
+    this.changingSessionAccount = true;
+    // Invalidate pending checks immediately, even when switching between
+    // two keys on the same model (there may be no model_changed event).
+    this.audioContextLifetime.abort();
+    this.notifyActivityChanged();
+    try {
+      await this.refreshProviderAccounts(true);
+      assertCurrent();
+      const snapshot = this.accountSnapshot;
+      if (!snapshot || this.remoteModel !== model) throw new Error('Model or account directory changed.');
+      const next = resolveSessionAccount(model, snapshot, input);
+      const previous = this.sessionAccountState().choice;
+      try {
+        await this.applySessionAccount(client, generation, snapshot, next.choice);
+        assertCurrent();
+        if (this.remoteModel !== model) throw new Error('Session model changed.');
+        if (model !== next.model) {
+          await this.switchModel(next.model, { persist: false, hydrateCredentials: false, authorize: assertCurrent });
+          assertCurrent();
+        }
+        preferences.save({ sessionId: this.sessionId, projectPath: this.projectPath }, next.model, next.choice);
+        this.usageRoute = undefined;
+      } catch (error) {
+        if (client === this.client && generation === this.generation && !this.disposed && !this.archiving) {
+          if (this.remoteModel === next.model && model !== next.model)
+            await this.switchModel(model, { persist: false, hydrateCredentials: false });
+          await this.applySessionAccount(client, generation, snapshot, previous);
+        }
+        throw error;
+      }
+    } finally {
+      this.changingSessionAccount = false;
+      if (client === this.nativeMediaClient && client === this.client && generation === this.generation && !this.disposed) {
+        this.requestAudioSessionContext(client, generation);
+      }
+      this.notifyActivityChanged();
+    }
+  }
+
+  private async applySessionAccount(client: BridgeClient, generation: number, snapshot: ProviderAccountSnapshot,
+    choice?: SessionModelAccount): Promise<void> {
+    // Only identities travel over the private command channel. The registry,
+    // credential slots and global provider order are never edited here.
+    const order = choice?.order.filter(item => snapshot.accounts.some(account =>
+      account.enabled && sameAccount(account, item) && account.executionBindingId === choice.executionBindingId)) ?? [];
+    const selection = choice && (choice.pinned || order.length) ? { ...choice, order } : null;
+    const key = JSON.stringify(selection);
+    const known = this.appliedAccount?.client === client ? this.appliedAccount.selection : 'null';
+    if (known === key) return;
+    this.appliedAccount = { client, selection: 'unknown' };
+    await this.sendProviderAccountUpdate(client, generation, {
+      action: 'set_session_account', request_json: JSON.stringify({ action: 'set_session_account', expectedRevision: snapshot.configRevision, selection }),
+    });
+    this.appliedAccount = { client, selection: key };
+    if (!this.changingSessionAccount && client === this.nativeMediaClient && client === this.client &&
+        generation === this.generation && !this.disposed) {
+      this.requestAudioSessionContext(client, generation);
+    }
+  }
+
   private nextProviderAccountsOperation = Date.now();
   private usageStoreScope?: string;
+  private releaseDailyUsage?: () => void;
+  private setUsageStoreScope(scope?: string): void {
+    if (this.usageStoreScope === scope) return;
+    this.releaseDailyUsage?.();
+    this.releaseDailyUsage = scope ? this.opts.retainDailyUsage?.(scope, this.sessionId) : undefined;
+    this.usageStoreScope = scope;
+  }
   private usageBaseline = false;
   private accountBindings = new Set<string>();
   private providerAccountsRefresh?: { client: BridgeClient; generation: number; promise: Promise<void> };
@@ -5139,30 +5275,42 @@ export class SessionRuntime {
 
   private async loadProviderAccounts(client: BridgeClient, generation: number): Promise<void> {
     const launch = await this.opts.resolveProviderAccounts?.();
-    if (!launch) return;
+    if (!launch) {
+      if (this.changingSessionAccount || this.sessionAccountState().choice?.pinned) throw new Error('Account directory unavailable.');
+      return;
+    }
     if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Account update interrupted.');
     void this.decisionToolBridge?.refreshConfiguration(launch.providerAccounts);
     for (const account of launch.providerAccounts.accounts) this.accountBindings.add(account.executionBindingId);
+    await this.sendProviderAccountUpdate(client, generation, { action: 'inject_credentials',
+      request_json: JSON.stringify(launch.providerAccounts), credential: JSON.stringify(launch.providerAccountCredentials) });
+    if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Account update interrupted.');
+    const nextScope = launch.providerAccounts.storeScope;
+    const previousScope = this.usageStoreScope;
+    this.setUsageStoreScope(nextScope);
+    // The engine retains cumulative costs across credential store changes.
+    if (previousScope && previousScope !== nextScope && this.lastKnownCost?.by_account) {
+      this.opts.onDailyUsage?.(nextScope, this.sessionId, this.lastKnownCost.by_account, 'seed');
+    }
+    this.accountSnapshot = launch.providerAccounts;
+    if (!this.changingSessionAccount) {
+      await this.applySessionAccount(client, generation, launch.providerAccounts, this.sessionAccountState().choice);
+    }
+  }
+
+  private async sendProviderAccountUpdate(client: BridgeClient, generation: number,
+    command: Pick<Extract<ClientCommand, { type: 'provider_accounts' }>, 'action' | 'request_json' | 'credential'>): Promise<void> {
     const operationId = ++this.nextProviderAccountsOperation;
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => { clearTimeout(timer); client.off('event', onEvent); error ? reject(error) : resolve(); };
       const onEvent = (event: ClientEvent) => {
         if (event.type !== 'provider_accounts_updated' || event.operation_id !== operationId) return;
         if (generation !== this.generation || client !== this.client) { finish(new Error('Account update interrupted.')); return; }
-        if (!event.error) {
-          const nextScope = launch.providerAccounts.storeScope;
-          // The engine retains cumulative costs across credential store changes.
-          if (this.usageStoreScope && this.usageStoreScope !== nextScope && this.lastKnownCost?.by_account) {
-            this.opts.onDailyUsage?.(nextScope, this.sessionId, this.lastKnownCost.by_account, 'seed');
-          }
-          this.usageStoreScope = nextScope;
-        }
         finish(event.error ? new Error('Provider account runtime update failed.') : undefined);
       };
       const timer = setTimeout(() => finish(new Error('Provider account runtime update timed out.')), 30_000);
       client.on('event', onEvent);
-      try { client.sendCommand({ type: 'provider_accounts', operation_id: operationId, action: 'inject_credentials',
-        request_json: JSON.stringify(launch.providerAccounts), credential: JSON.stringify(launch.providerAccountCredentials) }); }
+      try { client.sendCommand({ type: 'provider_accounts', operation_id: operationId, ...command }); }
       catch { finish(new Error('Provider account runtime update failed.')); }
     });
   }
@@ -5502,7 +5650,7 @@ export class SessionRuntime {
     }
     if (next.status === 'disconnected' || next.status === 'error' || next.status === 'idle') {
       clearTimeout(this.accountRetry);
-      this.finishRealtime();
+      this.finishRealtime(true);
       this.telemetry?.interrupt(next.status === 'error' ? 'error' : 'interrupted');
       this.disconnectedForegroundPending ||= this.activeTurn || this.pendingSlashCommands.size > 0 || this.pendingInteractions > 0 || this.pendingPromptHydrations.size > 0;
       this.pendingDraftModeSnapshot?.fail(new Error('Draft mode restoration was interrupted.'));
@@ -5761,7 +5909,7 @@ export class SessionRuntime {
       this.targets.clear();
       this.notifyRemote({ type: 'disposed' });
       this.remoteObservers.clear();
-    })();
+    })().finally(() => this.setUsageStoreScope(undefined));
     this.disposePromise = operation;
     return operation;
   }

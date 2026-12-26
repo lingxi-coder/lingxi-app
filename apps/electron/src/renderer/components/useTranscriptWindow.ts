@@ -36,12 +36,12 @@ function indexAt(offsets: readonly number[], offset: number): number {
   return low;
 }
 
-export function transcriptWindowRange(offsets: readonly number[], offset: number, height: number): Range {
+export function transcriptWindowRange(offsets: readonly number[], offset: number, height: number, overscan = OVERSCAN): Range {
   const count = offsets.length - 1;
   if (count <= 0) return { start: 0, end: 0 };
   return {
-    start: Math.max(0, indexAt(offsets, Math.max(0, offset)) - OVERSCAN),
-    end: Math.min(count, indexAt(offsets, Math.max(0, offset) + height) + OVERSCAN + 1),
+    start: Math.max(0, indexAt(offsets, Math.max(0, offset)) - overscan),
+    end: Math.min(count, indexAt(offsets, Math.max(0, offset) + height) + overscan + 1),
   };
 }
 

@@ -36,8 +36,10 @@ runSettingsFixture(app, async () => {
     webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false, preload: join(__dirname, 'preload.cjs') },
   });
   try {
+    let listRequests = 0;
     ipcMain.handle('lingxi:im:command', (e, cmd) => {
       if (e.sender !== win.webContents || (cmd.id && cmd.id !== 'fakechat')) throw Error('simulation only');
+      if (cmd.action === 'list') listRequests++;
       return service.execute(cmd);
     });
     win.webContents.session.webRequest.onBeforeRequest((d, cb) =>
@@ -73,6 +75,11 @@ runSettingsFixture(app, async () => {
       await js('document.querySelector("[data-channel=fakechat]").click()');
       await wait('!!document.querySelector(".im-editor")');
     };
+    await wait('!!document.querySelector(".im-page-header")');
+    await js('window.dispatchEvent(new Event("focus"))');
+    await sleep(1350);
+    if (listRequests !== 0) throw Error('Hidden Connect page polled');
+    await js('Object.defineProperty(document, "hidden", {configurable:true,value:false}); document.dispatchEvent(new Event("visibilitychange"))');
     await wait('!!document.querySelector(".im-add")');
     if (await js('!!document.querySelector(".im-editor")')) throw Error('Unexpected initial editor');
     await click('Add connection');
@@ -124,6 +131,7 @@ runSettingsFixture(app, async () => {
     await service.execute({ action: 'save', scope: other.scope, revision: other.revision,
       id: other.id, values: { PORT: String(port) } });
     await wait('document.querySelector(".im-editor > [role=alert]")?.textContent.includes("another window") && document.querySelector("button[type=submit]").disabled');
+    if (await js('!!document.querySelector(".im-sessions")')) throw Error('Conflicting editor exposed replacement sessions');
     await wait('document.querySelector("input").value==="' + (port + 1) + '"');
     await click('Cancel');
     await wait('!!document.querySelector("dialog[open][role=alertdialog]")');

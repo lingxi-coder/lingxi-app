@@ -176,8 +176,15 @@ jobs:
           sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
 
+      - name: Identify the locked GStreamer archive
+        id: gst-archive
+        run: python3 scripts/ci/gstreamer_sdk.py android --cache-info
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.gst-archive.outputs.path }}
+          key: ${{ steps.gst-archive.outputs.key }}
       - name: Install the pinned GStreamer Android SDK
-        run: python3 scripts/ci/gstreamer_sdk.py android --root "$RUNNER_TEMP/gstreamer-sdk/android"
+        run: python3 scripts/ci/gstreamer_sdk.py android --android-platform-only --root "$RUNNER_TEMP/gstreamer-sdk/android"
 
       # Gradle build cache + dependency cache (also provisions Gradle itself).
       - uses: gradle/actions/setup-gradle@v4
@@ -245,12 +252,19 @@ jobs:
         run: |
           sdkmanager --install "ndk;27.2.12479018" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Identify the locked GStreamer archive
+        id: gst-archive
+        run: python3 scripts/ci/gstreamer_sdk.py android --cache-info
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.gst-archive.outputs.path }}
+          key: ${{ steps.gst-archive.outputs.key }}
       - name: Install the pinned GStreamer Android SDK
-        run: python3 scripts/ci/gstreamer_sdk.py android --root "$RUNNER_TEMP/gstreamer-sdk/android"
+        run: python3 scripts/ci/gstreamer_sdk.py android --android-platform-only --root "$RUNNER_TEMP/gstreamer-sdk/android"
       - name: Build Direct JNI
         working-directory: apps/android/native
         run: |
-          bash scripts/build-jni.sh --variant direct
+          bash scripts/build-jni.sh --variant direct --jni-only
           tar -cf "$RUNNER_TEMP/android-direct.tar" app/src/direct/jniLibs app/src/main/java/com/lingxi/code/bindings
       - uses: actions/upload-artifact@v4
         with:
@@ -295,42 +309,37 @@ jobs:
         run: |
           tar -xf "$RUNNER_TEMP/android-store.tar" --exclude=sdk-rootfs
           tar -xf "$RUNNER_TEMP/android-store.tar" -C "$RUNNER_TEMP" sdk-rootfs
+          python3 - <<'PY'
+          import hashlib, json, pathlib
+          artifact = json.loads(pathlib.Path("../../../resources/voice/models.json").read_text())["runtime"]["android"]
+          archive = pathlib.Path("app/libs") / artifact["name"]
+          with archive.open("rb") as stream:
+              if hashlib.file_digest(stream, "sha256").hexdigest() != artifact["sha256"]:
+                  raise SystemExit("Restored Android voice runtime checksum mismatch")
+          PY
       - uses: actions/download-artifact@v4
         with:
           name: android-direct
           path: ${{ runner.temp }}
-      - name: Restore Direct Gradle inputs and verify shared helpers
+      - name: Restore Direct Gradle inputs for native verification
         working-directory: apps/android/native
         run: |
           tar -xf "$RUNNER_TEMP/android-direct.tar"
           cp -R app/build/mobileLinuxNative/play app/build/mobileLinuxNative/direct
-          bash scripts/verify-mobile-linux-native.sh --variant direct
 
-      - name: Stage verified SDK release rootfs assets
-        run: |
-          sdk_root="$(python3 scripts/lib/mobile_linux_source.py --root)"
-          runtime_root="$(python3 scripts/lib/runtime_source.py --root)"
-          for variant in play direct; do
-            python3 apps/android/native/scripts/stage-mobile-linux-assets.py \
-              --input "$RUNNER_TEMP/sdk-rootfs" \
-              --output "apps/android/native/app/build/generated/mobileLinux/$variant/assets/mobile-linux" \
-              --sdk-root "$sdk_root" --runtime-root "$runtime_root" \
-              --native-root "apps/android/native/app/build/mobileLinuxNative/$variant/native-support"
-          done
-
+      # Gradle stages and validates rootfs assets once for each consumed distribution.
       - name: Stage local application test fixtures
         run: python3 apps/ios/native/scripts/stage-local-app-fixtures.py apps/android/native/app/build/generated/localAppTestAssets/UnifiedAppFixtures
 
-      # Validate both distributions, including their test APKs.
-      - name: Gradle — Store/Full tests and APKs
+      # The Store regression job assembles and verifies its own APKs before boot.
+      - name: Gradle — Store/Full tests and Direct APKs
         working-directory: apps/android/native
         run: |
           ./gradlew \
             --no-parallel --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx3072m \
             -PlingxiRootfsEvidenceDir="$RUNNER_TEMP/sdk-rootfs" \
             :app:testPlayDebugUnitTest :app:testDirectDebugUnitTest \
-            :app:assemblePlayDebug :app:assembleDirectDebug \
-            :app:assemblePlayDebugAndroidTest :app:assembleDirectDebugAndroidTest
+            :app:assembleDirectDebug :app:assembleDirectDebugAndroidTest
 
       - &enable-kvm
         name: Enable KVM
@@ -421,15 +430,17 @@ jobs:
       - *download-store
       - *restore-store
 
-      - name: Stage verified SDK release rootfs assets
+      - name: Assemble and verify Play APKs with the regression fixtures
+        if: matrix.suite == 'regressions'
+        working-directory: apps/android/native
         run: |
-          python3 apps/android/native/scripts/stage-mobile-linux-assets.py \
-            --input "$RUNNER_TEMP/sdk-rootfs" \
-            --output apps/android/native/app/build/generated/mobileLinux/play/assets/mobile-linux \
-            --sdk-root "$(python3 scripts/lib/mobile_linux_source.py --root)" \
-            --runtime-root "$(python3 scripts/lib/runtime_source.py --root)" \
-            --native-root apps/android/native/app/build/mobileLinuxNative/play/native-support
+          python3 ../../ios/native/scripts/stage-local-app-fixtures.py app/build/generated/localAppTestAssets/UnifiedAppFixtures
+          ./gradlew \
+            --no-parallel --max-workers=1 -Pkotlin.daemon.jvmargs=-Xmx3072m \
+            -PlingxiRootfsEvidenceDir="$RUNNER_TEMP/sdk-rootfs" \
+            :app:assemblePlayDebug :app:assemblePlayDebugAndroidTest
 
+      # Gradle stages and validates rootfs assets once for each consumed distribution.
       - name: Set up Node for the isolated Market service
         if: matrix.suite == 'regressions' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/setup-node@v6
@@ -469,13 +480,125 @@ jobs:
           script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" ${{ matrix.suite == 'regressions' && '--regressions-only --paired-direct-apps' || '' }}
 
   # ---------------------------------------------------------------------------
-  # 4. ios — XCFramework build + Xcode simulator engine round-trip (macOS).
-  #    build-xcframework.sh cross-compiles the 3 iOS rust slices + UniFFI Swift
-  #    bindings; xcodegen materializes the .xcodeproj; xcodebuild runs the
-  #    EngineRoundtripTests on a simulator. KEYLESS, same terminal-error
-  #    assertion as the Android round-trip. Needs a macOS runner (Xcode + iOS
-  #    simulators only exist there).
+  # 4. Build the common simulator library and bindings once. Keep the device
+  #    and Intel simulator builds off the goal suite's critical path.
   # ---------------------------------------------------------------------------
+  ios-shared:
+    runs-on: xcode-27
+    needs: mobile-linux-policy
+    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' }}
+    concurrency:
+      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-shared
+      cancel-in-progress: true
+    env: &ios-policy
+      LINGXI_MOBILE_LINUX_ENABLED: ${{ vars.LINGXI_MOBILE_LINUX_ENABLED || '0' }}
+      LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256: ${{ vars.LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256 || '' }}
+    outputs:
+      digest: ${{ steps.fingerprint.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-apple-ios-sim
+      - name: Prepare simulator support
+        run: |
+          brew install meson ninja llvm lld libarchive
+          PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PKG_CONFIG_PATH
+          bash apps/ios/native/scripts/build-linux-runtime.sh --simulator-only
+      - name: Identify the locked GStreamer archive
+        id: gst-archive
+        run: python3 scripts/ci/gstreamer_sdk.py ios --cache-info
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.gst-archive.outputs.path }}
+          key: ${{ steps.gst-archive.outputs.key }}
+      - &sherpa-archive
+        name: Identify the locked iOS voice archive
+        id: sherpa-archive
+        run: bash apps/ios/native/scripts/install-sherpa-runtime.sh --cache-info >> "$GITHUB_OUTPUT"
+      - &restore-sherpa
+        uses: actions/cache/restore@v6
+        id: sherpa-cache
+        with:
+          path: ${{ steps.sherpa-archive.outputs.path }}
+          key: ${{ steps.sherpa-archive.outputs.key }}
+      - name: Prepare the verified iOS voice archive once for both test suites
+        run: bash apps/ios/native/scripts/install-sherpa-runtime.sh --archive-only
+      - name: Save only the checked iOS archive
+        if: steps.sherpa-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.sherpa-archive.outputs.path }}
+          key: ${{ steps.sherpa-archive.outputs.key }}
+      - name: Install the pinned iOS and host GStreamer SDKs
+        run: |
+          python3 scripts/ci/gstreamer_sdk.py ios --ios-platform-only --root "$RUNNER_TEMP/gstreamer-sdk/ios"
+          python3 scripts/ci/gstreamer_sdk.py macos --root "$RUNNER_TEMP/gstreamer-sdk/macos"
+      - name: Build XCFramework + Swift bindings
+        env:
+          LINGXI_SIM_ARM64_ONLY: "1"
+          LINGXI_REUSE_STAGED_LINUX_RUNTIME: "1"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}
+        run: bash apps/ios/native/scripts/build-xcframework.sh
+      - name: Validate and fingerprint only the shared iOS outputs
+        id: fingerprint
+        env:
+          IOS_SIM_ARM64_ONLY: "1"
+        run: |
+          python3 scripts/ci/reclaim_ios_ci_build_space.py
+          python3 scripts/ci/shared_ios_ffi.py publish >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ffi-${{ steps.fingerprint.outputs.digest }}
+          path: |
+            apps/ios/native/Generated/
+            apps/ios/native/Frameworks/LingxiCodeFFI.xcframework/
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 1
+          retention-days: 7
+
+  # Independent of the shared ARM64 FFI build. Both consumers verify this
+  # run's full device/simulator support and rootfs before building the app.
+  ios-linux:
+    runs-on: xcode-27
+    needs: mobile-linux-policy
+    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' }}
+    concurrency:
+      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-linux
+      cancel-in-progress: true
+    env: *ios-policy
+    outputs:
+      digest: ${{ steps.runtime.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Build native support and verified release rootfs
+        run: |
+          brew install meson ninja llvm lld libarchive
+          PKG_CONFIG_PATH="$(brew --prefix libarchive)/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PKG_CONFIG_PATH
+          python3 scripts/mobile-linux/fetch-sdk-rootfs.py --abi arm64-v8a --output "$RUNNER_TEMP/sdk-rootfs"
+          bash apps/ios/native/scripts/build-linux-runtime.sh --rootfs-archive "$RUNNER_TEMP/sdk-rootfs/arm64-v8a/rootfs.tar.gz"
+      - name: Fingerprint the verified native runtime
+        id: runtime
+        run: python3 scripts/ci/shared_ios_linux.py publish >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-linux-${{ steps.runtime.outputs.digest }}
+          path: ${{ runner.temp }}/ios-linux.tar
+          if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+          retention-days: 7
+
   ios:
     strategy:
       fail-fast: false
@@ -484,14 +607,12 @@ jobs:
     # RunLocalAppAgentIntent conforms to iOS 27 AppIntents protocols, which
     # require the iOS 27 SDK even when the deployment target remains older.
     runs-on: xcode-27
-    needs: [classify_clients, mobile-linux-policy]
-    if: ${{ !cancelled() && needs['mobile-linux-policy'].result == 'success' && !(github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true') }}
+    needs: [classify_clients, ios-shared, ios-linux]
+    if: ${{ !cancelled() && needs.ios-shared.result == 'success' && needs.ios-linux.result == 'success' }}
     concurrency:
       group: clients-${{ github.workflow }}-${{ github.ref }}-ios-${{ matrix.suite }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
       cancel-in-progress: true
-    env:
-      LINGXI_MOBILE_LINUX_ENABLED: ${{ vars.LINGXI_MOBILE_LINUX_ENABLED || '0' }}
-      LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256: ${{ vars.LINGXI_MOBILE_LINUX_AUTHORIZATION_SHA256 || '' }}
+    env: *ios-policy
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v7
@@ -513,25 +634,43 @@ jobs:
           brew install xcodegen meson ninja llvm lld libarchive
           echo "PKG_CONFIG_PATH=$(brew --prefix libarchive)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
 
+      - name: Identify the locked GStreamer archive
+        id: gst-archive
+        run: python3 scripts/ci/gstreamer_sdk.py ios --cache-info
+      - uses: actions/cache@v6
+        with:
+          path: ${{ steps.gst-archive.outputs.path }}
+          key: ${{ steps.gst-archive.outputs.key }}
       - name: Install the pinned GStreamer iOS XCFramework
-        run: python3 scripts/ci/gstreamer_sdk.py ios --root "$RUNNER_TEMP/gstreamer-sdk/ios"
+        run: python3 scripts/ci/gstreamer_sdk.py ios --ios-platform-only --root "$RUNNER_TEMP/gstreamer-sdk/ios"
 
-      - name: Build native support and verified release rootfs
+      - *sherpa-archive
+      - *restore-sherpa
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-linux-${{ needs.ios-linux.outputs.digest }}
+          path: ${{ runner.temp }}
+      - name: Restore and verify native support and release rootfs
+        env:
+          IOS_LINUX_DIGEST: ${{ needs.ios-linux.outputs.digest }}
         run: |
-          python3 scripts/mobile-linux/fetch-sdk-rootfs.py --output "$RUNNER_TEMP/sdk-rootfs"
-          bash apps/ios/native/scripts/build-linux-runtime.sh --rootfs-archive "$RUNNER_TEMP/sdk-rootfs/arm64-v8a/rootfs.tar.gz"
+          python3 scripts/ci/shared_ios_linux.py restore
+          bash apps/ios/native/scripts/verify-linux-runtime.sh
           bash apps/ios/native/scripts/install-sherpa-runtime.sh
 
-      # Binding generation first builds ios-framework for the macOS host.
-      # Install after rootfs staging to preserve its libarchive search path;
-      # each iOS target selects its own XCFramework through the Cargo wrapper.
-      - name: Install the pinned GStreamer macOS SDK for host bindings
-        run: python3 scripts/ci/gstreamer_sdk.py macos --root "$RUNNER_TEMP/gstreamer-sdk/macos"
+      # Only artifacts from this run are eligible. The digest comes separately
+      # from the producer job and covers the toolchain, SDK and every file.
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-ffi-${{ needs.ios-shared.outputs.digest }}
+          path: ${{ runner.temp }}/ios-ffi
 
       # Build the gitignored Generated/ Swift bindings + the
       # LingxiCodeFFI.xcframework that the Xcode project links against.
       - name: Build XCFramework + Swift bindings
         env:
+          IOS_SHARED_FFI: "1"
+          IOS_SHARED_FFI_DIGEST: ${{ needs.ios-shared.outputs.digest }}
           LINGXI_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
           LINGXI_REUSE_STAGED_LINUX_RUNTIME: "1"
           CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}
@@ -545,6 +684,16 @@ jobs:
       - name: Generate Xcode project
         working-directory: apps/ios/native
         run: xcodegen generate
+
+      - name: Identify the Xcode package cache
+        id: swift-toolchain
+        run: echo "version=$(xcodebuild -version | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore Swift package repositories only
+        uses: actions/cache/restore@v6
+        id: swift-repositories
+        with:
+          path: ${{ runner.temp }}/lingxi-swiftpm/repositories
+          key: ios-swiftpm-${{ runner.arch }}-${{ steps.swift-toolchain.outputs.version }}-${{ hashFiles('apps/ios/native/project.yml', 'apps/ios/native/**/Package.resolved') }}
 
       # These navigation tests exercise a portrait phone. The last available
       # iPhone can be a Duo with a side toolbar and a different hit-test layout.
@@ -568,9 +717,19 @@ jobs:
         timeout-minutes: ${{ matrix.suite == 'goal' && 60 || 180 }}
         env:
           GOAL_SIMULATOR: ${{ steps.sim.outputs.id }}
+          LINGXI_SWIFTPM_CACHE: ${{ runner.temp }}/lingxi-swiftpm
         run: |
           xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
           python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" ${{ matrix.suite == 'regressions' && '--regressions-only' || '' }}
+
+      # Only one trusted job writes the cache. Tests keep isolated checkouts,
+      # build products, result bundles and simulator state.
+      - name: Save resolved Swift repositories
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'goal' && steps.swift-repositories.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/lingxi-swiftpm/repositories
+          key: ${{ steps.swift-repositories.outputs.cache-primary-key }}
 
       - name: Remove the job simulator
         if: always() && steps.sim.outputs.id != ''

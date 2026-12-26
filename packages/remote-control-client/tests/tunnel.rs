@@ -24,7 +24,7 @@ fn fragments(events: &[LinkEvent]) -> Vec<Vec<u8>> {
     events
         .iter()
         .filter_map(|e| match e {
-            LinkEvent::Fragment(f) => Some(f.clone()),
+            LinkEvent::Fragment(f) => Some(f.to_vec()),
             LinkEvent::Closed(_) => None,
         })
         .collect()
@@ -256,7 +256,7 @@ async fn the_close_notice_follows_the_data_and_cleans_up() {
     assert_eq!(
         events,
         vec![
-            LinkEvent::Fragment(b"last words".to_vec()),
+            LinkEvent::Fragment(b"last words".as_slice().into()),
             LinkEvent::Closed("peer_closed".into())
         ]
     );

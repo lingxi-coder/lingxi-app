@@ -162,8 +162,12 @@ test('snapshot previews forward the saved language or a UI override without chan
       const pending = manager.request({ type: 'get_snapshot', ...(override ? { configuration: override } : {}) });
       const envelope = await nextEnvelope(helper);
       assert.deepEqual(JSON.parse(helper.writes.at(-1)!).command.configuration, override ?? saved);
-      helper.stdout.write(`${JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: snapshot() } })}\n`);
-      assert.equal((await pending).type, 'snapshot');
+      const native = snapshot({ activeRecordingCount: override ? 1 : 0 });
+      helper.stdout.write(`${JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: native } })}\n`);
+      const response = await pending;
+      assert.equal(response.type, 'snapshot');
+      assert.equal(response.snapshot.activeRecordingCount, native.activeRecordingCount);
+      assert.equal(manager.getSnapshot().activeRecordingCount, 0, 'a draft response stays local to the caller');
       assert.equal(saved.language, 'zh-CN');
     }
   } finally {

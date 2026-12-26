@@ -61,3 +61,20 @@ test('rejects endpoint overrides and invalid budgets without invoking the servic
   await setImmediate(); assert.equal(f.calls.length, 0); assert.equal(f.commands.length, 2);
   f.bridge.dispose();
 });
+
+test('a late rejected decision never responds to a cancelled ordered ID', async () => {
+  const responses: ClientCommand[] = [];
+  const bridge = new DecisionToolBridge({
+    isConfigured: async () => true, onConfigurationChanged: () => () => {},
+    evaluateTool: async (_input, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('cancelled')))),
+  }, command => responses.push(command));
+  const request_id = '00000000-0001-8000-8000-000000000001';
+  const request = { type: 'decision_request' as const, request_id, timeout_ms: 1000, input_json: JSON.stringify(input) };
+  bridge.handle(request);
+  bridge.handle({ type: 'decision_cancel', request_id });
+  await setImmediate();
+  bridge.handle(request);
+  await setImmediate();
+  assert.deepEqual(responses, []);
+  bridge.dispose();
+});

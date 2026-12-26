@@ -126,6 +126,29 @@ struct TerminalBufferLine: Identifiable, Equatable, Sendable {
         cells.isEmpty
     }
 
+    fileprivate mutating func put(_ cell: TerminalCell, at column: Int) {
+        if column < cells.count {
+            cells[column] = cell
+            return
+        }
+        while cells.count < column {
+            cells.append(TerminalCell(character: " ", style: cell.style))
+        }
+        cells.append(cell)
+    }
+
+    fileprivate mutating func clear(mode: Int, at column: Int) {
+        switch mode {
+        case 1:
+            let blank = TerminalCell(character: " ", style: TerminalTextStyle())
+            for index in 0..<min(column, cells.count) { cells[index] = blank }
+        case 2:
+            cells.removeAll(keepingCapacity: true)
+        default:
+            if column < cells.count { cells.removeSubrange(column...) }
+        }
+    }
+
     func renderedString(defaultForeground: Color = .primary) -> AttributedString {
         var rendered = AttributedString()
         var segment = ""
@@ -172,15 +195,54 @@ struct TerminalBufferLine: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Logical indices start at zero even after the oldest line is overwritten.
+/// _modify yields the stored line in place for character-by-character writes.
+struct TerminalScrollback: RandomAccessCollection, MutableCollection, Equatable, Sendable {
+    private var storage = [TerminalBufferLine(id: 0)]
+    private var head = 0
+    let capacity: Int
+    var startIndex: Int { 0 }
+    var endIndex: Int { storage.count }
+
+    init(capacity: Int) { self.capacity = capacity }
+
+    private func slot(_ index: Int) -> Int {
+        precondition(indices.contains(index))
+        let position = head + index
+        return position < storage.count ? position : position - storage.count
+    }
+
+    subscript(index: Int) -> TerminalBufferLine {
+        get { storage[slot(index)] }
+        _modify {
+            let position = slot(index)
+            yield &storage[position]
+        }
+    }
+
+    mutating func append(_ line: TerminalBufferLine) {
+        if storage.count < capacity {
+            storage.append(line)
+        } else {
+            storage[head] = line
+            head = head + 1 == capacity ? 0 : head + 1
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.capacity == rhs.capacity && lhs.elementsEqual(rhs)
+    }
+}
+
 struct TerminalScreenBuffer: Equatable, Sendable {
-    private(set) var lines: [TerminalBufferLine]
+    private(set) var lines: TerminalScrollback
     private(set) var cursorRow: Int
     private(set) var cursorColumn: Int
     private var nextLineID: Int
     let maxScrollback: Int
 
     init(maxScrollback: Int = 2_000) {
-        self.lines = [TerminalBufferLine(id: 0)]
+        self.lines = TerminalScrollback(capacity: max(1, maxScrollback))
         self.cursorRow = 0
         self.cursorColumn = 0
         self.nextLineID = 1
@@ -197,17 +259,7 @@ struct TerminalScreenBuffer: Equatable, Sendable {
 
     mutating func put(_ character: Character, style: TerminalTextStyle) {
         ensureCursorVisible()
-        var line = lines[cursorRow]
-        while line.cells.count < cursorColumn {
-            line.cells.append(TerminalCell(character: " ", style: style))
-        }
-        let cell = TerminalCell(character: character, style: style)
-        if cursorColumn < line.cells.count {
-            line.cells[cursorColumn] = cell
-        } else {
-            line.cells.append(cell)
-        }
-        lines[cursorRow] = line
+        lines[cursorRow].put(TerminalCell(character: character, style: style), at: cursorColumn)
         cursorColumn += 1
     }
 
@@ -250,22 +302,7 @@ struct TerminalScreenBuffer: Equatable, Sendable {
 
     mutating func clearLine(mode: Int) {
         ensureCursorVisible()
-        var line = lines[cursorRow]
-        switch mode {
-        case 1:
-            guard !line.cells.isEmpty else { break }
-            let end = min(cursorColumn, line.cells.count)
-            if end > 0 {
-                line.cells.replaceSubrange(0..<end, with: Array(repeating: TerminalCell(character: " ", style: TerminalTextStyle()), count: end))
-            }
-        case 2:
-            line.cells.removeAll(keepingCapacity: true)
-        default:
-            if cursorColumn < line.cells.count {
-                line.cells.removeSubrange(cursorColumn..<line.cells.count)
-            }
-        }
-        lines[cursorRow] = line
+        lines[cursorRow].clear(mode: mode, at: cursorColumn)
     }
 
     mutating func clearScreen(mode: Int) {
@@ -289,16 +326,9 @@ struct TerminalScreenBuffer: Equatable, Sendable {
 
     private mutating func ensureCursorVisible() {
         while cursorRow >= lines.count {
+            if lines.count == maxScrollback { cursorRow -= 1 }
             lines.append(TerminalBufferLine(id: nextLineID))
             nextLineID += 1
-        }
-        trimScrollbackIfNeeded()
-    }
-
-    private mutating func trimScrollbackIfNeeded() {
-        while lines.count > maxScrollback {
-            lines.removeFirst()
-            cursorRow = max(0, cursorRow - 1)
         }
     }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { DeviceKeys, MemoryDeviceStore, type DeviceStore, type PinnedHost, type StoredIdentity } from '../src/remote/deviceKey';
+import { DeviceKeys, IndexedDbDeviceStore, MemoryDeviceStore, type DeviceStore, type PinnedHost, type StoredIdentity } from '../src/remote/deviceKey';
 
 const host = (id: string, pairedAt: number): PinnedHost => ({ host_id: id, host_key: `key-${id}`, name: `Computer ${id}`, paired_at: pairedAt });
 
@@ -170,4 +170,65 @@ test('simultaneous revoked-key repairs in two tabs converge on one replacement',
   assert.notEqual(nextA.id, a.id);
   assert.equal(nextA.id, nextB.id);
   assert.equal((await new DeviceKeys({ store }).identity()).id, nextA.id);
+});
+
+test('closed pairings DB reopens once, ignores delayed close and forgets across visits', async () => {
+  const rows = new Map([['one', host('one', 1)]]);
+  const connections: { closed: boolean; onclose?: () => void; onversionchange?: () => void }[] = [];
+  const factory = { open() {
+    const db = {
+      closed: false,
+      close() { this.closed = true; },
+      transaction() {
+        if (this.closed) throw new DOMException('closed', 'InvalidStateError');
+        const tx = { oncomplete: () => {}, objectStore: () => ({
+          getAll() {
+            const request = { result: [...rows.values()], onsuccess: () => {} };
+            queueMicrotask(() => request.onsuccess());
+            return request;
+          },
+          delete(id: string) { rows.delete(id); queueMicrotask(() => tx.oncomplete()); },
+        }) };
+        return tx;
+      },
+    };
+    connections.push(db);
+    const req = { result: db, onsuccess: () => {} };
+    queueMicrotask(() => req.onsuccess());
+    return req;
+  } } as unknown as IDBFactory;
+  const visit = () => new DeviceKeys({ store: new IndexedDbDeviceStore(factory) });
+  const client = visit();
+  assert.equal((await client.pinnedHosts()).length, 1);
+  connections[0].closed = true;
+  await Promise.all([client.pinnedHosts(), client.pinnedHosts(), client.pinnedHosts()]);
+  assert.equal(connections.length, 2);
+  connections[0].onclose!();
+  await client.pinnedHosts();
+  assert.equal(connections.length, 2);
+  connections[1].onversionchange!();
+  assert.ok(connections[1].closed);
+  await client.pinnedHosts();
+  connections[2].closed = true;
+  connections[2].onclose!();
+  await client.unpair('one');
+  assert.equal(connections.length, 4);
+  assert.ok(client.persistent);
+  assert.deepEqual(await client.pinnedHosts(), []);
+  assert.deepEqual(await visit().pinnedHosts(), []);
+});
+
+test('failed durable deletion is never reported as successful by memory fallback', async () => {
+  const store = new MemoryDeviceStore();
+  const keys = new DeviceKeys({ store });
+  await keys.pin(host('one', 1));
+  const remove = store.deleteHost.bind(store);
+  store.deleteHost = async () => { throw new Error('disk unavailable'); };
+  await assert.rejects(keys.unpair('one'), /disk unavailable/);
+  assert.equal(keys.persistent, false);
+  await assert.rejects(keys.unpair('one'), /disk unavailable/);
+  assert.equal((await new DeviceKeys({ store }).pinnedHosts()).length, 1);
+  store.deleteHost = remove;
+  await keys.unpair('one');
+  assert.deepEqual(await new DeviceKeys({ store }).pinnedHosts(), []);
 });

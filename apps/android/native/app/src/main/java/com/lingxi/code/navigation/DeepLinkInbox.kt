@@ -2,8 +2,11 @@ package com.lingxi.code.navigation
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import com.lingxi.code.conversation.ConversationLaunchRequest
+import com.lingxi.code.model.SessionMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 /** One persisted, bounded FIFO for cold starts, warm intents and configuration changes. */
 class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
@@ -28,7 +31,9 @@ class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
     }
     fun next(readiness: DeepLinkReadiness): String? {
         val first = mutable.value.firstOrNull() ?: return null
-        val independent = DeepLink.parse(first)?.route?.let { it.startsWith("team/") || it.startsWith("friend/") || it.startsWith("market/bot/") } == true
+        val link = DeepLink.parse(first) ?: return null
+        val independent = link.route.startsWith("team/") || link.route.startsWith("friend/") ||
+            link.route.startsWith("market/bot/") || (link.route == "settings/im-channels" && link.params.isEmpty())
         return first.takeIf { readiness.canNavigate || (independent && readiness.foreground && readiness.onboardingComplete && !readiness.blockingSurfaceOpen) }
     }
     fun complete(raw: String) {

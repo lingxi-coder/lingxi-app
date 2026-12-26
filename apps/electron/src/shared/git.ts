@@ -65,6 +65,7 @@ export interface GitDiff {
     files: GitFile[];
 }
 export interface GitConflict {
+    previewTooLarge?: boolean;
     baseExists?: boolean;
     oursExists?: boolean;
     theirsExists?: boolean;

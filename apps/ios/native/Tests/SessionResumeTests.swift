@@ -693,6 +693,35 @@ visionDelegationEnabled: true)
             XCTAssertEqual(source.model.selectedAgentMessages.map(\.id), firstIDs)
         }
 
+        func testRepeatedAgentTailReplayAndSnapshotReplacementKeepIndexesInSync() throws {
+            let source = makeSource()
+            let id = "agent:child-1"
+            source.model.activeSessionId = "session-a"
+            let message = MessageDto(transcriptUuid: nil, role: "assistant", blocks: [.text(text: "same".clientTextDto)])
+            func deliver(_ index: UInt64) {
+                source.applyForTesting(.sessionAgentMessage(sessionId: "session-a", agentId: id,
+                    row: agentRow(index: index, message: message)))
+            }
+            for index in (1...256).reversed() { deliver(UInt64(index)); deliver(UInt64(index)) }
+            source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
+                messages: agentRows([message]), nextMessageIndex: 1, revision: 1))
+            deliver(257)
+            deliver(257)
+            let transcript = try XCTUnwrap(source.model.agentTranscripts[id])
+            XCTAssertEqual(transcript.wireIndices, (0...257).map { Optional(UInt64($0)) })
+            XCTAssertEqual(transcript.wireSignatures.count, 258)
+            XCTAssertEqual(Set(transcript.messages.map(\.id)).count, 258)
+            source.applyForTesting(.sessionAgentTranscript(sessionId: "session-a", agentId: id,
+                messages: agentRows([message]), nextMessageIndex: 258, revision: 2))
+            deliver(257)
+            deliver(258)
+            XCTAssertEqual(source.model.agentTranscripts[id]?.wireIndices, [0, 258])
+            source.model.activeSessionId = "session-b"
+            source.applyForTesting(.sessionAgentMessage(sessionId: "session-b", agentId: id,
+                row: agentRow(index: 258, message: message)))
+            XCTAssertEqual(source.model.agentTranscripts[id]?.wireIndices, [258])
+        }
+
         func testTranscriptRevisionAcceptsCompactBoundaryWithSameVisibleWatermark() {
             let source = makeSource()
             source.model.activeSessionId = "session-a"

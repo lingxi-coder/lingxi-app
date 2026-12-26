@@ -628,7 +628,9 @@ test('a notification preview verifies generation, conversation, ID, and source c
     /TARGET_UNAVAILABLE/,
   );
   await assert.rejects(readSourceNotice(api, scope, { ...target, generation: 1 }), /STALE_MEMBERSHIP/);
-  assert.ok(calls.every((c) => (c as { action: string }).action === 'history'));
+  assert.deepEqual(calls, ['wanted', 'not-present'].map(messageId => ({
+    action: 'noticeMessage', conversationId: 'C3', teamId: 'source', generation: 2, seq: 4, messageId,
+  })));
   const url = new URL(sourceRoute(row(3), target)!, 'http://test.invalid');
   assert.deepEqual(noticeTargetFromSearch(url.search), target);
   assert.equal(noticeTargetFromSearch('?preview=1&through=3.1')?.through, -1);
@@ -951,7 +953,7 @@ test('a source preview only loads original completion content and attaches autho
   assert.deepEqual(failure, { task });
   const mismatched = await readSourceNotice(api, scope, { ...target, kind: 'completion', messageId: 'old', through: 3 });
   assert.deepEqual(mismatched, { task });
-  assert.deepEqual(actions, ['getTask', 'history', 'getTask', 'getTask']);
+  assert.deepEqual(actions, ['getTask', 'noticeMessage', 'getTask', 'getTask']);
 });
 
 test('Inbox reruns delivery when a read is admitted as an empty drain is finishing', async () => {
@@ -1042,4 +1044,52 @@ test('Inbox restores archived and pinned preferences on its leased first page wh
     assert.deepEqual(reopened.getSnapshot().items.map(item => item.key), [items[2]!.key, items[1]!.key]);
     assert.equal(reopened.getSnapshot().items[0]?.pinOrder, 10);
   } finally { first.close(); reopened.close(); }
+});
+
+for (const phase of ['claim', 'acknowledge'] as const) {
+  test('outbox retries an aborted ' + phase + ' locally, preserving the preference id', async context => {
+    context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
+    const { storage } = memory();
+    const { claim, finish } = storage.outbox;
+    let interrupted = false;
+    const abort = () => { interrupted = true; throw new DOMException('aborted', 'AbortError'); };
+    storage.outbox.claim = async (...args) => phase === 'claim' && !interrupted ? abort() : claim(...args);
+    storage.outbox.finish = async (...args) => phase === 'acknowledge' && !interrupted ? abort() : finish(...args);
+    const sent: InboxCommand[] = [];
+    const model = controller(cmd => { sent.push(cmd); return {}; }, storage);
+    try {
+      await model.preferences(row(1), { archived: true });
+      assert.equal(await storage.outbox.count('alice'), 1);
+      assert.equal(model.getSnapshot().error, 'aborted');
+      context.mock.timers.tick(999);
+      assert.equal(sent.length, phase === 'claim' ? 0 : 1);
+      context.mock.timers.tick(1);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(await storage.outbox.count('alice'), 0);
+      const writes = sent.filter(cmd => cmd.action === 'preferences');
+      assert.equal(writes.length, phase === 'claim' ? 1 : 2);
+      assert.ok(writes[0]!.operationId);
+      assert.deepEqual(writes[0], writes.at(-1));
+    } finally { model.close(); }
+  });
+}
+
+test('outbox backs off, stops after close and does not retry permanent storage errors', async context => {
+  context.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100 });
+  for (const reason of ['INBOX_STORAGE_FAILED', 'INBOX_STORAGE_INVALID']) {
+    const { storage } = memory();
+    let claims = 0;
+    storage.outbox.claim = async () => { claims++; throw Error(reason); };
+    const model = controller(() => ({}), storage);
+    await model.markRead(row(1));
+    context.mock.timers.tick(1000);
+    await new Promise(resolve => setImmediate(resolve));
+    context.mock.timers.tick(1999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(claims, reason === 'INBOX_STORAGE_FAILED' ? 2 : 1);
+    model.close();
+    context.mock.timers.tick(60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(claims, reason === 'INBOX_STORAGE_FAILED' ? 2 : 1);
+  }
 });

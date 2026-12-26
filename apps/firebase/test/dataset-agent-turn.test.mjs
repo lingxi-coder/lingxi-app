@@ -195,3 +195,25 @@ test('the agent route is opt-in and operates with the verified user token', asyn
   assert.equal((await enabled(new Request(path, { ...init, headers: {} }))).status, 401);
   assert.deepEqual(await (await enabled(new Request(path, init))).json(), { state: 'approval' });
 });
+
+test('stream byte budget counts only text, including across split surrogate pairs and empty events', async () => {
+  const prefix = '中'.repeat(10_920) + 'abcd';
+  for (const parts of [[prefix, '😀'], [...prefix, '\uD83D', '', '\uDE00'], [prefix, '\uD83D', '\uDE00', 'x'],
+    [prefix, '\uD83D', 'a'], [prefix, '\uD83D', 'aa'], [prefix, '\uDE00', 'ab']]) {
+    let state;
+    const turns = { async update(uid, id, change) { return state = change(state); } };
+    async function* events() {
+      for (const text of parts) {
+        yield { type: 'delta', text };
+        yield { type: 'usage' };
+        yield { type: 'reasoning', text: 'ignored' };
+      }
+      yield { type: 'done' };
+    }
+    const run = createDatasetAgentTurn({ turns, model: async () => ({ events: events() }) });
+    const result = await run('user', 'token', { action: 'start', id: randomUUID(), chat });
+    const answer = parts.join('');
+    if (Buffer.byteLength(answer) > 32768) assert.equal(result.code, 'AGENT_TURN_TOO_LARGE');
+    else assert.deepEqual([result.state, result.answer], ['done', answer]);
+  }
+});

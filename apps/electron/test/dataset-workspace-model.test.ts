@@ -156,6 +156,32 @@ test('activity reads each shard from its own cursor, follows pages, merges newes
   assert.equal(mergeEvents(first.events, first.events.map(item => ({ ...item }))).length, 3, 'a repeated event shows once');
 });
 
+test('an empty activity refresh advances cursors and retention without traversing history', async () => {
+  const event = { id: 'same', committedAt: '2026-01-01T00:00:00Z', archived: false, reference: null };
+  const history = await readActivity(async shard => ({
+    events: shard < 2 ? [event] : [], cursor: 'a', hasMore: false, state: 'current', remainingRetentionSeconds: 600,
+  }));
+  let reads = 0;
+  history.events = history.events.map(item => ({
+    ...item, get id() { reads++; return item.id; }, get committedAt() { reads++; return item.committedAt; },
+  }));
+  const refreshed = await readActivity(async (shard, after) => {
+    assert.equal(after, 'a');
+    return { events: [], cursor: 'b', hasMore: shard === 1, state: 'nearingRetention', remainingRetentionSeconds: 1 };
+  }, history, 1);
+  assert.equal(refreshed.events, history.events);
+  assert.equal(reads, 0);
+  assert.equal(refreshed.more, true);
+  assert.equal(refreshed.state, 'nearingRetention');
+  assert.ok(refreshed.cursors.every(cursor => cursor === 'b'));
+  assert.ok(history.cursors.every(cursor => cursor === 'a'));
+  const updated = await readActivity(async shard => ({
+    events: shard === 1 ? [{ ...event, archived: true }] : [], cursor: 'c', hasMore: false, state: 'current', remainingRetentionSeconds: 600,
+  }), refreshed);
+  assert.deepEqual(updated.events.map(item => [item.shard, item.archived]), [[1, true], [0, false]]);
+  assert.equal(history.events[1]?.archived, false);
+});
+
 const fence = (body: string, tag = 'json') => '```' + tag + '\n' + body + '\n```';
 const SCHEMA = { type: 'object', properties: { name: { type: 'string' } } };
 

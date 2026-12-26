@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:chil
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { MAX_BRIDGE_FRAME_BYTES } from '@lingxi/bridge-client/protocol';
 
 import type {
   AudioErrorKindDto,
@@ -18,7 +19,7 @@ import type {
 } from '@lingxi/bridge-client';
 import { MAX_BRIDGE_FRAME_BYTES } from '@lingxi/bridge-client/protocol';
 
-import type { ProviderAudioHost, ProviderAudioSession } from './providerAudioHost.js';
+import type { AudioPreview, ProviderAudioHost, ProviderAudioSession } from './providerAudioHost.js';
 import type { DiagnosticBuffer } from '../host-utils.js';
 import type { MicrophonePermissionStatus } from '../../shared/microphoneAccess.js';
 import { offlineVoiceModelById } from '../../shared/voiceModelCatalog.js';
@@ -45,6 +46,7 @@ import {
   type NativeAudioSnapshot,
 } from '../../shared/nativeAudio.js';
 import { defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../shared/audioDuration.js';
+import { AUDIO_ACCOUNT_CHECK_MS, audioAccountIssue, audioAccountMessages } from '../../shared/audioAccountIssue.js';
 import { nativeMediaOwnerKey, validateMediaDeviceRequest, validateMediaDeviceResponse } from '../../shared/nativeMedia.js';
 
 const AUDIO_HELPER_APP = 'LingXiAudioHelper.app';
@@ -145,9 +147,18 @@ interface AudioCloseBinding {
 }
 
 interface UiAudioContext {
+  agentFlow?: boolean;
   identities: Set<string>;
+  listen?: UiListenOperation;
   /** Only native Local App windows supply their own foreground check. */
   localAppForeground?: () => boolean;
+}
+
+interface UiAudioSession {
+  session?: ProviderAudioSession;
+  localSpeechOnly?: boolean;
+  flowStreamID?: string;
+  agentFlow?: boolean;
 }
 
 interface UiHostedAudioParent {
@@ -191,6 +202,7 @@ interface MediaCaptureSlot {
 }
 
 interface UiListenOperation {
+  agentFlow: boolean;
   identity?: AudioOperationIdDto;
   finishRequested: boolean;
   finishAcknowledged: boolean;
@@ -259,6 +271,10 @@ function launchPermissionHelper(appPath: string, permissions: AudioPermission[])
 
 function cloneOwner(owner: NativeAudioOwner | null): NativeAudioOwner | null {
   return owner ? { ...owner } : null;
+}
+
+function emptyHostedPreview(): AudioPreview {
+  return { providerCapabilities: [], providerCatalog: [], providerIssues: {}, quotaScopes: {}, realtimeReadiness: undefined };
 }
 
 function cloneSnapshot(snapshot: NativeAudioSnapshot): NativeAudioSnapshot {
@@ -538,7 +554,7 @@ export class NativeAudioManager {
 
   getSnapshot(): NativeAudioSnapshot {
     const session = this.opts.getAudioSessionContext?.();
-    const hosted = JSON.stringify(this.hostedSnapshot.sessionContext) === JSON.stringify(session) ? this.hostedSnapshot : {};
+    const hosted = this.hostedKey === this.hostedSnapshotKey(session) ? this.hostedSnapshot : {};
     return { ...cloneSnapshot(this.snapshot), ...structuredClone(hosted), ...(this.audioUsageLedger.length ? { usageLedger: this.getAudioUsageLedger() } : {}), ...(this.executedRoute && (!this.executedRoute.sessionId || this.executedRoute.sessionId === session?.sessionId) ? { executedRoute: { ...this.executedRoute } } : {}), activeOperationCount: this.snapshot.activeOperationCount + this.hostedOperations.size };
   }
 
@@ -580,6 +596,7 @@ export class NativeAudioManager {
     const uiParent = ui && (request.operation.type === 'listen' || request.operation.type === 'speak')
       ? { request, identities: ui.identities, providerPending: request.operation.type === 'speak', settled: false } : undefined;
     if (uiParent) this.uiHostedAudioParents.set(key, uiParent);
+    const onDispatch = () => { if (uiParent) uiParent.providerPending = true; };
     const hosted = { controller, owner: request.owner, request, done, finish: () => finishHosted(), captureExactClose: false, onExactClose, uiParent };
     this.hostedOperations.set(key, hosted);
     controller.signal.addEventListener('abort', () => this.uncertainAudioRequests.set(key, request), { once: true });
@@ -640,11 +657,23 @@ export class NativeAudioManager {
         // Leave time for the helper to flush its last PCM buffer before a provider deadline.
         const modelLimitMs = maxCaptureSeconds ? Math.max(1, maxCaptureSeconds * 1000 - 250) : Infinity;
         const captureLimitMs = Math.min(modelLimitMs, uiParent ? Infinity : 15_000);
+        let noSpeech = false;
+        const stopMonitoring = uiParent && ui?.listen?.agentFlow && frozen.conversation.mode === 'agent' && request.owner.type === 'ui'
+          ? this.monitorAgentRecording(request.owner.instance_id, finish, () => { noSpeech = true; finish(); }, captureLimitMs)
+          : undefined;
         if (Number.isFinite(captureLimitMs)) durationTimer = setTimeout(finish, captureLimitMs);
         controller.signal.addEventListener('abort', finish, { once: true });
         if (controller.signal.aborted) finish();
         try { await onAdmission?.(); await stopped; }
-        finally { clearTimeout(durationTimer); controller.signal.removeEventListener('abort', finish); if (this.captureFinishes.get(ownerKey) === finish) this.captureFinishes.delete(ownerKey); }
+        finally {
+          stopMonitoring?.();
+          clearTimeout(durationTimer);
+          controller.signal.removeEventListener('abort', finish);
+          if (this.captureFinishes.get(ownerKey) === finish) this.captureFinishes.delete(ownerKey);
+          // The helper only knows the child recording. A late click or UI
+          // deadline must not send finish_listening for the hosted parent.
+          if (uiParent && ui?.listen) ui.listen.finishAcknowledged = true;
+        }
         if (controller.signal.aborted) {
           // An owner teardown already owns the capture's exact close. Calling
           // it recursively would race that close and kill the shared helper.
@@ -656,6 +685,7 @@ export class NativeAudioManager {
         }
         const recording = await device({ type: 'stop_recording', handle: started.handle });
         if (operation.type === 'capture' || recording.type !== 'recording') return recording;
+        if (noSpeech) return failedAudio('no_speech', 'no speech was detected within the listening time limit');
         if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
         if (controller.signal.aborted) return failedAudio('cancelled', 'the audio operation was cancelled');
         if (uiParent) uiParent.providerPending = true;
@@ -926,8 +956,33 @@ export class NativeAudioManager {
         return { type: 'snapshot', snapshot: this.getSnapshot() };
       }
     }
-    if (command.type === 'get_snapshot' && !this.helperPath) {
-      return { type: 'snapshot', snapshot: { ...this.getSnapshot(), ...previewHosted } };
+    const preview = new AbortController();
+    this.previews.set(preview, { sender, editor: !!onPreview });
+    try {
+      return await this.runCommand(command, onPreview, preview);
+    } finally {
+      this.previews.delete(preview);
+    }
+  }
+
+  private async runCommand(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioSnapshot) => void,
+    preview?: AbortController): Promise<NativeAudioResponse> {
+    const snapshotKey = command.type === 'get_snapshot' ? this.hostedSnapshotKey(this.opts.getAudioSessionContext?.()) : undefined;
+    const stale = () => preview?.signal.aborted || (snapshotKey !== undefined
+      && snapshotKey !== this.hostedSnapshotKey(this.opts.getAudioSessionContext?.()));
+    const staleResponse = (): NativeAudioResponse => preview
+      ? { type: 'error', error: { code: 'cancelled', message: 'Audio preview superseded' }, snapshot: defaultNativeAudioSnapshot() }
+      : { type: 'snapshot', snapshot: this.getSnapshot() };
+    // Missing or failed draft probes must not inherit the saved account's
+    // quota, models or realtime state via getSnapshot().
+    let previewHosted = preview ? emptyHostedPreview() : undefined;
+    if (command.type === 'get_snapshot') {
+      try {
+        const hosted = await this.refreshHostedSnapshot(command.configuration, onPreview, preview);
+        if (command.configuration) previewHosted = { ...previewHosted, ...hosted };
+      } catch { /* Native readiness is still available without a cloud catalog. */ }
+      if (stale()) return staleResponse();
+      if (!this.helperPath) return { type: 'snapshot', snapshot: { ...this.getSnapshot(), ...previewHosted } };
     }
     const modelId = commandModelId(command);
     if (modelId && !offlineVoiceModelById(modelId)) {
@@ -936,6 +991,7 @@ export class NativeAudioManager {
     if (!this.helperPath) return this.unavailableResponse();
     try {
       await this.ensureHelper();
+      if (stale()) return staleResponse();
       if (command.type === 'request_authorization' && this.opts.isPackaged) {
         const snapshot = await this.resolvePackagedPermissions(command.permissions);
         return { type: 'authorization', snapshot };
@@ -951,14 +1007,21 @@ export class NativeAudioManager {
         helperCommand = { type: 'get_snapshot', ...(configuration ? { configuration } : {}) };
       }
       const response = await this.sendHelperEnvelope({ id: randomUUID(), kind: 'command', command: helperCommand }, null);
+      if (stale()) return staleResponse();
+      // Draft responses belong to the requesting UI, including native readiness.
+      if (previewHosted && response.type === 'snapshot') {
+        return { ...response, snapshot: { ...this.getSnapshot(), ...response.snapshot, ...previewHosted } };
+      }
       const normalized = this.normalizeCommandResponse(response);
       if (this.helper && normalized.type !== 'error' && normalized.snapshot.capabilities) {
         this.capabilitiesHelper = this.helper;
       }
       return previewHosted ? { ...normalized, snapshot: { ...normalized.snapshot, ...previewHosted } } : normalized;
     } catch (error) {
+      if (stale()) return staleResponse();
       this.opts.diagnostics.add('error', 'host', `native audio request failed: ${String(error)}`);
-      return this.errorResponse('native-error', error instanceof Error ? error.message : String(error));
+      const response = this.errorResponse('native-error', error instanceof Error ? error.message : String(error));
+      return previewHosted ? { ...response, snapshot: { ...response.snapshot, ...previewHosted } } : response;
     }
   }
 
@@ -1218,7 +1281,9 @@ export class NativeAudioManager {
         const controller = new AbortController();
         const preparing = this.preparingAudioIdentities.get(identityKey);
         if (preparing) preparing.probe = controller;
-        const timer = setTimeout(() => controller.abort(), Math.min(remainingBudget() ?? REQUEST_TIMEOUT_MS, 120_000));
+        const agentProbe = ui?.agentFlow === true;
+        const limit = agentProbe ? AUDIO_ACCOUNT_CHECK_MS : 120_000;
+        const timer = setTimeout(() => controller.abort(), Math.min(remainingBudget() ?? REQUEST_TIMEOUT_MS, limit));
         const probeConfiguration = { ...earlyConfiguration,
           ...('language' in operation && operation.language ? { language: operation.language } : {}),
           ...('rate' in operation && operation.rate != null ? { rate: operation.rate } : {}) };
@@ -1228,7 +1293,13 @@ export class NativeAudioManager {
             this.audioSuspending || shouldContinue?.() === false || ownerCleanupUncertain()) {
           return failedWithoutResource('cancelled', 'audio was cancelled before provider admission');
         }
+        const issue = audioAccountIssue(probe?.reason ?? (failure instanceof Error ? failure.message : failure));
+        if (agentProbe && (controller.signal.aborted || issue === 'check_timeout')) {
+          return failedWithoutResource('timeout', audioAccountMessages.check_timeout);
+        }
         if (controller.signal.aborted || remainingBudget() === 0) return timeoutResult();
+        // Do not silently route around an exhausted account during an Agent conversation.
+        if (agentProbe && issue === 'quota_exhausted') return failedWithoutResource('unavailable', audioAccountMessages[issue]);
         if (probe) {
           if (audioKind === 'speech') earlyConfiguration.speech.voice = null;
           const route = resolveNativeAudioRoute(earlyConfiguration, {
@@ -1636,7 +1707,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision?: number,
     configurationOverride?: unknown,
-    capturedSession?: { session?: ProviderAudioSession; localSpeechOnly?: boolean; flowStreamID?: string },
+    capturedSession?: UiAudioSession,
     releaseOwner?: () => void,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const identities = new Set<string>();
@@ -1655,7 +1726,7 @@ export class NativeAudioManager {
     instanceId: string,
     requestedConfigurationRevision: number | undefined,
     configurationOverride: unknown,
-    capturedSession: { session?: ProviderAudioSession; localSpeechOnly?: boolean; flowStreamID?: string } | undefined,
+    capturedSession: UiAudioSession | undefined,
     ui: UiAudioContext,
   ): Promise<{ snapshot: NativeAudioSnapshot; result: AudioOperationResultDto }> {
     const operation: AudioOperationDto = validateNativeAudioOperation(value);
@@ -1670,7 +1741,7 @@ export class NativeAudioManager {
     uiOperations.add(cancellation);
     let durationTimer: NodeJS.Timeout | undefined;
     const listenOperation: UiListenOperation | undefined = operation.type === 'listen'
-      ? { finishRequested: false, finishAcknowledged: false, admitted: false }
+      ? { agentFlow: capturedSession?.agentFlow === true, finishRequested: false, finishAcknowledged: false, admitted: false }
       : undefined;
     if (listenOperation) {
       const listenOperations = this.uiListenOperations.get(instanceId) ?? [];
@@ -1783,7 +1854,8 @@ export class NativeAudioManager {
             this.opts.diagnostics.add('warn', 'host', `UI listen finish request failed: ${String(error)}`);
           });
         }
-      } : undefined, () => !cancellation.cancelled && (ui.localAppForeground?.() ?? true), undefined, undefined, undefined, undefined, capturedSession, ui);
+      } : undefined, () => !cancellation.cancelled && (ui.localAppForeground?.() ?? true), undefined, undefined, undefined, undefined,
+      capturedSession, { ...ui, listen: listenOperation, agentFlow: capturedSession?.agentFlow });
       return { snapshot: this.getSnapshot(), result };
     } finally {
       clearTimeout(durationTimer);

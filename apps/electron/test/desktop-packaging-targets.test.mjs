@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   DESKTOP_TARGETS,
+  assertPortableBinaryArchitecture,
   desktopArtifactPaths,
   desktopTarget,
   macBinaryArchitecture,
@@ -117,4 +118,29 @@ test('native Mac checks match the lipo slice without changing the Electron targe
   assert.equal(intel.arch, 'x64');
   assert.equal(macBinaryArchitecture(desktopTarget('darwin', 'arm64').arch), 'arm64');
   assert.throws(() => macBinaryArchitecture('ia32'), /unsupported macOS architecture/);
+});
+
+test('portable architecture checks read ELF and offset PE headers and reject short files', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'architecture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'binary');
+  const check = (platform, arch) => assertPortableBinaryArchitecture(path, { platform, arch }, 'binary');
+  const elf = Buffer.alloc(20);
+  elf.writeUInt32BE(0x7f454c46);
+  elf.writeUInt16LE(0xb7, 18);
+  writeFileSync(path, elf);
+  check('linux', 'arm64');
+  assert.throws(() => check('linux', 'x64'), /linux-x64/);
+  writeFileSync(path, elf.subarray(0, 19));
+  assert.throws(() => check('linux', 'arm64'), /ELF/);
+  const pe = Buffer.alloc(518);
+  pe.write('MZ');
+  pe.writeUInt32LE(512, 0x3c);
+  pe.write('PE', 512);
+  pe.writeUInt16LE(0x8664, 516);
+  writeFileSync(path, pe);
+  check('win32', 'x64');
+  assert.throws(() => check('win32', 'arm64'), /win32-arm64/);
+  writeFileSync(path, pe.subarray(0, 517));
+  assert.throws(() => check('win32', 'x64'), /invalid PE header/);
 });

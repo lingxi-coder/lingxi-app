@@ -6,6 +6,38 @@ import org.junit.Test
 import java.nio.file.Files
 
 class TeamMessageProjectionTest {
+    @Test fun messageCopiesRecomputeCreationTime() {
+        val first = TeamMessage("m", 1L, "u", "user", "Hello", 1L, "c", false, null, null, createdAt = "1970-01-01T00:00:00Z")
+        assertEquals(0L, first.createdAtMs)
+        assertEquals(1000L, first.copy(createdAt = "1970-01-01T00:00:01Z").createdAtMs)
+        assertNull(first.copy(createdAt = null).createdAtMs)
+        assertNull(first.copy(createdAt = "bad").createdAtMs)
+    }
+
+    @Test fun oneUnreadableJournalDoesNotStarveTheOtherScopes() {
+        val directory = Files.createTempDirectory("lingxi-scan-").toFile()
+        try {
+            val storage = TeamCommandStorage(directory)
+            val reader = TeamCommandStorage(directory)
+            val before = reader.revision
+            for (id in listOf("a", "b", "c")) {
+                storage.update("owner", id, 1) { it.copy(outbox = listOf(JSONObject().put("changeId", id))) }
+            }
+            assertTrue(reader.revision > before)
+            val broken = directory.listFiles()!!.single { JSONObject(it.readText()).getString("teamId") == "b" }
+            val content = broken.readText()
+            assertTrue(broken.delete() && broken.mkdir())
+            val first = reader.scanPending("owner")
+            assertEquals(setOf("a", "c"), first.pending.map { it.teamId }.toSet())
+            assertEquals(listOf(broken), first.failed)
+            assertTrue(broken.delete())
+            broken.writeText(content)
+            assertTrue(reader.scanPending("other", first.failed).pending.isEmpty())
+            assertEquals(listOf("b"), reader.scanPending("owner", first.failed).pending.map { it.teamId })
+            assertNull(TeamCommandStorage(broken).scanPending("owner").failed)
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun botBadgeKeepsManualReminderAndNewerDirectoryRange() {
         val chat = TeamMessageConversation("observed", "bot_dm", "Bot", listOf("user:other", "shared_bot:bot"), 31, 40, 31)
         val read = TeamDirectoryRead.parse(JSONObject().put("shard", "1").put("lastReadSeq", 0)

@@ -248,15 +248,17 @@ struct PluginsPage: View {
         }
         .task(id: repository.catalogs["plugin"]) {
             let catalog = catalog
-            vendors = await Task.detached {
+            let loaded = await Task.detached {
                 var vendors: [String: String] = [:]
+                var lookup = PluginDetailsReader.VendorLookup()
                 for plugin in catalog.installed {
-                    vendors[plugin.id] = PluginDetailsReader.vendor(
+                    vendors[plugin.id] = lookup.vendor(
                         pluginDir: URL(filePath: plugin.path), marketplaceDir: marketplaceDir(catalog, plugin)
                     )
                 }
                 return vendors
             }.value
+            if !Task.isCancelled { vendors = loaded }
         }
         .pluginConfirmation($confirmation)
         .alert(String(localized: "plugins_marketplace_add"), isPresented: $addingMarketplace) {

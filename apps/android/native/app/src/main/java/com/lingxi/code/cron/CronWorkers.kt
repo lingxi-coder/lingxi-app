@@ -26,6 +26,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 internal object CronWorkKeys {
     const val SCHEDULED_AT_MS = "scheduled_at_ms"
@@ -42,6 +44,8 @@ internal object CronWorkNames {
     const val RECONCILE = "cron-reconcile"
     const val SERIAL_EXECUTION = "cron-global-serial-execution"
     const val TAG_EXECUTION = "cron-execution"
+
+    fun execution(runId: String) = "cron-run-$runId"
 
     fun busyRetry(runId: String, attempt: Int): String = "cron-busy-$runId-$attempt"
 
@@ -103,6 +107,34 @@ internal object CronWorkScheduler {
         )
     }
 
+    // A Queued run with no attempt is itself the durable outbox entry. WorkManager
+    // persists the run tag with the request, including when our process dies before
+    // the enqueue result returns. Busy wakes have their own durable handoff.
+    private val handoff = Mutex()
+
+    suspend fun submitQueued(context: Context, history: CronRunHistoryStore) = withContext(Dispatchers.IO) {
+        handoff.withLock {
+            submitQueuedCronRuns(history, activeTags = {
+                WorkManager.getInstance(context.applicationContext)
+                    .getWorkInfosByTag(CronWorkNames.TAG_EXECUTION).get()
+                    .filterNot { it.state.isFinished }.flatMapTo(HashSet()) { it.tags }
+            }) { missing ->
+                enqueueExecutionChain(context, missing)?.result?.get()
+            }
+        }
+    }
+
+    suspend fun enqueueRecheck(context: Context) = withContext(Dispatchers.IO) {
+        val work = OneTimeWorkRequestBuilder<CronDispatchWorker>()
+            .setInitialDelay(30, TimeUnit.SECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .setInputData(Data.Builder().putString(CronWorkKeys.REASON, "recheck").build())
+            .build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+            "cron-scan-recheck", ExistingWorkPolicy.KEEP, work,
+        ).result.get()
+    }
+
     fun enqueueExecutionChain(context: Context, records: List<CronRunRecord>): Operation? {
         if (records.isEmpty()) return null
         val requests = records.map(::executionRequest)
@@ -153,6 +185,7 @@ internal object CronWorkScheduler {
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(CronWorkNames.TAG_EXECUTION)
+            .addTag(CronWorkNames.execution(record.runId))
             .addTag(
                 CronWorkNames.occurrence(
                     record.scopeId,
@@ -161,6 +194,26 @@ internal object CronWorkScheduler {
                 ),
             )
             .build()
+}
+
+internal suspend fun submitQueuedCronRuns(
+    history: CronRunHistoryStore,
+    activeTags: suspend () -> Set<String>,
+    submit: suspend (List<CronRunRecord>) -> Unit,
+) {
+    fun pending(run: CronRunRecord) = run.status == CronRunStatus.Queued && run.attempt == 0 && run.startedAtMs == null
+    val queued = history.records().filter(::pending)
+    if (queued.isEmpty()) return
+    val tags = activeTags()
+    val missing = queued.filterNot {
+        CronWorkNames.execution(it.runId) in tags ||
+            CronWorkNames.occurrence(it.scopeId, it.taskId, it.scheduledAtMs) in tags
+    }
+    if (missing.isEmpty()) return
+    // A worker can finish or the user can pause/delete a task during the query.
+    val current = history.records().filter(::pending).mapTo(HashSet()) { it.runId }
+    val ready = missing.filter { it.runId in current }.sortedBy { it.scheduledAtMs }
+    if (ready.isNotEmpty()) submit(ready)
 }
 
 /** Durable busy retry wakes never wait at the front of the execution chain. */
@@ -210,8 +263,7 @@ class CronDispatchWorker(
         val now = System.currentTimeMillis()
         return try {
             val due = repository.loadDueOccurrences(now)
-                .sortedBy(ScopedCronOccurrence::scheduledAtMs)
-            val claimed = due.mapNotNull { occurrence ->
+            due.rows.sortedBy(ScopedCronOccurrence::scheduledAtMs).forEach { occurrence ->
                 repository.historyStore.enqueue(
                     scope = occurrence.scope,
                     taskId = occurrence.task.id,
@@ -220,11 +272,10 @@ class CronDispatchWorker(
                     triggeredAtMs = now,
                 )
             }
-            CronWorkScheduler.enqueueExecutionChain(applicationContext, claimed)
-            CronCoordinator(applicationContext, repository).reconcile(
-                inputData.getString(CronWorkKeys.REASON) ?: "dispatch",
+            val incomplete = CronCoordinator(applicationContext, repository).reconcile(
+                inputData.getString(CronWorkKeys.REASON) ?: "dispatch", due.failed,
             )
-            Result.success()
+            if (incomplete) Result.retry() else Result.success()
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Throwable) {
@@ -318,7 +369,8 @@ class CronExecutionWorker internal constructor(
             }
             val automation = CronAutomation.from(task)
             history.attachExecution(id, model = automation.model, notificationPolicy = automation.notificationPolicy)
-            history.markRunning(id, maxOf(existing.attempt, runAttemptCount) + 1)
+            if (history.markRunning(id, maxOf(existing.attempt, runAttemptCount) + 1)?.status != CronRunStatus.Running)
+                return Result.success()
         } catch (cancel: CancellationException) {
             // No model invocation has started: retain the queued occurrence.
             throw cancel

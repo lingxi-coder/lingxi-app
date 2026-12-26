@@ -1,0 +1,3 @@
+<resources>
+    <string name="project_sync_review_backup">外部文件夹中保留了备份“%1$s”，但原文件缺失。请先在文件管理器中核对备份，恢复原文件或移走备份后再导出。</string>
+</resources>

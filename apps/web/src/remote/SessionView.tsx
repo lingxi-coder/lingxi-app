@@ -217,7 +217,7 @@ export function SessionView({ locale, client, sessionId, hostId, connection, dev
                 </button>
               ) : null}
               {!approval && empty ? <div className="rc-welcome"><h2>{t(locale, 'emptyConversation')}</h2></div> : null}
-              {!approval && !empty ? <TranscriptView locale={locale} transcript={state.transcript} running={running} deviceName={deviceName} fetchImage={fetchImage} /> : null}
+              {!approval && !empty ? <TranscriptView key={sessionId} viewport={scroller} following={stickToBottom} locale={locale} transcript={state.transcript} running={running} deviceName={deviceName} fetchImage={fetchImage} /> : null}
               {state.outgoing.map((prompt) => (
                 <div key={prompt.id} className="rc-user">
                   <div className={`rc-bubble rc-outgoing${prompt.status === 'failed' ? ' rc-failed' : ''}`}>

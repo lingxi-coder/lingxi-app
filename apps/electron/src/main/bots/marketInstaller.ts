@@ -19,6 +19,7 @@ import {
 import type { BotCreateInput, BotRecord, BotStore } from './store.js';
 
 export interface BotInstallOptions {
+  commitCreation?(commit: () => BotRecord): Promise<BotRecord>;
   createBot(
     input: BotCreateInput,
     origin: BotMarketOrigin,
@@ -245,7 +246,7 @@ export class BotMarketInstaller {
         stage: 'downloading',
       }),
     );
-    const { content, skills } = await downloadBotRelease(api, checked, directory);
+    const { content, skills } = await downloadBotRelease(api, checked);
     const reserved = await claim(digest);
     checkAccount();
     if (reserved?.status === 'installed') return installedInstance(reserved.instanceId);
@@ -268,38 +269,44 @@ export class BotMarketInstaller {
     // Different handoff receipts can verify the same persisted install identity in parallel.
     // Recheck after the last await, then keep lookup + creation synchronous. Each caller
     // still completes its own receipt below, including when another caller created the Bot.
-    const committed = store.findMarketInstall(selection);
-    if (committed && committed.marketOrigin?.digest !== digest) throw new Error('Bot release digest changed');
-    const record =
-      committed ??
-      this.options.createBot(
-        {
-          name: manifest.name,
-          description: installedDescription(manifest.version),
-          persona: content.get(manifest.entry)!,
-        },
-        origin,
-        (draft) => {
-          for (const skill of skills) {
-            const dir = join(
-              store.homeDir(draft.bot_id),
-              'skills',
-              skill.name,
+    const commit = () => {
+      checkAccount();
+      const committed = store.findMarketInstall(selection);
+      if (committed && committed.marketOrigin?.digest !== digest) throw new Error('Bot release digest changed');
+      const record =
+        committed ??
+        this.options.createBot(
+          {
+            name: manifest.name,
+            description: installedDescription(manifest.version),
+            persona: content.get(manifest.entry)!,
+          },
+          origin,
+          (draft) => {
+            for (const skill of skills) {
+              const dir = join(
+                store.homeDir(draft.bot_id),
+                'skills',
+                skill.name,
+              );
+              mkdirSync(dir, { recursive: true, mode: 0o700 });
+              writeFileSync(join(dir, 'SKILL.md'), skill.text, {
+                flag: 'wx',
+                mode: 0o600,
+              });
+            }
+            writeFileSync(
+              join(store.botDir(draft.bot_id), 'market-package.json'),
+              canonical(manifest),
+              { flag: 'wx', mode: 0o600 },
             );
-            mkdirSync(dir, { recursive: true, mode: 0o700 });
-            writeFileSync(join(dir, 'SKILL.md'), skill.text, {
-              flag: 'wx',
-              mode: 0o600,
-            });
-          }
-          writeFileSync(
-            join(store.botDir(draft.bot_id), 'market-package.json'),
-            canonical(manifest),
-            { flag: 'wx', mode: 0o600 },
-          );
-        },
-      );
-    if (!committed) this.options.changed();
+          },
+        );
+      if (!committed) this.options.changed();
+      return record;
+    };
+    const record = this.options.commitCreation ? await this.options.commitCreation(commit) : commit();
+    checkAccount();
     await durableWrite(
       intentPath,
       JSON.stringify({

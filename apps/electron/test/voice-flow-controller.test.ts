@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   DEFAULT_VOICE_FLOW_STATE,
+  voiceFlowDetail,
   VoiceFlowController,
   type VoiceFlowAudio,
   type VoiceFlowTrackedSpeechEvent,
@@ -413,6 +414,8 @@ test('repeated Flow retry during an active listen does not start a competing cap
   const start = controller.start();
   await controller.retry();
   assert.deepEqual(audio.operations.map(({ operation }) => operation.type), ['listen']);
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   listen.resolve({ type: 'failed', error: { kind: 'cancelled', message: 'test complete' } });
   await start;
@@ -434,6 +437,8 @@ test('ending Flow listening waits for and sends the finalized in-flight transcri
 
   const start = controller.start();
   await flush();
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   await controller.orb();
 
@@ -446,6 +451,28 @@ test('ending Flow listening waits for and sends the finalized in-flight transcri
   await start;
   assert.deepEqual(bridge.sent.map((entry) => entry.text), ['请总结刚才的讨论']);
   assert.equal(controller.getState().phase, 'thinking');
+  controller.dispose();
+});
+
+test('after automatic capture stops, Flow shows recognition then a quota error without sending or relistening', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  const listen = deferred<AudioOperationResultDto>();
+  audio.queue(listen.promise);
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+  const start = controller.start();
+  controller.noteCaptureStarted();
+  controller.noteCaptureEnded();
+  controller.noteCaptureStarted();
+  await controller.orb();
+  assert.equal(controller.getState().phase, 'recognizing');
+  assert.equal(audio.finishRequests.length, 0);
+  listen.resolve({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } });
+  await start;
+  timers.advance(30_000);
+  assert.equal(controller.getState().phase, 'failed');
+  assert.equal(voiceFlowDetail(controller.getState()), 'Out of audio credits. Switch accounts.');
+  assert.deepEqual(bridge.sent, []);
+  assert.equal(audio.operations.length, 1);
   controller.dispose();
 });
 
@@ -466,6 +493,7 @@ test('a stale finish-listen response cannot revive Flow after stop', async () =>
 
   const start = controller.start();
   await flush();
+  controller.noteCaptureStarted();
   const finishTap = controller.orb();
   await flush();
   assert.deepEqual(audio.finishRequests, [1]);
@@ -643,6 +671,8 @@ test('a delayed stop cannot pause a restarted Flow or discard its result', async
   const newStart = controller.start();
   cancellation.resolve();
   await stopped;
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   previous.resolve({ type: 'failed', error: { kind: 'cancelled', message: 'stopped' } });
   current.resolve({ type: 'transcript', text: 'new question' });
@@ -870,4 +900,76 @@ test('Flow sends one completed reply to provider speech and pins the decision th
     assert.equal(spoken[0]?.text, text + '最后一句。');
     controller.dispose();
   }
+});
+
+test('repeated deltas for the same turn publish only one turn ID', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge();
+  audio.queue({ type: 'transcript', text: 'hello' });
+  let updates = 0;
+  const controller = new VoiceFlowController({ audio, bridge, timers: new FakeTimers(),
+    getPreferences: () => preferences(3), onStateChange: () => { updates++; } });
+  await controller.start();
+  const before = updates;
+  for (let i = 0; i < 100; i++) bridge.emit(bridge.sent[0]!.token, { type: 'delta', turnId: 9, text: 'x' });
+  assert.equal(updates - before, 1);
+  assert.equal(controller.getState().activeTurnId, 9);
+  controller.dispose();
+});
+
+test('a quota marker stops Flow immediately without giving up the pending turn owner', async () => {
+  for (const terminal of [true, false]) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: 'question' });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'quota_exhausted', text: '' });
+    assert.equal(controller.getState().phase, 'paused');
+    assert.match(voiceFlowDetail(controller.getState()), /credits/i);
+    if (terminal) bridge.emit(token, { type: 'completion', terminal: 'quota_exhausted', text: '' });
+    timers.advance(5000); await flush();
+    assert.equal(audio.operations.length, 1);
+    await controller.stop();
+    assert.equal(bridge.cancelCalls.length, terminal ? 0 : 1);
+    controller.dispose();
+  }
+});
+
+test('a silent or empty interruption waits for the original reply without reopening or cancelling', async () => {
+  for (const empty of [{ type: 'transcript', text: '' },
+    { type: 'failed', error: { kind: 'no_speech', message: 'quiet' } }] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: 'first' }, empty, { type: 'playback_completed', duration_ms: 100 });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'started', text: '', turnId: 21 });
+    await controller.orb(); await flush();
+    timers.advance(5000); await flush();
+    assert.equal(controller.getState().phase, 'thinking');
+    assert.deepEqual(bridge.cancelCalls, []);
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'listen']);
+    bridge.emit(token, { type: 'message', text: 'Original answer.' });
+    await flush();
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'listen', 'speak']);
+    controller.dispose();
+  }
+});
+
+test('a terminal API failure pauses before turn_ended and ignores late deltas', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  audio.queue({ type: 'transcript', text: 'question' });
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+  await controller.start();
+  const token = bridge.sent[0]!.token;
+  bridge.emit(token, { type: 'api_error', text: '' });
+  assert.equal(controller.getState().phase, 'paused');
+  bridge.emit(token, { type: 'delta', text: 'untrusted' });
+  bridge.emit(token, { type: 'completion', terminal: 'api_error', text: '' });
+  timers.advance(5000); await flush();
+  assert.equal(audio.operations.length, 1);
+  assert.equal(controller.getState().phase, 'paused');
+  await controller.stop();
+  assert.equal(bridge.cancelCalls.length, 0);
+  controller.dispose();
 });

@@ -1,6 +1,13 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Swift String equality folds canonical equivalents, which can change
+/// source offsets even when the visible glyphs have not changed.
+struct DraftDisplayText: Equatable {
+    let text: String
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text.utf16.elementsEqual(rhs.text.utf16) }
+}
+
 enum VoiceHoldGesturePolicy {
     static let upwardCancelThreshold: CGFloat = -72
 
@@ -316,8 +323,8 @@ struct Composer: View {
                     historyMessages: historyMessages
                 )
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .onChange(of: Array(draft.utf16)) { _, newDisplayCodeUnits in
-                        updateDraftSourceCodeUnits(forDisplayCodeUnits: newDisplayCodeUnits)
+                    .onChange(of: DraftDisplayText(text: draft)) { _, display in
+                        updateDraftSourceCodeUnits(for: display.text)
                         onDismissCommandResult()
                         if dismissedSlashDraft != draft {
                             dismissedSlashDraft = nil
@@ -840,9 +847,10 @@ struct Composer: View {
         inputFocused = true
     }
 
-    private func updateDraftSourceCodeUnits(forDisplayCodeUnits newDisplayCodeUnits: [UInt16]) {
+    private func updateDraftSourceCodeUnits(for display: String) {
         guard let sourceCodeUnits = draftSourceCodeUnits,
               let previousDisplayCodeUnits = draftSourceDisplayCodeUnits else { return }
+        let newDisplayCodeUnits = Array(display.utf16)
         // An external edit (for example, a completed voice capture) may have
         // updated the source and display together before this observer runs.
         if PromptSuggestionDraftSource.displayCodeUnits(for: sourceCodeUnits) == newDisplayCodeUnits {
@@ -1300,19 +1308,21 @@ struct NativeVoiceTarget: Equatable {
     let revision: UInt64
     var workspaceId: String? = nil
     var question: String? = nil
+    var accountScope: String? = nil
 
     @MainActor static var current: NativeVoiceTarget? {
         let store = AudioConfigurationStore.shared
         let pref = store.configuration.conversation
         let service = IOSAudioProviderService.shared
         guard pref.mode == "realtime", ["turn_based", "interruptible"].contains(pref.interaction),
-              let cap = service.realtimeCapability, cap.supported, cap.readiness == "ready",
+              let cap = service.realtimeCapability, cap.supported, cap.readiness == "ready", cap.accountIssue == nil,
               let profile = service.profileID(for: pref.cloud),
               let model = pref.cloud.modelId ?? cap.modelID,
               cap.models.contains(model),
               pref.voice.map({ $0.modelId == model && $0.profileId == profile }) ?? true
         else { return nil }
-        return Self(profile: profile, model: model, voice: pref.voice?.id, revision: store.revision, workspaceId: pref.cloud.workspaceId)
+        return Self(profile: profile, model: model, voice: pref.voice?.id, revision: store.revision, workspaceId: pref.cloud.workspaceId,
+                    accountScope: profile.hasPrefix("account.") ? cap.accountScope : nil)
     }
 
     static func input(_ wave: Data, rate: Int) throws -> Data {

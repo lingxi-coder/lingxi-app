@@ -47,7 +47,20 @@ struct ModelPickerSheet: View {
     @State private var selectedDetails: ModelRuntimeDetails?
 
     var body: some View {
-        NavigationStack {
+        let projected = usesLocalAccountCatalog ? ProviderAccountRepository.shared.snapshot.modelAvailability.map {
+            "\($0.executionBindingId)/\($0.modelId)"
+        } : []
+        let references = Self.modelReferences(available: availableModels, projected: projected,
+                                               usesLocalAccountCatalog: usesLocalAccountCatalog, localFilter: { $0 })
+        let projection = usesLocalAccountCatalog ? repository.pickerModels(references)
+            : (visible: references, eligible: Set(references))
+        let visibleModels = projection.visible
+        let matches = ModelDisplay.filter(visibleModels, matching: query, detailsByReference: detailsByReference)
+        let surviving = Set(matches)
+        let recentMatches = recentModels.filter { surviving.contains($0) }
+        let sections = ModelDisplay.pickerSections(for: matches, detailsByReference: detailsByReference,
+                                                    eligibleReferences: projection.eligible.intersection(surviving))
+        return NavigationStack {
             List {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Section {
@@ -171,30 +184,11 @@ struct ModelPickerSheet: View {
             || (reasoningModelId != nil && reasoningModelId != activeModelId)
     }
 
-    /// The references surviving the search box, in engine order.
-    private var visibleModels: [String] {
-        let projected = usesLocalAccountCatalog ? ProviderAccountRepository.shared.snapshot.modelAvailability.map {
-            "\($0.executionBindingId)/\($0.modelId)"
-        } : []
-        return Self.modelReferences(available: availableModels, projected: projected,
-                                    usesLocalAccountCatalog: usesLocalAccountCatalog,
-                                    localFilter: repository.visibleModelReferences)
-    }
-
     static func modelReferences(available: [String], projected: [String], usesLocalAccountCatalog: Bool,
                                 localFilter: ([String]) -> [String]) -> [String] {
         var seen = Set<String>()
         let references = (available + (usesLocalAccountCatalog ? projected : [])).filter { seen.insert($0).inserted }
         return usesLocalAccountCatalog ? localFilter(references) : references
-    }
-
-    /// The references surviving the search box, in engine order.
-    private var matches: [String] {
-        ModelDisplay.filter(
-            visibleModels,
-            matching: query,
-            detailsByReference: detailsByReference
-        )
     }
 
     static func emptyStateKey(
@@ -206,24 +200,6 @@ struct ModelPickerSheet: View {
         return query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && visibleModels.isEmpty
             ? "composer_no_visible_models"
             : "composer_no_matching_models"
-    }
-
-    /// Provider sections built from the surviving references — filter first,
-    /// then group, so a provider whose models all filter out disappears with
-    /// them (same order of operations as the Android picker).
-    private var sections: [ModelProviderSection] {
-        let accounts = ProviderAccountRepository.shared
-        return ModelDisplay.pickerSections(for: matches, detailsByReference: detailsByReference,
-            eligibleReferences: Set(matches.filter { !usesLocalAccountCatalog || accounts.modelIsAvailable(reference: $0) }))
-    }
-
-    /// Recently-picked references that also survive the search, in recency
-    /// order. These deliberately ALSO appear under their own provider below:
-    /// hiding them there would make provider sections shuffle as the recents
-    /// change, which is more disorienting than one repeated row.
-    private var recentMatches: [String] {
-        let surviving = Set(matches)
-        return recentModels.filter { surviving.contains($0) }
     }
 
     /// One selectable row.

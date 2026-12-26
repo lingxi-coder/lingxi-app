@@ -27,6 +27,7 @@ export function accountError(error: unknown): string {
   const code = error instanceof Error ? error.message.split(' : ')[0] : '';
   const messages: Record<string, string> = {
     ACCOUNT_STORAGE_WRITE_FAILED: '无法保存登录状态，请检查系统安全存储后重试。',
+    ACCOUNT_STORAGE_DELETE_FAILED: '无法清除登录状态，请检查系统安全存储后重试退出。',
     INVALID_LOGIN_CREDENTIALS: '邮箱或密码不正确。', EMAIL_NOT_FOUND: '邮箱或密码不正确。', INVALID_PASSWORD: '邮箱或密码不正确。',
     EMAIL_EXISTS: '此邮箱已注册，请登录或重置密码。', WEAK_PASSWORD: '密码强度不足，请使用更长的密码。',
     TOO_MANY_ATTEMPTS_TRY_LATER: '尝试次数过多，请稍后重试。', USER_DISABLED: '此账号已停用。',
@@ -57,6 +58,7 @@ export class AccountService {
   private retryDelay = 1_000;
   private disposed = false;
   private tokenRequest?: Promise<string>;
+  private sessionWrites = Promise.resolve();
   private authenticationEpoch = 0;
   private credentialRevision = 0;
   /** When the credentials were last entered in this process; restored and refreshed sessions do not count. */
@@ -143,41 +145,47 @@ export class AccountService {
   private async request<T>(method: string, body: unknown): Promise<T> {
     return this.post<T>(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${encodeURIComponent(this.config.apiKey)}`, JSON.stringify(body), 'application/json');
   }
-  private async post<T>(url: string, body: string, contentType: string): Promise<T> {
-    const response = await this.fetcher(url, { method: 'POST', headers: { 'Content-Type': contentType }, body, signal: AbortSignal.timeout(30_000) });
+  private async post<T>(url: string, body: string, contentType: string, cancel?: AbortSignal): Promise<T> {
+    const deadline = AbortSignal.timeout(30_000);
+    const signal = cancel ? AbortSignal.any([cancel, deadline]) : deadline;
+    const response = await this.fetcher(url, { method: 'POST', headers: { 'Content-Type': contentType }, body, signal });
     const value = await response.json() as { error?: { message?: string } };
     if (!response.ok) throw new Error(value.error?.message ?? 'AUTH_REQUEST_FAILED');
     return value as T;
   }
-  private async save(): Promise<void> {
-    if (this.session) await this.store.write(JSON.stringify(this.session));
-    else if (this.sessionExpired) await this.store.write(JSON.stringify({ projectId: this.config.projectId, sessionExpired: true }));
-    else await this.store.remove();
+  /** One credential record, one writer. Return each failure to its caller without blocking a retry. */
+  private mutateSession(change: () => Promise<void>): Promise<void> {
+    const result = this.sessionWrites.then(change);
+    this.sessionWrites = result.catch(() => undefined);
+    return result;
   }
   private async invalidateSession(error: unknown, session: Session | null): Promise<void> {
     if (!session || this.session !== session || !(error instanceof Error)
       || !['INVALID_REFRESH_TOKEN', 'INVALID_ID_TOKEN', 'TOKEN_EXPIRED', 'USER_DISABLED', 'USER_NOT_FOUND'].includes(error.message.split(' : ')[0])) return;
-    this.session = null;
-    this.authenticationEpoch++;
-    this.tokenRequest = undefined;
-    this.idToken = null;
-    this.expiresAt = 0;
-    this.sessionExpired = true;
-    this.error = accountError(error);
-    this.publish();
-    await this.save();
+    await this.mutateSession(async () => {
+      if (this.session !== session) return;
+      this.session = null;
+      this.authenticationEpoch++;
+      this.tokenRequest = undefined;
+      this.idToken = null;
+      this.expiresAt = 0;
+      this.sessionExpired = true;
+      this.error = accountError(error);
+      this.publish();
+      await this.store.write(JSON.stringify({ projectId: this.config.projectId, sessionExpired: true }));
+    });
   }
-  private async authenticatedRequest<T>(method: string, body: Record<string, unknown> = {}): Promise<T> {
+  private async authenticatedRequest<T>(method: string, body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
     const session = this.session;
     try {
-      return await this.request<T>(method, { ...body, idToken: await this.getIdToken() });
+      return await this.request<T>(method, { ...body, idToken: await this.getIdToken() }, signal);
     } catch (error) {
       await this.invalidateSession(error, session);
       throw error;
     }
   }
   /** `expectUid` re-authenticates: the response must be the signed-in account, which then keeps its session epoch. */
-  private async accept(value: AuthResponse, expectUid?: string): Promise<void> {
+  private async accept(value: AuthResponse, signal: AbortSignal, expectUid?: string): Promise<void> {
     if (value.needConfirmation) throw new Error('NEED_CONFIRMATION');
     if (!value.localId || !value.refreshToken || !value.idToken) throw new Error('INVALID_IDP_RESPONSE');
     if (expectUid !== undefined && (this.session?.user.uid !== expectUid || value.localId !== expectUid)) throw new Error('ACCOUNT_MISMATCH');
@@ -187,17 +195,21 @@ export class AccountService {
       uid: value.localId, email: value.email ?? null, displayName: value.displayName ?? null, emailVerified: value.emailVerified === true,
       ...(signInMethods ? { signInMethods } : {}),
     } };
-    try { await this.store.write(JSON.stringify(session)); }
-    catch { throw new Error('ACCOUNT_STORAGE_WRITE_FAILED'); }
-    this.session = session;
-    if (expectUid === undefined) this.authenticationEpoch++;
-    this.tokenRequest = undefined;
-    this.sessionExpired = false;
-    this.credentialRevision++;
-    this.authenticatedAt = Date.now();
-    this.idToken = value.idToken;
-    this.expiresAt = Date.now() + Number(value.expiresIn) * 1000;
-    this.publish();
+    await this.mutateSession(async () => {
+      if (signal.aborted) throw new Error('登录已取消。');
+      if (expectUid !== undefined && this.session?.user.uid !== expectUid) throw new Error('ACCOUNT_MISMATCH');
+      try { await this.store.write(JSON.stringify(session)); }
+      catch { throw new Error('ACCOUNT_STORAGE_WRITE_FAILED'); }
+      this.session = session;
+      if (expectUid === undefined) this.authenticationEpoch++;
+      this.tokenRequest = undefined;
+      this.sessionExpired = false;
+      this.credentialRevision++;
+      this.authenticatedAt = Date.now();
+      this.idToken = value.idToken;
+      this.expiresAt = Date.now() + Number(value.expiresIn) * 1000;
+      this.publish();
+    });
   }
 
   /**
@@ -222,24 +234,48 @@ export class AccountService {
       );
       if (this.session !== session) throw new Error('登录已取消。');
       if (!response.id_token || !response.refresh_token || response.user_id !== session.user.uid) throw new Error('INVALID_REFRESH_TOKEN');
-      session.refreshToken = response.refresh_token;
+      await this.mutateSession(async () => {
+        if (this.session !== session) throw new Error('登录已取消。');
+        session.refreshToken = response.refresh_token;
+        await this.store.write(JSON.stringify(session));
+      });
+      if (this.session !== session) throw new Error('登录已取消。');
       this.idToken = response.id_token;
       this.expiresAt = Date.now() + Number(response.expires_in) * 1000;
-      await this.save();
       return response.id_token;
     } catch (error) {
       await this.invalidateSession(error, session);
       throw error;
     }
   }
-  private async reload(): Promise<void> {
+  private async reload(signal?: AbortSignal): Promise<void> {
     const session = this.session;
-    const response = await this.authenticatedRequest<{ users?: LookupUser[] }>('lookup');
+    const response = await this.authenticatedRequest<{ users?: LookupUser[] }>('lookup', {}, signal);
     const user = response.users?.[0];
-    if (session && this.session === session && user?.localId === session.user.uid) {
+    if (!session || user?.localId !== session.user.uid) return;
+    await this.mutateSession(async () => {
+      if (this.session !== session || signal?.aborted) return;
       session.user = { uid: user.localId, email: user.email ?? null, displayName: user.displayName ?? null, emailVerified: user.emailVerified === true,
         signInMethods: signInMethodsOf(user) };
-      await this.save();
+      await this.store.write(JSON.stringify(session));
+    });
+  }
+  private async signOut(): Promise<void> {
+    // Fence old responses now, then delete after any already-started broker write.
+    const previous = this.session;
+    this.session = null;
+    this.authenticationEpoch++;
+    this.tokenRequest = undefined;
+    this.idToken = null;
+    this.expiresAt = 0;
+    try {
+      await this.mutateSession(() => this.store.remove());
+      this.sessionExpired = false;
+      this.authenticatedAt = 0;
+    } catch {
+      // Keep the sign-out action available. Never revalidate requests holding the old session object.
+      this.session = previous && { ...previous };
+      throw new Error('ACCOUNT_STORAGE_DELETE_FAILED');
     }
   }
 
@@ -253,12 +289,15 @@ export class AccountService {
     this.busy = true; this.error = null; this.publish();
     try {
       switch (command.type) {
-        case 'signIn': case 'register':
+        case 'signIn': case 'register': {
           if (command.type === 'signIn' && command.expectUid !== undefined && this.session?.user.uid !== command.expectUid) throw new Error('ACCOUNT_MISMATCH');
-          await this.accept(await this.request<AuthResponse>(command.type === 'register' ? 'signUp' : 'signInWithPassword', { email: command.email, password: command.password, returnSecureToken: true }),
-            command.type === 'signIn' ? command.expectUid : undefined);
-          await this.reload();
+          const controller = this.abort = new AbortController();
+          const response = await this.request<AuthResponse>(command.type === 'register' ? 'signUp' : 'signInWithPassword',
+            { email: command.email, password: command.password, returnSecureToken: true }, controller.signal);
+          await this.accept(response, controller.signal, command.type === 'signIn' ? command.expectUid : undefined);
+          if (!controller.signal.aborted) await this.reload(controller.signal);
           break;
+        }
         case 'oauth': {
           if (command.expectUid !== undefined && this.session?.user.uid !== command.expectUid) throw new Error('ACCOUNT_MISMATCH');
           const reauth = command.expectUid !== undefined ? { uid: command.expectUid, email: this.session?.user.email ?? null } : undefined;
@@ -272,17 +311,13 @@ export class AccountService {
             const response = await this.request<AuthResponse>('signInWithIdp', {
               requestUri: 'http://127.0.0.1', returnSecureToken: true,
               ...(credential.pendingToken ? { pendingToken: credential.pendingToken } : { postBody: postBody.toString() }),
-            });
-            if (controller.signal.aborted) throw new Error('登录已取消。');
-            await this.accept(response, command.expectUid);
+            }, controller.signal);
+            await this.accept(response, controller.signal, command.expectUid);
           });
           if (command.expectUid === undefined) await this.reload().catch(() => undefined);
           break;
         }
-        case 'signOut':
-          await this.store.remove(); this.session = null; this.idToken = null; this.expiresAt = 0;
-          this.authenticationEpoch++; this.tokenRequest = undefined;
-          break;
+        case 'signOut': await this.signOut(); break;
         case 'resetPassword':
           await this.request('sendOobCode', { requestType: 'PASSWORD_RESET', email: command.email });
           break;
@@ -291,7 +326,7 @@ export class AccountService {
           break;
         case 'reload': await this.reload(); break;
       }
-    } catch (error) { this.error = accountError(error); }
+    } catch (error) { this.error = this.abort?.signal.aborted ? '登录已取消。' : accountError(error); }
     finally { this.abort = undefined; this.busy = false; this.publish(); }
     return this.snapshot();
   }

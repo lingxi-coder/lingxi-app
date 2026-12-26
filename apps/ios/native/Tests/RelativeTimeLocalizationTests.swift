@@ -19,6 +19,19 @@ final class RelativeTimeLocalizationTests: XCTestCase {
         XCTAssertTrue(RelativeTime.format(timestamp, now: now, locale: Locale(identifier: "ja")).contains("2月"))
     }
 
+    func testBatchUsesSingleClockAndHandlesFractionalDatesAndFallbacks() {
+        let batch = RelativeTime.Batch(now: now, locale: Locale(identifier: "en"))
+        let date = now.addingTimeInterval(-60)
+        XCTAssertEqual(batch.label(for: date, fallback: ""), "1 minute ago")
+        XCTAssertEqual(batch.label(for: now.addingTimeInterval(-59), fallback: ""), String(localized: "project_relative_time_just_now"))
+        XCTAssertEqual(batch.label(for: nil, fallback: "broken"), "broken")
+        XCTAssertEqual(batch.label(for: nil, fallback: ""), "—")
+        let old = RelativeTime.parse("2026-02-14T12:00:00.123Z")
+        XCTAssertTrue(batch.label(for: old, fallback: "").contains("Feb"))
+        let japanese = RelativeTime.Batch(now: now, locale: Locale(identifier: "ja"))
+        XCTAssertTrue(japanese.label(for: old, fallback: "").contains("2月"))
+    }
+
     func testInvalidTimestampPreservesFallback() {
         XCTAssertEqual(RelativeTime.format("invalid", now: now), "invalid")
         XCTAssertEqual(RelativeTime.format("", now: now), "—")

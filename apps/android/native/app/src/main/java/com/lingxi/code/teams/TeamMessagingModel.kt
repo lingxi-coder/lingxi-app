@@ -847,7 +847,9 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         running = true; val life = lifecycle
         job = scope.launch {
             try {
+                val journalRevision = storage.revision
                 reload(life)
+                val hadCreation = mutable.value.cache?.creation != null
                 var retryFailure: Exception? = null
                 val blockedConversations = mutableSetOf<String>()
                 val creationLease = System.currentTimeMillis() + 30000
@@ -869,7 +871,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
                         if (!permanent) retryFailure = error
                     }
                 }
-                reload(life)
+                if (hadCreation || storage.revision != journalRevision) reload(life)
                 for (pending in mutable.value.cache?.outbox ?: emptyList()) {
                     if (pending.has("error")) continue
                     val payload = outboxPayload(pending)
@@ -1135,7 +1137,14 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
             if (!active || fresh.isEmpty()) return@onModel
             triageLooked += fresh
             val life = lifecycle
-            val found = try { TeamTriageSearch.find(fresh) { cursor, limit -> listTriage(sharedBotId, conversationId, cursor, limit) } }
+            val found = try {
+                TeamTriageSearch.lookup(fresh, byId = { ids ->
+                    if (!active || life != lifecycle) throw CancellationException()
+                    val payload = JSONObject().put("sharedBotId", sharedBotId)
+                        .put("conversationId", conversationId).put("taskIds", JSONArray(ids))
+                    TeamTriagePage.parse(execute("listTriage", payload, life))
+                }) { cursor, limit -> listTriage(sharedBotId, conversationId, cursor, limit) }
+            }
                 // A search that was cut short by the screen asking again is not a look: the next one looks for these.
                 catch (cancelled: CancellationException) { triageLooked -= fresh.toSet(); throw cancelled }
             if (!active || life != lifecycle || found.isEmpty()) return@onModel
@@ -1473,16 +1482,28 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         } }
         catch (error: CancellationException) { throw error } catch (_: Exception) { }
     }
+    internal data class PreviewSelection(val life: Long, val epoch: Long, val id: String)
+
+    suspend fun previewSelection(id: String): PreviewSelection = onModel {
+        PreviewSelection(lifecycle, selectionEpoch, id)
+    }
+
+    suspend fun checkPreviewSelection(owner: PreviewSelection) = onModel {
+        if (!selectionCurrent(owner.life, owner.epoch, owner.id)) throw CancellationException("Preview is no longer visible")
+    }
+
     /**
      * A file of a message, whole and checked against what the message says it is. Asked of the service every time and kept nowhere:
      * only someone who reads that conversation now is answered.
      */
-    suspend fun download(file: TeamMessageAttachment): ByteArray = onModel {
+    suspend fun download(file: TeamMessageAttachment, preview: PreviewSelection? = null): ByteArray = onModel {
         val life = lifecycle
+        if (preview != null) checkPreviewSelection(preview)
         val download = TeamAttachments.Download(file)
         suspend fun readPage(index: Int) {
             val payload = JSONObject().put("attachmentId", file.attachmentId).put("index", index)
-            val page = call(executionCommand("readAttachmentParts", payload), life, 90)
+            if (preview != null) checkPreviewSelection(preview)
+            val page = call(executionCommand("readAttachmentParts", payload), life, 90, sourceConversation = preview?.id)
             withContext(Dispatchers.Default) { download.append(page) }
         }
         while (!download.complete) readPage(download.nextIndex)

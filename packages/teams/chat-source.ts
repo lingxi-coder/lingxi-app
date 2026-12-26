@@ -217,22 +217,29 @@ export function createChatSourceReader(sdk: FirestoreReads, db: Firestore, uid: 
     if (messages.some(message => message.changeSeq > before.lastChangeSeq)) fail('INVALID_DATA');
     return { messages, lastSeq: before.lastSeq, lastChangeSeq: before.lastChangeSeq, hasMore };
   }
+  function sharedRead(request: ChatReadRequest): Promise<ChatReadResult> {
+    assertCurrent();
+    if (!id(request.teamId) || !id(request.conversationId) || !counter(request.generation, 1)
+      || (request.postId !== undefined && (!id(request.postId) || !['recent', 'before', 'byId'].includes(request.mode)))
+      || (request.mode === 'recent' && !counter(request.throughSeq, 1))
+      || (request.mode === 'range' && (!counter(request.fromSeqExclusive) || !counter(request.toSeqInclusive, 1)))
+      || (request.mode === 'before' && (!counter(request.beforeSeq, 1) || (request.limit !== undefined && (!counter(request.limit, 1) || request.limit > 200))))
+      || (request.mode === 'changes' && (!counter(request.afterChangeSeq) || !counter(request.throughMessageSeq, 1)
+        || (request.throughChangeSeq !== undefined && !counter(request.throughChangeSeq))))
+      || (request.mode === 'byId' && !id(request.messageId)) || !['recent', 'range', 'before', 'byId', 'changes'].includes(request.mode)) return Promise.reject(new Error('INVALID_INPUT'));
+    const key = JSON.stringify(request), pending = inflight.get(key);
+    if (pending) return pending;
+    const promise = perform(request).finally(() => { inflight.delete(key); });
+    inflight.set(key, promise);
+    return promise;
+  }
   return {
     read(request: ChatReadRequest): Promise<ChatReadResult> {
-      assertCurrent();
-      if (!id(request.teamId) || !id(request.conversationId) || !counter(request.generation, 1)
-        || (request.postId !== undefined && (!id(request.postId) || !['recent', 'before', 'byId'].includes(request.mode)))
-        || (request.mode === 'recent' && !counter(request.throughSeq, 1))
-        || (request.mode === 'range' && (!counter(request.fromSeqExclusive) || !counter(request.toSeqInclusive, 1)))
-        || (request.mode === 'before' && (!counter(request.beforeSeq, 1) || (request.limit !== undefined && (!counter(request.limit, 1) || request.limit > 200))))
-        || (request.mode === 'changes' && (!counter(request.afterChangeSeq) || !counter(request.throughMessageSeq, 1)
-          || (request.throughChangeSeq !== undefined && !counter(request.throughChangeSeq))))
-        || (request.mode === 'byId' && !id(request.messageId)) || !['recent', 'range', 'before', 'byId', 'changes'].includes(request.mode)) return Promise.reject(new Error('INVALID_INPUT'));
-      const key = JSON.stringify(request), pending = inflight.get(key);
-      if (pending) return pending.then(value => structuredClone(value));
-      const promise = perform(request).finally(() => { inflight.delete(key); });
-      inflight.set(key, promise);
-      return promise.then(value => structuredClone(value));
+      return sharedRead(request).then(value => structuredClone(value));
+    },
+    /** Only forward to a structured-clone boundary. Never mutate the shared result. */
+    readForTransfer(request: ChatReadRequest): Promise<Readonly<Omit<ChatReadResult, 'messages'> & { messages: readonly Readonly<ChatSourceMessage>[] }>> {
+      return sharedRead(request);
     },
     close() { closed = true; verified.clear(); inflight.clear(); },
   };

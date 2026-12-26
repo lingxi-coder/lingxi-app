@@ -108,7 +108,7 @@ export interface DesktopTurnToken {
 export type TrackedSpeechTerminal = 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled' | 'api_error' | 'quota_exhausted';
 
 export interface TrackedSpeechEvent {
-  readonly type: 'started' | 'delta' | 'message' | 'completion';
+  readonly type: 'started' | 'delta' | 'message' | 'quota_exhausted' | 'api_error' | 'completion';
   readonly token: DesktopTurnToken;
   readonly text: string;
   readonly sequence: number;
@@ -153,6 +153,7 @@ export interface UseBridge {
   readonly sessionResumePreview?: { conversation: ConversationState; pickerRequestId?: number };
   readonly history: import('../../shared/sessionHistory.js').TranscriptHistoryState;
   loadMoreHistory(): Promise<void>;
+  prepareHistory?(): void;
   readonly connection: ConnectionState;
   readonly connected: boolean;
   readonly conversation: ConversationState;
@@ -353,7 +354,7 @@ export interface UseBridge {
   copyDiagnostics(): Promise<void>;
   copyText(text: string): Promise<void>;
   exportDiagnostics(): Promise<string | null>;
-  audioRequest(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
+  audioRequest(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioSnapshot) => void): Promise<NativeAudioCommandResult>;
   audioExecute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
   audioCancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   audioRetainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;

@@ -48,6 +48,39 @@ test('plugin secrets use an independent broker service and launch envelope map',
   assert.equal(requests[2]?.['account'], 'weather%40official/API_KEY');
 });
 
+test('plugin secret reads share a launch limit and drain on failure without dispatching remaining reads', async () => {
+  for (const [count, launches, fail] of [[1, 1, false], [32, 2, false], [256, 1, false], [257, 1, false], [32, 1, true]] as const) {
+    let reads = 0, active = 0, peak = 0;
+    const broker = createMacCredentialBrokerClient({
+      isPackaged: true,
+      transport: {
+        async request(request) {
+          const ok = { ok: true, protocol_version: 1 };
+          if (request.op === 'health') return { ...ok, build_version: 'test' };
+          if (request.op === 'list') return { ...ok, accounts: Array.from({ length: count }, (_, i) => 'plugin/KEY_' + i) };
+          assert.equal(request.op, 'retrieve');
+          const index = ++reads;
+          peak = Math.max(peak, ++active);
+          await new Promise(resolve => setImmediate(resolve));
+          active--;
+          if (fail && index === 1) throw new Error('read failed');
+          return { ...ok, present: true, payload: request.account };
+        },
+      },
+    });
+    const pending = Promise.all(Array.from({ length: launches }, () => resolveSessionLaunchPluginSecrets(broker)));
+    if (fail) await assert.rejects(pending, /read failed/);
+    else if (count > 256) await assert.rejects(pending, /too many/);
+    else for (const result of await pending) {
+      assert.equal(Object.keys(result.plugin).length, count);
+      assert.equal(result.plugin['KEY_' + (count - 1)], 'plugin/KEY_' + (count - 1));
+    }
+    assert.equal(active, 0);
+    assert.equal(peak, count > 256 ? 0 : Math.min(count, 4));
+    assert.equal(reads, count > 256 ? 0 : fail ? peak : launches * count);
+  }
+});
+
 test('plugin secret cleanup deletes orphan keys for one plugin and leaves other plugins untouched', async () => {
   const refs = [
     { pluginId: 'weather@official', key: 'API_KEY' },

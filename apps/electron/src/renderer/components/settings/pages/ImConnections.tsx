@@ -30,6 +30,7 @@ const statusKeys: Record<ImStatus, string> = {
   connected: 'desktop_connect_connected',
   listening: 'desktop_connect_listening',
   retrying: 'desktop_connect_retrying',
+  syncGap: 'desktop_connect_sync_gap',
   failed: 'desktop_connect_failed',
   deliveryError: 'desktop_connect_delivery_error',
 };
@@ -72,7 +73,7 @@ function ChannelIcon({ channel }: { channel: Channel }) {
 
 function Status({ row, disconnected }: { row: ImState; disconnected: boolean }) {
   const t = useT();
-  const color = disconnected || row.status === 'retrying' ? t.warn
+  const color = disconnected || row.status === 'retrying' || row.status === 'syncGap' ? t.warn
     : ['failed', 'deliveryError'].includes(row.status) ? t.danger
     : ['running', 'listening', 'connected'].includes(row.status) ? t.ok : t.text3;
   return <span className="im-status" role="status" style={{ color }}>{statusLabel(row, disconnected)}</span>;
@@ -185,6 +186,7 @@ function fieldHint(key: string, channel: Channel, saved: boolean) {
   if (key === 'ALLOW') return channel.senderHint;
   if (key === 'SERVER') return 'https://…';
   if (key === 'GRAPH_VERSION') return 'vXX.X';
+  if (key === 'APP_ID') return 'cli_0123456789abcdef';
   return '';
 }
 
@@ -213,7 +215,7 @@ function RemoveDialog({ name, onCancel, onRemove }: {
 type Action = Exclude<ImCommand['action'], 'list'>;
 
 function Sessions({ row, disabled, onAction }: {
-  row: ImState; disabled: boolean; onAction: (action: Action, key: string) => void;
+  row: ImState; disabled: boolean; onAction: (action: Action, key: string, generation: string) => void;
 }) {
   const emptyHint = row.id !== 'fakechat' ? 'desktop_connect_empty_remote'
     : row.status === 'running' || row.status === 'deliveryError' ? 'desktop_connect_empty_open' : 'desktop_connect_empty_start';
@@ -256,10 +258,10 @@ function Sessions({ row, disabled, onAction }: {
                 </div>
                 <div className="im-actions">
                   <button type="button" disabled={disabled}
-                    onClick={() => onAction(session.paused ? 'resume' : 'pause', session.key)}>
+                    onClick={() => onAction(session.paused ? 'resume' : 'pause', session.key, session.generation)}>
                     {tr(session.paused ? 'desktop_scheduled_resume' : 'desktop_scheduled_pause')}
                   </button>
-                  <button type="button" disabled={disabled} onClick={() => onAction('reset', session.key)}>
+                  <button type="button" disabled={disabled} onClick={() => onAction('reset', session.key, session.generation)}>
                     {tr('desktop_connect_reset')}
                   </button>
                 </div>
@@ -273,7 +275,7 @@ function Sessions({ row, disabled, onAction }: {
   );
 }
 
-type RunAction = (action: Action, options?: { key?: string; values?: Record<string, string> }) => void;
+type RunAction = (action: Action, options?: { key?: string; generation?: string; values?: Record<string, string> }) => void;
 
 function ConnectionEditor({ row, channel, busy, disconnected, error, clearError, act, onClose, onBack }: {
   row: ImState; channel: Channel; busy: boolean; disconnected: boolean; error: boolean;
@@ -383,8 +385,8 @@ function ConnectionEditor({ row, channel, busy, disconnected, error, clearError,
             })}
             {hasPort && (!conflict || active) && <LocalAddress key={address} address={address} webhook={webhook} />}
           </Card>
-          {row.revision && <Sessions row={row} disabled={disabled || row.status === 'stopping'}
-            onAction={(action, key) => act(action, { key })} />}
+          {row.revision && !conflict && <Sessions row={row} disabled={disabled || row.status === 'stopping'}
+            onAction={(action, key, generation) => act(action, { key, generation })} />}
         </div>
         {conflict ? <p role="alert" className="im-error">{tr('desktop_connect_conflict')}</p>
           : error && <p role="alert" className="im-error">{tr('desktop_connect_error')}</p>}
@@ -453,7 +455,7 @@ function AccountConnections() {
     let active = true;
     let refreshing = false;
     async function refresh() {
-      if (!api || pending.current || refreshing) return;
+      if (!api || document.hidden || pending.current || refreshing) return;
       refreshing = true;
       const n = ++generation.current;
       try {
@@ -481,7 +483,7 @@ function AccountConnections() {
       if (document.hidden) clearInterval(timer);
       else resume();
     }
-    resume();
+    visibilityChanged();
     window.addEventListener('focus', refresh);
     document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
@@ -507,7 +509,7 @@ function AccountConnections() {
     setBusy(true);
     setError(false);
     try {
-      const data = await api({ id: row.id, revision: row.revision, scope: row.scope, action, ...options });
+      const data = await api({ id: row.id, revision: row.revision, scope: row.scope, runId: row.runId, action, ...options });
       setRows(data);
       if (action === 'save' || action === 'remove') show();
     } catch {

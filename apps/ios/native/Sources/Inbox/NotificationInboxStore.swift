@@ -83,6 +83,15 @@ struct NotificationOperation: Codable, Sendable {
     let id: Int64
     let mutation: NotificationMutation
 
+    var valid: Bool {
+        guard id > 0, id < .max else { return false }
+        switch (mutation.key, mutation.generation) {
+        case (nil, nil): return NotificationRow.validID(mutation.target)
+        case let (key?, generation?): return InboxRef(key: key, generation: generation) != nil && InboxRef.safe(mutation.target)
+        default: return false
+        }
+    }
+
     static func batch(_ queue: ArraySlice<Self>, durable: Set<Int64>) -> [Self] {
         guard let first = queue.first?.mutation else { return [] }
         return Array(queue.prefix(50).prefix {
@@ -107,6 +116,13 @@ struct NotificationReceipt: Codable, Sendable {
 struct NotificationAcknowledgement: Codable, Sendable {
     var through: Int64 = 0
     var seen: [String: Int64] = [:]
+    // Older checkpoints contain only through and seen. A later successful batch
+    // must never implicitly retire a damaged operation below its watermark.
+    var unresolved: Set<Int64>?
+
+    func includes(_ id: Int64) -> Bool {
+        id <= through && unresolved?.contains(id) != true
+    }
 
     mutating func record(_ receipts: [NotificationReceipt], through: Int64, now: Int64) {
         self.through = max(self.through, through)
@@ -171,21 +187,50 @@ struct NotificationDisk: Sendable {
 
     func file(_ id: Int64) -> URL { operations.appending(path: "\(id).json") }
 
+    var quarantine: URL { directory.appending(path: "damaged-operations", directoryHint: .isDirectory) }
+
     func load() throws -> (NotificationCache, [NotificationOperation], NotificationAcknowledgement) {
         let fs = FileManager.default
-        let acknowledged = try loadAcknowledgement()
-        // A disposable history file must never block the durable operation queue.
-        let files = try fs.fileExists(atPath: operations.path)
-            ? fs.contentsOfDirectory(at: operations, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) : []
-        let pending = try files.compactMap { file -> NotificationOperation? in
-            guard file.pathExtension == "json" else { return nil }
-            if let id = Int64(file.deletingPathExtension().lastPathComponent), id <= acknowledged.through {
-                try? fs.removeItem(at: file)
-                return nil
+        var checkpoint = try loadAcknowledgement()
+        let files: [URL]
+        do { files = try fs.contentsOfDirectory(at: operations, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { files = [] }
+
+        var pending = [NotificationOperation]()
+        var damaged = [URL]()
+        var unresolved = checkpoint.unresolved ?? []
+        let decoder = JSONDecoder()
+        for file in files where file.pathExtension == "json" {
+            guard let id = Int64(file.deletingPathExtension().lastPathComponent),
+                  id > 0, file.lastPathComponent == "\(id).json" else {
+                damaged.append(file)
+                continue
             }
-            return try JSONDecoder().decode(NotificationOperation.self, from: Data(contentsOf: file))
-        }.sorted { $0.id < $1.id }
-        return (loadCache(), pending, acknowledged)
+            if checkpoint.includes(id) {
+                try? fs.removeItem(at: file)
+                continue
+            }
+            // Read errors (including file protection) are transient. Never move
+            // an unreadable file or advance the watermark past it.
+            let data = try Data(contentsOf: file)
+            if let op = try? decoder.decode(NotificationOperation.self, from: data), op.id == id, op.valid {
+                pending.append(op)
+            } else {
+                unresolved.insert(id)
+                damaged.append(file)
+            }
+        }
+        if !damaged.isEmpty {
+            // Persist gaps before moving the originals so a crash on either
+            // side of a move is recoverable. Keep the original file names.
+            checkpoint.unresolved = unresolved
+            try InboxFiles.write(JSONEncoder().encode(checkpoint), to: acknowledgement)
+            let batch = quarantine.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            try fs.createDirectory(at: batch, withIntermediateDirectories: true)
+            for file in damaged { try fs.moveItem(at: file, to: batch.appending(path: file.lastPathComponent)) }
+        }
+        pending.sort { $0.id < $1.id }
+        return (loadCache(), pending, checkpoint)
     }
 
     private func loadCache() -> NotificationCache {
@@ -299,6 +344,7 @@ struct NotificationDisk: Sendable {
         var checkpoint = try loadAcknowledgement()
         guard let last = ops.last else { return checkpoint }
         checkpoint.record(seen, through: last.id, now: now)
+        checkpoint.unresolved?.subtract(ops.map(\.id))
         // The receipt and operation watermark have one durable commit point.
         // Reopening ignores obsolete outbox files even after a partial cleanup.
         try InboxFiles.write(JSONEncoder().encode(checkpoint), to: acknowledgement)
@@ -495,17 +541,19 @@ final class NotificationInboxStore {
         }
     }
 
-    private func restore(_ storage: NotificationDisk, life: Int) async {
+    private func restore(_ storage: NotificationDisk, life: Int, retrySeconds: Int = 5) async {
         guard life == account, !Task.isCancelled else { return }
         let fence = authority
         do {
             let (restored, operations, acknowledgement) = try await storage.run { try storage.load() }
             guard life == account, !Task.isCancelled else { return }
+            let cloudInvalidated = fence != authority || discardRestoredCloud
+            if storageFailed { invalidateReads() }
             self.acknowledgement = acknowledgement
             cache = restored
             messageRows = nil
             savedCache = restored
-            if fence != authority || discardRestoredCloud { cache = NotificationCache(local: restored.local) }
+            if cloudInvalidated { cache = NotificationCache(local: restored.local) }
             expireCachedRows()
             let localCutoff = clock() - 2_592_000_000
             let localCount = cache.local.count
@@ -521,6 +569,16 @@ final class NotificationInboxStore {
             ready = true
             storageRetry = nil
             expireBadgeIfNeeded()
+            let previousDeductions = cache.optimisticReads.count
+            if acknowledgement.unresolved?.isEmpty == false {
+                // The cache may contain an optimistic deduction belonging to
+                // a quarantined operation. Keep only verifiable deductions.
+                cache.optimisticReads = cache.optimisticReads.filter { id in
+                    if acknowledgement.seen[id] != nil { return true }
+                    guard let row = cache.rows[id] else { return false }
+                    return row.seenAt != nil || matches(row, any: admitted)
+                }
+            }
             if cache.countAt != nil {
                 let pending = Set(operations.filter { $0.id > cache.countIncludesOperationsThrough }.map(\.mutation))
                 for row in cache.rows.values where row.seenAt == nil && matches(row, any: pending) {
@@ -532,8 +590,8 @@ final class NotificationInboxStore {
                     cache.rows[id]?.seenAt = seenAt
                 }
             }
-            storageFailed = false
-            if cache.local.count != localCount { save() }
+            storageFailed = acknowledgement.unresolved?.isEmpty == false
+            if cache.local.count != localCount || cache.optimisticReads.count != previousDeductions { save() }
             for update in deferredLocal {
                 switch update {
                 case let .insert(row): insertLocal(row)
@@ -549,9 +607,13 @@ final class NotificationInboxStore {
         } catch {
             guard life == account else { return }
             storageFailed = true
+            finishWaitingForStorage(false)
+            // A failed local restore still permits read-only cloud history.
+            // Writes remain gated by ready until the FIFO has been recovered.
+            if syncEnabled && !accountDenied { changed() }
             storageRetry = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                await self?.restore(storage, life: life)
+                do { try await Task.sleep(for: .seconds(retrySeconds)) } catch { return }
+                await self?.restore(storage, life: life, retrySeconds: min(60, retrySeconds * 2))
             }
         }
     }
@@ -559,10 +621,16 @@ final class NotificationInboxStore {
     private func waitForStorage(account life: Int) async -> Bool {
         guard !Task.isCancelled, life == account, disk != nil else { return false }
         if ready { return true }
+        if storageFailed { return false }
         let id = UUID()
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            self?.readyWaiters.removeValue(forKey: id)?.resume(returning: false)
+        }
+        defer { timeout.cancel() }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                if Task.isCancelled || life != account { continuation.resume(returning: false) }
+                if Task.isCancelled || life != account || (!ready && storageFailed) { continuation.resume(returning: false) }
                 else if ready { continuation.resume(returning: true) }
                 else { readyWaiters[id] = continuation }
             }
@@ -744,7 +812,7 @@ final class NotificationInboxStore {
     }
 
     private func startRead() {
-        guard ready, let uid, readTask == nil, syncEnabled,
+        guard ready || (storageFailed && !accountDenied), let uid, readTask == nil, syncEnabled,
               wantsCount || wantsMore || (isShown && (wantsHead || !changedIDs.isEmpty)) else { return }
         let fence = authority
         readTask = Task { [weak self] in
@@ -1015,8 +1083,13 @@ final class NotificationInboxStore {
     private func enqueue(_ mutation: NotificationMutation) async -> Bool {
         guard let disk else { return false }
         let life = account
-        guard queued.insert(mutation).inserted else { return admitted.contains(mutation) }
-        nextID = max(nextID + 1, clock())
+        guard !queued.contains(mutation) else { return admitted.contains(mutation) }
+        guard nextID < Int64.max - 1 else { return false }
+        var candidate = max(nextID + 1, clock())
+        while acknowledgement.unresolved?.contains(candidate) == true && candidate < Int64.max { candidate += 1 }
+        guard candidate < Int64.max else { return false }
+        queued.insert(mutation)
+        nextID = candidate
         let op = NotificationOperation(id: nextID, mutation: mutation)
         queue.append(op)
         return await persist(op, disk: disk, life: life)
@@ -1109,7 +1182,7 @@ final class NotificationInboxStore {
                     guard life == account, !Task.isCancelled else { return }
                     storageFailed = true; wait = true; break
                 }
-                if pendingWrites.isEmpty && storageRetry == nil { storageFailed = false }
+                if pendingWrites.isEmpty && storageRetry == nil { storageFailed = acknowledgement.unresolved?.isEmpty == false }
                 queue.removeFirst(batch.count)
                 if queue.isEmpty { queue = [] }
                 for op in batch {
@@ -1180,7 +1253,7 @@ final class NotificationInboxStore {
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
             guard let self, life == account, !Task.isCancelled else { return }
             storageRetry = nil
-            storageFailed = false
+            storageFailed = acknowledgement.unresolved?.isEmpty == false
             if dirty { save() }
             let writes = pendingWrites.values.sorted { $0.id < $1.id }
             for op in writes {

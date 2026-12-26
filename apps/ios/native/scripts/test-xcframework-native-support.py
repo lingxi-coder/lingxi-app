@@ -36,13 +36,15 @@ with tempfile.TemporaryDirectory(prefix='lingxi-native-support-selection-') as t
     (scripts / 'build-xcframework.sh').write_text(prefix)
     (library / 'mobile_gstreamer_cargo.py').write_text('pass\n')
     (library / 'mobile_linux_source.py').write_text('''
-import json, os, sys
-if '--root' in sys.argv:
-    print(os.environ['TEST_SDK_ROOT'])
-else:
-    source = json.loads(os.environ['TEST_SDK_SOURCE'])
-    source['revision'] = os.environ.get('TEST_SDK_REVISION', source['revision'])
-    print(json.dumps(source))
+import json, os, pathlib, subprocess, sys
+assert '--json' in sys.argv and '--verify-native' in sys.argv
+source = json.loads(os.environ['TEST_SDK_SOURCE'])
+source['root'] = os.environ['TEST_SDK_ROOT']
+source['revision'] = os.environ.get('TEST_SDK_REVISION', source['revision'])
+verifier = pathlib.Path(source['root']) / 'scripts/checks/verify-ios-native.py'
+subprocess.run([sys.executable, str(verifier), '--artifact-dir', sys.argv[sys.argv.index('--artifact-dir')+1]],
+               stdout=sys.stderr, check=True)
+print(json.dumps(source))
 ''')
     default_stage = repo / 'apps/ios/native/build/mobile-linux-sdk'
     default_stage.parent.mkdir(parents=True)
@@ -77,8 +79,11 @@ else:
     run('simulator reuse, default stage', sim, True, 'native-support selection complete')
     run('reject incorrect SDK artifact kind', sim | {'LINGXI_IOS_NATIVE_SUPPORT_OUTPUT': str(invalid_stage)},
         False, 'expected a native-support artifact without a Rust core')
-    run('reject simulator-only support for device',
-        {'LINGXI_DEVICE_ONLY': '1', 'LINGXI_FFI_REUSE_NATIVE_SUPPORT_ONLY': '1'} | override,
-        False, 'staged native support is missing a required execution slice')
+    device = {'LINGXI_DEVICE_ONLY': '1', 'LINGXI_FFI_REUSE_NATIVE_SUPPORT_ONLY': '1'} | override
+    if 'iphoneos-arm64' in manifest.get('slices', []):
+        run('device reuse, full stage', device, True, 'native-support selection complete')
+    else:
+        run('reject simulator-only support for device', device, False,
+            'staged native support is missing a required execution slice')
     run('reject a different SDK revision', sim | override | {'TEST_SDK_REVISION': 'mismatched'},
         False, 'native support SDK revision differs from Cargo.lock')

@@ -1,4 +1,5 @@
 import { post } from './polling.mjs'
+import { AsyncLocalStorage } from 'node:async_hooks'
 
 // These clients can log raw inbound frames before sender authorization, and
 // failed HTTP requests may contain credentials. Only emit our own diagnostics.
@@ -63,7 +64,37 @@ export function wecom(frame, receive, client) {
   })
 }
 
-export function lark(data, receive, client) {
+// Token acquisition and delivery must share one deadline. Keep the SDK's
+// response interceptors and never re-use a timed-out request's signal.
+const larkRequest = new AsyncLocalStorage()
+export function larkClient(sdk, options) {
+  const request = config => {
+    const signal = larkRequest.getStore()
+    signal.throwIfAborted()
+    return sdk.defaultHttpInstance.request({ ...config, signal })
+  }
+  const post = (url, data, config) => request({ ...config, url, method: 'POST', data })
+  return new sdk.Client({ ...options, httpInstance: { request, post } })
+}
+
+async function sendLark(client, payload, timeout) {
+  const controller = new AbortController()
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(Error('Lark delivery timed out'))
+    }, timeout)
+  })
+  try {
+    const send = larkRequest.run(controller.signal, () => client.im.v1.message.reply(payload))
+    return await Promise.race([send, deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function lark(data, receive, client, timeout = 30000) {
   const m = data.message
   if (data.sender?.sender_type !== 'user' || m?.message_type !== 'text' || m.chat_type !== 'p2p') return
   let text
@@ -78,10 +109,10 @@ export function lark(data, receive, client) {
     id: m.message_id,
     text,
     reply: async (text) => {
-      const r = await client.im.v1.message.reply({
+      const r = await sendLark(client, {
         path: { message_id: m.message_id },
         data: { msg_type: 'text', content: JSON.stringify({ text }) },
-      })
+      }, timeout)
       if (r.code) throw Error('Lark delivery')
     },
   })
@@ -128,6 +159,14 @@ export function startWecom(WSClient, get, receive, status, terminal = () => proc
   return () => client.disconnect()
 }
 
+export function dingClient({ DWClient, TOPIC_ROBOT }, get, receive) {
+  const client = new DWClient({
+    clientId: get('CLIENT_ID'), clientSecret: get('CLIENT_SECRET'), subscriptions: [],
+  })
+  client.registerCallbackListener(TOPIC_ROBOT, frame => { ding(frame, receive, client) })
+  return client
+}
+
 export async function socket(name, get, receive, status = () => {}) {
   if (name === 'slack') {
     const { SocketModeClient } = await import('@slack/socket-mode')
@@ -147,11 +186,7 @@ export async function socket(name, get, receive, status = () => {}) {
     return startWecom(WSClient, get, receive, status)
   }
   if (name === 'dingtalk') {
-    const { DWClient, TOPIC_ROBOT } = await import('dingtalk-stream')
-    const client = new DWClient({ clientId: get('CLIENT_ID'), clientSecret: get('CLIENT_SECRET') })
-    client.registerCallbackListener(TOPIC_ROBOT, (e) => {
-      ding(e, receive, client)
-    })
+    const client = dingClient(await import('dingtalk-stream'), get, receive)
     await client.connect()
     const report = () => status(client.connected ? 'connected' : 'retrying')
     report()
@@ -161,19 +196,24 @@ export async function socket(name, get, receive, status = () => {}) {
       client.disconnect()
     }
   }
+  const appId = get('APP_ID')
+  if (!/^cli_[0-9a-fA-F]{16}$/.test(appId)) throw Error('Invalid APP_ID')
   const sdk = await import('@larksuiteoapi/node-sdk')
   const options = {
     logger: silentLogger,
-    appId: get('APP_ID'),
+    appId,
     appSecret: get('APP_SECRET'),
     domain: name === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
   }
-  const client = new sdk.Client(options)
+  const client = larkClient(sdk, options)
+  // WSClient.start resolves before the handshake and can return silently.
+  const startup = setTimeout(() => process.exit(1), 30000)
+  const report = state => { clearTimeout(startup); status(state) }
   const ws = new sdk.WSClient({
     ...options,
-    onReady: () => status('connected'),
-    onReconnected: () => status('connected'),
-    onReconnecting: () => status('retrying'),
+    onReady: () => report('connected'),
+    onReconnected: () => report('connected'),
+    onReconnecting: () => report('retrying'),
     onError: () => process.exit(1),
   })
   await ws.start({
@@ -183,5 +223,5 @@ export async function socket(name, get, receive, status = () => {}) {
       },
     }),
   })
-  return () => ws.close()
+  return () => { clearTimeout(startup); ws.close() }
 }

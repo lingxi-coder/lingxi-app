@@ -1807,6 +1807,43 @@ final class CronRepositoryTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), external)
     }
 
+    func testRecoveryScansOnlyUnclaimedEligibleTerminalRunsAndRechecksAtReservation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("history.json")
+        let scope = CronScope.global(appSandboxRoot: root.path)
+        let history = CronRunHistoryStore(fileURL: file)
+        let another = CronRunHistoryStore(fileURL: file)
+        func insert(_ index: UInt64, _ policy: CronNotificationPolicy?, _ status: CronRunStatus?) async throws -> String {
+            let row = try await history.claim(scope: scope, taskID: "task-\(index)", prompt: "Run",
+                                              scheduledAtMs: index, triggeredAtMs: index, notificationPolicy: policy)
+            let id = try XCTUnwrap(row?.runID)
+            if let status { _ = try await history.markTerminal(runID: id, status: status) }
+            return id
+        }
+        _ = try await insert(1, nil, .succeeded)
+        _ = try await insert(2, .failed, .succeeded)
+        _ = try await insert(3, .all, nil)
+        let older = try await insert(4, .all, .succeeded)
+        let newer = try await insert(5, .failed, .failed)
+        let delivered = try await insert(6, .all, .succeeded)
+        _ = try await another.claimTerminalNotification(runID: delivered)
+        let orphan = file.appendingPathExtension("notification-claims").appendingPathComponent("orphan")
+        try Data().write(to: orphan)
+        let pending = try await history.notificationCandidates()
+        XCTAssertEqual(pending.map(\.runID), [newer, older])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: orphan.path))
+        _ = try await another.claimTerminalNotification(runID: newer)
+        let lostRace = try await history.claimTerminalNotification(runID: newer)
+        XCTAssertNil(lostRace)
+        _ = try await history.claimTerminalNotification(runID: older)
+        let none = try await another.notificationCandidates()
+        XCTAssertTrue(none.isEmpty)
+        try await another.releaseTerminalNotification(runID: newer)
+        let retry = try await history.notificationCandidates()
+        XCTAssertEqual(retry.map(\.runID), [newer])
+    }
+
     func testNotificationReservationIsExclusiveAcrossHistoryStoreInstances() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

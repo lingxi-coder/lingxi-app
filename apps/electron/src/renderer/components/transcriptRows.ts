@@ -1,7 +1,7 @@
 import type { NarrationRunItem, RunItem, ToolRunItem } from '../model/runItem';
 import { localAppReference } from '../model/localAppReference';
-import { localAppToolRequiresCode } from '../bridge/localAppErrors';
-import { transcriptToolGroupingKey } from './toolPresentation';
+import { localAppToolRequiresCode } from '../bridge/localAppToolReason';
+import { transcriptToolGroupingKey } from '../model/toolGrouping';
 import { skillInstructionNames } from './localAppInstructionPresentation';
 
 export interface TranscriptToolGroup {

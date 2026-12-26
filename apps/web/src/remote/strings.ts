@@ -1,5 +1,4 @@
-import en from '../../../../resources/translations/en.json';
-import zh from '../../../../resources/translations/zh-Hans.json';
+import { toolLabels } from '../../../../packages/teams/i18n/tool-groups.generated.js';
 import { pickLocaleText, type Locale, type LocalizedText } from '../utils/locale';
 
 /**
@@ -50,12 +49,14 @@ export const strings = {
   compactionElapsed: text('{seconds} 秒', '{seconds}s'),
   // shell
   title: text('远程控制', 'Remote Control'),
+  sessionLoadFailed: text('无法加载会话界面。', 'Could not load the session view.'),
   loading: text('正在加载…', 'Loading…'),
   backToSite: text('返回灵犀官网', 'Back to LingXi'),
   unsupportedBrowser: text(
     '这个浏览器不支持远程控制所需的加密功能（Ed25519 / X25519）。请使用较新版本的 Chrome、Edge、Safari 或 Firefox。',
     'This browser lacks the cryptography Remote Control needs (Ed25519 / X25519). Use a recent Chrome, Edge, Safari or Firefox.',
   ),
+  forgetFailed: text('无法删除已保存的配对。请恢复浏览器存储后重试。', 'Could not remove the saved pairing. Restore browser storage and try again.'),
   storageUnavailable: text(
     '这个浏览器无法保存配对信息（可能处于无痕模式）。关闭此标签页后需要重新配对。',
     'This browser cannot keep the pairing (private mode?). You will need to pair again after closing this tab.',
@@ -322,7 +323,5 @@ export function t(locale: Locale, key: StringKey, values: Record<string, string 
 }
 
 export function toolSummaryText(locale: Locale, key: string): string {
-  const catalog = locale === 'zh' ? zh : en;
-  const text = (catalog as Record<string, unknown>)[key];
-  return typeof text === 'string' ? text : key;
+  return toolLabels[key]?.[locale] ?? key;
 }

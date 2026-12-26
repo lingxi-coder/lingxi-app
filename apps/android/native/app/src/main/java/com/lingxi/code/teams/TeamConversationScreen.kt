@@ -802,7 +802,7 @@ private fun ConversationBody(
     if (canAddResources && showVisualization) visualizationAudience?.let { audience ->
         TeamVisualizationComposer(conversationId, messagingModel, ::personName, audience, close = { showVisualization = false })
     }
-    val pictures = remember(workspace, uid, inboxRef) { TeamThumbnailCache<androidx.compose.ui.graphics.ImageBitmap>() }
+    val pictures = remember(workspace, uid, inboxRef, conversationId, messaging.cache?.generation) { TeamThumbnailCache<androidx.compose.ui.graphics.ImageBitmap>() }
 
     Column(
         modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLowest),
@@ -960,6 +960,15 @@ private fun ConversationBody(
         }
         if (restoreFailure) TextButton(onClick = { restoreFailure = false }) {
             Text(stringResource(teamsErrorRes("UPLOAD_FAILED")))
+        }
+        if (canCompose) workspace.draftFailure(fileKey)?.let { failure ->
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(if (failure == DraftStorageFailure.Read) R.string.teams_draft_read_failed else R.string.teams_draft_write_failed),
+                    modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error,
+                )
+                TextButton(onClick = { workspace.retryDraft(conversationId, fileKey) }) { Text(stringResource(R.string.common_retry)) }
+            }
         }
         if (canCompose) androidx.compose.runtime.key(fileKey, draft.answer, editing?.id) { TeamComposer(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,

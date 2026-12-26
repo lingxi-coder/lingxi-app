@@ -4,6 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, open, readFile, realpath, rename, rm, rmdir, stat, readdir, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { mapLimited } from '../teams/mapLimited.js';
 import { validateFileOffer, type FileOffer, type FileSink, type FileReceipt, type FileSource } from '@lingxi/bridge-client/remote';
 
 export const REMOTE_ATTACHMENT_PREFIX = '.lingxi-remote-attachment-';
@@ -128,16 +129,23 @@ export class RemoteFileStore {
     if (metadata.session_id !== session || metadata.transfer_id !== id || (await stat(join(dir, 'data'))).size !== metadata.size) throw new Error('invalid receipt');
     return { ...metadata, ref: id };
   }
-  async list(owner: string, session: string): Promise<FileReceipt[]> {
+  private async ids(owner: string, session: string): Promise<string[]> {
     const parent = this.directory(owner, session, '0'.repeat(32));
     const dirs = await readdir(join(parent, '..')).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error; });
-    const result: FileReceipt[] = [];
-    for (const id of dirs) {
-      if (!/^[0-9a-f]{32}$/.test(id)) continue;
-      const receipt = await this.receipt(owner, session, id).catch(() => undefined);
-      if (receipt) result.push(receipt);
-    }
-    return result;
+    return dirs.filter(id => /^[0-9a-f]{32}$/.test(id));
+  }
+  private async receipts(owner: string, session: string, ids: string[]): Promise<FileReceipt[]> {
+    const rows = await mapLimited(ids, 4, id => this.receipt(owner, session, id).catch(() => undefined));
+    return rows.filter((row): row is FileReceipt => row !== undefined);
+  }
+  async list(owner: string, session: string): Promise<FileReceipt[]> {
+    return this.receipts(owner, session, await this.ids(owner, session));
+  }
+  async listPage(owner: string, session: string, after: string | undefined, limit: number): Promise<{ files: FileReceipt[]; next?: string }> {
+    // Advance over rejected and partial receipts too, even when a whole page is empty.
+    const ids = (await this.ids(owner, session)).filter(id => !after || id > after).sort();
+    const files = await this.receipts(owner, session, ids.slice(0, limit));
+    return ids.length > limit ? { files, next: ids[limit - 1] } : { files };
   }
   async promptReference(owner: string, session: string, id: string, workspace: string, authorize: () => void): Promise<PromptFileReference> {
     authorize();

@@ -59,7 +59,6 @@ data class SettingsUiState(
     val voiceRevision: Long = 0,
     val voiceSaving: Boolean = false,
     val voiceSaveError: String? = null,
-    val voiceCapability: VoiceCapabilitySnapshot = VoiceCapabilitySnapshot(),
     val linuxRuntime: LinuxRuntimeUiState = LinuxRuntimeUiState(),
     val skills: List<Skill> = emptyList(),
     val mcpServers: List<MCPServer> = SettingsMock.mcpServers(),
@@ -313,9 +312,6 @@ class SettingsStore(
 
     /** Replaces the configuration for non-editor callers; editors should use [updateVoice]. */
     fun setVoice(voice: AudioConfigurationV4) = updateVoice { voice }
-
-    fun setVoiceCapability(snapshot: VoiceCapabilitySnapshot) =
-        _state.update { it.copy(voiceCapability = snapshot) }
 
     fun setLlmCatalogEntries(entries: List<ProviderModelCatalogEntryDto>) {
         _state.update { state ->

@@ -758,7 +758,11 @@ test('admission during delivery forces a full membership snapshot before the nex
     queued = receive({ ...event, room: 'b', reply() {} })
   } })
   await queued
-  expect(messages.at(-2).sessions.map(r => [r.room, r.count])).toEqual([['a', 1], ['b', 0]])
+  const membership = messages.findLastIndex(m => m.sessions)
+  expect(messages[membership].sessions.map(r => r.room)).toEqual(['a', 'b'])
+  const rows = new Map(messages[membership].sessions.map(r => [r.room, r.count]))
+  for (const { updatedSession: row } of messages.slice(membership + 1)) rows.set(row.room, row.count)
+  expect([...rows]).toEqual([['a', 1], ['b', 1]])
   expect(messages.at(-1).updatedSession.room).toBe('b')
 })
 

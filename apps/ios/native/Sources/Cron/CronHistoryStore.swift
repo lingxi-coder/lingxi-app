@@ -59,13 +59,13 @@ actor CronRunHistoryStore {
         return payload.runs.filter { $0.sessionID != nil }
     }
 
+    private static func newestFirst(_ lhs: CronRunRecord, _ rhs: CronRunRecord) -> Bool {
+        if lhs.triggeredAtMs == rhs.triggeredAtMs { return lhs.runID > rhs.runID }
+        return lhs.triggeredAtMs > rhs.triggeredAtMs
+    }
+
     func records() async throws -> [CronRunRecord] {
-        try await withHistoryLock {
-            try readRecords().sorted { lhs, rhs in
-                if lhs.triggeredAtMs == rhs.triggeredAtMs { return lhs.runID > rhs.runID }
-                return lhs.triggeredAtMs > rhs.triggeredAtMs
-            }
-        }
+        try await withHistoryLock { try readRecords().sorted(by: Self.newestFirst) }
     }
 
     func record(runID: String) async throws -> CronRunRecord? {
@@ -225,6 +225,19 @@ actor CronRunHistoryStore {
         }
     }
 
+    /// This snapshot only narrows the recovery scan. Delivery must still recheck retention
+    /// and exclusively reserve each candidate, since a different process may win the race.
+    func notificationCandidates() async throws -> [CronRunRecord] {
+        try await withHistoryLock {
+            let current = try readRecords()
+            let claimed = pruneNotificationClaims(retaining: current)
+            return current.filter {
+                $0.status.isTerminal && $0.notificationPolicy?.shouldNotify($0.status) == true &&
+                    !claimed.contains($0.runID)
+            }.sorted(by: Self.newestFirst)
+        }
+    }
+
     /// Persist the delivery reservation before touching the notification service.
     /// Repeated recovery and reopened stores cannot deliver the same run again.
     func claimTerminalNotification(runID: String) async throws -> CronRunRecord? {
@@ -333,13 +346,21 @@ actor CronRunHistoryStore {
     /// Called only while holding the history lock, after the retained history
     /// has been committed. Failed cleanup is safe and retried on the next write
     /// or reservation; a missing record can no longer reserve a notification.
-    private func pruneNotificationClaims(retaining records: [CronRunRecord]) {
+    @discardableResult
+    private func pruneNotificationClaims(retaining records: [CronRunRecord]) -> Set<String> {
         let claims = fileURL.appendingPathExtension("notification-claims")
-        guard let markers = try? FileManager.default.contentsOfDirectory(at: claims, includingPropertiesForKeys: nil) else { return }
-        let retained = Set(records.map { sha256($0.runID) })
-        for marker in markers where !retained.contains(marker.lastPathComponent) {
-            try? FileManager.default.removeItem(at: marker)
+        guard let markers = try? FileManager.default.contentsOfDirectory(at: claims, includingPropertiesForKeys: nil),
+              !markers.isEmpty else { return [] }
+        let retained = Dictionary(records.lazy.map { (sha256($0.runID), $0.runID) }, uniquingKeysWith: { first, _ in first })
+        var claimed = Set<String>()
+        for marker in markers {
+            if let id = retained[marker.lastPathComponent] {
+                claimed.insert(id)
+            } else {
+                try? FileManager.default.removeItem(at: marker)
+            }
         }
+        return claimed
     }
 
     private func readRecords() throws -> [CronRunRecord] {

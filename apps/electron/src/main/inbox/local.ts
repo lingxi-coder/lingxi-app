@@ -575,7 +575,7 @@ export class LocalInboxStore {
     }
     // Before discovery, seek the session portion of assistant:<source>:<session>.
     // A missing or stale key must not bypass a stored mute.
-    const rows = this.db.prepare(`SELECT state FROM personal WHERE uid=? AND key GLOB 'assistant:*'
+    const rows = this.db.prepare(`SELECT state FROM personal INDEXED BY personal_assistant_session WHERE uid=? AND key GLOB 'assistant:*'
       AND substr(key, 11 + instr(substr(key, 11), ':'))=?`).all(uid, sessionId);
     return rows.every(row => allowed(JSON.parse(String(row.state))));
   }

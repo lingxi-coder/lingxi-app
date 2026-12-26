@@ -52,8 +52,12 @@ struct TeamVisualizationComposer: View {
                     Picker("teams_visualization_destination", selection: Binding(get: { destination }, set: {
                         target = $0; audience = [:]; bindings = []; preview = false
                     })) {
-                        ForEach(destinations) { Text($0.title).tag($0.id) }
+                        ForEach(model.visualizationDestinations()) { Text($0.title).tag($0.id) }
                     }.disabled(busy)
+                    if model.hasMoreConversations {
+                        Button("teams_live_load_more") { model.loadMoreConversations() }
+                            .disabled(model.loadingMoreConversations)
+                    }
                 }
                 TextField("teams_visualization_title", text: $title)
                 Button("teams_visualization_import") { importing = true }

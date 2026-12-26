@@ -60,6 +60,12 @@ class TeamShareLinksTest {
         assertEquals(TeamShareLinks.Step.Wait, TeamShareLinks.step(bot, "me", true, teams, "design", open))
         assertEquals(TeamShareLinks.Step.Unavailable, TeamShareLinks.step(bot, "me", true, teams, "design", open.copy(botsLoaded = true)))
         val ready = open.copy(botsLoaded = true, bots = listOf(card("helper")))
+        val partial = ready.copy(directoryHasMore = true)
+        val offPage = TeamShareLinks.Request.Conversation("design", "off_page")
+        assertEquals(TeamShareLinks.Step.Wait, TeamShareLinks.step(offPage, "me", true, teams, "design", partial))
+        assertEquals(TeamShareLinks.Step.Unavailable, TeamShareLinks.step(offPage, "me", true, teams, "design",
+            partial.copy(directoryLookup = "off_page")))
+        assertEquals(TeamShareLinks.Step.Wait, TeamShareLinks.step(bot, "me", true, teams, "design", partial))
         assertEquals(TeamShareLinks.Step.Bots, TeamShareLinks.step(bot, "me", true, teams, "design", ready))
         assertEquals(TeamShareLinks.Step.Open("dm1"), TeamShareLinks.step(bot, "me", true, teams, "design", ready.copy(cache = TeamMessageCache("me", "design", 1, listOf(theirs, mine)))))
     }

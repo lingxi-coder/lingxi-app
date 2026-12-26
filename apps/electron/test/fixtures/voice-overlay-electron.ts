@@ -133,7 +133,7 @@ async function main(): Promise<unknown> {
   debug.detach();
 
   for (const id of ['orb', 'retry']) await run(window, `document.getElementById('${id}').click()`);
-  await until('actions', async () => (await actions()).length === 3);
+  await until('actions', async () => (await actions()).length === 2);
   assert.deepEqual(await actions(), ['orb', 'retry']);
   assert.equal(await run(window, "document.getElementById('settings') === null"), true);
 

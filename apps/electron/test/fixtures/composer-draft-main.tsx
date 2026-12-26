@@ -397,6 +397,18 @@ function Fixture() {
       audioOwnerEvents: () => [...audioOwnerEvents],
       flowPrompts: () => [...flowPrompts],
       finishSpeech: () => settlePendingAudioListen?.({ type: 'transcript', text: 'spoken follow-up', language: 'en-US' }),
+      setDictationAccount,
+      holdDictation: () => {
+        heldDictation = settlePendingAudioListen;
+        settlePendingAudioListen = undefined;
+      },
+      resolveDictation: transcript => {
+        heldDictation?.(transcript ? { type: 'transcript', text: 'stale transcript', language: 'en-US' } :
+          { type: 'failed_without_resource', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } });
+        heldDictation = undefined;
+      },
+      rejectRelease: () => { rejectRelease = true; },
+      failQuota: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } }),
       failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
       savedMode: (mode, ready) => {
         setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
@@ -532,6 +544,11 @@ declare global {
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
       flowPrompts(): typeof flowPrompts;
       finishSpeech(): void;
+      setDictationAccount(account: TestDictationAccount): void;
+      holdDictation(): void;
+      resolveDictation(transcript: boolean): void;
+      rejectRelease(): void;
+      failQuota(): void;
       failSilentListen(): void;
       savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
       holdClose(): void;

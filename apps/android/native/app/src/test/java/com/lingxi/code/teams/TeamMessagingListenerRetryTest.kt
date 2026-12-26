@@ -9,6 +9,7 @@ import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.EventListener
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FieldPath
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.FirebaseFirestoreException.Code
 import com.google.firebase.firestore.ListenerRegistration
@@ -41,6 +42,58 @@ class TeamMessagingListenerRetryTest {
             h.directory.last().events.onEvent(querySnapshot(false, FIRST, legacy, SECOND, privateIds = setOf(legacy)), null)
             assertEquals(listOf(FIRST, SECOND), h.model.state.value.cache?.conversations?.map { it.id })
             assertEquals(FIRST, h.model.state.value.selected)
+        }
+    }
+
+    @Test fun partialDirectoryRetainsAnEvictedSelectionUntilItsExactServerQueryDeniesMembership() = runTest {
+        Harness(backgroundScope).use { h ->
+            h.open()
+            val page = (1..50).map { "a_" + it.toString().padStart(3, '0') }.toTypedArray()
+            h.directory.single().events.onEvent(querySnapshot(false, *page), null)
+            assertTrue(h.model.state.value.directoryHasMore)
+            assertTrue(h.next.isEmpty())
+            h.recent.single().events.onEvent(querySnapshot(false, FIRST, SECOND), null)
+            h.exact.single().events.onEvent(querySnapshot(true), null)
+            assertEquals(FIRST, h.model.state.value.selected)
+            assertTrue(h.model.state.value.directoryCached)
+            h.exact.single().events.onEvent(querySnapshot(false, FIRST), null)
+            assertFalse(h.model.state.value.directoryCached)
+            h.recent.single().events.onEvent(querySnapshot(false, SECOND), null)
+            assertEquals(FIRST, h.model.state.value.selected)
+            assertTrue(h.model.state.value.cache!!.conversations.any { it.id == FIRST })
+            h.exact.single().events.onEvent(querySnapshot(false), null)
+            assertEquals("", h.model.state.value.selected)
+            assertFalse(h.model.state.value.revoked)
+            assertFalse(h.model.state.value.cache!!.conversations.any { it.id == FIRST })
+            verify(h.exact.single().registration).remove()
+            h.exact.single().events.onEvent(querySnapshot(false, FIRST), null)
+            assertFalse(h.model.state.value.cache!!.conversations.any { it.id == FIRST })
+        }
+    }
+
+    @Test fun cursorPageIsOnDemandAndMissingActivityIndexDoesNotDisableTheDirectory() = runTest {
+        Harness(backgroundScope).use { h ->
+            h.open()
+            h.model.select("")
+            val page = (1..50).map { "a_" + it.toString().padStart(3, '0') }.toTypedArray()
+            h.directory.single().events.onEvent(querySnapshot(false, *page), null)
+            h.recent.single().fail(Code.FAILED_PRECONDITION)
+            assertFalse(h.model.state.value.directoryCached)
+            assertTrue(h.model.state.value.directoryHasMore)
+            assertTrue(h.next.isEmpty())
+            var complete = false
+            h.model.withCompleteDirectory { complete = true }
+            assertTrue(h.model.state.value.directoryLoading)
+            h.next.single().events.onEvent(querySnapshot(true), null)
+            assertFalse(complete)
+            h.next.single().events.onEvent(querySnapshot(false, SECOND), null)
+            assertTrue(complete)
+            assertFalse(h.model.state.value.directoryHasMore)
+            assertEquals(page.toList() + SECOND, h.model.state.value.cache!!.conversations.map { it.id })
+            h.directory.single().events.onEvent(querySnapshot(false, FIRST), null)
+            verify(h.next.single().registration).remove()
+            h.next.single().events.onEvent(querySnapshot(false, SECOND), null)
+            assertEquals(listOf(FIRST), h.model.state.value.cache!!.conversations.map { it.id })
         }
     }
 
@@ -183,7 +236,11 @@ class TeamMessagingListenerRetryTest {
         private val db = mock(FirebaseFirestore::class.java, RETURNS_DEEP_STUBS)
         private val root = db.collection("teams").document(TEAM)
         val member = watch(root.collection("members").document(UID))
-        val directory = watch(root.collection("conversations").whereArrayContains("memberUids", UID).limit(50))
+        private val conversations = root.collection("conversations").whereArrayContains("memberUids", UID)
+        val directory = watch(conversations.limit(50))
+        val recent = watch(conversations.orderBy("lastMessage.at", Query.Direction.DESCENDING).limit(50))
+        val exact = watch(conversations.orderBy(FieldPath.documentId()).startAt(FIRST).endAt(FIRST).limit(1))
+        val next = watch(conversations.orderBy(FieldPath.documentId()).startAfter("a_050").limit(50))
         val signals = watch(root.collection("signals"))
         val firstRead = watchThread(FIRST)
         val secondRead = watchThread(SECOND)

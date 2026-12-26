@@ -146,6 +146,79 @@ struct TeamTranscriptIndex {
     }
 }
 
+/// The ID pages include empty conversations. The activity window can overlap
+/// them, and an exact membership query owns the currently open thread.
+struct TeamConversationDirectory {
+    static let limit = 50
+    enum Window: Hashable {
+        case ids(Int), recent, exact(String)
+    }
+    struct Page {
+        let rows: [TeamMessageConversation]
+        let documentIDs: [String] // Includes DMs hidden by the Teams UI.
+        let cached: Bool
+        var cursor: String? { documentIDs.count == limit ? documentIDs.last : nil }
+    }
+
+    private(set) var pages: [Window: Page] = [:]
+    var recentAvailable = true
+    var needsRecent: Bool { recentAvailable && pages[.ids(0)]?.cursor != nil }
+    var ready: Bool { pages[.ids(0)] != nil }
+    var fromServer: Bool {
+        pages[.ids(0)]?.cached == false && (!needsRecent || pages[.recent]?.cached == false)
+    }
+    var pageCount: Int {
+        var count = 0
+        while pages[.ids(count)] != nil { count += 1 }
+        return count
+    }
+    var nextCursor: String? { pages[.ids(pageCount - 1)]?.cursor }
+    var complete: Bool {
+        ready && nextCursor == nil && (0..<pageCount).allSatisfy { pages[.ids($0)]?.cached == false }
+    }
+
+    /// A live insertion or deletion changes every subsequent startAfter boundary.
+    /// Retire those listeners before requesting the new cursor chain.
+    mutating func receive(_ page: Page, for window: Window) -> [Window] {
+        let previous = pages.updateValue(page, forKey: window)
+        guard case .ids(let index) = window else { return [] }
+        let obsolete = pages.keys.filter {
+            if case .ids(let later) = $0 { return later > index && previous?.cursor != page.cursor }
+            return $0 == .recent && !needsRecent
+        }
+        for key in obsolete { pages.removeValue(forKey: key) }
+        return Array(obsolete)
+    }
+
+    mutating func remove(_ key: Window) { pages.removeValue(forKey: key) }
+
+    func resolved(_ id: String) -> Bool { pages[.exact(id)]?.cached == false }
+    func denied(_ id: String) -> Bool { resolved(id) && pages[.exact(id)]?.rows.isEmpty == true }
+
+    func rows(previous: [TeamMessageConversation], selected: String, uid: String) -> [TeamMessageConversation] {
+        let old = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+        var rows: [TeamMessageConversation] = []
+        var seen = Set<String>()
+        // Exact server answers override both lists. An empty cached query proves nothing.
+        let exact = pages.keys.filter { if case .exact = $0 { return true }; return false }
+        let windows = Array(exact) + [.recent] + (0..<pageCount).map(Window.ids)
+        for cached in [false, true] {
+            for key in windows {
+                guard let page = pages[key], page.cached == cached else { continue }
+                for row in page.rows where !denied(row.id) && seen.insert(row.id).inserted {
+                    let previous = old[row.id]
+                    let sameAdmission = previous?.channelGeneration(for: uid) == row.channelGeneration(for: uid)
+                    rows.append(row.merging(sameAdmission ? previous : nil))
+                }
+            }
+        }
+        if !selected.isEmpty, !seen.contains(selected), !resolved(selected), let retained = old[selected] {
+            rows.append(retained)
+        }
+        return rows
+    }
+}
+
 @MainActor @Observable
 final class TeamMessagingModel {
     private struct VisualizationCard: Hashable, Sendable {
@@ -196,7 +269,14 @@ final class TeamMessagingModel {
     @ObservationIgnored private var retry: Task<Void, Never>?
     private var retryDelay = 1.0
     @ObservationIgnored private var deadline: Task<Void, Never>?
-    @ObservationIgnored private var listener: ListenerRegistration?
+    @ObservationIgnored private var directory = TeamConversationDirectory()
+    @ObservationIgnored private var directoryListeners: [TeamConversationDirectory.Window: (token: UUID, registration: ListenerRegistration)] = [:]
+    @ObservationIgnored private var pageCursors: [Int: String] = [:]
+    @ObservationIgnored private var requestedPages = 1
+    @ObservationIgnored private var lookup: String?
+    private(set) var directoryRevision = 0
+    private(set) var hasMoreConversations = false
+    private(set) var loadingMoreConversations = false
     @ObservationIgnored private var messageListener: ListenerRegistration?
     @ObservationIgnored private var memberListener: ListenerRegistration?
     @ObservationIgnored private var signalListener: ListenerRegistration?
@@ -222,7 +302,7 @@ final class TeamMessagingModel {
     private var membershipReady = false
     /// The first directory snapshot of this run has arrived.
     private(set) var directoryReady = false
-    /// The latest directory snapshot came from the server, not the local cache: what is missing from it is really absent.
+    /// The initial directory windows came from the server. Only an exact query can revoke a selected chat.
     private(set) var directoryFromServer = false
     /// Counts the service's Bot change signals (a Bot, its tasks or its shared list changed). An open list reads itself again on each.
     private(set) var botSignals = 0
@@ -310,58 +390,140 @@ final class TeamMessagingModel {
             }
         }
     }
-    private func listenDirectory(life: Int) {
-        let uid = self.uid, root = db.collection("teams").document(teamId), watch = watchGeneration
-        listener = root.collection("conversations").whereField("memberUids", arrayContains: uid)
-            .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
-                Task { @MainActor in
-                    guard let self, self.active, self.lifecycle == life, self.watchGeneration == watch, self.auth.currentUser?.uid == self.uid else { return }
-                    if let error { self.listenerFailed(error); return }
-                    guard let snapshot else { return }
-                    let previous = Dictionary(uniqueKeysWithValues: (self.cache?.conversations ?? []).map { ($0.id, $0) })
-                    let changed = Set(snapshot.documentChanges.map { $0.document.documentID })
-                    let conversations: [TeamMessageConversation]
-                    do {
-                        conversations = try snapshot.documents.map { doc in
-                            if !changed.contains(doc.documentID), let value = previous[doc.documentID] { return value }
-                            let data = doc.data().filter { Self.conversationFields.contains($0.key) }
-                            return try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: 0, millis: Self.milliseconds)
-                                .merging(previous[doc.documentID])
-                        }.filter { $0.kind != "dm" || self.teamId.hasPrefix("f_") && $0.id == FriendsLogic.chatConversationID }
-                    } catch {
-                        // A conversation that breaks the stored contract is never shown half-parsed: the team's
-                        // listeners stop with INVALID_DATA, as on Desktop.
-                        self.invalidData()
-                        return
-                    }
-                    self.cache?.conversations = conversations
-                    if !snapshot.metadata.isFromCache {
-                        for row in conversations where row.kind == "channel" {
-                            if let previous = self.deniedThreads[row.id], row.channelGeneration(for: uid) > previous {
-                                self.deniedThreads[row.id] = nil
-                            }
-                        }
-                    }
-                    if self.messageListener == nil, self.deniedThreads[self.selected] == nil, !self.selected.isEmpty,
-                       conversations.contains(where: { $0.id == self.selected }) { self.select(self.selected) }
-                    let ids = Set(conversations.map(\.id))
-                    let retainedThreads = self.cache?.threads.filter { ids.contains($0.key) } ?? [:]
-                    self.cache?.threads = retainedThreads
-                    self.readsPending.formIntersection(ids)
-                    self.directoryReady = true
-                    self.directoryCached = snapshot.metadata.isFromCache; self.directoryFromServer = !snapshot.metadata.isFromCache; self.updateOffline()
-                    self.directoryReads.updateDirectory(snapshot.metadata.isFromCache ? [] : ids)
-                    if !snapshot.metadata.isFromCache {
-                        self.messageEchoes.retain(ids)
-                        self.refreshDirectoryReads()
-                        if !self.selected.isEmpty, !ids.contains(self.selected), self.cache?.creation?.conversationId != self.selected {
-                            self.denyThread(self.selected)
-                            self.select("")
-                        }
-                        self.refresh()
-                    }
+    private func observeDirectory(_ key: TeamConversationDirectory.Window, after cursor: String? = nil) {
+        guard active, viewing, membershipReady, directoryListeners[key] == nil else { return }
+        let life = lifecycle, watch = watchGeneration, token = UUID()
+        let member = db.collection("teams").document(teamId).collection("conversations")
+            .whereField("memberUids", arrayContains: uid)
+        let query: Query
+        switch key {
+        case .ids:
+            let byID = member.order(by: FieldPath.documentID())
+            query = (cursor.map { byID.start(after: [$0]) } ?? byID).limit(to: TeamConversationDirectory.limit)
+        case .recent:
+            query = member.order(by: "lastMessage.at", descending: true).limit(to: TeamConversationDirectory.limit)
+        case .exact(let id):
+            guard !id.isEmpty, !id.contains("/") else { return }
+            query = member.order(by: FieldPath.documentID()).start(at: [id]).end(at: [id]).limit(to: 1)
+        }
+        let registration = query.addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
+            Task { @MainActor in
+                guard let self, self.active, self.lifecycle == life, self.watchGeneration == watch,
+                      self.directoryListeners[key]?.token == token, self.auth.currentUser?.uid == self.uid else { return }
+                if let error {
+                    if key == .recent, (error as NSError).code == FirestoreErrorCode.failedPrecondition.rawValue {
+                        // A building activity index must not make the ID directory unusable.
+                        self.directory.recentAvailable = false
+                        self.removeDirectoryWindow(key)
+                        self.publishDirectory()
+                    } else { self.listenerFailed(error) }
+                    return
+                }
+                guard let snapshot else { return }
+                do { try self.receiveDirectory(snapshot, for: key) }
+                catch { self.invalidData() }
+            }
+        }
+        directoryListeners[key] = (token, registration)
+    }
+
+    private func removeDirectoryWindow(_ key: TeamConversationDirectory.Window) {
+        directoryListeners.removeValue(forKey: key)?.registration.remove()
+        directory.remove(key)
+    }
+
+    private func receiveDirectory(_ snapshot: QuerySnapshot, for key: TeamConversationDirectory.Window) throws {
+        let documents = snapshot.documents
+        let previous = Dictionary(uniqueKeysWithValues: (directory.pages[key]?.rows ?? []).map { ($0.id, $0) })
+        let changed = Set(snapshot.documentChanges.map { $0.document.documentID })
+        let rows = try documents.compactMap { doc -> TeamMessageConversation? in
+            if !changed.contains(doc.documentID), let row = previous[doc.documentID] { return row }
+            let data = doc.data().filter { Self.conversationFields.contains($0.key) }
+            let row = try TeamsPointerParser.parseConversation(id: doc.documentID, data: data, lastReadSeq: 0, millis: Self.milliseconds)
+            return row.kind != "dm" || teamId.hasPrefix("f_") && row.id == FriendsLogic.chatConversationID ? row : nil
+        }
+        let page = TeamConversationDirectory.Page(rows: rows, documentIDs: documents.map(\.documentID),
+                                                  cached: snapshot.metadata.isFromCache)
+        for obsolete in directory.receive(page, for: key) { removeDirectoryWindow(obsolete) }
+        if case .ids(let index) = key {
+            // Include listeners still waiting for their first callback.
+            for (later, start) in pageCursors where later > index && (later > directory.pageCount || start != directory.pages[.ids(later - 1)]?.cursor) {
+                removeDirectoryWindow(.ids(later))
+                pageCursors[later] = nil
+            }
+            if directory.needsRecent { observeDirectory(.recent) }
+            else { removeDirectoryWindow(.recent) }
+            if directory.pageCount < requestedPages { loadMoreConversations() }
+            loadingMoreConversations = directoryListeners[.ids(directory.pageCount)] != nil
+        }
+        if case .exact(let id) = key, id == selected, directory.denied(id), cache?.creation?.conversationId != id {
+            denyThread(id)
+            select("")
+        }
+        if !page.cached {
+            for row in rows where row.kind == "channel" {
+                if let previous = deniedThreads[row.id], row.channelGeneration(for: uid) > previous {
+                    deniedThreads[row.id] = nil
                 }
             }
+        }
+        publishDirectory()
+    }
+
+    private func publishDirectory() {
+        guard directory.ready else { return }
+        let old = cache?.conversations ?? []
+        let rows = directory.rows(previous: old, selected: selected, uid: uid)
+        let previousSelected = old.first { $0.id == selected }
+        cache?.conversations = rows
+        directoryReady = true
+        directoryFromServer = directory.fromServer
+        directoryCached = !directoryFromServer
+        directoryRevision &+= 1
+        hasMoreConversations = directory.nextCursor != nil
+        if !selected.isEmpty, let current = rows.first(where: { $0.id == selected }), deniedThreads[selected] == nil {
+            let changed = previousSelected.map { $0.channelGeneration(for: uid) != current.channelGeneration(for: uid) } ?? false
+            if changed { cache?.threads.removeValue(forKey: selected) }
+            if messageListener == nil || changed { select(selected) }
+        }
+        let ids = Set(rows.map(\.id))
+        readsPending.formIntersection(ids)
+        updateOffline()
+        directoryReads.updateDirectory(directoryFromServer ? ids : [])
+        if directoryFromServer {
+            if directory.complete { messageEchoes.retain(ids) }
+            refreshDirectoryReads()
+            refresh()
+        }
+    }
+
+    func loadMoreConversations() {
+        guard let cursor = directory.nextCursor, membershipReady else { return }
+        let next = directory.pageCount
+        guard directoryListeners[.ids(next)] == nil else { return }
+        requestedPages = max(requestedPages, next + 1)
+        pageCursors[next] = cursor
+        loadingMoreConversations = true
+        observeDirectory(.ids(next), after: cursor)
+    }
+
+    /// A shared link or accepted invitation can be outside all loaded windows.
+    /// Keep a separate lookup so it does not close the currently open chat.
+    func resolveConversation(_ id: String) -> Bool {
+        guard !id.isEmpty, !id.contains("/") else { return true }
+        if let lookup, lookup != id, lookup != selected { removeDirectoryWindow(.exact(lookup)) }
+        lookup = id
+        observeDirectory(.exact(id))
+        return directory.resolved(id)
+    }
+
+    var completeDirectory: Bool { directory.complete }
+
+    private func listenDirectory(life: Int) {
+        let root = db.collection("teams").document(teamId), watch = watchGeneration
+        observeDirectory(.ids(0))
+        if !selected.isEmpty { observeDirectory(.exact(selected)) }
+        if let lookup { observeDirectory(.exact(lookup)) }
         signalListener = root.collection("signals").addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
             Task { @MainActor in
                 guard let self, self.active, self.lifecycle == life, self.watchGeneration == watch, self.auth.currentUser?.uid == self.uid else { return }
@@ -438,8 +600,14 @@ final class TeamMessagingModel {
         directoryReadTask?.cancel(); directoryReadTask = nil
         directoryReadsUnsupported = false
         directoryReads.updateDirectory([])
-        listener?.remove(); messageListener?.remove(); memberListener?.remove(); signalListener?.remove()
-        listener = nil; messageListener = nil; memberListener = nil; signalListener = nil
+        for listener in directoryListeners.values { listener.registration.remove() }
+        directoryListeners.removeAll()
+        directory = TeamConversationDirectory()
+        pageCursors = [:]
+        hasMoreConversations = false
+        loadingMoreConversations = false
+        memberListener?.remove(); signalListener?.remove()
+        memberListener = nil; signalListener = nil
         closeSelectedListeners()
         membershipReady = false
     }
@@ -476,6 +644,8 @@ final class TeamMessagingModel {
         return try JSONDecoder().decode(TeamMessage.self, from: JSONSerialization.data(withJSONObject: value))
     }
     func stop() {
+        requestedPages = 1
+        lookup = nil
         visualizationBundles.removeAll()
         active = false; viewing = false; lifecycle += 1; task?.cancel(); retry?.cancel(); deadline?.cancel(); deadline = nil; task = nil; retry = nil
         chatScheduleCommands = TeamChatScheduleCommands()
@@ -594,6 +764,11 @@ final class TeamMessagingModel {
     }
 
     func select(_ id: String) {
+        if !selected.isEmpty, selected != id, lookup != selected {
+            removeDirectoryWindow(.exact(selected))
+        }
+        if lookup == id { lookup = nil }
+        if !id.isEmpty { observeDirectory(.exact(id)) }
         let retained = cache?.threads.filter { $0.key == id } ?? [:]
         if retained.isEmpty || consumedChanges?.conversation != id { consumedChanges = nil }
         closeSelectedListeners()

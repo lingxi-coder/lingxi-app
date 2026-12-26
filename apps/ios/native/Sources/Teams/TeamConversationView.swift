@@ -327,7 +327,7 @@ struct TeamConversationView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model?.mayDisplayConversation(conversationID) == false || model?.directoryReady == true && model?.fromCache == false {
+        } else if model?.mayDisplayConversation(conversationID) == false {
             // Gone (the viewer was removed from it, or it was never theirs): back to the list.
             TeamsStateView(systemImage: "bubble.left.and.bubble.right", title: "teams_no_conversations")
                 .task { if let onGone { onGone() } else { dismiss() } }

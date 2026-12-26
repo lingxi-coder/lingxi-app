@@ -132,6 +132,11 @@ struct TeamsListView: View {
                     section(.direct, "teams_group_direct", groups.direct, context)
                     section(.bots, "teams_group_bot_chats", groups.botDirect, context)
                 }
+                if let model, model.hasMoreConversations {
+                    Button("teams_live_load_more") { model.loadMoreConversations() }
+                        .disabled(model.loadingMoreConversations)
+                        .accessibilityIdentifier("teams.conversations.more")
+                }
             }
             .listStyle(.plain)
             .searchable(text: $query, prompt: Text("teams_search_placeholder"))

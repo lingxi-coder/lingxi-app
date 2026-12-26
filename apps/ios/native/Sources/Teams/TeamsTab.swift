@@ -410,16 +410,26 @@ struct TeamsTab: View {
         guard let request = tabs.teamLinkRequest else { return [] }
         let model = workspace.messaging
         return ["\(request)", "\(workspace.listed)", workspace.teams.map(\.id).joined(separator: ","), workspace.selectedTeamID,
-                model?.cache?.teamId ?? "", "\(model?.directoryFromServer ?? false)", "\(model?.botsLoaded ?? false)", "\(model?.bots.count ?? 0)", "\(model?.cache?.conversations.count ?? 0)"]
+                model?.cache?.teamId ?? "", "\(model?.directoryFromServer ?? false)", "\(model?.botsLoaded ?? false)", "\(model?.bots.count ?? 0)", "\(model?.directoryRevision ?? 0)"]
     }
 
     private func consumeLink() {
         guard let request = tabs.teamLinkRequest else { return }
         let model = workspace.messaging
+        if let model, workspace.selectedTeamID == request.teamID, model.cache?.teamId == request.teamID,
+           model.directoryFromServer {
+            switch request {
+            case .conversation(_, let id):
+                guard model.resolveConversation(id) else { return }
+            case .bot:
+                // A bot link searches all of this viewer's DMs before offering to create one.
+                if !model.completeDirectory { model.loadMoreConversations(); return }
+            }
+        }
         switch TeamShareLinks.step(request, uid: workspace.uid, listed: workspace.listed, teamIDs: workspace.teams.map(\.id),
                                    selectedTeamID: workspace.selectedTeamID, cacheTeamID: model?.cache?.teamId,
                                    directoryFromServer: model?.directoryFromServer ?? false, botsLoaded: model?.botsLoaded ?? false,
-                                   bots: model?.bots ?? [], conversations: model?.cache?.conversations ?? []) {
+                                   bots: model?.bots ?? [], conversations: model?.listedConversations ?? []) {
         case .wait: return
         case .selectTeam:
             channelInvite = nil
@@ -472,7 +482,7 @@ struct TeamsTab: View {
         if !sceneSessionID.isEmpty { try? TeamsSceneNavigationStore().write(storedOpen, sceneID: sceneSessionID) }
     }
 
-    /// After the process was killed: the conversation that was open comes back, once the directory says it is still there.
+    /// After the process was killed: the conversation that was open comes back, with membership checked by the exact listener.
     private func restoreOpenConversation() {
         guard !sceneSessionID.isEmpty, !restoredOpen, !storedOpen.isEmpty,
               tabs.channelInvite == nil, tabs.teamsJoinCode == nil,
@@ -480,15 +490,15 @@ struct TeamsTab: View {
               let uid = workspace.uid, let team = workspace.team else { return }
         restoredOpen = true
         let parts = storedOpen.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 3, parts[0] == uid, parts[1] == team.id,
-              model.cache?.conversations.contains(where: { $0.id == parts[2] }) == true else { return }
+        guard parts.count == 3, parts[0] == uid, parts[1] == team.id, !parts[2].isEmpty,
+              !parts[2].contains("/"), model.mayDisplayConversation(parts[2]) else { return }
         open(parts[2])
     }
 
     /// The wide layout reopens the conversation that was open when the team was last on screen.
     private func restorePane() {
         guard wide, paneConversation.isEmpty, let team = workspace.team, let id = workspace.rememberedConversation(for: team.id),
-              workspace.messaging?.cache?.conversations.contains(where: { $0.id == id }) == true else { return }
+              workspace.messaging?.mayDisplayConversation(id) == true else { return }
         paneConversation = id
     }
 

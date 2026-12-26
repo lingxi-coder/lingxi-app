@@ -178,7 +178,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     val directoryModel = workspace.messagingModel
     val lookup = (linkRequest?.request as? TeamShareLinks.Request.Conversation)?.takeIf { it.teamId == messaging.cache?.teamId }?.conversationId
         ?: pendingChannel?.takeIf { it.teamId == messaging.cache?.teamId }?.conversationId
-    DisposableEffect(directoryModel, lookup) {
+    DisposableEffect(directoryModel, messaging.cache?.teamId, messaging.cache?.generation, lookup) {
         directoryModel.watchDirectoryTarget(lookup)
         onDispose { directoryModel.watchDirectoryTarget(null) }
     }
@@ -475,7 +475,7 @@ internal fun messageBot(workspace: TeamsWorkspace, messaging: TeamMessagingState
     }
     val existing = TeamsListLogic.findBotDm(messaging.cache?.conversations.orEmpty(), uid, sharedBotId, messaging.bots)
     if (existing != null) { opened(existing.id); return }
-    if (messaging.directoryHasMore) {
+    if (!messaging.directoryReady || messaging.directoryHasMore) {
         workspace.messagingModel.withCompleteDirectory { complete ->
             if (TeamBotEntry.canOpen(context, workspace.botEntryContext(uid), isCurrent())) {
                 messageBot(workspace, complete, uid, sharedBotId, example, isCurrent, open)

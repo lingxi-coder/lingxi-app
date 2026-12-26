@@ -466,7 +466,8 @@ final class TeamsWorkspace {
         while !Task.isCancelled, isCurrent(), self.team?.id == team.id, self.team?.generation == team.generation {
             if messaging?.revoked == true { return false }
             if let model = messaging, model.directoryFromServer, !model.revoked, let uid,
-               let conversation = model.cache?.conversations.first(where: { $0.id == conversationId }),
+               model.resolveConversation(conversationId),
+               let conversation = model.listedConversations.first(where: { $0.id == conversationId }),
                conversation.participants.contains("user:" + uid) {
                 let current = conversation.channelGeneration(for: uid)
                 if channelGeneration == nil || current == channelGeneration { return true }
@@ -981,9 +982,19 @@ final class TeamsWorkspace {
                   let current = model.bots.first(where: { $0.sharedBotId == bot.sharedBotId }), current.selectable else {
                 throw TeamMessageFailure(code: "BOT_USE_REQUIRED")
             }
-            if !fresh, let existing = TeamsListLogic.findBotDm(model.cache?.conversations ?? [], uid: uid, sharedBotId: current.sharedBotId, bots: model.bots) {
-                opened = existing.id
-                return
+            if !fresh {
+                // A DM may be on a later ID page. Never infer that it is absent from a partial list.
+                while true {
+                    guard self.messaging === model, self.uid == uid, !model.revoked, !Task.isCancelled else { throw CancellationError() }
+                    if let existing = TeamsListLogic.findBotDm(model.listedConversations, uid: uid, sharedBotId: current.sharedBotId, bots: model.bots) {
+                        opened = existing.id
+                        return
+                    }
+                    if model.completeDirectory { break }
+                    guard model.directoryFromServer, model.error.isEmpty else { throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE") }
+                    model.loadMoreConversations()
+                    try await Task.sleep(for: .milliseconds(100))
+                }
             }
             let id = UUID().uuidString
             try await model.create(kind: "bot_dm", title: current.name, uids: [], sharedBotIds: [current.sharedBotId], id: id)

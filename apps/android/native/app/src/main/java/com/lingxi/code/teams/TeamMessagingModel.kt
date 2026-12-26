@@ -398,7 +398,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         for (page in directoryPages.drop(1)) {
             if (page.watch.registration == null) watch(page, memberRows.orderBy(FieldPath.documentId()).startAfter(checkNotNull(page.after)).limit(DIRECTORY_LIMIT))
         }
-        val partial = directoryPages.last().let { !it.received || it.next != null }
+        val partial = directoryPages.last().let { !it.received || it.next != null || it !== first && it.cached }
         if (partial && recentIndexAvailable) {
             val page = recentPage ?: DirectoryPage().also { recentPage = it }
             if (page.watch.registration == null) watch(page, memberRows.orderBy("lastMessage.at", Query.Direction.DESCENDING).limit(DIRECTORY_LIMIT), recent = true)
@@ -421,7 +421,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
 
         val previous = mutable.value.cache?.conversations.orEmpty().associateBy { it.id }
         // An ID page is authoritative in its covered range. The activity window only supplements it.
-        val boundary = directoryPages.lastOrNull { it.received }?.next
+        val boundary = directoryPages.lastOrNull { it.received && it.next != null }?.next
         for (row in recentPage?.rows.orEmpty()) {
             if (boundary != null && row.id > boundary && row.id !in targets) rows.putIfAbsent(row.id, row)
         }
@@ -433,7 +433,7 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
         val cached = cachedIds || recentPage?.cached == true || exactPages.values.any { it.cached }
         val conversations = rows.values.map { row ->
             val old = previous[row.id]
-            if (old === row) row else row.merging(old).let { if (it == old) old else it }
+            if (old === row) row else row.merging(old).let { if (old != null && it == old) old else it }
         }
         if (!directoryCached && cached) directoryEpoch++
         directoryCached = cached

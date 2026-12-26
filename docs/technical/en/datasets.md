@@ -1,87 +1,95 @@
-# Datasets
+# Cloud tables in conversations
 
-Create a Dataset, share it into a conversation with fixed, latest or editable access, connect a data source and bind data to apps, pages, Bots and tasks.
+Keep a record with a shared Bot, approve a table in a team channel and edit a Visualize card. Access follows the conversation and the table.
 
 <a id="personal-data"></a>
 
-## Create a Dataset and add records
+## Start a personal table in a Bot DM
 
-1. On Desktop open Datasets in the Apps rail, or choose Datasets in the Chat top bar. Your datasets are listed under LingXi Cloud. Choose New dataset and enter a Name.
-2. Create from Fields: add up to 64 fields, each with a name, a Type and Required. Or create from a CSV file: the first line holds the field names, the types are guessed from the rows and can be changed before you choose Create dataset, which then imports up to 5,000 rows at a time. If the import stops, retry to finish it.
-3. Use the schema from the latest reply: when the latest assistant reply in Chat contains one JSON Schema block, opening Datasets from the Chat top bar offers this choice in New dataset and fills in the fields. Properties that are not simple text, number, yes-or-no or date fields are kept as Custom fields.
-4. Open the Records tab to Add record or to edit a row; saving sends only the fields you changed. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant looks up and reads your data at once, and each dataset it creates or record it writes waits for your approval.
+1. Open a private conversation with a shared Bot that has conversation data enabled. Try “Track lunch expenses here. Start with noodles, 32.”
+2. Review the table name, fields and optional first row. Approve only if they match your request. The table belongs to you, even when someone else runs the Bot.
+3. Wait for the table card to appear. Ask the same Bot in this conversation to read the total. A pending request means the save is still unconfirmed.
 
-<a id="dataset-workspace"></a>
+- [Find a shared Bot](bots.md#audience)
 
-## Work with a Dataset
+This workflow requires an enabled shared Bot DM or team channel. An ordinary group, a chat with a friend or a paired device alone does not grant table access.
 
-- Records: browse records page by page, add, edit or Archive them. An archived record leaves the list and keeps its history.
-- Structure: rename fields, add fields and change which are Required, then Apply. A change that only widens the structure is applied as a new structure version. A change that rewrites stored records, such as removing a field, first needs Check records, then Update structure; if any record does not fit, nothing is changed, and an unfinished update can be continued or dismissed.
-- Activity: Show activity lists record changes from the last 30 days, newest first. Older changes expire.
-- Share: pick a Team and a conversation, then Share data as below.
-- Pages: publish an interactive page that shows this Dataset to a conversation the Dataset was shared to.
-- Delete removes the Dataset and its records from your account and from every conversation it was shared in.
+<a id="team-approval"></a>
 
-<a id="share-data"></a>
+## Approve each table in a team channel
 
-## Share data into a conversation
+1. A channel member asks a participating Bot to create a table. State the purpose, columns and any first record in the request.
+2. The current team owner reviews each proposal. The owner must be in the target channel and able to post. A channel admin or Bot maintainer cannot approve on the owner’s behalf.
+3. Choose View only (the default) or Edit together for this table, then approve. The team owns the table. Shared editing lets authorized members add records and change one another’s rows.
 
-1. In the team conversation choose Add data and pick a Data location: My datasets, Team datasets or Shared in this conversation. Or open the Dataset’s Share tab and choose the Team and conversation.
-2. Choose Access: Use fixed version shares one immutable snapshot, See latest shares read-only current records, and Edit together lets the audience read and write. Narrow Visible fields and optional Partitions.
-3. Check Share with … and choose Share data.
-
-Revoking access or leaving the team affects later reads only. What people already saw or exported stays with them. A record card shared before Datasets moved to the new service is now a pinned share of that one record: it opens exactly that record, not the whole Dataset.
+- [Manage access](datasets.md#share-data)
 
 <a id="conversation-data"></a>
 
-## Open shared data in a conversation
+## Add or change a record
 
-A shared Dataset appears in the conversation as a card. Choose Open latest data or Open fixed data, move between Next page and Previous page, Refresh, and Show activity to read its recent changes. With Edit together, Edit record changes the editable fields and Save record stores them; if a save reports that the record changed, load the latest revision and save again.
+1. On the card, select Add record and enter Coffee, 18. Review the form and choose Save once. The total becomes 50 after the change is confirmed. Typing alone never writes a record.
+2. Ask the Bot to change lunch from 32 to 35. Check the proposed row and amount, then confirm. Bot writes always need the requesting editor’s approval, even on an editable table. The new total is 53.
+3. On the card, choose Edit record for coffee, change 18 to 20 and save. Reopen the card. The two records now total 55.
 
-<a id="data-providers"></a>
+If a save is unconfirmed, retry that submission. If someone changed the row, compare the latest value with your draft before saving again. Do not ask the Bot to create a duplicate row.
 
-## Connect a database or folder
+<a id="share-data"></a>
 
-Open Datasets → Add provider (on Web and on Desktop). On Desktop first choose where the credential is kept: Only this Mac, or LingXi Cloud (works when your Mac is off); Web offers LingXi Cloud only. Then choose the Type, a Name and the connection fields, and Save. Only this Mac covers PostgreSQL, MySQL, SQLite, MongoDB, Redis, Files and Object storage; the passwords and keys are kept in Keychain on this Mac, and reads work while this Mac is on. On the provider’s page use Test connection, Edit or Remove. Expand the provider in the sidebar to see its tables; a table page shows its columns and a Records preview with Filter and Sort by.
+## Review or stop sharing a table
 
-LingXi Cloud runs PostgreSQL, MySQL, MongoDB, Redis and Object storage for you. Object storage is any S3-compatible service, such as S3, R2, Google Cloud Storage with HMAC keys, OSS or COS, and its CSV, JSON, JSONL and Excel files are tables. It connects from the internet over TLS, which is always on, and only to public addresses, so the database must accept connections from any IP address; private, local and cloud-metadata addresses are refused. The credential is sent once and stored encrypted: afterwards the provider’s page shows only where it connects (the host and user, or the bucket) and Credential set, never the credential. Use Replace credential for a new password or key, Change connection to edit the connection and keep the credential, Test connection, Turn off or Turn on, and Remove.
-
-On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database. A dataset of a provider on a Mac is read through the owner’s Mac, which must be awake with LingXi open, and members on Web and phones see Open on LingXi Desktop. A dataset of a LingXi Cloud provider is read by LingXi Cloud itself, so the owner and the members read it on Web, Desktop and phones even when the owner’s Mac is off; a table of a LingXi Cloud provider shows its columns, and its records appear once it is a live dataset. A live dataset is shared for reading only, and a share ends the next time it is read after it is revoked.
-
-To publish a report, the owner opens the live dataset’s Report tab, chooses Group by, the partition column, the metric and the conversation, then Publish report. For a provider on a Mac, do it on the Mac that holds the data source: that Mac computes and signs the aggregate, and raw rows and connection details never leave it. For a LingXi Cloud provider, do it on Web or Desktop: LingXi Cloud computes the aggregate itself, and neither rows nor the credential are in the report.
-
-<a id="agent-data"></a>
-
-## Let the Agent query and update your data
-
-- In a Desktop session, and in its scheduled tasks, the Agent sees your data sources, their tables and columns, and your datasets, and runs structured queries on them: filters, sorting, grouping with totals, and pages of up to 50 rows. It reads with your access and needs no approval, also in Plan mode.
-- The Agent can save a record of a LingXi Cloud dataset, replacing it or changing some fields. Each write asks for your approval, unless you allowed writes to that dataset in the permission prompt.
-- In Web Chat with Dataset turned on, the assistant has the same tools for data in LingXi Cloud; data sources and live datasets on a Mac are not available there.
-- A Team Bot only reads the reports shared into its conversation and, when the share allows it, opens a review case for one group of a report. Local App Agents do not get these tools.
-- Every query and write an Agent makes appears in the dataset’s Activity as Agent activity, visible to you for 90 days.
+- Open Data permissions in conversation details to see requests and active grants for this chat. The card menu opens permissions for that binding.
+- The owner can change this table’s access or choose Stop sharing. The affected card loses access. Records and independent grants are retained. Use the newly authorized card after a change.
+- Leaving removes access for that person. Other authorized members keep the team table. New and returning members do not automatically gain access. After a membership change or ownership transfer, the current owner checks the audience before reauthorizing current channel participants.
 
 <a id="bindings"></a>
 
-## Use a Dataset in apps, pages, Bots and tasks
+## Use a table in Visualize
 
-- Local App: the app declares a data binding. On Desktop open Apps → the app’s details panel → Data bindings and enter the Dataset ID, the share grant and, for read access, an optional fixed snapshot.
-- Interactive page: from a visualization choose Publish interactive page, pick the conversation and its Dataset share, then review the code, assets and permitted actions before publishing.
-- Shared Bot: the maintainer opens Bot Dataset permission in the conversation, enters the Dataset ID and task plan and chooses Review plan. It applies to the current published Bot in that conversation and can be revoked there.
-- Scheduled task: open the task in Scheduled, choose Bind Dataset, enter the Dataset ID and task plan and review it.
+The first approved table card is linked to the cloud table. A personal chart preview has no shared binding. A card sent to another audience needs permission in that destination.
+
+A fixed snapshot stays fixed. View only can follow current records. Editing needs an active edit grant, and adding a row also requires insert permission. When access ends, close the stale view and check Data permissions.
+
+- [Card API and Save behavior](runtime-visualization.md#conversation-cards)
+
+<a id="agent-data"></a>
+
+## What a shared Bot can do
+
+When the task offers TeamDataset, the Bot can list and query only tables bound to it in this conversation. It can propose a table, an insert or a change to a specific record. Approval is separate for each proposal. Requests normally expire after 24 hours.
+
+A Bot can have access to a report or scheduled task without access to the underlying table. If no proposal appears, check the Bot, the conversation and whether the service has enabled data tools there.
+
+<a id="dataset-workspace"></a>
+
+## Where is the Datasets tab?
+
+Public builds on Desktop, Web, iOS and Android hide the standalone Dataset manager. Reopen the conversation that contains your card. The permissions panel lists that conversation’s grants, not an account-wide catalog.
+
+<a id="data-providers"></a>
+
+## Local sources and read-only cards
+
+Public builds disable local connections and keep their configuration and data. A live external table or fixed snapshot cannot accept a new row from a card. A card requiring a Local App action remains view-only. Pairing another device cannot change that restriction.
+
+- [Local App availability](local-apps.md#publish-local)
 
 ## Sources and documentation baseline
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/DatasetsWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetsWorkspace.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/dataset-workspace-model.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/dataset-workspace-model.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetActivity.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetActivity.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetConversation.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetConversation.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetPage.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/BotDatasetTaskSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/BotDatasetTaskSettings.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppDatasets.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppDataSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppDataSettings.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/ConversationData.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/VisualizationMessage.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/conversation-data.mjs) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/shared-bots.mjs) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/resources/team-visualization/guest.js) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/tools/data/src/team_dataset.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/assets/skill/SKILL.md) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; Referenced input fingerprint sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
+- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; Referenced input fingerprint sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; Product pin eadd0f8641f14b9087b0f521a766d0dc97f01795
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

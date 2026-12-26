@@ -1047,8 +1047,6 @@ pub enum RemotePermissionModeFfi {
     Default,
     /// Accept edits automatically.
     AcceptEdits,
-    /// Plan only.
-    Plan,
     /// Engine-decided automatic mode.
     Auto,
     /// Never ask; deny what is not allowed.
@@ -1460,7 +1458,6 @@ fn permission_mode(mode: RemotePermissionModeFfi) -> PermissionModeId {
     match mode {
         RemotePermissionModeFfi::Default => PermissionModeId::Default,
         RemotePermissionModeFfi::AcceptEdits => PermissionModeId::AcceptEdits,
-        RemotePermissionModeFfi::Plan => PermissionModeId::Plan,
         RemotePermissionModeFfi::Auto => PermissionModeId::Auto,
         RemotePermissionModeFfi::DontAsk => PermissionModeId::DontAsk,
     }

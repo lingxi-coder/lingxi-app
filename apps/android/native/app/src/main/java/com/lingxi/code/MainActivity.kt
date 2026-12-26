@@ -744,6 +744,7 @@ class MainActivity : ComponentActivity() {
                                 state = tabState,
                                 appearanceStore = store,
                                 engineSource = activeConversationSource,
+                                conversationBusy = activeConversationBusy,
                                 projectStore = desktopProjectStore,
                                 store = settingsStore,
                                 isDark = darkTheme,

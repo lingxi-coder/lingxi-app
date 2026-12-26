@@ -67,7 +67,7 @@ struct DesktopSettingsEntry: Identifiable {
         .init(id: "language", titleKey: "settings_language_title", group: "个人", page: .language, keys: ["language", "locale"], mobileGroup: .general),
         .init(id: "notifications", titleKey: "settings_notifications", group: "个人", page: .notifications, keys: ["notifications", "background"], mobileGroup: .general),
         .init(id: "input", titleKey: "settings_keyboard_input", group: "个人", page: .input, keys: ["input", "keyboard"], mobileGroup: .general),
-        .init(id: "permission-mode", titleKey: "settings_permission_mode_title", group: "编码", page: .permissionMode, keys: ["permission mode", "ask", "plan", "bypass"], mobileGroup: .modes),
+        .init(id: "permission-mode", titleKey: "settings_permission_mode_title", group: "编码", page: .permissionMode, keys: ["permission mode", "ask", "bypass"], mobileGroup: .modes),
         .init(id: "dream", titleKey: "settings_dream_mode", group: "编码", page: .dream, keys: ["dream", "memory"], mobileGroup: .modes),
         .init(id: "linux-runtime", titleKey: "settings_linux_runtime", group: "高级", page: .linuxRuntime, keys: ["linux", "runtime", "terminal", "shell"], mobileGroup: .phone),
         .init(id: "browser", titleKey: "settings_browser_title", group: "编码", page: .browser, keys: ["browser", "浏览器", "瀏覽器", "chrome", "chromium", "edge", "brave", "safari", "firefox", "computer use", "extension", "扩展"], mobileGroup: .phone),

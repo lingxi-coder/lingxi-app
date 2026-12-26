@@ -760,6 +760,20 @@ test('the permission dialog renders the FULL command it asks you to approve', ()
   assert.match(redacted, /\[REDACTED\]/);
 });
 
+test('approving a plan offers no permission changes', () => {
+  const request: PermissionRequest = {
+    request_id: 19,
+    kind: { type: 'exit_plan_mode', plan: 'Inspect the project' },
+  };
+  const html = render(
+    React.createElement(PermissionPrompt, { request, onApprove: () => {}, onDeny: () => {} }),
+  );
+  assert.match(html, /Inspect the project/);
+  assert.match(html, />Deny<\/button>/);
+  assert.match(html, />Allow once<\/button>/);
+  assert.equal(html.match(/<button\b/g)?.length, 2);
+});
+
 test('the inline permission card keeps the request hierarchy and actions', () => {
   const request: PermissionRequest = {
     request_id: 9,

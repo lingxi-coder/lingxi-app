@@ -2061,7 +2061,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const commandContext: DesktopCommandContext = useMemo(() => ({
     setModel: (model) => bridge.setModel(model),
     knownModel: (model) => bridge.desktop.models.includes(model),
-    setPermissionMode: (mode) => mode === 'plan' ? bridge.setPlanMode(true) : bridge.setPermissionMode(mode),
+    setPermissionMode: bridge.setPermissionMode,
     setReasoningLevel: (id) => bridge.setReasoningSelection({ type: 'level', id }),
     setReasoningAutomatic: () => bridge.setReasoningSelection({ type: 'automatic' }),
     setFastMode: (enabled) => bridge.setFastMode(enabled),
@@ -3138,7 +3138,6 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
         const selection = ['auto', 'unset'].includes(arg) ? { type: 'automatic' } : { type: 'level', id: arg };
         const command = name === 'model' ? { type: 'set_model', model: arg }
           : name === 'effort' ? { type: 'set_reasoning_selection', selection }
-          : mode === 'plan' ? { type: 'set_plan_mode', enabled: true }
           : mode ? { type: 'set_permission_mode', mode } : null;
         if (!command) { setPermissionOpen(true); return; }
         await controller.submit(side, command, side.draft);

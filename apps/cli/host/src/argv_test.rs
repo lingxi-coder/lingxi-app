@@ -75,13 +75,7 @@ mod tests {
         let b = Argv::from_iter(["lingxi-cli", "--permission-mode", "default"]).unwrap();
         assert_eq!(b.permission_mode.as_deref(), Some("default"));
         // Every other real mode still parses.
-        for mode in [
-            "acceptEdits",
-            "auto",
-            "bypassPermissions",
-            "dontAsk",
-            "plan",
-        ] {
+        for mode in ["acceptEdits", "auto", "bypassPermissions", "dontAsk"] {
             let p = Argv::from_iter(["lingxi-cli", "--permission-mode", mode]).unwrap();
             assert_eq!(p.permission_mode.as_deref(), Some(mode));
         }
@@ -391,8 +385,8 @@ mod tests {
 
     #[test]
     fn permission_mode_flag_parses() {
-        let a = Argv::from_iter(["lingxi-cli", "--permission-mode", "plan"]).unwrap();
-        assert_eq!(a.permission_mode.as_deref(), Some("plan"));
+        let a = Argv::from_iter(["lingxi-cli", "--permission-mode", "acceptEdits"]).unwrap();
+        assert_eq!(a.permission_mode.as_deref(), Some("acceptEdits"));
         let b = Argv::from_iter(["lingxi-cli"]).unwrap();
         assert!(b.permission_mode.is_none());
         assert!(!b.dangerously_skip_permissions);

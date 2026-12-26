@@ -426,7 +426,6 @@ export class SessionRuntime {
   } | undefined;
 
   private applyPermissionMode(mode: PermissionModeId, persist: boolean): Promise<void> {
-    if (mode === 'plan') return this.applyPlanMode(true); // Legacy saved preference.
     if (this.pendingPermissionSwitch) return Promise.reject(new Error('A permission mode change is already in progress.'));
     const client = this.requireClient();
     return new Promise<void>((resolve, reject) => {

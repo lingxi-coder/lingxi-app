@@ -1473,7 +1473,7 @@ mod tests {
                 &home,
                 &home,
                 true,
-                permission::PermissionMode::Plan,
+                permission::PermissionMode::AcceptEdits,
                 &lockp,
                 &mut spawner,
             ),
@@ -1483,10 +1483,10 @@ mod tests {
             .0
             .clone();
         let spec = crate::background_launch::read_launch_spec(&home, &short).unwrap();
-        assert_eq!(spec.options.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(spec.options.permission_mode.as_deref(), Some("acceptEdits"));
         assert!(!spec.options.dangerously_skip_permissions);
         let hidden_argv = spec.tui_argv();
-        assert_eq!(hidden_argv.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(hidden_argv.permission_mode.as_deref(), Some("acceptEdits"));
         assert!(!hidden_argv.dangerously_skip_permissions);
     }
 

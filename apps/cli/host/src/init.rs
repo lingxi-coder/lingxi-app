@@ -125,10 +125,7 @@ pub struct TuiBuild {
     /// below-composer permission-mode indicator.
     pub initial_permission_mode: permission::PermissionMode,
     pub bypass_available: bool,
-    /// Whether `auto` is an available Shift+Tab cycle target — claude-code
-    /// `I1(e)` = `!!e.isAutoModeAvailable && aC()` (2.1.270 `src_178976794.js`
-    /// @~760). Without it `sKe`'s `plan`/`bypassPermissions` arms fall through
-    /// to `default` and auto mode is unreachable from the keyboard.
+    /// Whether Shift+Tab can select Auto.
     pub auto_available: bool,
     /// Bridge receiver — the TUI render loop drains this into
     /// `tui::streaming::apply_event`.
@@ -2344,15 +2341,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
     let resume_transcript_path = cfg.session_transcript_path.clone();
     let mut runtime = build_cli_runtime_from_config(cfg, bridge, argv).await?;
     bind_tui_permission_gate(&gate, &runtime);
-    if let Some(policy_gate) = &runtime.enforcing_permission_gate {
-        let policy_gate = Arc::downgrade(policy_gate);
-        bridge_output.set_permission_mode_provider(move || {
-            let gate = policy_gate.upgrade()?;
-            let mode = lingxi_core::host::PermissionGate::permission_mode(gate.as_ref())?;
-            crate::permission_mode_preference::remember(&mode);
-            Some(mode)
-        });
-    }
+    bridge_output.bind_plan_session(&runtime.orchestrator.session());
     #[cfg(test)]
     {
         runtime.test_home = test_home;
@@ -2375,7 +2364,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         .orchestrator
         .permission_mode()
         .as_deref()
-        .map(permission::permission_mode_from_cli_string)
+        .and_then(permission::PermissionMode::from_policy_wire)
         .unwrap_or(permission_mode);
     Ok(TuiBuild {
         resume_transcript_authority: captured_resume
@@ -3199,20 +3188,27 @@ mod tests {
             assert_eq!(runtime.session_cwd.cwd(), second.path());
             runtime
                 .orchestrator
-                .set_permission_mode("plan")
+                .set_permission_mode("acceptEdits")
                 .await
                 .unwrap();
+            runtime.orchestrator.set_plan_mode(true).await.unwrap();
+            assert!(runtime
+                .orchestrator
+                .set_permission_mode("bypassPermissions")
+                .await
+                .is_err());
+            assert!(runtime.orchestrator.plan_mode().await);
             let (cwd, context) = forker.launch_identity().unwrap();
             assert_eq!(cwd, second.path());
             assert_eq!(
                 context.resolved_permission_mode,
-                Some(permission::PermissionMode::Plan)
+                Some(permission::PermissionMode::AcceptEdits)
             );
             let mut argv = Argv::default();
             let mut options = context.options.unwrap();
             options.freeze_permission_mode(context.resolved_permission_mode.unwrap());
             options.apply(&mut argv);
-            assert_eq!(argv.permission_mode.as_deref(), Some("plan"));
+            assert_eq!(argv.permission_mode.as_deref(), Some("acceptEdits"));
             assert!(!argv.dangerously_skip_permissions);
             // The same forker sees subsequent changes, rather than freezing the first read.
             runtime
@@ -3220,6 +3216,8 @@ mod tests {
                 .set_permission_mode("default")
                 .await
                 .unwrap();
+            assert!(runtime.orchestrator.plan_mode().await);
+            runtime.orchestrator.set_plan_mode(false).await.unwrap();
             assert_eq!(
                 forker.launch_identity().unwrap().1.resolved_permission_mode,
                 Some(permission::PermissionMode::Default)

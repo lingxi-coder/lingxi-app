@@ -276,7 +276,7 @@ test('what was put in the file by someone else stays, in place, once, however of
     theme: 'dark',
     env: { FOO: '1' },
     hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'true' }] }] },
-    permissions: { defaultMode: 'plan', allow: ['Bash(ls:*)'], deny: ['Read(//somewhere/secret/**)'], additionalDirectories: ['/extra'] },
+    permissions: { defaultMode: 'dontAsk', allow: ['Bash(ls:*)'], deny: ['Read(//somewhere/secret/**)'], additionalDirectories: ['/extra'] },
     sandbox: { network: { allowLocalBinding: true }, filesystem: { denyRead: ['/extra-secret'] } },
   };
   writeFileSync(settingsPath(f, bot), JSON.stringify(foreign, null, 2));
@@ -285,7 +285,7 @@ test('what was put in the file by someone else stays, in place, once, however of
   assert.equal(settings.theme, 'dark');
   assert.deepEqual(settings.env, { FOO: '1' });
   assert.deepEqual(settings.hooks, foreign.hooks);
-  assert.equal(settings.permissions.defaultMode, 'plan');
+  assert.equal(settings.permissions.defaultMode, 'dontAsk');
   assert.deepEqual(settings.sandbox.network, { allowLocalBinding: true });
   assert.deepEqual(settings.permissions.allow.slice(0, 1), ['Bash(ls:*)']);
   assert.deepEqual(settings.permissions.deny.slice(0, 1), ['Read(//somewhere/secret/**)']);
@@ -534,12 +534,10 @@ test('merging only ever touches the copy it was given', () => {
 
 test('the mode of a Bot is written where the engine reads the starting mode of the user settings', (t) => {
   const f = botFixture(t);
-  const bot = makeBot(f, { name: 'Careful', permissionMode: 'plan' });
-  assert.equal(settingsOf(f, bot).permissions.defaultMode, 'plan');
-  assert.equal(JSON.parse(readFileSync(join(f.store.homeDir(bot.bot_id), MANAGED_FILE), 'utf8')).defaultMode, 'plan');
   for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
     const other = makeBot(f, { name: `Mode ${mode}`, permissionMode: mode });
     assert.equal(settingsOf(f, other).permissions.defaultMode, mode);
+    assert.equal(JSON.parse(readFileSync(join(f.store.homeDir(other.bot_id), MANAGED_FILE), 'utf8')).defaultMode, mode);
   }
 });
 
@@ -566,10 +564,10 @@ test('changing or clearing the mode removes what the Bot put in, and a mode some
 
   const foreign = makeBot(f, { name: 'Foreign mode' });
   const settings = settingsOf(f, foreign);
-  settings.permissions.defaultMode = 'plan';
+  settings.permissions.defaultMode = 'dontAsk';
   writeFileSync(settingsPath(f, foreign), JSON.stringify(settings));
   writeBotSettings(f.store, foreign);
-  assert.equal(settingsOf(f, foreign).permissions.defaultMode, 'plan', 'a mode the Bot never had is not the Bot\'s to remove');
+  assert.equal(settingsOf(f, foreign).permissions.defaultMode, 'dontAsk', 'a mode the Bot never had is not the Bot\'s to remove');
 
   const owned = makeBot(f, { name: 'Owned mode', permissionMode: 'auto' });
   const edited = settingsOf(f, owned);
@@ -578,10 +576,10 @@ test('changing or clearing the mode removes what the Bot put in, and a mode some
   writeBotSettings(f.store, owned);
   assert.equal(settingsOf(f, owned).permissions.defaultMode, 'auto', 'while the Bot has a mode it is the Bot\'s');
   const again = settingsOf(f, owned);
-  again.permissions.defaultMode = 'plan';
+  again.permissions.defaultMode = 'dontAsk';
   writeFileSync(settingsPath(f, owned), JSON.stringify(again));
   writeBotSettings(f.store, f.store.update(owned.bot_id, 1, { permissionMode: null }));
-  assert.equal(settingsOf(f, owned).permissions.defaultMode, 'plan', 'and a mode changed by someone else after the Bot wrote its own stays when the Bot lets go');
+  assert.equal(settingsOf(f, owned).permissions.defaultMode, 'dontAsk', 'and a mode changed by someone else after the Bot wrote its own stays when the Bot lets go');
 });
 
 test('regenerating with a mode twice changes nothing, and the list of what was written rejects a mode that is not one', (t) => {
@@ -594,7 +592,7 @@ test('regenerating with a mode twice changes nothing, and the list of what was w
   assert.equal(readFileSync(settingsPath(f, bot), 'utf8'), before);
   assert.equal(readFileSync(managedPath, 'utf8'), managedBefore);
   const managed = JSON.parse(managedBefore);
-  for (const bad of ['yolo', 5, null]) {
+  for (const bad of ['plan', 'yolo', 5, null]) {
     writeFileSync(managedPath, JSON.stringify({ ...managed, defaultMode: bad }));
     assert.throws(() => writeBotSettings(f.store, bot), /is unreadable/);
     assert.equal(readFileSync(settingsPath(f, bot), 'utf8'), before);
@@ -603,9 +601,9 @@ test('regenerating with a mode twice changes nothing, and the list of what was w
 
 test('a mode that is merged is only ever put into the copy it was given', () => {
   const existing = { permissions: { defaultMode: 'default', allow: [] } };
-  const managed = { defaultMode: 'plan' as const, ...NO_LISTS };
+  const managed = { defaultMode: 'dontAsk' as const, ...NO_LISTS };
   const merged = applyManagedSettings(existing, undefined, managed) as any;
-  assert.equal(merged.permissions.defaultMode, 'plan');
+  assert.equal(merged.permissions.defaultMode, 'dontAsk');
   assert.equal(existing.permissions.defaultMode, 'default');
 });
 

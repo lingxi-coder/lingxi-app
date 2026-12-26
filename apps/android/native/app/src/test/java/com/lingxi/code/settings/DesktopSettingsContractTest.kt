@@ -39,13 +39,13 @@ class DesktopSettingsContractTest {
     }
     @Test fun permissionsUseDedicatedDeltaCommands() {
         val commands = permissionSettingsCommands("project",JSONObject("{\"allow\":[\"Read\",\"Write\"],\"defaultMode\":\"default\"}"),
-            JSONObject("{\"allow\":[\"Read\",\"Bash(ls)\"],\"defaultMode\":\"plan\",\"additionalDirectories\":[\"/tmp/work\"]}"))
+            JSONObject("{\"allow\":[\"Read\",\"Bash(ls)\"],\"defaultMode\":\"acceptEdits\",\"additionalDirectories\":[\"/tmp/work\"]}"))
         assertFalse(commands.any { it is ClientCommand.UpdateSettings })
         val rules = commands.filterIsInstance<ClientCommand.UpdatePermissionRules>().single()
         assertEquals(listOf("Bash(ls)"),rules.add)
         assertEquals(listOf("Write"),rules.remove)
         assertEquals(com.lingxi.code.bindings.client.WritableScopeDto.PROJECT,rules.destination)
-        assertEquals("plan",commands.filterIsInstance<ClientCommand.SetDefaultPermissionMode>().single().mode)
+        assertEquals("acceptEdits",commands.filterIsInstance<ClientCommand.SetDefaultPermissionMode>().single().mode)
         assertEquals(listOf("/tmp/work"),commands.filterIsInstance<ClientCommand.UpdateWorkspaceDirectories>().single().add)
     }
     @Test fun advancedProvidersPreserveMetadataButRefuseInlineSecrets() {

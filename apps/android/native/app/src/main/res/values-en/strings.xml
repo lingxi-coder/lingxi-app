@@ -1262,8 +1262,6 @@
     <string name="settings_permission_mode_dont_ask_detail">Do not show prompts; reject operations that are not explicitly allowed.</string>
     <string name="settings_permission_mode_effective_fmt">Current effective mode: %1$s</string>
     <string name="settings_permission_mode_footer">Auto mode safely falls back based on the current model and policy; auto-model is not a valid mode.</string>
-    <string name="settings_permission_mode_plan">Plan mode</string>
-    <string name="settings_permission_mode_plan_detail">Allow analysis and reading; ask before making changes.</string>
     <string name="settings_permission_mode_sub">Control when tools require confirmation</string>
     <string name="settings_permission_mode_title">Permission mode</string>
     <string name="settings_platform_note_1">Uses public iOS APIs — actions are presented and authorized by the system.</string>

@@ -79,7 +79,7 @@ export const runtimeSystemPages: DocPage[] = [
         id: 'authorization', title: t('Tool authorization', '工具授权'),
         paragraphs: [
           t('PolicyGate is the dispatch enforcement seam. Allow proceeds, Deny returns a denied tool outcome, and Ask uses the injected prompting transport when required. Session visibility filters and per-invocation authorization are separate controls. The same authorization seam applies to subagents and teammates.', 'PolicyGate 是调度执行约束边界。Allow 继续执行，Deny 返回拒绝的工具结果，Ask 在需要时使用注入的提示传输。会话可见性过滤与逐调用授权是独立控制。同一授权边界适用于子 Agent 与 teammate。'),
-          t('Wire mode names are default, plan, acceptEdits, bypassPermissions, dontAsk and auto; Bubble is internal. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.', 'wire 模式名称为 default、plan、acceptEdits、bypassPermissions、dontAsk 和 auto；Bubble 仅内部使用。模式可用性与持久设置可接受性不相同。Auto 还受模型／供应商和宿主策略限制。具体决策以 mode／rule 实现为准；单个模式名称不能概括所有规则、hook 或 managed 上限。'),
+          t('Chat permission modes are default, acceptEdits, bypassPermissions, dontAsk and auto. The plan_active field tracks planning independently. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.', '聊天权限模式包括 default、acceptEdits、bypassPermissions、dontAsk 和 auto。plan_active 字段独立表示规划状态。模式可用性与持久设置可接受性不相同。Auto 还受模型／供应商和宿主策略限制。具体决策以 mode／rule 实现为准；单个模式名称不能概括所有规则、hook 或 managed 上限。'),
         ],
       },
       {

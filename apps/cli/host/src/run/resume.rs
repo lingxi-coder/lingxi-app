@@ -815,7 +815,6 @@ pub(super) async fn mount_resumed_tui_inner(
     // Build derives inherited effort from the writer-claimed captured source,
     // after validating the selected path and before provider assembly.
     let resumed_argv = argv.clone();
-    let explicit_permission_mode = resume_has_permission_mode_override(argv);
     // Build with the RESUMED session id as the JSONL writer's file name, so new
     // turns append to `<session_id>.jsonl` (the loaded file) instead of forking a
     // fresh-uuid file — the fix for resume splitting a conversation across files.
@@ -860,23 +859,13 @@ pub(super) async fn mount_resumed_tui_inner(
         captured.entries
     } else {
         // A caller without a captured boot source uses the in-hand messages.
-        let effective_permission_mode = match seed_orchestrator_session(
+        seed_orchestrator_session(
             &tui_build.runtime.orchestrator,
             session_id,
             &messages,
-            tui_build.initial_permission_mode,
-            explicit_permission_mode,
             resume_has_model_override(argv, tui_build.runtime.model_provenance),
         )
-        .await
-        {
-            Ok(mode) => mode,
-            Err(error) => {
-                eprintln!("lingxi-cli: resume permission mode failed: {error}");
-                return crate::mode::RunOutcome::Exit(exit_codes::RUNTIME_ERROR);
-            }
-        };
-        tui_build.initial_permission_mode = effective_permission_mode;
+        .await;
         let entries = match selected_transcript.as_deref() {
             Some(path) => load_resume_entries(session_id, path).await,
             None => Err(LoaderError::Io {
@@ -951,9 +940,6 @@ pub(super) async fn mount_resumed_tui_inner(
                 lingxi_core::session::SessionModelSettingSource::UserSelection;
         }
         let _ = orch.set_fast_mode(state.fast_mode).await;
-        if state.permission_mode.is_none() {
-            let _ = orch.set_plan_mode(state.plan_mode).await;
-        }
         // Restore the live permission mode the user was in (Shift+Tab): apply it
         // to BOTH the freshly-built enforcing gate (so tool checks follow it) and
         // the indicator seed (`initial_permission_mode` drives the bottom-of-
@@ -963,11 +949,15 @@ pub(super) async fn mount_resumed_tui_inner(
             if let Err(error) = orch.set_permission_mode(&wire).await {
                 tracing::warn!(%error, "could not restore the live permission mode");
             }
-            if let Some(mode) = orch.permission_mode() {
-                tui_build.initial_permission_mode =
-                    permission::permission_mode_from_cli_string(&mode);
+            if let Some(mode) = orch
+                .permission_mode()
+                .as_deref()
+                .and_then(permission::PermissionMode::from_policy_wire)
+            {
+                tui_build.initial_permission_mode = mode;
             }
         }
+        let _ = orch.set_plan_mode(state.plan_mode).await;
         boot_notice = state.notice;
     }
     if let Some(launch) = shell_launch {
@@ -2040,19 +2030,9 @@ pub(crate) async fn seed_orchestrator_session(
     orchestrator: &Arc<orchestrator::ConversationOrchestrator>,
     session_id: uuid::Uuid,
     messages: &[JsonlMessage],
-    resolved_permission_mode: permission::PermissionMode,
-    explicit_cli_permission_mode: bool,
     preserve_boot_model: bool,
-) -> Result<permission::PermissionMode, String> {
+) {
     let replayed = orchestrator::state_from_messages(session_id, messages);
-    let effective_permission_mode = effective_resume_permission_mode(
-        resolved_permission_mode,
-        explicit_cli_permission_mode,
-        replayed.plan_mode,
-    );
-    orchestrator
-        .set_permission_mode(effective_permission_mode.wire_str())
-        .await?;
     // Seed the parent-uuid chain off the resumed transcript's tail so the first
     // append after resume chains cleanly (the writer file is the same
     // `<session_id>.jsonl` when built via `build_runtime_for_tui_inner`).
@@ -2082,16 +2062,14 @@ pub(crate) async fn seed_orchestrator_session(
         session.model = replayed.model;
         session.model_profile = replayed.model_profile;
     }
-    session.plan_mode = effective_permission_mode == permission::PermissionMode::Plan;
-    if session.plan_mode {
-        session.plan_reminder_shown = false;
-    }
+    // The live gate already reflects CLI flags and settings. Only the
+    // transcript decides whether the planning workflow is still active.
+    session.set_plan_mode(replayed.plan_mode);
     drop(session);
     orchestrator
         .sync_active_goal_stop_hook_for_current_state()
         .await;
     orchestrator.restore_resume_runtime_metadata(messages).await;
-    Ok(effective_permission_mode)
 }
 
 pub(super) fn resume_has_model_override(
@@ -2101,26 +2079,6 @@ pub(super) fn resume_has_model_override(
     argv.model.is_some()
         || argv.agent.is_some()
         || provenance != lingxi_core::host::ModelProvenance::ProviderCatalogTier
-}
-
-pub(super) fn resume_has_permission_mode_override(argv: &Argv) -> bool {
-    argv.permission_mode.is_some()
-        || argv.dangerously_skip_permissions
-        || crate::permission_mode_preference::load(argv).is_some()
-}
-
-pub(super) fn effective_resume_permission_mode(
-    resolved_permission_mode: permission::PermissionMode,
-    explicit_cli_permission_mode: bool,
-    replayed_plan_mode: bool,
-) -> permission::PermissionMode {
-    if explicit_cli_permission_mode {
-        resolved_permission_mode
-    } else if replayed_plan_mode {
-        permission::PermissionMode::Plan
-    } else {
-        resolved_permission_mode
-    }
 }
 
 /// The line picker retains the selected row, including its physical receipt,

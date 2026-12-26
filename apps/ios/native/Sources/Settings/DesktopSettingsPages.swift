@@ -473,7 +473,7 @@ struct DesktopPermissionsPage: View {
             Button(String(localized: "settings_permission_add_rule")) { let rules = own[behavior] as? [String] ?? []; if !rules.contains(rule) { update(behavior, rules + [rule]) } }
                 .disabled(!writable || rule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Picker("settings_parity_default_permission", selection: Binding(get: { own["defaultMode"] as? String ?? "default" }, set: { update("defaultMode", $0) })) {
-                ForEach(["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"], id: \.self) { Text(permissionModeLabel($0)).tag($0) }
+                ForEach(["default", "acceptEdits", "dontAsk", "bypassPermissions"], id: \.self) { Text(permissionModeLabel($0)).tag($0) }
             }.disabled(!writable)
             GroupBox(String(localized: "settings_workspace_additional_directories")) {
                 VStack(alignment: .leading) {
@@ -498,7 +498,6 @@ struct DesktopPermissionsPage: View {
     private func permissionModeLabel(_ mode: String) -> String {
         switch mode {
         case "acceptEdits": String(localized: "settings_permission_mode_accept_edits")
-        case "plan": String(localized: "settings_permission_mode_plan")
         case "dontAsk": String(localized: "settings_permission_mode_dont_ask")
         case "bypassPermissions": String(localized: "settings_permission_mode_bypass")
         default: String(localized: "settings_permission_mode_default")

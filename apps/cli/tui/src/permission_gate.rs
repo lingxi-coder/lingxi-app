@@ -185,28 +185,16 @@ impl TuiPermissionGate {
         // behavior for every main-thread / worker-only call.
         background_owned: bool,
     ) -> PermissionOutcome {
-        let auto_mode_prompt = match auto_mode_prompt {
-            Some(permission::gate::AutoModePrompt::ExitPlanMode) if name == "ExitPlanMode" => {
-                Some(permission::gate::AutoModePrompt::ExitPlanMode)
-            }
-            Some(permission::gate::AutoModePrompt::WorkflowBash) if name != "ExitPlanMode" => {
-                Some(permission::gate::AutoModePrompt::WorkflowBash)
-            }
-            _ => None,
-        };
+        // Each plan approval is a one-time decision.
+        let suppress_always_allow_rule = suppress_always_allow_rule || name == "ExitPlanMode";
+        let auto_mode_prompt = auto_mode_prompt.filter(|_| name != "ExitPlanMode");
         let permission_persistence = self
             .persistence_enabled
             .load(std::sync::atomic::Ordering::Acquire)
             .then_some(permission_persistence)
             .flatten()
             .filter(|_| !suppress_always_allow_rule && auto_mode_prompt.is_none());
-        let allow_always_offered = if name == "ExitPlanMode" {
-            !suppress_always_allow_rule
-        } else {
-            !suppress_always_allow_rule
-                && auto_mode_prompt.is_none()
-                && permission_persistence.is_some()
-        };
+        let allow_always_offered = permission_persistence.is_some();
         // Step 1: consult session rules (content-aware: a narrowed AllowAlways
         // rule only short-circuits a matching command/path/domain). A tool that
         // requires a human decision on every invocation must not be bypassed by
@@ -326,25 +314,11 @@ impl TuiPermissionGate {
 
         // Step 5: map to decision.
         match response {
-            PermissionResponse::AllowOnce if name == "ExitPlanMode" => PermissionOutcome::Allow {
-                updated_input: None,
-                permission_updates: vec![exit_plan_mode_update("default")],
-                decision_classification: None,
-            },
             PermissionResponse::AllowOnce => PermissionOutcome::Allow {
                 updated_input: None,
                 permission_updates: Vec::new(),
                 decision_classification: None,
             },
-            PermissionResponse::AllowAlways
-                if name == "ExitPlanMode" && allow_always_offered && auto_mode_prompt.is_none() =>
-            {
-                PermissionOutcome::Allow {
-                    updated_input: None,
-                    permission_updates: vec![exit_plan_mode_update("acceptEdits")],
-                    decision_classification: None,
-                }
-            }
             PermissionResponse::AllowAlways if allow_always_offered => PermissionOutcome::Allow {
                 updated_input: None,
                 permission_updates: selected_persistence
@@ -382,58 +356,10 @@ impl TuiPermissionGate {
     }
 }
 
-/// Approval choices change the session mode, not an ExitPlanMode allow rule.
-fn exit_plan_mode_update(mode: &str) -> Utf16JsonProjection {
-    Utf16JsonProjection::from_serde_value(&serde_json::json!({
-        "type": "setMode",
-        "mode": mode,
-        "destination": "session"
-    }))
-    .expect("a generated permission-mode update is valid JSON")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn exit_plan_approval_rows_request_the_mode_they_describe() {
-        for (response, expected) in [
-            (PermissionResponse::AllowOnce, "default"),
-            (PermissionResponse::AllowAlways, "acceptEdits"),
-        ] {
-            let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(1);
-            let rules = Arc::new(Mutex::new(Vec::new()));
-            let gate = Arc::new(TuiPermissionGate::new(event_tx, rules.clone()));
-            let task = tokio::spawn(async move {
-                gate.check_exit_plan_mode("APPROVED PLAN", &PermissionCheckContext::default())
-                    .await
-            });
-            let exchange = event_rx.recv().await.unwrap();
-            assert!(matches!(
-                exchange.request,
-                PermissionRequest::ExitPlanMode { .. }
-            ));
-            exchange.resp_tx.send(response).unwrap();
-            let PermissionOutcome::Allow {
-                permission_updates, ..
-            } = task.await.unwrap()
-            else {
-                panic!("an approval row must return its session mode update");
-            };
-            assert_eq!(permission_updates.len(), 1);
-            assert_eq!(permission_updates[0].string_at("/type"), Some("setMode"));
-            assert_eq!(permission_updates[0].string_at("/mode"), Some(expected));
-            assert_eq!(
-                permission_updates[0].string_at("/destination"),
-                Some("session")
-            );
-            assert!(
-                rules.lock().await.is_empty(),
-                "plan approval is not a tool allow rule"
-            );
-        }
-    }
     use serde_json::json;
 
     fn source_json(value: serde_json::Value) -> Utf16JsonProjection {
@@ -818,42 +744,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eligible_exit_plan_uses_plan_request_and_auto_response() {
-        let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(4);
-        let rules = Arc::new(Mutex::new(Vec::new()));
-        let gate = TuiPermissionGate::new(event_tx, rules);
-        let ctx = PermissionCheckContext {
-            auto_mode_prompt: Some(permission::gate::AutoModePrompt::ExitPlanMode),
-            ..Default::default()
-        };
-        let task = tokio::spawn(async move {
-            gate.check_with_context(
-                "ExitPlanMode",
-                &source_json(json!({"plan": "1. Ship it"})),
-                &ctx,
-            )
-            .await
-        });
-        let exchange = event_rx.recv().await.unwrap();
-        match exchange.request {
-            PermissionRequest::ExitPlanMode { plan } => assert_eq!(plan, "1. Ship it"),
-            other => panic!("unexpected request: {other:?}"),
-        }
-        assert_eq!(
-            exchange.auto_mode_prompt,
-            Some(permission::gate::AutoModePrompt::ExitPlanMode)
-        );
-        exchange
-            .resp_tx
-            .send(PermissionResponse::AllowAuto)
-            .unwrap();
-        assert!(matches!(
-            task.await.unwrap(),
-            PermissionOutcome::AllowAuto { .. }
-        ));
-    }
-
-    #[tokio::test]
     async fn tui_gate_maps_eligible_auto_to_rich_outcome_without_persistence() {
         let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(4);
         let rules = Arc::new(Mutex::new(Vec::new()));
@@ -886,29 +776,25 @@ mod tests {
     async fn tui_gate_maps_exit_plan_to_plan_request_with_payload() {
         let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(4);
         let rules = Arc::new(Mutex::new(Vec::new()));
-        let gate = TuiPermissionGate::new(event_tx, rules);
-        let ctx = permission::gate::PermissionCheckContext {
-            auto_mode_prompt: Some(permission::gate::AutoModePrompt::ExitPlanMode),
-            ..Default::default()
-        };
+        let gate = TuiPermissionGate::new(event_tx, rules.clone());
+        let ctx = permission::gate::PermissionCheckContext::default();
         let task = tokio::spawn(async move { gate.check_exit_plan_mode("1. Ship it", &ctx).await });
         let exchange = event_rx.recv().await.unwrap();
         match exchange.request {
             PermissionRequest::ExitPlanMode { plan } => assert_eq!(plan, "1. Ship it"),
             other => panic!("unexpected request: {other:?}"),
         }
-        assert_eq!(
-            exchange.auto_mode_prompt,
-            Some(permission::gate::AutoModePrompt::ExitPlanMode)
-        );
+        assert_eq!(exchange.auto_mode_prompt, None);
+        assert!(exchange.suppress_always_allow_rule);
         exchange
             .resp_tx
-            .send(PermissionResponse::AllowAuto)
+            .send(PermissionResponse::AllowOnce)
             .unwrap();
         assert!(matches!(
             task.await.unwrap(),
-            permission::gate::PermissionOutcome::AllowAuto { .. }
+            PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty()
         ));
+        assert!(rules.lock().await.is_empty());
     }
 
     #[tokio::test]

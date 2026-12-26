@@ -8,7 +8,6 @@ struct PermissionModePage: View {
     private var options: [RadioOption] { [
         RadioOption(value: "default", label: String(localized: "settings_permission_mode_default"), sub: String(localized: "settings_permission_mode_default_detail")),
         RadioOption(value: "acceptEdits", label: String(localized: "settings_permission_mode_accept_edits"), sub: String(localized: "settings_permission_mode_accept_edits_detail")),
-        RadioOption(value: "plan", label: String(localized: "settings_permission_mode_plan"), sub: String(localized: "settings_permission_mode_plan_detail")),
         RadioOption(value: "auto", label: String(localized: "settings_permission_mode_auto"), sub: String(localized: "settings_permission_mode_auto_detail")),
         RadioOption(value: "dontAsk", label: String(localized: "settings_permission_mode_dont_ask"), sub: String(localized: "settings_permission_mode_dont_ask_detail")),
     ] }

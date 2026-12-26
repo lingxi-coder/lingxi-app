@@ -251,7 +251,6 @@ enum ModelDetailFormat {
         switch id {
         case "default": return String(localized: "settings_permission_mode_default")
         case "acceptEdits": return String(localized: "settings_permission_mode_accept_edits")
-        case "plan": return String(localized: "settings_permission_mode_plan")
         case "auto": return String(localized: "settings_permission_mode_auto")
         case "dontAsk": return String(localized: "settings_permission_mode_dont_ask")
         case "bypassPermissions": return String(localized: "composer_full_access")

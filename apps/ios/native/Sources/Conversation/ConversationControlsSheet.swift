@@ -8,6 +8,8 @@ struct ConversationControlsSheet: View {
     let permissionMode: String
     let effectivePermissionMode: String
     let permissionOptions: [ConversationPermissionOption]
+    let planMode: Binding<Bool>?
+    let planModeDisabled: Bool
     let controlsPending: Bool
     let controlsError: String?
     let bypassWarningSuppressed: Bool
@@ -25,6 +27,15 @@ struct ConversationControlsSheet: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .accessibilityIdentifier("composer.controls.error")
+                }
+                if let planMode {
+                    Section {
+                        Toggle(isOn: planMode) {
+                            Label("chat_plan_title", systemImage: "lightbulb")
+                        }
+                        .disabled(controlsPending || planModeDisabled)
+                        .accessibilityIdentifier("composer.plan-mode")
+                    }
                 }
                 Section(String(localized: "settings_parity_permissions")) {
                     ForEach(permissionOptions) { option in

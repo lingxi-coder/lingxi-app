@@ -1661,7 +1661,7 @@ function sideChatPermissionRequest(value: unknown): PermissionRequest {
     boolean(request['suppress_always_allow_rule'], 'side chat permission always-allow suppression');
   }
   if (request['auto_mode_prompt'] !== undefined
-    && !['workflow_bash', 'exit_plan_mode'].includes(String(request['auto_mode_prompt']))) {
+    && request['auto_mode_prompt'] !== 'workflow_bash') {
     throw new Error('invalid side chat auto-mode prompt');
   }
   return request as unknown as PermissionRequest;

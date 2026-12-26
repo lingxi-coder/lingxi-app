@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -27,7 +28,7 @@ test('Decision settings save, test, cancel and recover from cross-window conflic
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port);
     const output = [], errors = [];
-    child = spawn(process.execPath, [resolve(electronRoot, 'node_modules/electron/cli.js'), join(fixtureRoot, 'decision-electron.mjs'), `http://127.0.0.1:${address.port}/decision-fixture.html`], {
+    child = spawn(process.execPath, [resolve(electronRoot, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(fixtureRoot, 'decision-electron.mjs'), `http://127.0.0.1:${address.port}/decision-fixture.html`], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: temporaryUserData },
       stdio: ['ignore', 'pipe', 'pipe'],

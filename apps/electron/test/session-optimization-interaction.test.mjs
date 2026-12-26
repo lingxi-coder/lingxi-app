@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -25,7 +26,7 @@ test('real renderer keeps streaming catalogs stable and windows the complete ses
     assert.ok(address && typeof address === 'object' && address.port);
     const output = [], errors = [];
     child = spawn(process.execPath, [resolve(electronRoot, 'node_modules/electron/cli.js'),
-      join(fixtureRoot, 'session-optimization-electron.mjs'), `http://127.0.0.1:${address.port}/session-optimization-fixture.html`], {
+      ...electronTestSwitches, join(fixtureRoot, 'session-optimization-electron.mjs'), `http://127.0.0.1:${address.port}/session-optimization-fixture.html`], {
       cwd: electronRoot, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
       stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', chunk => output.push(String(chunk))); child.stderr.on('data', chunk => errors.push(String(chunk)));

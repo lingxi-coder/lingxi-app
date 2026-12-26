@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -38,7 +39,7 @@ test('runtime disposal and metadata callbacks retain their current session owner
     const fixtureUrl = `http://127.0.0.1:${address.port}/runtime-lifecycle-fixture.html`;
     const output = [];
     const errors = [];
-    child = spawn(electronBinary, [electronDriver, fixtureUrl], {
+    child = spawn(electronBinary, [...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
         ...process.env,

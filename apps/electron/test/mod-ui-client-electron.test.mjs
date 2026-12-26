@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -37,7 +38,7 @@ test('Electron renders Native Client input and Select held events while keeping 
     const fixtureUrl = pathToFileURL(join(fixtureBuildDir, 'mod-ui-client-fixture.html')).href;
     const output = [];
     const errors = [];
-    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
+    child = spawn(process.execPath, [electronBinary, ...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: temporaryUserData },
       stdio: ['ignore', 'pipe', 'pipe'],

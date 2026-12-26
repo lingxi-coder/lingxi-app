@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -33,7 +34,7 @@ async function runFixture() {
     const userData = join(temporary, 'electron');
     mkdirSync(userData);
     const result = await runSettingsScreenProcess(electronBinary,
-      [join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
+      [...electronTestSwitches, join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
         cwd: electronRoot, scenario: 'question-dictation', timeoutMs: 45_000,
         env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
       });

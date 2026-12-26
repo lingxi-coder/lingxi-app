@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -39,7 +40,7 @@ for (const controlsOnly of [false, true]) {
       const fixtureUrl = `http://127.0.0.1:${address.port}/topbar-summary-fixture.html`;
       const output = [];
       const errors = [];
-      child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl, ...(controlsOnly ? ['--inspector-controls-only'] : [])], {
+      child = spawn(process.execPath, [electronBinary, ...electronTestSwitches, electronDriver, fixtureUrl, ...(controlsOnly ? ['--inspector-controls-only'] : [])], {
         cwd: electronRoot,
         env: {
           ...process.env,

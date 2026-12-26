@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import electronBinary from 'electron';
 import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
@@ -22,7 +23,7 @@ test('history pagination and delayed message growth keep every painted reading p
   try {
     await server.listen();
     const port = server.httpServer.address().port;
-    const result = await runSettingsScreenProcess(electronBinary, [
+    const result = await runSettingsScreenProcess(electronBinary, [...electronTestSwitches,
       join(root, 'test/fixtures/history-scroll-electron.mjs'),
       `http://127.0.0.1:${port}/stage-scroll-fixture.html`,
     ], {

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -51,7 +52,7 @@ test('real Electron Remote Control transport: hidden WebRTC window, MessagePort,
       return;
     }
     let out = '', err = '', ready = false, spawnError;
-    child = spawn(electron, [join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(electron, [...electronTestSwitches, join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => { out += chunk; if (out.includes('READY')) ready = true; });
     child.stderr.on('data', (chunk) => { err += chunk; });
     child.once('error', (error) => { spawnError = error; });

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -35,7 +36,7 @@ test('terminal retains shells across hide and session switches, renders output, 
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port);
     const fixtureUrl = `http://127.0.0.1:${address.port}/terminal-fixture.html`;
-    const result = await runSettingsScreenProcess(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
+    const result = await runSettingsScreenProcess(process.execPath, [electronBinary, ...electronTestSwitches, electronDriver, fixtureUrl], {
       scenario: 'terminal',
       timeoutMs: 20_000,
       cwd: electronRoot,

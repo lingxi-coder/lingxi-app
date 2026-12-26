@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import electron from 'electron';
 import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
@@ -19,7 +20,7 @@ test('modal account setup preserves multiple auth accounts, focus, progress and 
   try {
     await vite.listen();
     const url = `http://127.0.0.1:${vite.httpServer.address().port}/provider-accounts-design.html`;
-    const result = await runSettingsScreenProcess(electron, [join(root, 'test/fixtures/provider-accounts-design-electron.mjs'), url], {
+    const result = await runSettingsScreenProcess(electron, [...electronTestSwitches, join(root, 'test/fixtures/provider-accounts-design-electron.mjs'), url], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temporary, 'electron') },
       scenario: 'provider-accounts-design', timeoutMs: process.env.LINGXI_DESIGN_SCREENSHOTS ? 60_000 : 20_000,
     });

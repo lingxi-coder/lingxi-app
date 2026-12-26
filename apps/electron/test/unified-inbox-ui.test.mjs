@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -36,7 +37,7 @@ async function runFixture(args = []) {
     const url = `http://127.0.0.1:${address.port}/unified-inbox-ui.html`;
     const userData = join(temporary, 'electron');
     mkdirSync(userData);
-    child = spawn(electronBinary, [join(fixtureRoot, 'unified-inbox-ui-electron.mjs'), url, ...args], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'unified-inbox-ui-electron.mjs'), url, ...args], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
       stdio: ['ignore', 'pipe', 'pipe'],

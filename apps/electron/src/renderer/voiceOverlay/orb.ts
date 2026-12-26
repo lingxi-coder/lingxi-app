@@ -23,7 +23,7 @@ export function orbMotion(phase: VoiceOverlayPhase): Motion {
     case 'thinking': return THINKING;
     case 'speaking': return SPEAKING;
     case 'paused': case 'failed': case 'configurationRequired': return DORMANT;
-    case 'requestingPermission': return IDLE;
+    case 'checking': case 'requestingPermission': return IDLE;
   }
 }
 

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ test('real Stage windows long history while preserving scrolling, disclosure, na
     const address = server.httpServer.address();
     const result = await new Promise((accept, reject) => {
       let output = '', errors = '';
-      child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(root, 'test/fixtures/transcript-window-electron.mjs'), `http://127.0.0.1:${address.port}/transcript-window-fixture.html?initial-target=uuid-25`], {
+      child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(root, 'test/fixtures/transcript-window-electron.mjs'), `http://127.0.0.1:${address.port}/transcript-window-fixture.html?initial-target=uuid-25`], {
         cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0' }, stdio: ['ignore', 'pipe', 'pipe'],
       });
       const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`Transcript fixture timeout\n${errors}`)); }, 60_000);

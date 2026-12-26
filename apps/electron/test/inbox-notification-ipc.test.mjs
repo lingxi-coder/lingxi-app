@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
@@ -107,7 +108,7 @@ test('the notification database starts before an old window closes and then dele
         app.exit(0);
       }).catch(error => { console.error(error); app.exit(1); });
     `);
-    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(dir, 'main.cjs')], {
+    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(dir, 'main.cjs')], {
       timeout: 25_000, cwd: root,
     });
   } finally {
@@ -281,7 +282,7 @@ test('notification receipts, visible presentation acknowledgments and the Messag
         }).catch(error => { console.error(error); app.exit(1); });
       `, 'main.cjs'),
     ]);
-    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(dir, 'main.cjs')], {
+    await promisify(execFile)(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(dir, 'main.cjs')], {
       timeout: 25_000, cwd: root,
     });
   } finally {

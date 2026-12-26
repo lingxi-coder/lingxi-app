@@ -1,5 +1,6 @@
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { createHash } from 'node:crypto';
-import { FieldValue } from 'firebase-admin/firestore';
+import { FieldPath, FieldValue } from 'firebase-admin/firestore';
 import { isMediaType, validTeamMedia } from './team-media-format.mjs';
 import { SharedBotError } from './shared-bots.mjs';
 import { validateVoiceRead } from './bot-voice-replies.mjs';
@@ -19,6 +20,8 @@ import { pooled } from './async-work.mjs';
 /** What one member may hold that no message carries yet, and for how long. */
 const openUploads = 10, openBytes = 40 * 1024 * 1024, uploadMs = 24 * 60 * 60 * 1000;
 const { partBytes, readParts } = attachmentLimits;
+const previewBytes = 256 * 1024;
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 const deny = (status, code) => { throw new SharedBotError(status, code); };
 const sameMember = (left, right) => left.uid === right.uid && left.generation === right.generation;
@@ -41,8 +44,8 @@ function typed(mime, head) {
   return mime === 'application/pdf' && head.subarray(0, 5).toString('latin1') === '%PDF-';
 }
 
-export async function createUpload(store, { tx, team, identity, command: { payload: p }, now, replayed }) {
-  const { value: conversation } = await store.conversation(tx, team, p.conversationId, identity, true);
+export async function createUpload(store, { tx, team, identity, command: { payload: p }, now, replayed, verified }) {
+  const { value: conversation } = await store.conversation(tx, team, p.conversationId, identity, true, verified?.root);
   const channelGeneration = requireChannelGeneration(conversation, identity.uid, p.channelGeneration, deny);
   if (isMediaType(p.mime) && !['channel', 'dm', 'bot_dm'].includes(conversation.kind)) deny(400, 'ATTACHMENT_TYPE');
   const uploads = team.collection('uploads'), ref = uploads.doc(p.uploadId);
@@ -76,15 +79,15 @@ async function own(tx, team, identity, uploadId) {
   return { ref, upload };
 }
 
-async function ownActiveUpload(store, tx, team, identity, uploadId) {
+async function ownActiveUpload(store, tx, team, identity, uploadId, verified) {
   const { ref, upload } = await own(tx, team, identity, uploadId);
-  const { value } = await store.conversation(tx, team, upload.conversationId, identity, true);
+  const { value } = await store.conversation(tx, team, upload.conversationId, identity, true, verified?.root);
   requireChannelGeneration(value, identity.uid, upload.channelGeneration, deny);
   return { ref, upload };
 }
 
-export async function putUploadParts(store, { tx, team, identity, command: { payload: p }, now }) {
-  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId);
+export async function putUploadParts(store, { tx, team, identity, command: { payload: p }, now, verified }) {
+  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId, verified);
   if (upload.state !== 'uploading') deny(409, 'UPLOAD_SEALED');
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   if (p.index + p.data.length > upload.parts) deny(400, 'UPLOAD_PART_INVALID');
@@ -101,19 +104,26 @@ export async function putUploadParts(store, { tx, team, identity, command: { pay
 }
 
 /** The whole file is read back and checked: its length, its digest, and that it is the kind of file it says. Asked again, the answer is the same. */
-export async function finalizeUpload(store, { tx, team, identity, command: { payload: p }, now }) {
-  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId);
+export async function finalizeUpload(store, { tx, team, identity, command: { payload: p }, now, verified }) {
+  const { ref, upload } = await ownActiveUpload(store, tx, team, identity, p.uploadId, verified);
   if (upload.state !== 'uploading') return view(upload, now);
   if (upload.expiresAt <= now) deny(410, 'UPLOAD_EXPIRED');
   const digest = createHash('sha256'), text = upload.mime === 'text/plain' ? new TextDecoder('utf-8', { fatal: true }) : null;
   const media = isMediaType(upload.mime) ? Buffer.allocUnsafe(upload.byteLength) : null;
-  let length = 0, head = Buffer.alloc(0), readable = true;
+  let length = 0, head = Buffer.alloc(0), readable = true, preview;
   for (let start = 0; start < upload.parts; start += readParts) {
     const refs = partRefs(ref, start, Math.min(readParts, upload.parts - start));
     for (const part of await tx.getAll(...refs)) {
       if (!part.exists) deny(409, 'UPLOAD_INCOMPLETE');
       const bytes = Buffer.from(part.get('data'), 'base64');
       if (media && length + bytes.length <= media.length) bytes.copy(media, length);
+      // The preview always fits in part zero. Store only its verified extent and digest,
+      // so expiry and revocation have no additional copy of the file to reclaim.
+      if (text && length === 0 && bytes.length > previewBytes) {
+        let end = previewBytes;
+        while (end && (bytes[end] & 0xc0) === 0x80) end--;
+        preview = { byteLength: end, sha256: sha256(bytes.subarray(0, end)) };
+      }
       digest.update(bytes);
       length += bytes.length;
       if (!head.length) head = bytes.subarray(0, 8);
@@ -127,7 +137,7 @@ export async function finalizeUpload(store, { tx, team, identity, command: { pay
     retire(tx, ref, 'failed', now, { code });
     return view({ ...upload, state: 'failed', code }, now);
   }
-  tx.update(ref, { state: 'verified', verifiedAt: now });
+  tx.update(ref, { state: 'verified', verifiedAt: now, ...(preview ? { preview } : {}) });
   return view({ ...upload, state: 'verified' }, now);
 }
 
@@ -160,19 +170,31 @@ export async function attachable(tx, team, identity, conversationId, uploadIds, 
 }
 
 /** One bounded page of parts. Every page checks the current Chat membership and recall state. */
-export async function readAttachmentParts(store, { tx, team, identity, command: { payload: p } }) {
+export async function readAttachmentParts(store, { tx, team, identity, command: { payload: p }, verified }) {
   const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
   if (!upload || (upload.state !== 'attached' && upload.state !== 'revoked')) deny(404, 'ATTACHMENT_REQUIRED');
-  const chat = await store.conversation(tx, team, upload.conversationId, identity);
+  // The voice audience gate reuses this transaction's conversation snapshot only.
+  const reader = upload.botVoice ? batchDocumentReads(tx) : tx;
+  const chat = await store.conversation(reader, team, upload.conversationId, identity, false, verified?.root);
   const message = (await tx.get(chat.ref.collection('messages').doc(upload.messageId))).data();
   // A recalled message takes its files with it, however it was recalled.
   const file = message?.attachments?.find(file => file.attachmentId === p.attachmentId && !file.revoked);
   if (upload.state === 'revoked' || !file || message.recalled) deny(410, 'ATTACHMENT_REVOKED');
-  if (upload.botVoice) await validateVoiceRead(store, tx, team, upload, message);
-  if (p.metadataOnly) {
+  if (upload.botVoice) await validateVoiceRead(store, reader, team, upload, message);
+  if (p.metadataOnly || p.previewOnly) {
     if (file.sha256 !== upload.sha256 || file.byteLength !== upload.byteLength) deny(410, 'ATTACHMENT_REVOKED');
-    return { attachmentId: p.attachmentId, conversationId: upload.conversationId, messageId: upload.messageId,
+    const meta = { attachmentId: p.attachmentId, conversationId: upload.conversationId, messageId: upload.messageId,
       sha256: upload.sha256, byteLength: upload.byteLength };
+    if (p.metadataOnly) return meta;
+    if (file.mime !== 'text/plain' || upload.mime !== file.mime) deny(400, 'ATTACHMENT_TYPE');
+    if (upload.preview === undefined) return { ...meta, preview: null };
+    const size = upload.preview?.byteLength;
+    if (!Number.isInteger(size) || size < previewBytes - 3 || size > previewBytes || size >= upload.byteLength) deny(410, 'ATTACHMENT_DAMAGED');
+    const part = await tx.get(ref.collection('parts').doc('0'));
+    if (!part.exists) deny(410, 'ATTACHMENT_REVOKED');
+    const bytes = Buffer.from(part.get('data'), 'base64').subarray(0, size);
+    if (bytes.length !== size || sha256(bytes) !== upload.preview.sha256) deny(410, 'ATTACHMENT_DAMAGED');
+    return { ...meta, preview: { sha256: upload.preview.sha256, data: bytes.toString('base64') } };
   }
   if (p.index >= upload.parts) deny(400, 'UPLOAD_PART_INVALID');
   const refs = partRefs(ref, p.index, Math.min(readParts, upload.parts - p.index));
@@ -185,12 +207,12 @@ export async function readAttachmentParts(store, { tx, team, identity, command: 
  * The sender takes a file back out of a message. Access ends in the same transaction as the message update.
  * The cleanup job removes the bytes in batches. Repeating the command leaves the same state.
  */
-export async function revokeAttachment(store, { tx, team, identity, command: { payload: p }, now }) {
+export async function revokeAttachment(store, { tx, team, identity, command: { payload: p }, now, verified }) {
   const ref = team.collection('uploads').doc(p.attachmentId), upload = (await tx.get(ref)).data();
   if (!upload || (upload.state !== 'attached' && upload.state !== 'revoked')) deny(404, 'ATTACHMENT_REQUIRED');
   // A Bot DM maintainer can read the conversation without participating
   // as a person. Only the same uploading membership may withdraw its audio.
-  const chat = await store.conversation(tx, team, upload.conversationId, identity, !upload.botVoice);
+  const chat = await store.conversation(tx, team, upload.conversationId, identity, !upload.botVoice, verified?.root);
   if (upload.uploader.uid !== identity.uid || (upload.botVoice && !sameMember(upload.uploader, identity))) deny(403, 'MESSAGE_AUTHOR_REQUIRED');
   const messageRef = chat.ref.collection('messages').doc(upload.messageId), changeRef = chat.ref.collection('changes').doc(p.changeId);
   const [message, change] = (await tx.getAll(messageRef, changeRef)).map(doc => doc.data());
@@ -247,9 +269,10 @@ export async function recallAttachments(tx, team, message, now) {
 export async function sweepUploads(db, now = Date.now(), limit = 200) {
   const deadline = Date.now() + 4 * 60_000;
   const pagesPerUpload = 1 + Math.ceil(attachmentLimits.fileBytes / partBytes / readParts);
-  const expired = await db.collectionGroup('uploads').where('expiresAt', '<=', now).select().limit(limit).get();
-  let visited = 0;
-  await pooled(expired.docs, async ({ ref }) => {
+  const query = db.collectionGroup('uploads').where('expiresAt', '<=', now)
+    .orderBy('expiresAt').orderBy(FieldPath.documentId()).select('expiresAt').limit(limit);
+  let visited = 0, after, failure;
+  async function reclaim({ ref }) {
     if (Date.now() >= deadline) return;
     visited++;
     for (let page = 0; page < pagesPerUpload && Date.now() < deadline; page++) {
@@ -269,6 +292,18 @@ export async function sweepUploads(db, now = Date.now(), limit = 200) {
       });
       if (!more) break;
     }
-  }, 4);
+  }
+  // The cursor stays valid even after deleting its upload. Retry failed items on the
+  // next invocation, without preventing other teams from reclaiming their bytes.
+  for (let page = 0; page < 20 && Date.now() < deadline; page++) {
+    const expired = await (after ? query.startAfter(after) : query).get();
+    await pooled(expired.docs, async doc => {
+      try { await reclaim(doc); }
+      catch (error) { failure ??= error; }
+    }, 4);
+    if (expired.size < limit) break;
+    after = expired.docs.at(-1);
+  }
+  if (failure) throw failure;
   return visited;
 }

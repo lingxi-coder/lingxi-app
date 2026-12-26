@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DesktopProviderAccounts, providerAccountRenewFailureCode, providerAccountSessionStore, runtimeAccountCredential, withFileRefreshIntents, withProviderAccountLock } from '../src/main/provider-accounts.ts';
+import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
+import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { CodexTokenManager } from '../src/main/codex-tokens.ts';
 import type { ProviderCredentialBroker } from '../src/main/credential-broker.ts';
-import type { ProviderAccountCommand, ProviderAccountSnapshot } from '../src/shared/providerAccounts.ts';
+import type { ProviderAccountCommand, ProviderAccountSnapshot, ProviderSignInProgress } from '../src/shared/providerAccounts.ts';
 
 const NOW = 1_000_000_000_000;
 const A = 'acct.11111111-1111-4111-8111-111111111111';
@@ -37,7 +39,7 @@ function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick
   const tokens = new CodexTokenManager({ store: providerAccountSessionStore(accountStorage, undefined, version => publishHook([version])), now: () => NOW, ...(fetch ? { fetch } : {}) });
   let data: ProviderAccountSnapshot = { storeScope: 'mock-broker', configRevision: 0, accounts: [], health: [] };
   let session = fresh;
-  let loginHook: (signal: AbortSignal) => Promise<typeof fresh> = async () => session;
+  let loginHook: (signal: AbortSignal, onAuthorized: () => void) => Promise<typeof fresh> = async (_signal, onAuthorized) => { onAuthorized(); return session; };
   let changedHook: (snapshot: ProviderAccountSnapshot) => Promise<void> = async () => {};
   const registry = async (request: ProviderAccountCommand) => {
     if (request.action === 'list') return structuredClone(data);
@@ -52,7 +54,7 @@ function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick
     else if (request.action === 'update' && request.displayName) data.accounts.find(a => a.accountId === request.accountId)!.displayName = request.displayName;
     return structuredClone(data);
   };
-  const service = new DesktopProviderAccounts({ ...usage, withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: signal => loginHook(signal), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
+  const service = new DesktopProviderAccounts({ ...usage, withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: (signal, onAuthorized) => loginHook(signal, onAuthorized), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
   return { service, storage, tokens, registry, set publish(value: typeof publishHook) { publishHook = value; }, set login(value: typeof loginHook) { loginHook = value; }, set changed(value: typeof changedHook) { changedHook = value; }, set session(value: typeof fresh) { session = value; }, mutateRevision() { data.configRevision++; } };
 }
 
@@ -104,9 +106,11 @@ test('chat weekly limits share one selected credential read under the mutation l
   await assert.rejects(f.service.accountWeek({ ...key, scope: 'another-store' }));
   const first = f.service.accountWeek(key);
   const second = f.service.accountWeek({ ...key });
+  const windows = f.service.accountLimits(key);
   await started.promise;
   release.resolve();
   assert.deepEqual(await Promise.all([first, second]), [0, 0].map(usedPercent => ({ usedPercent, resetsAt: null })));
+  assert.deepEqual(await windows, { week: { usedPercent: 0, resetsAt: null }, month: null });
   assert.equal(queryLimits.mock.callCount(), 1);
   const refs = reads.mock.calls.map(call => call.arguments[0]);
   assert.equal(refs.filter(ref => ref === reference).length, 1);
@@ -237,6 +241,26 @@ test('two API accounts have independent Broker slots; ordering and deletion pres
   assert.equal(storage.values.has(a.credentialRef.secretRef), false);
   assert.equal(JSON.parse(storage.values.get(b.credentialRef.secretRef)!).kind.key, 'key-b');
   assert.equal(snapshot.accounts.length, 1);
+});
+
+test('reordering commits while runtime delivery is still pending', { timeout: 3000 }, async () => {
+  const f = fixture();
+  const add = (expectedRevision: number, displayName: string) => f.service.command({
+    action: 'add', expectedRevision, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key', displayName,
+  }, 'key-' + displayName);
+  const first = await add(0, 'A');
+  const second = await add(first.configRevision, 'B');
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  let started = false;
+  f.changed = async () => { started = true; await pending; };
+  try {
+    const accountIds = second.accounts.map(row => row.accountId).reverse();
+    const saved = await f.service.command({ action: 'reorder', expectedRevision: second.configRevision, providerId: 'openai', accountIds });
+    assert.ok(started);
+    assert.equal(saved.accounts.find(row => row.accountId === accountIds[0])?.userPriority, 0);
+    assert.equal((await f.service.snapshot()).configRevision, saved.configRevision);
+  } finally { finish(); }
 });
 
 test('status reads do not write Broker credentials and snapshots contain no secrets', async () => {
@@ -569,6 +593,46 @@ test('OAuth cancellation is correlated to its operation and a stale cancel canno
   f.tokens.dispose();
 });
 
+test('OAuth add and reconnect report a committed snapshot before slow runtime delivery', async t => {
+  const f = fixture();
+  t.after(() => f.service.dispose());
+  const phases: ProviderSignInProgress[] = [];
+  const sources: string[] = [];
+  f.tokens.subscribe((_session, _id, source) => sources.push(source));
+  for (const action of ['add', 'reconnect'] as const) {
+    const before = await f.service.snapshot();
+    let release!: () => void;
+    const delivery = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const delivering = new Promise<void>(resolve => { started = resolve; });
+    f.changed = () => { started(); return delivery; };
+    phases.length = 0;
+    const command = f.service.command({ action, accountId: before.accounts[0]?.accountId, expectedRevision: before.configRevision,
+      providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' }, undefined, undefined, event => phases.push(event));
+    await delivering;
+    try {
+      assert.deepEqual(phases.map(event => event.phase), ['exchanging', 'saving', 'saved']);
+      const saved = phases.at(-1);
+      assert.ok(saved?.phase === 'saved');
+      assert.equal(saved.snapshot.accounts[0].identityGeneration, action === 'add' ? 1 : 2);
+      assert.equal(saved.snapshot.health[0].status, 'ready');
+      assert.doesNotMatch(JSON.stringify(phases), /access-a|refresh-a|upstream-a|user-a/);
+    } finally { release(); }
+    await command;
+  }
+  assert.deepEqual(sources, ['sign-in', 'sign-in']);
+});
+
+test('OAuth never reports saved when publishing the credential version fails', async t => {
+  const f = fixture();
+  t.after(() => f.service.dispose());
+  const phases: string[] = [];
+  f.publish = async () => { throw new Error('ledger unavailable'); };
+  await assert.rejects(f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai-chatgpt', authKind: 'oauth' }, undefined, undefined, event => phases.push(event.phase)), /ledger unavailable/);
+  assert.deepEqual(phases, ['exchanging', 'saving']);
+});
+
 test('runtime delivery failure cannot delete an account and secret after metadata commit', async () => {
   const f = fixture();
   f.changed = async () => { throw new Error('runtime disconnected'); };
@@ -857,7 +921,7 @@ test('team readiness shares scoped credential reads only within an active sessio
   assert.equal(await check(),false);
 });
 
-test('only local settings receive the correct display identity for each of five OpenAI accounts', async t => {
+test('adding five OpenAI accounts saves available identities privately for Desktop without repeat lookups', async t => {
   const requests: string[] = [];
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
@@ -884,8 +948,12 @@ test('only local settings receive the correct display identity for each of five 
   assert.deepEqual(await f.service.displayIdentities('openai', 'another', configRevision), []);
   assert.deepEqual(await f.service.displayIdentities('openai', storeScope, 0), []);
   assert.deepEqual(await f.service.displayIdentities('custom', storeScope, configRevision), []);
-  assert.equal(requests.length, 0);
-  const identities = await f.service.displayIdentities('openai', storeScope, configRevision);
+  assert.equal(requests.length, 3, 'look up key profiles during add');
+  const cached = JSON.parse(f.storage.values.get(accounts[2].credentialRef.secretRef)!);
+  assert.deepEqual(cached.profile, { name: 'Ari', email: 'ari@example.org' });
+  assert.doesNotMatch(JSON.stringify(runtimeAccountCredential(cached)), /Ari|ari@example|profile/);
+  const identities = await f.service.displayIdentities('openai', storeScope, configRevision, 'saved');
+  assert.deepEqual(await f.service.displayIdentities('openai', storeScope, configRevision), identities);
   assert.deepEqual(identities, [
     { accountId: accounts[0].accountId, identityGeneration: 1, name: '林云', email: 'lin@example.org' },
     { accountId: accounts[1].accountId, identityGeneration: 1, email: 'sun@example.org' },
@@ -895,6 +963,40 @@ test('only local settings receive the correct display identity for each of five 
   assert.doesNotMatch(JSON.stringify(directory), /@example|林云|Ari|sk-example/);
   assert.doesNotMatch(JSON.stringify(identities), /person-|workspace-|sk-|access-a|refresh-a|credential|secretRef/);
   assert.doesNotMatch(JSON.stringify(runtimeAccountCredential(JSON.parse(f.storage.values.get(accounts[0].credentialRef.secretRef)!))), /@example|林云/);
+});
+
+test('saved key profiles can be refreshed and reconnect never reuses a previous name', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'provider-names-'));
+  let name = 'First';
+  let reads = 0;
+  const f = fixture(directory, undefined, {
+    customProfiles: async () => ({}),
+    identityFetch: async () => {
+      reads++;
+      return name ? Response.json({ object: 'user', name }) : new Response(null, { status: 403 });
+    },
+  });
+  t.after(async () => { await f.service.dispose(); await rm(directory, { recursive: true, force: true }); });
+  const initial = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'My alias' }, 'sk-synthetic');
+  const account = initial.accounts[0];
+  const saved = (revision: number) => f.service.displayIdentities('openai', initial.storeScope, revision, 'saved');
+  assert.equal((await saved(1))[0].name, 'First');
+  assert.equal(reads, 1);
+  assert.equal(account.displayName, 'My alias');
+  name = 'Second';
+  await f.service.displayIdentities('openai', initial.storeScope, 1, 'refresh');
+  assert.equal((await saved(1))[0].name, 'Second');
+  assert.equal(reads, 2);
+  const raw = JSON.parse(f.storage.values.get(account.credentialRef.secretRef)!);
+  assert.equal(raw.profile.name, 'Second');
+  assert.equal(raw.credential_revision, 1);
+  assert.doesNotMatch(JSON.stringify(await f.service.launch()), /First|Second/);
+  name = '';
+  await f.service.command({ action: 'reconnect', expectedRevision: 1, accountId: account.accountId }, 'sk-different');
+  assert.deepEqual(await saved(2), []);
+  assert.equal(reads, 3);
+  assert.doesNotMatch(f.storage.values.get(account.credentialRef.secretRef)!, /First|Second/);
 });
 
 test('identity lookup never sends overridden, disabled, mismatched or pending credentials', async t => {
@@ -922,9 +1024,11 @@ test('identity lookup never sends overridden, disabled, mismatched or pending cr
 });
 
 test('late profile replies are discarded after a credential replacement and error bodies stay private', async t => {
+  let refreshing = false;
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const f = fixture(undefined, undefined, { customProfiles: async () => undefined,
     identityFetch: async (_url, init) => {
+      if (!refreshing) return new Response(null, { status: 403 });
       if (new Headers(init?.headers).get('authorization') === 'Bearer sk-old') {
         started.resolve();
         await release.promise;
@@ -935,7 +1039,8 @@ test('late profile replies are discarded after a credential replacement and erro
   t.after(() => f.service.dispose());
   const initial = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-old');
-  const reading = f.service.displayIdentities('openai', initial.storeScope, 1);
+  refreshing = true;
+  const reading = f.service.displayIdentities('openai', initial.storeScope, 1, 'refresh');
   await started.promise;
   const updated = await f.service.command({ action: 'reconnect', expectedRevision: 1, accountId: initial.accounts[0].accountId }, 'sk-new');
   release.resolve();
@@ -945,9 +1050,11 @@ test('late profile replies are discarded after a credential replacement and erro
 
 test('identity reads fence a pending credential change even when the revision is unchanged', async t => {
   let calls = 0;
+  let refreshing = false;
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
     identityFetch: async () => {
+      if (!refreshing) return new Response(null, { status: 403 });
       calls++;
       f.storage.values.set(ref + '.mutation', 'replacing');
       return Response.json({ object: 'user', name: 'Previous owner' });
@@ -957,7 +1064,8 @@ test('identity reads fence a pending credential change even when the revision is
   const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-synthetic');
   const ref = snapshot.accounts[0].credentialRef.secretRef;
-  const read = () => f.service.displayIdentities('openai', snapshot.storeScope, snapshot.configRevision);
+  refreshing = true;
+  const read = () => f.service.displayIdentities('openai', snapshot.storeScope, snapshot.configRevision, 'refresh');
   const resolve = f.storage.resolve;
   const readSlot = t.mock.method(f.storage, 'resolve', async (id: string) => {
     if (id === ref) f.storage.values.set(ref + '.mutation', 'replacing');
@@ -979,9 +1087,11 @@ test('identity reads fence a pending credential change even when the revision is
 });
 
 test('a slow profile cannot expose another row replaced while waiting for the batch', async t => {
+  let refreshing = false;
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
     identityFetch: async () => {
+      if (!refreshing) return new Response(null, { status: 403 });
       // Let the local OAuth row finish first. No directory revision has been published yet.
       await new Promise(resolve => setImmediate(resolve));
       f.storage.values.set(first.credentialRef.secretRef + '.mutation', 'replacing');
@@ -994,7 +1104,74 @@ test('a slow profile cannot expose another row replaced while waiting for the ba
     providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth', displayName: 'First' });
   const next = await f.service.command({ action: 'add', expectedRevision: 1, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Second' }, 'sk-example');
-  assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision), [
+  refreshing = true;
+  assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision, 'refresh'), [
     { accountId: next.accounts[1].accountId, identityGeneration: 1, name: 'Second' },
   ]);
+});
+
+test('a voice preflight can reject a blocked account before the first broker access', async () => {
+  const f = fixture();
+  let listCalls = 0;
+  f.storage.listStatus = async () => { listCalls++; return []; };
+  await assert.rejects(f.service.launch(undefined, snapshot => {
+    assert.equal(snapshot.storeScope, 'mock-broker');
+    throw new Error('account blocked');
+  }), /account blocked/);
+  assert.equal(listCalls, 0);
+});
+
+test('cancel while reading the initial directory prevents later broker and registry work', async () => {
+  const f = fixture();
+  const control = new AbortController();
+  const calls: string[] = [];
+  const options = (f.service as any).options;
+  options.registry = async () => {
+    calls.push('list');
+    control.abort();
+    return { storeScope: 'test', configRevision: 1, accounts: [{ accountId: 'a', enabled: true, credentialRef: { secretRef: 'a' } }], health: [] };
+  };
+  f.storage.listStatus = async () => { calls.push('broker'); return []; };
+  await assert.rejects(f.service.launch(control.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, ['list']);
+});
+
+test('voice preflight rechecks health at unchanged revision and reads only the routed credentials', async () => {
+  for (const lateQuota of [true, false]) {
+    const f = fixture();
+    const make = (id: string, providerId: string) => ({
+      accountId: id, providerId, executionBindingId: providerId, authKind: 'api_key',
+      credentialRef: { storeScope: 'test', secretRef: id }, identityGeneration: 1, enabled: true,
+    });
+    let lists = 0;
+    const reads: string[] = [];
+    (f.service as any).options.registry = async () => ({
+      storeScope: 'test', configRevision: 1, accounts: [make('A', 'openai'), make('B', 'other')],
+      health: [{ accountId: 'A', identityGeneration: 1, healthRevision: 1, status: ++lists > 1 && lateQuota ? 'quota_exhausted' : 'ready' }],
+    });
+    f.storage.listStatus = async refs => {
+      assert.deepEqual(refs, ['A', 'A.mutation']);
+      return [{ providerId: 'A', configured: true }];
+    };
+    f.storage.resolve = async id => { reads.push(id); return undefined; };
+    let children = 0;
+    const service = new ProviderAudioHost({
+      resolveProviderAccounts: (signal, select) => f.service.launch(signal, select),
+      isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+      spawnProcess: () => { children++; return assert.fail('no dispatch'); },
+    });
+    const config = audioConfigurationDefaults();
+    config.recognition.source = 'provider';
+    config.recognition.cloud = { binding: 'explicit_profile', profileId: 'openai', modelId: null };
+    if (lateQuota) {
+      await assert.rejects(service.probeOperation('recognition', config, undefined), /quota exhausted/);
+      assert.deepEqual(reads, ['A.intent']); // Pending-commit metadata only, never A's API key.
+      assert.equal(children, 0);
+    } else {
+      await f.service.launch(undefined, () => new Set(['A']));
+      assert.ok(reads.includes('A'));
+      assert.equal(reads.some(id => id.startsWith('B')), false);
+    }
+    assert.equal(lists, 2);
+  }
 });

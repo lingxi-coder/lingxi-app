@@ -26,6 +26,15 @@ function project(t: TestContext) {
   return path;
 }
 
+// History canonicalizes asynchronously before worker admission.
+async function waitForQuery(ready: () => boolean) {
+  const deadline = Date.now() + 5000;
+  while (!ready()) {
+    if (Date.now() > deadline) assert.fail('timed out waiting for the catalog query');
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+}
+
 function processes() {
   let live = 0, peak = 0;
   const calls: Array<{ args: string[]; options: any; process: any; queries: any[]; kills: number;
@@ -129,10 +138,35 @@ test('durable Inbox activity can be read without a session runtime and keeps exa
   await nextTurn();
   const child = children.calls[0];
   assert.equal(child.queries[0].activityPreview, 4);
+  assert.equal(child.options.env.LINGXI_CATALOG_STRING_PREVIEWS, '1');
+  assert.equal(child.options.env.LINGXI_DESKTOP_LAZY_DIFFS, '1');
   child.reply(JSON.stringify([{ uuid, at: 40, blocks: [[65, 0xd800, 66]] }]));
   assert.deepEqual(await preview, { available: true, messages: [
     { role: 'assistant', transcript_uuid: uuid, sent_at_ms: 40, blocks: [{ type: 'text', text: 'A\ud800B' }] },
   ] });
+});
+
+test('activity previews share the UTF-16 and block limits across strings and legacy units', async t => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  async function read(rows: unknown[]) {
+    const pending = catalog.readActivityPreview(cwd, uuid, join(cwd, `${uuid}.jsonl`), 4);
+    await nextTurn();
+    children.calls.at(-1)!.reply(JSON.stringify(rows));
+    return pending;
+  }
+  const row = (...blocks: unknown[]) => ({ uuid, at: 40, blocks });
+  const text = '中😀'.repeat(10_922);
+  const preview = await read([row(text), row([65, 0xd800])]);
+  assert.deepEqual(preview.messages.flatMap(message => message.blocks.map(block => block.type === 'text' && block.text)), [text, 'A\ud800']);
+  assert.deepEqual(await read([]), { available: false, messages: [] });
+  const full = Array(16).fill('hello');
+  assert.equal((await read([row(...full)])).messages[0]!.blocks.length, 16);
+  for (const invalid of [[row(...full), row([65])], [row(text), row([65, 66, 67])],
+    [row('😀'.repeat(16_385))], [row('')], [row([])], [row(null)], [row([65536])], [row([-1])], [row([0.5])]]) {
+    await assert.rejects(read(invalid), /Invalid activity preview/);
+  }
 });
 
 test('an exact cold selection shares its in-flight read and validates the page separately', async t => {
@@ -236,7 +270,7 @@ test('a reused selection worker claims its slot before a parallel reader can rec
   await warm;
 
   const history = catalog.readHistory(cwd, uuid, selection.transcriptPath, { uuid });
-  await nextTurn();
+  await waitForQuery(() => children.calls[1]?.queries.length === 1);
   const historyWorker = children.calls[1];
   const selected = catalog.select(cwd, uuid, selection);
   const listing = catalog.listComplete(cwd);
@@ -376,7 +410,7 @@ test('history pages reuse their worker and validate that cursors advance', async
   t.after(() => catalog.dispose());
   const before = { uuid }, path = `/source/${uuid}.jsonl`;
   const page = catalog.readHistory(cwd, uuid, path, before);
-  await nextTurn();
+  await waitForQuery(() => process.calls[0]?.queries.length === 1);
   const worker = process.calls[0];
   assert.equal(worker.queries[0].transcriptPath, path);
   assert.deepEqual(worker.queries[0].historyBefore, before);
@@ -384,7 +418,7 @@ test('history pages reuse their worker and validate that cursors advance', async
   worker.reply(JSON.stringify({ messages: [], before: next }));
   assert.deepEqual(await page, { messages: [], before: next });
   const invalid = catalog.readHistory(cwd, uuid, path, next);
-  await nextTurn();
+  await waitForQuery(() => worker.queries.length === 2);
   assert.equal(process.calls.length, 1);
   worker.reply(JSON.stringify({ messages: [], before: next }));
   await assert.rejects(invalid, /cursor did not advance/);
@@ -396,13 +430,14 @@ test('history advances across repeated compact UUIDs only within the same file a
   t.after(() => catalog.dispose());
   const path = `/source/${uuid}.jsonl`, before = { uuid, offset: 200, identity: '1:2' };
   const page = catalog.readHistory(cwd, uuid, path, before);
-  await nextTurn();
+  await waitForQuery(() => process.calls[0]?.queries.length === 1);
   const worker = process.calls[0], next = { ...before, offset: 100 };
   worker.reply(JSON.stringify({ messages: [], before: next }));
   assert.deepEqual((await page).before, next, 'a repeated durable UUID may represent an earlier persisted copy');
   for (const invalid of [{ ...next, offset: 200 }, { ...next, identity: '1:3' }, { uuid }]) {
+    const count = worker.queries.length;
     const request = catalog.readHistory(cwd, uuid, path, next);
-    await nextTurn();
+    await waitForQuery(() => worker.queries.length > count);
     worker.reply(JSON.stringify({ messages: [], before: invalid }));
     await assert.rejects(request, /cursor did not advance/);
   }
@@ -416,7 +451,7 @@ test('held history for A cannot block exact selection for B across projects, and
   let historyFinished = false;
   const history = catalog.readHistory(cwd, uuid, row().path, { uuid }).then(page => { historyFinished = true; return page; });
   const sameHistory = catalog.readHistory(cwd, uuid, row().path, { uuid });
-  await nextTurn();
+  await waitForQuery(() => process.calls[0]?.queries.length === 1);
   const historyWorker = process.calls[0];
   const selection = catalog.select(otherCwd, idB, { scope: 'repository', transcriptPath: row(idB).path });
   await nextTurn();
@@ -540,7 +575,7 @@ test('history and foreground lanes keep one active request each and share the bo
     { uuid: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}` }));
   const settledHistory = Promise.allSettled(history);
   const foreground = catalog.find(cwd, uuid);
-  await nextTurn();
+  await waitForQuery(() => process.calls.length === 2);
   assert.equal(process.calls.length, 2);
   assert.deepEqual(process.calls.map(call => call.queries.length), [1, 1]);
   await assert.rejects(catalog.find(cwd, '22222222-3333-4444-8555-666666666666'), /busy/);
@@ -694,7 +729,7 @@ test('invalidation retires both captured lanes and does not coalesce new history
   t.after(() => catalog.dispose());
   const oldHistory = catalog.readHistory(cwd, uuid, row().path, { uuid });
   const oldCatalog = catalog.list(cwd);
-  await nextTurn();
+  await waitForQuery(() => process.calls.length === 2);
   catalog.invalidate();
   const currentHistory = catalog.readHistory(cwd, uuid, row().path, { uuid });
   const currentCatalog = catalog.list(cwd);
@@ -702,7 +737,7 @@ test('invalidation retires both captured lanes and does not coalesce new history
   process.calls.find(call => call.queries[0].historyBefore)!.reply(JSON.stringify({ messages: [], before: null }));
   process.calls.find(call => !call.queries[0].historyBefore)!.reply(output(uuid, 'old'));
   await Promise.all([oldHistory, oldCatalog]);
-  await nextTurn();
+  await waitForQuery(() => process.calls.length === 4);
   assert.equal(process.calls.length, 4);
   assert.ok(process.calls.slice(0, 2).every(call => call.kills === 1));
   const workers = process.calls.slice(2);
@@ -850,7 +885,7 @@ test('worker idle expiry releases both lane process resources', async (t) => {
   const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: process.spawnProcess, workerIdleMs: 5 });
   t.after(() => catalog.dispose());
   const pending = catalog.find(cwd, uuid), history = catalog.readHistory(cwd, uuid, row().path, { uuid });
-  await nextTurn();
+  await waitForQuery(() => process.calls.length === 2);
   process.calls.find(call => !call.queries[0].historyBefore)!.reply();
   process.calls.find(call => call.queries[0].historyBefore)!.reply(JSON.stringify({ messages: [], before: null }));
   await Promise.all([pending, history]);
@@ -1087,3 +1122,48 @@ test('real bridge worker refreshes over 128 saved sessions and revalidates addit
     assert.equal((await catalog.listComplete(cwd)).sessions.find(row => row.uuid === emptyId)?.empty_session, false);
     assert.equal(spawns, 1);
   });
+
+test('a held prefetch does not block a visible preview and cancellation keeps shared demand alive', async t => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  const path = row().path, before = { uuid };
+  const controller = new AbortController();
+  const speculative = catalog.readHistory(cwd, uuid, path, before, undefined, controller.signal);
+  await waitForQuery(() => children.calls[0]?.queries.length === 1);
+  const demand = catalog.readHistory(cwd, uuid, path, before);
+  const preview = catalog.readLatestHistory(cwd, uuid, path, 'code');
+  await waitForQuery(() => children.calls[1]?.queries[0]?.historyLatest === true);
+  children.calls[1]!.reply(JSON.stringify({ messages: [{ role: 'user', blocks: [{ type: 'text', text: 'latest' }] }], before: null }));
+  assert.equal((await preview)?.messages.length, 1);
+  controller.abort();
+  await assert.rejects(speculative, /abort/i);
+  assert.equal(children.calls[0]!.kills, 0);
+  children.calls[0]!.reply(JSON.stringify({ messages: [], before: null }));
+  assert.equal((await demand).before, null);
+  assert.equal(children.calls[0]!.queries.length, 1);
+});
+
+test('unclaimed history cancellation drops queued work and releases the running worker', async t => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  const a = new AbortController(), b = new AbortController();
+  const first = catalog.readHistory(cwd, uuid, row().path, { uuid }, undefined, a.signal);
+  const second = catalog.readHistory(cwd, uuid, row().path, { uuid, offset: 5, identity: 'file' }, undefined, b.signal);
+  await waitForQuery(() => children.calls[0]?.queries.length === 1);
+  b.abort(); await assert.rejects(second, /abort/i);
+  a.abort(); await assert.rejects(first, /abort/i);
+  assert.equal(children.calls[0]!.queries.length, 1);
+  assert.equal(children.calls[0]!.kills, 1);
+});
+
+test('an invalidated workspace cannot start a delayed history read', async t => {
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  const pending = catalog.readHistory(cwd, uuid, row().path, { uuid });
+  catalog.invalidate();
+  await assert.rejects(pending, /resolving workspace/);
+  assert.equal(children.calls.length, 0);
+});

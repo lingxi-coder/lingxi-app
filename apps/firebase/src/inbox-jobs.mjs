@@ -2,39 +2,30 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { pooled, waitForWork } from './async-work.mjs';
 import { runReadBatch } from './inbox-batch.mjs';
-import { projectTask } from './inbox-tasks.mjs';
+import { bootstrapTaskStates, projectTask } from './inbox-tasks.mjs';
 import { owner, source } from './inbox-store.mjs';
 import { digest, inboxRecoveryDelayMs, makeKey } from './inbox-model.mjs';
 import { expirePendingNotifications, notificationExpiry } from './notifications.mjs';
+import { inboxBootstrapID } from './inbox-queue.mjs';
 
-export const inboxBootstrapID = 'bootstrap-v2';
+export { inboxBootstrapID, inboxBootstrapTask, inboxTaskQueue } from './inbox-queue.mjs';
+const bootstrapCheckMs = 60_000;
+const bootstrapCacheSize = 1024;
 const sweepPageSize = 200;
 const sweepPageBudget = 20;
 const sweepTimeBudget = 240_000;
 const foldLease = 10 * 60_000;
 const maxFoldPasses = 4;
 const removalPageSize = 32;
-const maintenance = new Set([
-  'bootstrap', 'reconcile', 'scanMembers', 'scanConversations', 'botNotificationPolicy',
-  'conversationMemberRemoval', 'notificationSourcePrune', 'assistantConsentPrune', 'invitationAuthoritySweep',
-  'notificationRetention', 'notificationSweep', 'inboxRecovery'
-]);
 
 export const commitVersion = time => time ? time.seconds * 1_000_000 + Math.floor(time.nanoseconds / 1000) : 0;
 const coveredByLease = (job, version, now) =>
   (version > 0 && version <= job?.completedThrough) ||
   (job?.ticket && job.expiresAt > now && (job.worker || job.dispatched));
 
-export function inboxTaskQueue(type) {
-  return maintenance.has(type) ? 'inboxMaintenance' : 'inboxWork';
-}
-
-export function inboxBootstrapTask(uid, jobId) {
-  if (jobId === inboxBootstrapID) return { type: 'bootstrap', uid, jobId };
-  return null;
-}
-
 export class InboxJobs {
+  #bootstrapPending = new Map();
+  #bootstrapReady = new Map();
   constructor(store, delivery, enqueue, held, rounds) {
     this.store = store;
     this.delivery = delivery;
@@ -198,11 +189,24 @@ export class InboxJobs {
   }
   async bootstrap(uid) {
     const doc = owner(this.store.db, uid).collection('inboxJobs').doc(inboxBootstrapID);
+    // The path includes both account and job version. Recovery still runs from the durable job.
+    if (this.#bootstrapReady.get(doc.path) > this.store.clock()) return;
+    const pending = this.#bootstrapPending.get(doc.path);
+    if (pending) return pending;
+    const create = this.#createBootstrap(doc).finally(() => this.#bootstrapPending.delete(doc.path));
+    this.#bootstrapPending.set(doc.path, create);
+    return create;
+  }
+  async #createBootstrap(doc) {
     try {
       await doc.create({ state: 'queued', recoveryAt: this.store.clock() + inboxRecoveryDelayMs });
     } catch (e) {
       if (e.code !== 6 && e.code !== 'already-exists') throw e;
     }
+    this.#bootstrapReady.delete(doc.path);
+    this.#bootstrapReady.set(doc.path, this.store.clock() + bootstrapCheckMs);
+    if (this.#bootstrapReady.size > bootstrapCacheSize)
+      this.#bootstrapReady.delete(this.#bootstrapReady.keys().next().value);
   }
   async run(p) {
     if (p.type === 'readBatch') return runReadBatch(this.store, p.uid, p.id, this.enqueue);
@@ -249,7 +253,8 @@ export class InboxJobs {
       const tasks = check.phase === 'tasks';
       let q = tasks
         ? db.collectionGroup('tasks').where('requester.uid', '==', p.uid)
-        : db.collectionGroup('conversations').where('memberUids', 'array-contains', p.uid);
+          .where('state', 'in', bootstrapTaskStates).select('conversationId', 'requester.generation')
+        : db.collectionGroup('conversations').where('memberUids', 'array-contains', p.uid).select();
       q = q.orderBy('__name__');
       if (check.after) q = q.startAfter(db.doc(check.after));
       const page = await q.limit(16).get();
@@ -258,20 +263,13 @@ export class InboxJobs {
         if (!['teams', 'services'].includes(scope)) return;
         const kind = scope === 'teams' ? 'team' : 'service';
         if (tasks) {
+          // projectTask reads the full current task and its authority in a fresh transaction.
           const task = d.data();
-          if (
-            task.state === 'waiting' ||
-            ['failed', 'authorization_required', 'needs_reconciliation', 'interrupted'].includes(task.state)
-          )
-            await projectTask(
-              this.store,
-              {
-                uid: p.uid,
-                ref: { kind, sourceId, conversationId: task.conversationId, generation: task.requester.generation },
-                taskId: id
-              },
-              this.enqueue
-            );
+          await projectTask(this.store, {
+            uid: p.uid,
+            ref: { kind, sourceId, conversationId: task.conversationId, generation: task.requester?.generation },
+            taskId: id
+          }, this.enqueue);
         } else {
           const ref = { kind, sourceId, conversationId: id };
           if (await this.store.fold(p.uid, ref)) await this.wake(ref);

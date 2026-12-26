@@ -1,3 +1,4 @@
+import { ToolRequestFence } from './toolRequestFence.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 import { AGENT_RESULT_BYTES, AgentDataError, parseAgentCall, type AgentDataCall } from './teams/agentData.js';
 
@@ -18,13 +19,13 @@ function code(error: unknown): string {
 }
 
 /**
- * Data tool calls of one authenticated runtime connection. Request IDs are random and scoped to the connection; a duplicate is
+ * Data tool calls of one authenticated runtime connection. Request IDs are scoped to the connection; a duplicate is
  * ignored, a late reply is never reattached, and teardown abandons every call (a write the Data API already applied stays applied
  * and is reported to nobody: the tool tells the Agent to read before writing again).
  */
 export class DataToolBridge {
   private readonly pending = new Map<string, AbortController>();
-  private readonly seen = new Set<string>();
+  private readonly seen = new ToolRequestFence();
   private closed = false;
 
   constructor(private readonly host: DesktopDataHost, private readonly send: (command: ClientCommand) => void) {}
@@ -37,9 +38,9 @@ export class DataToolBridge {
       this.pending.get(id)?.abort();
       return;
     }
-    if (this.seen.has(id)) return;
-    if (this.seen.size >= 4096) { this.respond(id, { error: { code: 'DATA_BUSY' } }); return; }
-    this.seen.add(id);
+    const admitted = this.seen.accept(id);
+    if (admitted === 'duplicate') return;
+    if (admitted === 'full') { this.respond(id, { error: { code: 'DATA_BUSY' } }); return; }
     if (this.pending.size >= MAX_PENDING) { this.respond(id, { error: { code: 'DATA_BUSY' } }); return; }
     const abort = new AbortController();
     this.pending.set(id, abort);

@@ -37,8 +37,11 @@ A running Team Bot task reads a report through the same gateway: `POST /v1/teams
 
 ```sh
 sh apps/firebase/deploy/prepare-product-data-build.sh /path/to/lingxi-data /path/to/new-context
-gcloud builds submit /path/to/new-context --project "$project" --region us-central1 --tag "$image" --timeout=35m
+gcloud builds submit /path/to/new-context --project "$project" --region us-central1 \
+  --config apps/firebase/deploy/product-data.cloudbuild.yaml --substitutions "_IMAGE=$image" --timeout=35m
 ```
+
+Use a tagged Artifact Registry image in the build project. Only the trusted release builder should have write access to that repository. The first successful build also pushes a private `<image-name>-deps:linux-amd64-<hash>` image containing the pinned Rust toolchain and compiled dependencies. The cache key covers the Dockerfile and both Cargo manifests. Subsequent builds import those layers through BuildKit and compile the archived Core source offline. Check the plain build log for a cached dependency step and a new Core compilation after a source change. Never deploy the dependency image.
 
 Deploy the verified image digest to a private Cloud Run service in the Firebase project's region. The image command is `lingxi-data dataset-service` and the environment is:
 

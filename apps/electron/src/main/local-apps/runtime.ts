@@ -5,13 +5,14 @@ import { CancellationTombstones, createInvocationRef, type InvocationRef } from 
  * queue admission, and cleanup on failed readiness. Pinokio's shell steps
  * supply cwd/env/venv and independently-lived services. See REFERENCES.md.
  */
+import type { Readable } from 'node:stream';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { join, dirname, delimiter } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { DesktopLocalApp, DesktopAppManifest, LocalAppLog, LocalAppPhase, LocalAppStep, LocalAppProcess } from '../../shared/localApps.js';
+import type { DesktopLocalApp, DesktopAppManifest, LocalAppLogEvent, LocalAppLog, LocalAppPhase, LocalAppStep, LocalAppProcess } from '../../shared/localApps.js';
 import { CoreLocalAppStore } from './coreStore.js';
 import { guardedProcessArguments } from './processGuardian.js';
 import { LocalAppStore, PREPARATION_DATA_DIRECTORY, PREPARATION_MARKER, atomicJson, containedFile } from './store.js';
@@ -25,7 +26,7 @@ interface Invocation {
   workspace: string; preparationDataPath?: string; error?: string; retired?: Invocation[];
 }
 interface SharedStart { controller: AbortController; operation: Promise<void>; waiters: number; intent: string }
-export interface RuntimeOptions { onRunEnded?: (appId: string, runId: string, reason: string) => Promise<void> | void; mcp?: LocalAppMcpLifecycle; nodeExecutable?: string; bunExecutable?: string; shell?: string; environment?: NodeJS.ProcessEnv }
+export interface RuntimeOptions { onRunStarted?: (appId: string, runId: string) => void; onLog?: (event: LocalAppLogEvent) => void; onRunEnded?: (appId: string, runId: string, reason: string) => Promise<void> | void; mcp?: LocalAppMcpLifecycle; nodeExecutable?: string; bunExecutable?: string; shell?: string; environment?: NodeJS.ProcessEnv }
 
 export function orderedProcesses(processes: LocalAppProcess[]): LocalAppProcess[] {
   const remaining = [...processes], sorted: LocalAppProcess[] = [];
@@ -90,13 +91,21 @@ async function terminateTree(child: ChildProcess): Promise<void> {
   throw new Error(`Application process group ${pid} did not stop`);
 }
 
+const LOG_BATCH_BYTES = 64 * 1024;
+const LOG_MAX_WRITES = 8;
+const LOG_HIGH_WATER = LOG_BATCH_BYTES * LOG_MAX_WRITES;
+const LOG_LOW_WATER = LOG_HIGH_WATER / 2;
+
 export class LocalAppRuntime {
   private readonly blockedStarts = new Map<string, number>();
   private readonly preparing = new Map<string, Invocation>();
   private readonly invocations = new Map<string, Invocation>();
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly output = new Map<string, LocalAppLog[]>();
-  private readonly logBatches = new Map<Invocation, { text: string; timer: ReturnType<typeof setTimeout> }>();
+  private readonly logBatches = new Map<Invocation, { text: string; bytes: number; timer: ReturnType<typeof setTimeout> }>();
+  private readonly logStreams = new Set<Readable>();
+  private logBytes = 0;
+  private logsPaused = false;
   private readonly logWrites = new Set<Promise<void>>();
   private readonly sequence = new Map<string, number>();
   private readonly deleting = new Set<string>();
@@ -114,7 +123,11 @@ export class LocalAppRuntime {
       ...(this.options.mcp ? { mcp: this.options.mcp.status(row.id, run?.id) } : {}) };
   }
   hasRunning(): boolean { return [...this.invocations.values()].some(run => ['running', 'installing', 'building', 'starting'].includes(run.phase)); }
-  logs(id: string): LocalAppLog[] { return [...(this.output.get(id) ?? [])]; }
+  logs(id: string, after?: number): LocalAppLog[] {
+    const lines = this.output.get(id) ?? [];
+    if (after === undefined || after < (lines[0]?.sequence ?? 1) - 1) return [...lines];
+    return lines.filter(line => line.sequence > after);
+  }
   service(id: string, name: string): { port: number; url: string } | undefined { return this.invocations.get(id)?.services.get(name); }
   workspace(id: string): string | undefined { return this.invocations.get(id)?.workspace; }
   revision(id: string): number | undefined { return this.invocations.get(id)?.revision; }
@@ -138,29 +151,67 @@ export class LocalAppRuntime {
     lines.push({ sequence, time: Date.now(), runId: run.id, process, stream, text: text.slice(-8192) });
     if (lines.length > 500) lines.splice(0, lines.length - 500);
     this.output.set(id, lines);
+    this.options.onLog?.({ appId: id, runId: run.id, sequence });
     if (this.store instanceof CoreLocalAppStore && run.id !== run.operationId) {
       // Readiness and UI delivery above remain synchronous. Persist consecutive
       // records together, without changing their byte order or mixing runs.
+      const serialized = JSON.stringify(lines.at(-1));
+      const bytes = Buffer.byteLength(serialized);
+      // Ordinary child streams stop at the high water mark. Reserve headroom
+      // for host messages and process errors, which cannot be paused.
+      if (this.logBytes + bytes > 2 * LOG_HIGH_WATER) {
+        run.error = 'Could not persist application log: output backlog limit reached';
+        this.changed();
+        return;
+      }
       let batch = this.logBatches.get(run);
       if (!batch) {
-        batch = { text: '', timer: setTimeout(() => this.flushLog(run), 25) };
+        batch = { text: '', bytes: 0, timer: setTimeout(() => this.flushLog(run), 25) };
         this.logBatches.set(run, batch);
       }
-      batch.text += JSON.stringify(lines.at(-1));
-      if (batch.text.length >= 64 * 1024) this.flushLog(run);
+      batch.text += serialized;
+      batch.bytes += bytes;
+      this.logBytes += bytes;
+      if (batch.bytes >= LOG_BATCH_BYTES) this.flushLog(run);
+      this.updateLogPressure();
     }
-    this.changed();
   }
   private flushLog(run: Invocation): void {
     const batch = this.logBatches.get(run);
-    if (!batch || !(this.store instanceof CoreLocalAppStore)) return;
+    if (!batch || !(this.store instanceof CoreLocalAppStore) || this.logWrites.size >= LOG_MAX_WRITES) return;
     clearTimeout(batch.timer);
     this.logBatches.delete(run);
     const write = this.store.appendLog(run.appId, run.id, batch.text).catch(error => {
       run.error = `Could not persist application log: ${String(error)}`;
       this.changed();
-    }).finally(() => this.logWrites.delete(write));
+    }).finally(() => {
+      this.logWrites.delete(write);
+      this.logBytes -= batch.bytes;
+      if (this.logsPaused) {
+        for (const waiting of this.logBatches.keys()) {
+          if (this.logWrites.size >= LOG_MAX_WRITES) break;
+          this.flushLog(waiting);
+        }
+      }
+      this.updateLogPressure();
+    });
     this.logWrites.add(write);
+    this.updateLogPressure();
+  }
+  private updateLogPressure(): void {
+    if (!this.logsPaused && (this.logBytes >= LOG_HIGH_WATER || this.logWrites.size >= LOG_MAX_WRITES)) {
+      this.logsPaused = true;
+      for (const stream of this.logStreams) stream.pause();
+    } else if (this.logsPaused && this.logBytes <= LOG_LOW_WATER && this.logWrites.size <= LOG_MAX_WRITES / 2) {
+      this.logsPaused = false;
+      for (const stream of this.logStreams) stream.resume();
+    }
+  }
+  private captureLog(stream: Readable, consume: (data: string) => void): void {
+    this.logStreams.add(stream);
+    stream.setEncoding('utf8').on('data', consume);
+    stream.once('close', () => this.logStreams.delete(stream));
+    if (this.logsPaused) stream.pause();
   }
   async exclusive<T>(id: string, operation: () => Promise<T>): Promise<T> {
     if (this.disposed || this.deleting.has(id)) throw new Error('Application service is stopping or application is being deleted');
@@ -343,6 +394,7 @@ export class LocalAppRuntime {
         run.controller.signal.throwIfAborted();
         if (this.store instanceof CoreLocalAppStore) await this.store.activate(id, run.revision);
         this.preparing.delete(id); this.invocations.set(id, run);
+        if (!run.controller.signal.aborted) this.options.onRunStarted?.(id, run.id);
         this.options.mcp?.activate(id, run.id);
         if (previous && previous !== run && previous.phase === 'running') {
           run.retired = [previous];
@@ -456,7 +508,7 @@ export class LocalAppRuntime {
       manifest: run.manifest, signal: run.controller.signal, token: run.mcpToken,
       service: name => run.services.get(name)?.url,
       spawn: (name, spec) => this.launch(id, run, spec, `mcp:${name}`, {}, false, true),
-      stop: child => stopTree(child), log: message => { this.log(id, run, 'mcp', message); this.changed(); },
+      stop: child => stopTree(child), log: message => this.log(id, run, 'mcp', message),
     });
   }
   private async launch(id: string, run: Invocation, step: LocalAppStep, name: string, extra: NodeJS.ProcessEnv, createEnvironment: boolean, mcp = false): Promise<ChildProcess> {
@@ -511,8 +563,8 @@ export class LocalAppRuntime {
     child.once('close', () => {
       void stopTree(child).then(() => run.children.delete(child)).catch(error => this.log(id, run, name, String(error), 'stderr'));
     });
-    if (!mcp) child.stdout?.setEncoding('utf8').on('data', data => this.log(id, run, name, data, 'stdout'));
-    child.stderr?.setEncoding('utf8').on('data', data => this.log(id, run, name, data, 'stderr'));
+    if (!mcp && child.stdout) this.captureLog(child.stdout, data => this.log(id, run, name, data, 'stdout'));
+    if (child.stderr) this.captureLog(child.stderr, data => this.log(id, run, name, data, 'stderr'));
     child.on('error', error => this.log(id, run, name, error.message, 'stderr'));
     return child;
   }
@@ -546,7 +598,10 @@ export class LocalAppRuntime {
   }
   private async syncRun(id: string, run: Invocation): Promise<void> {
     // The core handles requests in pipe order. Send the log before the phase transition.
-    this.flushLog(run);
+    while (this.logBatches.has(run)) {
+      this.flushLog(run);
+      if (this.logBatches.has(run)) await Promise.race(this.logWrites);
+    }
     if (this.store instanceof CoreLocalAppStore) await this.store.updateRun(id, run.id, run.phase, [...run.services].map(([name, value]) => ({ name, port: value.port })), run.error);
   }
   private async killChildren(run: Invocation): Promise<void> {
@@ -632,7 +687,9 @@ export class LocalAppRuntime {
     for (const run of this.invocations.values()) run.controller.abort();
     await Promise.allSettled([...this.queues.values()]);
     await Promise.all([...this.invocations.keys()].map(id => this.stopCurrent(id)));
-    for (const run of this.logBatches.keys()) this.flushLog(run);
-    await Promise.all(this.logWrites);
+    while (this.logBatches.size || this.logWrites.size) {
+      for (const run of this.logBatches.keys()) this.flushLog(run);
+      await Promise.all(this.logWrites);
+    }
   }
 }

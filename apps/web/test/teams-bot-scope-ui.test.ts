@@ -402,3 +402,16 @@ for (const [code, key] of [['SCOPE_OUTSIDE_BOT', 'tw_error_scope_outside_bot'], 
     }
   });
 }
+
+scenario('Publishing a listed Bot keeps directory order and membership generation while editing the role', async context => {
+  const { page, sentInputs, choose, review, consent } = await wizard(context, [plainLocal]);
+  await choose('plain');
+  await page.check(box(page as Page, 'Owner'));
+  await page.check(box(page as Page, 'Bob'));
+  await page.type(page.find(node => node.type === 'textarea')[0], 'First draft');
+  assert.equal(ticked(page as Page, 'Bob'), true);
+  await review();
+  await page.check(consent());
+  await page.click(page.button('Publish Bot'));
+  assert.deepEqual(sentInputs[0]?.usePolicy, { mode: 'listed', members: [{ uid: 'bob', generation: 1 }, { uid: 'owner', generation: 1 }] });
+});

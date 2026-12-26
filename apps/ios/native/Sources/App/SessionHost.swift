@@ -93,7 +93,7 @@ final class SessionHost {
         let workspace: String
         private(set) var draftRevision: UInt64 = 0
         var draft: String {
-            didSet { if Array(draft.utf16) != Array(oldValue.utf16) { draftRevision &+= 1 } }
+            didSet { if !draft.utf16.elementsEqual(oldValue.utf16) { draftRevision &+= 1 } }
         }
         var attachment: ComposerAttachment? {
             didSet { if attachment != oldValue { draftRevision &+= 1 } }

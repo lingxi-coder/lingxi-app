@@ -245,6 +245,7 @@ const FATAL_STATUS = new Set([400, 401, 403, 404]);
 // An `auth_revoked` sooner than this after connecting is retried with backoff, not at once, so a server that
 // revokes every new stream cannot make us spin.
 const AUTH_REVOKED_MIN_UPTIME_MS = 5_000;
+const SSE_ERROR_BODY_TIMEOUT_MS = 5_000;
 
 function redact(text: string): string {
   return text.replace(/(auth=)[^&\s"'<>]+/gi, '$1***');
@@ -258,14 +259,18 @@ async function discardBody(response: Response): Promise<void> {
   }
 }
 
-async function errorBodyPrefix(response: Response): Promise<string> {
+async function errorBodyPrefix(response: Response, signal: AbortSignal): Promise<string> {
   const limit = 2048;
-  if (!response.body) return (await response.text()).slice(0, limit);
+  if (!response.body) return '';
   const reader = response.body.getReader();
+  // A custom fetch transport may not propagate aborts to the response stream.
+  // A pending read ends on cancel even if the source's cancel promise stalls.
+  const cancel = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', cancel, { once: true });
   const decoder = new TextDecoder();
   let text = '';
   try {
-    while (text.length < limit) {
+    while (!signal.aborted && text.length < limit) {
       const { done, value } = await reader.read();
       if (done) break;
       const room = (limit - text.length) * 4;
@@ -275,15 +280,16 @@ async function errorBodyPrefix(response: Response): Promise<string> {
     }
     text += decoder.decode();
   } finally {
-    await reader.cancel().catch(() => undefined);
+    signal.removeEventListener('abort', cancel);
+    cancel();
   }
-  return text.slice(0, limit);
+  return signal.aborted ? '' : text.slice(0, limit);
 }
 
-async function httpError(response: Response): Promise<RtdbError> {
+async function httpError(response: Response, signal: AbortSignal): Promise<RtdbError> {
   let message = response.statusText || `HTTP ${response.status}`;
   try {
-    const body = await errorBodyPrefix(response);
+    const body = await errorBodyPrefix(response, signal);
     try {
       const parsed: unknown = JSON.parse(body);
       if (typeof parsed === 'object' && parsed !== null && typeof (parsed as { error?: unknown }).error === 'string') {
@@ -383,6 +389,22 @@ export class RtdbClient implements Rtdb {
     await this.request(method, path, payload, 'print=silent', discardBody);
   }
 
+  /** Stop waiting for this caller only. The account may share its token refresh with other requests. */
+  private async token(forceRefresh: boolean, signal: AbortSignal): Promise<string> {
+    const abortError = () => networkError(signal.reason);
+    if (signal.aborted) throw abortError();
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+      abort = () => reject(abortError());
+      signal.addEventListener('abort', abort, { once: true });
+    });
+    try {
+      return await Promise.race([this.getIdToken(forceRefresh), cancelled]);
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
+  }
+
   /**
    * One REST request, bounded by the request timeout. A 401 is retried once
    * with a freshly minted token; other failures surface as {@link RtdbError}.
@@ -396,12 +418,13 @@ export class RtdbClient implements Rtdb {
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
     for (let attempt = 0; ; attempt++) {
-      const token = await this.getIdToken(attempt > 0);
       const controller = new AbortController();
       const timer = this.clock.setTimeout(() => controller.abort(), this.requestTimeoutMs);
       try {
+        const token = await this.token(attempt > 0, controller.signal);
         let response: Response;
         try {
+          controller.signal.throwIfAborted();
           const init: RequestInit = { method, signal: controller.signal };
           if (payload !== undefined) init.body = payload;
           response = await this.fetchFn(this.url(path, token, extra), init);
@@ -409,10 +432,10 @@ export class RtdbClient implements Rtdb {
           throw networkError(error);
         }
         if (response.status === 401 && attempt === 0) {
-          await discardBody(response);
+          void discardBody(response);
           continue;
         }
-        if (!response.ok) throw await httpError(response);
+        if (!response.ok) throw await httpError(response, controller.signal);
         return await read(response);
       } finally {
         this.clock.clearTimeout(timer);
@@ -421,7 +444,8 @@ export class RtdbClient implements Rtdb {
   }
 
   private async open(path: string, forceRefresh: boolean, signal: AbortSignal): Promise<Response> {
-    const token = await this.getIdToken(forceRefresh);
+    const token = await this.token(forceRefresh, signal);
+    signal.throwIfAborted();
     return this.fetchFn(this.url(path, token), { method: 'GET', headers: { Accept: 'text/event-stream' }, signal });
   }
 }
@@ -542,24 +566,29 @@ class SseSubscription implements RtdbSubscription {
     this.forceRefresh = false;
     let connectedAt: number | undefined;
     let next: Next = 'backoff';
-    // Headers only. Disarm before pump so a late timeout cannot cut the body;
-    // silence after headers is still `SSE_IDLE_TIMEOUT_MS`.
-    const handshakeTimeout = AbortSignal.timeout(30_000);
-    const handshake = new AbortController();
-    const abortHandshake = (): void => handshake.abort(handshakeTimeout.reason);
-    if (handshakeTimeout.aborted) abortHandshake();
-    else handshakeTimeout.addEventListener('abort', abortHandshake, { once: true });
+    // The handshake includes token acquisition. Successful streams use only the idle timeout.
+    const handshakeTimeout = this.host.clock.setTimeout(() => controller.abort(), 30_000);
     try {
-      const response = await this.host.open(refreshed, AbortSignal.any([controller.signal, handshake.signal]));
-      handshakeTimeout.removeEventListener('abort', abortHandshake);
-      if (this.closed) return 'stop';
+      const response = await this.host.open(refreshed, controller.signal);
+      this.host.clock.clearTimeout(handshakeTimeout);
+      if (controller.signal.aborted) {
+        void discardBody(response);
+        return 'backoff';
+      }
       if (response.status === 401 && !refreshed) {
-        await discardBody(response);
+        void discardBody(response);
         this.forceRefresh = true;
         return 'now';
       }
       if (!response.ok) {
-        const error = await httpError(response);
+        const timeout = this.host.clock.setTimeout(() => controller.abort(), SSE_ERROR_BODY_TIMEOUT_MS);
+        let error: RtdbError;
+        try {
+          error = await httpError(response, controller.signal);
+        } finally {
+          this.host.clock.clearTimeout(timeout);
+        }
+        if (this.closed || this.reconnectNow) return 'backoff';
         if (FATAL_STATUS.has(error.status)) return this.fail({ kind: 'http', status: error.status, message: error.message });
         return 'backoff';
       }
@@ -568,9 +597,9 @@ class SseSubscription implements RtdbSubscription {
       next = await this.pump(response.body, controller, connectedAt);
     } catch (error) {
       // Network failure, token failure, our own abort: reconnect unless closed.
-      console.warn('RTDB listen failed', error);
+      if (!controller.signal.aborted) console.warn('RTDB listen failed', error);
     } finally {
-      handshakeTimeout.removeEventListener('abort', abortHandshake);
+      this.host.clock.clearTimeout(handshakeTimeout);
       this.host.clock.clearTimeout(this.idleTimer);
       controller.abort();
       if (connectedAt !== undefined && this.host.clock.now() - connectedAt >= SSE_BACKOFF_RESET_MS) this.attempt = 0;

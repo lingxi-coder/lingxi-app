@@ -90,7 +90,9 @@ class TeamLiveDataTest {
         assertEquals(listOf("id", "paid", "qty", "status", "zeta"), first.rows[0].cells.map { it.column })
         assertEquals(listOf("1", "false", null, "open", """{"a":1}"""), first.rows[0].cells.map { it.value })
         assertEquals(listOf("id", "status"), first.rows[1].cells.map { it.column })
-        val last = first.append(JSONObject("""{"rows":[{"id":3}],"truncated":false}"""), table)
+        val last = first.append(JSONObject("""{"rows":[{"zz":"last","aa":null,"qty":null,"id":3}],"truncated":false}"""), table)
+        assertEquals(listOf("id", "qty", "aa", "zz"), last.rows.last().cells.map { it.column })
+        assertEquals(listOf("3", null, null, "last"), last.rows.last().cells.map { it.value })
         assertEquals(listOf(0, 1, 2), last.rows.map { it.id })
         assertFalse(last.hasMore)
     }

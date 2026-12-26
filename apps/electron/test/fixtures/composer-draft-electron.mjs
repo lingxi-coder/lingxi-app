@@ -1,11 +1,14 @@
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { writeSync } from 'node:fs';
+import { SETTINGS_QUIT } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://') || argument.startsWith('https://'));
 if (!url) throw new Error('fixture URL is required');
 
+if (process.env.LINGXI_PROMPT_TEST_QUIT) app.once('quit', (_event, code) => writeSync(1, `${SETTINGS_QUIT}${code}\n`));
 const testUserData = process.env.LINGXI_TEST_USER_DATA;
 if (testUserData) app.setPath('userData', testUserData);
 
@@ -45,7 +48,8 @@ async function main() {
     show: false,
     width: 900,
     height: 700,
-    webPreferences: { sandbox: true, ...(new URL(url).searchParams.has('loading-caret') ? { backgroundThrottling: false } : {}), ...(process.env.LINGXI_TEST_PRELOAD ? { preload: process.env.LINGXI_TEST_PRELOAD } : {}) },
+    // The hidden fixture awaits animation frames after voice mode and caret changes.
+    webPreferences: { sandbox: true, backgroundThrottling: false, ...(process.env.LINGXI_TEST_PRELOAD ? { preload: process.env.LINGXI_TEST_PRELOAD } : {}) },
   });
 
   try {
@@ -59,7 +63,7 @@ async function main() {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';
       const panel = 'document.querySelector(\'[role="group"][aria-label="Flow Mode"]\')';
-      const retry = `[...${panel}.querySelectorAll('button')].find(b => b.textContent === 'Retry')`;
+      const retry = `${panel}.querySelector('[aria-label="Retry Flow mode"]')`;
       const choose = async (mode, ready) => {
         await run(`${fixture}.savedMode('${mode}', ${ready})`);
         await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
@@ -71,15 +75,17 @@ async function main() {
       await run(`${retry}.click(); ${retry}?.click()`);
       await waitFor(webContents, `${fixture}.audioOperationTypes().length === 2`);
       assert.equal(await run(`document.body.textContent.includes('No speech recognized')`), false);
-      await run(`${fixture}.failSilentListen()`);
-      await waitFor(webContents, `!!${retry}`);
+      assert.equal(await run(`${fixture}.audioOwnerEvents().find(event => event.action === 'listen')?.agentFlow`), true);
+      await run(`${fixture}.failQuota()`);
+      await waitFor(webContents, `!!${retry} && ${panel}.textContent.includes('Out of audio credits')`);
+      assert.equal(await run(`document.querySelector('[data-testid="audio-setup-guide"]')?.textContent.includes('Out of audio credits')`), true);
       await choose('realtime', false);
       await run(`${retry}.click()`);
       await waitFor(webContents, `document.body.textContent.includes('Realtime voice is unavailable')`);
       await choose('realtime', true);
       assert.deepEqual(await run(`${fixture}.realtimeCommands()`), []);
       assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), ['listen', 'listen']);
-      await run(`${panel}.querySelector('[aria-label="Retry Flow mode"]').click()`);
+      await run(`${retry}.click()`);
       await waitFor(webContents, `${fixture}.realtimeCommands().length === 1 && ${panel}?.textContent.includes('Native realtime conversation')`);
       await choose('agent', true);
       await run(`${retry}.click()`);
@@ -93,6 +99,36 @@ async function main() {
       await waitFor(webContents, `!${panel}`);
       assert.deepEqual(await run(`${fixture}.realtimeCommands()`), ['start', 'stop'], 'Close during Retry revokes the pending microphone start');
       assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), ['listen', 'listen', 'listen']);
+      const select = async account => {
+        await run(`${fixture}.setDictationAccount(${JSON.stringify(account)})`);
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      };
+      const guide = `document.querySelector('[data-testid="audio-setup-guide"]')`;
+      for (const [before, after, transcript] of [
+        [{ session: 'A' }, { session: 'B' }, false],
+        [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'B' }, false],
+        [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'A', generation: 2 }, true],
+      ]) {
+        await select(before);
+        await run(`${fixture}.clearAudioRequests(); document.querySelector('[aria-label="Start ordinary recording"]').click()`);
+        await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+        await run(`${fixture}.holdDictation()`);
+        await select(after);
+        await waitFor(webContents, `${fixture}.audioOwnerEvents().at(-1)?.action === 'release'`);
+        await run(`${fixture}.resolveDictation(${transcript})`);
+        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+        assert.equal(await run(`!!${guide} || !!document.querySelector('[aria-label="Prompt"]').textContent`), false);
+        assert.deepEqual(await run(`${fixture}.audioOwnerEvents().map(event => event.action)`), ['retain', 'listen', 'cancel', 'release']);
+      }
+      // An unrelated session-account switch keeps pinned A alive. A cleanup
+      // rejection cannot replace its actionable quota failure.
+      await select({ session: 'A', pinned: 'A' });
+      await run(`${fixture}.clearAudioRequests(); document.querySelector('[aria-label="Start ordinary recording"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+      await select({ session: 'B', pinned: 'A' });
+      await run(`${fixture}.rejectRelease(); ${fixture}.failQuota()`);
+      await waitFor(webContents, `${fixture}.audioOwnerEvents().at(-1)?.action === 'release' && ${guide}?.textContent.includes('Studio A')`);
+      assert.equal(await run(`${guide}.textContent.includes('Out of audio credits')`), true);
       process.stdout.write(JSON.stringify({ flowRetry: true }) + '\n');
       return;
     }
@@ -441,6 +477,7 @@ async function main() {
       await waitFor(webContents, `window.__composerDraftTest.audioOwnerEvents().some(event => event.action === 'release')`);
       const audioOwnerEvents = await webContents.executeJavaScript(`window.__composerDraftTest.audioOwnerEvents()`);
       assert.deepEqual(audioOwnerEvents.map(event => event.action), ['retain', 'listen', 'finish', 'release']);
+      assert.equal(audioOwnerEvents[1].agentFlow, undefined, 'ordinary dictation must not opt into automatic endpointing');
       assert.ok(audioOwnerEvents[0].sessionId && audioOwnerEvents[0].leaseId);
       assert.ok(audioOwnerEvents.every(event => event.sessionId === audioOwnerEvents[0].sessionId && event.leaseId === audioOwnerEvents[0].leaseId));
       const dictatedText = await webContents.executeJavaScript(`document.querySelector('[aria-label="Prompt"]')?.textContent`);
@@ -454,6 +491,7 @@ async function main() {
       await waitFor(webContents, `Boolean(document.querySelector('[role="group"][aria-label="Flow Mode"]'))`);
       await waitFor(webContents, `window.__composerDraftTest.audioOperationTypes().includes('listen')`);
       const flowStartRequests = await webContents.executeJavaScript(`window.__composerDraftTest.audioOperationTypes()`);
+      assert.equal(await webContents.executeJavaScript(`window.__composerDraftTest.audioOwnerEvents().find(event => event.action === 'listen')?.agentFlow`), true);
       const audioInteraction = { dictationStartRequests, dictatedText, flowStartRequests };
       await webContents.executeJavaScript(`document.querySelector('[aria-label="Close Flow Mode"]').click()`);
       await waitFor(webContents, `!document.querySelector('[role="group"][aria-label="Flow Mode"]')`);

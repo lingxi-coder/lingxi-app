@@ -1,11 +1,11 @@
 import { bridgePages } from './bridge';
-import { searchableDocId, visibleDocPage } from './availability';
+import { visibleDocPage } from './availability';
 import { collaborationPages } from './collaboration';
-import workflows from './product-workflows.json';
+import { prepareDocSearch, type DocSearchRecord } from './search';
 import { harnessPages } from './harness';
 import { llmPages } from './llm';
 import { mobilePages } from './mobile';
-import { DocPage, DocText } from './types';
+import type { DocPage } from './types';
 import { operationsPages } from './operations';
 import { runtimeSystemPages } from './runtime-system';
 import { llmServicePages } from './llm-services';
@@ -15,23 +15,7 @@ import { guidePages, productPages, usePages } from './guide';
 import { customizePages, extraProductPages, handbookReferencePages, sessionPages } from './handbook';
 export { docMarkdown } from './markdown';
 
-/** Product handbook groups. SDK and operations pages stay outside this list. */
-export const userDocGroupIds: Array<DocPage['group']> = ['guide', 'use', 'customize', 'reference', 'product'];
-
-export const docGroups: Array<{ id: DocPage['group']; title: DocText }> = [
-  { id: 'guide', title: { en: 'Get started', zh: '开始' } },
-  { id: 'use', title: { en: 'Use LingXi', zh: '使用' } },
-  { id: 'customize', title: { en: 'Customize', zh: '定制' } },
-  { id: 'reference', title: { en: 'Reference', zh: '参考' } },
-  { id: 'product', title: { en: 'On your devices', zh: '在你的设备上' } },
-  { id: 'start', title: { en: 'API', zh: 'API' } },
-  { id: 'harness', title: { en: 'Harness Runtime', zh: 'Harness Runtime' } },
-  { id: 'llm', title: { en: 'LLM Client', zh: 'LLM Client' } },
-  { id: 'mobile', title: { en: 'Mobile Linux', zh: 'Mobile Linux' } },
-  { id: 'bridge', title: { en: 'Product integrations', zh: '产品集成' } },
-  { id: 'system', title: { en: 'System internals', zh: '系统机制' } },
-  { id: 'operations', title: { en: 'Development & operations', zh: '开发与运维' } },
-];
+export { docGroups, userDocGroupIds } from './navigation';
 
 const overview: DocPage = {
   id: 'overview', group: 'guide',
@@ -154,65 +138,23 @@ function docSearchBlocks(page: DocPage, locale: 'en' | 'zh'): string[] {
   ])];
 }
 
-const docSearchRecords: Record<'en' | 'zh', Array<{ page: DocPage; haystack: string; blocks: string[]; loweredBlocks: string[] }>> = {
-  en: [],
-  zh: [],
-};
-for (const locale of ['en', 'zh'] as const) {
-  docSearchRecords[locale] = visibleDocPages.map((page) => {
-    const blocks = docSearchBlocks(page, locale);
-    return {
-      page,
-      blocks,
-      loweredBlocks: blocks.map((block) => block.toLocaleLowerCase()),
-      haystack: [page.title.en, page.title.zh, page.packageName ?? '', ...blocks].join(' ').toLocaleLowerCase(),
-    };
-  });
+export const docDirectory = visibleDocPages.map(({ id, group, title, description, packageName }) =>
+  ({ id, group, title, description, packageName }));
+
+export function searchRecords(locale: 'en' | 'zh'): DocSearchRecord[] {
+  return visibleDocPages.map((page, index) => ({
+    page: docDirectory[index],
+    blocks: docSearchBlocks(page, locale),
+    sections: page.sections.map(section => ({
+      id: section.id,
+      excerpt: (section.steps?.[0] ?? section.paragraphs?.[0] ?? section.bullets?.[0] ?? section.title)[locale],
+    })),
+  }));
 }
 
-export interface DocSearchResult {
-  page: DocPage;
-  excerpt: string;
-  sectionId?: string;
+// The handbook CLI and unit tests share the browser's matching logic.
+const searches: Partial<Record<'en' | 'zh', ReturnType<typeof prepareDocSearch>>> = {};
+export function searchDocs(query: string, locale: 'en' | 'zh') {
+  return (searches[locale] ??= prepareDocSearch(searchRecords(locale), locale))(query);
 }
-
-function workflowKey(text: string): string {
-  const tokens = text.toLowerCase().match(/[a-z0-9]+|[\p{L}\p{N}@]/gu) ?? [];
-  return ` ${tokens.join(' ')} `;
-}
-
-// Match complete ASCII words and individual Han characters, as in the bundled skill.
-// Stable ties follow the order of the shared workflow index.
-const workflowSearch = workflows.flatMap(workflow =>
-  workflow.queries.map(query => ({
-    workflow,
-    phrase: workflowKey(query.replace('{{product_name}}', overview.title.en).replace('{{product_name_zh}}', overview.title.zh)),
-  })))
-  .sort((a, b) => Array.from(b.phrase).length - Array.from(a.phrase).length);
-
-export function searchDocs(query: string, locale: 'en' | 'zh'): DocSearchResult[] {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  if (!terms.length) return visibleDocPages.slice(0, 7).map((page) => ({ page, excerpt: page.description[locale] }));
-  const question = workflowKey(query);
-  const direct = workflowSearch.find(item => question.includes(item.phrase))?.workflow;
-  const best = direct ?? workflows.find(workflow => workflow.contexts?.some(term => question.includes(workflowKey(term))));
-  const refinement = best?.refinements?.find(item => item.qualifiers.some(phrase => question.includes(workflowKey(phrase))));
-  const sectionId = refinement?.section ?? direct?.section;
-  const matchPage = best && sectionId ? getDocPage(best.page) : undefined;
-  const section = matchPage?.sections.find(item => item.id === sectionId);
-  const results = docSearchRecords[locale].flatMap((entry) => {
-    if (!terms.every((term) => entry.haystack.includes(term))) return [];
-    const matchIndex = entry.loweredBlocks.findIndex((block) => terms.some((term) => block.includes(term)));
-    const excerpt = matchIndex >= 0 ? entry.blocks[matchIndex]! : entry.page.description[locale];
-    return [{ page: entry.page, excerpt: excerpt.slice(0, 180) }];
-  });
-  if (matchPage && section) {
-    const excerpt = section.steps?.[0] ?? section.paragraphs?.[0] ?? section.bullets?.[0] ?? section.title;
-    return [{ page: matchPage, sectionId: section.id, excerpt: excerpt[locale] }, ...results.filter(row => row.page !== matchPage)];
-  }
-  // A product page named by the query should precede pages that merely cite it.
-  const titleQuery = query.toLowerCase().replace(/\s+/gu, '');
-  const titleMatch = (page: DocPage) => Number([searchableDocId(page.id), page.title[locale]].some(title =>
-    title.toLowerCase().replace(/\s+/gu, '').includes(titleQuery)));
-  return results.sort((a, b) => titleMatch(b.page) - titleMatch(a.page));
-}
+export type { DocSearchResult } from './search';

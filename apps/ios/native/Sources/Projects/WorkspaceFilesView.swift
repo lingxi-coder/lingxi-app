@@ -10,6 +10,77 @@ enum FileBrowserError: LocalizedError {
     var errorDescription: String? { switch self { case .message(let value): value } }
 }
 
+private struct WorkspaceTrashView: View {
+    let repository: WorkspaceDirectoryRepository
+    let paths: WorkspaceDirectoryPaths
+    let protectedPaths: () -> [String]
+    let canMutate: () -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [WorkspaceTrashEntry] = []
+    @State private var pending: WorkspaceEraseConfirmation?
+    @State private var error: String?
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            List(items) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(paths.display(item.path))
+                    Text(item.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button(FilesStrings.text("restore")) {
+                            perform {
+                                try await repository.restore(item, protectedPaths: protectedPaths())
+                                items.removeAll { $0.id == item.id }
+                            }
+                        }
+                        Spacer()
+                        Button(FilesStrings.text("erase"), role: .destructive) {
+                            perform { pending = try await repository.prepareErase(item) }
+                        }
+                    }.buttonStyle(.borderless).disabled(busy || !canMutate())
+                }
+            }
+            .overlay {
+                if busy { ProgressView() }
+                else if items.isEmpty { ContentUnavailableView(FilesStrings.text("empty"), systemImage: "trash") }
+            }
+            .navigationTitle(FilesStrings.text("trash"))
+            .toolbar { Button("common_close") { dismiss() } }
+            .task {
+                do { items = try await repository.deletedItems() }
+                catch { self.error = error.localizedDescription }
+            }
+            .confirmationDialog(FilesStrings.text("erase"), isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), titleVisibility: .visible, presenting: pending) { confirmation in
+                Button(FilesStrings.text("erase"), role: .destructive) {
+                    perform {
+                        try await repository.erase(confirmation)
+                        items.removeAll { $0.id == confirmation.entry.id }
+                    }
+                }
+                Button("common_cancel", role: .cancel) {}
+            } message: { confirmation in
+                Text(FilesStrings.text("delete_warning") + "\n" + paths.display(confirmation.entry.path))
+            }
+            .alert(FilesStrings.text("failed"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("common_ok") { error = nil }
+            } message: { Text(error ?? "") }
+        }
+    }
+
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy, canMutate() else { return }
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await operation() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
 struct WorkspaceFilesView: View {
     let repository: WorkspaceDirectoryRepository
     let paths: WorkspaceDirectoryPaths
@@ -26,30 +97,29 @@ struct WorkspaceFilesView: View {
     @State private var hidden = false
     @State private var grid = false
     @State private var sort = WorkspaceFileSort.name
-    @State private var selected: Set<String> = []
+    @State private var selected: [String: WorkspaceFileTarget] = [:]
     @State private var selecting = false
     @State private var loading = true
     @State private var revision = 0
     @State private var error: String?
     @State private var name = ""
     @State private var nameDialog = false
-    @State private var rename: WorkspaceDirectoryEntry?
+    @State private var rename: WorkspaceFileTarget?
     @State private var info: WorkspaceDirectoryEntry?
-    @State private var deleting: [String] = []
+    @State private var deleting: [WorkspaceFileTarget] = []
     @State private var modal: FileModal?
     @State private var lastModal: FileModal?
     @State private var showConflict = false
     @State private var transfer: TransferRequest?
     @State private var conflictRequest: TransferRequest?
     @State private var shareSnapshots: [WorkspaceFileSnapshot] = []
-    @State private var previewCache: WorkspaceFileSnapshot?
     @State private var previewPresented = false
     @State private var preview: WorkspaceFileSnapshot?
     @State private var job: Task<Void, Never>?
     @State private var progress: WorkspaceFileProgress?
     @State private var importFiles = false
     @State private var importFolder = false
-    @State private var exportPaths: [String] = []
+    @State private var exportTargets: [WorkspaceFileTarget] = []
     @State private var systemPicker = WorkspaceSystemPickerCompletion()
     @State private var conflictImport = false
     private var importURLs: [URL] {
@@ -64,17 +134,18 @@ struct WorkspaceFilesView: View {
     @State private var enteredPath = ""
 
     private struct TransferRequest: Identifiable {
-        let id = UUID(); let sources: [String]; let move: Bool; var destination: String?
+        let id = UUID(); let sources: [WorkspaceFileTarget]; let move: Bool; var destination: String?
     }
     private enum FileModal: Identifiable {
         case destination(TransferRequest), details(WorkspaceDirectoryEntry), preview(WorkspaceFileSnapshot), share([WorkspaceFileSnapshot])
-        case importFiles, importFolder, exportDestination
+        case importFiles, importFolder, exportDestination, trash
         var id: String {
             switch self {
             case .destination(let request): "destination-" + request.id.uuidString
             case .details(let entry): "details-" + entry.path
             case .preview(let snapshot): "preview-" + snapshot.id.uuidString
             case .share(let snapshots): "share-" + (snapshots.first?.id.uuidString ?? "")
+            case .trash: "trash"
             case .importFiles: "import-files"
             case .importFolder: "import-folder"
             case .exportDestination: "export"
@@ -126,7 +197,7 @@ struct WorkspaceFilesView: View {
             .onChange(of: shareSnapshots.count) { _, count in if count > 0 { modal = .share(shareSnapshots) } }
             .onChange(of: importFiles) { _, value in if value { systemPicker.reset(exporting: false); modal = .importFiles } }
             .onChange(of: importFolder) { _, value in if value { systemPicker.reset(exporting: false); modal = .importFolder } }
-            .onChange(of: exportPaths) { _, value in if !value.isEmpty { systemPicker.reset(exporting: true); modal = .exportDestination } }
+            .onChange(of: exportTargets) { _, value in if !value.isEmpty { systemPicker.reset(exporting: true); modal = .exportDestination } }
             .onChange(of: modal?.id) { _, _ in if let modal { lastModal = modal } }
             .alert(FilesStrings.text("failed"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("common_ok") { error = nil }
@@ -136,7 +207,7 @@ struct WorkspaceFilesView: View {
                 Button(FilesStrings.text("save")) {
                     let target = rename; let value = name; let parent = activePath
                     run(mutation: true) {
-                        if let target { _ = try await repository.renameDirectory(target.path, name: value, protectedPaths: mutablePaths) }
+                        if let target { _ = try await repository.renameDirectory(target.path, name: value, protectedPaths: mutablePaths, selected: target) }
                         else { _ = try await repository.createDirectory(in: parent, name: value) }
                     }
                 }.disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -150,17 +221,14 @@ struct WorkspaceFilesView: View {
                 }
                 Button("common_cancel", role: .cancel) {}
             }
-            .confirmationDialog(FilesStrings.text("delete"), isPresented: Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } }), titleVisibility: .visible) {
-                Button(FilesStrings.text("delete"), role: .destructive) {
-                    let targets = deleting; deleting = []
-                    run(mutation: true) { showFailures(try await repository.deleteFiles(targets, protectedPaths: mutablePaths, progress: { @Sendable value in await MainActor.run { progress = value } })) }
-                }
+            .confirmationDialog(FilesStrings.text("delete"), isPresented: confirmingDeletion, titleVisibility: .visible) {
+                Button(FilesStrings.text("delete"), role: .destructive, action: deleteSelection)
                 Button("common_cancel", role: .cancel) { deleting = [] }
-            } message: { Text(FilesStrings.text("delete_warning") + "\n\(deleting.count) " + FilesStrings.text("count") + "\n" + deleting.joined(separator: "\n")) }
+            } message: { Text(deletionMessage) }
             .confirmationDialog(FilesStrings.text("conflict"), isPresented: $showConflict, titleVisibility: .visible) {
                 Button(FilesStrings.text("keep_both")) { resolveConflict(.keepBoth) }
                 Button(FilesStrings.text("skip")) { resolveConflict(.skip) }
-                Button("common_cancel", role: .cancel) { conflictRequest = nil; conflictImport = false; importURLs = []; destination = nil }
+                Button("common_cancel", role: .cancel) { conflictRequest = nil; conflictImport = false; importURLs = []; destination = nil; exportTargets = [] }
             } message: { Text(FilesStrings.text("choose_destination") + "\n" + (conflictRequest?.destination ?? destination?.lastPathComponent ?? activePath)) }
             .sheet(item: $modal, onDismiss: finishModal) { route in
                 switch route {
@@ -170,6 +238,8 @@ struct WorkspaceFilesView: View {
                         selectionTitle: "\(request.sources.count) · " + FilesStrings.text("paste"), onSelect: { target in
                             var next = request; next.destination = target; conflictRequest = next
                         })
+                case .trash:
+                    WorkspaceTrashView(repository: repository, paths: paths, protectedPaths: { mutablePaths }, canMutate: canMutate)
                 case .details(let entry): fileDetails(entry)
                 case .preview(let snapshot): WorkspaceFilePreview(repository: repository, snapshot: snapshot)
                 case .share(let snapshots): WorkspaceShareSheet(urls: snapshots.map(\.url))
@@ -222,19 +292,40 @@ struct WorkspaceFilesView: View {
                 .listStyle(.plain).refreshable { revision += 1 }
         }
     }
+    private func prepare(_ entry: WorkspaceDirectoryEntry, then action: @escaping @MainActor (WorkspaceFileTarget) -> Void) {
+        guard job == nil else { return }
+        let item = entry.deletionTarget
+        guard entry.isDirectory else { action(item); return }
+        progress = .init(completed: 0, total: 1, name: entry.name)
+        job = Task { @MainActor in
+            defer { job = nil; progress = nil }
+            do {
+                let target = try await repository.prepare(item)
+                try Task.checkCancellation()
+                action(target)
+            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func toggleSelection(_ entry: WorkspaceDirectoryEntry) {
+        if selected.removeValue(forKey: entry.path) == nil {
+            prepare(entry) { selected[$0.path] = $0 }
+        }
+    }
+
     private func entryButton(_ entry: WorkspaceDirectoryEntry, grid: Bool) -> some View {
         Button {
-            if selecting { if selected.contains(entry.path) { selected.remove(entry.path) } else { selected.insert(entry.path) } }
+            if selecting { toggleSelection(entry) }
             else if entry.isDirectory {
                 run { let target = try await repository.canonicalDirectory(entry.path); navigate(target) }
             } else { run {
-                let snapshot = try await repository.snapshot(entry.path)
+                let snapshot = try await repository.snapshot(confirmed: entry.deletionTarget)
                 do { try Task.checkCancellation() }
                 catch { Task.detached { snapshot.remove() }; throw error }
-                previewCache = snapshot; previewPresented = true; preview = snapshot
+                previewPresented = true; preview = snapshot
             } }
         } label: {
-            FileEntryLabel(entry: entry, repository: repository, grid: grid, selected: selected.contains(entry.path))
+            FileEntryLabel(entry: entry, repository: repository, grid: grid, selected: selected[entry.path] != nil)
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }
@@ -242,39 +333,39 @@ struct WorkspaceFilesView: View {
         .disabled(busy || previewPresented)
         .accessibilityIdentifier("workspace.folder.\(entry.name)")
         .contextMenu {
-            Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting = true; selected.insert(entry.path) }
+            Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting = true; toggleSelection(entry) }
             Button(FilesStrings.text("details"), systemImage: "info.circle") { info = entry }
             Button(FilesStrings.text("copy_path"), systemImage: "doc.on.clipboard") { UIPasteboard.general.string = entry.path }
             if !entry.isDirectory {
-                Button(FilesStrings.text("share"), systemImage: "square.and.arrow.up") { share([entry.path]) }
+                Button(FilesStrings.text("share"), systemImage: "square.and.arrow.up") { share([entry.deletionTarget]) }
             }
-            Button(FilesStrings.text("export"), systemImage: "square.and.arrow.up.on.square") { exportPaths = [entry.path] }
-            Button(FilesStrings.text("rename"), systemImage: "pencil") { rename = entry; name = entry.name; nameDialog = true }.disabled(!canMutate() || busy)
-            Button(FilesStrings.text("copy"), systemImage: "doc.on.doc") { transfer = .init(sources: [entry.path], move: false) }.disabled(!canMutate() || busy)
-            Button(FilesStrings.text("move"), systemImage: "folder") { transfer = .init(sources: [entry.path], move: true) }.disabled(!canMutate() || busy)
-            Button(FilesStrings.text("delete"), systemImage: "trash", role: .destructive) { deleting = [entry.path] }.disabled(!canMutate() || busy)
+            Button(FilesStrings.text("export"), systemImage: "square.and.arrow.up.on.square") { prepare(entry) { exportTargets = [$0] } }
+            Button(FilesStrings.text("rename"), systemImage: "pencil") { prepare(entry) { rename = selected[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate() || busy)
+            Button(FilesStrings.text("copy"), systemImage: "doc.on.doc") { prepare(entry) { transfer = .init(sources: [$0], move: false) } }.disabled(!canMutate() || busy)
+            Button(FilesStrings.text("move"), systemImage: "folder") { prepare(entry) { transfer = .init(sources: [$0], move: true) } }.disabled(!canMutate() || busy)
+            Button(FilesStrings.text("delete"), systemImage: "trash", role: .destructive) { prepare(entry) { deleting = [$0] } }.disabled(!canMutate() || busy)
         }
     }
     private var selectionBar: some View {
         HStack {
             Text("\(selected.count)").monospacedDigit()
             Menu {
-                Button(FilesStrings.text("copy")) { transfer = .init(sources: Array(selected), move: false) }
-                Button(FilesStrings.text("move")) { transfer = .init(sources: Array(selected), move: true) }
-                Button(FilesStrings.text("delete"), role: .destructive) { deleting = Array(selected) }
+                Button(FilesStrings.text("copy")) { transfer = .init(sources: Array(selected.values), move: false) }
+                Button(FilesStrings.text("move")) { transfer = .init(sources: Array(selected.values), move: true) }
+                Button(FilesStrings.text("delete"), role: .destructive) { deleting = Array(selected.values) }
             } label: { Label(FilesStrings.text("selected"), systemImage: "ellipsis.circle") }
             .disabled(selected.isEmpty || !canMutate() || busy)
             Menu {
-                Button(FilesStrings.text("export")) { exportPaths = Array(selected) }
-                Button(FilesStrings.text("share")) { share(Array(selected)) }
-                    .disabled(entries.filter { selected.contains($0.path) }.contains { $0.isDirectory })
-                if selected.count == 1, let entry = entries.first(where: { selected.contains($0.path) }) {
+                Button(FilesStrings.text("export")) { exportTargets = Array(selected.values) }
+                Button(FilesStrings.text("share")) { share(Array(selected.values)) }
+                    .disabled(entries.filter { selected[$0.path] != nil }.contains { $0.isDirectory })
+                if selected.count == 1, let entry = entries.first(where: { selected[$0.path] != nil }) {
                     Button(FilesStrings.text("details")) { info = entry }
-                    Button(FilesStrings.text("rename")) { rename = entry; name = entry.name; nameDialog = true }.disabled(!canMutate())
+                    Button(FilesStrings.text("rename")) { prepare(entry) { rename = selected[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate())
                 }
             } label: { Image(systemName: "square.and.arrow.up") }.disabled(selected.isEmpty || busy)
             Spacer()
-            Button(FilesStrings.text("done")) { selecting = false; selected = [] }
+            Button(FilesStrings.text("done")) { selecting = false; selected = [:] }
         }.padding()
     }
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -285,7 +376,10 @@ struct WorkspaceFilesView: View {
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
-                Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting.toggle(); selected = [] }
+                if selectionTitle == nil {
+                    Button(FilesStrings.text("trash"), systemImage: "trash") { modal = .trash }.disabled(busy)
+                }
+                Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting.toggle(); selected = [:] }
                 Button(FilesStrings.text(grid ? "list" : "grid"), systemImage: grid ? "list.bullet" : "square.grid.2x2") { grid.toggle() }
                 Picker(FilesStrings.text("sort"), selection: $sort) { ForEach(WorkspaceFileSort.allCases) { Text(FilesStrings.text($0.rawValue)).tag($0) } }
                 Toggle(FilesStrings.text("hidden"), isOn: $hidden)
@@ -315,14 +409,15 @@ struct WorkspaceFilesView: View {
     private func finishModal() {
         switch lastModal {
         case .preview:
-            if let snapshot = previewCache { Task.detached { snapshot.remove() } }
-            previewCache = nil; preview = nil; previewPresented = false
+            preview = nil
+            previewPresented = false
         case .share:
             let snapshots = shareSnapshots
             Task.detached { snapshots.forEach { $0.remove() } }; shareSnapshots = []
         case .destination:
             transfer = nil
             if conflictRequest?.destination != nil { showConflict = true }
+        case .trash: revision += 1
         case .details: info = nil
         case .importFiles, .importFolder, .exportDestination:
             systemPicker.dismissed = true
@@ -336,14 +431,14 @@ struct WorkspaceFilesView: View {
         importFiles = false; importFolder = false
         if systemPicker.exporting {
             if destination != nil { conflictImport = true; showConflict = true }
-            else { exportPaths = [] }
+            else { exportTargets = [] }
         } else if !importURLs.isEmpty { conflictImport = true; showConflict = true }
     }
-    private func share(_ paths: [String]) {
+    private func share(_ items: [WorkspaceFileTarget]) {
         run {
             var created: [WorkspaceFileSnapshot] = []
             do {
-                for path in paths { created.append(try await repository.snapshot(path)) }
+                for item in items { created.append(try await repository.snapshot(confirmed: item)) }
                 try Task.checkCancellation(); shareSnapshots = created
             } catch {
                 let snapshots = created
@@ -351,7 +446,7 @@ struct WorkspaceFilesView: View {
             }
         }
     }
-    private func navigate(_ value: String) { path = value; query = ""; selected = []; entries = []; revision += 1 }
+    private func navigate(_ value: String) { path = value; query = ""; selected = [:]; entries = []; revision += 1 }
     private func load() async {
         loading = true
         do {
@@ -360,6 +455,26 @@ struct WorkspaceFilesView: View {
             try Task.checkCancellation(); entries = values; loading = false
         } catch is CancellationError { } catch { self.error = error.localizedDescription; loading = false }
     }
+    private var confirmingDeletion: Binding<Bool> {
+        Binding(get: { !deleting.isEmpty }, set: { if !$0 { deleting = [] } })
+    }
+
+    private var deletionMessage: String {
+        let count = "\(deleting.count) " + FilesStrings.text("count")
+        return ([FilesStrings.text("move_to_trash"), count] + deleting.map(\.path)).joined(separator: "\n")
+    }
+
+    private func deleteSelection() {
+        let targets = deleting
+        deleting = []
+        run(mutation: true) {
+            let failures = try await repository.deleteFiles(confirmed: targets, protectedPaths: mutablePaths) { @Sendable value in
+                await MainActor.run { progress = value }
+            }
+            showFailures(failures)
+        }
+    }
+
     private func showFailures(_ failures: [WorkspaceFileFailure]) {
         if !failures.isEmpty { error = failures.map { $0.path + ": " + $0.message }.joined(separator: "\n") }
     }
@@ -367,7 +482,7 @@ struct WorkspaceFilesView: View {
         guard job == nil else { return }
         progress = .init(completed: 0, total: 1, name: FilesStrings.text("progress"))
         job = Task { @MainActor in
-            defer { job = nil; progress = nil; revision += 1; selected = [] }
+            defer { job = nil; progress = nil; revision += 1; selected = [:] }
             do { if mutation && !canMutate() { throw WorkspaceDirectoryError.busy }; try await action() }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
@@ -375,10 +490,10 @@ struct WorkspaceFilesView: View {
     private func resolveConflict(_ conflict: WorkspaceFileConflict) {
         if let request = conflictRequest, let destination = request.destination {
             conflictRequest = nil
-            run(mutation: true) { showFailures(try await repository.transfer(request.sources, to: destination, move: request.move, conflict: conflict, protectedPaths: mutablePaths, progress: { @Sendable value in await MainActor.run { progress = value } })) }
+            run(mutation: true) { showFailures(try await repository.transfer(confirmed: request.sources, to: destination, move: request.move, conflict: conflict, protectedPaths: mutablePaths, progress: { @Sendable value in await MainActor.run { progress = value } })) }
         } else if let target = destination {
-            let sources = exportPaths; destination = nil; exportPaths = []; conflictImport = false
-            run { showFailures(try await repository.exportItems(sources, to: target, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
+            let sources = exportTargets; destination = nil; exportTargets = []; conflictImport = false
+            run { showFailures(try await repository.exportItems(confirmed: sources, to: target, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
         } else {
             let urls = importURLs; importURLs = []; conflictImport = false
             run(mutation: true) { showFailures(try await repository.importItems(urls, to: activePath, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }

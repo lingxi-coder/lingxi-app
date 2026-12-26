@@ -49,6 +49,7 @@ export class BotMarketHost {
     );
     this.installer = new BotMarketInstaller({
       store: options.store,
+      commitCreation: commit => options.service.commitCreation(commit),
       createBot: (input, origin, prepare) =>
         options.service.createFromMarket(input, origin, prepare),
       api: this.api,

@@ -29,6 +29,24 @@ export interface Reservation {
   release(): Promise<void>;
 }
 
+// Some SDK operations do not accept a signal (notably token and Firestore
+// initialization). Bound the caller's wait as well as the HTTP request itself.
+function duringDial<T>(signal: AbortSignal, task: Promise<T>, discard?: (value: T) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
+    task.then(value => {
+      signal.removeEventListener('abort', cancel);
+      if (signal.aborted) discard?.(value);
+      else resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', cancel);
+      reject(error);
+    });
+  });
+}
+
 function waitOpen(link: PeerLink, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     const fail = () => reject(new Error('Voice link unavailable'));
@@ -58,8 +76,8 @@ export class VoiceExchange implements Exchange {
     private readonly peers: Pick<PeerHost, 'offer' | 'answer' | 'accept' | 'link'>,
     private readonly ice: readonly string[] = DEFAULT_STUN_URLS,
   ) {}
-  private async send(uid: string, body: Record<string, unknown>) {
-    const result = await this.teams.voiceSeat<{ ok: boolean }>(uid, body);
+  private async send(uid: string, body: Record<string, unknown>, signal?: AbortSignal) {
+    const result = await this.teams.voiceSeat<{ ok: boolean }>(uid, body, signal);
     if (result?.ok !== true) throw new Error('Voice authority changed');
   }
   async inspect(uid: string) {
@@ -68,8 +86,9 @@ export class VoiceExchange implements Exchange {
     if (!value?.id || !value.model || !value.bot || !value.label) throw new Error('Account in use');
     return value;
   }
-  private async watch(uid: string, id: string, onState: (state: Listing) => void, lost: () => void) {
+  private async watch(uid: string, id: string, onState: (state: Listing) => void, lost: () => void, signal?: AbortSignal) {
     const { db, sdk } = await this.teams.firestore(uid);
+    signal?.throwIfAborted();
     let synced = false;
     return sdk.onSnapshot(
       sdk.doc(db, 'users', uid, 'voiceState', 'current'),
@@ -167,14 +186,17 @@ export class VoiceExchange implements Exchange {
   async dial(uid: string, slot: Listing, label: string, abort: AbortSignal) {
     const conn = randomBytes(16).toString('base64url');
     const signal = AbortSignal.any([abort, AbortSignal.timeout(18000)]);
-    const sdp = await this.peers.offer(conn, this.ice);
+    signal.throwIfAborted();
+    const sdp = await duringDial(signal, this.peers.offer(conn, this.ice),
+      () => this.peers.link(conn).close('Voice connection cancelled'));
     const link = this.peers.link(conn);
     let stop: (() => void) | undefined;
     let accepted = false;
     try {
       signal.throwIfAborted();
-      await this.send(uid, { action: 'offer', id: slot.id, conn, label, sdp });
-      stop = await this.watch(
+      await duringDial(signal, this.send(uid, { action: 'offer', id: slot.id, conn, label, sdp }, signal));
+      signal.throwIfAborted();
+      stop = await duringDial(signal, this.watch(
         uid,
         slot.id,
         (state) => {
@@ -188,7 +210,8 @@ export class VoiceExchange implements Exchange {
           }
         },
         () => link.close('Voice authority lost'),
-      );
+        signal,
+      ), unsubscribe => unsubscribe());
       await waitOpen(link, signal);
       signal.throwIfAborted();
       return link;

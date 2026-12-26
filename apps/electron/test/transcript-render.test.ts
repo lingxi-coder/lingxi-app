@@ -41,6 +41,7 @@ import { tokens } from '../src/renderer/theme/tokens';
 import { LRM } from '../src/renderer/components/bidi';
 import {
   CodeBlock,
+  loadCodeHighlighter,
   EXPLICIT_HIGHLIGHT_MAX_CHARS,
 } from '../src/renderer/components/CodeBlock';
 import { AskUserQuestionPrompt } from '../src/renderer/components/AskUserQuestionPrompt';
@@ -83,6 +84,9 @@ function renderWithModUiHost(node: React.ReactElement): string {
     else Reflect.deleteProperty(globalThis, 'window');
   }
 }
+
+// Server rendering has no effects. Exercise settled code cards in this suite.
+await loadCodeHighlighter();
 
 test('finished shell cards and groups do not announce that commands are still running', () => {
   for (const status of ['running', 'done', 'error'] as const) {
@@ -1002,10 +1006,21 @@ test('background slash launch receipts yield to their matching agent card', () =
     liveItems: [item], agents,
   }));
   assert.doesNotMatch(stage(receipt), /Command output|started code-review/);
-  assert.match(stage(receipt), /fork-a107/);
+  const live = render(React.createElement(Stage, {
+    liveItems: [receipt], agents: [agent], onOpenAgent: () => {}, activeAgentId: agent.agent_id,
+  }));
+  assert.match(live, /Reviewing code/);
+  assert.match(live, /data-agent-id="agent-c8d2"/);
+  assert.match(live, /aria-current="true"/);
+  assert.equal((live.match(/transcript-review/g) ?? []).length, 1);
+  assert.doesNotMatch(stage(receipt), /fork-a107/);
+  assert.match(stage(receipt, [{ ...agent, status: 'completed' }]), /Code review completed/);
+  assert.match(stage(receipt, [{ ...agent, status: 'failed' }]), /Failed/);
   assert.doesNotMatch(stage({ ...receipt, name: '/security-review', output: '⍼ started security-review in background as fork-a107 (c8d2)' }), /Command output/);
-  assert.match(stage(receipt, []), /Command output/);
-  assert.match(stage(receipt, [{ ...agent, agent_id: 'different-1234' }]), /Command output/);
+  assert.match(stage(receipt, []), /Code review started/);
+  const unrelated = stage(receipt, [{ ...agent, agent_id: 'different-1234' }]);
+  assert.match(unrelated, /Code review started/);
+  assert.match(unrelated, /fork-a107/);
   assert.match(stage({ ...receipt, isError: true }), /Command failed/);
   assert.match(stage({ ...receipt, output: receipt.output + '\nImportant additional output' }), /Important additional output/);
   assert.match(stage({ ...receipt, output: 'Could not start /code-review in the background: unavailable' }), /Could not start/);
@@ -1120,4 +1135,56 @@ test('a cold-restored user message renders its original clock under the bubble',
   assert.equal(item.type, 'narration');
   if (item.type !== 'narration') return;
   assert.match(renderStage(item), /class="user-message-clock">11:35 PM</);
+});
+
+test('historical diff syntax mounts only for visible rows of an expanded edit', () => {
+  const diff: StructuredDiffDto = { ...DIFF, language: undefined, additions: 200,
+    rows: Array.from({ length: 200 }, (_, index) => ({
+      kind: 'add', line_no: index + 1, hunk: 0,
+      segments: [{ class: 'plain', text: `let v${index} = "<img src=x>";` }],
+    })) };
+  const item: ToolRunItem = { ...READ, tool: 'Write', result: { diff, body_lines: 0 } };
+  const display = (open: boolean) => render(React.createElement(ToolCall, { item, open, onSetOpen() {} }));
+  assert.doesNotMatch(display(false), /history-diff|v0 =/);
+  const expanded = display(true);
+  assert.match(expanded, /hljs-keyword/);
+  assert.match(expanded, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(expanded, /<img src=x>|v199 =/);
+  assert.doesNotMatch(render(React.createElement(DiffView, { diff: DIFF })), /history-diff/);
+});
+
+test('plain, unknown and pre-colored large diffs all window their visible lines', () => {
+  for (const [file_path, language] of [['a.txt', undefined], ['a.unknown', undefined], ['a.rs', 'rs']]) {
+    const diff: StructuredDiffDto = { ...DIFF, file_path, language, additions: 400,
+      rows: Array.from({ length: 400 }, (_, i) => ({ line_no: i+1, kind: 'add', hunk: 0, segments: [{ class: 'plain', text: 'ROWMARK'+i }] })) };
+    const html = render(React.createElement(DiffView, { diff }));
+    assert.match(html, /ROWMARK0/);
+    assert.ok((html.match(/ROWMARK/g)?.length ?? 0) < 64);
+    assert.doesNotMatch(html, /ROWMARK399/);
+  }
+});
+
+test('stale history offers reopening while transient errors retain retry', () => {
+  const stage = (stale: boolean) => render(React.createElement(Stage, { liveItems: [READ], sessionKey: 'session',
+    history: { before: { uuid: 'cursor' }, loading: false, error: 'failed', stale },
+    onReopenHistory: async () => {}, onLoadMoreHistory: async () => {} }));
+  assert.match(stage(true), /Reopen chat/);
+  assert.doesNotMatch(stage(true), /Retry loading/);
+  assert.match(stage(false), /Retry loading/);
+});
+
+test('a closed tool does not parse its JSON detail', () => {
+  const item: ToolRunItem = { ...READ, result: { body: '{"previewOnly":42}', body_lines: 1 } };
+  const parse = JSON.parse;
+  let calls = 0;
+  try {
+    JSON.parse = ((source: string, ...args: any[]) => {
+      if (source === item.result!.body) calls++;
+      return parse(source, ...args);
+    }) as typeof JSON.parse;
+    render(React.createElement(ToolCall, { item, open: false, onSetOpen() {} }));
+    assert.equal(calls, 0);
+    render(React.createElement(ToolCall, { item, open: true, onSetOpen() {} }));
+    assert.ok(calls > 0);
+  } finally { JSON.parse = parse; }
 });

@@ -1,10 +1,14 @@
 package com.lingxi.code.remote
 
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.channels.WritableByteChannel
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.BasicFileAttributes
 
 private const val DIRECT_COPY_CHUNK = 4L * 1024 * 1024
 private const val BUFFERED_COPY_CHUNK = 64 * 1024
@@ -76,4 +80,22 @@ internal fun copyVerifiedRemoteFile(
         }
     }
     return RemoteFileCopyResult(direct, copied - direct)
+}
+
+/** The FFI publishes a verified file by atomic rename. Only unlink that same
+ * cache entry after the destination, its descriptor and both streams close.
+ * A failed document write or a concurrent replacement must survive. */
+internal fun exportRemoteDownload(root: File, transferId: String, save: (File) -> Unit) {
+    require(transferId.matches(Regex("[0-9a-f]{32}")))
+    val source = File(root, transferId)
+    fun attributes() = Files.readAttributes(source.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    val before = attributes()
+    require(before.isRegularFile)
+    save(source)
+    // Cache cleanup must not turn a successful document save into a failure.
+    try {
+        if (before.fileKey() != null && before.fileKey() == attributes().fileKey()) source.delete()
+    } catch (_: IOException) {
+        // The OS can evict cache files independently.
+    }
 }

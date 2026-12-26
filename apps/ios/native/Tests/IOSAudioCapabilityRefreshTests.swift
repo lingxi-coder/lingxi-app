@@ -3,6 +3,35 @@ import XCTest
 
 @MainActor
 final class IOSAudioCapabilityRefreshTests: XCTestCase {
+    func testSessionPreviewReplacesAnyCallerDirectoryWithoutChangingTheDispatchRequest() throws {
+        let original = #"{"previewAccountHome":"/not-trusted","kind":"recognition"}"#
+        let preview = try IOSAudioProviderHost.previewRequest(original)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(preview.utf8)) as? [String: Any])
+        XCTAssertEqual(fields["previewAccountHome"] as? String, MobileUserStorage.directories().configHome)
+        XCTAssertEqual(fields["kind"] as? String, "recognition")
+        XCTAssertFalse(preview.contains("not-trusted"))
+        XCTAssertTrue(original.contains("not-trusted"))
+    }
+
+    func testSpeechQuotaPublishesWhileRecognitionIsStillWaiting() async throws {
+        let host = DelayedAudioCapabilityHost()
+        host.exhaustedSpeech = true
+        let service = IOSAudioProviderService()
+        service.installHostBuilder { _, _ in host }
+        let pending = Task { await service.refresh(snapshot: snapshot(model: "old", revision: 1)) }
+        await host.waitForOldRequest()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while service.capabilities[.speech] == nil && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(service.capabilities[.speech]?.accountIssue, .quota)
+        XCTAssertNil(service.capabilities[.recognition])
+        host.completeOld(.success(host.response(model: "old")))
+        await pending.value
+        XCTAssertNil(service.capabilities[.recognition]?.accountIssue)
+        XCTAssertEqual(service.capabilities[.speech]?.accountIssue, .quota)
+    }
+
     func testOlderSameContextResponseCannotOverwriteNewConfiguration() async throws {
         let host = DelayedAudioCapabilityHost()
         let service = IOSAudioProviderService()
@@ -81,6 +110,7 @@ final class IOSAudioCapabilityRefreshTests: XCTestCase {
 
 @MainActor
 private final class DelayedAudioCapabilityHost: IOSAudioProviderHostDriving {
+    var exhaustedSpeech = false
     private var oldRequest: CheckedContinuation<String, Error>?
     private var admission: CheckedContinuation<Void, Never>?
 
@@ -88,6 +118,9 @@ private final class DelayedAudioCapabilityHost: IOSAudioProviderHostDriving {
         let request = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as! [String: Any]
         let cloud = request["cloud"] as? [String: Any] ?? [:]
         let model = cloud["modelId"] as? String ?? "new"
+        if exhaustedSpeech, request["kind"] as? String == "speech" {
+            return #"{"profileId":"openai:work","supported":true,"readiness":"ready","accountIssue":"quota_exhausted","modelId":"old","models":[{"id":"old","voices":[]}]}"#
+        }
         if model == "old", request["kind"] as? String == "recognition" {
             return try await withCheckedThrowingContinuation { continuation in
                 oldRequest = continuation

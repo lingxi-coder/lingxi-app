@@ -1,9 +1,23 @@
 package com.lingxi.code.conversation
 
 import com.lingxi.code.bindings.client.PermissionRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -71,31 +85,148 @@ internal class PermissionIngress(
 }
 
 /**
- * Non-blocking callback ingress with lossless, ordered delivery to a Flow.
- *
- * Native event callbacks must return promptly, while assistant deltas and turn
- * boundaries must never be discarded. An unlimited channel decouples the
- * callback thread from a single suspending SharedFlow pump: slow collectors add
- * bounded-by-turn memory pressure instead of blocking Rust or dropping tokens.
+ * One FIFO for a suspending native listener. During initial activation or a queued
+ * handoff, the UI may need a snapshot from the very same listener before it can
+ * resume. Spool excess events in that case, without blocking a native thread.
+ * Keep event boundaries intact: durable envelopes match individual raw deltas.
  */
-internal class LosslessEventRelay<T>(
+internal class LosslessEventRelay<T : Any>(
     scope: CoroutineScope,
+    private val maxEvents: Int = 1_024,
+    private val maxBytes: Long = 1_048_576,
+    private val overflow: EventOverflow<T>? = null,
+    private val onFailure: ((Exception) -> T)? = null,
     private val beforeEmit: suspend (T) -> Boolean = { true },
 ) {
-    private val queue = Channel<T>(capacity = Channel.UNLIMITED)
-    private val shared = MutableSharedFlow<T>(extraBufferCapacity = 64)
+    private data class Item<T>(val event: T, val bytes: Long)
+    private val writers = Mutex()
+    private val storage = Mutex()
+    private val queue = ArrayDeque<Item<T>>()
+    private var queuedBytes = 0L
+    private val available = Channel<Unit>(Channel.CONFLATED)
+    private val space = Channel<Unit>(Channel.CONFLATED)
+    private val blocked = MutableStateFlow(false)
+    private val shared = MutableSharedFlow<T>()
     val events: SharedFlow<T> = shared.asSharedFlow()
+    @Volatile private var closed = false
 
     init {
+        require(maxEvents > 0 && maxBytes > 0)
         scope.launch {
-            for (event in queue) if (beforeEmit(event)) shared.emit(event)
+            try {
+                for (signal in available) {
+                    while (true) {
+                        val next = storage.withLock {
+                            when {
+                                queue.isNotEmpty() -> queue.removeFirst().let {
+                                    queuedBytes -= it.bytes
+                                    it.event
+                                }
+                                overflow?.pending == true -> withContext(Dispatchers.IO) { overflow.remove() }
+                                else -> null
+                            }
+                        } ?: break
+                        space.trySend(Unit)
+                        try {
+                            if (beforeEmit(next)) shared.emit(next)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            shared.emit(onFailure?.invoke(error) ?: throw error)
+                        }
+                    }
+                }
+            } finally {
+                close()
+                withContext(NonCancellable) {
+                    storage.withLock {
+                        queue.clear()
+                        if (overflow != null) withContext(Dispatchers.IO) { overflow.close() }
+                    }
+                }
+            }
         }
     }
 
-    /** Safe for a native callback thread; preserves FIFO order without suspension. */
-    fun offer(event: T): Boolean = queue.trySend(event).isSuccess
+    private fun enqueue(event: T, bytes: Long): Boolean {
+        if (closed || overflow?.pending == true || queue.size >= maxEvents || bytes > maxBytes - queuedBytes) return false
+        queue.addLast(Item(event, bytes))
+        queuedBytes += bytes
+        available.trySend(Unit)
+        return true
+    }
+
+    /** Immediate admission only. Production callbacks use [send] for ordered backpressure. */
+    fun offer(event: T): Boolean {
+        if (!storage.tryLock()) return false
+        return try { enqueue(event, overflow?.size(event) ?: 1L) } finally { storage.unlock() }
+    }
+
+    suspend fun send(event: T, accept: () -> Boolean = { true }) {
+        writers.withLock {
+            if (closed || !accept()) return
+            val bytes = overflow?.size(event) ?: 1L
+            while (!closed) {
+                val accepted = storage.withLock admission@{
+                    if (closed || enqueue(event, bytes)) return@admission true
+                    if (overflow != null && withContext(Dispatchers.IO) { overflow.append(event, bytes) }) {
+                        available.trySend(Unit)
+                        true
+                    } else if (queue.isEmpty() && overflow?.pending != true) {
+                        // One indivisible oversized event, or a full disk. Never drop a boundary.
+                        queue.addLast(Item(event, bytes))
+                        queuedBytes += bytes
+                        available.trySend(Unit)
+                        true
+                    } else false
+                }
+                if (accepted) return
+                if (space.tryReceive().isSuccess) continue
+                blocked.value = true
+                try {
+                    if (space.receiveCatching().isClosed) return
+                } finally {
+                    blocked.value = false
+                }
+            }
+        }
+    }
+
+    /**
+     * A transcript reply may be behind the producer currently waiting for room.
+     * Release the waiting projection in that case. The source owns the native
+     * submit and still serializes it with the next snapshot.
+     */
+    suspend fun <R> awaitSnapshot(snapshot: Deferred<R>): R = coroutineScope {
+        val saturated = async(start = CoroutineStart.UNDISPATCHED) { blocked.first { it } }
+        try {
+            select {
+                snapshot.onAwait { it }
+                saturated.onAwait {
+                    snapshot.cancel()
+                    error("Conversation history could not refresh while the event queue was full. Reopen the conversation to retry.")
+                }
+            }
+        } catch (timeout: TimeoutCancellationException) {
+            // A private snapshot deadline is recoverable. Parent cancellation
+            // must still terminate the projection and release its subscription.
+            currentCoroutineContext().ensureActive()
+            throw IllegalStateException("Conversation history refresh timed out", timeout)
+        } finally {
+            saturated.cancel()
+        }
+    }
 
     fun close() {
-        queue.close()
+        closed = true
+        space.close()
+        available.close()
     }
+}
+
+internal interface EventOverflow<T> : java.io.Closeable {
+    val pending: Boolean
+    fun size(event: T): Long
+    fun append(event: T, bytes: Long): Boolean
+    fun remove(): T
 }

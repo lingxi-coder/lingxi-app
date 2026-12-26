@@ -13,7 +13,14 @@ struct ProviderAccountsPage: View {
     @State private var sheet: AccountSheet?
     @State private var confirmMetered = false
 
-    private var accounts: [ProviderAccount] { repository.accounts(providerId: providerId) }
+    @State private var pendingOrder: [String]?
+    @State private var refreshID = 0
+    private var accounts: [ProviderAccount] {
+        let rows = repository.accounts(providerId: providerId)
+        guard let pendingOrder, Set(pendingOrder) == Set(rows.map(\.id)) else { return rows }
+        let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        return pendingOrder.compactMap { byID[$0] }
+    }
 
     @State private var feedback: String?
 
@@ -25,27 +32,31 @@ struct ProviderAccountsPage: View {
     }
 
     var body: some View {
+        let rows = accounts
+        let generation = repository.generation
+        let revision = repository.snapshot.configRevision
         List {
             Section {
-                ForEach(accounts) { account in
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, account in
                     NavigationLink {
                         ProviderAccountDetailPage(accountId: account.accountId, allowsOAuth: allowsOAuth && repository.oauthSupported)
                     } label: {
-                        HStack(spacing: 10) {
-                            ProviderBrandMark(providerID: providerId, name: account.displayName)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(account.displayName)
-                                Text(account.authKind == "oauth" ? String(localized: "provider_account_auth_chatgpt") : String(localized: "provider_account_auth_api_key")).font(.caption).foregroundStyle(.secondary)
-                                Text(accountStatus(account)).font(.caption).foregroundStyle(.secondary)
-                                if repository.wasLastUsed(account) {
-                                    Text("provider_account_last_selected").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
+                        ProviderAccountSummary(account: account, rank: index + 1,
+                            refreshID: refreshID)
+                            .id("\(generation)-\(repository.snapshot.storeScope)-\(account.id)-\(account.identityGeneration)")
+                    }
+                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                        if index > 0 {
+                            Button("provider_account_move_first", systemImage: "arrow.up.to.line") {
+                                reorder(from: IndexSet(integer: index), to: 0, rows: rows, generation: generation, revision: revision)
+                            }.tint(.accentColor)
                         }
                     }
                     .accessibilityIdentifier("provider.account.\(account.accountId)")
                 }
-                .onMove(perform: reorder)
+                .onMove { from, to in
+                    reorder(from: from, to: to, rows: rows, generation: generation, revision: revision)
+                }
                 Button("provider_account_add_title", systemImage: "person.crop.circle.badge.plus") { sheet = .add }
                     .disabled(!repository.available || repository.snapshot.storeScope.isEmpty || (!allowsAPIKey && !(allowsOAuth && repository.oauthSupported)))
                     .accessibilityIdentifier("provider.account.add")
@@ -84,12 +95,13 @@ struct ProviderAccountsPage: View {
         }
         .providerMessage($feedback)
         .disabled(repository.busy)
-        .overlay { if repository.busy { ProgressView() } }
+        .overlay { if repository.busy && pendingOrder == nil { ProgressView() } }
         .task {
             await refresh()
             if repository.deviceFlow != nil { sheet = .deviceCode }
         }
-        .refreshable { await refresh() }
+        .refreshable { await refresh(); refreshID &+= 1 }
+        .onChange(of: repository.generation) { pendingOrder = nil }
         .onChange(of: repository.deviceFlow?.id) { _, id in
             if id != nil, sheet == nil { sheet = .deviceCode }
             else if id == nil, sheet == .deviceCode { sheet = nil }
@@ -119,21 +131,140 @@ struct ProviderAccountsPage: View {
         if !(await repository.perform(command)) { feedback = repository.errorMessage }
     }
 
-    private func accountStatus(_ account: ProviderAccount) -> String {
-        if !account.enabled { return String(localized: "provider_account_disabled") }
-        if let health = repository.health(for: account) {
-            let reason = health.displayReason.map { " · \($0)" } ?? ""
-            return "\(account.authKind == "oauth" ? "OAuth" : String(localized: "provider_account_auth_api_key")) · \(health.displayStatus)\(reason)"
+    private func reorder(from source: IndexSet, to destination: Int, rows: [ProviderAccount],
+                         generation: UInt64, revision: UInt64) {
+        guard pendingOrder == nil, !repository.busy, repository.generation == generation,
+              repository.snapshot.configRevision == revision, (0...rows.count).contains(destination),
+              source.allSatisfy(rows.indices.contains) else { return }
+        var ordered = rows
+        ordered.move(fromOffsets: source, toOffset: destination)
+        guard ordered != rows else { return }
+        let ids = ordered.map(\.accountId)
+        pendingOrder = ids
+        Task {
+            guard repository.generation == generation else { return }
+            defer { if repository.generation == generation { pendingOrder = nil } }
+            guard repository.snapshot.configRevision == revision else { return }
+            await perform(.init(action: "reorder", providerId: providerId, accountIds: ids))
         }
-        return account.authKind == "oauth" ? "OAuth" : String(localized: "provider_account_auth_api_key")
+    }
+}
+
+private struct ProviderAccountSummary: View {
+    let account: ProviderAccount
+    let rank: Int
+    let refreshID: Int
+    private let repository = ProviderAccountRepository.shared
+    @Environment(\.scenePhase) private var phase
+    @State private var limits: AccountLimitReport?
+    @State private var unavailable = false
+    private var health: ProviderAccountHealth? { repository.health(for: account) }
+    private var inactive: Bool { ["account_inactive", "inactive"].contains(health?.reason ?? "") }
+    private var canRead: Bool {
+        account.enabled && !inactive && account.authKind == "oauth" && account.executionBindingId == "openai-chatgpt"
+            && health?.blocksLimits != true && repository.limitsLoader != nil
+    }
+    private var status: (String, Color) {
+        if !account.enabled { return (String(localized: "provider_account_disabled"), .secondary) }
+        if inactive { return (String(localized: "provider_account_inactive"), .secondary) }
+        if canRead && limits?.status == "needs_auth" || health?.status == "needs_auth" && health?.reason != "credential_missing" {
+            return (account.authKind == "oauth" ? String(localized: "provider_account_auth_invalid") : String(localized: "provider_account_key_invalid"), .red)
+        }
+        if canRead && (limits?.hours?.usedPercent == 100 || limits?.weekly?.usedPercent == 100) {
+            return (String(localized: "provider_account_quota"), .red)
+        }
+        guard let health else { return (String(localized: "provider_account_status_unverified"), .secondary) }
+        return (health.displayStatus, health.status == "ready" ? .green : health.status == "disabled" ? .secondary : .red)
+    }
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(rank.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.top, 6)
+            ProviderBrandMark(providerID: account.providerId, name: account.displayName)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(account.displayName).font(.body.weight(.medium))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { authentication; healthLabel }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { authentication; healthLabel }
+                }
+                if let until = health?.cooldownUntilMs, Double(until) > Date.now.timeIntervalSince1970 * 1000 {
+                    HStack(spacing: 4) {
+                        Text("provider_account_retry_after")
+                        Text(Date(timeIntervalSince1970: Double(until) / 1000), style: .relative)
+                    }.foregroundStyle(.secondary)
+                }
+                if canRead && limits?.status != "needs_auth" {
+                    if let short = limits?.hours, let minutes = short.durationMins {
+                        meter(String(format: String(localized: "provider_account_usage_hours"), (Double(minutes) / 60).formatted()), short)
+                    }
+                    if let week = limits?.weekly { meter(String(localized: "provider_account_usage_week"), week) }
+                    if unavailable { Text("provider_account_usage_unavailable").foregroundStyle(.secondary) }
+                }
+                if account.enabled && health?.status != "disabled" {
+                    ForEach(repository.scopedHealth(for: account).filter { $0.isLive }) { row in
+                        Text(row.summary).foregroundStyle(.secondary)
+                    }
+                }
+                if repository.wasLastUsed(account) { Text("provider_account_last_selected").foregroundStyle(.secondary) }
+            }.font(.caption)
+        }
+        .padding(.vertical, 4)
+        .task(id: "\(phase)-\(canRead)-\(refreshID)") {
+            guard canRead, let load = repository.limitsLoader else { limits = nil; unavailable = false; return }
+            guard phase == .active else { return }
+            let scope = repository.snapshot.storeScope
+            let generation = repository.generation
+            while !Task.isCancelled {
+                let report = try? await load(scope, account)
+                guard !Task.isCancelled, generation == repository.generation,
+                      scope == repository.snapshot.storeScope, canRead else { return }
+                limits = report.flatMap { try? JSONDecoder().decode(AccountLimitReport.self, from: Data($0.utf8)) }
+                unavailable = limits?.hours == nil && limits?.weekly == nil && limits?.status != "needs_auth"
+                if limits?.status == "needs_auth" { return }
+                let delay = limits?.refreshDelay(now: Date.now.timeIntervalSince1970 * 1000) ?? 60
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                if let previous = limits {
+                    limits = AccountLimitReport(shortWindow: previous.hours, week: previous.weekly, status: previous.status)
+                }
+            }
+        }
     }
 
-    private func reorder(from source: IndexSet, to destination: Int) {
-        var ordered = accounts
-        ordered.move(fromOffsets: source, toOffset: destination)
-        Task {
-            await perform(.init(action: "reorder", providerId: providerId, accountIds: ordered.map(\.accountId)))
+    private var authentication: some View {
+        Text(account.authKind == "oauth" ? String(localized: "provider_account_auth_chatgpt") : String(localized: "provider_account_auth_api_key"))
+            .foregroundStyle(.secondary)
+    }
+
+    private var healthLabel: some View {
+        HStack(spacing: 5) {
+            Circle().fill(status.1).frame(width: 6, height: 6).accessibilityHidden(true)
+            Text(status.0)
         }
+    }
+
+    private func meter(_ title: String, _ window: AccountLimitReport.Window) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title + " · " + String(format: String(localized: "provider_account_usage_used"), window.usedPercent.formatted() + "%"))
+                .fontWeight(.medium).monospacedDigit()
+            ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? Color.red : Color.accentColor)
+                .accessibilityHidden(true)
+            if let reset = window.resetsAt {
+                Text(String(format: String(localized: "provider_account_usage_reset"),
+                    Date(timeIntervalSince1970: reset / 1000).formatted(.dateTime.month().day().hour().minute()))).foregroundStyle(.secondary)
+            }
+        }.padding(.top, 3)
+    }
+}
+
+private extension ProviderAccountScopedHealth {
+    var isLive: Bool { unavailableUntilMs.map { Double($0) > Date.now.timeIntervalSince1970 * 1000 } ?? true }
+    var summary: String {
+        let label: String = switch reason {
+        case "rate_limited": String(localized: "provider_account_rate_limited")
+        case "model_permission_denied": String(localized: "provider_account_model_forbidden")
+        case "quota_exhausted": String(localized: "provider_account_quota")
+        default: String(localized: "provider_account_temporarily_unavailable")
+        }
+        return scopeKind == "model" ? "\(scopeId) · \(label)" : label
     }
 }
 
@@ -385,7 +516,7 @@ private struct ProviderAccountDetailPage: View {
                     if let health = repository.health(for: account) {
                         LabeledContent("session_details_status", value: health.displayStatus)
                         if let reason = health.displayReason { Text(reason).foregroundStyle(.secondary) }
-                        if let until = health.cooldownUntilMs {
+                        if let until = health.cooldownUntilMs, Double(until) > Date.now.timeIntervalSince1970 * 1000 {
                             LabeledContent("provider_account_retry_after") { Text(Date(timeIntervalSince1970: Double(until) / 1000), style: .relative) }
                         }
                     }
@@ -412,14 +543,13 @@ private struct ProviderAccountDetailPage: View {
                     Button("provider_account_test") { run(.init(action: "test", accountId: accountId)) }
                         .accessibilityIdentifier("provider.account.test")
                 }
-                if !repository.scopedHealth(for: account).isEmpty {
+                if repository.scopedHealth(for: account).contains(where: { $0.isLive }) {
                     Section("provider_account_temporarily_unavailable") {
-                        ForEach(repository.scopedHealth(for: account)) { health in
+                        ForEach(repository.scopedHealth(for: account).filter { $0.isLive }) { health in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(health.scopeKind == "model" ? String(localized: "session_details_model") : String(localized: "provider_account_scope_connection"))
                                     .font(.caption).foregroundStyle(.secondary)
-                                Text(health.scopeId)
-                                Text(health.reason.replacingOccurrences(of: "_", with: " "))
+                                Text(health.summary)
                                     .font(.caption).foregroundStyle(.secondary)
                                 if let until = health.unavailableUntilMs {
                                     LabeledContent("provider_account_retry_after") { Text(Date(timeIntervalSince1970: Double(until) / 1000), style: .relative) }

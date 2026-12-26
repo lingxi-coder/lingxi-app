@@ -676,7 +676,7 @@ internal class NotificationsModel(
             var reconcile = false
             while (!commands.isEmpty() && connected && life == epoch) {
                 try {
-                    val expired = onDisk(partition) { disk.admit(partition, emptyList(), clock()) }
+                    val expired = onDisk(partition) { disk.expireObservations(partition, clock()) }
                     if (life != epoch) return@launch
                     removeObservations(expired)
                     if (expired.isNotEmpty()) publish()

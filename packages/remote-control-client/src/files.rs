@@ -402,21 +402,26 @@ pub async fn upload(
         }
         file.seek(SeekFrom::Start(offset)).await.map_err(err)?;
         let mut sent = offset;
+        let mut window = vec![0; (offer.size - offset).min(chunk_bytes as u64 * 16) as usize];
         while sent < offer.size {
-            let end = (sent + chunk_bytes as u64 * 16).min(offer.size);
-            while sent < end {
+            let len = (offer.size - sent).min(window.len() as u64) as usize;
+            let end = sent + len as u64;
+            tokio::select! {
+                _ = cancel.cancelled() => return Err("cancelled".into()),
+                _ = lane.closed.cancelled() => return Err("file channel closed".into()),
+                read = file.read_exact(&mut window[..len]) => { read.map_err(err)?; },
+            }
+            for bytes in window[..len].chunks(chunk_bytes) {
                 if cancel.is_cancelled() {
                     return Err("cancelled".into());
                 }
                 lane.check()?;
-                let mut bytes = vec![0; ((end - sent) as usize).min(chunk_bytes)];
-                file.read_exact(&mut bytes).await.map_err(err)?;
                 let kind = if sent + bytes.len() as u64 == end {
                     2
                 } else {
                     0
                 };
-                let frame = encode(kind, &offer.transfer_id, sent, &bytes)?;
+                let frame = encode(kind, &offer.transfer_id, sent, bytes)?;
                 sent += bytes.len() as u64;
                 ack.sent.store(sent, Ordering::Release);
                 // Do not drop a partially-completed send on user cancellation:

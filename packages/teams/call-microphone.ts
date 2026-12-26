@@ -7,10 +7,16 @@ export class CaptureCleanupRequired extends Error {
   get capture() { return { duplex:false, mute() {}, close:this.retry }; }
 }
 
+// getUserMedia has no cancellation API. Keep a cancelled prompt reserved until
+// it settles and any late tracks have actually stopped, even if its dialog is gone.
+let permission: AbortSignal | undefined;
+export const waitingForMicrophone = (signal: AbortSignal) => permission === signal;
+
 /** Only called after the user authorizes the call. No automatic device
  * migration. A route change must reacquire consent on the new device. */
 export const openCallMicrophone: DirectVoicePort['open'] = async (signal, deliver, disconnected) => {
   signal.throwIfAborted();
+  if (permission) throw new Error('CAPTURE_PENDING');
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia || typeof AudioContext === 'undefined') throw new Error('UNAVAILABLE');
   const context = new AudioContext({ sampleRate: 16000 });
@@ -29,9 +35,17 @@ export const openCallMicrophone: DirectVoicePort['open'] = async (signal, delive
       }
     }
   }
+  let closingContext: Promise<void> | undefined;
+  function closeContext() {
+    return closingContext ??= context.close().finally(() => { closingContext = undefined; });
+  }
+  function cancel() {
+    silence();
+    if (permission === signal && context.state !== 'closed') void closeContext().catch(() => undefined);
+  }
   async function close() {
     closing = true;
-    signal.removeEventListener('abort', silence);
+    signal.removeEventListener('abort', cancel);
     devices.removeEventListener('devicechange', interrupt);
     context.removeEventListener('statechange', focus);
     for (const track of stream?.getTracks() ?? []) {
@@ -41,16 +55,20 @@ export const openCallMicrophone: DirectVoicePort['open'] = async (signal, delive
     silence();
     if (sink) { sink.port.onmessage = null; sink.port.close(); sink.disconnect(); }
     source?.disconnect();
-    if (context.state !== 'closed') await context.close();
+    if (context.state !== 'closed') await closeContext();
     if (context.state !== 'closed' || stream?.getTracks().some(t => t.readyState !== 'ended')) throw new Error('CAPTURE_OPEN');
+    if (permission === signal) permission = undefined;
   }
-  signal.addEventListener('abort', silence, { once: true });
+  signal.addEventListener('abort', cancel, { once: true });
   try {
     if (context.sampleRate !== 16000 || !context.audioWorklet) throw new Error('UNSUPPORTED');
     await context.audioWorklet.addModule(new URL('./direct-voice-worklet.js?no-inline', import.meta.url).href);
     signal.throwIfAborted();
+    if (permission) throw new Error('CAPTURE_PENDING');
+    permission = signal;
     stream = await devices.getUserMedia({ video: false, audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     signal.throwIfAborted();
+    permission = undefined;
     const track = stream.getAudioTracks()[0];
     if (!track || track.readyState !== 'live') throw new Error('CAPTURE_CLOSED');
     source = context.createMediaStreamSource(stream);

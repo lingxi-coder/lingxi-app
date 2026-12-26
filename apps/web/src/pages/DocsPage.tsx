@@ -4,11 +4,14 @@ import { RouteLink } from '../components/RouteLink';
 import { DocCodeBlock } from '../components/DocCodeBlock';
 import { DocsSearch } from '../components/DocsSearch';
 import { DocsLayout } from '../layouts/DocsLayout';
-import { docGroups, docMarkdown, visibleDocPages as docPages, getDocPage, userDocGroupIds } from '../data/docs';
+import { docGroups, userDocGroupIds } from '../data/docs/navigation';
+import { apiPreviewUrl, docPages, getDocSummary, loadArticle } from '../data/docs/browser';
+import { docMarkdown } from '../data/docs/markdown';
 import { visibleApiEntries, visibleDocSource } from '../data/docs/availability';
 import { DocPage, DocSection } from '../data/docs/types';
 import { docsBaseline, resolveDocSources, type ResolvedDocSource } from '../data/docs/sources';
 import { Locale, Region } from '../utils/locale';
+import { requestDeadline } from '../utils/requestDeadline';
 
 interface DocsPageProps {
   pageId: string;
@@ -57,20 +60,45 @@ interface ApiCatalog {
   repositories: Array<{ sdk: string; revision: string; sourceUrl: string; dirty: boolean; published?: boolean; treeFingerprint: string; productPinnedRevision?: string }>;
   entries: ApiEntry[];
 }
-interface IndexedApiCatalog extends ApiCatalog { haystacks: string[] }
+interface IndexedApiCatalog extends ApiCatalog { haystacks: string[]; total?: number }
+let previewPromise: Promise<IndexedApiCatalog> | undefined;
+export function loadApiPreview(url = apiPreviewUrl): Promise<IndexedApiCatalog> {
+  if (!url || apiCatalogPromise) return loadApiCatalog();
+  if (previewPromise) return previewPromise;
+  const request = requestDeadline(async signal => {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error('API preview unavailable');
+    const data = await response.json() as ApiCatalog & { total: number };
+    if (!Array.isArray(data.entries) || !Number.isSafeInteger(data.total)
+      || data.entries.length !== Math.min(data.total, 30)) throw new Error('Invalid API preview');
+    return { ...data, haystacks: [] };
+  });
+  previewPromise = request;
+  void request.catch(() => { if (previewPromise === request) previewPromise = undefined; });
+  return request;
+}
+
+function sameCatalog(left: ApiCatalog, right: ApiCatalog) {
+  return left.generatedAt === right.generatedAt && left.sourceMode === right.sourceMode
+    && JSON.stringify(left.repositories) === JSON.stringify(right.repositories);
+}
+
 let apiCatalogPromise: Promise<IndexedApiCatalog> | undefined;
-function loadApiCatalog(): Promise<IndexedApiCatalog> {
-  if (!apiCatalogPromise) {
-    apiCatalogPromise = fetch('/api-index.json').then((response) => {
-      if (!response.ok) throw new Error('API index unavailable');
-      return response.json() as Promise<ApiCatalog>;
-    }).then((data) => {
-      if (!Array.isArray(data.entries)) throw new Error('Invalid API index');
-      const entries = visibleApiEntries(data.entries);
-      return { ...data, entries, haystacks: entries.map((entry) => `${entry.name} ${entry.signature} ${entry.summary} ${entry.file}`.toLowerCase()) };
-    }).catch((error: unknown) => { apiCatalogPromise = undefined; throw error; });
-  }
-  return apiCatalogPromise;
+export function loadApiCatalog(): Promise<IndexedApiCatalog> {
+  if (apiCatalogPromise) return apiCatalogPromise;
+  // The deadline belongs to the shared fetch, including response body parsing.
+  // One reader leaving must not cancel the other readers' request.
+  const request = requestDeadline(async signal => {
+    const response = await fetch('/api-index.json', { signal });
+    if (!response.ok) throw new Error('API index unavailable');
+    const data = await response.json() as ApiCatalog;
+    if (!Array.isArray(data.entries)) throw new Error('Invalid API index');
+    const entries = visibleApiEntries(data.entries);
+    return { ...data, entries, haystacks: entries.map((entry) => `${entry.name} ${entry.signature} ${entry.summary} ${entry.file}`.toLowerCase()) };
+  });
+  apiCatalogPromise = request;
+  void request.catch(() => { if (apiCatalogPromise === request) apiCatalogPromise = undefined; });
+  return request;
 }
 
 export function ApiDeclaration({ entry, locale }: { entry: ApiEntry; locale: Locale }) {
@@ -108,20 +136,36 @@ function ApiReference({ locale }: { locale: Locale }) {
   const [query, setQuery] = useState(() => new URLSearchParams(window.location.search).get('q') ?? '');
   const [sdk, setSdk] = useState('all');
   const [limit, setLimit] = useState(30);
+  const needsFull = !!query.trim() || sdk !== 'all' || limit > 30;
+  const waiting = needsFull && catalog?.total !== undefined;
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
     setError(false);
     fetch('/rustdoc-manifest.json', { signal: controller.signal }).then((response) => response.ok ? response.json() : null).then((data: RustdocManifest | null) => { if (active && Array.isArray(data?.profiles)) setRustdoc(data); }).catch(() => {});
-    loadApiCatalog().then((data) => { if (active) setCatalog(data); }).catch(() => { if (active) setError(true); });
     return () => { active = false; controller.abort(); };
-  }, [attempt]);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setError(false);
+    const request = needsFull ? loadApiCatalog() : loadApiPreview().catch(() => loadApiCatalog());
+    request.then(data => {
+      if (!active) return;
+      // A deploy may change the full index after the hashed preview loaded.
+      // Replace it atomically, and restart pagination on the new revision.
+      if (catalog?.total !== undefined && data.total === undefined && !sameCatalog(catalog, data)) setLimit(30);
+      setCatalog(data);
+    }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [needsFull, attempt]);
   const matches = useMemo(() => {
+    if (waiting) return [];
     const terms = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
     const haystacks = catalog?.haystacks ?? [];
     return (catalog?.entries ?? []).filter((entry, index) => (sdk === 'all' || entry.sdk === sdk) && terms.every((term) => haystacks[index].includes(term)));
-  }, [catalog, query, sdk]);
+  }, [catalog, query, sdk, waiting]);
+  const count = catalog?.total ?? matches.length;
   if (error) return <div className="developer-note" role="alert">{t('The API index could not be loaded.', 'API 索引暂时无法加载。')} <button type="button" onClick={() => setAttempt((value) => value + 1)}>{t('Retry', '重试')}</button></div>;
   if (!catalog) return <p role="status">{t('Loading API declarations…', '正在加载 API 声明…')}</p>;
   return <div className="developer-api-reference">
@@ -130,10 +174,12 @@ function ApiReference({ locale }: { locale: Locale }) {
     <div className="developer-rustdoc" aria-label={t('Compiler-generated Rust API reference', '编译器生成的 Rust API 参考')}><h3>{t('Compiler-generated Rust API', '编译器生成的 Rust API')}</h3>{rustdoc?.profiles.length ? <ul>{rustdoc.profiles.map((profile) => <li key={profile.id}>{profile.state === 'ready' ? <a href={profile.url}>{profile.label[locale]} <span aria-hidden="true">↗</span></a> : <span className="developer-rustdoc-unavailable">{profile.label[locale]} · {t('Unavailable in this bundle', '当前文档包不可用')}</span>}</li>)}</ul> : <p>{t('Compiler documentation has not been built for this documentation bundle. Build the Rustdoc profiles in the complete workspace to enable these links.', '当前文档包尚未生成编译器参考。在完整工作区构建 Rustdoc feature 组合后，这里将显示可用链接。')}</p>}</div>
     </details>
     <div className="developer-api-filters"><label><IconSearch width={17} height={17} /><input value={query} onChange={(event) => { setQuery(event.target.value); setLimit(30); }} aria-label={t('Search API symbols', '搜索 API 符号')} placeholder={t('Search a symbol or signature…', '搜索接口名称或签名…')} /></label><select aria-label={t('Filter by SDK', '按 SDK 筛选')} value={sdk} onChange={(event) => { setSdk(event.target.value); setLimit(30); }}><option value="all">{t('All SDKs', '全部 SDK')}</option><option value="harness">Harness Runtime</option><option value="llm">LLM Client</option><option value="mobile">Mobile Linux</option><option value="bridge">Bridge Client</option></select></div>
-    <div className="developer-api-count"><span role="status" aria-live="polite">{t(`${matches.length} declarations`, `${matches.length} 条接口声明`)}</span><a href="/api-index.json" download>{t('Download index', '下载索引')} ↓</a></div>
+    {waiting ? <p role="status">{t('Loading API declarations…', '正在加载 API 声明…')}</p> : <>
+    <div className="developer-api-count"><span role="status" aria-live="polite">{t(`${count} declarations`, `${count} 条接口声明`)}</span><a href="/api-index.json" download>{t('Download index', '下载索引')} ↓</a></div>
     {matches.slice(0, limit).map((entry) => <ApiDeclaration key={`${entry.sdk}-${entry.file}-${entry.line}-${entry.name}`} entry={entry} locale={locale} />)}
     {!matches.length ? <p className="developer-empty-results">{t('No matching declarations. Try another symbol or SDK.', '未找到匹配的接口声明，请更换关键词或 SDK。')}</p> : null}
-    {matches.length > limit ? <button className="developer-load-more" type="button" onClick={() => setLimit((value) => value + 30)}>{t('Show more declarations', '显示更多接口')} ({Math.min(limit, matches.length)} / {matches.length})</button> : null}
+    {count > limit ? <button className="developer-load-more" type="button" onClick={() => setLimit((value) => value + 30)}>{t('Show more declarations', '显示更多接口')} ({Math.min(limit, count)} / {count})</button> : null}
+    </>}
   </div>;
 }
 
@@ -162,8 +208,29 @@ function DocArticle({ page, locale }: { page: DocPage; locale: Locale }) {
 
 export function DocsPage(props: DocsPageProps) {
   const { locale, pageId } = props;
+  const id = getDocSummary(pageId)?.id ?? 'overview';
+  const [article, setArticle] = useState<{ id: string; locale: Locale; page?: DocPage }>();
+  const [attempt, retry] = useState(0);
+  useEffect(() => {
+    const owner = new AbortController();
+    setArticle(undefined);
+    void loadArticle(id, locale, owner.signal).then(
+      page => { if (!owner.signal.aborted) setArticle({ id, locale, page }); },
+      () => { if (!owner.signal.aborted) setArticle({ id, locale }); },
+    );
+    return () => owner.abort();
+  }, [id, locale, attempt]);
+  if (article?.id !== id || article.locale !== locale)
+    return <main role="status">{locale === 'zh' ? '正在加载文档…' : 'Loading documentation…'}</main>;
+  if (!article.page) return <main role="alert">{locale === 'zh' ? '无法加载文档。' : 'Could not load this page.'}
+    <button type="button" onClick={() => retry(value => value + 1)}>{locale === 'zh' ? '重试' : 'Retry'}</button>
+  </main>;
+  return <LoadedDocsPage {...props} page={article.page} />;
+}
+
+function LoadedDocsPage({ page, ...props }: DocsPageProps & { page: DocPage }) {
+  const { locale } = props;
   const [searchOpen, setSearchOpen] = useState(false);
-  const page = getDocPage(pageId) ?? docPages[0];
   useEffect(() => {
     const handler = (event: KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen((value) => !value); } };
     document.addEventListener('keydown', handler);

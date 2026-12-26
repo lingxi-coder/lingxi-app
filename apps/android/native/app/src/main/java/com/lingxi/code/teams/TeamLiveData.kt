@@ -192,9 +192,10 @@ internal data class LiveRecords(val rows: List<LiveRow> = emptyList(), val after
         val cursor = reply.optJSONArray("after")
         if (truncated && table.pageable && (cursor == null || cursor.length() == 0)) invalid()
         val known = table.columns.map { it.name }
+        val knownNames = known.toHashSet()
         val added = (0 until objects.length()).map { index ->
             val row = objects.optJSONObject(index) ?: invalid()
-            val names = known.filter { row.has(it) } + row.keys().asSequence().filter { it !in known }.sorted().toList()
+            val names = known.filter { row.has(it) } + row.keys().asSequence().filter { it !in knownNames }.sorted().toList()
             LiveRow(rows.size + index, names.map { LiveRow.Cell(it, text(row.opt(it))) })
         }
         return LiveRecords(rows + added, if (truncated && table.pageable) cursor else null)

@@ -129,3 +129,74 @@ test('a task says where its round stands for its host: open until the round has 
   assert.equal(roundState({ roundId: 'message_0001' }), 'open');
   for (const outcome of roundOutcomes) assert.equal(roundState({ roundId: 'message_0001', round: { outcome } }), outcome);
 });
+
+test('bids reuse the validated task, project only eligibility fields and complete reads before writing', async () => {
+  const { bidReply, openRound } = await import('../src/reply-rounds.mjs');
+  const store = { checkHost: async () => ({}), requesterAuthorized: () => true, assertQueuedHost: async () => {}, validateTask: async () => {} };
+  const team = { collection: key => ({ doc: id => ({ id, path: key + '/' + id }) }) };
+  for (const count of [1, 4, 8]) {
+    const now = 1000, rows = new Map(), round = { roundId: 'round_1', messageId: 'message1', conversationId: 'chat1' };
+    const candidates = Array.from({ length: count }, (_, i) => ({ taskId: 'task_' + i, sharedBotId: 'bot_' + i }));
+    openRound({ create: (ref, data) => rows.set(ref.path, data) }, team, { ...round, candidates, maxReplies: 1, now });
+    for (const item of candidates) rows.set('tasks/' + item.taskId, { ...item, ...round, deploymentId: 'deployment',
+      state: 'queued', epoch: 0, optional: true, deadline: now + 30000, text: 'private input' });
+    for (const [index, { taskId }] of candidates.entries()) {
+      let writing = false;
+      const reads = [], tx = {
+        get(ref) {
+          assert.equal(writing, false);
+          return { data: () => rows.get(ref.path) };
+        },
+        getAll(...refs) {
+          assert.equal(writing, false);
+          const { fieldMask } = refs.pop();
+          assert.deepEqual([...fieldMask].sort(), ['conversationId', 'deadline', 'epoch', 'messageId', 'round', 'roundId', 'state']);
+          return refs.map(ref => {
+            reads.push(ref.id);
+            const value = rows.get(ref.path);
+            return { id: ref.id, data: () => Object.fromEntries(fieldMask.map(key => [key, value[key]])) };
+          });
+        },
+        update(ref, changes) { writing = true; rows.set(ref.path, { ...rows.get(ref.path), ...changes }); },
+        set() { writing = true; },
+      };
+      const payload = { taskId, deploymentId: 'deployment', tier: 'run', source: 'decision', score: index / count };
+      const result = await bidReply(store, { tx, team, command: { payload }, now });
+      assert.equal(result.round, index + 1 === count ? 'won' : 'open');
+      assert.equal(reads.length, index + 1 === count ? count - 1 : 1);
+      assert.ok(!reads.includes(taskId));
+    }
+  }
+});
+
+test('a task event schedules only live candidate and winner timers, with a lookup for older callers', async () => {
+  const { ReplyRoundJobs } = await import('../src/reply-round-jobs.mjs');
+  const round = { roundId: 'round_1', state: 'open', candidates: [{ taskId: 'task_1' }], deadlineAt: 15000 };
+  const reads = [], queued = [];
+  const db = { doc: path => ({ get() {
+    reads.push(path);
+    return { data: () => path.includes('/tasks/') ? { roundId: round.roundId } : round };
+  } }) };
+  const jobs = new ReplyRoundJobs({ db, clock: () => 0, enqueue: (...args) => queued.push(args) });
+  const args = ['team', 'task_1', round.roundId];
+  await jobs.candidate(...args);
+  await jobs.candidate(...args);
+  assert.equal(queued[0][2], 16);
+  assert.deepEqual(queued[0], queued[1]);
+  await jobs.candidate('team', 'outsider', round.roundId);
+  await jobs.candidate('team', 'task_1', 'old_round');
+  Object.assign(round, { state: 'resolved', winners: ['task_1'], startBy: 20000 });
+  await jobs.candidate(...args);
+  await jobs.winner(...args);
+  assert.equal(queued[2][2], 21);
+  assert.notEqual(queued[0][1], queued[2][1]);
+  assert.equal(reads.filter(path => path.includes('/tasks/')).length, 0);
+  await jobs.winner('team', 'task_1');
+  assert.deepEqual(queued[2], queued[3]);
+  assert.equal(reads.filter(path => path.includes('/tasks/')).length, 1);
+  round.promoted = [];
+  await jobs.winner(...args);
+  round.state = 'voided';
+  await jobs.candidate(...args);
+  assert.equal(queued.length, 4);
+});

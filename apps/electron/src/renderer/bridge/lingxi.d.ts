@@ -1,7 +1,7 @@
 import type { ChatRecording } from '../../shared/realtimeAudio';
 import type { DesktopInboxApi } from '../../shared/inbox.js';
 import type { ProviderAccountSnapshot } from '../../shared/providerAccounts.js';
-import type { SessionHistoryPreview, SessionImagePayload, SessionImageSize, SessionResumePreview, TranscriptHistoryCursor, TranscriptHistoryPage } from '../../shared/sessionHistory.js';
+import type { SessionHistoryPreview, SessionImagePayload, SessionImageSize, SessionResumePreview, TranscriptHistoryCursor, TranscriptHistoryRead } from '../../shared/sessionHistory.js';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts.js';
 import type { LocalAppsApi, LocalAppEditRequest } from '../../shared/localApps';
 import type { ProjectCreationPurpose, ProjectFolderSelection } from '../../shared/projectCreation';
@@ -154,7 +154,7 @@ export interface NativeAudioApi {
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   realtime(command: NativeRealtimeAudioCommand): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
-  request(command: NativeAudioCommand): Promise<NativeAudioResponse>;
+  request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioResponse>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
   cancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   finishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
@@ -264,7 +264,8 @@ export interface LingxiApi {
   openSessionWithPreview?(projectPath: string, sessionId: string, selection: SessionOpenSelection | undefined, linkedMode: ConversationSpace | undefined, requestId: string): Promise<BootstrapState>;
   onSessionResumePreview?(callback: (preview: SessionResumePreview) => void): Unsubscribe;
   onStartupRestoreChanged?(callback: () => void): Unsubscribe;
-  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor): Promise<TranscriptHistoryPage>;
+  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor, requestId?: string): Promise<TranscriptHistoryRead>;
+  cancelSessionHistory(requestId: string): Promise<void>;
   loadSessionImage(sessionId: string, reference: string, size: SessionImageSize, requestId?: string): Promise<SessionImagePayload>;
   cancelSessionImage(requestId: string): Promise<void>;
   prepareSessionMetadata(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<SessionMetadataSelection>;

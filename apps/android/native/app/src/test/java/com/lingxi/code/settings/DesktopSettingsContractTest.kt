@@ -15,6 +15,28 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DesktopSettingsContractTest {
+    @Test fun providerDraftSharesOtherProfilesAndRetainsMetadataAndConflicts() {
+        val original = JSONObject("""{"p":{"models":[{"id":"x","extra":1}],"alias":"name"},"q":{"keep":true}}""")
+        val draft = SettingsValueDraft(original.toString())
+        fun setModel(id: String) {
+            val p = draft.providers(original).getJSONObject("p")
+            draft.editProvider(original, "p", p.shallowCopy().put("models", p.getJSONArray("models").replacingModel(0, id)))
+        }
+        setModel("edited")
+        assertSame(original.getJSONObject("q"), draft.providers(original).getJSONObject("q"))
+        assertEquals("x", original.getJSONObject("p").getJSONArray("models").getJSONObject(0).getString("id"))
+        assertEquals(1, JSONObject(draft.value).getJSONObject("p").getJSONArray("models").getJSONObject(0).getInt("extra"))
+        assertTrue(draft.dirty)
+        draft.observe("""{"p":{}}""")
+        assertTrue(draft.externalChange)
+        setModel("x")
+        assertFalse(draft.dirty)
+        setModel("saved")
+        draft.observe(draft.value)
+        assertFalse(draft.dirty)
+        assertFalse(draft.externalChange)
+    }
+
     @Test fun pendingSettingsCompareValuesRatherThanJsonOrdering() {
         org.junit.Assert.assertFalse(settingsDifferFromActive("{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}"))
         org.junit.Assert.assertTrue(settingsDifferFromActive("{\"outputStyle\":\"concise\"}", "{\"outputStyle\":\"detailed\"}"))

@@ -41,7 +41,6 @@
 //! on its configured cadence. The payload's OPTIONAL `rate_limits` comes from
 //! `AppState.raw_utilization`.
 
-use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -639,68 +638,90 @@ fn run_command_stdout(
     timeout: Duration,
     columns: Option<u16>,
 ) -> Option<String> {
-    use std::io::Write;
+    // The UI runs this synchronous API on spawn_blocking. Reuse its reactor;
+    // standalone callers (including CLI tests) may have no runtime.
+    let run = run_command_io(command, stdin_json, timeout, columns);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.block_on(run)
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?
+            .block_on(run)
+    }
+}
 
-    let mut cmd = build_shell_command(command);
+async fn run_command_io(
+    command: &str,
+    stdin_json: &str,
+    timeout: Duration,
+    columns: Option<u16>,
+) -> Option<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut cmd = tokio::process::Command::from(build_shell_command(command));
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     if let Some(columns) = columns {
         cmd.env("COLUMNS", columns.to_string());
     }
 
+    let deadline = Instant::now().checked_add(timeout)?;
     let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
     let mut stdout = child.stdout.take()?;
-    let (stdout_tx, stdout_rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut output = Vec::new();
-        let mut overflowed = false;
-        let mut chunk = [0_u8; 8 * 1024];
-        loop {
-            match stdout.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => {
-                    let remaining = MAX_STATUS_LINE_OUTPUT_BYTES.saturating_sub(output.len());
-                    let retained = remaining.min(read);
-                    output.extend_from_slice(&chunk[..retained]);
-                    overflowed |= retained != read;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    let _ = stdout_tx.send(None);
-                    return;
+    let exchange = async {
+        let write = async move {
+            // A command may ignore the payload and close its stdin early.
+            let _ = stdin.write_all(stdin_json.as_bytes()).await;
+        };
+        let read = async move {
+            let mut output = Vec::new();
+            let mut overflowed = false;
+            let mut chunk = [0_u8; 8192];
+            loop {
+                match stdout.read(&mut chunk).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let retained = n.min(MAX_STATUS_LINE_OUTPUT_BYTES - output.len());
+                        output.extend_from_slice(&chunk[..retained]);
+                        overflowed |= retained != n;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
                 }
             }
+            (!overflowed).then_some(output)
+        };
+        // Poll both pipes in the same future. Timeout drops them together,
+        // including when an inherited descriptor outlives the shell.
+        let ((), output) = tokio::join!(write, read);
+        let status = child.wait().await.ok()?;
+        if !status.success() {
+            return None;
         }
-        let _ = stdout_tx.send(Some((output, overflowed)));
-    });
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_json.as_bytes());
-    }
-
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let remaining = timeout.saturating_sub(start.elapsed());
-                let (output, overflowed) = stdout_rx.recv_timeout(remaining).ok()??;
-                if overflowed {
-                    return None;
-                }
-                return Some(String::from_utf8_lossy(&output).into_owned());
+        Some(String::from_utf8_lossy(&output?).into_owned())
+    };
+    match tokio::time::timeout_at(deadline.into(), exchange).await {
+        Ok(result) => result,
+        Err(_) => {
+            #[cfg(unix)]
+            if let Some(pid) = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                // Kill only the private process group established above. The
+                // unreaped shell still owns its PID while pipes are outstanding.
+                let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(_) => return None,
+            let _ = child.kill().await;
+            None
         }
     }
 }
@@ -1014,6 +1035,41 @@ mod tests {
         // A command that sleeps past the (tiny) timeout returns None and is killed.
         let out = run_status_line_command("sleep 5", "{}", Duration::from_millis(50));
         assert!(out.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn status_line_deadline_includes_blocked_input_and_inherited_pipes() {
+        tokio::task::spawn_blocking(|| {
+            let input = "x".repeat(4 * 1024 * 1024);
+            for script in ["sleep 5", "sleep 5 & exit 0"] {
+                let started = Instant::now();
+                assert!(
+                    run_command_stdout(script, &input, Duration::from_millis(100), Some(80))
+                        .is_none()
+                );
+                assert!(started.elapsed() < Duration::from_secs(2));
+            }
+            let text = run_command_stdout("cat", "next", STATUS_LINE_TIMEOUT, None);
+            assert_eq!(text.as_deref(), Some("next"));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_line_handles_full_duplex_payloads_larger_than_pipe_capacity() {
+        let input = "a".repeat(512 * 1024);
+        let out = run_command_stdout(
+            "head -c 262144 /dev/zero; cat",
+            &input,
+            STATUS_LINE_TIMEOUT,
+            None,
+        )
+        .expect("drain stdout while feeding stdin");
+        assert_eq!(out.len(), 262144 + input.len());
+        assert!(out.ends_with(&input));
     }
 
     #[cfg(unix)]

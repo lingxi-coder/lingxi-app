@@ -13,6 +13,7 @@ test('registered services stream POST, SSE and binary responses; cancellation fe
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port, broker = new LocalAppServiceBroker();
+  broker.activate('app', 'first');
   t.after(async () => { await broker.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
   const body = new Uint8Array([0, 255, 17, 0]);
   const result = await broker.fetch('app', 'first', 'api', port, '/echo', new Request('http://app/echo', { method: 'POST', body }));
@@ -21,6 +22,7 @@ test('registered services stream POST, SSE and binary responses; cancellation fe
   const reader = stream.body!.getReader(); assert.match(new TextDecoder().decode((await reader.read()).value), /data: ready/);
   broker.revoke('app', 'first'); await assert.rejects(reader.read());
   await assert.rejects(broker.fetch('app', 'first', 'api', port, '/', new Request('http://app')), /ended/);
+  broker.activate('app', 'second');
   await assert.rejects(broker.fetch('app', 'second', 'api', port, '//example.com', new Request('http://app')), /path/);
   assert.equal((await broker.fetch('app', 'second', 'api', port, '/', new Request('http://app'))).status, 200);
 });
@@ -36,6 +38,7 @@ test('service proxy replaces renderer cookies with host-selected cookies and ret
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as { port: number }).port, broker = new LocalAppServiceBroker();
+  broker.activate('app', 'run');
   t.after(async () => { await broker.dispose(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
 
   const setCookie = await broker.fetch('app', 'run', 'api', port, '/set-cookie', new Request('http://app/set-cookie'));
@@ -61,6 +64,7 @@ test('WebSocket gateway validates origin and revokes an already upgraded binary 
   });
   await new Promise<void>(resolve => backend.listen(0, '127.0.0.1', resolve));
   const broker = new LocalAppServiceBroker();
+  broker.activate('app', 'one');
   t.after(async () => { await broker.dispose(); for (const socket of backendSockets) socket.destroy(); backend.closeAllConnections(); await new Promise<void>(resolve => backend.close(() => resolve())); });
   const url = new URL(await broker.socketUrl('app', 'one', 'api', (backend.address() as { port: number }).port, '/socket', 'lingxi-app://app'));
   const socket = connect(Number(url.port), url.hostname); socket.on('error', () => undefined);
@@ -85,6 +89,7 @@ test('decoded compressed service bodies and HEAD carry matching metadata, while 
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const port = (server.address() as {port:number}).port, broker = new LocalAppServiceBroker();
+  broker.activate('app', 'run');
   t.after(async () => {await broker.dispose();server.closeAllConnections();await new Promise<void>(resolve => server.close(() => resolve()));});
   for (const path of ['/gzip','/br']) {
     const result = await broker.fetch('app','run','api',port,path,new Request(`http://app${path}`));
@@ -113,6 +118,7 @@ test('range requests prefer identity and reject decoded compressed partial respo
   });
   await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
   const port=(server.address() as {port:number}).port, broker=new LocalAppServiceBroker();
+  broker.activate('app', 'run');
   t.after(async()=>{await broker.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
   const request = (path:string) => new Request(`http://app${path}`, {headers:{range:'bytes=0-2','accept-encoding':'gzip'}});
   const identity=await broker.fetch('app','run','api',port,'/ok',request('/ok'));
@@ -134,6 +140,7 @@ test('Electron fetch decodes zstd, x-gzip and stacked encodings before the broke
   });
   await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
   const port=(server.address() as {port:number}).port, broker=new LocalAppServiceBroker();
+  broker.activate('app', 'run');
   t.after(async()=>{await broker.dispose();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
   for (const path of ['/zstd','/stacked','/x-gzip']) {
     const result=await broker.fetch('app','run','api',port,path,new Request(`http://app${path}`));
@@ -141,4 +148,24 @@ test('Electron fetch decodes zstd, x-gzip and stacked encodings before the broke
     assert.equal(result.headers.get('content-length'),null,path);
     assert.equal(await result.text(),text,path);
   }
+});
+
+test('only committed active runs may acquire leases, including after repeated idle restarts', async () => {
+  const broker = new LocalAppServiceBroker();
+  const request = new Request('http://app');
+  for (let i = 0; i < 2000; ++i) {
+    broker.activate('app', String(i));
+    broker.revoke('app', String(i));
+  }
+  assert.equal(broker['activeRuns'].size, 0);
+  broker.activate('app', 'new');
+  broker.revoke('app', '0');
+  for (const run of ['0', '1999', 'unknown']) {
+    await assert.rejects(broker.fetch('app', run, 'api', 1, '/', request), /ended/);
+    await assert.rejects(broker.socketUrl('app', run, 'api', 1, '/', 'lingxi-app:\/\/app'), /ended/);
+  }
+  assert.equal(broker['activeRuns'].get('app'), 'new');
+  await broker.dispose();
+  assert.equal(broker['activeRuns'].size, 0);
+  assert.throws(() => broker.activate('app', 'late'), /disposed/);
 });

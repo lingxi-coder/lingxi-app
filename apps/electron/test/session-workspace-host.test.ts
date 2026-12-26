@@ -17,7 +17,7 @@ import type { SessionCatalogScope, SessionOpenSelection } from '../src/shared/se
 import { CH_NATIVE_AUDIO_FLOW_LEASE } from '../src/shared/nativeAudio';
 import { CH_REALTIME_AUDIO_COMMAND } from '../src/shared/realtimeAudio';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
-import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type TranscriptHistoryPage } from '../src/shared/sessionHistory';
+import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type TranscriptHistoryPage } from '../src/shared/sessionHistory';
 
 const sessionId = '11111111-2222-4333-8444-555555555555';
 const otherId = '22222222-3333-4444-8555-666666666666';
@@ -309,6 +309,26 @@ test('usage details go to the active session and a late reply cannot reach its r
   await assert.rejects(result, /no longer active/);
 });
 
+test('history skips workspace RPC for confirmed transcripts and rejects expired ownership', async t => {
+  const f = await hostFixture(t);
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
+  f.host.registerWindow(sender as any, frame.url); f.host.registerIpc();
+  const read = () => f.handlers.get(CH_SESSION_HISTORY)!({ sender, senderFrame: frame }, sessionId, { uuid: otherId });
+  const owner = Object.assign(f.original, {
+    liveHistoryPath: f.original.transcriptPath as string | undefined,
+    getWorkspaceState: () => assert.fail('unexpected workspace lookup'),
+  });
+  const page = { messages: [], before: null };
+  (f.catalog as any).readHistory = async (_project: string, _id: string, path: string) => {
+    assert.equal(path, owner.transcriptPath);
+    return page;
+  };
+  assert.deepEqual(await read(), page);
+  (f.catalog as any).readHistory = async () => { owner.liveHistoryPath = undefined; return page; };
+  await assert.rejects(read(), /no longer active/);
+});
+
 test('history reads the active runtime exact source while work continues and fences late pages', async t => {
   const f = await hostFixture(t);
   const frame = { url: 'http://127.0.0.1:4242' };
@@ -440,7 +460,11 @@ for (const entry of ['switch', 'startup'] as const) test(`${entry}: entering an 
   };
   bridge.activateSession = (ref: unknown) => { activated = ref; };
   if (entry === 'startup') await f.host.restoreConversationNavigation();
-  else await host.switchConversationSpace('chat', 1);
+  else {
+    const snapshot = t.mock.method(f.settings.conversationSpaces, 'snapshot');
+    await host.switchConversationSpace('chat', 1);
+    assert.equal(snapshot.mock.callCount(), 0, 'navigation checks should only read one mode');
+  }
   const snapshot = await host.bootstrap();
   const expected = { projectPath, sessionId: otherId, mode: 'chat', projectId: null };
   assert.deepEqual(snapshot.activeSession, expected);
@@ -1381,7 +1405,8 @@ test('realtime startup and its adopted lane both retain the exact runtime until 
   let entered!: () => void, resume!: (value: unknown) => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
   const readiness = new Promise(resolve => { resume = resolve; });
-  (f.host as any).nativeAudio = { request: () => { entered(); return readiness; }, onEvent: () => () => {} };
+  Object.assign(f.original, { audioSessionContext: { sessionId, profileId: 'fixture', accountScope: 'test' } });
+  (f.host as any).nativeAudio = { checkRealtime: () => { entered(); return readiness; }, onEvent: () => () => {} };
   const getPublic = f.settings.getPublic.bind(f.settings);
   const voice = audioConfigurationDefaults();
   voice.conversation.mode = 'realtime';
@@ -1393,7 +1418,7 @@ test('realtime startup and its adopted lane both retain the exact runtime until 
   const starting = command(event, 'start'); await started;
   assert.equal(f.original.audioOperations, 1);
   await assert.rejects(f.host.openSessionAndActivate(f.ref, { scope: 'repository', transcriptPath: selected.path }), /active work/);
-  resume({ snapshot: { realtimeReadiness: { ready: true } } }); await starting;
+  resume({ ready: true }); await starting;
   assert.equal(f.original.audioOperations, 1, 'the adopted realtime lane owns the runtime after startup returns');
   await assert.rejects(f.host.openSessionAndActivate(f.ref, { scope: 'repository', transcriptPath: selected.path }), /active work/);
   assert.deepEqual(f.calls.close, []);
@@ -1604,4 +1629,29 @@ test('a cold copy in another directory preserves the session UUID owner and proj
   const moved = f.settings.conversationSpaces.find({ projectPath: f.target, sessionId });
   assert.deepEqual(moved, { ...owner, projectPath: f.target });
   assert.equal(f.settings.conversationSpaces.snapshot().sessions.filter((entry) => entry.sessionId === sessionId).length, 1);
+});
+
+test('history IPC distinguishes stale anchors, transient failures and sender cancellation', async t => {
+  const f = await hostFixture(t);
+  const frame = { url: 'http://127.0.0.1:4242' };
+  const sender = { id: 1, mainFrame: frame, isDestroyed: () => false, once() {}, removeListener() {}, send() {} };
+  f.host.registerWindow(sender as any, frame.url); f.host.registerIpc();
+  const event = { sender, senderFrame: frame };
+  const read = (requestId?: string) => f.handlers.get(CH_SESSION_HISTORY)!(event, sessionId, { uuid: otherId }, requestId);
+  (f.catalog as any).readHistory = async () => { throw new Error('History anchor is unavailable. Reopen this chat.'); };
+  assert.deepEqual(await read(), { stale: true });
+  (f.catalog as any).readHistory = async () => { throw new Error('session catalog timed out'); };
+  await assert.rejects(read(), /timed out/);
+  const started = Promise.withResolvers<AbortSignal>();
+  (f.catalog as any).readHistory = (...args: any[]) => new Promise((_, reject) => {
+    const signal = args[5] as AbortSignal;
+    started.resolve(signal);
+    signal.addEventListener('abort', () => reject(signal.reason));
+  });
+  const pending = read(otherId);
+  const signal = await started.promise;
+  await assert.rejects(read(otherId), /Duplicate/);
+  await f.handlers.get(CH_SESSION_HISTORY_CANCEL)!(event, otherId);
+  assert.equal(signal.aborted, true);
+  await assert.rejects(pending, /abort/i);
 });

@@ -11,7 +11,7 @@ const frame = { png: 'test-frame', accessibility: [] };
 
 function fixture(t, workerFrame = frame, { actions = {}, getApprovals, capacity, stopWorker } = {}) {
   const secret = randomBytes(32).toString('base64url');
-  const view = { tenant: 'orders-team', actions, bundle: { html: '<p>Orders</p>', assets: {}, actions: {} }, state: null };
+  const view = { tenant: 'orders-team', title: 'Orders', actions, bundle: { html: '<p>Orders</p>', assets: {}, actions: {} }, state: null };
   let active = true;
   let onFrame = () => {};
   let stopped = 0;
@@ -52,6 +52,17 @@ function fixture(t, workerFrame = frame, { actions = {}, getApprovals, capacity,
     requests,
   };
 }
+
+test('only the verified mount returns the server title and never takes it from a worker frame', async t => {
+  const render = fixture(t, { ...frame, title: 'untrusted' });
+  const mounted = await render.mount();
+  assert.equal(mounted.title, 'Orders');
+  const next = await render.run(owner, { action: 'refresh', session: mounted.session });
+  assert.equal(Object.hasOwn(next, 'title'), false);
+  await render.run(owner, { action: 'close', session: mounted.session });
+  render.afterFrame(render.revoke);
+  await assert.rejects(render.mount(), { status: 403 });
+});
 
 test('the next render request after revocation stops the scoped worker', async t => {
   const render = fixture(t);

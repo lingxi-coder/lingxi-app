@@ -9,11 +9,19 @@ jobs:
   telemetry:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      COLLECTOR_VERSION: '0.163.2'
+      COLLECTOR_SHA256: cc19dd6a1b85ca694ef16655688e597f693d0e24d2baecdd50e2db597819eeff
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            packages/bridge-client/package-lock.json
+            apps/electron/package-lock.json
+            apps/firebase/package-lock.json
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -25,12 +33,22 @@ jobs:
       - run: node --import ./packages/bridge-client/node_modules/tsx/dist/loader.mjs --test scripts/telemetry/firebase-contract.test.mjs
       - working-directory: apps/electron
         run: node --import ../../packages/bridge-client/node_modules/tsx/dist/loader.mjs --import ./test/register-css-test-loader.mjs --test --test-concurrency=1 test/*telemetry*.test.ts
+      - name: Restore the pinned Collector archive
+        id: collector-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/otelcol-contrib_${{ env.COLLECTOR_VERSION }}_linux_amd64.tar.gz
+          key: otelcol-${{ runner.os }}-${{ runner.arch }}-${{ env.COLLECTOR_VERSION }}-${{ env.COLLECTOR_SHA256 }}
+      - name: Download the pinned native collector
+        if: steps.collector-cache.outputs.cache-hit != 'true'
+        run: |
+          archive="otelcol-contrib_${COLLECTOR_VERSION}_linux_amd64.tar.gz"
+          curl --fail --retry 2 --location --max-time 180 -o "$RUNNER_TEMP/$archive" "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v$COLLECTOR_VERSION/$archive"
       - name: Verify the pinned native collector
         run: |
-          archive=otelcol-contrib_0.163.2_linux_amd64.tar.gz
+          archive="otelcol-contrib_${COLLECTOR_VERSION}_linux_amd64.tar.gz"
           cd "$RUNNER_TEMP"
-          curl --fail --retry 2 --location --max-time 180 -o "$archive" "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v0.163.2/$archive"
-          echo "cc19dd6a1b85ca694ef16655688e597f693d0e24d2baecdd50e2db597819eeff  $archive" | sha256sum --check
+          echo "$COLLECTOR_SHA256  $archive" | sha256sum --check
           tar -xzf "$archive" otelcol-contrib
           echo "OTELCOL_CONTRIB=$RUNNER_TEMP/otelcol-contrib" >> "$GITHUB_ENV"
       - run: python3 -m unittest discover -s scripts/telemetry

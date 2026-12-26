@@ -138,13 +138,23 @@ struct HostedServiceHistory: Decodable, Sendable {
     let lastChangeSeq: Int
 }
 struct HostedServiceTasks: Decodable, Sendable { let tasks: [TeamTask] }
+struct HostedSessionUpdate: Decodable, Sendable {
+    let sync: HostedServiceSync
+    let tasks: [TeamTask]
+    let service: HostedServiceLookup
+
+    static func unsupported(_ failure: TeamMessageFailure) -> Bool {
+        (failure.statusCode == 400 && failure.code == "INVALID_INPUT")
+            || (failure.statusCode == 403 && failure.code == "SERVICE_SCOPE_UNSUPPORTED")
+    }
+}
 struct HostedServiceAck: Decodable, Sendable {}
 
 /// An open session as far as it has been read: its messages by id, and how much of the change log they include.
 struct HostedServiceLog: Equatable, Sendable {
     private(set) var after = 0
     private var byId: [String: TeamMessage] = [:]
-    var messages: [TeamMessage] { byId.values.sorted { $0.seq < $1.seq } }
+    private(set) var messages: [TeamMessage] = []
     private(set) var next: Int?
     private(set) var initialized = false
 
@@ -158,14 +168,19 @@ struct HostedServiceLog: Equatable, Sendable {
         guard page.messages.allSatisfy({ Self.authorized($0, uid: uid, bot: bot) }) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
+        next = page.next
+        guard !page.messages.isEmpty else { return }
         for message in page.messages where (byId[message.id]?.changeSeq ?? -1) <= message.changeSeq {
             byId[message.id] = message
         }
-        next = page.next
-        let sorted = messages
-        if sorted.count > 200 {
-            byId = Dictionary(uniqueKeysWithValues: (Array(sorted.prefix(150)) + sorted.suffix(50)).map { ($0.id, $0) })
-        }
+        refreshWindow(loadingHistory: true)
+    }
+
+    private mutating func refreshWindow(loadingHistory: Bool) {
+        let sorted = byId.values.sorted { $0.seq < $1.seq }
+        guard sorted.count > 200 else { messages = sorted; return }
+        messages = loadingHistory ? Array(sorted.prefix(150)) + sorted.suffix(50) : Array(sorted.suffix(200))
+        byId = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
     }
 
     private static func authorized(_ message: TeamMessage, uid: String, bot: String) -> Bool {
@@ -174,6 +189,7 @@ struct HostedServiceLog: Equatable, Sendable {
     /// Takes one page read from `after`. Returns whether more is to be read. A page that does not continue the log,
     /// names a message it does not carry, or carries a message of someone else is refused whole.
     mutating func apply(_ page: HostedServiceSync, uid: String, sharedBotId: String) throws -> Bool {
+        guard !page.changes.isEmpty else { return false }
         var next = byId
         let carried = Dictionary(page.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         for (index, change) in page.changes.enumerated() {
@@ -182,10 +198,10 @@ struct HostedServiceLog: Equatable, Sendable {
             guard Self.authorized(message, uid: uid, bot: sharedBotId) else { throw TeamMessageFailure(code: "INVALID_DATA") }
             next[message.id] = message
         }
-        let retained = next.values.sorted { $0.seq < $1.seq }.suffix(200)
-        byId = Dictionary(uniqueKeysWithValues: retained.map { ($0.id, $0) })
+        byId = next
+        refreshWindow(loadingHistory: false)
         after += page.changes.count
-        return page.hasMore && !page.changes.isEmpty
+        return page.hasMore
     }
 }
 
@@ -292,9 +308,9 @@ enum HostedServiceCommands {
         guard HostedService.isServiceId(serviceId), generation >= 1 else { throw TeamMessageFailure(code: "INVALID_INPUT") }
         return ["action": "list", "serviceId": serviceId, "generation": generation]
     }
-    static func sync(serviceId: String, generation: Int, sessionId: String, after: Int) throws -> [String: Any] {
+    static func sync(serviceId: String, generation: Int, sessionId: String, after: Int, combined: Bool = false) throws -> [String: Any] {
         guard HostedService.isServiceId(serviceId), generation >= 1, after >= 0 else { throw TeamMessageFailure(code: "INVALID_INPUT") }
-        return ["action": "sync", "serviceId": serviceId, "generation": generation, "conversationId": sessionId, "after": after, "limit": 50]
+        return ["action": combined ? "syncServiceSession" : "sync", "serviceId": serviceId, "generation": generation, "conversationId": sessionId, "after": after, "limit": 50]
     }
     static func newSession(serviceId: String, generation: Int, sharedBotId: String, sessionId: String, title: String, uid: String, commandId: String = UUID().uuidString) throws -> [String: Any] {
         try task(serviceId: serviceId, generation: generation, action: "createConversation",

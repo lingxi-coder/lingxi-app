@@ -1,4 +1,4 @@
-import { windowsPrivateStorage } from '../bots/windowsIsolation.js';
+import { windowsPrivateStorage, windowsPrivateStorageAsync } from '../bots/windowsIsolation.js';
 import { mapLimited } from './mapLimited.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, closeSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs';
@@ -39,6 +39,8 @@ export interface SavedGrantIntent {
  * Replaced in place as the task moves on: a new attempt, a question, an answer. */
 export interface SavedExecution { schemaVersion: 2; scope: BotChatScope; teamId: string; generation: number; taskId: string;
   grant?: SavedGrantIntent;
+  /** A terminal worker failure awaits a definitive result read. Never retry its model. */
+  terminalResultPending?: true;
   /** The task id is the logical Dataset run. The worker result is only input to this step. */
   dataset?: { approvalId: string; phase: 'pending' | 'committed' | 'refused' };
   scheduleManagement?: ScheduleManagement;
@@ -142,7 +144,7 @@ function createPrivate(path: string, value: string): void {
 async function directory(path: string, create = true): Promise<string> {
   if (process.platform === 'win32') {
     if (!create) await lstat(path);
-    windowsPrivateStorage(path, create ? 'create' : 'directory');
+    await windowsPrivateStorageAsync(path, create ? 'create' : 'directory');
     return path;
   }
   if (create) {
@@ -158,7 +160,7 @@ async function read(path: string, maxBytes: number, mode?: number): Promise<stri
     const info = await file.stat();
     if (process.platform === 'win32') {
       const id = await file.stat({ bigint: true });
-      if (windowsPrivateStorage(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
+      if (await windowsPrivateStorageAsync(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
     }
     if (!info.isFile() || info.nlink !== 1 || (process.platform !== 'win32' && ((info.mode & 0o077) !== 0 || mode !== undefined && (info.mode & 0o777) !== mode)) || info.size > maxBytes
       || (process.getuid && info.uid !== process.getuid())) throw new Error('UNSAFE_TEAM_STORAGE');
@@ -175,7 +177,7 @@ async function read(path: string, maxBytes: number, mode?: number): Promise<stri
 }
 async function syncDirectory(path: string): Promise<void> {
   if (process.platform === 'win32') {
-    windowsPrivateStorage(path, 'directory');
+    await windowsPrivateStorageAsync(path, 'directory');
     return;
   }
   const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -296,7 +298,7 @@ export class TeamPrivateStore {
     const identities = await Promise.all(['work', 'outputs'].map(async name => {
       const path = join(workspace, name);
       if (await realpath(path) !== path) throw new Error('UNSAFE_TEAM_STORAGE');
-      if (process.platform === 'win32') return windowsPrivateStorage(path, 'directory');
+      if (process.platform === 'win32') return windowsPrivateStorageAsync(path, 'directory');
       const file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       try {
         const info = await file.stat({ bigint: true });
@@ -657,7 +659,7 @@ export class TeamPrivateStore {
         || html.path !== join(root, scopes, session, home, file)) throw new Error('UNSAFE_TEAM_STORAGE');
     for (const directory of [join(root, scopes, session), dirname(html.path)]) {
       if (process.platform === 'win32') {
-        windowsPrivateStorage(directory, 'directory');
+        await windowsPrivateStorageAsync(directory, 'directory');
         continue;
       }
       const info = await lstat(directory);
@@ -680,7 +682,7 @@ export class TeamPrivateStore {
       const info = await file.stat();
     if (process.platform === 'win32') {
       const id = await file.stat({ bigint: true });
-      if (windowsPrivateStorage(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
+      if (await windowsPrivateStorageAsync(path, 'file') !== String(id.dev) + ':' + String(id.ino)) throw new Error('UNSAFE_TEAM_STORAGE');
     }
       if (!info.isFile() || info.nlink !== 1 || info.size !== html.bytes || (process.platform !== 'win32' && (info.mode & 0o077) !== 0)
           || process.getuid && info.uid !== process.getuid()) throw new Error('UNSAFE_TEAM_STORAGE');
@@ -714,12 +716,40 @@ export class TeamPrivateStore {
     if (await read(path, 512 * 1024) !== text) throw new Error('UNSAFE_TEAM_STORAGE');
     return true;
   }); }
-  deliveries(uid: string): Promise<SavedDelivery[]> { return this.serial(async () => {
+  // Quarantine in place. The filename is itself the recovery fence; moving a
+  // damaged delivery away would make its execution eligible to run again.
+  private readonly unreadableDeliveries = new Map<string, { until: number; version?: string }>();
+  deliveries(uid: string, report?: (taskId: string, code: string) => void): Promise<SavedDelivery[]> { return this.serial(async () => {
     const root = (await this.owner(uid)).outbox, values: SavedDelivery[] = [];
-    for (const name of await listed(root)) {
-      if (!/^[A-Za-z0-9_-]{8,64}$/u.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
-      const value = JSON.parse(await read(join(root, name), 512 * 1024)) as SavedDelivery;
-      if (value.schemaVersion !== 1 || value.taskId !== name || !/^[A-Za-z0-9_-]{8,64}$/u.test(value.teamId) || !Number.isSafeInteger(value.deadlineAt)) throw new Error('UNSAFE_TEAM_STORAGE'); values.push(value);
+    const names = new Set(await listed(root)); // Directory failures must abort this pass.
+    for (const [path, retry] of this.unreadableDeliveries) {
+      if (retry.until <= performance.now() || (dirname(path) === root && !names.has(basename(path)))) this.unreadableDeliveries.delete(path);
+    }
+    for (const name of names) {
+      const path = join(root, name);
+      const version = async () => {
+        const info = await lstat(path, { bigint: true });
+        return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join('/');
+      };
+      try {
+        const retry = this.unreadableDeliveries.get(path);
+        if (retry && (!retry.version || retry.version === await version())) continue;
+        if (!taskIdPattern.test(name)) throw new Error('UNSAFE_TEAM_STORAGE');
+        const value = JSON.parse(await read(path, 512 * 1024)) as SavedDelivery;
+        if (value?.schemaVersion !== 1 || value.taskId !== name || typeof value.teamId !== 'string' || !taskIdPattern.test(value.teamId)
+          || !Number.isSafeInteger(value.deadlineAt) || !Number.isSafeInteger(value.generation)
+          || typeof value.commandId !== 'string' || !value.commandId || !value.payload || typeof value.payload !== 'object' || Array.isArray(value.payload)
+          || (value.payload.taskId !== undefined && value.payload.taskId !== name)) throw new Error('UNSAFE_TEAM_STORAGE');
+        this.unreadableDeliveries.delete(path);
+        values.push(value);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        const corrupt = error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+          || error instanceof Error && error.message === 'UNSAFE_TEAM_STORAGE';
+        this.unreadableDeliveries.set(path, { until: performance.now() + (corrupt ? 60_000 : 5000),
+          version: corrupt ? await version().catch(() => undefined) : undefined });
+        report?.(taskIdPattern.test(name) ? name : 'invalid', corrupt ? 'UNSAFE_TEAM_STORAGE' : 'READ_FAILED');
+      }
     }
     return values;
   }); }

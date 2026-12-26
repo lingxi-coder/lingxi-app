@@ -241,6 +241,27 @@ const narrowGroup = (scope, expectedRevision, sharedBotId = botId) => narrow(sco
 const totals = (dataset, id = release) => ({ action: 'getReport', dataset, release: id });
 const reviewOf = (dataset, more = {}) => ({ action: 'openReportReview', dataset, release, group: 'x', ...more });
 
+test('offers and reviews omit message lookups and reads request only the relevant sequence numbers', options, async t => {
+  const shares = [reportOf(sold), reportOf(counted), reportOf(sold, newer), reportOf(narrowed)];
+  const { offers, operate, share } = await dataFixture({ shares });
+  const getAll = t.mock.method(db, 'getAll');
+  const messages = () => getAll.mock.calls.map(call => call.arguments)
+    .filter(args => args[0].path.includes('/messages/'));
+  await offers();
+  await operate(reviewOf(sold), 'step_review');
+  assert.deepEqual(messages(), []);
+  assert.equal((await operate(totals(sold, null))).release, newer);
+  const [first] = messages();
+  assert.deepEqual(first.slice(0, -1).map(ref => ref.id), [shares[0], shares[2]].map(row => 'message_' + row.via));
+  assert.deepEqual(first.at(-1), { fieldMask: ['seq'] });
+  await share(shares[0], 3);
+  assert.equal((await operate(totals(sold, null))).release, release, 'equal sequences keep discovery order');
+  await db.doc(`teams/${teamId}/conversations/${group}/messages/message_${shares[0].via}`).delete();
+  assert.equal((await operate(totals(sold, null))).release, newer);
+  await assert.rejects(operate(totals(narrowed)), { code: 'DATA_NOT_FOUND' });
+  assert.equal(messages().length, 3);
+});
+
 test('data offers: a dataset is offered only if the Bot published it, the Chat leaves it and a report was shared to every reader alike, with the published flags', options, async () => {
   const { offers, calls } = await dataFixture();
   // Six datasets hold a report share. The Bot published five: with both flags, read-only, without review, and two more with both. One of those is narrowed per reader, one has no share.

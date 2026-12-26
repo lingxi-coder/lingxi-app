@@ -1,3 +1,4 @@
+import { requestDeadline } from './request-deadline.js';
 import { TeamsApiError, type TeamRole } from './index.js';
 import type { TeamConversation } from './messages.js';
 import type { TeamsKey } from './i18n.js';
@@ -98,19 +99,17 @@ export interface DesktopFriendsApi {
 
 /** `teamsTransport` for `/v1/friends`: the profile is `friends('/profile')`, every action is `friends('', command)`. */
 export function friendsTransport(base: string, token: () => Promise<string>, fetcher: typeof fetch = fetch) {
-  return async <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => {
-    signal?.throwIfAborted();
+  return <T>(path = '', body?: unknown, signal?: AbortSignal): Promise<T> => requestDeadline(async active => {
     const credential = await token();
-    signal?.throwIfAborted();
-    const timeout = AbortSignal.timeout(20000);
+    active.throwIfAborted();
     const response = await fetcher(`${base}/v1/friends${path}`, { method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${credential}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: 'no-store', redirect: 'error', signal: active });
     const value = await response.json();
     if (!response.ok) throw new FriendApiError(value?.error?.code ?? 'SERVICE_UNAVAILABLE', response.status,
       Number.isFinite(value?.error?.retryAfterMs) ? value.error.retryAfterMs : undefined);
     return value as T;
-  };
+  }, signal);
 }
 
 // ─── Limits and ids ─────────────────────────────────────────────────────────

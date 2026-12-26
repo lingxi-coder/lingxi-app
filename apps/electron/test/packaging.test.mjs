@@ -2,7 +2,7 @@ import { extractFile } from '@electron/asar';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -188,6 +188,34 @@ test('runtime packages omit README author paths while retaining legal notices', 
   }
 });
 
+test('runtime dependency copy omits only verified Firebase debug maps', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lingxi-runtime-firebase-'));
+  try {
+    const destination = join(root, 'output', 'node_modules');
+    const names = ['firebase', '@firebase/firestore', 'fixture'];
+    for (const name of names) {
+      const source = join(root, 'node_modules', name);
+      mkdirSync(join(source, 'dist', 'nested'), { recursive: true });
+      writeFileSync(join(source, 'package.json'), JSON.stringify({
+        name, version: '1.0.0', files: ['/firebase*.map', '/firebase*.js', 'dist/**/*', './dist/nested/declared.js.map'],
+      }));
+      for (const file of ['firebase.js', 'firebase-firestore.js', 'firebase.js.map', 'dist/nested/runtime.cjs', 'dist/nested/runtime.cjs.map',
+        'dist/nested/tiles.map', 'dist/nested/declared.js.map', 'LICENSE']) writeFileSync(join(source, file), 'fixture');
+    }
+    copyProductionDependencies(Object.fromEntries(names.map(name => [name, '1.0.0'])), root, destination);
+    for (const name of names) {
+      const installed = join(destination, name);
+      assert.equal(existsSync(join(installed, 'firebase.js.map')), name !== 'firebase');
+      assert.equal(existsSync(join(installed, 'dist/nested/runtime.cjs.map')), name !== '@firebase/firestore');
+      for (const file of ['firebase.js', 'firebase-firestore.js', 'dist/nested/runtime.cjs', 'dist/nested/tiles.map', 'dist/nested/declared.js.map', 'LICENSE']) {
+        assert.equal(readFileSync(join(installed, file), 'utf8'), 'fixture');
+      }
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('runtime dependency copy expands package file globs by copying installed payload', () => {
   const root = mkdtempSync(join(tmpdir(), 'lingxi-dependency-test-'));
   try {
@@ -238,6 +266,23 @@ test('runtime dependency copy omits conflicting declaration-only packages', () =
     }
   } finally {
     rmSync(root, { force: true, recursive: true });
+  }
+});
+
+test('renderer bundles stay out of the main process dependency tree and ASAR copy lists', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8')).packages;
+  assert.deepEqual(lock[''].dependencies, manifest.dependencies);
+  assert.deepEqual(lock[''].devDependencies, manifest.devDependencies);
+  for (const name of ['@xterm/addon-fit', '@xterm/xterm', 'livekit-client', '@dnd-kit/dom', '@dnd-kit/react',
+    'qrcode-generator', 'react-markdown', 'rehype-raw', 'rehype-sanitize', 'remark-gfm', 'highlight.js']) {
+    assert.equal(manifest.dependencies[name], undefined, name);
+    assert.ok(manifest.devDependencies[name], name);
+    assert.equal(lock[`node_modules/${name}`].dev, true, name);
+  }
+  for (const name of ['@lingxi/bridge-client', '@lingxi/local-app-agui', '@modelcontextprotocol/sdk', 'firebase', 'lru-cache', 'zod']) {
+    assert.ok(manifest.dependencies[name], name);
+    assert.notEqual(lock[`node_modules/${name}`].dev, true, name);
   }
 });
 
@@ -740,6 +785,67 @@ test('ad hoc packaging seals an unsigned Electron renderer helper', { skip: proc
     signTestElectronFrameworks(root);
     verify();
     assert.ok(existsSync(join(contents, '_CodeSignature', 'CodeResources')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the pinned Firebase package keeps sign-in scripts and resolvable app, auth and Firestore modules', t => {
+  const root = mkdtempSync(join(tmpdir(), 'lingxi-firebase-locked-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const destination = join(root, 'node_modules');
+  const project = join(repoRoot, 'apps/electron');
+  const installed = join(project, 'node_modules/firebase');
+  const version = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version;
+  copyProductionDependencies({ firebase: version }, project, destination);
+  const payload = realpathSync.native(join(destination, 'firebase'));
+  const scripts = dir => readdirSync(dir).filter(name => /^firebase.*\.js$/.test(name)).sort();
+  if (version === '13.0.0') {
+    assert.equal(scripts(installed).length, 34);
+    assert.deepEqual(scripts(payload), ['firebase-app.js', 'firebase-auth.js']);
+  } else assert.deepEqual(scripts(payload), scripts(installed));
+  const auth = readFileSync(join(payload, 'firebase-auth.js'), 'utf8');
+  assert.ok(auth.includes(`https://www.gstatic.com/firebasejs/${version}/firebase-app.js`));
+  assert.deepEqual(readFileSync(join(payload, 'firebase-app.js')), readFileSync(join(installed, 'firebase-app.js')));
+  const resolve = createRequire(join(root, 'check.cjs')).resolve;
+  for (const name of ['firebase/app', 'firebase/auth', 'firebase/firestore']) {
+    assert.ok(resolve(name).startsWith(payload));
+    assert.match(resolve(name), /[/\\]dist[/\\]/);
+  }
+  for (const file of readdirSync(installed).filter(file => /^licen[cs]e|^notice/i.test(file))) assert.ok(existsSync(join(payload, file)));
+});
+
+test('only verified, self-contained AG-UI bundles can omit development SDKs', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lingxi-agui-package-'));
+  const adapter = '@lingxi/local-app-agui';
+  const fixture = join(root, 'node_modules', adapter);
+  const source = new URL('../vendor/local-app-agui/', import.meta.url);
+  try {
+    mkdirSync(join(fixture, 'dist'), { recursive: true });
+    for (const file of ['package.json', 'dist/client.bundle.js', 'dist/browser.entry.js', 'dist/browser.global.js', 'dist/browser.source.js']) {
+      copyFileSync(new URL(file, source), join(fixture, file));
+    }
+    const metadata = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
+    for (const [name, version] of Object.entries(metadata.dependencies)) {
+      const path = join(root, 'node_modules', name);
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, 'package.json'), JSON.stringify({ name, version, files: ['index.js'] }));
+      writeFileSync(join(path, 'index.js'), 'throw Error("unexpected dependency")');
+    }
+    const stage = folder => {
+      const output = join(root, folder);
+      copyProductionDependencies({ [adapter]: metadata.version }, root, output);
+      return JSON.parse(readFileSync(join(output, adapter, 'package.json'), 'utf8')).dependencies;
+    };
+    assert.deepEqual(stage('verified'), { zod: metadata.dependencies.zod });
+    assert.equal(existsSync(join(root, 'verified', '@ag-ui')), false);
+    const sourceBytes = readFileSync(join(root, 'verified', adapter, 'dist/client.bundle.js'));
+    const sdk = await import('data:text/javascript;base64,' + sourceBytes.toString('base64'));
+    assert.equal(sdk.MessageSchema.safeParse({ id: '1', role: 'user', content: 'Hello' }).success, true);
+    assert.equal(sdk.EventSchema.safeParse({ type: '_INVALID_' }).success, false);
+    writeFileSync(join(fixture, 'dist/browser.entry.js'), "import '@ag-ui/core';");
+    assert.deepEqual(stage('changed'), metadata.dependencies);
+    assert.equal(existsSync(join(root, 'changed', '@ag-ui', 'core', 'package.json')), true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

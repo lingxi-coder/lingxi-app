@@ -68,6 +68,34 @@ final class HostedServiceTests: XCTestCase {
         return try JSONDecoder().decode(HostedServiceSync.self, from: Data(#"{"conversation":{"id":"chat_0001"},"changes":[\#(log)],"messages":[\#(messages.joined(separator: ","))],"hasMore":\#(more)}"#.utf8))
     }
 
+    func testEmptyPollKeepsTheMessageWindowAndHistoryHasItsOwnRetentionRule() throws {
+        func rows(_ range: ClosedRange<Int>) throws -> [TeamMessage] {
+            try range.reversed().map { n in
+                try JSONDecoder().decode(TeamMessage.self, from: Data(message("m\(n)", seq: n, change: n, text: "x").utf8))
+            }
+        }
+        var log = HostedServiceLog()
+        try log.seed(.init(messages: rows(51...250), next: 51, lastChangeSeq: 250), uid: uid, bot: sharedBotId)
+        let original = log.messages
+        let empty = try page([], [], more: true)
+        for _ in 0..<10 { XCTAssertFalse(try log.apply(empty, uid: uid, sharedBotId: sharedBotId)) }
+        original.withUnsafeBufferPointer { before in
+            log.messages.withUnsafeBufferPointer { after in XCTAssertEqual(before.baseAddress, after.baseAddress) }
+        }
+        XCTAssertEqual(log.after, 250)
+        XCTAssertEqual(log.next, 51)
+        try log.load(.init(messages: rows(1...50), next: nil, lastChangeSeq: 250), uid: uid, bot: sharedBotId)
+        XCTAssertEqual(log.messages.map(\.seq), Array(1...150) + Array(201...250))
+        XCTAssertNil(log.next)
+        let update = try page([(251, "m5"), (252, "m251")], [
+            message("m5", seq: 5, change: 251, text: "edited"), message("m251", seq: 251, change: 252, text: "new")
+        ])
+        _ = try log.apply(update, uid: uid, sharedBotId: sharedBotId)
+        XCTAssertEqual(log.messages.map(\.seq), Array(2...150) + Array(201...251))
+        XCTAssertEqual(log.messages[3].text, "edited")
+        XCTAssertEqual(log.after, 252)
+    }
+
     func testASessionIsReadByItsChangeLogAndABrokenPageIsRefusedWhole() throws {
         var log = HostedServiceLog()
         XCTAssertTrue(try log.apply(try page([(1, "m1"), (2, "m2")], [message("m1", seq: 1, change: 1, text: "Where to?"), message("m2", seq: 2, change: 2, text: "Lisbon", bot: true)], more: true), uid: uid, sharedBotId: sharedBotId))
@@ -150,6 +178,14 @@ final class HostedServiceTests: XCTestCase {
     }
 
     func testCommandsNameTheServiceNeverATeamAndAreCheckedLikeTheirTeamCounterparts() throws {
+        var legacy = try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 42)
+        XCTAssertEqual(legacy["action"] as? String, "sync")
+        legacy["action"] = "syncServiceSession"
+        let combined = try HostedServiceCommands.sync(serviceId: serviceId, generation: 2, sessionId: "chat_0001", after: 42, combined: true)
+        XCTAssertEqual(combined as NSDictionary, legacy as NSDictionary)
+        XCTAssertTrue(HostedSessionUpdate.unsupported(.init(code: "INVALID_INPUT", statusCode: 400)))
+        XCTAssertTrue(HostedSessionUpdate.unsupported(.init(code: "SERVICE_SCOPE_UNSUPPORTED", statusCode: 403)))
+        XCTAssertFalse(HostedSessionUpdate.unsupported(.init(code: "SERVICE_FORBIDDEN", statusCode: 403)))
         let sent = try send("Where to?", tasks: [])
         XCTAssertEqual(Set(sent.keys), ["schemaVersion", "commandId", "serviceId", "generation", "action", "payload"])
         XCTAssertEqual(sent["serviceId"] as? String, serviceId); XCTAssertEqual(sent["action"] as? String, "submit"); XCTAssertEqual(sent["generation"] as? Int, 2)

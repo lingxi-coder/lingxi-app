@@ -1,11 +1,11 @@
-import { readKeyProfile } from './provider-identity.js';
+import { readKeyProfile, savedKeyProfile, type Profile } from './provider-identity.js';
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
 import type { ProviderHistory, ReportQuery, UsageAccountKey, UsageReport } from '../../../../packages/usage/model.js';
 import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply } from './provider-usage.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
+import type { IdentityRead, ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderSignInProgress } from '../shared/providerAccounts.js';
 import { builtinAccountGroup, canDisplayProviderIdentity, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
@@ -34,10 +34,15 @@ function selectedQuotaAccount(snapshot: ProviderAccountSnapshot | undefined, key
   if (snapshot?.storeScope !== key.scope) return undefined;
   return snapshot.accounts.find(account => account.accountId === key.id && account.identityGeneration === key.generation
     && account.enabled && account.authKind === 'oauth' && account.executionBindingId === CODEX_PROVIDER_ID
-    && account.credentialRef.storeScope === key.scope);
+    && account.credentialRef.storeScope === key.scope
+    && !snapshot.health.some(row => row.accountId === key.id && row.identityGeneration === key.generation &&
+      (row.status === 'disabled' || row.status === 'storage_unavailable' || row.reason === 'account_inactive' ||
+        row.reason === 'inactive' || row.reason === 'credential_missing')));
 }
 
 export interface ProviderAccountCredential {
+  /** Saved with the private key slot only. OAuth stores the profile in its grant. */
+  profile?: Profile | null;
   credential_revision: number;
   identity_generation: number;
   kind: { kind: 'api_key'; key: string } | ({ kind: 'oauth'; issuer: string; scopes: string[]; subject?: string } & CodexOAuthSession);
@@ -241,6 +246,9 @@ export async function withProviderAccountLock<T>(root: string, accountId: string
   }
 }
 
+// A launch may narrow secret reads, never the directory sent to Rust for validation.
+export type CredentialSelection = (snapshot: ProviderAccountSnapshot) => ReadonlySet<string> | void;
+
 export class DesktopProviderAccounts {
   lastRouting?: ProviderAccountRouting;
   recordRouting(event: ProviderAccountRouting): boolean {
@@ -269,7 +277,7 @@ export class DesktopProviderAccounts {
     registry: (request: ProviderAccountCommand, credentialPresence?: string[]) => Promise<ProviderAccountSnapshot>;
     broker: ProviderCredentialBroker;
     tokens: CodexTokenManager;
-    login: (signal: AbortSignal) => Promise<CodexOAuthSession>;
+    login: (signal: AbortSignal, onAuthorized: () => void) => Promise<CodexOAuthSession>;
     changed: (snapshot: ProviderAccountSnapshot) => Promise<void>;
     publishVersions: (versions: readonly ProviderAccountCredentialVersion[]) => Promise<void>;
     probe: (account: ProviderAccountMetadata, credential: ProviderAccountCredential) => Promise<void>;
@@ -296,23 +304,33 @@ export class DesktopProviderAccounts {
     return this.disposePromise;
   }
 
-  // Settings-only projection. Never take a broker slot or URL from IPC, and
-  // never put identity metadata in bootstrap, remote or runtime snapshots.
-  async displayIdentities(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]> {
+  private async officialProfileEndpoint(providerId: string): Promise<boolean> {
+    if ((providerId !== 'openai' && providerId !== 'github-copilot') || !this.options.customProfiles) return false;
+    const builtin = providerById(providerId);
+    const definition = this.options.providerDefinition?.(providerId) ?? builtin;
+    if (!builtin || definition?.defaultApiBase.replace(/\/$/, '') !== builtin.defaultApiBase) return false;
+    const profiles = await this.options.customProfiles();
+    return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
+  }
+
+  private async profileForNewKey(providerId: string, key: string): Promise<Profile | null> {
+    try {
+      if (this.options.identityFetch && await this.officialProfileEndpoint(providerId)) {
+        const profile = await readKeyProfile(providerId, key, this.options.identityFetch);
+        if (profile.name || profile.email || profile.login) return profile;
+      }
+    } catch { /* A restricted profile or transient failure must not block saving a key. */ }
+    return null;
+  }
+
+  // The rail reads saved data only. Settings can explicitly refresh the profile.
+  async displayIdentities(providerId: string, scope: string, revision: number, mode?: IdentityRead): Promise<ProviderDisplayIdentity[]> {
     const directory = this.latestSnapshot;
     if (this.closing || !directory || directory.storeScope !== scope || directory.configRevision !== revision
       || (providerId !== 'openai' && providerId !== 'github-copilot')) return [];
     const candidates = directory.accounts.filter(a => a.providerId === providerId
       && canDisplayProviderIdentity(directory, a));
     const fetcher = this.options.identityFetch;
-    const canQuery = async () => {
-      if (!fetcher || !this.options.customProfiles) return false;
-      const builtin = providerById(providerId);
-      const definition = this.options.providerDefinition?.(providerId) ?? builtin;
-      if (!builtin || definition?.defaultApiBase.replace(/\/$/, '') !== builtin.defaultApiBase) return false;
-      const profiles = await this.options.customProfiles();
-      return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
-    };
     const isCurrent = (account: ProviderAccountMetadata) => {
       const latest = this.latestSnapshot;
       return !this.closing && latest?.storeScope === scope && latest.configRevision === revision
@@ -325,7 +343,7 @@ export class DesktopProviderAccounts {
       try {
         if (authKind === 'oauth') {
           if (providerId !== 'openai' || executionBindingId !== CODEX_PROVIDER_ID) return [];
-        } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= canQuery()))) {
+        } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= this.officialProfileEndpoint(providerId)))) {
           return [];
         }
         // Check the marker after reading the slot. A replacement may have started
@@ -338,8 +356,20 @@ export class DesktopProviderAccounts {
           const { name, email } = parseCodexSession(record.kind);
           return name || email ? [{ accountId, identityGeneration, ...(name && { name }), ...(email && { email }) }] : [];
         }
-        if (!fetcher) return [];
-        const profile = await readKeyProfile(providerId, record.kind.key, fetcher);
+        let profile = savedKeyProfile(providerId, record.kind.key, record.profile);
+        if (fetcher && (mode === 'refresh' || (mode !== 'saved' && record.profile === undefined))) {
+          const updated = await readKeyProfile(providerId, record.kind.key, fetcher).catch(() => ({} as Profile));
+          if (updated.name || updated.email || updated.login) {
+            profile = updated;
+            const persist = async () => {
+              if (!isCurrent(account) || await this.options.broker.resolve(ref) !== value
+                || await this.options.broker.resolve(ref + '.mutation') || !isCurrent(account)) return;
+              await this.options.broker.set(ref, JSON.stringify({ ...record, profile }));
+            };
+            // A profile refresh cannot overwrite a reconnected or deleted key.
+            if (this.options.withAccountMutationLock) await this.options.withAccountMutationLock(ref, persist);
+          }
+        }
         return profile.name || profile.email || profile.login ? [{ accountId, identityGeneration, ...profile }] : [];
       } catch {
         // A locked slot or restricted key must never fail another row or echo a response.
@@ -365,68 +395,126 @@ export class DesktopProviderAccounts {
   }
 
   async snapshot(): Promise<ProviderAccountSnapshot> {
-    let snapshot = await this.options.registry({ action: 'list', expectedRevision: 0 });
+    return this.readDirectory();
+  }
+
+  private async readDirectory(beforeCredentials?: CredentialSelection, signal?: AbortSignal, committed?: ProviderAccountSnapshot): Promise<ProviderAccountSnapshot> {
+    let snapshot = committed ?? await this.options.registry({ action: 'list', expectedRevision: 0 });
+    signal?.throwIfAborted();
+    let selection = beforeCredentials?.(snapshot);
     // There are no credential references to check or reconcile in this
     // revision. The registry has already projected the empty directory.
     if (snapshot.accounts.length === 0) {
       this.latestSnapshot = snapshot;
       return snapshot;
     }
-    try {
-      let present = new Set<string>();
-      let pendingRefresh = new Set<string>();
-      for (let attempt = 0; attempt < 3; attempt++) {
-        present = new Set((await this.options.broker.listStatus(snapshot.accounts.flatMap(a => [a.credentialRef.secretRef, `${a.credentialRef.secretRef}.mutation`])))
-          .filter(row => row.configured).map(row => row.providerId));
-        pendingRefresh = new Set((await Promise.all(snapshot.accounts.map(async account => await this.options.tokens.hasPendingCommit(account.credentialRef.secretRef) ? account.credentialRef.secretRef : undefined))).filter((reference): reference is string => reference !== undefined));
-        const credentialPresence = snapshot.accounts.filter(account => present.has(account.credentialRef.secretRef) && !present.has(`${account.credentialRef.secretRef}.mutation`) && !pendingRefresh.has(account.credentialRef.secretRef)).map(account => account.accountId);
-        const projected = await this.options.registry({ action: 'list', expectedRevision: snapshot.configRevision }, credentialPresence);
-        if (projected.storeScope === snapshot.storeScope && projected.configRevision === snapshot.configRevision) { snapshot = projected; break; }
-        snapshot = projected;
-        if (attempt === 2) throw new Error('Account settings changed while reading credential presence.');
+    const storageUnavailable = () => {
+      snapshot.modelAvailability = snapshot.modelAvailability?.map(entry => ({ ...entry, eligibleAccountIds: [] }));
+      snapshot.health = snapshot.accounts.map(a => ({ accountId: a.accountId, identityGeneration: a.identityGeneration,
+        status: 'storage_unavailable', reason: 'secure_storage_unavailable', healthRevision: 0 }));
+    };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      // A scoped voice launch must not block on another account's pending commit.
+      const scoped = selection;
+      const accounts = scoped ? snapshot.accounts.filter(a => scoped.has(a.accountId)) : snapshot.accounts;
+      let present: Set<string>;
+      let pendingRefresh: Set<string | undefined>;
+      let projected: ProviderAccountSnapshot;
+      try {
+        signal?.throwIfAborted();
+        const refs = accounts.flatMap(a => [a.credentialRef.secretRef, `${a.credentialRef.secretRef}.mutation`]);
+        present = new Set((await this.options.broker.listStatus(refs)).filter(row => row.configured).map(row => row.providerId));
+        signal?.throwIfAborted();
+        pendingRefresh = new Set(await Promise.all(accounts.map(async account => {
+          const ref = account.credentialRef.secretRef;
+          return await this.options.tokens.hasPendingCommit(ref) ? ref : undefined;
+        })));
+        signal?.throwIfAborted();
+        const credentialPresence = accounts.filter(({ credentialRef: { secretRef: ref } }) =>
+          present.has(ref) && !present.has(`${ref}.mutation`) && !pendingRefresh.has(ref)).map(account => account.accountId);
+        projected = await this.options.registry({ action: 'list', expectedRevision: snapshot.configRevision }, credentialPresence);
+      } catch {
+        signal?.throwIfAborted();
+        storageUnavailable();
+        break;
       }
+      // Account health can change without a configuration revision bump.
+      // A quota rejection is not a credential-store error.
+      signal?.throwIfAborted();
+      const next = beforeCredentials?.(projected);
+      const broadened = scoped && (!next || [...next].some(id => !scoped.has(id)));
+      const stable = projected.storeScope === snapshot.storeScope && projected.configRevision === snapshot.configRevision;
+      snapshot = projected;
+      selection = next;
+      if (!stable || broadened) {
+        if (attempt < 2) continue;
+        if (selection || broadened) throw new Error('Account settings changed while reading credential presence.');
+        storageUnavailable();
+        break;
+      }
+      const health = new Map(snapshot.health.map(row => [row.accountId, row]));
       snapshot.health = snapshot.accounts.map(account => {
-        const existing = snapshot.health.find(h => h.accountId === account.accountId && h.identityGeneration === account.identityGeneration);
+        const row = health.get(account.accountId);
+        const existing = row?.identityGeneration === account.identityGeneration ? row : undefined;
+        // No absence can be inferred for credentials deliberately left unchecked.
+        if (selection && !selection.has(account.accountId) && existing) return existing;
         if (present.has(`${account.credentialRef.secretRef}.mutation`) || pendingRefresh.has(account.credentialRef.secretRef)) return { accountId: account.accountId, identityGeneration: account.identityGeneration, status: 'storage_unavailable' as const, reason: 'credential_update_pending', healthRevision: existing?.healthRevision ?? 0 };
         if (!account.enabled) return { accountId: account.accountId, identityGeneration: account.identityGeneration, status: 'disabled' as const, healthRevision: existing?.healthRevision ?? 0 };
         if (!present.has(account.credentialRef.secretRef)) return { accountId: account.accountId, identityGeneration: account.identityGeneration, status: 'needs_auth' as const, reason: 'credential_missing', healthRevision: existing?.healthRevision ?? 0 };
         return existing ?? { accountId: account.accountId, identityGeneration: account.identityGeneration, status: 'ready' as const, healthRevision: 0 };
       });
-    } catch {
-      snapshot.modelAvailability = snapshot.modelAvailability?.map(entry => ({ ...entry, eligibleAccountIds: [] }));
-      snapshot.health = snapshot.accounts.map(a => ({ accountId: a.accountId, identityGeneration: a.identityGeneration,
-        status: 'storage_unavailable', reason: 'secure_storage_unavailable', healthRevision: 0 }));
+      break;
     }
-    this.latestSnapshot = snapshot;
+    signal?.throwIfAborted();
+    // A partial credential projection must never replace the settings directory.
+    if (!selection) this.latestSnapshot = snapshot;
     return snapshot;
   }
   cancel(target?: string | number): void { for (const [id, flow] of this.flows) if (target === undefined || id === target || flow.operationId === target) flow.abort.abort(); }
-  command(request: ProviderAccountCommand, credential?: string, signal?: AbortSignal): Promise<ProviderAccountSnapshot> {
+  command(request: ProviderAccountCommand, credential?: string, signal?: AbortSignal,
+    onSignInProgress?: (progress: ProviderSignInProgress) => void): Promise<ProviderAccountSnapshot> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
     const submitted = request.action === 'add' ? { ...request, accountId: randomUUID() } : request;
     const result = this.queue.catch(() => undefined).then(async () => {
       if (this.closing) throw new Error('Provider accounts are shutting down.');
       if (signal?.aborted) throw new Error('Account operation cancelled.');
-      const run = () => this.execute(submitted, credential, Boolean(this.options.withAccountMutationLock), signal);
+      const run = () => this.execute(submitted, credential, Boolean(this.options.withAccountMutationLock && submitted.accountId), signal, onSignInProgress);
       let snapshot: ProviderAccountSnapshot;
       if (this.options.withAccountMutationLock && submitted.accountId) {
         const current = await this.options.registry({ action: 'list', expectedRevision: 0 });
         const reference = current.accounts.find(a => a.accountId === submitted.accountId)?.credentialRef.secretRef ?? `acct.${submitted.accountId}`;
         snapshot = await this.options.withAccountMutationLock(reference, run);
-      } else snapshot = await this.execute(submitted, credential, false, signal);
-      if (submitted.action !== 'list') await this.options.changed(snapshot);
+      } else snapshot = await run();
+      // The grant, metadata and version are committed, and the lock has been
+      // released. Runtime delivery may still be waiting on other sessions.
+      if (onSignInProgress && (submitted.action === 'add' || submitted.action === 'reconnect') &&
+          snapshot.accounts.some(row => row.accountId === submitted.accountId && row.authKind === 'oauth')) {
+        onSignInProgress({ phase: 'saved', snapshot });
+      }
+      if (submitted.action === 'reorder') {
+        // A saved priority change must not wait for every connected runtime.
+        this.track(this.options.changed(snapshot).catch(() => {
+          console.warn('Could not refresh runtime account priorities after saving.');
+        }));
+      } else if (submitted.action !== 'list') await this.options.changed(snapshot);
       return snapshot;
     });
     this.queue = result;
     return this.track(result);
   }
-  private async execute(request: ProviderAccountCommand, credential: string | undefined, lockHeld: boolean, signal?: AbortSignal): Promise<ProviderAccountSnapshot> {
+  private async execute(request: ProviderAccountCommand, credential: string | undefined, lockHeld: boolean, signal?: AbortSignal,
+    onSignInProgress?: (progress: ProviderSignInProgress) => void): Promise<ProviderAccountSnapshot> {
     if (signal?.aborted) throw new Error('Account operation cancelled.');
+    if (request.action === 'reorder') {
+      // The registry checks expectedRevision atomically. Only project credential
+      // presence once, against the returned directory, after committing.
+      return this.readDirectory(undefined, undefined, await this.options.registry(request));
+    }
     const before = await this.snapshot();
     if (request.action === 'list') return before;
     if (before.configRevision !== request.expectedRevision) throw new Error('Account settings changed. Refresh and retry.');
     const account = before.accounts.find(a => a.accountId === request.accountId);
-    if (request.action !== 'add' && request.action !== 'reorder' && request.action !== 'set_policy' && !account) throw new Error('Provider account no longer exists.');
+    if (request.action !== 'add' && request.action !== 'set_policy' && !account) throw new Error('Provider account no longer exists.');
     if (request.action === 'test') {
       if (account!.authKind === 'oauth') await this.options.tokens.current(account!.credentialRef.secretRef, lockHeld);
       const secret = await this.options.broker.resolve(account!.credentialRef.secretRef);
@@ -464,7 +552,7 @@ export class DesktopProviderAccounts {
           if (signal?.aborted) abort.abort();
           this.flows.set(accountId, { abort, operationId: request.operationId });
           try {
-            const session = await this.options.login(abort.signal);
+            const session = await this.options.login(abort.signal, () => onSignInProgress?.({ phase: 'exchanging' }));
             if (abort.signal.aborted) throw new Error('Sign-in cancelled.');
             const latest = await this.snapshot();
             if (latest.configRevision !== before.configRevision) throw new Error('Account settings changed during sign-in. Retry.');
@@ -476,6 +564,8 @@ export class DesktopProviderAccounts {
               if (other.accountId === accountId && ((stored.kind.subject && stored.kind.subject !== session.subject) || stored.kind.account_id !== session.account_id)) throw new Error('This is a different account. Add it as a new account.');
               if (other.accountId !== accountId && stored.kind.subject === session.subject && stored.kind.account_id === session.account_id) throw new Error('This ChatGPT account is already added.');
             }
+            if (abort.signal.aborted) throw new Error('Sign-in cancelled.');
+            onSignInProgress?.({ phase: 'saving' });
             await this.options.broker.set(mutationRef, JSON.stringify({ operation: randomUUID(), expectedRevision: before.configRevision, identityGeneration: account?.identityGeneration ?? 1 }));
             mutationStarted = true;
             await this.options.tokens.signIn(session, secretRef, account ? account.identityGeneration + 1 : 1, lockHeld, async () => {
@@ -490,11 +580,14 @@ export class DesktopProviderAccounts {
           } finally { signal?.removeEventListener('abort', cancel); if (this.flows.get(accountId)?.abort === abort) this.flows.delete(accountId); }
         } else {
           if (!credential?.trim() || credential.length > 12_000 || credential.includes('\0')) throw new Error('Enter a valid API key.');
+          const profile = !configuredKeyBinding && binding === providerId
+            ? await this.profileForNewKey(providerId, credential.trim()) : null;
+          if (this.closing || signal?.aborted) throw new Error('Account operation cancelled.');
           await this.options.broker.set(mutationRef, JSON.stringify({ operation: randomUUID(), expectedRevision: before.configRevision, identityGeneration: (account?.identityGeneration ?? 0) + 1 }));
           mutationStarted = true;
           const nextGeneration = account ? account.identityGeneration + 1 : 1;
           await this.options.broker.set(secretRef, JSON.stringify({ credential_revision: (previousRecord?.credential_revision ?? 0) + 1,
-            identity_generation: nextGeneration, kind: { kind: 'api_key', key: credential.trim() } } satisfies ProviderAccountCredential));
+            identity_generation: nextGeneration, profile, kind: { kind: 'api_key', key: credential.trim() } } satisfies ProviderAccountCredential));
           if (account) metadataCommitted = await this.options.registry({ action: 'set_credential', expectedRevision: before.configRevision, accountId });
         }
         const snapshot: ProviderAccountSnapshot = metadataCommitted ?? await this.options.registry({ ...request, action: request.action === 'reconnect' ? 'update' : 'add', accountId, providerId,
@@ -509,15 +602,18 @@ export class DesktopProviderAccounts {
         if (authKind === 'oauth') this.options.tokens.watch(secretRef);
         return this.snapshot();
       } catch (error) {
+        // Cancellation and exchange failures have not touched storage. Do not
+        // hold the dialog open for a registry read when there is nothing to undo.
+        if (!mutationStarted) throw error;
         const latest = await this.options.registry({ action: 'list', expectedRevision: 0 }).catch(() => undefined);
         const retained = latest?.accounts.find(a => a.accountId === accountId);
         // Restore only before metadata commit. A committed operation survives
         // delivery errors, and an interrupted commit leaves its durable marker.
-        if (mutationStarted && !metadataCommitted && latest && account && retained?.configRevision === account.configRevision) {
+        if (!metadataCommitted && latest && account && retained?.configRevision === account.configRevision) {
           if (previousSecret) await this.options.broker.set(secretRef, previousSecret);
           await this.options.broker.delete(mutationRef);
           this.options.tokens.invalidate(secretRef);
-        } else if (mutationStarted && latest && !latest.accounts.some(a => a.credentialRef.secretRef === secretRef)) {
+        } else if (latest && !latest.accounts.some(a => a.credentialRef.secretRef === secretRef)) {
           await this.options.tokens.signOut(secretRef, lockHeld);
           await this.options.broker.delete(mutationRef);
         }
@@ -656,9 +752,9 @@ export class DesktopProviderAccounts {
     return false;
   }
 
-  launch(probeSignal?: AbortSignal): Promise<ProviderAccountLaunch> {
+  launch(probeSignal?: AbortSignal, beforeCredentials?: CredentialSelection): Promise<ProviderAccountLaunch> {
     if (this.closing) return Promise.reject(new Error('Provider accounts are shutting down.'));
-    return this.track(this.loadForRuntime(undefined, probeSignal));
+    return this.track(this.loadForRuntime(undefined, probeSignal, beforeCredentials));
   }
   /** Load one saved API-key binding without probing or refreshing other accounts. */
   launchApiKeyAccount(accountId: string, providerId: string, executionBindingId: string, signal?: AbortSignal): Promise<ProviderAccountLaunch> {
@@ -669,6 +765,7 @@ export class DesktopProviderAccounts {
     return this.usage.usageAccounts();
   }
 
+  accountLimits(key: UsageAccountKey) { return this.usage.accountLimits(key); }
   accountWeek(key: UsageAccountKey) { return this.usage.accountWeek(key); }
 
   queryUsage(query: ReportQuery): Promise<ProviderHistory> { return this.usage.queryUsage(query); }
@@ -739,17 +836,24 @@ export class DesktopProviderAccounts {
     return { revision: record.revision, grant: { accessToken: access_token, organizationId: account_id, fedramp } };
   }
 
-  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>, probeSignal?: AbortSignal): Promise<ProviderAccountLaunch> {
+  private async loadForRuntime(selected?: Pick<ProviderAccountMetadata, 'accountId' | 'providerId' | 'executionBindingId' | 'authKind'>, probeSignal?: AbortSignal, beforeCredentials?: CredentialSelection): Promise<ProviderAccountLaunch> {
     probeSignal?.throwIfAborted();
-    const providerAccounts = selected ? await this.options.registry({ action: 'list', expectedRevision: 0 }) : await this.snapshot();
+    let credentialIds: ReadonlySet<string> | void = undefined;
+    const select = beforeCredentials ? (snapshot: ProviderAccountSnapshot) => {
+      credentialIds = beforeCredentials(snapshot);
+      return credentialIds;
+    } : undefined;
+    const providerAccounts = selected ? await this.options.registry({ action: 'list', expectedRevision: 0 }) : await this.readDirectory(select, probeSignal);
+    probeSignal?.throwIfAborted();
+    const healthByAccount = new Map(providerAccounts.health.map(row => [row.accountId, row]));
     const providerAccountCredentials: Record<string, RuntimeProviderAccountCredential> = Object.create(null);
-    const eligible = (account: ProviderAccountMetadata) => account.enabled && (!selected || account.accountId === selected.accountId
+    const eligible = (account: ProviderAccountMetadata) => account.enabled && (!credentialIds || credentialIds.has(account.accountId)) && (!selected || account.accountId === selected.accountId
       && account.providerId === selected.providerId && account.executionBindingId === selected.executionBindingId && account.authKind === selected.authKind);
     for (const account of providerAccounts.accounts.filter(eligible)) {
       // Do not interrupt an atomic credential mutation. Stop between accounts
       // and after lock admission before any new credential work starts.
       probeSignal?.throwIfAborted();
-      if (providerAccounts.health.find(h => h.accountId === account.accountId)?.reason === 'credential_update_pending') {
+      if (healthByAccount.get(account.accountId)?.reason === 'credential_update_pending') {
         this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage: 'snapshot', outcome: 'skipped', healthReason: 'credential_update_pending' });
         continue;
       }
@@ -769,9 +873,13 @@ export class DesktopProviderAccounts {
             }
           }
           stage = 'pending_check';
-          if (await this.options.broker.resolve(`${reference}.mutation`) || await this.options.tokens.hasPendingCommit(reference)) throw new Error('Credential commit is pending.');
+          const mutating = await this.options.broker.resolve(`${reference}.mutation`);
+          probeSignal?.throwIfAborted();
+          if (mutating || await this.options.tokens.hasPendingCommit(reference)) throw new Error('Credential commit is pending.');
+          probeSignal?.throwIfAborted();
           stage = 'broker_read';
           const raw = await this.options.broker.resolve(reference);
+          probeSignal?.throwIfAborted();
           if (!raw) { this.options.onCredentialDiagnostic?.({ accountId: account.accountId, identityGeneration: account.identityGeneration, stage, outcome: 'missing' }); return; }
           stage = 'decode';
           let stored = parseStoredCredential(raw);
@@ -804,7 +912,7 @@ export class DesktopProviderAccounts {
         else await load(false);
       } catch (error) {
         probeSignal?.throwIfAborted();
-        const health = providerAccounts.health.find(h => h.accountId === account.accountId);
+        const health = healthByAccount.get(account.accountId);
         if (health) {
           const transient = error instanceof Error && error.message.includes('HTTP');
           const pending = versionCommitFailed || await this.options.tokens.hasPendingCommit(account.credentialRef.secretRef).catch(() => true);

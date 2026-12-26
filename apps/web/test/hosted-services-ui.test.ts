@@ -514,3 +514,52 @@ scenario('a session switch isolates edits and an older acknowledgement cannot cl
   assert.equal(box().props.value, 'Next message');
   assert.equal(f.state.messages.get('session-002')?.at(-1)?.text, 'Only for two');
 });
+
+
+scenario('typing a service draft does not rerender unchanged answer rows', async context => {
+  const f = fake();
+  f.state.view = { ...f.state.view, entered: true, generation: 1 };
+  addSession(f, 'session-001', 'Original answer');
+  const messages = f.state.messages.get('session-001')!;
+  messages[0]!.author = { kind: 'shared_bot', sharedBotId };
+  let rendered = 0;
+  const { page } = await open(context, f, {
+    initialServiceId: serviceId, initialSessionId: 'session-001', refreshMs: { idle: 60_000, answering: 60_000 },
+    renderMarkdown: (text: string) => { rendered++; return createElement('article', {}, text); },
+  });
+  assert.ok(rendered > 0);
+  const before = rendered;
+  for (const text of ['A', 'AB', 'ABC']) await page.type(page.oneByLabel('Message'), text);
+  assert.equal(rendered, before);
+  assert.equal(page.oneByLabel('Message').props.value, 'ABC');
+});
+
+scenario('publisher polling waits for completion, pauses when hidden and cleans up listeners', async context => {
+  withDom(context);
+  const f = fake(true);
+  await f.api.services({ action: 'createService', serviceId, sharedBotId, name: 'Test', description: 'Test',
+    audience: { mode: 'public' }, limits: { userConcurrent: 1, serviceConcurrent: 2 }, retention: 'test' });
+  let reads = 0, release!: () => void;
+  const real = f.api.hostStatus!;
+  f.api.hostStatus = async () => {
+    if (++reads === 1) await new Promise<void>(resolve => { release = resolve; });
+    return real();
+  };
+  const events = new EventTarget();
+  Object.assign(document, { hidden: false, addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events) });
+  const visibility = (hidden: boolean) => { Object.assign(document, { hidden }); events.dispatchEvent(new Event('visibilitychange')); };
+  const page = await mount(store, () => createElement(HostedServices, { api: f.api, uid, locale: 'en' }));
+  try {
+    assert.equal(reads, 1);
+    await page.during(() => { visibility(true); visibility(false); visibility(true); visibility(false); });
+    assert.equal(reads, 1);
+    await page.during(release);
+    assert.equal(reads, 2);
+    await page.during(() => visibility(true));
+    assert.equal(reads, 2);
+    await page.during(() => visibility(false));
+    assert.equal(reads, 3);
+  } finally { await page.unmount(); }
+  visibility(false);
+  assert.equal(reads, 3);
+});

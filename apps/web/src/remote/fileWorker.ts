@@ -1,25 +1,26 @@
 /** OPFS synchronous access is confined to a worker: flush before acknowledging
  * each transfer window without rewriting/copying earlier downloaded bytes. */
-import { hashFile, validateFileOffer, type FileOffer } from '@lingxi/bridge-client/remote';
-interface Access {
-  read(bytes: Uint8Array, options: { at: number }): number;
-  write(bytes: Uint8Array, options: { at: number }): number;
-  getSize(): number;
-  truncate(size: number): void;
-  flush(): void;
-  close(): void;
-}
+import { FILE_WINDOW_BYTES, hashFile, validateFileOffer, type FileOffer } from '@lingxi/bridge-client/remote';
+import { access, completeBytes, completionTag, pruneFileCache, type Access } from './fileCache';
+
 let data: Access | undefined;
 let checkpoint: Access | undefined;
 let offer: FileOffer | undefined;
 let offset = 0;
 let durable = 0;
+let verified = false;
 let directory: FileSystemDirectoryHandle | undefined;
 let handle: FileSystemFileHandle | undefined;
-async function access(handle: FileSystemFileHandle): Promise<Access> {
-  return (handle as unknown as { createSyncAccessHandle(): Promise<Access> }).createSyncAccessHandle();
+function release(): void {
+  try { data?.close(); } finally { checkpoint?.close(); data = checkpoint = undefined; }
 }
-function release(): void { data?.close(); checkpoint?.close(); data = checkpoint = undefined; }
+function restart(): void {
+  // A crash anywhere after the first flush must be recoverable on the next open.
+  checkpoint!.truncate(0); checkpoint!.flush();
+  data!.truncate(0); data!.flush();
+  durable = offset = 0;
+  verified = false;
+}
 let queue = Promise.resolve();
 globalThis.onmessage = event => {
   const message = event.data as { seq: number; t: string; scope?: string; offer?: FileOffer; offset?: number; bytes?: Uint8Array };
@@ -31,31 +32,39 @@ globalThis.onmessage = event => {
           release();
           offer = validateFileOffer(message.offer);
           if (!/^[0-9a-f]{64}$/.test(message.scope ?? '')) throw new Error('invalid file scope');
-          directory = await (await navigator.storage.getDirectory()).getDirectoryHandle(`rc-files-${message.scope}`, { create: true });
+          const root = await navigator.storage.getDirectory();
+          const scope = `rc-files-${message.scope}`;
+          await pruneFileCache(root, scope, offer.transfer_id, offer.size).catch(() => undefined);
+          directory = await root.getDirectoryHandle(scope, { create: true });
+          checkpoint = await access(await directory.getFileHandle(`${offer.transfer_id}.offset`, { create: true }));
           handle = await directory.getFileHandle(offer.transfer_id, { create: true });
           data = await access(handle);
-          checkpoint = await access(await directory.getFileHandle(`${offer.transfer_id}.offset`, { create: true }));
+          const length = checkpoint.getSize();
           const bytes = new Uint8Array(8);
-          offset = checkpoint.getSize() === 8 && checkpoint.read(bytes, { at: 0 }) === 8 ? Number(new DataView(bytes.buffer).getBigUint64(0)) : 0;
-          if (!Number.isSafeInteger(offset) || offset < 0 || offset > offer.size || offset > data.getSize()) throw new Error('invalid file checkpoint');
-          data.truncate(offset); durable = offset;
+          if (length >= 8 && checkpoint.read(bytes, { at: 0 }) !== 8) throw new Error('short checkpoint read');
+          offset = length >= 8 ? Number(new DataView(bytes.buffer).getBigUint64(0)) : 0;
+          verified = false;
+          if (!Number.isSafeInteger(offset) || offset > offer.size || offset > data.getSize() || (length > 0 && length < 8)) {
+            restart();
+          } else {
+            verified = length === completeBytes && offset === offer.size;
+            if (!verified && length > 8) { checkpoint.truncate(8); checkpoint.flush(); }
+            if (data.getSize() !== offset) data.truncate(offset);
+            durable = offset;
+          }
           result = offset;
           break;
         }
-        case 'write': {
+        case 'checkpoint': {
           const bytes = message.bytes;
-          if (!data || !checkpoint || !offer || !bytes?.length || message.offset !== offset || offset + bytes.length > offer.size) throw new Error('invalid file chunk');
+          if (!data || !checkpoint || !offer || !bytes?.length || bytes.length > FILE_WINDOW_BYTES || message.offset !== offset || offset + bytes.length > offer.size) throw new Error('invalid file chunk');
           let written = 0;
           while (written < bytes.length) {
             const n = data.write(bytes.subarray(written), { at: offset + written });
             if (!n) throw new Error('short file write');
             written += n;
           }
-          offset += bytes.length; result = offset;
-          break;
-        }
-        case 'checkpoint': {
-          if (!data || !checkpoint) throw new Error('file storage closed');
+          offset += bytes.length;
           data.flush();
           const saved = new Uint8Array(8); new DataView(saved.buffer).setBigUint64(0, BigInt(offset));
           if (checkpoint.write(saved, { at: 0 }) !== 8) throw new Error('short checkpoint write');
@@ -71,19 +80,24 @@ globalThis.onmessage = event => {
             return bytes.subarray(0, count);
           } });
           if (hash !== offer.sha256) {
-            data.truncate(0); data.flush(); checkpoint!.truncate(0); checkpoint!.flush(); offset = 0;
+            restart();
             throw new Error('file checksum mismatch');
           }
+          const tag = completionTag();
+          if (checkpoint!.write(tag, { at: 8 }) !== tag.length) throw new Error('short completion tag write');
+          checkpoint!.flush();
+          verified = true;
           release();
           result = await handle!.getFile(); // disk-backed Blob, never assembled as an array of chunks.
           break;
         }
         case 'cancel':
-          release();
-          if (directory && offer) {
+          if (directory && offer && data && checkpoint && !verified) {
+            data.close(); data = undefined;
             await directory.removeEntry(offer.transfer_id);
+            release();
             await directory.removeEntry(`${offer.transfer_id}.offset`);
-          }
+          } else release();
           break;
         case 'close': release(); break;
         default: throw new Error('invalid file worker operation');

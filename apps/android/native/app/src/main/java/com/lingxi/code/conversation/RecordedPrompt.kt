@@ -193,17 +193,18 @@ private fun RecordingDialog(
     )
 }
 
-internal data class NativeReplyTarget(val profile: String, val model: String, val voice: String?, val workspaceId: String? = null, val question: String? = null) {
+internal data class NativeReplyTarget(val profile: String, val model: String, val voice: String?, val workspaceId: String? = null, val question: String? = null, val accountScope: String? = null) {
     companion object {
         fun from(preference: AudioConversationPreference, capability: ProviderAudioCapability?): NativeReplyTarget? {
             if (preference.mode != "realtime" || preference.interaction !in setOf("turn_based", "interruptible") ||
-                capability?.readiness != "ready" || !capability.supported) return null
+                capability?.available != true) return null
             val profile = capability.profileId ?: return null
             val model = capability.modelId ?: return null
             if (preference.cloud.binding == "explicit_profile" && preference.cloud.profileId != profile) return null
             if (preference.cloud.modelId?.let { it != model } == true || model !in capability.modelIds) return null
             if (preference.voice?.let { it.modelId != model || it.profileId != profile } == true) return null
-            return NativeReplyTarget(profile, model, preference.voice?.id, preference.cloud.workspaceId)
+            return NativeReplyTarget(profile, model, preference.voice?.id, preference.cloud.workspaceId,
+                accountScope = capability.accountScope.takeIf { profile.startsWith("account.") })
         }
     }
 }
@@ -219,6 +220,7 @@ internal suspend fun collectVoiceReply(
         .put("question", target.question).put("timeoutMs", 120000).put("maxPayloadBytes", 8388608)
         .put("cloud", JSONObject().put("binding", "explicit_profile").put("profileId", target.profile).put("modelId", target.model).put("workspaceId", target.workspaceId))
         .put("session", JSONObject().put("sessionId", sessionId).put("profileId", target.profile).put("accountScope", "unbound"))
+        .put("expectedAccountScope", target.accountScope)
         .put("voice", target.voice).toString()
     val events = Channel<String>(16)
     val host = buildAndroidSessionAudioProviderHost(handle)
@@ -245,11 +247,11 @@ internal suspend fun collectVoiceReply(
                         check(!sent && event.getBoolean("isolated") && event.getString("model") == target.model &&
                             event.getString("requestedProfileId") == target.profile && stillCurrent())
                         val rate = event.getJSONObject("inputFormat").getInt("sampleRateHz")
-                        val input = voiceInput(wave, rate)
-                        for (offset in input.indices step rate * 2) {
+                        for (chunk in voiceInputChunks(wave, rate)) {
                             currentCoroutineContext().ensureActive()
-                            socket.sendAudio(input.copyOfRange(offset, minOf(input.size, offset + rate * 2)))
+                            socket.sendAudio(chunk)
                         }
+                        currentCoroutineContext().ensureActive()
                         socket.commitInput()
                         sent = true
                     }
@@ -276,18 +278,25 @@ internal suspend fun collectVoiceReply(
     } finally { host.destroy() }
 }
 
-internal fun voiceInput(wave: ByteArray, rate: Int): ByteArray {
-    require(validChatWave(wave) && rate in setOf(16000, 24000))
-    if (rate == 16000) return wave.copyOfRange(44, wave.size)
-    val input = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN)
+internal fun voiceInputChunks(wave: ByteArray, rate: Int): Sequence<ByteArray> {
+    require(validChatWave(wave) && (rate == 16000 || rate == 24000))
     val samples = (wave.size - 44) / 2
-    val out = ByteBuffer.allocate(samples * 3 / 2 * 2).order(ByteOrder.LITTLE_ENDIAN)
-    for (index in 0 until out.capacity() / 2) {
-        val pos = index * 2 / 3
-        val weight = index * 2 % 3
-        val left = input.getShort(44 + pos * 2).toInt()
-        val right = input.getShort(44 + minOf(samples - 1, pos + 1) * 2).toInt()
-        out.putShort(((left * (3 - weight) + right * weight) / 3).toShort())
+    if (rate == 16000) return (44 until wave.size step rate * 2).asSequence().map { offset ->
+        wave.copyOfRange(offset, minOf(wave.size, offset + rate * 2))
     }
-    return out.array()
+    val input = ByteBuffer.wrap(wave).order(ByteOrder.LITTLE_ENDIAN)
+    val count = samples * 3 / 2
+    return (0 until count step rate).asSequence().map { start ->
+        val end = minOf(count, start + rate)
+        val out = ByteBuffer.allocate((end - start) * 2).order(ByteOrder.LITTLE_ENDIAN)
+        // Use global output indices so interpolation sees both sides of a chunk boundary.
+        for (index in start until end) {
+            val pos = index * 2 / 3
+            val weight = index * 2 % 3
+            val left = input.getShort(44 + pos * 2).toInt()
+            val right = input.getShort(44 + minOf(samples - 1, pos + 1) * 2).toInt()
+            out.putShort(((left * (3 - weight) + right * weight) / 3).toShort())
+        }
+        out.array()
+    }
 }

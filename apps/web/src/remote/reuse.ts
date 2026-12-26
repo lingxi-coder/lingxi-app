@@ -15,6 +15,7 @@ export {
   appendUserPrompt,
   conversationFromMessages,
   emptyConversation,
+  prependHistory,
   reduceEvent,
   slashCommandEchoesRequest,
 } from '@lingxi/electron/renderer/bridge/conversation';
@@ -32,7 +33,7 @@ export type {
   TurnFileChange,
 } from '@lingxi/electron/renderer/model/runItem';
 
-export { toolImages, isImageInspectionTool, toolGroupSummary } from '@lingxi/electron/renderer/components/toolPresentation';
+export { toolImages, isImageInspectionTool, toolGroupSummary } from '@lingxi/electron/renderer/model/toolGrouping';
 export { transcriptRows } from '@lingxi/electron/renderer/components/transcriptRows';
 export type { TranscriptRow, TranscriptToolGroup } from '@lingxi/electron/renderer/components/transcriptRows';
 
@@ -47,7 +48,7 @@ export { isPermissionModeId } from '@lingxi/electron/shared/permission';
 
 export { anchorTranscriptAgents, placeTranscriptAgents } from '@lingxi/electron/renderer/components/transcriptAgentPlacement';
 export type { AgentAnchors, AgentTranscriptRow } from '@lingxi/electron/renderer/components/transcriptAgentPlacement';
-export { isTaskProgressTool, isTaskWorkflowTool, transcriptToolKey } from '@lingxi/electron/renderer/components/toolPresentation';
+export { isTaskProgressTool, isTaskWorkflowTool, transcriptToolKey } from '@lingxi/electron/renderer/model/toolGrouping';
 export { AGENT_AVATARS, agentAvatarIndex, teamBotAvatarId } from '@lingxi/electron/renderer/components/agentAvatarArt';
 
 export { fileTypeIcon } from '@lingxi/electron/renderer/model/fileTypeIcon';

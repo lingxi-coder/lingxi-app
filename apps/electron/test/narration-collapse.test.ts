@@ -53,3 +53,11 @@ test('long live replies stay open while long user and historical replies start c
   assert.equal(narrationDefaultOpen(narration('x'.repeat(NARRATION_COLLAPSE_MAX_CHARS + 1), { role: 'user' })), false);
   assert.equal(narrationDefaultOpen(narration('short', { role: 'user' })), true);
 });
+
+test('CRLF counts as two code points but one hard line; lone CR and LF count independently', () => {
+  const user = { role: 'user' } as const;
+  assert.equal(narrationShouldCollapse(narration('🙂'.repeat(637) + '\r\nx', user)), false);
+  assert.equal(narrationShouldCollapse(narration('🙂'.repeat(638) + '\r\nx', user)), true);
+  assert.equal(narrationShouldCollapse(narration('a\rb\nc\r\nd\re\rf\rg\rh', user)), false);
+  assert.equal(narrationShouldCollapse(narration('a\rb\nc\r\nd\re\rf\rg\rh\ri', user)), true);
+});

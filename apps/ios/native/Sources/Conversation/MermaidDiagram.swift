@@ -7,10 +7,11 @@ struct MermaidDiagram: View {
     let source: String
     @State private var height: CGFloat = 300
     @State private var failed = false
+    @State private var document: String?
 
     var body: some View {
         Group {
-            if let document = Self.document, !failed {
+            if let document, !failed {
                 MermaidWebView(source: source, dark: theme.isDark, document: document, height: $height, failed: $failed)
                     .frame(height: height)
             } else {
@@ -20,10 +21,37 @@ struct MermaidDiagram: View {
             }
         }
         .onChange(of: source) { _, _ in failed = false }
+        .task(id: source) {
+            guard document == nil else { return }
+            let loaded = await MermaidDocumentLoader.shared.load()
+            guard !Task.isCancelled else { return }
+            document = loaded
+        }
+    }
+}
+
+actor MermaidDocumentLoader {
+    static let shared = MermaidDocumentLoader {
+        guard let url = Bundle.main.url(forResource: "mermaid", withExtension: "html") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
     }
 
-    private static let document: String? = Bundle.main.url(forResource: "mermaid", withExtension: "html")
-        .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+    private let read: @Sendable () async -> String?
+    private var task: Task<String?, Never>?
+
+    init(read: @escaping @Sendable () async -> String?) {
+        self.read = read
+    }
+
+    func load() async -> String? {
+        if let task { return await task.value }
+        // A disappearing diagram must not cancel other diagrams' shared load.
+        let producer = Task.detached(priority: .userInitiated, operation: read)
+        task = producer
+        let result = await producer.value
+        if result == nil { task = nil }
+        return result
+    }
 }
 
 private struct MermaidWebView: UIViewRepresentable {

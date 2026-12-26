@@ -94,18 +94,25 @@ final class PushRegistration: NSObject, MessagingDelegate {
                     if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
                     try Task.checkCancellation()
                     guard self.identity?.revision == identity.revision else { return }
-                    try await self.synchronize(identity: identity, uid: uid, refreshAuth: delay > 0)
+                    try await self.synchronize(identity: identity, uid: uid)
+                    try Task.checkCancellation()
                     self.lastFailure = nil
                     return
                 } catch is CancellationError { return }
-                catch { self.lastFailure = "registration_sync_failed" }
+                catch {
+                    guard !Task.isCancelled, self.identity?.revision == identity.revision,
+                          Auth.auth().currentUser?.uid == uid else { return }
+                    self.lastFailure = "registration_sync_failed"
+                }
             }
         }
     }
 
-    private func synchronize(identity: PushInstallationIdentity, uid: String?, refreshAuth: Bool) async throws {
+    private func synchronize(identity: PushInstallationIdentity, uid: String?) async throws {
         var body: [String: Any] = ["installationSecret": identity.secret, "revision": identity.revision]
-        var bearer: String?
+        func current() -> Bool {
+            self.identity?.id == identity.id && self.identity?.revision == identity.revision && Auth.auth().currentUser?.uid == uid
+        }
         if let uid {
             guard let user = Auth.auth().currentUser, user.uid == uid,
                   Messaging.messaging().apnsToken != nil else { return }
@@ -117,11 +124,6 @@ final class PushRegistration: NSObject, MessagingDelegate {
             }
             try await Messaging.messaging().register()
             let fid = try await Installations.installations().installationID()
-            bearer = try await user.getIDToken(forcingRefresh: refreshAuth)
-            try await send(identity: identity, method: "POST", body: ["installationSecret": identity.secret], bearer: bearer, suffix: "/initialize")
-            guard self.identity?.revision == identity.revision, Auth.auth().currentUser?.uid == uid else { return }
-            self.identity?.mayBeBound = true
-            try persist() // Persist before sending: a lost response can still have committed.
             let allowed: [UNAuthorizationStatus] = [.authorized, .provisional, .ephemeral]
             let preferences = NotificationPreferencesStore.load()
             body.merge([
@@ -132,12 +134,20 @@ final class PushRegistration: NSObject, MessagingDelegate {
                 "notificationsEnabled": allowed.contains(settings.authorizationStatus) && preferences.enabled,
                 "disabledNotificationKinds": preferences.disabledCloudNotificationKinds,
             ]) { _, new in new }
-        } else if !identity.mayBeBound { return }
-        guard self.identity?.revision == identity.revision else { return }
-        try await send(identity: identity, method: uid == nil ? "DELETE" : "PUT", body: body, bearer: bearer)
-        if uid == nil && self.identity?.revision == identity.revision {
-            self.identity?.mayBeBound = false
-            try persist()
+            try await PushBinding.run(initialized: self.identity?.canBindDirectly == true, current: current,
+                                      token: { try await user.getIDToken(forcingRefresh: $0) },
+                                      markBound: { try self.persistBinding(true) }) { initialize, bearer in
+                if initialize {
+                    try await self.send(identity: identity, method: "POST", body: ["installationSecret": identity.secret],
+                                        bearer: bearer, suffix: "/initialize")
+                } else {
+                    try await self.send(identity: identity, method: "PUT", body: body, bearer: bearer)
+                }
+            }
+        } else if self.identity?.mayBeBound == true && current() {
+            try Task.checkCancellation()
+            try await send(identity: identity, method: "DELETE", body: body, bearer: nil)
+            if current() { try persistBinding(false) }
         }
     }
 
@@ -148,8 +158,18 @@ final class PushRegistration: NSObject, MessagingDelegate {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization") }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw SyncError.rejected }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw SyncError.rejected }
+        guard (200..<300).contains(http.statusCode) else { throw PushRejection(status: http.statusCode, body: data) }
+    }
+
+    private func persistBinding(_ bound: Bool) throws {
+        guard let previous = identity else { throw SyncError.storage }
+        identity?.initialized = previous.canBindDirectly || bound
+        identity?.mayBeBound = bound
+        guard identity != previous else { return }
+        do { try persist() }
+        catch { identity = previous; throw error }
     }
 
     private func persist() throws {

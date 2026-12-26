@@ -224,6 +224,7 @@ class SettingsEngineBridge {
 }
 
 internal fun jsonEquivalent(a: Any?, b: Any?): Boolean = when {
+    a === b -> true
     a is JSONObject && b is JSONObject -> a.keySet() == b.keySet() && a.keySet().all { jsonEquivalent(a.opt(it), b.opt(it)) }
     a is JSONArray && b is JSONArray -> a.length() == b.length() && (0 until a.length()).all { jsonEquivalent(a.opt(it), b.opt(it)) }
     else -> a == b

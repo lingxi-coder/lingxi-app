@@ -1,3 +1,4 @@
+import { modelBinding, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import { isPendingMessagePriority } from '../shared/settings.js';
 import { isAudioDuration } from '../shared/audioDuration.js';
 import { mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -414,8 +415,7 @@ export class SettingsStore {
 
   private managedWorkspacePaths(projects: readonly string[] = this.settings?.projects ?? []): Set<string> {
     return new Set([this.scheduledWorkspace, ...Object.values(this.conversationSpaces.globalWorkspaces), ...this.conversationSpaces.trustedWorkspaces(),
-      ...this.conversationSpaces.snapshot().sessions.filter((row) => row.projectId === null || projects.includes(row.projectId))
-        .map((row) => row.projectPath),
+      ...this.conversationSpaces.managedSessionPaths(projects),
       ...[...this.scheduledSessionWorkspaces.values()].map(row => row.projectPath)]);
   }
 
@@ -635,16 +635,23 @@ export class SettingsStore {
       entry.sessionId === ref.sessionId && entry.projectPath === ref.projectPath)?.model;
   }
 
-  /** Save the session choice, optionally making it the default for new sessions. */
-  setSessionModel(ref: SessionRef, model: string, { updateDefault = true }: { updateDefault?: boolean } = {}): void {
+  getSessionAccount(ref: SessionRef): SessionModelAccount | undefined {
+    return this.settings.sessionModels?.find(entry =>
+      entry.sessionId === ref.sessionId && entry.projectPath === ref.projectPath)?.account;
+  }
+
+  /** A session-specific billing choice never becomes the default for new chats. */
+  setSessionModel(ref: SessionRef, model: string, { updateDefault = true, account = this.getSessionAccount(ref) }:
+    { updateDefault?: boolean; account?: SessionModelAccount } = {}): void {
     const validated = validateString(model, 'model', 256);
     const previous = this.settings;
     const entries = (previous.sessionModels ?? []).filter(entry =>
       entry.sessionId !== ref.sessionId || entry.projectPath !== ref.projectPath);
     this.settings = {
       ...previous,
-      ...(updateDefault ? { model: validated } : {}),
-      sessionModels: [...entries, { ...ref, model: validated }],
+      ...(updateDefault && !account?.pinned ? { model: validated } : {}),
+      sessionModels: [...entries, { ...ref, model: validated,
+        ...(account && account.executionBindingId === modelBinding(validated) ? { account } : {}) }],
     };
     try {
       this.persist();

@@ -306,9 +306,11 @@ def ios(address, simulator, include_regressions, regressions_only=False):
     with tempfile.TemporaryDirectory(prefix="goal-ios-", dir=os.environ.get("RUNNER_TEMP")) as tmp:
         derived = Path(tmp) / "build"
         result = Path(tmp) / "goal.xcresult"
+        cache = os.environ.get("LINGXI_SWIFTPM_CACHE")
+        package_options = ["-packageCachePath", cache] if cache else ["-disablePackageRepositoryCache"]
         subprocess.run([
             "xcodebuild", "build-for-testing", "-scheme", "LingxiCode",
-            "-derivedDataPath", str(derived), "-disablePackageRepositoryCache",
+            "-derivedDataPath", str(derived), *package_options,
             "-clonedSourcePackagesDirPath", str(derived / "SourcePackages"), *destination,
         ], cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")

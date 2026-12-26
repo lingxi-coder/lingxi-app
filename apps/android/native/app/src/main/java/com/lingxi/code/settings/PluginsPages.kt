@@ -203,8 +203,9 @@ internal fun PluginsPage(bridge: SettingsEngineBridge, onDetail: (String) -> Uni
     var addingMarketplace by remember { mutableStateOf(false) }
     val vendors by produceState(emptyMap<String, String>(), catalog) {
         value = withContext(Dispatchers.IO) {
+            val lookup = PluginDetailsReader.VendorLookup()
             catalog.installed.mapNotNull { plugin ->
-                PluginDetailsReader.vendor(File(plugin.path), marketplaceDir(catalog, plugin))?.let { plugin.id to it }
+                lookup.vendor(File(plugin.path), marketplaceDir(catalog, plugin))?.let { plugin.id to it }
             }.toMap()
         }
     }

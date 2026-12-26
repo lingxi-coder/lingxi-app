@@ -10,23 +10,27 @@ import { UsageLoading } from '../../../../../../../packages/usage/UsageDashboard
 import type { ProviderAccountsApi } from '../../../../shared/providerAccounts';
 import { tr } from '../../../i18n/locale';
 
+export type ChartPreferences = { period: 7 | 30; line: boolean; hidden: number[] };
+
 type Props = {
+  preferences: { chart?: ChartPreferences };
   locale: string;
   account: UsageAccountKey;
   read: ProviderAccountsApi['dailyUsage'];
   subscribe: ProviderAccountsApi['onDailyUsageChanged'];
 };
 
-export function DailyUsageChart({ locale, account, read, subscribe }: Props) {
+export function DailyUsageChart({ locale, account, read, subscribe, preferences }: Props) {
   const t = usageCopy(locale);
   const [rows, setRows] = useState<ProviderDay[]>();
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [now, setNow] = useState(Date.now);
-  const [period, setPeriod] = useState<7 | 30>(7);
-  const [line, setLine] = useState(true);
+  const [period, setPeriod] = useState<7 | 30>(preferences.chart?.period ?? 7);
+  const [line, setLine] = useState(preferences.chart?.line ?? true);
   const [hover, setHover] = useState<number>();
-  const [hidden, setHidden] = useState<number[]>([]);
+  const [hidden, setHidden] = useState<number[]>(preferences.chart?.hidden ?? []);
+  useEffect(() => { preferences.chart = { period, line, hidden }; }, [preferences, period, line, hidden]);
   const { id, scope, generation } = account;
   useEffect(() => subscribe?.(() => setRetry((n) => n + 1)), [subscribe]);
   useEffect(() => {

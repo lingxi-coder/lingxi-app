@@ -287,6 +287,80 @@ impl RetainedOutputLog {
     }
 }
 
+// The PTY normally reads 8 KiB at a time. Enforce a separate limit here so a
+// different backend or a split detach marker cannot enlarge the write queue.
+const LOG_CHUNK_BYTES: usize = 16 * 1024;
+const LOG_QUEUE_SLOTS: usize = 32;
+const LOG_BATCH_BYTES: usize = 64 * 1024;
+
+async fn pump_output(
+    mut stdout: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    mut stop_reading: tokio::sync::oneshot::Receiver<()>,
+    token: &str,
+    mut deliver: impl FnMut(&[u8], usize),
+    mut append: impl FnMut(&[u8]) + Send + 'static,
+) {
+    let (log, mut pending) = tokio::sync::mpsc::channel::<Box<[u8]>>(LOG_QUEUE_SLOTS);
+    // A single blocking writer retains ordering and coalesces bursts without
+    // an extra timer or a separate blocking job for each small PTY chunk.
+    let writer = tokio::task::spawn_blocking(move || {
+        let mut batch = Vec::with_capacity(LOG_BATCH_BYTES);
+        while let Some(first) = pending.blocking_recv() {
+            batch.clear();
+            batch.extend_from_slice(&first);
+            while batch.len() <= LOG_BATCH_BYTES - LOG_CHUNK_BYTES {
+                let Ok(chunk) = pending.try_recv() else { break };
+                batch.extend_from_slice(&chunk);
+            }
+            append(&batch);
+        }
+    });
+
+    let mut filter = tui_core::background_detach::DetachRequestFilter::new(token);
+    let mut closing = false;
+    loop {
+        let input = tokio::select! {
+            biased;
+            _ = &mut stop_reading, if !closing => {
+                // The child exited but an inherited PTY handle remains open.
+                // Stop admission, then drain every chunk already accepted.
+                stdout.close();
+                closing = true;
+                continue;
+            }
+            bytes = stdout.recv() => bytes,
+        };
+        let (output, detaches) = match input {
+            Some(bytes) => filter.push(&bytes),
+            None => {
+                let tail = filter.finish();
+                if !tail.is_empty() {
+                    deliver(&tail, 0);
+                    let _ = log.send(tail.into_boxed_slice()).await;
+                }
+                break;
+            }
+        };
+        deliver(&output, detaches);
+        if output.is_empty() {
+            continue;
+        }
+        if output.len() <= LOG_CHUNK_BYTES {
+            let _ = log.send(output.into_boxed_slice()).await;
+        } else {
+            for chunk in output.chunks(LOG_CHUNK_BYTES) {
+                if log.send(chunk.into()).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    drop(log);
+    if let Err(error) = writer.await {
+        tracing::warn!("lingxi-cli __bg-run: output log writer stopped: {error}");
+    }
+}
+
 /// Production entrypoint: resolve the shared config home and drive
 /// [`run_worker_core`] with the real PTY supervisor.
 pub async fn run(cli: &Cli) -> i32 {
@@ -492,54 +566,49 @@ async fn execute_job(config_home: PathBuf, job: JobSpec) -> Result<(), String> {
 
     let platform_pty::SpawnedProcess {
         session,
-        mut stdout_rx,
+        stdout_rx,
         stderr_rx: _stderr_rx,
         mut exit_rx,
     } = spawned;
     attach_hub.ready();
     let output_hub = attach_hub.clone();
+    let output_log_relative = PathBuf::from("jobs")
+        .join(&job.short)
+        .join(crate::background_launch::OUTPUT_LOG_FILE);
+    let mut output_log = RetainedOutputLog::new(config_home.clone(), output_log_relative);
+    let (stop_reading, stop_rx) = tokio::sync::oneshot::channel();
     let mut output_task = tokio::spawn(async move {
-        let mut filter = tui_core::background_detach::DetachRequestFilter::new(&detach_token);
-        let output_log_home = config_home.clone();
-        let output_log_relative = std::path::PathBuf::from("jobs")
-            .join(&job.short)
-            .join(crate::background_launch::OUTPUT_LOG_FILE);
-        let mut output_log = RetainedOutputLog::new(output_log_home, output_log_relative);
         let mut log_warning_emitted = false;
-        let mut append_log = |bytes: &[u8]| {
-            if bytes.is_empty() {
-                return;
-            }
-            if let Err(error) = output_log.append(bytes) {
-                if !log_warning_emitted {
-                    tracing::warn!(
-                        "lingxi-cli __bg-run: could not persist terminal output log: {error}"
-                    );
-                    log_warning_emitted = true;
+        pump_output(
+            stdout_rx,
+            stop_rx,
+            &detach_token,
+            move |output, detaches| {
+                if !output.is_empty() {
+                    output_hub.broadcast(output);
                 }
-            }
-        };
-        while let Some(bytes) = stdout_rx.recv().await {
-            let (output, detach_requests) = filter.push(&bytes);
-            if !output.is_empty() {
-                append_log(&output);
-                output_hub.broadcast(&output);
-            }
-            for _ in 0..detach_requests {
-                output_hub.detach_controller();
-            }
-        }
-        let tail = filter.finish();
-        if !tail.is_empty() {
-            append_log(&tail);
-            output_hub.broadcast(&tail);
-        }
+                for _ in 0..detaches {
+                    output_hub.detach_controller();
+                }
+            },
+            move |bytes| {
+                if let Err(error) = output_log.append(bytes) {
+                    if !log_warning_emitted {
+                        tracing::warn!(
+                            "lingxi-cli __bg-run: could not persist terminal output log: {error}"
+                        );
+                        log_warning_emitted = true;
+                    }
+                }
+            },
+        )
+        .await;
     });
     let mut input_rx = attach_hub.take_input_rx();
     let mut shutdown = Box::pin(shutdown_signal());
-    let exit_code = loop {
+    let result: Result<i32, String> = loop {
         tokio::select! {
-            code = &mut exit_rx => break code.unwrap_or(-1),
+            code = &mut exit_rx => break Ok(code.unwrap_or(-1)),
             () = &mut shutdown => {
                 let _ = session.signal(platform_pty::ProcessSignal::Terminate);
                 let code = match tokio::time::timeout(
@@ -552,12 +621,14 @@ async fn execute_job(config_home: PathBuf, job: JobSpec) -> Result<(), String> {
                         session.wait().await
                     }
                 };
-                break code;
+                break Ok(code);
             }
             input = recv_attach_input(&mut input_rx), if input_rx.is_some() => {
                 match input {
                     Some(crate::bg_attach::AttachInput::Bytes(bytes)) => {
-                        session.write(bytes).await.map_err(|e| e.to_string())?;
+                        if let Err(error) = session.write(bytes).await {
+                            break Err(error.to_string());
+                        }
                     }
                     Some(crate::bg_attach::AttachInput::Resize { cols, rows })
                         if cols > 0 && rows > 0 => {
@@ -567,13 +638,13 @@ async fn execute_job(config_home: PathBuf, job: JobSpec) -> Result<(), String> {
                             // delivers a real resize and the TUI fully repaints.
                             if requested == pty_size {
                                 let neighbor = neighboring_size(requested);
-                                session
-                                    .resize(neighbor)
-                                    .map_err(|e| format!("could not nudge background PTY: {e}"))?;
+                                if let Err(error) = session.resize(neighbor) {
+                                    break Err(format!("could not nudge background PTY: {error}"));
+                                }
                             }
-                            session
-                                .resize(requested)
-                                .map_err(|e| format!("could not resize background PTY: {e}"))?;
+                            if let Err(error) = session.resize(requested) {
+                                break Err(format!("could not resize background PTY: {error}"));
+                            }
                             pty_size = requested;
                     }
                     Some(crate::bg_attach::AttachInput::Detach)
@@ -585,14 +656,23 @@ async fn execute_job(config_home: PathBuf, job: JobSpec) -> Result<(), String> {
         }
     };
 
-    // Child wait can win before the blocking PTY reader has delivered its tail.
-    if tokio::time::timeout(std::time::Duration::from_secs(2), &mut output_task)
-        .await
-        .is_err()
-    {
-        output_task.abort();
+    if result.is_err() {
+        session.terminate();
     }
-    attach_hub.exit(exit_code);
+
+    // Bound the wait for EOF on a PTY still held by another process. Never
+    // abort a pending queue send or discard a split marker's non-control tail.
+    let drained =
+        match tokio::time::timeout(std::time::Duration::from_secs(2), &mut output_task).await {
+            Ok(done) => done,
+            Err(_) => {
+                let _ = stop_reading.send(());
+                output_task.await
+            }
+        };
+    attach_hub.exit(result.as_ref().copied().unwrap_or(-1));
+    let exit_code = result?;
+    drained.map_err(|e| format!("background PTY output task failed: {e}"))?;
     if exit_code == 0 {
         Ok(())
     } else {
@@ -1062,6 +1142,100 @@ mod tests {
         );
         let narrow = platform_pty::TerminalSize { rows: 1, cols: 1 };
         assert_eq!(neighboring_size(narrow).cols, 2);
+    }
+
+    #[tokio::test]
+    async fn slow_log_does_not_delay_broadcast_or_drop_the_tail() {
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let (stop, stopping) = tokio::sync::oneshot::channel();
+        let (resume, gate) = std::sync::mpsc::channel();
+        let (entered, mut started) = tokio::sync::mpsc::channel(1);
+        let delivered = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let saved = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let display = delivered.clone();
+        let writes = saved.clone();
+        let counter = calls.clone();
+        let task = tokio::spawn(pump_output(
+            rx,
+            stopping,
+            "token",
+            move |bytes, _| display.lock().unwrap().extend_from_slice(bytes),
+            move |bytes| {
+                if counter.fetch_add(1, Ordering::Relaxed) == 0 {
+                    entered.blocking_send(()).unwrap();
+                    gate.recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap();
+                }
+                assert!(bytes.len() <= LOG_BATCH_BYTES);
+                writes.lock().unwrap().extend_from_slice(bytes);
+            },
+        ));
+        // Keep each input one visible chunk. An ESC byte alone would be
+        // retained by the control filter until the following input arrives.
+        tx.send(vec![64]).await.unwrap();
+        started.recv().await.unwrap();
+        for byte in 65..=114 {
+            tx.send(vec![byte]).await.unwrap();
+        }
+        tx.send(vec![0x1b, b']']).await.unwrap();
+        // One in flight, 32 queued, one broadcast waiting for admission.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while delivered.lock().unwrap().len() != LOG_QUEUE_SLOTS + 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(saved.lock().unwrap().is_empty());
+        stop.send(()).unwrap();
+        resume.send(()).unwrap();
+        task.await.unwrap();
+        let mut expected = (64u8..=114).collect::<Vec<_>>();
+        expected.extend_from_slice(&[0x1b, b']']);
+        assert_eq!(*delivered.lock().unwrap(), expected);
+        assert_eq!(*saved.lock().unwrap(), expected);
+        assert!(calls.load(Ordering::Relaxed) < 51);
+    }
+
+    #[tokio::test]
+    async fn output_pump_filters_detach_and_drains_across_rotations() {
+        let home = tempfile::tempdir().unwrap();
+        let relative = PathBuf::from("jobs/face0002/output.log");
+        std::fs::create_dir_all(home.path().join("jobs/face0002")).unwrap();
+        let mut log = RetainedOutputLog::new(home.path().to_owned(), relative.clone());
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let (_stop, stopping) = tokio::sync::oneshot::channel();
+        let marker = tui_core::background_detach::detach_request_sequence("token");
+        tx.send(marker[..5].to_vec()).await.unwrap();
+        tx.send(marker[5..].to_vec()).await.unwrap();
+        let mut expected = Vec::new();
+        for n in 0..5 {
+            let payload = vec![n; LOG_CHUNK_BYTES * 10 + 1];
+            expected.extend_from_slice(&payload);
+            tx.send(payload).await.unwrap();
+        }
+        drop(tx);
+        let mut terminal = Vec::new();
+        let mut requests = 0;
+        pump_output(
+            rx,
+            stopping,
+            "token",
+            |bytes, count| {
+                terminal.extend_from_slice(bytes);
+                requests += count;
+            },
+            move |batch| {
+                log.append_with_limits(batch, 196_608, 98_304).unwrap();
+            },
+        )
+        .await;
+        assert_eq!(requests, 1);
+        assert_eq!(terminal, expected);
+        let persisted = std::fs::read(home.path().join(relative)).unwrap();
+        assert!((98_304..=196_608).contains(&persisted.len()));
+        assert!(expected.ends_with(&persisted));
     }
 
     #[test]

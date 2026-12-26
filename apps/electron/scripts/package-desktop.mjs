@@ -8,7 +8,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   renameSync,
   rmSync,
   statSync,
@@ -19,6 +18,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   APP_NAME,
   BUNDLE_ID,
+  assertPortableBinaryArchitecture,
   binaryArchitectures,
   macBinaryArchitecture,
   bridgeClientFingerprint,
@@ -87,24 +87,7 @@ function assertBinaryArchitecture(path, target, label) {
     }
     return;
   }
-  const bytes = readFileSync(path);
-  if (target.platform === 'linux') {
-    if (bytes.length < 20 || bytes.subarray(0, 4).toString('hex') !== '7f454c46') {
-      throw new Error(`${label} is not an ELF executable`);
-    }
-    const expectedMachine = target.arch === 'arm64' ? 0xb7 : 0x3e;
-    if (bytes.readUInt16LE(18) !== expectedMachine) throw new Error(`${label} is not linux-${target.arch}`);
-    return;
-  }
-  if (bytes.length < 64 || bytes.subarray(0, 2).toString('ascii') !== 'MZ') {
-    throw new Error(`${label} is not a PE executable`);
-  }
-  const peOffset = bytes.readUInt32LE(0x3c);
-  if (peOffset + 6 > bytes.length || bytes.subarray(peOffset, peOffset + 4).toString('ascii') !== 'PE\0\0') {
-    throw new Error(`${label} has an invalid PE header`);
-  }
-  const expectedMachine = target.arch === 'arm64' ? 0xaa64 : 0x8664;
-  if (bytes.readUInt16LE(peOffset + 4) !== expectedMachine) throw new Error(`${label} is not win32-${target.arch}`);
+  assertPortableBinaryArchitecture(path, target, label);
 }
 
 async function createRuntimeAsar(resources, metadata) {

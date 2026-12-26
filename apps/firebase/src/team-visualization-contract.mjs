@@ -85,10 +85,10 @@ export function conversationRef(db, location) {
 
 export const supportsVisualization = kind => ['channel', 'dm', 'bot_dm'].includes(kind);
 
-export async function threadAccess(tx, db, location, uid, { write = false, direct = false } = {}) {
+export async function threadAccess(tx, db, location, uid, { write = false, direct = false, include } = {}) {
   const ref = conversationRef(db, location);
   const team = ref.parent.parent;
-  const [t, c, m] = await tx.getAll(team, ref, team.collection('members').doc(uid));
+  const [t, c, m, ...included] = await tx.getAll(team, ref, team.collection('members').doc(uid), ...(include?.(ref) ?? []));
   const thread = c.data();
   if (t.data()?.state !== 'active' || !thread || (direct ? !supportsVisualization(thread.kind) : thread.kind !== 'channel')
       || (thread.kind === 'dm' && (t.data()?.kind !== 'pair' || ref.id !== PAIR_CONVERSATION_ID))
@@ -96,7 +96,7 @@ export async function threadAccess(tx, db, location, uid, { write = false, direc
   const generation = m.data().generation;
   if (generation !== location.generation) fail(409, 'STALE_MEMBERSHIP');
   if (write && !thread.participants.includes('user:' + uid)) fail(403, 'DATA_ACCESS_REQUIRED');
-  return { ref, team, thread, generation, member: m.data() };
+  return { ref, team, thread, generation, member: m.data(), included };
 }
 
 export async function channelAudience(tx, team, thread) {

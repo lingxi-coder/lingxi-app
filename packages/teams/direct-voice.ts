@@ -1,4 +1,4 @@
-import { CaptureCleanupRequired } from './call-microphone';
+import { CaptureCleanupRequired, waitingForMicrophone } from './call-microphone';
 
 /** Call media and Bot work have independent lifetimes. The only route to a
  * durable task is confirm(). Neither speech detection nor playback owns it. */
@@ -14,11 +14,18 @@ export interface CallState {
   draft: string;
   reply: string;
   issue?: VoiceIssue;
+  playbackProblem?: string;
+  canReplay?: boolean;
 }
 export interface CallMicrophone {
   duplex: boolean;
   mute(value: boolean): void;
   close(): Promise<void>;
+}
+/** Only a locally translated, allowlisted explanation may reach the UI.
+ * Transport errors and provider response bodies use the generic fallback. */
+export class CallPlaybackFailure extends Error {
+  constructor(readonly label: string) { super('PLAYBACK_FAILED'); }
 }
 export interface CallPlayback {
   done: Promise<void>;
@@ -54,6 +61,7 @@ export class DirectVoiceCall {
   private quiet = 0;
   private generation = 0;
   private speaking?: CallPlayback;
+  private replay?: () => CallPlayback;
   private stoppingPlayback?: Promise<void>;
   private task?: CallTask;
   private unwatch?: () => void;
@@ -68,6 +76,9 @@ export class DirectVoiceCall {
 
   constructor(private readonly port: DirectVoicePort, private readonly publish: (state: CallState) => void) {}
   get snapshot() { return this.state; }
+  /** The dialog may leave a cancelled permission prompt to background cleanup.
+   * Nothing that has begun recording or playing can use this exception. */
+  get waitingForPermission() { return waitingForMicrophone(this.lifetime.signal); }
   private update(fields: Partial<CallState>) {
     if (Object.entries(fields).every(([key, value]) => this.state[key as keyof CallState] === value)) return;
     this.state = { ...this.state, ...fields };
@@ -165,7 +176,8 @@ export class DirectVoiceCall {
       || !text || new TextEncoder().encode(text).length > 8192 || text.startsWith('/')) return;
     clearTimeout(this.draftTimer);
     const version = this.suppression;
-    this.update({ draft: '', reply: '', task: 'submitting', phase: 'listening', issue: undefined });
+    this.replay = undefined;
+    this.update({ draft: '', reply: '', task: 'submitting', phase: 'listening', issue: undefined, canReplay: false });
     try {
       const task = await this.port.submit(text, crypto.randomUUID());
       if (!this.live()) return;
@@ -182,7 +194,12 @@ export class DirectVoiceCall {
         this.task = undefined;
         this.unwatch?.(); this.unwatch = undefined;
         this.update({ task: 'idle', reply: reply?.text ?? '', issue: reply ? undefined : 'task' });
-        if (shouldSpeak && reply?.play && this.state.phase === 'listening') void this.play(reply.play);
+        if (shouldSpeak && reply?.play && this.state.phase === 'listening') {
+          if (this.state.playbackProblem) {
+            this.replay = reply.play;
+            this.update({ canReplay: true });
+          } else void this.play(reply.play);
+        }
       });
       if (this.task === task && this.live()) this.unwatch = off;
       else off();
@@ -203,6 +220,13 @@ export class DirectVoiceCall {
     try { await task.cancel(); }
     catch { if (this.task === task && this.live()) this.update({ task: 'unknown', issue: 'stop' }); }
   }
+  async retryPlayback() {
+    if (!this.replay || this.state.phase !== 'listening' || this.state.task !== 'idle' || this.stoppingPlayback) return;
+    const replay = this.replay;
+    this.replay = undefined;
+    this.update({ canReplay: false, playbackProblem: undefined, issue: undefined });
+    await this.play(replay);
+  }
   private async play(start: () => CallPlayback) {
     if (!this.live() || this.speaking || this.stoppingPlayback) return;
     let playback: CallPlayback | undefined;
@@ -215,9 +239,14 @@ export class DirectVoiceCall {
         this.speaking = undefined;
         this.update({ phase: 'listening' });
       }
-    } catch {
+    } catch (error) {
       if (this.live() && !this.stoppingPlayback && this.speaking === playback) {
-        this.update({ issue: 'playback' });
+        if (error instanceof CallPlaybackFailure) {
+          // Preserve the cause through the transition back to microphone input.
+          // Further replies stay text-only until an explicit replay.
+          this.replay = start;
+          this.update({ issue: 'playback', playbackProblem: error.label, canReplay: true });
+        } else this.update({ issue: 'playback' });
         if (playback) await this.interrupt();
       }
     }
@@ -252,17 +281,26 @@ export class DirectVoiceCall {
     clearTimeout(this.leaseTimer); clearTimeout(this.draftTimer); clearTimeout(this.cancelTimer);
     this.unwatch?.(); this.unwatch = undefined; this.task = undefined;
     this.wipe();
-    this.update({ phase: 'stopping', draft: '', reply: '', outputStopping: false, muted: true, issue });
+    this.replay = undefined;
+    this.update({ phase: 'stopping', draft: '', reply: '', outputStopping: false, muted: true, issue, playbackProblem: undefined, canReplay: false });
     const closing = async () => {
       const pending = this.opening;
+      const waiting = this.waitingForPermission;
+      const closeCapture = (async () => {
+        if (pending) await pending.catch(() => {});
+        await this.capture?.close();
+        this.capture = undefined;
+      })();
       const shutdown = Promise.allSettled([
-        this.stopOutput(),
+        this.stopOutput(), closeCapture,
         (async () => {
-          if (pending) await pending.catch(() => {});
-          await this.capture?.close();
-          this.capture = undefined;
+          if (this.released) return;
+          // A pending browser prompt cannot be cancelled. Retain the call's
+          // device grant until the browser's answer has actually been cleaned up.
+          if (waiting) await closeCapture;
+          await this.port.release();
+          this.released = true;
         })(),
-        this.released ? undefined : this.port.release().then(() => { this.released = true; }),
       ]);
       const deadline = setTimeout(() => {
         if (this.state.phase === 'stopping') this.update({ phase: 'unconfirmed', issue: 'stop' });

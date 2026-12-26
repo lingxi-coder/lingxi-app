@@ -802,12 +802,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=("android", "ios", "macos", "windows", "linux"))
     parser.add_argument("--root", type=pathlib.Path)
+    parser.add_argument("--cache-info", action="store_true", help="export the locked mobile archive path and key for Actions")
     parser.add_argument("--ios-platform-only", action="store_true", help="extract required iOS device/simulator slices without unused tvOS slices")
     parser.add_argument("--android-platform-only", action="store_true", help="extract required Android arm64/x86_64 slices without unused 32-bit ABIs")
     parser.add_argument("--resume-staging", type=pathlib.Path, help="verify and finish an interrupted platform-only SDK staging directory")
     args = parser.parse_args()
     lock = load_lock()
     root = _require_runner_temp_root(args.root or _default_root(args.platform))
+    if args.cache_info:
+        if args.platform not in ("android", "ios"):
+            parser.error("--cache-info requires a mobile SDK")
+        artifact = lock["artifacts"][args.platform]
+        if not re.fullmatch(r"[a-zA-Z0-9_.-]+[.]tar[.]xz", artifact["filename"]):
+            raise SetupError("invalid mobile SDK cache filename")
+        archive = root.parent / "downloads" / artifact["filename"]
+        _append_github_file("GITHUB_OUTPUT", f"path={archive}")
+        _append_github_file("GITHUB_OUTPUT", f"key=gstreamer-archive-{args.platform}-{artifact['sha256']}")
+        return
     if args.ios_platform_only and args.platform != "ios":
         parser.error("iOS extraction options require the ios platform")
     if args.android_platform_only and args.platform != "android":

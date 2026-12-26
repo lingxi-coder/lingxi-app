@@ -224,7 +224,7 @@ def _environment(prefix: pathlib.Path, static_plugins: bool = False) -> dict[str
     return environment
 
 
-def _build_sdk(root: pathlib.Path, lock: dict, static_plugins: bool = False) -> pathlib.Path:
+def _build_sdk(root: pathlib.Path, lock: dict, static_plugins: bool = False, *, require_cached: bool = False) -> pathlib.Path:
     identity = build_identity(lock, static_plugins)
     output = root / f"gstreamer-1.28.8-{identity}"
     marker = output / ".lingxi-gstreamer-linux-source-sdk"
@@ -234,6 +234,8 @@ def _build_sdk(root: pathlib.Path, lock: dict, static_plugins: bool = False) -> 
             _validate_prefix(prefix, lock["version"], static_plugins)
             return prefix
         raise SetupError(f"Linux GStreamer source build directory is incomplete or stale: {output}")
+    if require_cached:
+        raise SetupError(f"Restored cache is missing the pinned Linux GStreamer SDK: {output}")
 
     source_archive = download_artifact(lock["artifacts"]["linux-source"], root / "downloads")
     orc_archive = download_artifact(lock["artifacts"]["linux-orc"], root / "downloads")
@@ -287,13 +289,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=pathlib.Path, required=True)
     parser.add_argument("--static-plugins", action="store_true", help="also build and validate static plugin archives for all-features tests")
+    parser.add_argument("--require-cached", action="store_true", help="validate a restored SDK without downloading or building")
     args = parser.parse_args()
     root = _require_runner_temp_root(args.root)
     lock = load_lock()
     if not sys.platform.startswith("linux") or platform.machine() != "x86_64":
         raise SetupError("the pinned Linux SDK build currently targets x86_64 Linux CI")
     root.mkdir(parents=True, exist_ok=True)
-    prefix = _build_sdk(root, lock, args.static_plugins)
+    prefix = _build_sdk(root, lock, args.static_plugins, require_cached=args.require_cached)
     shutil.rmtree(root / "downloads", ignore_errors=True)
     values = _environment(prefix, args.static_plugins)
     # Confirm pkg-config selects the built SDK in this step before exporting it.

@@ -214,17 +214,39 @@ export function triageBots(conversation: Pick<TeamConversation, 'participants' |
   return bots.filter(bot => conversation.participants.includes(`shared_bot:${bot.sharedBotId}`) && maintainsBot(bot, uid, generation) && (!!bot.autoReply || on.includes(bot.sharedBotId)));
 }
 
+export async function findTaskTriage(api: Pick<TeamsApi, 'messages'>, scope: ExecutionScope,
+  request: { sharedBotId: string; conversationId: string }, taskIds: readonly string[], current = () => true) {
+  const ids = [...new Set(taskIds)];
+  const found = new Map<string, TriageLogItem>();
+  for (let i = 0; i < ids.length && current(); i += TRIAGE_LOG_LIMIT) {
+    const batch = ids.slice(i, i + TRIAGE_LOG_LIMIT);
+    try {
+      const page = triagePage(await api.messages<unknown>(executionCommand(scope, 'listTriage', { ...request, taskIds: batch })));
+      for (const item of page.items) {
+        if (item.conversationId === request.conversationId && batch.includes(item.taskId)) found.set(item.taskId, item);
+      }
+    } catch (error) {
+      // Only pre-batch servers reject this validated payload. Never retry a denied read.
+      if (i === 0 && current() && error instanceof Error && error.message === 'INVALID_INPUT') {
+        return findTriage(triageLogRead(api, scope, request), ids, TRIAGE_FIND_PAGES, current);
+      }
+      break;
+    }
+  }
+  return found;
+}
+
 /** How many pages of 50 rows are read to find the verdict of a task before it is given up. */
 export const TRIAGE_FIND_PAGES = 4;
 /**
  * The rows of the log for these tasks, read from the newest verdict down until every task has its row, the log ends, or `pages` pages were read.
  * A task that has no row is not in the answer. A read that fails ends the search with what it has found: the reason of a silence is a courtesy, never an error.
  */
-export async function findTriage(read: TriageLogRead, taskIds: readonly string[], pages = TRIAGE_FIND_PAGES): Promise<Map<string, TriageLogItem>> {
+export async function findTriage(read: TriageLogRead, taskIds: readonly string[], pages = TRIAGE_FIND_PAGES, current = () => true): Promise<Map<string, TriageLogItem>> {
   const found = new Map<string, TriageLogItem>(), missing = new Set(taskIds);
   let cursor: string | undefined;
   try {
-    for (let index = 0; index < pages && missing.size; index++) {
+    for (let index = 0; index < pages && missing.size && current(); index++) {
       const page = await read(cursor, TRIAGE_LOG_LIMIT);
       for (const item of page.items) if (missing.delete(item.taskId)) found.set(item.taskId, item);
       if (page.nextCursor === undefined || page.nextCursor === cursor) break;

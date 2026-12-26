@@ -2,6 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { ApiError, validateCatalog } from './catalog.mjs';
 
 export class CatalogStore {
+  get validatesCatalog() { return true; }
   constructor(db, seed = { schemaVersion: 2, providers: [], models: [] }) { this.db = db; this.seed = validateCatalog(seed); }
   draftRef() { return this.db.doc('catalogV2State/draft'); }
   async payload(id) {
@@ -27,7 +28,9 @@ export class CatalogStore {
     const data = doc.data(); return { revision: data.revision, updatedAt: data.updatedAt, catalog: await this.payload(data.payloadId) };
   }
   async save(catalog, expected, user) {
-    catalog = validateCatalog(catalog);
+    return this.#saveValidated(validateCatalog(catalog), expected, user);
+  }
+  async #saveValidated(catalog, expected, user) {
     const updatedAt = Date.now();
     await this.db.runTransaction(async (tx) => {
       const doc = await tx.get(this.draftRef());
@@ -61,6 +64,6 @@ export class CatalogStore {
   async restore(id, expected, user) {
     const release = await this.db.doc(`catalogV2Releases/${id}`).get();
     if (!release.exists) throw new ApiError(404, 'RELEASE_NOT_FOUND');
-    return this.save(await this.payload(release.data().payloadId), expected, user);
+    return this.#saveValidated(await this.payload(release.data().payloadId), expected, user);
   }
 }

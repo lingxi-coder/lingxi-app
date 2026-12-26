@@ -1,4 +1,5 @@
 import { SharedBotsStore } from './shared-bots.mjs';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { capped, digest, makeKey, millis } from './inbox-model.mjs';
 import { access, admissionRow, channelNotificationAdmission, conversationNotice, captureTiming, owner, prepareInboxRow } from './inbox-store.mjs';
 import { runNotificationTransaction, markNotificationSeen, notificationId, notifications, prepareNotifications, retireNotification,
@@ -28,6 +29,7 @@ export async function taskAllowed(tx, db, acl, task, uid) {
   }
 }
 const failures = new Set(['failed', 'authorization_required', 'needs_reconciliation', 'interrupted']);
+export const bootstrapTaskStates = ['waiting', ...failures];
 export function taskFailureVersion(task) {
   return failures.has(task?.state) ? `${task.state}:${task.epoch ?? 0}:${millis(task.finishedAt ?? task.createdAt)}` : null;
 }
@@ -37,23 +39,24 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
     account = owner(db, uid),
     doc = account.collection('inbox').doc(makeKey(ref));
   const expires = await runNotificationTransaction(db, async tx => {
-    const [acl, beforeDoc] = await Promise.all([access(tx, db, uid, ref), tx.get(doc)]);
+    const reader = batchDocumentReads(tx);
+    const [acl, beforeDoc] = await Promise.all([access(reader, db, uid, ref), reader.get(doc)]);
     if (!acl || acl.generation !== ref.generation) return null;
     const [taskDoc, admission] = await Promise.all([
-      tx.get(acl.root.collection('tasks').doc(taskId)),
-      channelNotificationAdmission(tx, account, doc.id, acl)
+      reader.get(acl.root.collection('tasks').doc(taskId)),
+      channelNotificationAdmission(reader, account, doc.id, acl)
     ]);
     const task = taskDoc.data();
     if (task && (task.conversationId !== acl.thread.id || (admission && task.messageSeq <= admission.baseline))) return null;
     const epoch = admission?.floor ? `${acl.generation}-${admission.floor}` : String(acl.generation);
     const marks = doc.collection('epochs').doc(epoch).collection('inboxTaskMarks');
     const marker = marks.doc(taskId);
-    const [markerDoc, live] = await Promise.all([tx.get(marker), taskAllowed(tx, db, acl, task, uid)]);
+    const [markerDoc, live] = await Promise.all([reader.get(marker), taskAllowed(reader, db, acl, task, uid)]);
     const previous = markerDoc.data();
     const wait =
       // A task that waits for another Bot's reply waits for no person: nothing is asked of anyone.
       live && task.state === 'waiting' && task.deadline > now && task.currentWaitKind !== 'delegation'
-        ? (await tx.get(acl.root.collection('waits').doc(task.currentWaitId))).data()
+        ? (await reader.get(acl.root.collection('waits').doc(task.currentWaitId))).data()
         : null;
     const failureVersion = live ? taskFailureVersion(task) : null;
     let kind;
@@ -88,7 +91,7 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
     delete row.attentionKind;
     if (hasFailure) row.attentionKind = 'failure';
     const mid = wait?.messageId ?? task?.replyId;
-    const m = mid ? (await tx.get(acl.thread.collection('messages').doc(mid))).data() : null;
+    const m = mid ? (await reader.get(acl.thread.collection('messages').doc(mid))).data() : null;
     const cursor = m?.seq ?? task?.messageSeq ?? row.sourceCursor;
     let writeNotice, handled, result;
     const revoked = !live && previous
@@ -96,7 +99,7 @@ export async function projectTask(store, { uid, ref, taskId }, enqueue) {
         taskNotificationEvent(taskId, previous.revision), admission?.floor)))
       : null;
     if (live && ['approval', 'input'].includes(previous?.kind)) {
-      const closedWait = (await tx.get(acl.root.collection('waits').doc(previous.revision))).data();
+      const closedWait = (await reader.get(acl.root.collection('waits').doc(previous.revision))).data();
       if (closedWait && (closedWait.state !== 'pending' || millis(previous.pendingUntil) <= now)) {
         result = { approve: 'approved', deny: 'declined' }[closedWait.decision] ??
           (closedWait.state === 'resolved' ? 'processed' : 'unavailable');

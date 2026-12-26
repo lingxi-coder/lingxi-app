@@ -61,14 +61,16 @@ async function deferFailedCleanup(db, item, now) {
   });
 }
 
-export async function sweepVisualizations(db, bucket, now) {
+export async function sweepVisualizations(db, bucket, now, continueSweep) {
   const query = db.collection(cleanupQueue).where('expiresAt', '<=', now).orderBy('expiresAt').limit(20);
   const failures = [];
-  let cursor;
-  // Bound each run, but allow a full page of failures to make way for other teams.
+  let cursor, capped = false;
+  // Leave headroom before the four-minute scheduler timeout, even on a slow first page.
+  const deadline = Date.now() + 210_000;
   for (let page = 0; page < 2; page++) {
     const due = await (cursor ? query.startAfter(cursor) : query).get();
     for (const item of due.docs) {
+      if (Date.now() >= deadline) { capped = true; break; }
       try {
         const { team, message } = item.data();
         const teamRef = db.collection('teams').doc(team);
@@ -80,9 +82,14 @@ export async function sweepVisualizations(db, bucket, now) {
         catch (retryError) { failures.push(retryError); }
       }
     }
-    if (!failures.length || due.docs.length < 20) break;
+    if (capped || due.docs.length < 20) break;
+    capped = page === 1 || Date.now() >= deadline;
+    if (capped) break;
     cursor = due.docs.at(-1);
   }
+  // Recheck the head, including unfinished viewer pages. A short page or exactly 40
+  // completed jobs should never enqueue empty work.
+  if (capped && continueSweep && !(await query.limit(1).get()).empty) await continueSweep();
   if (failures.length) throw new AggregateError(failures, 'Visualization cleanup failed');
 }
 

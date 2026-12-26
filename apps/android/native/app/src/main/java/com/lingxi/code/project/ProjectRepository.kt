@@ -359,19 +359,22 @@ internal class ProjectRepository(
         val state = load()
         val snapshot = projectId?.let { loadProject(it) }
         val existing = snapshot?.sessions ?: state.globalSessions
+        val cachedById = HashMap<String, ProjectSessionSummary>(existing.size)
+        for (cached in existing) cachedById.putIfAbsent(cached.sessionId, cached)
         val canonical = sessions.map { it.copy(sessionId = canonicalSessionId(it.sessionId),
             transcriptPath = it.transcriptPath?.takeIf(String::isNotBlank)) }
         require(canonical.all { it.sessionId.isNotBlank() }) { "Session catalog contains an empty id" }
-        require(canonical.groupBy { it.sessionId }.values.all { rows -> rows.map { it.mode }.distinct().size == 1 }) {
+        val grouped = canonical.groupBy { it.sessionId }.values
+        require(grouped.all { rows -> rows.map { it.mode }.distinct().size == 1 }) {
             "Session catalog contains conflicting modes"
         }
-        require(canonical.groupBy { it.sessionId }.values.all { rows -> rows.mapNotNull { it.transcriptPath }.distinct().size <= 1 }) {
+        require(grouped.all { rows -> rows.mapNotNull { it.transcriptPath }.distinct().size <= 1 }) {
             "Session catalog contains conflicting transcript identities"
         }
-        val incoming = canonical.groupBy { it.sessionId }.values
+        val incoming = grouped
             .map { rows -> rows.first().copy(transcriptPath = rows.firstNotNullOfOrNull { it.transcriptPath }) }
             .map { row ->
-                val cached = existing.firstOrNull { it.sessionId == row.sessionId }
+                val cached = cachedById[row.sessionId]
                 require(cached == null || cached.mode == row.mode) { "A session's mode cannot change" }
                 require(cached?.transcriptPath == null || row.transcriptPath == null || cached.transcriptPath == row.transcriptPath) {
                     "A session's transcript identity cannot change"

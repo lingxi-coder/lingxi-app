@@ -1,13 +1,13 @@
 import { FileTypeIcon } from './FileTypeIcon';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GitApi, GitBranch, GitCommit, GitConflict, GitDiff, GitFile, GitRequest, GitResult, GitScope, GitStash, GitStatus } from '../../shared/git';
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 import { DesktopIcon } from './DesktopIcon';
-import { EXPLICIT_HIGHLIGHT_MAX_CHARS, highlightCodeForDisplay } from './CodeBlock';
-import { reviewHunks, reviewLines, splitReviewLines, type ReviewLine } from './gitDiff';
+import { EXPLICIT_HIGHLIGHT_MAX_CHARS, highlightCodeForDisplay, useCodeHighlighter } from './CodeBlock';
+import { reviewLanguage, reviewHunks, reviewLayout, reviewWindow, REVIEW_HEADER_HEIGHT, REVIEW_LINE_HEIGHT, type ReviewLine } from './gitDiff';
 
 type Mode = 'working' | 'staged' | 'branch' | 'commit' | 'stash';
 type Page = 'changes' | 'history' | 'stash' | 'commit' | 'sync';
@@ -306,7 +306,7 @@ function Changes({ fixedMode, fixedTarget }: { fixedMode?: Mode; fixedTarget?: s
     <div className="git-file-filter"><input aria-label={tr('desktop_git_56fc0ca26b')} placeholder={tr('desktop_git_b50efe925a')} value={view.filter} onChange={(e) => git.update({ filter: e.target.value })}/><button aria-label={view.tree ? tr('desktop_git_19576ee61a') : tr('desktop_git_0ddbd7920c')} aria-pressed={view.tree} onClick={() => git.update({ tree: !view.tree })}><Icon name="folder" size={17}/></button><button aria-label={tr('desktop_git_1ff31161b0')} aria-pressed={view.split} onClick={() => git.update({ split: !view.split })}>±</button></div>
     <div className="git-files">{groups.map(([label, entries]) => { const files = entries.filter((f) => f.path.toLowerCase().includes(view.filter.toLowerCase())).sort((a, b) => a.path.localeCompare(b.path)); return files.length > 0 && <section key={label}><header><h3>{tr(FILE_GROUP_LABELS[label] ?? label)} <small>{files.length}</small></h3>{(label === 'Staged' || label === 'Changes' || label === 'Untracked') && <button disabled={git.busy} onClick={() => void git.run({ kind: label === 'Staged' ? 'unstage' : 'stage', paths: files.map((f) => f.path), token: status!.token })}>{label === 'Staged' ? tr('desktop_git_2aed2dbe0b') : tr('desktop_git_24f4c8380e')}</button>}</header><DirectoryFiles files={files} tree={view.tree} renderFile={(file) => (<div className={`git-file-row${view.path === file.path ? ' selected' : ''}`}><button className="git-file-select" onClick={() => select(file, label)} title={file.path}><span className="git-file-status">{file.conflict ? '!' : file.untracked ? '?' : label === 'Staged' ? file.index : file.working}</span><FileTypeIcon path={file.path}/><span className="git-file-name">{view.tree ? file.path.split('/').pop() : file.path}{file.oldPath && <small> ← {file.oldPath}</small>}{file.submodule && <small> {tr('desktop_git_d8566c566c')}</small>}</span><small className="git-stats">{file.binary ? tr('desktop_git_9a3a45d015') : <><i>+{file.additions}</i> <b>−{file.deletions}</b></>}</small></button>{!file.conflict && (label === 'Staged' || label === 'Changes' || label === 'Untracked') && <button title={label === 'Staged' ? tr('desktop_git_6ee823fc0f') : tr('desktop_git_ab131c2207')} aria-label={tr(label === 'Staged' ? 'desktop_git_unstage_named' : 'desktop_git_stage_named', file.path)} disabled={git.busy} onClick={() => void git.run({ kind: label === 'Staged' ? 'unstage' : 'stage', paths: [file.path], token: status!.token })}>{label === 'Staged' ? '−' : '+'}</button>}{(label === 'Changes' || label === 'Untracked') && <button title={tr('desktop_git_225bfe3302')} aria-label={tr('desktop_git_78aa270306', file.path)} disabled={git.busy || status?.busy} onClick={() => setDiscard({ file, token: status!.token })}>↶</button>}</div>)}/></section>; })}</div>
     {catalog.length === 0 && <div className="git-empty"><Icon name="file" size={40}/><h3>{mode === 'branch' && !target ? tr('desktop_git_493ff606cd') : tr('desktop_git_72cea34c41')}</h3><p>{tr('desktop_git_1329c11873')}</p></div>}
-    <div ref={scroll} className="git-diff-scroll" onScroll={(e) => { if (scrollReady.current) git.update({ scroll: e.currentTarget.scrollTop }); }}>{diff ? <Diff diff={diff} mode={mode} path={view.path} refreshing={loading}/> : loading && <div className="git-empty">{tr('desktop_git_3944c70495')}</div>}</div>
+    <div ref={scroll} className="git-diff-scroll" onScroll={(e) => { if (scrollReady.current) git.update({ scroll: e.currentTarget.scrollTop }); }}>{diff ? <Diff diff={diff} mode={mode} path={view.path} refreshing={loading} split={view.split} busy={git.busy} statusToken={git.status?.token} run={git.run}/> : loading && <div className="git-empty">{tr('desktop_git_3944c70495')}</div>}</div>
     {discard && <Confirm title={discard.file.untracked ? tr('desktop_git_980764f407') : tr('desktop_git_f9bfa3dc7c')} description={discard.file.untracked ? tr('desktop_git_fffa724a42') : tr('desktop_git_dda244dc93')} paths={[discard.file.path]} onClose={() => setDiscard(undefined)} onConfirm={() => git.run({ kind: 'discard', paths: [discard.file.path], untracked: discard.file.untracked, token: discard.token })}/>}
     {conflict && <Conflict path={conflict} onClose={() => setConflict(undefined)}/>}
   </div>;
@@ -320,36 +320,62 @@ function DirectoryFiles({ files, tree, renderFile }: { files: GitFile[]; tree: b
   };
   return tree ? renderLevel(files, '') : <>{files.map((file) => <div key={file.path}>{renderFile(file)}</div>)}</>;
 }
-function Diff({ diff, mode, path, refreshing }: { diff: GitDiff; mode: Mode; path: string; refreshing: boolean }) {
-  const git = useGit(); const hunks = useMemo(() => reviewHunks(diff.patch), [diff.patch]);
+// A filter edit publishes a new GitContext. Only the file catalog depends on
+// that filter, so pass the preview its own inputs and keep the layout intact.
+const Diff = memo(function Diff({ diff, mode, path, refreshing, split, busy, statusToken, run }: {
+  diff: GitDiff; mode: Mode; path: string; refreshing: boolean; split: boolean;
+  busy: boolean; statusToken?: string; run: GitContextValue['run'];
+}) {
+  useI18n();
+  const hunks = useMemo(() => diff.binary ? [] : reviewHunks(diff.patch), [diff.patch, diff.binary]);
+  const layout = useMemo(() => reviewLayout(hunks, split), [hunks, split]);
+  const ready = useCodeHighlighter(!diff.binary && diff.patch.length <= EXPLICIT_HIGHLIGHT_MAX_CHARS &&
+    hunks.some(hunk => Boolean(reviewLanguage(path || hunk.filePath))), reviewLanguage(path));
+  const list = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState({ offset: 0, height: 640 });
+  useLayoutEffect(() => {
+    const node = list.current;
+    const container = node?.closest<HTMLDivElement>('.git-diff-scroll');
+    if (!container || !node) return;
+    const measure = () => {
+      const offset = container.getBoundingClientRect().top - node.getBoundingClientRect().top;
+      const height = container.clientHeight;
+      setViewport(old => old.offset === offset && old.height === height ? old : { offset, height });
+    };
+    measure();
+    container.addEventListener('scroll', measure, { passive: true });
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    if (node.parentElement) observer.observe(node.parentElement);
+    return () => { observer.disconnect(); container.removeEventListener('scroll', measure); };
+  }, [layout, path, diff.truncated]);
+  const visible = reviewWindow(layout, viewport.offset, viewport.height);
   return <div className="git-diff" aria-label={tr('desktop_git_19a527b311')}>
     <div className="git-diff-title">{path || tr('desktop_git_4203b96f4f')}</div>
     {diff.truncated && <div className="git-message">{tr('desktop_git_0901d78a21')}</div>}
-    {diff.binary ? <div className="git-empty">{tr('desktop_git_81bab591b7')}</div> : hunks.length ? hunks.map((hunk, index) => {
-      const lines = reviewLines(hunk);
-      // Match CodeBlock's size limit so large diffs do not trigger thousands
-      // of small syntax-highlighting passes while the review pane renders.
-      const language = diff.patch.length <= EXPLICIT_HIGHLIGHT_MAX_CHARS ? reviewLanguage(path || hunk.filePath) : undefined;
-      return <section className="git-hunk" key={`${hunk.heading}-${index}`}>
-        <header><code>{hunk.heading}</code>{(mode === 'working' || mode === 'staged') && <button disabled={git.busy || refreshing || diff.token !== git.status?.token || diff.truncated} onClick={() => void git.run({ kind: mode === 'staged' ? 'unstage' : 'stage', patch: hunk.patch, paths: path ? [path] : undefined, token: diff.token })}>{mode === 'staged' ? tr('desktop_git_80ea070d44') : tr('desktop_git_9e82989b98')}</button>}</header>
-        {git.view.split
-          ? <div className="git-split-diff">{splitReviewLines(lines).map(([left, right], i) => <div className="git-split-row" key={i}><DiffCell line={left} side="old" language={language}/><DiffCell line={right} side="next" language={language}/></div>)}</div>
-          : <div>{lines.map((line, i) => <div className={`git-diff-line ${line.kind}`} key={i}><span className="git-line-number">{line.old}</span><span className="git-line-number">{line.next}</span><code>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}<DiffCode text={line.text} language={line.kind === 'note' ? undefined : language}/></code></div>)}</div>}
-      </section>;
-    }) : diff.patch ? <pre className="git-raw-diff">{diff.patch}</pre> : <div className="git-empty">{tr('desktop_git_a1a1f50f2e')}</div>}
+    {diff.binary ? <div className="git-empty">{tr('desktop_git_81bab591b7')}</div> : hunks.length ?
+      <div ref={list} className="git-diff-window" style={{ height: layout.height }}>
+        {visible.map(({ block, index, from, to, header }) => {
+          const { hunk, rows } = block;
+          const language = ready ? reviewLanguage(path || hunk.filePath) : undefined;
+          const top = header ? block.top : block.top + REVIEW_HEADER_HEIGHT + from * REVIEW_LINE_HEIGHT;
+          return <section className="git-hunk" key={index} style={{ top }}>
+            {header && <header style={{ height: REVIEW_HEADER_HEIGHT }}><code>{hunk.heading}</code>
+              {(mode === 'working' || mode === 'staged') && <button disabled={busy || refreshing || diff.token !== statusToken || diff.truncated}
+                onClick={() => void run({ kind: mode === 'staged' ? 'unstage' : 'stage', patch: hunk.patch, paths: path ? [path] : undefined, token: diff.token })}>
+                {mode === 'staged' ? tr('desktop_git_80ea070d44') : tr('desktop_git_9e82989b98')}
+              </button>}</header>}
+            <div className={split ? 'git-split-diff' : undefined}>{rows.slice(from, to).map((line, i) =>
+              Array.isArray(line)
+                ? <div className="git-split-row" key={from + i} style={{ height: REVIEW_LINE_HEIGHT }}><DiffCell line={line[0]} side="old" language={language}/><DiffCell line={line[1]} side="next" language={language}/></div>
+                : <div className={`git-diff-line ${line.kind}`} key={from + i} style={{ height: REVIEW_LINE_HEIGHT }}><span className="git-line-number">{line.old}</span><span className="git-line-number">{line.next}</span><code>{line.kind === 'add' ? '+' : line.kind === 'remove' ? '−' : ' '}<DiffCode text={line.text} language={line.kind === 'note' ? undefined : language}/></code></div>
+            )}</div>
+          </section>;
+        })}
+      </div>
+      : diff.patch ? <pre className="git-raw-diff">{diff.patch}</pre> : <div className="git-empty">{tr('desktop_git_a1a1f50f2e')}</div>}
   </div>;
-}
-const REVIEW_LANGUAGES: Readonly<Record<string, string>> = {
-  bash: 'bash', c: 'c', cc: 'cpp', cjs: 'javascript', cpp: 'cpp', cs: 'csharp', cts: 'typescript', css: 'css', go: 'go', graphql: 'graphql', h: 'c', hpp: 'cpp', htm: 'xml', html: 'xml', java: 'java', js: 'javascript', json: 'json', jsonc: 'json', kt: 'kotlin', kts: 'kotlin', less: 'less', lua: 'lua', md: 'markdown', mjs: 'javascript', mm: 'objectivec', mts: 'typescript', objc: 'objectivec', php: 'php', pl: 'perl', py: 'python', rb: 'ruby', rs: 'rust', sass: 'scss', scala: 'scala', scss: 'scss', sh: 'bash', sql: 'sql', swift: 'swift', ts: 'typescript', tsx: 'typescript', vb: 'vbnet', xml: 'xml', yaml: 'yaml', yml: 'yaml', zsh: 'bash',
-};
-function reviewLanguage(path: string): string | undefined {
-  const name = path.replace(/\\/g, '/').split('/').at(-1)?.replace(/^"|"$/g, '').toLowerCase() ?? '';
-  if (name === 'makefile' || name === 'gnumakefile') return 'makefile';
-  if (name === 'dockerfile') return 'dockerfile';
-  const extension = /\.([^./"]+)"?$/.exec(name)?.[1];
-  const language = extension ? REVIEW_LANGUAGES[extension] : undefined;
-  return language;
-}
+});
 function DiffCode({ text, language }: { text: string; language?: string }) {
   const html = useMemo(() => language ? highlightCodeForDisplay(text, language, true).html : undefined, [language, text]);
   // highlight.js escapes source text while generating its own span markup.
@@ -388,6 +414,6 @@ function MergeControls() {
 }
 function Conflict({ path, onClose }: { path: string; onClose(): void }) {
   const git = useGit(); const [conflict, setConflict] = useState<GitConflict>(); const [content, setContent] = useState(''); const [saved, setSaved] = useState(false); const [side, setSide] = useState<'ours' | 'theirs' | undefined>(); const [savedToken, setSavedToken] = useState('');
-  useEffect(() => { let active = true; void git.read({ kind: 'conflictRead', path }).then((r) => { if (active && r?.conflict) { setConflict(r.conflict); setContent(r.conflict.result); if (r.conflict.binary) setSide('ours'); } }); return () => { active = false; }; }, [path, git.read]);
-  return <Dialog title={tr('desktop_git_94accfee2d', path)} onClose={onClose}>{!conflict ? <p>{tr('desktop_git_437469981f')}</p> : <><p className="git-caption">{tr('desktop_git_0098226f79')}</p>{conflict.binary ? <label>{tr('desktop_git_975f10ccff')}<select aria-label={tr('desktop_git_feee57a417')} value={side} onChange={(e) => { setSide(e.target.value as 'ours' | 'theirs'); setSaved(false); }}><option value="ours">{tr('desktop_git_84b8e9f505')}</option><option value="theirs">{tr('desktop_git_37c2c89293')}</option></select></label> : <><div className="git-conflict-sources">{(['base', 'ours', 'theirs'] as const).map((key) => <details key={key}><summary>{key === 'base' ? tr('desktop_git_7b47361aad') : key === 'ours' ? tr('desktop_git_84b8e9f505') : tr('desktop_git_37c2c89293')}{conflict[`${key}Exists`] === false ? tr('desktop_git_62d5c89ef7') : ''}</summary><pre>{conflict[key]}</pre></details>)}</div><div className="git-actions"><button onClick={() => { setContent(conflict.ours); setSide('ours'); setSaved(false); }}>{tr('desktop_git_a35de96690')}</button><button onClick={() => { setContent(conflict.theirs); setSide('theirs'); setSaved(false); }}>{tr('desktop_git_d6ebdd4d86')}</button><button onClick={() => { setContent(conflict.ours + (conflict.ours.endsWith('\n') ? '' : '\n') + conflict.theirs); setSide(undefined); setSaved(false); }}>{tr('desktop_git_93672212b4')}</button></div><label>{tr('desktop_git_6e7d50e84f')}<textarea className="mono" aria-label={tr('desktop_git_4a14bc19f4')} rows={14} value={content} onChange={(e) => { setContent(e.target.value); setSide(undefined); setSaved(false); }}/></label></>}<footer><button disabled={git.busy || git.status?.busy} onClick={async () => { const result = await git.run({ kind: 'conflictSave', path, ...(side ? { side } : { content }), token: conflict.token }); if (result) { if (result.status) { setConflict({ ...conflict, token: result.status.token }); setSavedToken(result.status.token); setSaved(true); } } }}>{tr('desktop_git_a6fdf772da')}</button><button className="git-primary" disabled={git.busy || git.status?.busy || !saved} onClick={async () => { if (await git.run({ kind: 'conflictResolve', path, token: savedToken })) onClose(); }}>{tr('desktop_git_d6d8eeddd8')}</button></footer>{git.error && <p role="alert">{git.error}</p>}</>}</Dialog>;
+  useEffect(() => { let active = true; void git.read({ kind: 'conflictRead', path }).then((r) => { if (active && r?.conflict) { setConflict(r.conflict); setContent(r.conflict.result); setSide(r.conflict.binary || r.conflict.previewTooLarge ? 'ours' : undefined); } }); return () => { active = false; }; }, [path, git.read]);
+  return <Dialog title={tr('desktop_git_94accfee2d', path)} onClose={onClose}>{!conflict ? <p>{tr('desktop_git_437469981f')}</p> : <><p className="git-caption">{tr('desktop_git_0098226f79')}</p>{conflict.binary || conflict.previewTooLarge ? <label>{conflict.binary ? tr('desktop_git_975f10ccff') : tr('desktop_git_6e7d50e84f')}<select aria-label={conflict.binary ? tr('desktop_git_feee57a417') : tr('desktop_git_4a14bc19f4')} value={side} onChange={(e) => { setSide(e.target.value as 'ours' | 'theirs'); setSaved(false); }}><option value="ours">{tr('desktop_git_84b8e9f505')}{conflict.oursExists === false ? tr('desktop_git_62d5c89ef7') : ''}</option><option value="theirs">{tr('desktop_git_37c2c89293')}{conflict.theirsExists === false ? tr('desktop_git_62d5c89ef7') : ''}</option></select></label> : <><div className="git-conflict-sources">{(['base', 'ours', 'theirs'] as const).map((key) => <details key={key}><summary>{key === 'base' ? tr('desktop_git_7b47361aad') : key === 'ours' ? tr('desktop_git_84b8e9f505') : tr('desktop_git_37c2c89293')}{conflict[`${key}Exists`] === false ? tr('desktop_git_62d5c89ef7') : ''}</summary><pre>{conflict[key]}</pre></details>)}</div><div className="git-actions"><button onClick={() => { setContent(conflict.ours); setSide('ours'); setSaved(false); }}>{tr('desktop_git_a35de96690')}</button><button onClick={() => { setContent(conflict.theirs); setSide('theirs'); setSaved(false); }}>{tr('desktop_git_d6ebdd4d86')}</button><button onClick={() => { setContent(conflict.ours + (conflict.ours.endsWith('\n') ? '' : '\n') + conflict.theirs); setSide(undefined); setSaved(false); }}>{tr('desktop_git_93672212b4')}</button></div><label>{tr('desktop_git_6e7d50e84f')}<textarea className="mono" aria-label={tr('desktop_git_4a14bc19f4')} rows={14} value={content} onChange={(e) => { setContent(e.target.value); setSide(undefined); setSaved(false); }}/></label></>}<footer><button disabled={git.busy || git.status?.busy} onClick={async () => { const result = await git.run({ kind: 'conflictSave', path, ...(side ? { side } : { content }), token: conflict.token }); if (result) { if (result.status) { setConflict({ ...conflict, token: result.status.token }); setSavedToken(result.status.token); setSaved(true); } } }}>{tr('desktop_git_a6fdf772da')}</button><button className="git-primary" disabled={git.busy || git.status?.busy || !saved} onClick={async () => { if (await git.run({ kind: 'conflictResolve', path, token: savedToken })) onClose(); }}>{tr('desktop_git_d6d8eeddd8')}</button></footer>{git.error && <p role="alert">{git.error}</p>}</>}</Dialog>;
 }

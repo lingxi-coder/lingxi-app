@@ -296,7 +296,11 @@ fun ChatScreen(
     // from this builder, so ordering and item keys live in a single testable
     // place (see ChatRenderItem.kt).
     var retainedMessageAnchor by remember(state.session.id) { mutableStateOf<String?>(null) }
-    val renderItems = buildChatRenderItems(state, linkedMessageUuid ?: retainedMessageAnchor)
+    val anchor = linkedMessageUuid ?: retainedMessageAnchor
+    val history = remember(state.historyKey(anchor)) { buildChatHistory(state, anchor) }
+    val renderItems = remember(history, state.streamingMessage, state.shellTools, state.streaming && state.agentRun == null) {
+        history.withTail(state)
+    }
     PrefetchChatThumbnails(renderItems, listState, remoteImageCacheKey, loadRemoteImage)
     val slackPx = with(LocalDensity.current) { TranscriptFollow.BOTTOM_SLACK.roundToPx() }
     // Whether the reader is parked at the tail, measured from the real layout.
@@ -418,8 +422,10 @@ fun ChatScreen(
         }
     }
     val renderedInboxIdentities = if (onInboxVisibleMessages != null) {
-        renderItems.asSequence().filterIsInstance<ChatRenderItem.Message>().filter { it.key in visibleInboxRows }
-            .flatMap { (listOfNotNull(it.message.transcriptUuid) + it.message.transcriptAliases).asSequence() }.toSet()
+        remember(history, visibleInboxRows) {
+            history.rows.asSequence().filterIsInstance<ChatRenderItem.Message>().filter { it.key in visibleInboxRows }
+                .flatMap { (listOfNotNull(it.message.transcriptUuid) + it.message.transcriptAliases).asSequence() }.toSet()
+        }
     } else emptySet()
     val canObserveInbox = onInboxVisibleMessages != null && inboxReadKey != null &&
         inboxLifecycle.isAtLeast(Lifecycle.State.RESUMED) && LocalWindowInfo.current.isWindowFocused && linkedMessageUuid == null
@@ -441,7 +447,7 @@ fun ChatScreen(
     }
     Box(modifier = Modifier.fillMaxSize().background(t.windowBg)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            val isNewChat = renderItems.any { it is ChatRenderItem.Empty }
+            val isNewChat = renderItems.firstOrNull() is ChatRenderItem.Empty
             val currentOnVisualizationFollowup by rememberUpdatedState(onVisualizationFollowup)
             val visualizationContext = remember(visualizationHost, state.session.id, isDark) {
                 VisualizationScreenContext(
@@ -511,7 +517,7 @@ fun ChatScreen(
                 }
                 // The way back for a reader who scrolled up. An empty chat has
                 // nothing to jump to, even when its hero overflows a short screen.
-                if (!followState.followsLatest && !isAtBottom && renderItems.none { it is ChatRenderItem.Empty }) {
+                if (!followState.followsLatest && !isAtBottom && !isNewChat) {
                     JumpToLatestButton(
                         onClick = { rearmTail() },
                         modifier = Modifier
@@ -582,8 +588,9 @@ fun ChatScreen(
             if (!readOnly) Composer(
                 text = draft,
                 historySessionKey = state.session.id,
-                historyMessages = if (state.sessionTransitioning) emptyList() else state.messages
-                    .filter { it.role == com.lingxi.code.model.Role.User }.map { it.text },
+                historyMessages = if (state.sessionTransitioning) emptyList() else remember(state.messages) {
+                    state.messages.filter { it.role == com.lingxi.code.model.Role.User }.map { it.text }
+                },
                 slashCommands = state.slashCommands,
                 commandResult = state.commandResult.takeUnless { state.sessionTransitioning },
                 onDismissCommandResult = onDismissCommandResult,
@@ -898,6 +905,7 @@ private fun MessageList(
                     )
                     is ChatRenderItem.Message, is ChatRenderItem.Streaming -> Column(Modifier.background(if (item.key == linkedRowHighlight) LingXiTheme.palette.accent.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)) {
                         MessageBubble(
+                            streaming = item is ChatRenderItem.Streaming,
                             message = when (item) {
                                 is ChatRenderItem.Message -> item.message
                                 is ChatRenderItem.Streaming -> item.message

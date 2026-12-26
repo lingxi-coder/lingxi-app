@@ -51,7 +51,7 @@ export function LookupCard({ workspace, locale, proof, result, renderAvatar, onD
   </div>;
 }
 
-export function AddFriendDialog({ onClose, ...props }: FriendsViewProps & { onClose(): void }): ReactElement {
+export function AddFriendDialog({ onClose, ...props }: FriendsViewProps & { onClose(): void; onRequestSent(message: string): void }): ReactElement {
   const t = useTeamsText(props.locale);
   return <Dialog className="tw-friend-dialog tw-add-friend-dialog" title={t('friends_add')} closeLabel={t('common_close')} onClose={onClose}>
     <AddFriendView {...props} onOpenChat={onClose} />
@@ -59,7 +59,7 @@ export function AddFriendDialog({ onClose, ...props }: FriendsViewProps & { onCl
 }
 
 /** Live username search, and exact email or link lookup. */
-export function AddFriendView({ workspace, snapshot, locale, renderAvatar, onOpenChat }: FriendsViewProps & { onOpenChat?(): void }): ReactElement {
+export function AddFriendView({ workspace, snapshot, locale, renderAvatar, onOpenChat, onRequestSent }: FriendsViewProps & { onOpenChat?(): void; onRequestSent?(message: string): void }): ReactElement {
   const t = useTeamsText(locale);
   const inDialog = !!onOpenChat;
   const [text, setText] = useState('');
@@ -204,7 +204,7 @@ export function AddFriendView({ workspace, snapshot, locale, renderAvatar, onOpe
           onDone={done => {
             if (selectionRound !== round.current) return;
             edit('');
-            if (done?.done === 'sent') setSent(requestSentTo(done.name, locale));
+            if (done?.done === 'sent') (onRequestSent ?? setSent)(requestSentTo(done.name, locale));
             else onOpenChat?.();
           }} />
       </> : null}

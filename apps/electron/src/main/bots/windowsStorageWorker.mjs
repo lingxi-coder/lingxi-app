@@ -1,4 +1,4 @@
-// One private stdio connection per JS isolate. No file handle or ACL verdict
+// One private stdio connection per storage channel. No file handle or ACL verdict
 // survives a request. Only the native helper makes authorization decisions.
 import { parentPort, workerData } from 'node:worker_threads';
 import { spawn } from 'node:child_process';
@@ -10,7 +10,11 @@ let pending;
 let data = '';
 let failed = false;
 
-function complete(words, value, failure = -1) {
+function complete({ words, id }, value, failure = -1) {
+  if (id !== undefined) {
+    parentPort.postMessage({ id, value, failed: failure === -2 });
+    return;
+  }
   // Publish the length last. Zero means pending, negative means refusal.
   for (let i = 0; i < value.length; ++i) words[i + 1] = value.charCodeAt(i);
   Atomics.store(words, 0, value.length || failure);
@@ -36,15 +40,16 @@ child.stdout.on('data', chunk => {
   if (!data.includes('\n')) return;
   const reply = data.slice(0, -1);
   if (!data.endsWith('\n') || !/^(?:DENIED|[0-9]{1,10}:[0-9]{1,20})$/.test(reply)) return stop();
-  const words = pending;
+  const request = pending;
   pending = undefined;
   data = '';
-  complete(words, reply === 'DENIED' ? '' : reply);
+  complete(request, reply === 'DENIED' ? '' : reply);
 });
 
-parentPort.on('message', ({ kind, path, words }) => {
-  if (failed || pending) return complete(words, '', -2);
-  pending = words;
+parentPort.on('message', request => {
+  if (failed || pending) return complete(request, '', -2);
+  pending = request;
+  const { kind, path } = request;
   child.stdin.write(JSON.stringify([kind, path]) + '\n');
 });
 parentPort.on('close', stop);

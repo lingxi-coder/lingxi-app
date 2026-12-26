@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { makeKey } from './inbox-keys.mjs';
 import { z } from 'zod';
-import { PAIR_CONVERSATION_ID } from './team-conversations.mjs';
+import { PAIR_CONVERSATION_ID } from './team-paths.mjs';
 import { messageMentionRecipients } from './team-mentions.mjs';
 export const DAY = 86400000;
 export const inboxRecoveryDelayMs = 10 * 60_000;
@@ -179,22 +179,17 @@ export const command = z.discriminatedUnion('action', [
     })
     .strict()
 ]);
-export const digest = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+export { digest, makeKey, shard, splitKey } from './inbox-keys.mjs';
 export const millis = v => v?.toMillis?.() ?? v?.getTime?.() ?? Number(v ?? 0);
 export const inboxMembershipStart = (kind, member) =>
   kind === 'service' ? (member.enteredAt ?? member.joinedAt) : member.joinedAt;
-export function splitKey(key) {
-  const [kind, sourceId, conversationId] = key.split(':');
-  return { kind, sourceId, conversationId };
-}
-export const makeKey = r => [r.kind, r.sourceId, r.conversationId].join(':');
 export const capped = n => Math.min(100, Math.max(0, n));
 export const attention = r => !!r && (!!r.attentionKind || r.mentionCount > 0 || r.pendingActionCount > 0);
 export const unread = r => !!r && (r.manualUnread || r.unreadCount > 0);
 export const badge = r => Boolean(r && !r.archived && (unread(r) || attention(r)));
+export const inboxCategory = category => category === 'messages' ? 'friend' : category;
 export const isPrivateChatRow = row => row?.category === 'friend' && row.ref?.kind === 'team' &&
   row.ref.conversationId === PAIR_CONVERSATION_ID && (row.conversationKind === undefined || row.conversationKind === 'dm');
-export const shard = key => String(parseInt(digest(key).slice(0, 2), 16) % 16);
 export const deny = (status, code) => {
   throw Object.assign(new Error(code), { status, code });
 };

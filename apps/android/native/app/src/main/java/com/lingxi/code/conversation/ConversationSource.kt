@@ -121,6 +121,7 @@ interface ConversationSource {
 
     /** Account metadata and commands share the engine that owns inference credentials. */
     val supportsProviderAccountOAuth: Boolean get() = true
+    suspend fun readAccountLimits(scope: String, id: String, generation: Long): String? = null
     suspend fun providerAccountsSnapshot(): String = error("engine unavailable")
     suspend fun providerAccountCommand(requestJson: String, credential: String?): String = error("engine unavailable")
 

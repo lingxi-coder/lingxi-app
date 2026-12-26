@@ -40,12 +40,41 @@ class AppSourcePackageTest {
         assertThrows(IllegalArgumentException::class.java) { runBlocking { unpackAppSource(zip(files), temp.newFolder(), incorrect) } }
         assertThrows(IllegalArgumentException::class.java) { runBlocking { unpackAppSource(zip(mapOf("lingxi-app.json" to "{}")), temp.newFolder(), inventory(files)) } }
     }
-    @Test fun `local source import derives a bounded inventory without market claims`() = runBlocking {
+    @Test fun `local source import inflates each file once without market claims`() = runBlocking {
         val files = mapOf("lingxi-app.json" to "{}", "dist/index.html" to "local only")
         val out = temp.newFolder()
-        unpackLocalAppSource(zip(files), out)
+        val opens = mutableListOf<String>()
+        unpackLocalAppSource(zip(files), out) { archive, entry ->
+            opens.add(entry.name)
+            archive.getInputStream(entry)
+        }
+        assertEquals(files.keys.toList(), opens)
         assertEquals("local only", File(out, "dist/index.html").readText())
         assertFalse(File(out, "dist/index.html").canExecute())
+    }
+    @Test fun `bad directories are rejected before opening payloads`() {
+        val manifest = "lingxi-app.json" to "{}"
+        for (files in listOf(mapOf("index.html" to "x"), mapOf(manifest, "a" to "x", "A" to "y"),
+            mapOf(manifest, "../escape" to "x"), mapOf(manifest) + (1..2000).associate { "f$it" to "" })) {
+            val out = temp.newFolder()
+            assertThrows(IllegalArgumentException::class.java) { runBlocking {
+                unpackLocalAppSource(zip(files), out) { _, _ -> error("unexpected inflate") }
+            } }
+            assertTrue(out.listFiles()!!.isEmpty())
+        }
+    }
+    @Test fun `corrupt oversized and cancelled payloads never pass local verification`() {
+        val archive = zip(mapOf("lingxi-app.json" to "{}", "after.txt" to "x"))
+        for (payload in listOf("[]", "{}x", "{")) {
+            val out = temp.newFolder()
+            assertThrows(IllegalArgumentException::class.java) { runBlocking {
+                unpackLocalAppSource(archive, out) { _, _ -> payload.byteInputStream() }
+            } }
+            assertFalse(File(out, "after.txt").exists())
+        }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) { runBlocking {
+            unpackLocalAppSource(archive, temp.newFolder()) { _, _ -> throw kotlinx.coroutines.CancellationException() }
+        } }
     }
     @Test fun `local source imports reject ambiguous names and missing manifests`() {
         assertThrows(IllegalArgumentException::class.java) { runBlocking {

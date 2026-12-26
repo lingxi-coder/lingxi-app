@@ -1,10 +1,7 @@
 package com.lingxi.code.remote
 
 import android.app.Activity
-import android.graphics.BitmapFactory
 import android.widget.Toast
-import androidx.compose.ui.graphics.asImageBitmap
-import java.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,7 +72,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
@@ -117,6 +115,29 @@ class RemoteChat internal constructor(
 
     internal fun updateDraft(value: String) { savedDraft = value }
 
+    internal var restoring by mutableStateOf(false)
+        private set
+
+    internal suspend fun restoreFailure(
+        failure: com.lingxi.code.conversation.ExternalSendFailure,
+        decode: suspend (List<ImageRefDto>) -> List<ComposerAttachment> = ::restoreRemoteImages,
+    ) {
+        fun current() = !needsReattach && chat.externalSendFailures.value.firstOrNull() === failure &&
+            savedDraft.isEmpty() && attachments.isEmpty()
+        if (restoring || !current()) return
+        restoring = true
+        try {
+            val restored = decode(failure.images)
+            currentCoroutineContext().ensureActive()
+            if (!current()) return
+            updateDraft(failure.text)
+            attachments.addAll(restored)
+            chat.acknowledgeExternalSendFailure(failure)
+        } finally {
+            restoring = false
+        }
+    }
+
     /** Stops following (the feed collection ends with the view model) and drops the state. */
     internal fun release() = store.clear()
 }
@@ -150,26 +171,27 @@ class RemoteSessionHolder : ViewModel() {
                 },
             )[ChatViewModel::class.java]
             RemoteChat(source, chat, store).also(onCreated)
-        }
+        }.also { it.source.setPageVisible(true) }
     }
 
     fun release(key: String) {
         val remote = open[key] ?: return
         remote.needsReattach = true
         releasing.remove(key)?.cancel()
-        // A submitted write and a failed or unsent draft belong to this owner
-        // even after the screen disappears. Reopening cancels this cleanup.
-        if (remote.savedDraft.isNotEmpty() || remote.attachments.isNotEmpty()) return
+        remote.source.setPageVisible(false)
         val cleanup = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            combine(remote.chat.externalSendInFlight, remote.chat.externalSendFailures) { count, failed ->
-                count == 0 && failed.isEmpty()
-            }.first { it }
+            runCatching { remote.source.setForeground(false) }
+            remote.chat.externalSendInFlight.first { it == 0 }
             remote.drainVoice()
-            if (open[key] === remote) {
+            if (open[key] !== remote || releasing[key] !== coroutineContext[Job]) return@launch
+            releasing.remove(key)
+            if (remote.savedDraft.isNotEmpty() || remote.attachments.isNotEmpty() ||
+                remote.chat.externalSendFailures.value.isNotEmpty()) {
+                remote.source.pauseFollowing()
+            } else {
                 open.remove(key)
                 remote.release()
             }
-            releasing.remove(key)
         }
         releasing[key] = cleanup
         cleanup.start()
@@ -263,7 +285,6 @@ internal fun RemoteSessionScreen(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
-            scope.launch { runCatching { remote.source.setForeground(false) } }
         }
     }
 
@@ -300,7 +321,9 @@ internal fun RemoteSessionScreen(
             remote.source.prepareForReattach()
             chat.beginExternalLoading(SessionRef(sessionId, title ?: sessionId))
             try {
-                manager.reattachSession(hostId, sessionId, ownerUid)
+                // Starting a new collector already connects and attaches. A fast
+                // reopen while a send is draining still has its previous collector.
+                if (!remote.source.resumeFollowing()) manager.reattachSession(hostId, sessionId, ownerUid)
                 remote.needsReattach = false
                 reattaching = false
             } catch (cancelled: CancellationException) {
@@ -479,22 +502,13 @@ internal fun RemoteSessionScreen(
                 onRemoveAttachmentAt = { if (it in attachments.indices) attachments.removeAt(it) },
                 onRemoveAttachment = { attachments.clear() },
                 hasUnsentDraft = failedSends.isNotEmpty(),
-                canRestoreUnsentDraft = draft.isEmpty() && attachments.isEmpty(),
+                canRestoreUnsentDraft = !remote.restoring && draft.isEmpty() && attachments.isEmpty(),
                 onRestoreUnsentDraft = {
-                    val failed = failedSends.firstOrNull()
-                    if (failed != null && remote.savedDraft.isEmpty() && attachments.isEmpty()) {
-                        val restored = runCatching {
-                            failed.images.map { image ->
-                                val bytes = Base64.getDecoder().decode(image.base64)
-                                val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-                                ComposerAttachment(bitmap.asImageBitmap(), bitmap.width, bitmap.height, image.mediaType, image.base64)
-                            }
-                        }.getOrNull()
-                        if (restored == null) chat.reportHostError(rejected)
-                        else {
-                            remote.updateDraft(failed.text)
-                            attachments.addAll(restored)
-                            chat.acknowledgeExternalSendFailure(failed)
+                    failedSends.firstOrNull()?.let { failed ->
+                        scope.launch {
+                            try { remote.restoreFailure(failed) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { chat.reportHostError(rejected) }
                         }
                     }
                 },

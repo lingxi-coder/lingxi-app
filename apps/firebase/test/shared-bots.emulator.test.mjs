@@ -3466,3 +3466,32 @@ test('legacy deployment must activate before v2, including mixed heartbeat batch
   for(const bot of bots)assert.equal(bot.ready,hints.find(h=>h.id===bot.sharedBotId).health==='ready');
   assert.equal(bots.filter(b=>b.ready).length,1);
 });
+
+test('directory: listing and named refresh omit grant documents while authorized detail keeps the persona', options, async t => {
+  const sharedBotId = 'sharedbot_01', bot = db.doc('teams/' + teamId + '/sharedBots/' + sharedBotId);
+  const grants = (await bot.get()).get('grants');
+  await bot.update({ grants: [...grants, { kind: 'file', large: 'x'.repeat(128 * 1024) }] });
+  const projections = [], run = db.runTransaction.bind(db);
+  t.mock.method(db, 'runTransaction', (callback, opts) => run(tx => {
+    for (const method of ['get', 'getAll']) {
+      const read = tx[method].bind(tx);
+      tx[method] = async (...args) => {
+        const result = await read(...args);
+        for (const doc of Array.isArray(result) ? result : result.docs ?? [result])
+          if (doc.ref?.path === bot.path) projections.push(doc.get('grants') !== undefined);
+        return result;
+      };
+    }
+    return callback(tx);
+  }, opts));
+  for (const actor of [owner, member]) {
+    const [listed] = (await execute('listSharedBots', {}, actor)).bots;
+    const [named] = (await execute('listSharedBots', { sharedBotIds: [sharedBotId] }, actor)).bots;
+    const [detail] = (await execute('listSharedBots', { sharedBotId }, actor)).bots;
+    const { persona, ...publicFields } = detail;
+    assert.equal(!!persona, actor === owner);
+    assert.deepEqual(listed, publicFields);
+    assert.deepEqual(named, publicFields);
+  }
+  assert.deepEqual(projections, [false, false, true, false, false, true]);
+});

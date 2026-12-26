@@ -1,6 +1,88 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import CryptoKit
+import Foundation
+
+/// A ShareLink keeps its current file pinned for the lifetime of the view.
+final class RemoteFileExport: Sendable {
+    let url: URL
+    private let cache: RemoteExportCache
+
+    fileprivate init(url: URL, cache: RemoteExportCache) {
+        self.url = url
+        self.cache = cache
+    }
+
+    deinit {
+        let cache = cache, url = url
+        Task { await cache.release(url) }
+    }
+}
+
+/// Only verified files moved here are candidates. Uploads, resumable downloads
+/// and their Rust sidecars live outside this directory and are never scanned.
+actor RemoteExportCache {
+    static let shared = RemoteExportCache(
+        root: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RemoteFiles/Exports", isDirectory: true)
+    )
+    private let root: URL
+    private let manager = FileManager.default
+    // FileManager can enumerate /var paths as /private/var. Pin the unique folder ID.
+    private var active = Set<String>()
+
+    init(root: URL) { self.root = root }
+
+    func publish(_ staged: URL) throws -> RemoteFileExport {
+        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = folder.appendingPathComponent(staged.lastPathComponent)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            try manager.moveItem(at: staged, to: url)
+        } catch {
+            try? manager.removeItem(at: folder)
+            throw error
+        }
+        active.insert(folder.lastPathComponent)
+        prune()
+        return RemoteFileExport(url: url, cache: self)
+    }
+
+    fileprivate func release(_ url: URL) {
+        // Allow an external share extension time to finish reading the URL.
+        try? manager.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        active.remove(url.deletingLastPathComponent().lastPathComponent)
+    }
+
+    func prune(now: Date = Date(), budget: Int = 512 * 1024 * 1024) {
+        let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
+        guard let folders = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isSymbolicLinkKey]) else { return }
+        var copies: [(url: URL, date: Date, bytes: Int)] = []
+        var total = 0
+        for folder in folders {
+            guard UUID(uuidString: folder.lastPathComponent) != nil,
+                  (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+                  let files = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys)),
+                  files.count == 1, let url = files.first,
+                  let info = try? url.resourceValues(forKeys: keys), info.isRegularFile == true, info.isSymbolicLink == false,
+                  let bytes = info.fileSize, let date = info.contentModificationDate else { continue }
+            total += bytes
+            if !active.contains(folder.lastPathComponent) { copies.append((url, date, bytes)) }
+        }
+        var count = copies.count + active.count
+        for copy in copies.sorted(by: { $0.date < $1.date }) {
+            let age = now.timeIntervalSince(copy.date)
+            guard age >= 3600, age >= 7 * 86400 || total > budget || count > 128 else { break }
+            do {
+                try manager.removeItem(at: copy.url)
+                // rmdir only removes empty directories, never new contents.
+                _ = rmdir(copy.url.deletingLastPathComponent().path)
+                total -= copy.bytes
+                count -= 1
+            } catch { continue }
+        }
+    }
+}
 
 #if canImport(harness_runtimeFFI)
 /// Original-file transfers have a separate picker from camera/image compression.
@@ -22,7 +104,7 @@ struct RemoteFilesView: View {
     @State private var transferID: String?
     @State private var total: UInt64 = 0
     @State private var committed: UInt64 = 0
-    @State private var exported: URL?
+    @State private var exported: RemoteFileExport?
     @State private var operation: Task<Void, Never>?
 
     var body: some View {
@@ -47,7 +129,7 @@ struct RemoteFilesView: View {
                         Button("remote_file_download") { download(file) }.disabled(!enabled || busy)
                     }.font(.caption)
                 }
-                if let exported { ShareLink(item: exported) { Label("remote_file_export", systemImage: "square.and.arrow.up") } }
+                if let exported { ShareLink(item: exported.url) { Label("remote_file_export", systemImage: "square.and.arrow.up") } }
                 if !enabled { Text("remote_file_requires_webrtc").font(.caption).foregroundStyle(.secondary) }
             }.padding(.top, 8)
         } label: { Label("remote_files", systemImage: "doc") }
@@ -154,13 +236,16 @@ struct RemoteFilesView: View {
             status = String(localized: "remote_file_downloading")
             defer { busy = false; transferID = nil; manager.finishSessionRequest() }
             do {
-                guard file.name == (file.name as NSString).lastPathComponent, file.name != ".", file.name != ".." else { throw CocoaError(.fileReadInvalidFileName) }
+                guard file.transferId.utf8.count == 32, file.transferId.allSatisfy({ $0.isHexDigit }),
+                      !file.name.isEmpty, file.name == (file.name as NSString).lastPathComponent, file.name != ".", file.name != ".." else { throw CocoaError(.fileReadInvalidFileName) }
                 let directory = try cacheRoot().appendingPathComponent(file.transferId, isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let path = directory.appendingPathComponent(file.name)
                 _ = try await active.downloadFile(file: file, path: path.path)
                 _ = try client()
-                exported = path
+                let item = try await RemoteExportCache.shared.publish(path)
+                _ = try client()
+                exported = item
             } catch { problem = error.localizedDescription }
         }
     }

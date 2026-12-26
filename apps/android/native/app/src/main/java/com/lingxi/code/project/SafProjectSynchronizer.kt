@@ -18,7 +18,9 @@ import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.NoSuchFileException
+import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -104,6 +106,26 @@ internal fun decideProjectSyncAction(
     }
 }
 
+/** A confirmation authorizes only the exact versions shown by the dialog. */
+internal fun reviewedSyncAction(
+    direction: ProjectSyncDirection,
+    resolution: ConflictResolution?,
+    reviewed: ProjectSyncConflict?,
+    current: ProjectSyncConflict,
+): ProjectSyncAction {
+    val confirmed = resolution != null && current == reviewed
+    val action = decideProjectSyncAction(
+        direction, resolution.takeIf { confirmed }, current.baselineSha256,
+        current.externalSha256, current.internalSha256,
+    )
+    if (resolution == null || confirmed) return action
+    if (reviewed != null && current.externalSha256 != current.internalSha256) return ProjectSyncAction.Conflict
+    // Choosing a side is not a request to sync other, one-sided changes in that direction.
+    return if (action == ProjectSyncAction.CopyInternal || action == ProjectSyncAction.CopyExternal) {
+        ProjectSyncAction.Skip
+    } else action
+}
+
 internal fun persistedPermissionAllows(
     direction: ProjectSyncDirection,
     read: Boolean,
@@ -125,70 +147,111 @@ private fun syncArtifactOriginalName(name: String, marker: String): String? {
     val originalName = name.substring(0, markerIndex)
     val transactionId = name.substring(markerIndex + marker.length)
     if (!isSafeSegment(originalName)) return null
+    // UUID.fromString alone accepts abbreviated components on some runtimes.
+    if (transactionId.length != 36) return null
     return originalName.takeIf {
-        runCatching { UUID.fromString(transactionId) }.isSuccess
+        runCatching { UUID.fromString(transactionId).toString() }.getOrNull() == transactionId
     }
 }
 
-internal interface SafDocumentBackend {
-    fun createDocument(parentUri: Uri, mimeType: String, displayName: String): Uri
-    fun openInput(uri: Uri): InputStream
-    fun openOutput(uri: Uri): OutputStream
-    fun renameDocument(uri: Uri, displayName: String): Uri
-    fun deleteDocument(uri: Uri)
+internal class SyncTargetChanged(val observedHash: String? = null) : Exception("Sync target changed")
+
+internal interface SafDocumentBackend<U : Any> {
+    /** Return the unique, exact file name, refusing ambiguous or directory matches. */
+    fun findDocument(parentUri: U, displayName: String): U?
+    fun createDocument(parentUri: U, mimeType: String, displayName: String): U
+    fun openInput(uri: U): InputStream
+    fun openOutput(uri: U): OutputStream
+    fun renameDocument(uri: U, displayName: String): U
+    fun deleteDocument(uri: U)
 }
 
 /**
  * Write and verify a sibling document before swapping it into place. Providers
  * that cannot rename documents fail closed; the existing user document remains
- * available and a later sync can clean up transaction artifacts.
+ * available. Only this operation has the document IDs that authorize cleanup.
+ * A later scan cannot infer ownership from names in a shared directory.
  */
-internal suspend fun commitExternalDocument(
-    backend: SafDocumentBackend,
-    parentUri: Uri,
-    targetUri: Uri?,
+internal suspend fun <U : Any> commitExternalDocument(
+    backend: SafDocumentBackend<U>,
+    parentUri: U,
+    targetUri: U?,
     displayName: String,
     mimeType: String,
     expectedSha256: String,
+    expectedTargetSha256: String?,
     source: () -> InputStream,
 ) {
-    val tempName = "$displayName$SYNC_TEMP_MARKER${UUID.randomUUID()}"
-    val backupName = "$displayName$SYNC_BACKUP_MARKER${UUID.randomUUID()}"
-    var tempUri: Uri? = backend.createDocument(parentUri, mimeType, tempName)
-    var backupUri: Uri? = null
-    var committed = false
+    require((targetUri == null) == (expectedTargetSha256 == null))
+    val transactionId = UUID.randomUUID()
+    val tempName = "$displayName$SYNC_TEMP_MARKER$transactionId"
+    val backupName = "$displayName$SYNC_BACKUP_MARKER$transactionId"
+    if (backend.findDocument(parentUri, tempName) != null) throw SyncTargetChanged()
+    val temp = backend.createDocument(parentUri, mimeType, tempName)
+    var backup: U? = null
+    var installed = false
+
+    fun requireName(name: String, expected: U?) {
+        if (backend.findDocument(parentUri, name) != expected) throw SyncTargetChanged()
+    }
+    suspend fun verifyBackup(uri: U) {
+        requireName(backupName, uri)
+        val hash = backend.openInput(uri).use { sha256(it) }.sha256
+        if (hash != expectedTargetSha256) throw SyncTargetChanged(hash)
+    }
     try {
-        source().use { input ->
-            backend.openOutput(checkNotNull(tempUri)).use { output ->
-                copyCancellable(input, output)
-            }
-        }
-        val verified = backend.openInput(checkNotNull(tempUri)).use { sha256(it) }
+        requireName(tempName, temp)
+        source().use { input -> backend.openOutput(temp).use { copyCancellable(input, it) } }
+        val verified = backend.openInput(temp).use { sha256(it) }
         check(verified.sha256 == expectedSha256) {
             "external provider changed data while writing $displayName"
         }
-
-        if (targetUri != null) {
-            backupUri = backend.renameDocument(targetUri, backupName)
-        }
-        try {
-            backend.renameDocument(checkNotNull(tempUri), displayName)
-            tempUri = null
-            committed = true
-        } catch (commitError: Throwable) {
-            backupUri?.let { backup ->
-                runCatching { backend.renameDocument(backup, displayName) }
-                    .onSuccess { backupUri = null }
+        currentCoroutineContext().ensureActive()
+        requireName(displayName, targetUri)
+        if (targetUri == null) {
+            // SAF has no conditional rename. Ask for a fresh document rather than
+            // allowing rename to replace a name acquired by a concurrent writer.
+            val created = backend.createDocument(parentUri, mimeType, displayName)
+            requireName(displayName, created)
+            if (backend.openInput(created).use { it.read() != -1 }) throw SyncTargetChanged()
+            backend.openInput(temp).use { input ->
+                backend.openOutput(created).use { output -> copyCancellable(input, output) }
             }
-            throw commitError
+            requireName(displayName, created)
+            val hash = backend.openInput(created).use { sha256(it) }.sha256
+            if (hash != expectedSha256) throw SyncTargetChanged(hash)
+            // The finally block removes only our verified staging name. An
+            // interrupted destination remains available for conflict review.
+            return
         }
-        backupUri?.let(backend::deleteDocument)
-        backupUri = null
+        // The provider may change the document ID during rename. Verify what actually moved.
+        requireName(backupName, null)
+        requireName(displayName, targetUri)
+        backup = backend.renameDocument(targetUri, backupName)
+        verifyBackup(backup)
+        requireName(tempName, temp)
+        requireName(displayName, null)
+        val result = backend.renameDocument(temp, displayName)
+        requireName(displayName, result)
+        installed = true
+        // An open writer can still modify the old document during the final rename.
+        verifyBackup(backup)
+        requireName(displayName, result)
+        requireName(backupName, backup)
+        backend.deleteDocument(backup)
     } finally {
-        tempUri?.let { runCatching { backend.deleteDocument(it) } }
-        if (!committed) {
-            backupUri?.let { backup ->
-                runCatching { backend.renameDocument(backup, displayName) }
+        if (!installed) {
+            // Never overwrite a newer occupant to roll back. Uncertain backups survive recovery.
+            backup?.let { old ->
+                runCatching {
+                    requireName(backupName, old)
+                    requireName(displayName, null)
+                    backend.renameDocument(old, displayName)
+                }
+            }
+            runCatching {
+                requireName(tempName, temp)
+                backend.deleteDocument(temp)
             }
         }
     }
@@ -200,8 +263,9 @@ internal class SafProjectSynchronizer(
     private val configDirName: String,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private val resolver: ContentResolver = context.applicationContext.contentResolver
-    private val documentBackend: SafDocumentBackend = ContentResolverSafDocumentBackend(resolver)
+    private val appContext = context.applicationContext
+    private val resolver: ContentResolver = appContext.contentResolver
+    private val documentBackend: SafDocumentBackend<Uri> = ContentResolverSafDocumentBackend(resolver)
 
     suspend fun importInitial(projectId: String): ProjectSyncResult =
         synchronize(projectId, ProjectSyncDirection.ExternalToInternal, resolution = null)
@@ -215,6 +279,7 @@ internal class SafProjectSynchronizer(
     suspend fun resolve(
         projectId: String,
         resolution: ConflictResolution,
+        reviewed: List<ProjectSyncConflict>,
     ): ProjectSyncResult = synchronize(
         projectId = projectId,
         direction = when (resolution) {
@@ -222,13 +287,16 @@ internal class SafProjectSynchronizer(
             ConflictResolution.KeepExternal -> ProjectSyncDirection.ExternalToInternal
         },
         resolution = resolution,
+        reviewed = reviewed,
     )
 
     private suspend fun synchronize(
         projectId: String,
         direction: ProjectSyncDirection,
         resolution: ConflictResolution?,
+        reviewed: List<ProjectSyncConflict> = emptyList(),
     ): ProjectSyncResult = withContext(Dispatchers.IO) {
+        val confirmations = reviewed.filter { it.projectId == projectId }.associateBy { it.relativePath }
         val snapshot = repository.project(projectId)
         require(snapshot.record.storageKind == ProjectStorageKind.SafMirror) {
             "internal projects do not have an external directory"
@@ -244,12 +312,18 @@ internal class SafProjectSynchronizer(
 
         repository.updateProject(snapshot.record.copy(syncState = ProjectSyncState.Syncing))
         try {
-            if (direction == ProjectSyncDirection.InternalToExternal) {
-                recoverExternalTransactions(treeUri)
-            }
-            val external = scanExternal(treeUri)
+            val scan = scanExternal(treeUri)
+            val external = scan.files
             val internal = scanInternal(snapshot.sourceWorkspace.hostDirectory)
             val baseline = repository.readBaseline(projectId)
+            if (direction == ProjectSyncDirection.InternalToExternal) {
+                // Do not silently recreate a missing original over an interrupted swap.
+                scan.missingOriginal(internal.keys, baseline.files.keys)?.let { backup ->
+                    error(com.lingxi.code.theme.LocaleWrapper.getString(
+                        appContext, com.lingxi.code.R.string.project_sync_review_backup, backup,
+                    ))
+                }
+            }
             val conflicts = mutableListOf<ProjectSyncConflict>()
             val nextBaseline = baseline.files.toMutableMap()
             var copied = 0
@@ -261,46 +335,33 @@ internal class SafProjectSynchronizer(
                 val externalFile = external[path]
                 val internalFile = internal[path]
                 val baseHash = baseline.files[path]?.sha256
-                val action = decideProjectSyncAction(
-                    direction = direction,
-                    resolution = resolution,
-                    baselineSha256 = baseHash,
-                    externalSha256 = externalFile?.sha256,
-                    internalSha256 = internalFile?.sha256,
-                )
-                when (action) {
+                val version = ProjectSyncConflict(projectId, path, internalFile?.sha256, externalFile?.sha256, baseHash)
+                when (val action = reviewedSyncAction(direction, resolution, confirmations[path], version)) {
                     ProjectSyncAction.Conflict -> {
-                        conflicts += ProjectSyncConflict(
-                            projectId = projectId,
-                            relativePath = path,
-                            internalSha256 = checkNotNull(internalFile).sha256,
-                            externalSha256 = checkNotNull(externalFile).sha256,
-                            baselineSha256 = baseHash,
-                        )
+                        conflicts += version
                         skipped++
                     }
 
-                    ProjectSyncAction.CopyExternal -> {
-                        val source = checkNotNull(externalFile)
-                        copyExternalToInternal(
-                            source = source,
-                            workspace = snapshot.sourceWorkspace.hostDirectory,
-                            relativePath = path,
-                        )
-                        nextBaseline[path] = ProjectSyncFile(path, source.sha256, source.sizeBytes)
-                        copied++
-                    }
-
-                    ProjectSyncAction.CopyInternal -> {
-                        val source = checkNotNull(internalFile)
-                        writeExternal(
-                            treeUri = treeUri,
-                            relativePath = path,
-                            source = source,
-                            workspaceRoot = snapshot.sourceWorkspace.hostDirectory,
-                        )
-                        nextBaseline[path] = ProjectSyncFile(path, source.sha256, source.sizeBytes)
-                        copied++
+                    ProjectSyncAction.CopyExternal, ProjectSyncAction.CopyInternal -> {
+                        try {
+                            if (action == ProjectSyncAction.CopyExternal) {
+                                val source = checkNotNull(externalFile)
+                                copyExternalToInternal(source, snapshot.sourceWorkspace.hostDirectory, path, internalFile)
+                                nextBaseline[path] = ProjectSyncFile(path, source.sha256, source.sizeBytes)
+                            } else {
+                                val source = checkNotNull(internalFile)
+                                writeExternal(treeUri, path, source, snapshot.sourceWorkspace.hostDirectory, externalFile)
+                                nextBaseline[path] = ProjectSyncFile(path, source.sha256, source.sizeBytes)
+                            }
+                            copied++
+                        } catch (changed: SyncTargetChanged) {
+                            conflicts += if (action == ProjectSyncAction.CopyExternal) {
+                                version.copy(internalSha256 = changed.observedHash)
+                            } else {
+                                version.copy(externalSha256 = changed.observedHash)
+                            }
+                            skipped++
+                        }
                     }
 
                     ProjectSyncAction.UpdateBaseline -> {
@@ -354,27 +415,39 @@ internal class SafProjectSynchronizer(
         )
     }
 
-    private suspend fun scanExternal(treeUri: Uri): Map<String, ExternalFile> {
+    // Scanning a SAF tree is read-only. A sibling can belong to another writer,
+    // including one between its backup and install renames right now.
+    internal class ExternalScan {
+        val files = linkedMapOf<String, ExternalFile>()
+        val backups = linkedMapOf<String, String>()
+
+        fun missingOriginal(local: Set<String>, baseline: Set<String>): String? =
+            backups.entries.firstOrNull { (path, _) ->
+                path !in files && (path in local || path in baseline)
+            }?.value
+    }
+
+    internal suspend fun scanExternal(treeUri: Uri): ExternalScan {
         val rootId = DocumentsContract.getTreeDocumentId(treeUri)
         val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
-        val files = linkedMapOf<String, ExternalFile>()
+        val scan = ExternalScan()
         scanExternalDirectory(
             treeUri = treeUri,
             directoryUri = rootUri,
             prefix = "",
-            files = files,
+            scan = scan,
             visitedDocumentIds = mutableSetOf(),
             depth = 0,
             budget = SyncBudget(),
         )
-        return files
+        return scan
     }
 
     private suspend fun scanExternalDirectory(
         treeUri: Uri,
         directoryUri: Uri,
         prefix: String,
-        files: MutableMap<String, ExternalFile>,
+        scan: ExternalScan,
         visitedDocumentIds: MutableSet<String>,
         depth: Int,
         budget: SyncBudget,
@@ -388,8 +461,17 @@ internal class SafProjectSynchronizer(
             currentCoroutineContext().ensureActive()
             budget.includeEntry()
             val safeName = child.displayName.takeIf(::isSafeSegment) ?: continue
-            if (isLingxiSyncArtifact(safeName)) continue
             val path = if (prefix.isEmpty()) safeName else "$prefix/$safeName"
+            if (syncArtifactOriginalName(safeName, SYNC_TEMP_MARKER) != null) continue
+            val original = syncArtifactOriginalName(safeName, SYNC_BACKUP_MARKER)
+            if (original != null) {
+                val target = if (prefix.isEmpty()) original else "$prefix/$original"
+                if (child.mimeType != DocumentsContract.Document.MIME_TYPE_DIR &&
+                    isSafeRelativePath(target) && !isLocalSchedulerOwnerState(target, configDirName)) {
+                    scan.backups.putIfAbsent(target, path)
+                }
+                continue
+            }
             if (!isSafeRelativePath(path)) continue
             if (isLocalSchedulerOwnerState(path, configDirName)) continue
             val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.documentId)
@@ -398,7 +480,7 @@ internal class SafProjectSynchronizer(
                     treeUri = treeUri,
                     directoryUri = uri,
                     prefix = path,
-                    files = files,
+                    scan = scan,
                     visitedDocumentIds = visitedDocumentIds,
                     depth = depth + 1,
                     budget = budget,
@@ -407,7 +489,7 @@ internal class SafProjectSynchronizer(
                 val hashed = resolver.openInputStream(uri)?.use { sha256(it) }
                     ?: throw IllegalStateException("cannot read external file: $path")
                 budget.includeFile(hashed.sizeBytes)
-                files[path] = ExternalFile(uri, hashed.sha256, hashed.sizeBytes)
+                scan.files[path] = ExternalFile(uri, hashed.sha256, hashed.sizeBytes)
             }
         }
     }
@@ -448,13 +530,14 @@ internal class SafProjectSynchronizer(
             depth = rootPath.relativize(directory.toPath()).nameCount
             require(depth <= 64) { "workspace nesting exceeds the supported limit" }
             val entries = Files.newDirectoryStream(directory.toPath()).use { stream ->
-                stream.toList()
+                stream.toMutableList()
             }
+            recoverInternalTransactions(canonicalRoot, directory, entries, configDirName)
             for (entry in entries) {
                 currentCoroutineContext().ensureActive()
                 budget.includeEntry()
                 val relativePath = rootPath.relativize(entry).toString().replace(File.separatorChar, '/')
-                if (isLocalSchedulerOwnerState(relativePath, configDirName)) continue
+                if (isLocalSchedulerOwnerState(relativePath, configDirName) || isLingxiSyncArtifact(entry.fileName.toString())) continue
                 val attributes = Files.readAttributes(
                     entry,
                     BasicFileAttributes::class.java,
@@ -480,6 +563,7 @@ internal class SafProjectSynchronizer(
         source: ExternalFile,
         workspace: File,
         relativePath: String,
+        expected: InternalFile?,
     ) {
         require(isSafeRelativePath(relativePath))
         val root = requireCanonicalWorkspaceRoot(workspace)
@@ -494,7 +578,7 @@ internal class SafProjectSynchronizer(
             "project workspace changed during sync"
         }
         require(isSafeWorkspacePath(root, target)) { "copy target changed during sync" }
-        val temp = File(target.parentFile, ".${target.name}.${UUID.randomUUID()}.tmp")
+        val temp = File(target.parentFile, "${target.name}$SYNC_TEMP_MARKER${UUID.randomUUID()}")
         try {
             resolver.openInputStream(source.uri)?.use { input ->
                 FileChannel.open(
@@ -516,7 +600,7 @@ internal class SafProjectSynchronizer(
                 }
             } ?: throw IllegalStateException("cannot open external file: $relativePath")
             require(isSafeWorkspacePath(root, target)) { "copy target changed during sync" }
-            FilesMove.replace(temp, target)
+            commitInternalDocument(root, temp, target, expected?.sha256)
         } finally {
             Files.deleteIfExists(temp.toPath())
         }
@@ -527,6 +611,7 @@ internal class SafProjectSynchronizer(
         relativePath: String,
         source: InternalFile,
         workspaceRoot: File,
+        expected: ExternalFile?,
     ) {
         require(isSafeRelativePath(relativePath))
         val canonicalWorkspaceRoot = requireCanonicalWorkspaceRoot(workspaceRoot)
@@ -540,17 +625,19 @@ internal class SafProjectSynchronizer(
         )
         for (name in segments.dropLast(1)) {
             currentCoroutineContext().ensureActive()
-            parentUri = findChild(treeUri, parentUri, name, expectDirectory = true)
+            val parent = parentUri
+            parentUri = findChild(treeUri, parent, name, expectDirectory = true)
                 ?: DocumentsContract.createDocument(
                     resolver,
-                    parentUri,
+                    parent,
                     DocumentsContract.Document.MIME_TYPE_DIR,
                     name,
-                )
+                )?.also { created ->
+                    if (findChild(treeUri, parent, name, expectDirectory = true) != created) throw SyncTargetChanged()
+                }
                 ?: throw IllegalStateException("cannot create external directory: $name")
         }
         val name = segments.last()
-        val target = findChild(treeUri, parentUri, name, expectDirectory = false)
         require(requireCanonicalWorkspaceRoot(workspaceRoot) == canonicalWorkspaceRoot) {
             "project workspace changed during sync"
         }
@@ -560,94 +647,13 @@ internal class SafProjectSynchronizer(
         commitExternalDocument(
             backend = documentBackend,
             parentUri = parentUri,
-            targetUri = target,
+            targetUri = expected?.uri,
+            expectedTargetSha256 = expected?.sha256,
             displayName = name,
             mimeType = "application/octet-stream",
             expectedSha256 = source.sha256,
             source = { openInternalInput(source.file) },
         )
-    }
-
-    internal suspend fun recoverExternalTransactions(treeUri: Uri) {
-        val rootId = DocumentsContract.getTreeDocumentId(treeUri)
-        val rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId)
-        recoverExternalDirectory(treeUri, rootUri, mutableSetOf(), prefix = "", depth = 0)
-    }
-
-    private suspend fun recoverExternalDirectory(
-        treeUri: Uri,
-        directoryUri: Uri,
-        visitedDocumentIds: MutableSet<String>,
-        prefix: String,
-        depth: Int,
-    ) {
-        currentCoroutineContext().ensureActive()
-        require(depth <= 64) { "external directory nesting exceeds the supported limit" }
-        val parentId = DocumentsContract.getDocumentId(directoryUri)
-        if (!visitedDocumentIds.add(parentId)) return
-        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-        val children = queryChildren(childrenUri)
-        for (directory in children.filter {
-            it.mimeType == DocumentsContract.Document.MIME_TYPE_DIR &&
-                isSafeSegment(it.displayName) &&
-                !isLingxiSyncArtifact(it.displayName)
-        }) {
-            recoverExternalDirectory(
-                treeUri,
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, directory.documentId),
-                visitedDocumentIds,
-                if (prefix.isEmpty()) directory.displayName else "$prefix/${directory.displayName}",
-                depth + 1,
-            )
-        }
-
-        fun isOwnerArtifact(originalName: String): Boolean {
-            val relativePath = if (prefix.isEmpty()) originalName else "$prefix/$originalName"
-            return isLocalSchedulerOwnerState(relativePath, configDirName)
-        }
-
-        val filesByName = children
-            .filter { it.mimeType != DocumentsContract.Document.MIME_TYPE_DIR }
-            .associateBy { it.displayName }
-        val backups = children.mapNotNull { child ->
-            if (child.mimeType == DocumentsContract.Document.MIME_TYPE_DIR) {
-                null
-            } else {
-                syncArtifactOriginalName(child.displayName, SYNC_BACKUP_MARKER)
-                    ?.takeUnless(::isOwnerArtifact)
-                    ?.let { originalName -> originalName to child }
-            }
-        }.groupBy({ it.first }, { it.second })
-        for ((originalName, originalBackups) in backups) {
-            currentCoroutineContext().ensureActive()
-            if (filesByName.containsKey(originalName)) {
-                originalBackups.forEach { backup ->
-                    documentBackend.deleteDocument(
-                        DocumentsContract.buildDocumentUriUsingTree(treeUri, backup.documentId),
-                    )
-                }
-            } else {
-                val restore = originalBackups.first()
-                documentBackend.renameDocument(
-                    DocumentsContract.buildDocumentUriUsingTree(treeUri, restore.documentId),
-                    originalName,
-                )
-                originalBackups.drop(1).forEach { backup ->
-                    documentBackend.deleteDocument(
-                        DocumentsContract.buildDocumentUriUsingTree(treeUri, backup.documentId),
-                    )
-                }
-            }
-        }
-        for (temp in children.filter {
-            it.mimeType != DocumentsContract.Document.MIME_TYPE_DIR &&
-                syncArtifactOriginalName(it.displayName, SYNC_TEMP_MARKER)?.let { name -> !isOwnerArtifact(name) } == true
-        }) {
-            currentCoroutineContext().ensureActive()
-            documentBackend.deleteDocument(
-                DocumentsContract.buildDocumentUriUsingTree(treeUri, temp.documentId),
-            )
-        }
     }
 
     private fun findChild(
@@ -660,7 +666,9 @@ internal class SafProjectSynchronizer(
             treeUri,
             DocumentsContract.getDocumentId(parentUri),
         )
-        val row = queryChildren(childrenUri).firstOrNull { it.displayName == displayName } ?: return null
+        val matching = queryChildren(childrenUri).filter { it.displayName == displayName }
+        require(matching.size <= 1) { "ambiguous external name: $displayName" }
+        val row = matching.firstOrNull() ?: return null
         val isDirectory = row.mimeType == DocumentsContract.Document.MIME_TYPE_DIR
         require(isDirectory == expectDirectory) {
             "external path type conflicts with $displayName"
@@ -682,7 +690,7 @@ internal class SafProjectSynchronizer(
         val mimeType: String,
     )
 
-    private data class ExternalFile(
+    internal data class ExternalFile(
         val uri: Uri,
         val sha256: String,
         val sizeBytes: Long,
@@ -719,7 +727,24 @@ internal class SafProjectSynchronizer(
 
 private class ContentResolverSafDocumentBackend(
     private val resolver: ContentResolver,
-) : SafDocumentBackend {
+) : SafDocumentBackend<Uri> {
+    override fun findDocument(parentUri: Uri, displayName: String): Uri? {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(parentUri, DocumentsContract.getDocumentId(parentUri))
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        val cursor = resolver.query(childrenUri, columns, null, null, null)
+            ?: throw IllegalStateException("cannot query external directory")
+        return cursor.use {
+            var result: Uri? = null
+            while (it.moveToNext()) {
+                if (it.string(1) != displayName) continue
+                if (result != null || it.string(2) == DocumentsContract.Document.MIME_TYPE_DIR) throw SyncTargetChanged()
+                result = DocumentsContract.buildDocumentUriUsingTree(parentUri, it.string(0))
+            }
+            result
+        }
+    }
+
     override fun createDocument(parentUri: Uri, mimeType: String, displayName: String): Uri =
         DocumentsContract.createDocument(resolver, parentUri, mimeType, displayName)
             ?: throw IllegalStateException("document provider could not create $displayName")
@@ -816,21 +841,72 @@ private suspend fun copyAndHashCancellable(
     )
 }
 
-private object FilesMove {
-    fun replace(source: File, target: File) {
+/** link(2) creates a name exclusively. Android's Files.move without REPLACE_EXISTING
+ * can still overwrite a target created between its existence check and rename(2). */
+private fun linkIfVacant(source: File, target: File) {
+    try {
+        Files.createLink(target.toPath(), source.toPath())
+    } catch (_: FileAlreadyExistsException) {
+        throw SyncTargetChanged()
+    }
+}
+
+private fun restoreInternalBackup(root: File, backup: File, target: File) {
+    if (!isSafeWorkspacePath(root, backup) || !isSafeWorkspacePath(root, target) ||
+        !Files.isRegularFile(backup.toPath(), LinkOption.NOFOLLOW_LINKS)) return
+    linkIfVacant(backup, target)
+    Files.delete(backup.toPath())
+}
+
+internal fun recoverInternalTransactions(root: File, directory: File, entries: MutableList<Path>, configDirName: String) {
+    val backups = entries.mapNotNull { entry ->
+        syncArtifactOriginalName(entry.fileName.toString(), SYNC_BACKUP_MARKER)?.let { it to entry.toFile() }
+    }.groupBy({ it.first }, { it.second })
+    for ((name, originals) in backups) {
+        val target = File(directory, name)
+        val relative = root.toPath().relativize(target.toPath()).toString()
+        if (isLocalSchedulerOwnerState(relative, configDirName) || originals.size != 1 ||
+            Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) continue
         try {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.ATOMIC_MOVE,
-                StandardCopyOption.REPLACE_EXISTING,
-            )
-        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-            Files.move(
-                source.toPath(),
-                target.toPath(),
-                StandardCopyOption.REPLACE_EXISTING,
-            )
+            restoreInternalBackup(root, originals.single(), target)
+            if (Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS)) entries.add(target.toPath())
+        } catch (_: SyncTargetChanged) { /* A new occupant wins. The backup remains intact. */ }
+    }
+}
+
+internal suspend fun commitInternalDocument(root: File, temp: File, target: File, expectedSha256: String?) {
+    currentCoroutineContext().ensureActive()
+    require(isSafeWorkspacePath(root, target) && isSafeWorkspacePath(root, temp))
+    if (expectedSha256 == null) {
+        linkIfVacant(temp, target)
+        return
+    }
+    val backup = File(target.parentFile, "${target.name}$SYNC_BACKUP_MARKER${UUID.randomUUID()}")
+    if (!Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS)) throw SyncTargetChanged()
+    try {
+        Files.move(target.toPath(), backup.toPath())
+    } catch (_: NoSuchFileException) {
+        throw SyncTargetChanged()
+    }
+    try {
+        if (!isSafeWorkspacePath(root, backup) || !Files.isRegularFile(backup.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw SyncTargetChanged()
+        }
+        suspend fun verifyOriginal() {
+            val hash = Files.newInputStream(backup.toPath(), LinkOption.NOFOLLOW_LINKS).use { sha256(it) }.sha256
+            if (hash != expectedSha256) throw SyncTargetChanged(hash)
+        }
+        verifyOriginal()
+        currentCoroutineContext().ensureActive()
+        require(isSafeWorkspacePath(root, target) && isSafeWorkspacePath(root, temp))
+        linkIfVacant(temp, target)
+        // A background editor can still hold an open descriptor for the displaced file.
+        verifyOriginal()
+        if (!isSafeWorkspacePath(root, target) || !Files.isSameFile(target.toPath(), temp.toPath())) throw SyncTargetChanged()
+        Files.delete(backup.toPath())
+    } finally {
+        if (Files.exists(backup.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            runCatching { restoreInternalBackup(root, backup, target) }
         }
     }
 }

@@ -26,6 +26,8 @@ export interface AgentChat {
   createdAt: number;
   updatedAt: number;
   messages: AgentMessage[];
+  /** Unique write token for recovery after a failed transaction. */
+  historyVersion?: string;
 }
 export interface AgentChatSummary { id: string; title: string; updatedAt: number }
 
@@ -35,7 +37,7 @@ export interface AgentHistory {
   readonly persistent: boolean;
   list(uid: string): Promise<AgentChatSummary[]>;
   get(uid: string, id: string): Promise<AgentChat | undefined>;
-  put(chat: AgentChat): Promise<void>;
+  put(chat: AgentChat, expected?: string | null): Promise<void>;
   remove(uid: string, id: string): Promise<void>;
 }
 
@@ -98,6 +100,101 @@ export function memoryHistory(limit = CHAT_LIMIT): AgentHistory {
   };
 }
 
+type RecoverableHistory = AgentHistory & {
+  unsaved(uid: string, id: string): boolean;
+  subscribe(listener: () => void): () => void;
+  retry(uid: string, id: string): Promise<void>;
+};
+const recovery = new WeakMap<AgentHistory, RecoverableHistory>();
+const version = (chat?: AgentChat) => chat ? chat.historyVersion ?? String(chat.updatedAt) : null;
+
+/** A failed transaction must not make the just-finished turn disappear on navigation.
+ * Serialize mutations of one chat, including a delete behind its final stopped turn.
+ * Retry the latest failed snapshot only, against the last durable version we saw. */
+export function recoverableHistory(store: AgentHistory, limit = CHAT_LIMIT): RecoverableHistory {
+  const previous = recovery.get(store);
+  if (previous) return previous;
+  const key = (uid: string, id: string) => JSON.stringify([uid, id]);
+  const failed = new Map<string, { chat: AgentChat; expected: string | null }>();
+  const versions = new Map<string, string | null>();
+  const pending = new Map<string, Promise<void>>();
+  const listeners = new Set<() => void>();
+  const notify = () => listeners.forEach(listener => listener());
+  function remember(k: string, v: string | null) {
+    versions.delete(k);
+    versions.set(k, v);
+    if (versions.size > limit) versions.delete(versions.keys().next().value!);
+  }
+  function enqueue(k: string, action: () => Promise<void>) {
+    const next = (pending.get(k) ?? Promise.resolve()).catch(() => undefined).then(action);
+    pending.set(k, next);
+    const clear = () => { if (pending.get(k) === next) pending.delete(k); };
+    void next.then(clear, clear);
+    return next;
+  }
+  async function write(k: string, chat: AgentChat) {
+    const old = failed.get(k);
+    const next = { ...chat, historyVersion: newId() };
+    try {
+      await store.put(next, old?.expected);
+      remember(k, version(next));
+      if (failed.delete(k)) notify();
+    } catch (error) {
+      failed.delete(k);
+      failed.set(k, { chat, expected: old ? old.expected : versions.get(k) ?? chat.historyVersion ?? null });
+      if (failed.size > limit) failed.delete(failed.keys().next().value!);
+      notify();
+      throw error;
+    }
+  }
+  const history: RecoverableHistory = {
+    persistent: store.persistent,
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    unsaved(uid, id) { return failed.has(key(uid, id)); },
+    async get(uid, id) {
+      const k = key(uid, id);
+      await pending.get(k)?.catch(() => undefined);
+      const local = failed.get(k);
+      if (local) return structuredClone(local.chat);
+      const chat = await store.get(uid, id);
+      if (!pending.has(k)) remember(k, version(chat));
+      return chat;
+    },
+    async list(uid) {
+      const rows = await store.list(uid).catch(error => {
+        if (![...failed.values()].some(entry => entry.chat.uid === uid)) throw error;
+        return [];
+      });
+      if (!failed.size) return rows;
+      const merged = new Map(rows.map(row => [row.id, row]));
+      for (const { chat } of failed.values()) if (chat.uid === uid) merged.set(chat.id, summary(chat));
+      return [...merged.values()].sort(newestFirst).slice(0, limit);
+    },
+    put(chat) {
+      const k = key(chat.uid, chat.id);
+      return enqueue(k, () => write(k, chat));
+    },
+    retry(uid, id) {
+      const k = key(uid, id);
+      return enqueue(k, async () => {
+        const local = failed.get(k);
+        if (local) await write(k, local.chat);
+      });
+    },
+    remove(uid, id) {
+      const k = key(uid, id);
+      return enqueue(k, async () => {
+        await store.remove(uid, id);
+        versions.delete(k);
+        if (failed.delete(k)) notify();
+      });
+    },
+  };
+  recovery.set(store, history);
+  recovery.set(history, history);
+  return history;
+}
+
 const DB = 'lingxi.agentChat', STORE = 'chats';
 const done = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
 const finished = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error); });
@@ -105,36 +202,86 @@ const finished = (tx: IDBTransaction) => new Promise<void>((resolve, reject) => 
 /** Chats in IndexedDB, keyed by [uid, id]. Resolves with the memory fallback when the database cannot be opened. */
 export async function openHistory(factory: IDBFactory | undefined = globalThis.indexedDB, limit = CHAT_LIMIT): Promise<AgentHistory> {
   if (!factory) return memoryHistory(limit);
-  let db: IDBDatabase;
-  try {
-    const request = factory.open(DB, 1);
-    request.onupgradeneeded = () => {
-      const store = request.result.createObjectStore(STORE, { keyPath: ['uid', 'id'] });
-      store.createIndex('byUser', ['uid', 'updatedAt']);
+  async function connect(factory: IDBFactory) {
+    const request = factory.open(DB, 2);
+    request.onupgradeneeded = event => {
+      const store = event.oldVersion === 0
+        ? request.result.createObjectStore(STORE, { keyPath: ['uid', 'id'] })
+        : request.transaction!.objectStore(STORE);
+      if (event.oldVersion === 0) store.createIndex('byUser', ['uid', 'updatedAt']);
+      // Include the primary key before the title to keep byUser's tie order.
+      store.createIndex('summaries', ['uid', 'updatedAt', 'id', 'title']);
     };
-    db = await done(request);
-  } catch { return memoryHistory(limit); }
+    // A pre-upgrade tab can keep its v1 connection open indefinitely. Let the UI
+    // show the existing non-persistent warning rather than hang at startup.
+    let blocked = false;
+    const connection = await new Promise<IDBDatabase>((resolve, reject) => {
+      request.onblocked = () => { blocked = true; reject(new Error('History upgrade blocked')); };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => { if (blocked) request.result.close(); else resolve(request.result); };
+    });
+    connection.onversionchange = () => { connection.close(); disconnect(connection); };
+    connection.onclose = () => disconnect(connection);
+    return connection;
+  }
+  let db: IDBDatabase | undefined, opening: Promise<IDBDatabase> | undefined;
+  function disconnect(stale: IDBDatabase) {
+    if (stale !== db) return;
+    db = undefined;
+    summaries.clear();
+    generation++;
+  }
+  async function transaction(mode: IDBTransactionMode = 'readonly') {
+    if (db) {
+      try { return db.transaction(STORE, mode); }
+      catch (error) {
+        if ((error as DOMException)?.name !== 'InvalidStateError') throw error;
+        disconnect(db);
+      }
+    }
+    opening ??= connect(factory!).then(current => db = current).finally(() => { opening = undefined; });
+    return (await opening).transaction(STORE, mode);
+  }
+  try { db = await connect(factory); } catch { return memoryHistory(limit); }
   const range = (uid: string) => IDBKeyRange.bound([uid, -Infinity], [uid, Infinity]);
   // The sidebar lists summaries after every save, so they are read from the database once per user and then kept up to
   // date here; another tab's change (announced on the channel) makes the next list read the database again.
   const summaries = new Map<string, Map<string, AgentChatSummary>>();
   const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel(DB) : undefined;
-  channel?.addEventListener('message', event => { if (typeof event.data === 'string') summaries.delete(event.data); });
+  let generation = 0;
+  channel?.addEventListener('message', event => {
+    if (typeof event.data === 'string') { summaries.delete(event.data); generation++; }
+  });
   const changed = (uid: string) => channel?.postMessage(uid);
-  return {
+  return recoverableHistory({
     persistent: true,
     async list(uid) {
       let mine = summaries.get(uid);
       if (!mine) {
-        const all = await done(db.transaction(STORE).objectStore(STORE).index('byUser').getAll(range(uid))) as AgentChat[];
-        mine = new Map(all.map(chat => [chat.id, summary(chat)]));
-        summaries.set(uid, mine);
+        const started = generation;
+        const rows = new Map<string, AgentChatSummary>();
+        const cursor = (await transaction()).objectStore(STORE).index('summaries').openKeyCursor(range(uid));
+        await new Promise<void>((resolve, reject) => {
+          cursor.onerror = () => reject(cursor.error);
+          cursor.onsuccess = () => {
+            const row = cursor.result;
+            if (!row) { resolve(); return; }
+            const [, updatedAt, id, title] = row.key as [string, number, string, string];
+            rows.set(id, { id, title, updatedAt });
+            row.continue();
+          };
+        });
+        mine = rows;
+        if (started === generation) summaries.set(uid, rows);
       }
       return [...mine.values()].sort(newestFirst);
     },
-    async get(uid, id) { return await done(db.transaction(STORE).objectStore(STORE).get([uid, id])) as AgentChat | undefined; },
-    async put(chat) {
-      const tx = db.transaction(STORE, 'readwrite'), store = tx.objectStore(STORE);
+    async get(uid, id) { return await done((await transaction()).objectStore(STORE).get([uid, id])) as AgentChat | undefined; },
+    async put(chat, expected) {
+      const tx = await transaction('readwrite'), store = tx.objectStore(STORE);
+      if (expected !== undefined && version(await done(store.get([chat.uid, chat.id]))) !== expected) {
+        throw new Error('HISTORY_CHANGED');
+      }
       store.put(chat);
       const keys = await done(store.index('byUser').getAllKeys(range(chat.uid))) as IDBValidKey[];
       // The index is in updatedAt order, oldest first; anything beyond the limit goes.
@@ -149,9 +296,9 @@ export async function openHistory(factory: IDBFactory | undefined = globalThis.i
       changed(chat.uid);
     },
     async remove(uid, id) {
-      const tx = db.transaction(STORE, 'readwrite'); tx.objectStore(STORE).delete([uid, id]); await finished(tx);
+      const tx = await transaction('readwrite'); tx.objectStore(STORE).delete([uid, id]); await finished(tx);
       summaries.get(uid)?.delete(id);
       changed(uid);
     },
-  };
+  }, limit);
 }

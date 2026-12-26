@@ -1,8 +1,7 @@
 /** Only the bundled directory-handle helper opens task source and inbox files. */
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readdirSync } from 'node:fs';
-import { lstat, realpath } from 'node:fs/promises';
+import { lstat, readdir, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { resolveServerBin } from '../bridgeDiscovery.js';
 import { isInside, TASK_TRANSFER_DIRECTORY } from './files.js';
@@ -60,19 +59,16 @@ function finishRequest(to: string, task: string, transfer: string, files: readon
   return { action: 'finish', to, task, transfer, keep: files.map(({ name, size, sha256 }) => ({ name, size, sha256 })) };
 }
 
-export function recoverTaskFileTransfers(workspace: string, filesByTask: ReadonlyMap<string, readonly CopiedFile[]>, binary: () => string,
-  warn: (error: unknown) => void): void {
+export async function recoverTaskFileTransfers(workspace: string, filesByTask: ReadonlyMap<string, readonly CopiedFile[]>, binary: () => string,
+  warn: (error: unknown) => void): Promise<void> {
   let names: string[];
-  try { names = readdirSync(join(dirname(workspace), TASK_TRANSFER_DIRECTORY)); }
+  try { names = await readdir(join(dirname(workspace), TASK_TRANSFER_DIRECTORY)); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') warn(error); return; }
   for (const name of names) {
     const [, task, transfer] = /^([a-zA-Z0-9_-]{22})\.([a-f0-9]{32})$/u.exec(name) ?? [];
     if (!task || !transfer) continue;
     try {
-      execFileSync(binary(), ['--bot-task-files'], {
-        input: JSON.stringify(finishRequest(workspace, task, transfer, filesByTask.get(task) ?? [])),
-        stdio: ['pipe', 'pipe', 'pipe'], timeout: 30_000, windowsHide: true,
-      });
+      await invoke(binary(), finishRequest(workspace, task, transfer, filesByTask.get(task) ?? []));
     } catch (error) { warn(error); }
   }
 }

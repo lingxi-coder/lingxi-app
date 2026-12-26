@@ -200,8 +200,9 @@ struct LiveRecords {
         let cursor = reply["after"] as? [Any]
         if truncated && table.pageable && (cursor ?? []).isEmpty { throw TeamMessageFailure(code: "INVALID_DATA") }
         let known = table.columns.map(\.name)
+        let knownNames = Set(known)
         for object in objects {
-            let names = known.filter { object[$0] != nil } + object.keys.filter { !known.contains($0) }.sorted()
+            let names = known.filter { object[$0] != nil } + object.keys.filter { !knownNames.contains($0) }.sorted()
             rows.append(LiveRow(id: rows.count, cells: names.map { LiveRow.Cell(column: $0, value: Self.text(object[$0])) }))
         }
         after = truncated && table.pageable ? cursor : nil

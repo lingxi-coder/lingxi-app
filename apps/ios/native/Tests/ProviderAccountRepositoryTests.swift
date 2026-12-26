@@ -4,6 +4,23 @@ import XCTest
 
 @MainActor
 final class ProviderAccountRepositoryTests: XCTestCase {
+    func testAccountLimitsKeepZeroUsageAndDiscardStaleOrMalformedWindows() throws {
+        let json = #"{"shortWindow":{"durationMins":300,"usedPercent":0},"week":{"usedPercent":68,"resetsAt":1000}}"#
+        let report = try JSONDecoder().decode(AccountLimitReport.self, from: Data(json.utf8))
+        XCTAssertEqual(report.hours?.usedPercent, 0)
+        XCTAssertEqual(report.hours?.durationMins, 300)
+        XCTAssertNil(report.weekly)
+        XCTAssertEqual(report.refreshDelay(now: 0), 1)
+        XCTAssertEqual(report.refreshDelay(now: 1000), 60)
+        let disabled = ProviderAccountHealth(accountId: "a", identityGeneration: 1, status: "disabled",
+            reason: "execution_binding_unavailable", cooldownUntilMs: nil, healthRevision: 1)
+        XCTAssertTrue(disabled.blocksLimits)
+        let invalid = #"{"shortWindow":{"durationMins":0,"usedPercent":0},"week":{"usedPercent":101}}"#
+        let rejected = try JSONDecoder().decode(AccountLimitReport.self, from: Data(invalid.utf8))
+        XCTAssertNil(rejected.hours)
+        XCTAssertNil(rejected.weekly)
+    }
+
     func testConfigurationUsesLogicalOAuthProviderAndReadErrorsStayDistinct() async throws {
         let repository = ProviderAccountRepository()
         let raw = try snapshot(1)
@@ -206,6 +223,57 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         await repository.refresh()
         for _ in 0..<10 { await Task.yield() }
         XCTAssertEqual(waits, 0)
+    }
+
+    func testModelsSettingsReadsAccountsOncePerPublicationOrFailure() async throws {
+        let accounts = ProviderAccountRepository()
+        let json = try snapshot(1)
+        var reads = 0
+        accounts.configure(load: { reads += 1; return json }, command: nil)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repository = ProviderRepository(persistenceURL: url, accountRepository: accounts)
+        var manualRequests = 0
+        repository.configure(submitCommand: { _ in manualRequests += 1 }, providerCatalog: { [] })
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 1)
+        await repository.refreshModelsSettings(manual: true)
+        XCTAssertEqual(reads, 2)
+        XCTAssertEqual(manualRequests, 1)
+        repository.configure(submitCommand: nil, providerCatalog: { throw ProviderAccountError.unavailable })
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 3)
+        repository.configure(submitCommand: nil)
+        await repository.refreshModelsSettings()
+        XCTAssertEqual(reads, 4)
+    }
+
+    func testManualRefreshAwaitsCatalogPublishedByCommand() async throws {
+        let accounts = ProviderAccountRepository()
+        var reads = 0
+        let json = try snapshot(1)
+        accounts.configure(load: { await Task.yield(); reads += 1; return json }, command: nil)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let repository = ProviderRepository(persistenceURL: url, accountRepository: accounts)
+        repository.configure(submitCommand: { [weak repository] _ in
+            _ = repository?.acceptCatalog([])
+        }, providerCatalog: { XCTFail("Already published"); return [] })
+        await repository.refreshModelsSettings(manual: true)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(accounts.snapshot.configRevision, 1)
+    }
+
+    func testPollJoinsCatalogReadButLaterPublicationStartsNewRead() async throws {
+        let repository = ProviderAccountRepository()
+        let json = try snapshot(1)
+        var reads = 0
+        repository.configure(load: { reads += 1; return json }, command: nil)
+        let publication = repository.refreshAfterCatalogPublication()
+        let joined = await repository.refresh()
+        let finished = await publication.value
+        XCTAssertTrue(joined && finished)
+        XCTAssertEqual(reads, 1)
+        _ = await repository.refreshAfterCatalogPublication().value
+        XCTAssertEqual(reads, 2)
     }
 
     func testCatalogPublicationRefreshRejectsOlderSameRevisionSnapshot() async throws {
@@ -465,6 +533,20 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         XCTAssertFalse(succeeded)
         XCTAssertEqual(repository.snapshot.accounts.map(\.accountId), ["new-host-account"])
         XCTAssertFalse(repository.busy)
+    }
+
+    func testCompleteReorderDoesNotRaceANewRead() async throws {
+        let repository = ProviderAccountRepository()
+        let original = try snapshot(4)
+        let updated = try snapshot(5, accounts: ["b", "a"])
+        var loads = 0
+        repository.configure(load: { loads += 1; return original }, command: { _, _ in updated })
+        await repository.refresh()
+        let success = await repository.perform(.init(action: "reorder", providerId: "openai", accountIds: ["b", "a"]))
+        await Task.yield()
+        XCTAssertTrue(success)
+        XCTAssertEqual(loads, 1)
+        XCTAssertEqual(repository.accounts(providerId: "openai").map(\.id), ["b", "a"])
     }
 
     func testLateReadCannotOverwriteCommittedReorder() async throws {

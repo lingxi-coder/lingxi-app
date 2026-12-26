@@ -13,6 +13,7 @@ export interface TerminalSnapshot {
   output: string;
   sequence: number;
 }
+export type TerminalTab = Omit<TerminalSnapshot, 'output'>;
 export type TerminalEvent =
   | { kind: 'output'; terminalId: string; data: string; sequence: number }
   | { kind: 'reset'; terminalId: string; data: string; sequence: number }
@@ -21,6 +22,8 @@ export type TerminalEvent =
   | { kind: 'scope'; terminalId: string; scope: TerminalScope };
 export interface TerminalApi {
   list(scope: TerminalScope): Promise<TerminalSnapshot[]>;
+  listTabs?(scope: TerminalScope): Promise<TerminalTab[]>;
+  snapshot?(scope: TerminalScope, terminalId: string): Promise<TerminalSnapshot | undefined>;
   create(scope: TerminalScope): Promise<TerminalSnapshot>;
   input(terminalId: string, data: string): Promise<void>;
   resize(terminalId: string, cols: number, rows: number): Promise<void>;

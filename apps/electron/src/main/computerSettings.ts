@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { watch, type FSWatcher, realpathSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { ComputerDevicePolicy, ComputerPermission, ComputerSettingsCommand, ComputerSettingsSnapshot } from '../shared/computerSettings.js';
 import { validBundleId } from '../shared/applicationIcon.js';
@@ -98,6 +98,28 @@ export class ComputerSettingsStore {
   }
   attachBrowser(browser: BrowserService): void { this.browser = browser; }
   browserUnavailable(message: string): void { this.browser = undefined; this.browserError = message; }
+  // Observe the parent so replacing the policy atomically keeps the subscription.
+  // Access checks still verify the complete source synchronously before each use.
+  observePolicy(): () => void {
+    let watcher: FSWatcher | undefined;
+    let stopped = false;
+    const refresh = () => { if (!stopped) this.refreshSource(); };
+    try {
+      watcher = watch(realpathSync(dirname(this.policyPath)), { persistent: false }, (_, file) => {
+        if (!file || file === basename(this.policyPath)) refresh();
+      });
+      watcher.on('error', () => {
+        watcher?.close();
+        watcher = undefined;
+        refresh();
+      });
+    } catch { /* Network filesystems may not support directory watches. */ }
+    // A replacement can land between the initial read and native watch activation.
+    const initial = setImmediate(refresh);
+    const fallback = setInterval(refresh, 60_000);
+    fallback.unref();
+    return () => { stopped = true; watcher?.close(); clearImmediate(initial); clearInterval(fallback); };
+  }
   private readSource(knownDigest?: string): { policy: ComputerDevicePolicy; digest: string } {
     const metadata = lstatSync(this.policyPath);
     if (!metadata.isFile() || metadata.size > 262144

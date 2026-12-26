@@ -14,16 +14,23 @@ export const becameWinner = (before, after) => after?.round?.outcome === 'won' &
 export class ReplyRoundJobs {
   constructor({ db, enqueue, clock = Date.now }) { this.db = db; this.enqueue = enqueue; this.clock = clock; }
   /** The round's bids are due at its deadline: a second after, so the queue never hands the job over early. */
-  async candidate(teamId, taskId) {
-    const roundId = await this.roundOf(teamId, taskId), round = roundId && (await this.db.doc(`teams/${teamId}/replyRounds/${roundId}`).get()).data();
-    if (round?.state === 'open') await this.later({ teamId, roundId, phase: 'bids' }, round.deadlineAt);
+  async candidate(teamId, taskId, roundId) {
+    const round = await this.roundOf(teamId, taskId, roundId);
+    if (round?.state === 'open' && Number.isFinite(round.deadlineAt))
+      await this.later({ teamId, roundId: round.roundId, phase: 'bids' }, round.deadlineAt);
   }
   /** A winner has `startBy` to start; the job promotes once if it has not. */
-  async winner(teamId, taskId) {
-    const roundId = await this.roundOf(teamId, taskId), round = roundId && (await this.db.doc(`teams/${teamId}/replyRounds/${roundId}`).get()).data();
-    if (round?.state === 'resolved' && !round.promoted) await this.later({ teamId, roundId, phase: 'start' }, round.startBy);
+  async winner(teamId, taskId, roundId) {
+    const round = await this.roundOf(teamId, taskId, roundId);
+    if (round?.state === 'resolved' && !round.promoted && round.winners?.includes(taskId) && Number.isFinite(round.startBy))
+      await this.later({ teamId, roundId: round.roundId, phase: 'start' }, round.startBy);
   }
-  async roundOf(teamId, taskId) { return (await this.db.doc(`teams/${teamId}/tasks/${taskId}`).get()).data()?.roundId; }
+  async roundOf(teamId, taskId, roundId) {
+    roundId ??= (await this.db.doc(`teams/${teamId}/tasks/${taskId}`).get()).data()?.roundId;
+    if (!roundId) return;
+    const round = (await this.db.doc(`teams/${teamId}/replyRounds/${roundId}`).get()).data();
+    if (round?.roundId === roundId && round.candidates?.some(candidate => candidate.taskId === taskId)) return round;
+  }
   later(job, at) { return this.enqueue({ type: 'replyRound', ...job }, digest('replyRound', job.teamId, job.roundId, job.phase), Math.max(1, Math.ceil((at - this.clock()) / 1000) + 1)); }
   settle(job) { return settleReplyRound(this.db, this.clock, job); }
 }

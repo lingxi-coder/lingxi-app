@@ -82,6 +82,11 @@ async function fixture(t: { after(fn: () => Promise<void>): void }, voice?: unkn
   (host.store as any).core = { request: async (input: any) => input.op === 'getRelease'
     ? { digest: row.releaseDigest, files: [{ path: 'skills/nutrition/SKILL.md', sha256: 'a'.repeat(64), bytes: 18, executable: false }] }
     : {}};
+  host.store.agentRevision = async (id: string, revision: number) => ({
+    row: await host.store.getRevision(id, revision),
+    files: (await host.store.core.request({ op: 'getRelease', appId: id, revision })).files,
+  });
+  host.store.currentAgentSettings = async (id: string) => (await host.store.get(id)).agent;
   mainFrame.url = `lingxi-app://${row.id}/`;
   host.windowRuns.set(window, 'invocation-one');
   host.windows.set(row.id, window); host.launchGrants.set(row.id, ['agent']);
@@ -691,6 +696,46 @@ test('an explicit source restore keeps current until the saved copy intent becom
   assert.equal(native.calls.at(-1)?.requestId, copy.requestId, 'the receipt reuses the persisted copy operation');
   assert.equal((await host.authoringSourceIntents.getCopy(copy.requestId)).state, 'completed');
   assert.equal((await host.store.get(row.id)).authoring.authoringSessionId, restoredSession);
+});
+
+test('Local App file reads enforce grants, byte ceilings and regular-file identity for every chunk', async t => {
+  const { root, host, event, row } = await fixture(t);
+  const folder = join(root, 'selected'), path = join(folder, 'log');
+  await fs.mkdir(folder);
+  await fs.writeFile(path, '欢迎 🧪');
+  await fs.writeFile(join(host.store.directory(row.id), 'file-grants.json'), JSON.stringify({ selected: folder }));
+  const invoke = (method: string, args = {}) => host.native(event, { method, args: { root: 'selected', path: 'log', ...args } });
+  const chunk = (offset: unknown) => invoke('files.readChunk', { offset });
+  await assert.rejects(chunk(0), /not granted/);
+  row.grants.push('files'); await host.store.save(row);
+  host.launchGrants.set(row.id, ['agent', 'files']);
+  assert.equal(await invoke('files.read'), '欢迎 🧪');
+  await assert.rejects(invoke('files.readChunk', { offset: 0, root: 'unknown' }), /Select a folder/);
+  await assert.rejects(invoke('files.readChunk', { offset: 0, path: '../outside' }), /Invalid application path/);
+  await assert.rejects(invoke('files.read', { path: '.' }), /regular file/);
+  for (const offset of [-1, undefined, 0.5, '0', 200]) await assert.rejects(chunk(offset), /offset/);
+  if (process.platform !== 'win32') {
+    await fs.symlink(path, join(folder, 'alias'));
+    await assert.rejects(invoke('files.readChunk', { path: 'alias', offset: 0 }), /symlink/);
+  }
+  const boundary = 256 * 1024, total = 8 * 1024 * 1024;
+  const original = Buffer.alloc(total, 65);
+  original.write('🧪', boundary - 1);
+  await fs.writeFile(path, original);
+  assert.equal(await invoke('files.read'), original.toString());
+  await fs.appendFile(path, '!');
+  await assert.rejects(invoke('files.read'), /8 MiB.*files\.readChunk/);
+  const first = await chunk(0);
+  assert.equal(first.bytes.byteLength, boundary);
+  assert.equal(first.nextOffset, boundary);
+  assert.equal(first.size, total + 1);
+  const second = await chunk(first.nextOffset);
+  assert.ok(Buffer.concat([Buffer.from(first.bytes), Buffer.from(second.bytes)]).equals(original.subarray(0, 2 * boundary)));
+  const last = await chunk(total);
+  assert.equal(Buffer.from(last.bytes).toString(), '!');
+  assert.equal(last.nextOffset, null);
+  host.launchGrants.set(row.id, ['agent']);
+  await assert.rejects(chunk(first.nextOffset), /not granted/);
 });
 
 test('host derives Agent identity from exact main frame and running invocation', async t => {

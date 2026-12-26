@@ -12,6 +12,8 @@ function phaseLabel(phase: VoiceFlowPhase): string {
       return tr('permission_request_title');
     case 'configurationRequired':
       return tr('voice_status_config_required');
+    case 'checking':
+      return tr('desktop_flow_checking');
     case 'listening':
       return tr('voice_status_listening');
     case 'recognizing':
@@ -73,8 +75,6 @@ export function VoiceFlowPanel({
   realtimeTurnBased = false,
   recordedTurn = false,
   onOrb,
-  onRetry,
-  onOpenSettings,
   onClose,
 }: {
   state: VoiceFlowState;
@@ -82,14 +82,12 @@ export function VoiceFlowPanel({
   realtimeTurnBased?: boolean;
   recordedTurn?: boolean;
   onOrb(): void;
-  onRetry(): void;
-  onOpenSettings(): void;
   onClose(): void;
 }) {
   const t = useT();
   useI18n();
-  const retryVisible = state.phase === 'configurationRequired' || state.phase === 'failed' || state.phase === 'paused';
-  const handsFree = duplex && !retryVisible;
+  const stopped = state.phase === 'configurationRequired' || state.phase === 'failed' || state.phase === 'paused';
+  const handsFree = duplex && !stopped;
 
   return (
     <section
@@ -126,39 +124,16 @@ export function VoiceFlowPanel({
             <span style={{ color: t.text3, fontSize: 11.5 }}>{phaseLabel(state.phase)}</span>
           </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          {retryVisible && !recordedTurn && (
-            <button
-              type="button"
-              onClick={onRetry}
-              style={{
-                height: 30,
-                padding: '0 12px',
-                borderRadius: 999,
-                border: `1px solid ${t.border}`,
-                background: t.surfaceHover,
-                color: t.text2,
-                cursor: 'pointer',
-                fontSize: 12,
-              }}
-            >
-              {tr('common_retry')}
-            </button>
-          )}
-          <button type="button" aria-label={tr('audio_guide_settings')} title={tr('audio_guide_settings')} onClick={onOpenSettings} style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', borderRadius: 999, border: `1px solid ${t.border}`, background: t.surfaceHover, color: t.text3, cursor: 'pointer' }}>
-            <Icon name="sliders" size={14} color="currentColor" stroke={1.9} />
-          </button>
-          <button type="button" aria-label={tr('voice_close_flow_mode_a11y')} title={tr('voice_close_flow_mode_a11y')} onClick={onClose} style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', borderRadius: 999, border: `1px solid ${t.border}`, background: t.surfaceHover, color: t.text3, cursor: 'pointer' }}>
-            <Icon name="x" size={13} color="currentColor" stroke={1.9} />
-          </button>
-        </div>
+        <button type="button" aria-label={tr('voice_close_flow_mode_a11y')} title={tr('voice_close_flow_mode_a11y')} onClick={onClose} style={{ width: 32, height: 32, display: 'grid', placeItems: 'center', borderRadius: 999, border: `1px solid ${t.border}`, background: t.surfaceHover, color: t.text3, cursor: 'pointer' }}>
+          <Icon name="x" size={13} color="currentColor" stroke={1.9} />
+        </button>
       </div>
       <div style={{ position: 'relative', display: 'grid', justifyItems: 'center', alignContent: 'center', gap: 10, paddingTop: 8 }}>
         <button
           type="button"
           onClick={onOrb}
           aria-label={handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking') ? tr('desktop_flow_turn_based_processing') : orbLabel(state.phase)}
-          disabled={recordedTurn || handsFree || realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
+          disabled={state.phase === 'checking' || recordedTurn || handsFree || realtimeTurnBased && (state.phase === 'thinking' || state.phase === 'speaking')}
           title={handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording') : orbLabel(state.phase)}
           style={{
             width: 138,
@@ -191,7 +166,7 @@ export function VoiceFlowPanel({
         </div>
       </div>
       <div style={{ position: 'absolute', left: 0, right: 0, bottom: 14, textAlign: 'center', color: t.text4, fontSize: 11 }}>
-        {recordedTurn ? tr('audio_send_recording') : retryVisible ? footerLabel(state.phase) : handsFree ? tr('audio_duplex_hint') : realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
+        {recordedTurn ? tr('audio_send_recording') : stopped ? footerLabel(state.phase) : handsFree ? tr('audio_duplex_hint') : realtimeTurnBased ? tr('desktop_flow_turn_based_hint') : footerLabel(state.phase)}
       </div>
     </section>
   );

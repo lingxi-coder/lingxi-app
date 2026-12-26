@@ -17,6 +17,7 @@
  * /imessage:access skill.
  */
 
+import { chunk, deliveryParts } from '../delivery.mjs'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import {
@@ -430,13 +431,13 @@ function consumeEcho(chatGuid: string, key: string): boolean {
 }
 
 const scripts = new Set<ChildProcess>()
-function sendScript(chatGuid: string, value: string, script: string, echoValue: string) {
+function sendScript(chatGuid: string, value: string, script: string, echoValue: string, signal?: AbortSignal) {
   return new Promise<string | null>(resolve => {
     const now = Date.now()
     for (const [k, t] of echo) if (now - t > ECHO_WINDOW_MS) echo.delete(k)
     const key = chatGuid + '\x00' + echoKey(echoValue)
     const child = execFile('osascript', ['-', value, chatGuid], {
-      timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 65536,
+      timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 65536, signal,
     }, error => {
       scripts.delete(child)
       // Polling may have already consumed the echo before osascript exited.
@@ -453,31 +454,12 @@ function sendScript(chatGuid: string, value: string, script: string, echoValue: 
   })
 }
 
-function sendText(chatGuid: string, text: string) {
-  return sendScript(chatGuid, text, SEND_SCRIPT, text)
+function sendText(chatGuid: string, text: string, signal?: AbortSignal) {
+  return sendScript(chatGuid, text, SEND_SCRIPT, text, signal)
 }
 
-function sendAttachment(chatGuid: string, filePath: string) {
-  return sendScript(chatGuid, filePath, SEND_FILE_SCRIPT, '\x00att')
-}
-
-function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
-  if (text.length <= limit) return [text]
-  const out: string[] = []
-  let rest = text
-  while (rest.length > limit) {
-    let cut = limit
-    if (mode === 'newline') {
-      const para = rest.lastIndexOf('\n\n', limit)
-      const line = rest.lastIndexOf('\n', limit)
-      const space = rest.lastIndexOf(' ', limit)
-      cut = para > limit / 2 ? para : line > limit / 2 ? line : space > 0 ? space : limit
-    }
-    out.push(rest.slice(0, cut))
-    rest = rest.slice(cut).replace(/^\n+/, '')
-  }
-  if (rest) out.push(rest)
-  return out
+function sendAttachment(chatGuid: string, filePath: string, signal?: AbortSignal) {
+  return sendScript(chatGuid, filePath, SEND_FILE_SCRIPT, '\x00att', signal)
 }
 
 function messageText(r: Row): string {
@@ -571,7 +553,7 @@ mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
   ],
 }))
 
-mcp.setRequestHandler(CallToolRequestSchema, async req => {
+mcp.setRequestHandler(CallToolRequestSchema, async (req, { signal }) => {
   const args = (req.params.arguments ?? {}) as Record<string, unknown>
   try {
     switch (req.params.name) {
@@ -595,17 +577,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
-        const chunks = chunk(text, limit, mode)
+        const chunks = chunk(text, Math.min(limit, MAX_CHUNK_LIMIT - (APPEND_SIGNATURE ? SIGNATURE.length : 0)), mode)
         if (APPEND_SIGNATURE && chunks.length > 0) chunks[chunks.length - 1] += SIGNATURE
         let sent = 0
 
-        for (let i = 0; i < chunks.length; i++) {
-          const err = await sendText(chat_id, chunks[i])
+        for (const [i, part] of deliveryParts(chunks, signal)) {
+          const err = await sendText(chat_id, part, signal)
           if (err) throw new Error(`chunk ${i + 1}/${chunks.length} failed (${sent} sent ok): ${err}`)
           sent++
         }
         for (const f of files) {
-          const err = await sendAttachment(chat_id, f)
+          signal.throwIfAborted()
+          const err = await sendAttachment(chat_id, f, signal)
           if (err) throw new Error(`attachment ${basename(f)} failed (${sent} sent ok): ${err}`)
           sent++
         }

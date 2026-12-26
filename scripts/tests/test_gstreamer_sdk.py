@@ -314,6 +314,36 @@ class GStreamerSDKTests(unittest.TestCase):
                 output.addfile(member, io.BytesIO(data))
         return archive, {"filename": archive.name, "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
 
+    def test_mobile_cache_metadata_tracks_exact_platform_archive_and_digest(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory).resolve()
+            output = root / "output"
+            lock = gstreamer_sdk.load_lock()
+            for platform in ("android", "ios"):
+                artifact = lock["artifacts"][platform]
+                for digest in (artifact["sha256"], "1" * 64):
+                    artifact["sha256"] = digest
+                    output.write_text("")
+                    with patch.dict(os.environ, RUNNER_TEMP=str(root), GITHUB_OUTPUT=str(output)), \
+                            patch.object(sys, "argv", ["gstreamer_sdk.py", platform, "--cache-info"]), \
+                            patch.object(gstreamer_sdk, "load_lock", return_value=lock):
+                        gstreamer_sdk.main()
+                    info = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                    self.assertEqual(info["key"], f"gstreamer-archive-{platform}-{digest}")
+                    self.assertEqual(pathlib.Path(info["path"]), root / "gstreamer-sdk/downloads" / artifact["filename"])
+
+    def test_cached_mobile_archive_is_reverified_before_platform_extraction(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+            gstreamer_sdk.urllib.request, "urlopen", side_effect=AssertionError("unexpected network")
+        ):
+            base = pathlib.Path(directory)
+            archive, artifact = self.ios_archive_fixture(base)
+            framework = gstreamer_sdk.prepare_archive_sdk("ios", base / "ios", artifact, ios_platform_only=True)
+            self.assertFalse((framework / "tvos-arm64").exists())
+            archive.write_bytes(b"corrupt")
+            with self.assertRaisesRegex(gstreamer_sdk.SetupError, "SHA-256 mismatch"):
+                gstreamer_sdk.prepare_archive_sdk("ios", base / "ios", artifact, ios_platform_only=True)
+
     def test_ios_platform_only_keeps_device_and_simulator_without_tvos(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = pathlib.Path(directory)
@@ -751,6 +781,32 @@ class GStreamerSDKTests(unittest.TestCase):
                 "fixture notice\n",
             )
 
+    def test_cached_linux_sdks_still_validate_and_never_fall_back_to_downloads(self) -> None:
+        lock = build_gstreamer_linux.load_lock()
+        for static in (False, True):
+            with self.subTest(static=static), tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                identity = build_gstreamer_linux.build_identity(lock, static)
+                output = root / f"gstreamer-1.28.8-{identity}"
+                marker = output / ".lingxi-gstreamer-linux-source-sdk"
+                with patch.object(build_gstreamer_linux, "download_artifact", side_effect=RuntimeError("cold build")) as download:
+                    with self.assertRaisesRegex(build_gstreamer_linux.SetupError, "missing"):
+                        build_gstreamer_linux._build_sdk(root, lock, static, require_cached=True)
+                    download.assert_not_called()
+                    with self.assertRaisesRegex(RuntimeError, "cold build"):
+                        build_gstreamer_linux._build_sdk(root, lock, static)
+                    output.mkdir()
+                    marker.write_text("stale")
+                    with self.assertRaisesRegex(build_gstreamer_linux.SetupError, "stale"):
+                        build_gstreamer_linux._build_sdk(root, lock, static, require_cached=True)
+                    marker.write_text(identity)
+                    with self.assertRaises(build_gstreamer_linux.SetupError):
+                        build_gstreamer_linux._build_sdk(root, lock, static, require_cached=True)
+                    with patch.object(build_gstreamer_linux, "_validate_prefix") as validate:
+                        self.assertEqual(build_gstreamer_linux._build_sdk(root, lock, static, require_cached=True), output / "prefix")
+                        validate.assert_called_once_with(output / "prefix", lock["version"], static)
+                    self.assertEqual(download.call_count, 1)
+
     def test_workflows_provision_sdk_before_native_media_gates(self) -> None:
         ci = ROOT / ".github/workflows/ci.yml"
         unit = job_block(ci, "unit-tests")
@@ -773,11 +829,16 @@ class GStreamerSDKTests(unittest.TestCase):
         for job_name, gate in (
             ("android-store-native", "Build Store native runtime"),
             ("android-direct-native", "Build Direct JNI"),
+            ("ios-shared", "Build XCFramework + Swift bindings"),
             ("ios", "Build XCFramework + Swift bindings"),
         ):
             block = job_block(clients, job_name)
-            platform = "ios" if job_name == "ios" else "android"
-            self.assertIn(f"scripts/ci/gstreamer_sdk.py {platform}", block)
+            platform = "ios" if job_name.startswith("ios") else "android"
+            cache = block.index("actions/cache@v6")
+            self.assertLess(block.index(f"scripts/ci/gstreamer_sdk.py {platform} --cache-info"), cache)
+            self.assertIn("path: ${{ steps.gst-archive.outputs.path }}", block)
+            self.assertIn("key: ${{ steps.gst-archive.outputs.key }}", block)
+            self.assertLess(cache, block.index(f"scripts/ci/gstreamer_sdk.py {platform} --{platform}-platform-only"))
             self.assertLess(block.index(f"scripts/ci/gstreamer_sdk.py {platform}"), block.index(gate))
 
         store = job_block(clients, "android-store-native")
@@ -793,17 +854,52 @@ class GStreamerSDKTests(unittest.TestCase):
             self.assertIn("android-store-native", consumer)
             self.assertNotIn("build-mobile-linux-native.sh", consumer)
             self.assertLess(consumer.index("download-store"), consumer.index("restore-store"))
-            self.assertLess(consumer.index("restore-store"), consumer.index("Stage verified SDK release rootfs assets"))
+            self.assertNotIn("stage-mobile-linux-assets.", consumer)
+            evidence = '-PlingxiRootfsEvidenceDir="$RUNNER_TEMP/sdk-rootfs"' if job_name == "android" else '--rootfs-evidence "$RUNNER_TEMP/sdk-rootfs"'
+            self.assertLess(consumer.index("restore-store"), consumer.index(evidence))
+        gradle = (ROOT / "apps/android/native/app/build.gradle.kts").read_text()
+        for gate in ('listOf("play", "direct")', 'dependsOn("verify${capitalized}MobileLinuxNative")',
+                     'rootProject.file("scripts/stage-mobile-linux-assets.sh").absolutePath', 'dependsOn(stageAssets)',
+                     '"merge${variantName}Assets"', 'finalizedBy(verifyApk)'):
+            self.assertIn(gate, gradle)
+        self.assertIn('-PlingxiRootfsEvidenceDir={rootfs_evidence}', (ROOT / "scripts/tests/run_goal_mobile_ci.py").read_text())
 
-        ios = job_block(clients, "ios")
+        primary = job_block(clients, "android")
+        emulators = job_block(clients, "android-emulator")
+        self.assertNotIn(":app:assemblePlayDebug", primary)
+        self.assertIn(":app:testPlayDebugUnitTest :app:testDirectDebugUnitTest", primary)
+        self.assertIn(":app:assembleDirectDebug :app:assembleDirectDebugAndroidTest", primary)
+        play = emulators.index(":app:assemblePlayDebug :app:assemblePlayDebugAndroidTest")
+        self.assertLess(emulators.index("if: matrix.suite == 'regressions'"), play)
+        self.assertLess(emulators.index("stage-local-app-fixtures.py"), play)
+        self.assertLess(play, emulators.index("uses: reactivecircus/android-emulator-runner"))
+
+        producer = job_block(clients, "ios-shared")
         host_sdk = 'scripts/ci/gstreamer_sdk.py macos --root "$RUNNER_TEMP/gstreamer-sdk/macos"'
-        self.assertIn(host_sdk, ios)
-        self.assertLess(ios.index("Build native support and verified release rootfs"), ios.index(host_sdk))
-        self.assertLess(ios.index(host_sdk), ios.index("Build XCFramework + Swift bindings"))
+        self.assertLess(producer.index("Prepare simulator support"), producer.index(host_sdk))
+        self.assertLess(producer.index(host_sdk), producer.index("Build XCFramework + Swift bindings"))
+        ios = job_block(clients, "ios")
+        self.assertNotIn(host_sdk, ios)
+        runtime = job_block(clients, "ios-linux")
+        self.assertIn("fetch-sdk-rootfs.py --abi arm64-v8a --output", runtime)
+        self.assertIn("build-linux-runtime.sh --rootfs-archive", runtime)
+        self.assertIn("shared_ios_linux.py publish", runtime)
+        self.assertNotIn("build-linux-runtime.sh", ios)
+        self.assertIn("IOS_LINUX_DIGEST: ${{ needs.ios-linux.outputs.digest }}", ios)
+        self.assertLess(ios.index("shared_ios_linux.py restore"), ios.index("verify-linux-runtime.sh"))
+        self.assertIn("fetch-sdk-rootfs.py --output", store)
+        self.assertLess(ios.index("verify-linux-runtime.sh"), ios.index("Build XCFramework + Swift bindings"))
 
         desktop = job_block(ROOT / ".github/workflows/desktop-packages.yml", "package")
         self.assertIn("runner: ubuntu-22.04", desktop)
         self.assertIn("actions/cache@v6", desktop)
+        for workflow in (unit, desktop):
+            self.assertIn("id: gstreamer-sdk-cache", workflow)
+            meson = workflow.split("Install pinned Meson", 1)[1].split("      - name:", 1)[0]
+            self.assertIn("steps.gstreamer-sdk-cache.outputs.cache-hit != 'true'", meson)
+            self.assertIn("bison flex ninja-build", meson)
+            self.assertIn("--require-hashes", meson)
+            self.assertIn("steps.gstreamer-sdk-cache.outputs.cache-hit == 'true' && '--require-cached'", workflow)
         self.assertLess(desktop.index("Restore the pinned Linux GStreamer runtime SDK cache"), desktop.index("Build the pinned upstream Linux GStreamer SDK"))
         self.assertLess(desktop.index("Build the pinned upstream Linux GStreamer SDK"), desktop.index("Stage the Linux GStreamer package SDK"))
         for platform in ("linux", "macos", "windows"):

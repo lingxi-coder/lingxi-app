@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { BridgeClient, validateClientEvent } from '@lingxi/bridge-client';
+import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
 import { NativeAudioManager } from '../src/main/audio/nativeAudioManager';
 import { SessionRuntime } from '../src/main/bridge';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
@@ -72,7 +73,8 @@ async function uiOwnerFixture(audio: NativeAudioManager) {
   host.registerWindow(sender as any, frame.url); host.registerIpc();
   const event = { sender, senderFrame: frame };
   const lease = (retain: boolean) => handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, sessionId, leaseId, retain);
-  const listen = () => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined, { sessionId, leaseId });
+  const listen = (agentFlow = false) => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined,
+    { sessionId, leaseId, ...(agentFlow ? { agentFlow: true } : {}) });
   return { runtime, lease, listen, host, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -305,6 +307,233 @@ const readyRecognition = async () => ({
   capability: { kind: 'recognition', profileId: 'a', providerId: 'speech', supported: true, readiness: 'ready', defaultModelId: 'asr', modelIds: ['asr'] },
 });
 
+function inputLevel(helper: Helper, level: number, id = '7') {
+  helper.stdout.write(JSON.stringify({ type: 'event', event: { type: 'input_level', owner: { kind: 'ui', id }, level } }) + '\n');
+}
+
+test('exhausted audio accounts fail before Agent Flow can open the microphone', async () => {
+  const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+  const f = await fixture({ getAudioConfiguration: () => configuration, providerAudio: {
+    probeOperation: async () => ({ capability: { ...((await readyRecognition()).capability), readiness: 'unreachable' },
+      reason: 'Cloud audio quota exhausted' }),
+    execute: async () => assert.fail('unexpected provider dispatch'),
+  } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const { result } = await ui.listen(true);
+    assert.equal(result.error.message, 'Cloud audio quota exhausted');
+    assert.equal(f.helper.writes.length, 1, 'only the initial device snapshot is allowed');
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { await ui.close(); await f.close(); }
+});
+
+test('Agent Flow bounds an unresponsive account check before opening the microphone', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+  let probing = false;
+  const f = await fixture({ getAudioConfiguration: () => configuration, providerAudio: {
+    probeOperation: (_kind: unknown, _config: unknown, _session: unknown, signal: AbortSignal) => new Promise((_, reject) => {
+      probing = true;
+      signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+    }),
+  } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const listening = ui.listen(true);
+    await tick();
+    assert.ok(probing);
+    t.mock.timers.tick(10_000);
+    const { result } = await listening;
+    assert.equal(result.error.kind, 'timeout');
+    assert.equal(f.helper.writes.length, 1);
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+});
+
+for (const source of ['automatic', 'provider'] as const) {
+  for (const reason of ['quota', 'timeout'] as const) {
+    test(`Agent Flow ${source} returns ${reason} without opening the microphone`, async t => {
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const config = audioConfigurationDefaults();
+      config.recognition.source = source;
+      let delayed!: (value: unknown) => void;
+      const service = new ProviderAudioHost({
+        isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+        resolveProviderAccounts: () => new Promise(resolve => { delayed = () => resolve(undefined); }),
+        spawnProcess: () => assert.fail('must not start a child after a deadline'),
+      });
+      const f = await fixture({ getAudioConfiguration: () => config, providerAudio: {
+        probeOperation: reason === 'quota' ? async () => ({
+          capability: { ...(await readyRecognition()).capability, readiness: 'unreachable' }, reason: 'Cloud audio quota exhausted',
+        }) : service.probeOperation.bind(service),
+      } });
+      const ui = await uiOwnerFixture(f.manager);
+      (ui.runtime as any).cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'a', accountScope: 'user' };
+      try {
+        ui.lease(true);
+        const pending = ui.listen(true);
+        await tick();
+        if (reason === 'timeout') {
+          assert.ok(delayed);
+          t.mock.timers.tick(10_000);
+        }
+        const { result } = await pending;
+        assert.equal(result.error.message, reason === 'quota' ? 'Cloud audio quota exhausted' : 'Cloud audio account check timed out');
+        if (reason === 'timeout') { delayed(undefined); await tick(); }
+        assert.equal(f.helper.writes.length, 1);
+        ui.lease(false);
+        assert.equal(ui.runtime.hasActiveAudio, false);
+      } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+    });
+  }
+}
+
+test('unexpected preflight exceptions are not presented as missing configuration', async () => {
+  const config = audioConfigurationDefaults(); config.recognition.source = 'provider';
+  const f = await fixture({ getAudioConfiguration: () => config, providerAudio: {
+    probeOperation: async () => { throw new Error('private child diagnostics'); },
+  } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    assert.equal((await ui.listen(true)).result.error.message, 'Cloud audio service unavailable');
+    ui.lease(false);
+  } finally { await ui.close(); await f.close(); }
+});
+
+for (const end of ['cancel', 'timeout'] as const) {
+  test(`after capture, ${end} before dispatch releases the owner and discards late credentials`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const config = audioConfigurationDefaults(); config.recognition.source = 'provider';
+    let complete!: () => void;
+    const service = new ProviderAudioHost({
+      isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+      resolveProviderAccounts: () => new Promise(resolve => { complete = () => resolve(undefined); }),
+      spawnProcess: () => assert.fail('no dispatch'),
+    });
+    const f = await fixture({ getAudioConfiguration: () => config, providerAudio: {
+      probeOperation: readyRecognition, execute: service.execute.bind(service),
+    } });
+    const ui = await uiOwnerFixture(f.manager);
+    try {
+      ui.lease(true);
+      const listening = ui.listen(true);
+      f.helper.respond(await envelope(f.helper, 1), started('closed-local'));
+      await tick();
+      await f.manager.finishUiAudioListen('7');
+      const stop = await envelope(f.helper, 2);
+      f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+        { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('closed-local'), handle: 'closed-local' } });
+      await tick();
+      assert.ok(complete);
+      if (end === 'cancel') {
+        const cancelling = f.manager.cancelUiAudioOperations('7');
+        const endOwner = await envelope(f.helper, 3);
+        assert.equal(endOwner.request.operation.type, 'end_owner');
+        f.helper.respond(endOwner, { type: 'owner_ended' });
+        await cancelling;
+      } else t.mock.timers.tick(10_000);
+      const { result } = await listening;
+      if (end === 'timeout') assert.equal(result.error.message, 'Cloud audio account check timed out');
+      complete(); await tick();
+      ui.lease(false);
+      assert.equal(ui.runtime.hasActiveAudio, false);
+      assert.doesNotThrow(() => ui.runtime.beginWorkspaceChange());
+    } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+  });
+}
+
+test('provider Agent Flow waits for a phrase and 1.2s of quiet, then transcribes once without an orb press', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  t.mock.method(performance, 'now', () => Date.now());
+  const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+  let calls = 0;
+  const f = await fixture({ getAudioConfiguration: () => configuration,
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { calls++; return { type: 'transcript', text: '你好' }; } } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const listening = ui.listen(true);
+    f.helper.respond(await envelope(f.helper, 1), started('flow')); await tick();
+    const level = (value: number, id?: string) => { inputLevel(f.helper, value, id); t.mock.timers.tick(60); };
+    level(0.08, 'settings-7'); level(0.08, 'settings-7'); level(0.08, 'settings-7');
+    level(0.002); level(0.09); level(0.001);
+    t.mock.timers.tick(1500); await tick();
+    assert.equal(f.helper.writes.length, 2, 'background levels and a single click do not submit');
+    level(0.04); level(0.06); level(0.05);
+    t.mock.timers.tick(950);
+    inputLevel(f.helper, 0.04); // speaking again before the pause is long enough
+    t.mock.timers.tick(1199); await tick();
+    assert.equal(f.helper.writes.length, 2);
+    t.mock.timers.tick(1);
+    const stop = await envelope(f.helper, 2);
+    assert.deepEqual(stop.request.operation, { type: 'stop_recording', handle: 'flow' });
+    await f.manager.finishUiAudioListen('7');
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('flow'), handle: 'flow' } });
+    assert.deepEqual((await listening).result, { type: 'transcript', text: '你好' });
+    assert.equal(calls, 1);
+    assert.equal(f.helper.writes.length, 3);
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+});
+
+test('provider Agent Flow closes on initial silence without uploading the recording', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+  let calls = 0;
+  const f = await fixture({ getAudioConfiguration: () => configuration,
+    providerAudio: { probeOperation: readyRecognition, execute: async () => { calls++; return { type: 'transcript', text: 'noise' }; } } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const listening = ui.listen(true);
+    f.helper.respond(await envelope(f.helper, 1), started('quiet')); await tick();
+    inputLevel(f.helper, 0.001);
+    t.mock.timers.tick(15_000);
+    const stop = await envelope(f.helper, 2);
+    f.helper.respond(stop, { type: 'recording', audio_base64: 'AQI=', mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('quiet'), handle: 'quiet' } });
+    assert.equal((await listening).result.error.kind, 'no_speech');
+    assert.equal(calls, 0);
+    ui.lease(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+});
+
+test('ordinary provider dictation stays manual and a 30 second WAV survives the helper pipe', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+  const clip = Buffer.alloc(44 + 30 * 16_000 * 2).toString('base64');
+  let received = 0;
+  const f = await fixture({ getAudioConfiguration: () => configuration,
+    providerAudio: { probeOperation: readyRecognition, execute: async (_kind: string, _config: unknown, payload: { audioBase64: string }) => {
+      received = payload.audioBase64.length; return { type: 'transcript', text: 'long recording' };
+    } } });
+  const ui = await uiOwnerFixture(f.manager);
+  try {
+    ui.lease(true);
+    const listening = ui.listen();
+    f.helper.respond(await envelope(f.helper, 1), started('dictation')); await tick();
+    for (let n = 0; n < 5; n++) { inputLevel(f.helper, 0.05); t.mock.timers.tick(60); }
+    t.mock.timers.tick(30_000); await tick();
+    assert.equal(f.helper.writes.length, 2);
+    await f.manager.finishUiAudioListen('7');
+    const stop = await envelope(f.helper, 2);
+    f.helper.respond(stop, { type: 'recording', audio_base64: clip, mime_type: 'audio/wav' },
+      { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('dictation'), handle: 'dictation' } });
+    assert.equal((await listening).result.type, 'transcript');
+    assert.equal(received, clip.length);
+    assert.equal(f.helper.killCount, 0);
+    ui.lease(false);
+  } finally { t.mock.timers.reset(); await ui.close(); await f.close(); }
+});
+
 test('provider UI listening keeps the owner until every admitted child capture closes', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   const f = await fixture({ getAudioConfiguration: () => configuration,
@@ -358,8 +587,9 @@ test('provider UI stop during capture releases the owner after the child close i
   const ui = await uiOwnerFixture(f.manager);
   try {
     ui.lease(true);
-    const listening = ui.listen(), start = await envelope(f.helper, 1);
+    const listening = ui.listen(true), start = await envelope(f.helper, 1);
     f.helper.respond(start, started('cancelled-provider-child')); await tick();
+    for (let n = 0; n < 4; n++) inputLevel(f.helper, 0.05);
     const cancelling = f.manager.cancelUiAudioOperations('7');
     const childClose = await envelope(f.helper, 2);
     answerClose(f.helper, childClose, { handle: 'cancelled-provider-child' });
@@ -378,6 +608,7 @@ test('provider UI cancellation keeps its owner when a dispatched provider task i
   const providerStarted = new Promise<void>(resolve => { admitProvider = resolve; });
   const f = await fixture({ getAudioConfiguration: () => configuration,
     providerAudio: { probeOperation: readyRecognition, execute: async (_kind: unknown, _configuration: unknown, _payload: unknown, _session: unknown, signal: AbortSignal) => {
+      (_payload as { onDispatch: () => void }).onDispatch();
       admitProvider(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
       return { type: 'failed', error: { kind: 'cancelled', message: 'provider cancelled' } };
     } } });
@@ -545,8 +776,9 @@ test('a timed-out controller remains fenced after a late real-manager stop resul
     await controller.start(audioConfigurationDefaults());
     receive!(JSON.stringify({ type: 'session_ready', operationId: starts[0].operationId, inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 24_000 } }));
     const start = await envelope(f.helper, 1); f.helper.respond(start, started('h1')); await tick();
-    const committing = controller.commit(); const stop = await envelope(f.helper, 2);
-    await assert.rejects(committing, /remains unconfirmed/);
+    const rejected = assert.rejects(controller.commit(), /remains unconfirmed/);
+    const stop = await envelope(f.helper, 2);
+    await rejected;
     f.helper.respond(stop, stopped); await tick();
     await controller.start(audioConfigurationDefaults());
     assert.deepEqual(inputs, []); assert.equal(f.helper.writes.length, 3);
@@ -1352,4 +1584,44 @@ test('provider dictation automatically finishes before the model duration limit'
       { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('bounded-recording'), handle: 'bounded-recording' } });
     assert.equal((await work).result.type, 'transcript');
   } finally { t.mock.timers.reset(); await f.close(); }
+});
+
+
+test('realtime admission rechecks the replacement identity before starting and surfaces its quota', async () => {
+  for (const exhausted of [true, false]) {
+    const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+    const cfg = audioConfigurationDefaults();
+    cfg.conversation.mode = 'realtime';
+    const settings = (ui.host as any).settings;
+    const getPublic = settings.getPublic.bind(settings);
+    settings.getPublic = () => ({ ...getPublic(), voice: cfg });
+    const rt = ui.runtime as any;
+    Object.defineProperty(rt, 'realtimeAudioSupported', { get: () => true });
+    const select = (id: string) => { rt.cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'openai', accountScope: id }; };
+    const checks: string[] = [], starts: string[] = [];
+    rt.startRealtimeAudio = () => starts.push(rt.audioSessionContext.accountScope);
+    rt.stopRealtimeAudio = () => {};
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    f.manager.checkRealtime = async (_config, context) => {
+      checks.push(context!.accountScope!);
+      if (checks.length === 1) await gate;
+      if (context?.accountScope === 'B' && exhausted) throw new Error('Cloud audio quota exhausted');
+      return { supported: true, ready: true, profileId: 'openai', providerId: 'openai', models: [], modelIds: [] };
+    };
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    try {
+      select('A');
+      const pending = live(ui.event, 'start');
+      await tick();
+      select('B');
+      resume();
+      if (exhausted) await assert.rejects(pending, /quota exhausted/);
+      else await pending;
+      assert.deepEqual(checks, ['A', 'B']);
+      assert.deepEqual(starts, exhausted ? [] : ['B']);
+      assert.equal(f.helper.writes.length, 1);
+      if (!exhausted) await live(ui.event, 'stop');
+    } finally { resume(); await ui.close(); await f.close(); }
+  }
 });

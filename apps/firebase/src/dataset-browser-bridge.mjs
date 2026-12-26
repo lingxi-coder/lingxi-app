@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { LingxiDataError } from './data-error.mjs';
+import { datasetBrowserPath as root } from './team-paths.mjs';
 
-const root = '/v1/dataset-browser';
 const proof = /^[A-Za-z0-9_-]{43}$/u;
 const loopback = new Set(['127.0.0.1', '[::1]', 'localhost']);
 
@@ -33,21 +33,43 @@ function page(start, nonce) {
   frame.title = 'Local App';
   frame.sandbox = 'allow-scripts allow-forms allow-same-origin';
   frame.referrerPolicy = 'no-referrer';
-  let session;
+  let session, expiry, expiresAt = 0;
+  const pending = new Set();
+  function expire() {
+    session = undefined;
+    clearTimeout(expiry);
+    for (const controller of pending) controller.abort(new Error('DATA_SESSION_EXPIRED'));
+  }
+  addEventListener('pagehide', expire);
   async function request(action, body) {
-    const response = await fetch('/v1/dataset-browser/' + action, {method:'POST', redirect:'error',
-      credentials:'omit', cache:'no-store', headers:{'Content-Type':'application/json',
-        ...(session ? {Authorization:'DatasetApp ' + session} : {})}, body:JSON.stringify(body)});
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error?.code || 'DATA_UNAVAILABLE');
-    return result;
+    const controller = new AbortController();
+    const { signal } = controller;
+    pending.add(controller);
+    const timer = setTimeout(() => controller.abort(new Error('DATA_TIMEOUT')), action === 'open' ? 15000 : 45000);
+    try {
+      const cancelled = new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+      // Keep the deadline active through body consumption. A timed out mutation is never replayed.
+      return await Promise.race([cancelled, (async () => {
+        const response = await fetch('/v1/dataset-browser/' + action, {method:'POST', redirect:'error', signal,
+          credentials:'omit', cache:'no-store', headers:{'Content-Type':'application/json',
+            ...(session ? {Authorization:'DatasetApp ' + session} : {})}, body:JSON.stringify(body)});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error?.code || 'DATA_UNAVAILABLE');
+        return result;
+      })()]);
+    } finally {
+      clearTimeout(timer);
+      pending.delete(controller);
+    }
   }
   try {
     const joined = await request('open', {proof:configuration.proof});
     configuration.proof = undefined;
     if (typeof joined.session !== 'string' || !Number.isFinite(joined.expires)) throw new Error();
+    expiresAt = joined.expires * 1000;
+    if (expiresAt <= Date.now()) throw new Error('DATA_SESSION_EXPIRED');
     session = joined.session;
-    setTimeout(() => { session = undefined; }, Math.max(0, joined.expires * 1000 - Date.now()));
+    expiry = setTimeout(expire, expiresAt - Date.now());
   } catch {
     status.textContent = 'Reopen this Local App in LingXi to authorize Dataset access.';
     return;
@@ -59,8 +81,10 @@ function page(start, nonce) {
       message.id.length > 64 || typeof message.alias !== 'string') return;
     const reply = {type:'lingxi.dataset.result', id:message.id};
     try {
-      if (!session) throw new Error('DATA_SESSION_EXPIRED');
-      reply.result = await request('invoke', {alias:message.alias, operation:message.operation, command:message.command});
+      if (!session || Date.now() >= expiresAt) throw new Error('DATA_SESSION_EXPIRED');
+      const result = await request('invoke', {alias:message.alias, operation:message.operation, command:message.command});
+      if (!session || Date.now() >= expiresAt) throw new Error('DATA_SESSION_EXPIRED');
+      reply.result = result;
     } catch (error) { reply.error = error.message || 'DATA_UNAVAILABLE'; }
     event.source.postMessage(reply, configuration.appOrigin);
   });

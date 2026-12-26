@@ -184,12 +184,24 @@ struct PendingDelete {
     stopped: bool,
 }
 
+/// Each non-empty band has a header, an optional description, two lines per
+/// agent and a blank separator. Rebuild offsets only when the registry changes.
+#[derive(Debug, Clone)]
+struct BandLayout {
+    band: Band,
+    rows: std::ops::Range<usize>,
+    heading: usize,
+    first_agent: usize,
+    separator: usize,
+}
+
 /// The agents-view state machine: rows grouped by band, one selection cursor
 /// over the selectable rows.
 #[derive(Debug, Clone)]
 pub struct AgentsScreenState {
     /// Rows in display order (band-major, insertion order within a band).
     rows: Vec<AgentRow>,
+    layout: Vec<BandLayout>,
     /// Selected index into `rows` (`None` when empty).
     selected: Option<usize>,
     /// A two-press Ctrl-X delete armed on a row (also the `Ctrl+X` prefix of
@@ -204,8 +216,29 @@ impl AgentsScreenState {
     pub fn new(mut rows: Vec<AgentRow>) -> Self {
         rows.sort_by_key(AgentRow::band);
         let selected = if rows.is_empty() { None } else { Some(0) };
+        let mut layout = Vec::new();
+        let mut start = 0;
+        let mut heading = 0;
+        for band in Band::ALL {
+            let end = start + rows[start..].partition_point(|row| row.band() == band);
+            if end == start {
+                continue;
+            }
+            let first_agent = heading + 1 + usize::from(!band.description().is_empty());
+            let separator = first_agent + (end - start) * 2;
+            layout.push(BandLayout {
+                band,
+                rows: start..end,
+                heading,
+                first_agent,
+                separator,
+            });
+            start = end;
+            heading = separator + 1;
+        }
         Self {
             rows,
+            layout,
             selected,
             pending: None,
         }
@@ -323,64 +356,71 @@ impl AgentsScreenState {
     /// terminal.
     #[must_use]
     pub fn lines(&self) -> Vec<Line<'static>> {
-        let mut out: Vec<Line<'static>> = Vec::new();
-        if self.rows.is_empty() {
-            out.push(Line::from(Span::styled(
-                "No background agents running".to_string(),
-                Style::default().add_modifier(Modifier::DIM),
-            )));
-            return out;
+        self.visible_lines(usize::MAX)
+    }
+
+    fn visible_lines(&self, height: usize) -> Vec<Line<'static>> {
+        if height == 0 {
+            return Vec::new();
         }
-        for band in Band::ALL {
-            let members: Vec<(usize, &AgentRow)> = self
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.band() == band)
-                .collect();
-            if members.is_empty() {
-                continue;
-            }
-            out.push(Line::from(Span::styled(
-                band.label().to_string(),
-                Style::default().add_modifier(Modifier::BOLD),
-            )));
-            if !band.description().is_empty() {
-                out.push(Line::from(Span::styled(
-                    band.description().to_string(),
-                    Style::default().add_modifier(Modifier::DIM),
-                )));
-            }
-            for (idx, row) in members {
-                let marker = if self.selected == Some(idx) {
-                    "> "
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let Some(last) = self.layout.last() else {
+            return vec![Line::styled("No background agents running", dim)];
+        };
+        let total = last.separator + 1;
+        let selected_line = self
+            .selected
+            .and_then(|index| {
+                let group = self
+                    .layout
+                    .iter()
+                    .find(|group| group.rows.contains(&index))?;
+                Some(group.first_agent + (index - group.rows.start) * 2)
+            })
+            .unwrap_or(0);
+        // Derive the viewport from the selected source and current height.
+        // There is no stale offset to reset after a resize or a band change.
+        let top = selected_line
+            .saturating_sub(height / 2)
+            .min(total.saturating_sub(height));
+        let bottom = top + height.min(total);
+        let mut out = Vec::with_capacity(bottom - top);
+        for group in &self.layout {
+            for line in top.max(group.heading)..bottom.min(group.separator + 1) {
+                if line == group.heading {
+                    out.push(Line::styled(group.band.label(), bold));
+                } else if line < group.first_agent {
+                    out.push(Line::styled(group.band.description(), dim));
+                } else if line == group.separator {
+                    out.push(Line::default());
                 } else {
-                    "  "
-                };
-                let mut spans = vec![
-                    Span::raw(marker.to_string()),
-                    Span::styled(
-                        row.name.clone(),
-                        Style::default().add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!("  [{}]", row.state),
-                        Style::default().add_modifier(Modifier::DIM),
-                    ),
-                ];
-                if let Some(pr) = row.pr {
-                    spans.push(Span::styled(
-                        format!("  PR #{pr}"),
-                        Style::default().fg(Color::Cyan),
-                    ));
+                    let offset = line - group.first_agent;
+                    let idx = group.rows.start + offset / 2;
+                    let row = &self.rows[idx];
+                    if offset % 2 == 1 {
+                        out.push(Line::styled(format!("    {}", row.cwd), dim));
+                        continue;
+                    }
+                    let marker = if self.selected == Some(idx) {
+                        "> "
+                    } else {
+                        "  "
+                    };
+                    let mut spans = vec![
+                        Span::raw(marker),
+                        Span::styled(row.name.clone(), bold),
+                        Span::styled(format!("  [{}]", row.state), dim),
+                    ];
+                    if let Some(pr) = row.pr {
+                        spans.push(Span::styled(
+                            format!("  PR #{pr}"),
+                            Style::default().fg(Color::Cyan),
+                        ));
+                    }
+                    out.push(Line::from(spans));
                 }
-                out.push(Line::from(spans));
-                out.push(Line::from(Span::styled(
-                    format!("    {}", row.cwd),
-                    Style::default().add_modifier(Modifier::DIM),
-                )));
             }
-            out.push(Line::from(""));
         }
         out
     }
@@ -413,7 +453,10 @@ impl AgentsScreenState {
             )));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        frame.render_widget(Paragraph::new(self.lines()), inner);
+        frame.render_widget(
+            Paragraph::new(self.visible_lines(usize::from(inner.height))),
+            inner,
+        );
     }
 }
 
@@ -608,6 +651,56 @@ mod tests {
         ]);
         let idx = s.selected().unwrap();
         assert_eq!(s.rows()[idx].session_id, "b");
+    }
+
+    #[test]
+    fn visible_cursor_tracks_attach_across_groups_resizes_and_refreshes() {
+        let rows = (0..30)
+            .map(|i| {
+                let state = ["blocked", "working", "done"][i / 10];
+                let name = format!("agent-{i:02}");
+                row(&name, &name, state)
+            })
+            .collect();
+        let mut state = AgentsScreenState::new(rows);
+        let check = |state: &mut AgentsScreenState, height: u16| {
+            let inner = usize::from(height - 2);
+            let visible = state.visible_lines(inner);
+            assert_eq!(visible.len(), inner.min(state.lines().len()));
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, height)).unwrap();
+            terminal.draw(|frame| state.render(frame)).unwrap();
+            let backend = terminal.backend();
+            let text: String = backend
+                .buffer()
+                .content()
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            let AgentsOutcome::Attach(id) = state.on_key(key(KeyCode::Enter)) else {
+                panic!("expected attach")
+            };
+            assert!(
+                text.contains(&format!("> {id} ")),
+                "cursor and attach differ for {id}"
+            );
+        };
+        for _ in 0..30 {
+            check(&mut state, 10);
+            let _ = state.on_key(key(KeyCode::Down));
+        }
+        check(&mut state, 3);
+        let mut changed = state.rows().to_vec();
+        changed.last_mut().unwrap().state = "blocked".into();
+        state.reload(changed);
+        assert_eq!(
+            state.rows()[state.selected().unwrap()].session_id,
+            "agent-29"
+        );
+        check(&mut state, 7);
+        let _ = state.on_key(key(KeyCode::Up));
+        check(&mut state, 12);
+        assert!(state.visible_lines(0).is_empty());
     }
 
     #[test]

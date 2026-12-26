@@ -129,7 +129,8 @@ struct RootView: View {
 
     @State private var settingsStore: SettingsStore
     @State private var navigation: AppNavigationModel
-    @State private var deferredConnectCron: [(uid: String?, entry: AppRoute)] = []
+    @State private var deferredConnectCron: [ConnectPending<AppRoute>] = []
+    private var actionOwner: ConnectOwner { FirebaseAccount.shared.connectOwner }
     @State private var projectStore: ProjectStore
     @State private var cronRepository: CronRepository
     @State private var providerRepository: ProviderRepository
@@ -205,10 +206,10 @@ struct RootView: View {
     /// — so the marquee "tap the notification to reopen the conversation" path
     /// dropped its own action every time. Park refused actions here and retry
     /// them the moment the gate opens.
-    @State private var deferredAppActions: [LingxiAppAction] = []
+    @State private var deferredAppActions: [ConnectPending<LingxiAppAction>] = []
     @State private var externalEngineReady = false
-    @State private var externalActionApproval: LingxiAppAction?
-    @State private var approvedExternalActions: [LingxiAppAction] = []
+    @State private var externalActionApproval: ConnectPending<LingxiAppAction>?
+    @State private var approvedExternalActions: [ConnectPending<LingxiAppAction>] = []
     /// App-level, not per presentation: the Bots tab, its badge and the deep links share one manager.
     #if canImport(harness_runtimeFFI)
     @State private var remoteManager: RemoteControlManager
@@ -228,7 +229,10 @@ struct RootView: View {
     }
     @State private var inboxPreviewSession: String?
     @State private var inboxNoticeSheet: InboxNotificationPreview?
-    @State private var localInboxRows: [String: InboxLocalSession] = [:]
+    @State private var localInboxProjection = InboxLocalSession.Projection()
+    @State private var localInboxLoad: Task<InboxLocalSession.Projection, Never>?
+    @State private var localInboxRefreshID: UInt64 = 0
+    private var localInboxRows: [String: InboxLocalSession] { localInboxProjection.sessions }
     @State private var friendsWorkspace = FriendsWorkspace()
     @State private var externalImport: CanonicalDeepLink?
     @State private var externalLinkError: String?
@@ -856,11 +860,19 @@ struct RootView: View {
         .environment(teamsWorkspace)
         .environment(friendsWorkspace)
         .environment(inbox)
-        .task(id: FirebaseAccount.shared.user?.uid) {
+        .task(id: actionOwner) {
+            let owner = actionOwner
+            deferredAppActions.removeAll { !owner.owns($0) }
+            deferredConnectCron.removeAll { !owner.owns($0) }
+            approvedExternalActions.removeAll { !owner.owns($0) }
+            if externalActionApproval?.owner != owner { externalActionApproval = nil }
+            if pendingDraft?.owner != owner { pendingDraft = nil }
+            lastExternalURLAction = nil
             let uid = FirebaseAccount.shared.user?.uid
             switchInboxDraftAccount(uid)
             await inbox.configure(uid)
-            await refreshLocalInbox()
+            guard !Task.isCancelled, inbox.uid == uid else { return }
+            await refreshLocalInbox(rebuild: true)
         }
         .task(id: inboxCatalog) { await refreshLocalInbox() }
         .background {
@@ -1022,6 +1034,9 @@ struct RootView: View {
     private func switchInboxDraftAccount(_ uid: String?) {
         scopedPreferences.setDraftAccountUID(uid)
         guard inbox.uid != uid else { return }
+        localInboxLoad?.cancel()
+        localInboxRefreshID &+= 1
+        localInboxProjection = InboxLocalSession.Projection()
         for entry in sessionHost.entries {
             entry.draft = scopedPreferences.draft(scope: entry.scope, mode: entry.mode, ownerSessionID: entry.sessionID)
             entry.draftSourceCodeUnits = scopedPreferences.draftSourceCodeUnits(
@@ -1032,18 +1047,34 @@ struct RootView: View {
         hasUnsavedConversationMedia = false
     }
 
-    private func refreshLocalInbox(retryPendingActions: Bool = false) async {
+    private func refreshLocalInbox(retryPendingActions: Bool = false, rebuild: Bool = false) async {
+        guard !Task.isCancelled else { return }
+        localInboxLoad?.cancel()
+        localInboxRefreshID &+= 1
+        let refresh = localInboxRefreshID
         let catalog = inboxCatalog
         let account = inbox.uid
+        let activeID = source.model.activeSessionId
+        defer { if refresh == localInboxRefreshID { localInboxLoad = nil } }
         for delay in retryPendingActions ? [0, 150, 450] : [0] {
             if delay > 0 {
                 do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             }
-            let projection = await Task.detached(priority: .utility) { InboxLocalSession.load(catalog) }.value
-            guard catalog == inboxCatalog, !Task.isCancelled, account == inbox.uid else { return }
-            localInboxRows = projection.sessions
+            guard refresh == localInboxRefreshID, account == inbox.uid, !Task.isCancelled else { return }
+            let previous = rebuild && delay == 0 ? nil : localInboxProjection
+            let task = Task.detached(priority: .utility) {
+                InboxLocalSession.load(catalog, account: account, previous: previous, refreshing: delay == 0 ? activeID : nil,
+                                       retryPendingOnly: delay > 0)
+            }
+            localInboxLoad = task
+            let projection = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: { task.cancel() }
+            guard refresh == localInboxRefreshID, !task.isCancelled, !Task.isCancelled,
+                  account == inbox.uid, catalog == inboxCatalog else { return }
+            localInboxProjection = projection
             inbox.updateLocal(rows: projection.rows, activity: projection.activity)
-            if !projection.activity.values.contains(where: { $0.notificationActions == nil }) { break }
+            if !projection.needsActionRetry { break }
         }
     }
 
@@ -1245,10 +1276,11 @@ struct RootView: View {
                 sessionHost.continuedProcessingExpired(identifier: expiration.identifier, turnID: expiration.turnID)
             }
         let stateLifecycle = backgroundLifecycle
-            .onChange(of: draft) { _, value in
+            .onChange(of: DraftDisplayText(text: draft)) { _, display in
                 // A queued callback from the outgoing owner must not replace
                 // the draft just restored for a different conversation.
-                guard value == draft else { return }
+                let value = display.text
+                guard value.utf16.elementsEqual(draft.utf16) else { return }
                 sessionHost.entry(for: source)?.draft = value
                 scopedPreferences.setDraft(value, scope: activeScope, mode: activeMode, ownerSessionID: draftOwnerSessionID)
                 if !draftOwnerSessionID.isEmpty && !isRestorableSession(draftOwnerSessionID, scope: activeScope, mode: activeMode) {
@@ -1268,7 +1300,7 @@ struct RootView: View {
                 guard !presented else { return }
                 let pending = deferredConnectCron
                 deferredConnectCron.removeAll()
-                for item in pending where item.uid == FirebaseAccount.shared.user?.uid { requestCron(item.entry) }
+                for item in pending where actionOwner.owns(item) { requestCron(item.value) }
                 retryDeferredAppActions()
             }
             .onChange(of: app.setupDone) { _, ready in if ready { retryDeferredAppActions() } }
@@ -1544,10 +1576,12 @@ struct RootView: View {
             .alert(String(localized: "deep_link_open_title"), isPresented: Binding(
                 get: { externalActionApproval != nil },
                 set: { if !$0 { externalActionApproval = nil } }
-            ), presenting: externalActionApproval) { action in
+            ), presenting: externalActionApproval) { request in
                 Button(String(localized: "onboarding_cta_continue")) {
                     externalActionApproval = nil
-                    if !approvedExternalActions.contains(action) { approvedExternalActions.append(action) }
+                    guard actionOwner.owns(request) else { return }
+                    let action = request.value
+                    if !approvedExternalActions.contains(request) { approvedExternalActions.append(request) }
                     cronRepository.discardDraft()
                     parkRefusedAppAction(action, applied: applyAppAction(action, approvedDraftChange: true))
                     retryDeferredAppActions()
@@ -2374,10 +2408,10 @@ struct RootView: View {
 
     private func requestCron(_ entry: AppRoute) {
         if navigation.connectSheetOpen {
-            let uid = FirebaseAccount.shared.user?.uid
-            guard !deferredConnectCron.contains(where: { $0.uid == uid && $0.entry == entry }) else { return }
+            let item = ConnectPending(owner: actionOwner, value: entry)
+            guard !deferredConnectCron.contains(item) else { return }
             if deferredConnectCron.count >= Self.maxDeferredAppActions { deferredConnectCron.removeFirst() }
-            deferredConnectCron.append((uid, entry))
+            deferredConnectCron.append(item)
             return
         }
         navigation.requestCron(entry, hasUnsavedChanges: cronRepository.hasUnsavedChanges)
@@ -2536,7 +2570,12 @@ struct RootView: View {
                 guard source === current, generation == sourceGeneration else { throw CancellationError() }
                 return try await current.providerAccountCommand(requestJSON: request, credential: credential)
             }, oauthSupported: !(current is RemoteConversationSource),
-               localStoreID: current is EngineConversationSource ? MobileUserStorage.directories().configHome : nil)
+               localStoreID: current is EngineConversationSource ? MobileUserStorage.directories().configHome : nil,
+               limits: { scope, account in
+                   guard source === current, generation == sourceGeneration,
+                         let engine = current as? EngineConversationSource else { throw CancellationError() }
+                   return try await engine.readAccountLimits(scope: scope, account: account)
+               })
             ProviderAccountRepository.shared.setForeground(scenePhase == .active)
             providerRepository.configure(
                 submitCommand: { command in
@@ -3849,6 +3888,7 @@ struct RootView: View {
             }
             Task { await cronRepository.handleSceneDidEnterBackground() }
         case .active:
+            retryDeferredAppActions()
             Task { await VoiceAudioSessionCoordinator.shared.resumeAfterForeground() }
             Task { await cronRepository.handleSceneBecameActive() }
             Task { await consumePendingAppActions() }
@@ -3857,7 +3897,9 @@ struct RootView: View {
     }
 
     private func consumePendingAppActions() async {
+        let owner = actionOwner
         let actions = await LingxiAppActionStore.shared.drain()
+        guard owner == actionOwner else { return }
         for action in actions {
             parkRefusedAppAction(action, applied: applyAppAction(action))
         }
@@ -3865,8 +3907,9 @@ struct RootView: View {
 
     /// Park an action the session-mutation gate refused instead of losing it.
     private func parkRefusedAppAction(_ action: LingxiAppAction, applied: Bool) {
-        guard !applied else { approvedExternalActions.removeAll { $0 == action }; return }
-        if !deferredAppActions.contains(action) { deferredAppActions.append(action) }
+        let item = ConnectPending(owner: actionOwner, value: action)
+        guard !applied else { approvedExternalActions.removeAll { $0 == item }; return }
+        if !deferredAppActions.contains(item) { deferredAppActions.append(item) }
         if deferredAppActions.count > Self.maxDeferredAppActions {
             deferredAppActions.removeFirst(
                 deferredAppActions.count - Self.maxDeferredAppActions
@@ -3882,8 +3925,8 @@ struct RootView: View {
         guard !deferredAppActions.isEmpty else { return }
         let pending = deferredAppActions
         deferredAppActions = []
-        for action in pending {
-            parkRefusedAppAction(action, applied: applyAppAction(action))
+        for item in pending where actionOwner.owns(item) {
+            parkRefusedAppAction(item.value, applied: applyAppAction(item.value))
         }
     }
 
@@ -3893,6 +3936,14 @@ struct RootView: View {
     @discardableResult
     private func applyAppAction(_ action: LingxiAppAction, approvedDraftChange: Bool = false) -> Bool {
         guard !navigation.connectSheetOpen else { return false }
+        if case let .canonical(target) = action,
+           ConnectOwner.isLocalSettings(route: target.route, params: target.params) {
+            guard app.setupDone, scenePhase == .active, externalImport == nil,
+                  externalActionApproval == nil else { return false }
+            navigation.closeSidebar()
+            navigation.showSettings(.connect)
+            return true
+        }
         // The Bots, Teams and Friends tabs preserve the local source and draft. They also work
         // when the local engine has not booted or is waiting for an answer.
         if case let .canonical(target) = action, (["remote", "team", "friend"].contains(target.parts.first ?? "") || target.route.hasPrefix("market/bot/")) {
@@ -3902,8 +3953,9 @@ struct RootView: View {
         // Settings is a tab, not a blocking surface: its own unsaved edits are guarded by the pages.
         guard app.setupDone, externalEngineReady, !projectSwitching, !source.model.sessionTransitionPending,
               externalImport == nil, externalActionApproval == nil else { return false }
-        if !approvedDraftChange && !approvedExternalActions.contains(action) && (!draft.isEmpty || hasUnsavedConversationMedia || (hasUnsavedTerminalInput && (navigation.path.contains(where: \.isTerminal) || navigation.projectPath.contains(where: \.isTerminal))) || cronRepository.hasUnsavedChanges) {
-            externalActionApproval = action
+        let request = ConnectPending(owner: actionOwner, value: action)
+        if !approvedDraftChange && !approvedExternalActions.contains(request) && (!draft.isEmpty || hasUnsavedConversationMedia || (hasUnsavedTerminalInput && (navigation.path.contains(where: \.isTerminal) || navigation.projectPath.contains(where: \.isTerminal))) || cronRepository.hasUnsavedChanges) {
+            externalActionApproval = request
             return true
         }
 
@@ -4179,7 +4231,11 @@ struct RootView: View {
     /// Draft text waiting to be loaded into the composer once a MODE-PINNING
     /// `switchScope` (below) finishes minting the fresh conversation it was
     /// asked to start. The text is left for the user to review, not auto-sent.
-    @State private var pendingBeginActionDraft: String?
+    @State private var pendingDraft: ConnectPending<String>?
+    private var pendingBeginActionDraft: String? {
+        get { pendingDraft.flatMap { actionOwner.owns($0) ? $0.value : nil } }
+        nonmutating set { pendingDraft = newValue.map { ConnectPending(owner: actionOwner, value: $0) } }
+    }
 
     @discardableResult
     private func beginAppIntegratedConversation(draftText: String, mode: SessionMode? = nil) -> Bool {
@@ -5184,7 +5240,13 @@ private struct ConversationProjectBridge: View {
             activeSessionID: model.activeSessionId,
             listedSessionIDs: Set(rows.map(\.id))
         ) else { return }
-        let summaries = rows.filter { projectStore.allowsSession($0.id, in: scope) }.map {
+        sessionSyncTask?.cancel()
+        guard let index = projectStore.sessionListingIndex() else {
+            model.error = ConversationError(kind: .host, message: projectStore.sessionOwnershipError
+                ?? ProjectRepositoryError.conflictingSessionScope.localizedDescription)
+            return
+        }
+        let summaries = rows.filter { index.allows($0.id, in: scope) }.map {
             ProjectSessionSummary(
                 sessionId: $0.id,
                 title: $0.title,
@@ -5196,7 +5258,6 @@ private struct ConversationProjectBridge: View {
                 transcriptPath: $0.transcriptPath
             )
         }
-        sessionSyncTask?.cancel()
         sessionSyncTask = Task { @MainActor in
             guard !Task.isCancelled else { return }
             do { try await projectStore.syncEngineSessions(projectId: projectID, rows: summaries) }

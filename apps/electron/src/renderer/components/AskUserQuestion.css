@@ -66,7 +66,7 @@ section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask
 .ask-dialog-mic:active { background: var(--dialog-border-strong); }
 .ask-dialog-mic[aria-pressed=true] { color: var(--dialog-danger); background: color-mix(in srgb, currentColor 12%, transparent); }
 .ask-dialog-mic:disabled { cursor: progress; }
-.ask-dialog-footer .ask-dialog-error { margin: 0 8px 6px; }
+.ask-dialog-footer .ask-dialog-error { margin: 0 8px 6px; overflow-wrap: anywhere; }
 @container (max-width: 390px) {
   section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-composer { flex-wrap: wrap; gap: 8px; }
   .ask-dialog-composer > canvas { flex-basis: calc(100% - 44px); }
@@ -79,4 +79,9 @@ section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask
 @media (prefers-contrast: more) {
   section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-option { outline: 1px solid var(--dialog-text-2); }
   section.inline-interaction-card.interaction-prompt.ask-user-question-inline .ask-dialog-option:has(input:checked) { outline: 2px solid var(--dialog-text); }
+}
+
+.ask-dialog-footer .ask-dialog-error button {
+  color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px;
+  cursor: pointer; border: 0; background: none; margin-inline-start: 6px;
 }

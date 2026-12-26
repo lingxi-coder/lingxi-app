@@ -258,3 +258,29 @@ test('prompt lookup resolves an installed app without changing grants or revisio
     }
   } finally { f.cleanup(); }
 });
+
+test('watching an atomic replacement invalidates policy once and fails closed on corrupt data', async () => {
+  const f = fixture();
+  const { renameSync } = await import('node:fs');
+  const { setTimeout: delay } = await import('node:timers/promises');
+  const stop = f.store.observePolicy();
+  const replace = (contents: string) => {
+    writeFileSync(f.store.policyPath + '.new', contents, { mode: 0o600 });
+    renameSync(f.store.policyPath + '.new', f.store.policyPath);
+  };
+  const waitFor = async (count: number) => {
+    for (let i = 0; i < 100 && f.changed() < count; i++) await delay(20);
+    assert.equal(f.changed(), count);
+  };
+  try {
+    const prior = f.store.policy();
+    replace(JSON.stringify({ ...prior, enabled: !prior.enabled }));
+    await waitFor(1);
+    assert.equal(f.store.policy().enabled, !prior.enabled);
+    assert.notEqual(f.store.policy().revision, prior.revision);
+    replace('invalid');
+    await waitFor(2);
+    assert.equal(f.store.policy().enabled, false);
+    assert.ok(f.store.snapshot().error);
+  } finally { stop(); f.cleanup(); }
+});

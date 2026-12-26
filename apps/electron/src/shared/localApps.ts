@@ -3,6 +3,8 @@ import type { ResourceRef } from '../../../../packages/teams/dataset-resource.js
 import type { AskUserQuestionRequestDto } from '@lingxi/bridge-client';
 /** Shared schema-2 application contract; platform execution remains host-owned. */
 export const CH_LOCAL_APPS = 'lingxi:local-apps';
+export const CH_LOCAL_APP_LOG = 'lingxi:local-apps:log';
+export interface LocalAppLogEvent { appId: string; runId: string; sequence: number }
 export const CH_LOCAL_APPS_CHANGED = 'lingxi:local-apps:changed';
 export const LOCAL_APP_SCHEME = 'lingxi-app';
 
@@ -140,7 +142,8 @@ export interface LocalAppsApi {
   stop(id: string): Promise<void>;
   restart(id: string): Promise<void>;
   repair(id: string): Promise<void>;
-  logs(id: string): Promise<LocalAppLog[]>;
+  logs(id: string, after?: number): Promise<LocalAppLog[]>;
+  onLogChanged?(listener: (event: LocalAppLogEvent) => void): () => void;
   versions(id: string): Promise<LocalAppVersion[]>;
   useVersion(id: string, revision: number, expectedCurrentRevision: number): Promise<void>;
   openData(id: string): Promise<void>;

@@ -1304,3 +1304,30 @@ test('a v1 dataRef is not a message field any more: it is refused on create, edi
   assert.equal(answer.status, 400);
   assert.deepEqual(await answer.json(), { error: { code: 'INVALID_INPUT' } });
 });
+
+test('noticeMessage returns only the authorized target outside the history window and does not mark it read', options, async () => {
+  const thread = conversationRef(), records = thread.collection('messages'), batch = db.batch();
+  for (let seq = 1; seq <= 100; seq++) batch.set(records.doc('message_' + seq), { seq, text: 'text ' + seq,
+    ...(seq === 2 ? { taskIds: ['old_task'] } : {}), ...(seq === 3 ? { recalled: true, text: '' } : {}) });
+  batch.update(thread, { lastSeq: 100, lastChangeSeq: 100 });
+  await batch.commit();
+  const read = thread.collection('reads').doc(alice.uid), before = (await read.get()).data();
+  const notice = { action: 'noticeMessage', ...scope, seq: 2 };
+  const preview = async (fields = {}, actor = alice) => (await execute({ ...notice, ...fields }, actor)).messages;
+  const page = await execute({ ...scope, action: 'history' }, alice);
+  assert.equal(page.messages.length, 50);
+  assert.equal(page.messages[0].seq, 51);
+  assert.deepEqual((await preview()).map(m => m.id), ['message_2']);
+  assert.deepEqual((await preview({ messageId: 'message_2' })).map(m => m.text), ['text 2']);
+  assert.deepEqual(await preview({ messageId: 'message_1' }), []);
+  assert.deepEqual(await preview({ messageId: 'message_missing' }), []);
+  assert.deepEqual(await preview({ seq: 200 }), []);
+  assert.equal((await preview({ seq: 3 }))[0].recalled, true);
+  assert.deepEqual(await preview({ taskId: 'other_task', messageId: 'message_2' }), []);
+  assert.deepEqual((await preview({ seq: 88, taskId: 'old_task', messageId: 'message_2' })).map(m => m.id), ['message_2']);
+  assert.deepEqual(await preview({ seq: 1, taskId: 'old_task', messageId: 'message_2' }), []);
+  await assert.rejects(preview({ generation: 2 }), { code: 'STALE_MEMBERSHIP' });
+  await assert.rejects(preview({}, hidden), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(preview({ messageId: 'bad/path' }));
+  assert.deepEqual((await read.get()).data(), before);
+});

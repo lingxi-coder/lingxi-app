@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join, sep } from 'node:path';
 import { windowsPrivateStorage } from '../src/main/bots/windowsIsolation.js';
 
@@ -132,11 +134,46 @@ test('memory is bounded, and what is not a regular markdown file is left out of 
   await assert.rejects(f.content.deleteMemory(f.id, 'folder.md'), /not a regular file/);
 });
 
-test('the list of memory files is bounded', async (t) => {
+test('memory listing overlaps at most eight reads, skips races and drains open handles on error', async t => {
   const f = fixture(t);
   mkdirSync(f.memory, { recursive: true });
-  for (let index = 0; index < MAX_MEMORY_FILES + 5; index += 1) writeFileSync(join(f.memory, `m${String(index).padStart(4, '0')}.md`), '');
-  assert.equal((await f.content.listMemory(f.id)).length, MAX_MEMORY_FILES);
+  for (let index = 0; index < 600; ++index) writeFileSync(join(f.memory, `m${String(index).padStart(4, '0')}.md`), '');
+  writeFileSync(join(f.memory, 'a.txt'), 'ignored');
+  mkdirSync(join(f.memory, 'a.md'));
+  const open = fsPromises.open;
+  let active = 0, peak = 0, opened = 0, fail = false;
+  t.mock.method(fsPromises, 'open', async (...args: Parameters<typeof open>) => {
+    const file = String(args[0]);
+    if (file.endsWith('m0000.md')) rmFile(file);
+    if (file.endsWith('m0001.md')) {
+      rmFile(file);
+      symlinkSync(join(f.outside, 'secret.md'), file);
+    }
+    const handle = await open(...args);
+    opened++;
+    peak = Math.max(peak, ++active);
+    const close = handle.close.bind(handle);
+    t.mock.method(handle, 'close', async () => { await close(); active--; });
+    t.mock.method(handle, 'read', async (_buffer: Buffer, _start: number, length: number) => {
+      assert.equal(length, 8192);
+      if (fail) throw new Error('read failed');
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return { bytesRead: 0 };
+    });
+    return handle;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const entries = await f.content.listMemory(f.id);
+  assert.equal(entries.length, MAX_MEMORY_FILES - 2);
+  assert.equal(entries[0]!.name, 'm0002.md');
+  assert.equal(entries.at(-1)!.name, 'm0499.md');
+  assert.ok(peak > 1 && peak <= 8);
+  assert.ok(opened <= MAX_MEMORY_FILES);
+  assert.equal(active, 0);
+  fail = true;
+  await assert.rejects(f.content.listMemory(f.id), /read failed/);
+  assert.equal(active, 0);
 });
 
 test('a link in a memory file is neither followed nor written through', async (t) => {

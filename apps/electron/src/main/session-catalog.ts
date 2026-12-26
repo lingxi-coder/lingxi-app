@@ -12,7 +12,7 @@ import type { SessionRowDto } from '@lingxi/bridge-client';
 import { validateClientEvent } from '@lingxi/bridge-client';
 import { CancellableImageRequests } from '@lingxi/bridge-client/remote';
 import { historyCursor, isHistoryImageReference, type SessionImagePayload, type SessionImageSize, type TranscriptHistoryCursor, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
-import { lstat } from 'node:fs/promises';
+import { lstat, realpath } from 'node:fs/promises';
 import { LRUCache } from 'lru-cache';
 import { isSupportedImageMediaType } from '../shared/imageInput.js';
 
@@ -287,7 +287,7 @@ class CatalogWorker {
     if (!this.current) this.stop();
   }
 
-  cancel(): void { if (this.current) this.fail(new Error('thumbnail request cancelled')); }
+  cancel(reason = new Error('thumbnail request cancelled')): void { if (this.current) this.fail(reason); }
 
   private stop(): void {
     this.retiring = true;
@@ -465,7 +465,13 @@ export class ProjectSessionCatalog {
   private readonly pending = new Map<string, Promise<ProjectSessionCatalogResult>>();
   private readonly pendingSessions = new Map<string, Promise<ProjectSessionCatalogResult>>();
   private readonly pendingOpen = new Map<string, Promise<{ session?: ProjectSessionCatalogRow; preview?: Promise<TranscriptHistoryPage | undefined> }>>();
-  private readonly pendingHistory = new Map<string, Promise<TranscriptHistoryPage>>();
+  // Share only in-flight reads. Completed pages belong to the renderer's
+  // cursor slot and must never be replayed from a process-wide cache.
+  private readonly pendingHistory = new CancellableImageRequests<TranscriptHistoryPage>({
+    get: () => undefined, set() {}, clear() {},
+  });
+  private readonly resolvingHistoryRoots = new Map<string, Promise<string>>();
+  private readonly speculativeLane: CatalogWorkerLane = { tail: Promise.resolve(), queued: 0 };
   private providerListTail: Promise<void> = Promise.resolve();
   private queuedProviderList?: { key: string; output: Promise<string> };
   private nativeProductPaths?: Promise<ProductPaths>;
@@ -524,15 +530,17 @@ export class ProjectSessionCatalog {
       || basename(transcriptPath).toLowerCase() !== `${sessionId.toLowerCase()}.jsonl`
       || !Number.isSafeInteger(through) || through < 1) throw new Error('Invalid activity source.');
     const output = await this.runWorker({ cwd: realpathSync.native(projectPath), sessionId: sessionId.toLowerCase(), transcriptPath, activityPreview: through }, this.historyLane);
-    const rows = JSON.parse(output) as { uuid: string; at: number; blocks: number[][] }[];
+    const rows = JSON.parse(output) as { uuid: string; at: number; blocks: (string | number[])[] }[];
     if (!Array.isArray(rows) || rows.length > 16) throw new Error('Invalid activity preview');
     let units = 0, blocks = 0;
     const messages = rows.map(row => {
       if (!isSessionId(row?.uuid) || !Number.isSafeInteger(row.at) || !Array.isArray(row.blocks)
         || !row.blocks.length || (blocks += row.blocks.length) > 16) throw new Error('Invalid activity preview');
       return { role: 'assistant' as const, transcript_uuid: row.uuid, sent_at_ms: row.at, blocks: row.blocks.map(text => {
-        if (!Array.isArray(text) || !text.length || (units += text.length) > 32_768
-          || text.some(unit => !Number.isInteger(unit) || unit < 0 || unit > 0xffff)) throw new Error('Invalid activity preview');
+        if ((typeof text !== 'string' && !Array.isArray(text)) || !text.length
+          || (units += text.length) > 32_768) throw new Error('Invalid activity preview');
+        if (typeof text === 'string') return { type: 'text' as const, text };
+        if (text.some(unit => !Number.isInteger(unit) || unit < 0 || unit > 0xffff)) throw new Error('Invalid activity preview');
         return { type: 'text' as const, text: String.fromCharCode(...text) };
       }) };
     });
@@ -858,20 +866,29 @@ export class ProjectSessionCatalog {
     return row ? { ...row } : undefined;
   }
 
-  async readHistory(projectPath: string, sessionId: string, transcriptPath: string, before: TranscriptHistoryCursor, limit?: number): Promise<TranscriptHistoryPage> {
+  async readHistory(projectPath: string, sessionId: string, transcriptPath: string, before: TranscriptHistoryCursor, limit?: number, speculative?: AbortSignal): Promise<TranscriptHistoryPage> {
     if (!isSessionId(sessionId) || !isAbsolute(transcriptPath) || transcriptPath.includes('\0')
       || basename(transcriptPath).toLowerCase() !== `${sessionId.toLowerCase()}.jsonl`) throw new Error('Invalid history source.');
     if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 200)) throw new Error('Invalid history limit');
-    const query = { cwd: realpathSync.native(projectPath), sessionId: sessionId.toLowerCase(), transcriptPath,
-      historyBefore: historyCursor(before), ...(limit === undefined ? {} : { historyLimit: limit }) };
-    const key = JSON.stringify(query);
-    const existing = this.pendingHistory.get(key);
-    if (existing) return existing;
-    const operation = this.loadHistory(query).finally(() => {
-      if (this.pendingHistory.get(key) === operation) this.pendingHistory.delete(key);
-    });
-    this.pendingHistory.set(key, operation);
-    return operation;
+    speculative?.throwIfAborted();
+    const generation = this.generation;
+    const historyBefore = historyCursor(before);
+    const query = { sessionId: sessionId.toLowerCase(), transcriptPath, historyBefore,
+      ...(limit === undefined ? {} : { historyLimit: limit }) };
+    const key = JSON.stringify([generation, projectPath, query]);
+    return this.pendingHistory.fetch(key, async signal => {
+      let root = this.resolvingHistoryRoots.get(projectPath);
+      if (!root) {
+        root = realpath(projectPath).finally(() => {
+          if (this.resolvingHistoryRoots.get(projectPath) === root) this.resolvingHistoryRoots.delete(projectPath);
+        });
+        this.resolvingHistoryRoots.set(projectPath, root);
+      }
+      const cwd = await root;
+      signal.throwIfAborted();
+      if (generation !== this.generation || this.disposed) throw new Error('History source changed while resolving workspace');
+      return this.loadHistory({ cwd, ...query }, speculative ? this.speculativeLane : this.historyLane, signal);
+    }, speculative);
   }
 
   async readRuntimeImage(runtime: SessionImageRuntime, reference: string, size: SessionImageSize, signal?: AbortSignal): Promise<SessionImagePayload> {
@@ -929,8 +946,9 @@ export class ProjectSessionCatalog {
     }, signal);
   }
 
-  private async loadHistory(query: CatalogWorkerQuery & { sessionId: string; historyBefore: TranscriptHistoryCursor }): Promise<TranscriptHistoryPage> {
-    const output = await this.runWorker(query, this.historyLane);
+  private async loadHistory(query: CatalogWorkerQuery & { sessionId: string; historyBefore: TranscriptHistoryCursor },
+    lane: CatalogWorkerLane, signal: AbortSignal): Promise<TranscriptHistoryPage> {
+    const output = await this.runWorker(query, lane, signal);
     const page = JSON.parse(output) as TranscriptHistoryPage;
     if (!page || typeof page !== 'object' || Array.isArray(page)
       || Object.keys(page).some(key => !['messages', 'before'].includes(key)) || !Array.isArray(page.messages)) throw new Error('Invalid history page');
@@ -954,14 +972,14 @@ export class ProjectSessionCatalog {
     this.pending.clear();
     this.pendingSessions.clear();
     this.pendingOpen.clear();
-    this.pendingHistory.clear();
+    this.resolvingHistoryRoots.clear();
     // Retire after the current captured response; a mutation must never reuse
     // projections from before its durable revision/generation boundary.
     if (!options?.preserveImages) {
       this.images.clear();
       this.imageRevisions.clear();
     }
-    const lanes = [this.foregroundLane, this.overlappingCatalogLane, this.historyLane];
+    const lanes = [this.foregroundLane, this.overlappingCatalogLane, this.historyLane, this.speculativeLane];
     if (!options?.preserveImages) lanes.push(this.imageLane);
     for (const lane of lanes) {
       lane.worker?.retire();
@@ -1069,7 +1087,7 @@ export class ProjectSessionCatalog {
       // Start a reused worker in this turn, before another lane can reclaim
       // its idle process slot while the request is waiting in a microtask.
       const worker = candidate instanceof CatalogWorker ? candidate : await candidate;
-      const abort = () => worker.cancel();
+      const abort = () => worker.cancel(query.historyBefore ? new Error('history request aborted') : undefined);
       try {
         signal?.throwIfAborted();
         signal?.addEventListener('abort', abort, { once: true });
@@ -1094,7 +1112,8 @@ export class ProjectSessionCatalog {
     if (this.disposed) return Promise.reject(new Error('session catalog is disposed'));
     const bin = resolveServerBin({ serverBin: this.options.serverBin, isPackaged: this.options.isPackaged,
       resourcesPath: this.options.resourcesPath } as Omit<BridgeManagerOptions, 'launchConfig'>);
-    const env = this.childEnvironment();
+    // Older workers reject extra v2 request fields but ignore this capability.
+    const env = { ...this.childEnvironment(), LINGXI_CATALOG_STRING_PREVIEWS: '1', LINGXI_DESKTOP_LAZY_DIFFS: '1' };
     const key = JSON.stringify([bin, Object.entries(env).sort(([left], [right]) => left.localeCompare(right))]);
     if (lane.worker?.available && lane.key === key) return lane.worker;
     if (lane.pending) return lane.pending;

@@ -22,7 +22,11 @@ test('terminal IPC validates sender, scope and window attachment without a conne
   const rows = new Map<string, TerminalSnapshot>();
   const input: string[] = [];
   const manager = {
-    setOutputPaused() {}, onEvent: () => () => {}, get: (id: string) => rows.get(id),
+    setOutputPaused() {}, onEvent: () => () => {}, scopeOf: (id: string) => rows.get(id)?.scope,
+    hasScope: (owner: TerminalScope) => [...rows.values()].some(row => row.scope.sessionId === owner.sessionId),
+    get: (id: string) => rows.get(id),
+    listTabs: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId)
+      .map(({ output: _, ...tab }) => tab),
     list: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId),
     create: async (owner: TerminalScope) => { const row: TerminalSnapshot = { id: 'terminal-a', scope: owner, title: 'test', status: 'running', output: '', sequence: 0, exitCode: null }; rows.set(row.id, row); return row; },
     input: async (_id: string, data: string) => { input.push(data); }, resize: async () => {}, close: async (id: string) => { rows.delete(id); },
@@ -40,6 +44,12 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     const terminal = await invoke({ kind: 'create', scope });
     assert.equal(terminal.scope.sessionId, sessionId);
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }, second), /not attached/);
+    rows.set('other', { ...terminal, id: 'other', scope: { ...scope, sessionId: 'elsewhere' } });
+    assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'other' }), undefined);
+    const tabs = await invoke({ kind: 'listTabs', scope });
+    assert.equal(tabs.length, 1);
+    assert.equal('output' in tabs[0], false);
+    assert.deepEqual(await invoke({ kind: 'snapshot', scope, terminalId: terminal.id }), terminal);
     await invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' });
     assert.deepEqual(input, ['pwd\r']);
     await assert.rejects(invoke({ kind: 'resize', terminalId: terminal.id, rows: 0, cols: 80 }), /dimensions/);

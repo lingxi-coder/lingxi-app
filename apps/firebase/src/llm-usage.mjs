@@ -161,7 +161,7 @@ export class LlmUsageStore {
     if (!parsed.success) throw new VaultError(400, 'INVALID_USAGE');
     const { expectedBinding, ...query } = parsed.data;
     const find = async () =>
-      providersOf(await vault.list(uid)).find(
+      providersOf(await vault.list(uid, undefined, { usageOnly: true })).find(
         ({ provider }) => provider.id === query.provider && provider.reporting,
       );
     const group = await find();
@@ -178,7 +178,7 @@ export class LlmUsageStore {
       await this.db.runTransaction(async (tx) => {
         const saved = (await tx.get(ref)).data();
         if (saved?.pending !== requestId) throw new VaultError(409, 'USAGE_SUPERSEDED');
-        const current = providersOf(await vault.list(uid, tx)).find(
+        const current = providersOf(await vault.list(uid, tx, { usageOnly: true })).find(
           ({ provider }) => provider.id === query.provider,
         );
         if (current?.binding !== group.binding) throw new VaultError(409, 'PROVIDER_CHANGED');

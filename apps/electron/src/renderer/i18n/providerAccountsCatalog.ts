@@ -154,6 +154,104 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ja": "%@ を下へ",
     "ko": "%@ 아래로 이동"
   },
+  "session_account_title": {
+    "en": "Model providers",
+    "zh-Hans": "模型服务商",
+    "zh-Hant": "模型服務商",
+    "ja": "モデルプロバイダー",
+    "ko": "모델 제공업체"
+  },
+  "session_account_auto": {
+    "en": "Automatic",
+    "zh-Hans": "自动选择",
+    "zh-Hant": "自動選擇",
+    "ja": "自動選択",
+    "ko": "자동 선택"
+  },
+  "session_account_prefer": {
+    "en": "Subscription first",
+    "zh-Hans": "订阅优先",
+    "zh-Hant": "優先使用訂閱",
+    "ja": "サブスクリプションを優先",
+    "ko": "구독 우선"
+  },
+  "session_account_fallback": {
+    "en": "Subscription first, then pay as you go",
+    "zh-Hans": "订阅优先，不可用时按量付费",
+    "zh-Hant": "優先使用訂閱，無法使用時按用量付費",
+    "ja": "サブスクリプション優先、利用できない場合は従量課金",
+    "ko": "구독 우선, 사용 불가 시 사용량에 따라 과금"
+  },
+  "session_account_metered": {
+    "en": "Pay as you go",
+    "zh-Hans": "按量付费",
+    "zh-Hant": "按用量付費",
+    "ja": "従量課金",
+    "ko": "사용량에 따라 과금"
+  },
+  "session_account_confirm_title": {
+    "en": "Switch to %@?",
+    "zh-Hans": "切换到 %@？",
+    "zh-Hant": "切換至 %@？",
+    "ja": "%@ に切り替えますか？",
+    "ko": "%@ 계정으로 전환할까요?"
+  },
+  "session_account_confirm_body": {
+    "en": "Future requests in this chat will use this API key. Usage charges may apply.",
+    "zh-Hans": "此对话的后续请求将使用该 API Key，可能按量计费。",
+    "zh-Hant": "此對話後續的請求將使用此 API Key，可能按用量計費。",
+    "ja": "このチャットでは今後この API キーを使用します。利用量に応じて課金される場合があります。",
+    "ko": "이 채팅의 이후 요청에는 이 API 키가 사용됩니다. 사용량에 따라 요금이 부과될 수 있습니다."
+  },
+  "session_account_confirm": {
+    "en": "Switch account",
+    "zh-Hans": "确认切换",
+    "zh-Hant": "確認切換",
+    "ja": "切り替える",
+    "ko": "전환"
+  },
+  "session_account_unavailable": {
+    "en": "No available models",
+    "zh-Hans": "暂无可用模型",
+    "zh-Hant": "沒有可用模型",
+    "ja": "利用可能なモデルなし",
+    "ko": "사용 가능한 모델 없음"
+  },
+  "session_account_stale": {
+    "en": "The selected account is unavailable. Choose another account.",
+    "zh-Hans": "所选账号不可用，请重新选择。",
+    "zh-Hant": "所選帳號無法使用，請重新選擇。",
+    "ja": "選択したアカウントは利用できません。別のアカウントを選択してください。",
+    "ko": "선택한 계정을 사용할 수 없습니다. 다른 계정을 선택하세요."
+  },
+  "session_account_failed": {
+    "en": "Couldn’t switch accounts. Reopen the menu and try again.",
+    "zh-Hans": "切换失败，请重新打开菜单再试。",
+    "zh-Hant": "切換失敗，請重新開啟選單再試。",
+    "ja": "切り替えられませんでした。メニューを開き直して再試行してください。",
+    "ko": "전환할 수 없습니다. 메뉴를 다시 열고 시도하세요."
+  },
+  "session_account_busy": {
+    "en": "You can switch accounts after this reply.",
+    "zh-Hans": "本次回复结束后可切换账号。",
+    "zh-Hant": "本次回覆結束後即可切換帳號。",
+    "ja": "返信が完了すると切り替えられます。",
+    "ko": "답변이 끝나면 계정을 전환할 수 있습니다."
+  },
+  "session_account_last": {
+    "en": "Last used · %@",
+    "zh-Hans": "上次使用 · %@",
+    "zh-Hant": "上次使用 · %@",
+    "ja": "前回使用 · %@",
+    "ko": "최근 사용 · %@"
+  },
+  "session_account_manage": {
+    "en": "Manage accounts…",
+    "zh-Hans": "管理账号…",
+    "zh-Hant": "管理帳號…",
+    "ja": "アカウントを管理…",
+    "ko": "계정 관리…"
+  },
   "provider_accounts_subscription": {
     "en": "ChatGPT subscription",
     "zh-Hans": "ChatGPT 订阅",
@@ -315,6 +413,62 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ja": "前回使用 · %@ · 試行 %d",
     "ko": "최근 사용 · %@ · 시도 %d"
   },
+  "provider_accounts_limit_used": {
+    "en": "%@ used",
+    "zh-Hans": "已用 %@",
+    "zh-Hant": "已用 %@",
+    "ja": "%@ 使用済み",
+    "ko": "%@ 사용"
+  },
+  "provider_accounts_limit_week": {
+    "en": "Weekly",
+    "zh-Hans": "每周",
+    "zh-Hant": "每週",
+    "ja": "週間",
+    "ko": "주간"
+  },
+  "provider_accounts_limit_hours": {
+    "en": "%@ h",
+    "zh-Hans": "%@ 小时",
+    "zh-Hant": "%@ 小時",
+    "ja": "%@ 時間",
+    "ko": "%@시간"
+  },
+  "provider_accounts_limit_reset": {
+    "en": "Resets %@",
+    "zh-Hans": "%@ 重置",
+    "zh-Hant": "%@ 重設",
+    "ja": "%@ にリセット",
+    "ko": "%@ 초기화"
+  },
+  "provider_accounts_limit_unavailable": {
+    "en": "Limits unavailable",
+    "zh-Hans": "暂时无法获取额度",
+    "zh-Hant": "暫時無法取得額度",
+    "ja": "利用上限を取得できません",
+    "ko": "한도를 확인할 수 없음"
+  },
+  "provider_accounts_limit_auth": {
+    "en": "Authentication expired or invalid · Reconnect",
+    "zh-Hans": "授权已过期或无效 · 请重新连接",
+    "zh-Hant": "授權已過期或無效 · 請重新連線",
+    "ja": "認証が期限切れか無効です · 再接続してください",
+    "ko": "인증 만료 또는 무효 · 다시 연결하세요"
+  },
+  "provider_accounts_limit_inactive": {
+    "en": "Inactive",
+    "zh-Hans": "未激活",
+    "zh-Hant": "未啟用",
+    "ja": "非アクティブ",
+    "ko": "비활성"
+  },
+  "provider_accounts_limit_invalid": {
+    "en": "Invalid or expired API key",
+    "zh-Hans": "API Key 无效或已过期",
+    "zh-Hant": "API Key 無效或已過期",
+    "ja": "API キーが無効または期限切れです",
+    "ko": "유효하지 않거나 만료된 API 키"
+  },
   "provider_accounts_retry_after": {
     "en": "Retry after %@",
     "zh-Hans": "%@ 后重试",
@@ -414,11 +568,39 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ko": "기본 브라우저에서 로그인 페이지가 열립니다."
   },
   "provider_accounts_browser_wait": {
-    "en": "Complete sign-in in your browser…",
-    "zh-Hans": "请在浏览器中完成登录…",
-    "zh-Hant": "請在瀏覽器中完成登入…",
-    "ja": "ブラウザーでログインを完了してください…",
-    "ko": "브라우저에서 로그인을 완료하세요…"
+    "en": "Continue in your browser",
+    "zh-Hans": "请在浏览器中完成登录",
+    "zh-Hant": "請在瀏覽器中完成登入",
+    "ja": "ブラウザーでログインしてください",
+    "ko": "브라우저에서 로그인을 완료하세요"
+  },
+  "provider_accounts_auto_close": {
+    "en": "This window closes once your account is saved.",
+    "zh-Hans": "账号保存后，此窗口会自动关闭。",
+    "zh-Hant": "儲存帳號後，此視窗會自動關閉。",
+    "ja": "アカウントが保存されると、このウィンドウは自動で閉じます。",
+    "ko": "계정이 저장되면 이 창이 자동으로 닫힙니다."
+  },
+  "provider_accounts_verifying": {
+    "en": "Verifying your account…",
+    "zh-Hans": "正在验证账号…",
+    "zh-Hant": "正在驗證帳號…",
+    "ja": "アカウントを確認中…",
+    "ko": "계정 확인 중…"
+  },
+  "provider_accounts_close_tab": {
+    "en": "You can close the sign-in tab in your browser.",
+    "zh-Hans": "现在可以关闭浏览器中的登录页了。",
+    "zh-Hant": "現在可以關閉瀏覽器中的登入分頁。",
+    "ja": "ブラウザーのログインタブを閉じてもかまいません。",
+    "ko": "이제 브라우저의 로그인 탭을 닫아도 됩니다."
+  },
+  "provider_accounts_refresh_failed": {
+    "en": "Account saved. Some sessions couldn’t refresh. Reopen the affected session to use this account.",
+    "zh-Hans": "账号已保存。部分会话刷新失败，重新打开对应会话即可使用此账号。",
+    "zh-Hant": "帳號已儲存。部分對話無法重新整理，請重新開啟相關對話以使用此帳號。",
+    "ja": "アカウントを保存しました。一部のセッションを更新できませんでした。対象のセッションを開き直してください。",
+    "ko": "계정이 저장되었지만 일부 세션을 새로 고치지 못했습니다. 해당 세션을 다시 열어 주세요."
   },
   "provider_accounts_saving": {
     "en": "Saving account…",

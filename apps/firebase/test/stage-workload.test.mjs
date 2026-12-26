@@ -36,3 +36,18 @@ test('Stage rendering binds the identity client and transport to the configured 
   assert.throws(() => stageRenderer('http://example.invalid', 'fixture'));
   assert.throws(() => stageRenderer(origin, ''));
 });
+
+test('the isolated stage renderer ships only the workload verifier dependency', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const source = file => readFile(new URL('../deploy/stage-renderer/' + file, import.meta.url), 'utf8');
+  const manifest = JSON.parse(await source('package.json'));
+  const lock = JSON.parse(await source('package-lock.json'));
+  assert.deepEqual(Object.keys(manifest.dependencies), ['google-auth-library']);
+  assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies);
+  assert.equal(lock.packages['node_modules/google-auth-library'].version, manifest.dependencies['google-auth-library']);
+  const script = await source('render-source.py');
+  for (const file of ['package.json', 'package-lock.json']) {
+    assert.ok(script.includes('"firebase/deploy/stage-renderer/' + file + '": "' + file + '"'));
+  }
+  assert.ok(!script.includes('deploy/dataset-gateway/'));
+});

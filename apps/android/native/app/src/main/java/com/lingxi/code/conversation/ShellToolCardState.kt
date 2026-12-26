@@ -1,5 +1,7 @@
 package com.lingxi.code.conversation
 
+import org.json.JSONObject
+
 enum class ShellToolStatus {
     Running,
     Completed,
@@ -76,13 +78,16 @@ internal fun shellFinished(
     resultJson: String,
     isError: Boolean,
 ): ShellToolUpdate.Finished {
-    val result = resultJson.jsonObject("data") ?: resultJson
-    val timedOut = result.jsonBoolean("timed_out") == true
-    val cancelled = result.jsonBoolean("cancelled") == true ||
-        result.jsonBoolean("interrupted") == true
-    val reportedError = result.jsonBoolean("is_error") == true
-    val exitCode = result.jsonLong("exit_code")?.toInt()
-        ?: result.jsonLong("code")?.toInt()
+    val envelope = try { JSONObject(resultJson) } catch (_: org.json.JSONException) { null }
+    val result = envelope?.optJSONObject("data") ?: envelope
+    val fallback = if (result == null) resultJson.jsonObject("data") ?: resultJson else null
+    fun flag(key: String) = if (result != null) result.opt(key) == true else fallback?.jsonBoolean(key) == true
+    fun number(key: String) = if (result != null) (result.opt(key) as? Number)?.toLong() else fallback?.jsonLong(key)
+    fun text(key: String) = if (result != null) result.opt(key) as? String else fallback?.jsonString(key)
+    val timedOut = flag("timed_out")
+    val cancelled = flag("cancelled") || flag("interrupted")
+    val reportedError = flag("is_error")
+    val exitCode = number("exit_code")?.toInt() ?: number("code")?.toInt()
     val status = when {
         timedOut -> ShellToolStatus.TimedOut
         cancelled -> ShellToolStatus.Cancelled
@@ -92,19 +97,32 @@ internal fun shellFinished(
     }
     return ShellToolUpdate.Finished(
         taskId = id,
-        stdout = result.jsonString("stdout").orEmpty(),
-        stderr = result.jsonString("stderr").orEmpty()
-            .ifBlank { resultJson.jsonString("error").orEmpty() },
+        stdout = text("stdout").orEmpty(),
+        stderr = text("stderr").orEmpty()
+            .ifBlank { (if (envelope != null) envelope.opt("error") as? String else resultJson.jsonString("error")).orEmpty() },
         exitCode = exitCode,
-        elapsedMs = result.jsonLong("duration_ms")
-            ?: result.jsonLong("elapsed_ms"),
+        elapsedMs = number("duration_ms")
+            ?: number("elapsed_ms"),
         status = status,
-        truncated = result.jsonBoolean("truncated") == true,
+        truncated = flag("truncated"),
     )
 }
 
+private val shellObjectPatterns = listOf("data").associateWith { key ->
+    Regex("\"${Regex.escape(key)}\"\\s*:\\s*\\{")
+}
+private val shellStringPatterns = listOf("command", "cmd", "cwd", "stdout", "stderr", "error").associateWith { key ->
+    Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+}
+private val shellNumberPatterns = listOf("exit_code", "code", "duration_ms", "elapsed_ms").associateWith { key ->
+    Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?\\d+)")
+}
+private val shellBooleanPatterns = listOf("timed_out", "cancelled", "interrupted", "is_error", "truncated").associateWith { key ->
+    Regex("\"${Regex.escape(key)}\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE)
+}
+
 private fun String.jsonObject(key: String): String? {
-    val start = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\\{").find(this)?.range?.last ?: return null
+    val start = shellObjectPatterns.getValue(key).find(this)?.range?.last ?: return null
     var depth = 1
     var quoted = false
     var escaped = false
@@ -129,20 +147,20 @@ private fun String.jsonObject(key: String): String? {
 }
 
 private fun String.jsonString(key: String): String? {
-    val match = Regex("\"${Regex.escape(key)}\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"")
+    val match = shellStringPatterns.getValue(key)
         .find(this) ?: return null
     return match.groupValues[1].decodeJsonString()
 }
 
 private fun String.jsonLong(key: String): Long? =
-    Regex("\"${Regex.escape(key)}\"\\s*:\\s*(-?\\d+)")
+    shellNumberPatterns.getValue(key)
         .find(this)
         ?.groupValues
         ?.get(1)
         ?.toLongOrNull()
 
 private fun String.jsonBoolean(key: String): Boolean? =
-    Regex("\"${Regex.escape(key)}\"\\s*:\\s*(true|false)", RegexOption.IGNORE_CASE)
+    shellBooleanPatterns.getValue(key)
         .find(this)
         ?.groupValues
         ?.get(1)

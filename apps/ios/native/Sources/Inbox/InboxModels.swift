@@ -403,7 +403,7 @@ struct InboxAuthorityFailure: Equatable, Sendable {
     }
 }
 
-enum InboxStorageError: Error { case queueFull }
+enum InboxStorageError: Error { case queueFull, invalidJournal }
 
 struct InboxAssistantActivity: Codable, Equatable, Sendable {
     let sourceId: String
@@ -599,6 +599,114 @@ struct InboxReadBatch: Codable, Equatable, Sendable {
     var statusRequest: [String: String] { ["action": "readBatchStatus", "jobId": id] }
 }
 
+/// Value-semantic staging for the persistent FIFO. Copying a candidate shares
+/// immutable payloads. A normal append, merge or acknowledgement touches one
+/// small page and one bucket of the last-position index, even at the queue cap.
+struct InboxOperationQueue: RandomAccessCollection, Codable, Equatable, ExpressibleByArrayLiteral, Sendable {
+    private struct Scope: Hashable, Sendable {
+        let key: String
+        let generation: Int
+        init(_ op: InboxOperation) { key = op.key; generation = op.generation }
+        var bucket: Int { hashValue & 127 }
+    }
+    private final class Entry: Sendable {
+        let operation: InboxOperation
+        let data: Data?
+        init(_ operation: InboxOperation, encoded: Data? = nil) {
+            self.operation = operation
+            data = encoded ?? (try? JSONEncoder().encode(operation))
+        }
+    }
+    private static let pageSize = 64
+    private var pages: [Int: [Int: Entry]] = [:]
+    private var latest: [Int: [Scope: Int]] = [:]
+    private(set) var startIndex = 0
+    private(set) var endIndex = 0
+    private(set) var changed = Set<Int>()
+    private(set) var rebuilt = false
+    private var payloadBytes = 0
+    private var invalid = 0
+    var encodedBytes: Int { invalid == 0 ? 2 + Swift.max(0, count - 1) + payloadBytes : .max }
+
+    init(arrayLiteral elements: InboxOperation...) {
+        for op in elements { append(Entry(op)) }
+    }
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        while !container.isAtEnd { append(Entry(try container.decode(InboxOperation.self))) }
+    }
+    func encode(to encoder: Encoder) throws {
+        var values = encoder.unkeyedContainer()
+        for operation in self { try values.encode(operation) }
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.elementsEqual(rhs) }
+
+    private func entry(_ position: Int) -> Entry { pages[position / Self.pageSize]![position]! }
+    func encoded(at position: Int) throws -> Data {
+        guard let data = entry(position).data else { throw InboxStorageError.queueFull }
+        return data
+    }
+    subscript(position: Int) -> InboxOperation {
+        get { entry(position).operation }
+        set {
+            let old = entry(position)
+            // Only coalescing or a receipt rebase can replace a queued row.
+            precondition(Scope(old.operation) == Scope(newValue))
+            let new = Entry(newValue)
+            account(old, delta: -1)
+            pages[position / Self.pageSize]![position] = new
+            account(new, delta: 1)
+            changed.insert(position)
+        }
+    }
+    private mutating func account(_ entry: Entry, delta: Int) {
+        if let data = entry.data { payloadBytes += delta * data.count }
+        else { invalid += delta }
+    }
+    private mutating func append(_ item: Entry) {
+        let key = Scope(item.operation)
+        latest[key.bucket, default: [:]][key] = endIndex
+        pages[endIndex / Self.pageSize, default: [:]][endIndex] = item
+        changed.insert(endIndex)
+        endIndex += 1
+        account(item, delta: 1)
+    }
+    mutating func restore(_ op: InboxOperation, data: Data, position: Int) throws {
+        guard position >= 0, position < Int.max - InboxAccountState.maxEntries else { throw InboxStorageError.invalidJournal }
+        if isEmpty { startIndex = position; endIndex = position }
+        guard position == endIndex else { throw InboxStorageError.invalidJournal }
+        append(Entry(op, encoded: data))
+    }
+    mutating func admit(_ op: InboxOperation, inFlight: String?) {
+        let key = Scope(op)
+        if let position = latest[key.bucket]?[key], self[position].id != inFlight,
+           let merged = self[position].coalescing(op) {
+            self[position] = merged
+        } else { append(Entry(op)) }
+    }
+    mutating func acknowledgeFirst() {
+        let item = entry(startIndex)
+        let key = Scope(item.operation)
+        if latest[key.bucket]?[key] == startIndex { latest[key.bucket]?[key] = nil }
+        let page = startIndex / Self.pageSize
+        pages[page]?[startIndex] = nil
+        if pages[page]?.isEmpty == true { pages[page] = nil }
+        account(item, delta: -1)
+        changed.insert(startIndex)
+        startIndex += 1
+    }
+    /// Revocations and conflict recovery can remove arbitrary rows. Reindex
+    /// these rare bulk edits while retaining the original encoded payloads.
+    mutating func removeAll(where predicate: (InboxOperation) -> Bool) {
+        var next: Self = []
+        for position in indices where !predicate(self[position]) { next.append(entry(position)) }
+        guard next.count != count else { return }
+        next.rebuilt = true
+        self = next
+    }
+    mutating func markPersisted() { changed = []; rebuilt = false }
+}
+
 struct InboxAccountState: Codable, Equatable, Sendable {
     struct Personal: Codable, Equatable, Sendable {
         var generation: Int
@@ -612,7 +720,7 @@ struct InboxAccountState: Codable, Equatable, Sendable {
         var preferencesRevision: Int?
     }
 
-    var queue: [InboxOperation] = []
+    var queue: InboxOperationQueue = []
     var personal: [String: Personal] = [:]
     var assistantSync = false
     var assistantGenerations: [String: Int] = [:]
@@ -629,15 +737,8 @@ struct InboxAccountState: Codable, Equatable, Sendable {
     mutating func enqueue(_ ops: [InboxOperation], inFlight: String? = nil,
                           maxEntries: Int = Self.maxEntries, maxBytes: Int = Self.maxQueueBytes) throws {
         var candidate = queue
-        for op in ops {
-            if let index = candidate.lastIndex(where: { $0.key == op.key && $0.generation == op.generation }),
-               candidate[index].id != inFlight, let merged = candidate[index].coalescing(op) {
-                candidate[index] = merged
-            } else {
-                candidate.append(op)
-            }
-        }
-        guard candidate.count <= maxEntries, try JSONEncoder().encode(candidate).count <= maxBytes else {
+        for op in ops { candidate.admit(op, inFlight: inFlight) }
+        guard candidate.count <= maxEntries, candidate.encodedBytes <= maxBytes else {
             throw InboxStorageError.queueFull
         }
         queue = candidate

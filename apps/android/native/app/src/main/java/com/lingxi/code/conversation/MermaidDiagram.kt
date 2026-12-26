@@ -24,14 +24,38 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.lingxi.code.theme.LingXiTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
 private const val MERMAID_ORIGIN = "https://mermaid.lingxi.invalid"
-private object MermaidAsset {
-    @Volatile var html: String? = null
+private val mermaidAsset = MermaidTemplate(CoroutineScope(SupervisorJob() + Dispatchers.IO))
+
+/** The application owns the load. Disposing any one diagram only cancels its await. */
+internal class MermaidTemplate(private val scope: CoroutineScope) {
+    private var pending: Deferred<String>? = null
+
+    @Synchronized
+    private fun task(read: () -> String): Deferred<String> {
+        val current = pending
+        if (current != null && !current.isCancelled) return current
+        return scope.async(start = CoroutineStart.LAZY) { read() }.also { pending = it }
+    }
+
+    suspend fun load(read: () -> String): String? = try {
+        task(read).await()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        // A failed deferred is cancelled. The next mount starts a fresh read.
+        null
+    }
 }
 
 /** A bundled document with a one-way size channel and no host capabilities. */
@@ -42,10 +66,8 @@ internal fun MermaidDiagram(source: String) {
     val dark = LingXiTheme.palette.isDark
     val supported = remember { WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) }
     val document by produceState<String?>(null, context) {
-        value = withContext(Dispatchers.IO) {
-            MermaidAsset.html ?: runCatching {
-                context.assets.open("mermaid.html").bufferedReader().use { it.readText() }
-            }.getOrNull()?.also { MermaidAsset.html = it }
+        if (supported) value = mermaidAsset.load {
+            context.assets.open("mermaid.html").bufferedReader().use { it.readText() }
         }
     }
     var height by remember { mutableStateOf(300) }

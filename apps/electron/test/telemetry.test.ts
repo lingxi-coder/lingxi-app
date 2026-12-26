@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,20 @@ import type { Frame } from '../../../packages/bridge-client/src/protocol.js';
 import { DesktopTelemetry } from '../src/main/telemetry.js';
 import { parseTelemetryEndpoint, protectBridgeTelemetryEnvironment, resolveDesktopTelemetry } from '../src/main/telemetryPolicy.js';
 import { SettingsStore } from '../src/main/settings.js';
+
+test('Firebase-only tracing does not load the optional OTLP protobuf exporter', async () => {
+  const require = createRequire(import.meta.url);
+  const exporter = require.resolve('@opentelemetry/exporter-trace-otlp-proto');
+  assert.equal(require.cache[exporter], undefined);
+  const config = resolveDesktopTelemetry({});
+  assert.equal(config.firebaseEnabled, true);
+  assert.equal(config.otlpEnabled, false);
+  const telemetry = new DesktopTelemetry(config, undefined, undefined,
+    { acquire: () => undefined } as unknown as import('../src/main/firebaseTelemetry').TelemetryUploads);
+  assert.ok(telemetry.beginTurn(1));
+  await telemetry.shutdown();
+  assert.equal(require.cache[exporter], undefined);
+});
 
 const enabled = resolveDesktopTelemetry({ LINGXI_ENABLE_TELEMETRY: 'true' });
 function recorder(): { spans: ReadableSpan[]; exporter: SpanExporter } {

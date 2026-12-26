@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FileReceipt } from '@lingxi/bridge-client/remote';
 import type { Locale } from '../utils/locale';
 import type { RemoteClient } from './remoteClient';
@@ -9,6 +9,8 @@ export function Files({ client, session, locale, disabled, attachmentLimitReache
 }) {
   const zh = locale === 'zh';
   const [files, setFiles] = useState<FileReceipt[]>([]);
+  const [next, setNext] = useState<string>();
+  const [listing, setListing] = useState(false);
   const [selected, setSelected] = useState<File>();
   const [progress, setProgress] = useState('');
   const [problem, setProblem] = useState('');
@@ -16,15 +18,29 @@ export function Files({ client, session, locale, disabled, attachmentLimitReache
   const abort = useRef<AbortController>();
   const input = useRef<HTMLInputElement>(null);
   const generation = useRef(0);
+  const list = useCallback(async (after?: string) => {
+    const mine = generation.current;
+    setListing(true);
+    try {
+      const page = await client.listFilesPage(session, after);
+      if (generation.current !== mine) return;
+      setFiles(current => [...new Map([...current, ...page.files].map(file => [file.ref, file])).values()]);
+      setNext(page.next);
+    } catch (error) {
+      if (after && generation.current === mine) setProblem(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (generation.current === mine) setListing(false);
+    }
+  }, [client, session]);
   useEffect(() => { setFiles([]); setSelected(undefined); }, [client, session]);
   useEffect(() => {
-    const mine = ++generation.current;
+    ++generation.current;
     setBusy(false);
-    if (!disabled) void client.listFiles(session).then(result => {
-      if (generation.current === mine) setFiles(current => [...new Map([...result, ...current].map(file => [file.ref, file])).values()]);
-    }).catch(() => undefined);
+    setNext(undefined);
+    setListing(false);
+    if (!disabled) void list();
     return () => { ++generation.current; abort.current?.abort(); abort.current = undefined; };
-  }, [client, session, disabled]);
+  }, [list, disabled]);
   const start = () => {
     if (disabled || abort.current) return;
     const controller = new AbortController(); abort.current = controller;
@@ -75,6 +91,7 @@ export function Files({ client, session, locale, disabled, attachmentLimitReache
       <button type="button" disabled={disabled || busy || attachmentLimitReached} onClick={() => onAttach(file)}>{zh ? '附到消息' : 'Attach'}</button>{' '}
       <button type="button" disabled={disabled || busy} onClick={() => void download(file)}>{zh ? '下载' : 'Download'}</button>
     </li>)}</ul> : null}
+    {next && <button type="button" disabled={disabled || listing} onClick={() => void list(next)}>{zh ? '加载更多文件' : 'Load more files'}</button>}
     {attachmentLimitReached ? <p className="rc-note">{zh ? '一条消息最多附加 4 个文件。' : 'A message can include at most 4 files.'}</p> : null}
   </div>;
 }

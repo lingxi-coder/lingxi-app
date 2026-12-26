@@ -15,7 +15,7 @@ import {
 } from '../src/main/host';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_IDENTITIES } from '../src/shared/providerAccounts';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, type ProviderSignInProgress } from '../src/shared/providerAccounts';
 import { CH_PROJECT_OPEN } from '../src/shared/conversationSpaces';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 
@@ -935,11 +935,21 @@ test('bootstrap replays pending AskUserQuestion requests after a renderer reload
       timeout_secs: 60,
     }],
   };
-  const bridge = { get: () => runtime, runtimeSummaries: [] };
+  let reads = 0;
+  const bridge = { get: () => runtime, get runtimeSummaries() {
+    ++reads;
+    return ['normal', 'bot', 'controller'].map(sessionId => ({ projectPath: '/workspace', sessionId, connection: runtime.connectionState }));
+  } };
   const host = new HostController(settings as any, bridge as any, diagnostics);
+  (host as any).botsUi = { botIdOfSession: ({ sessionId }: { sessionId: string }) => sessionId === 'normal' ? undefined : 'bot' };
+  (host as any).scheduled = { isControllerSession: (_: string, sessionId: string) => sessionId === 'controller' };
 
   const bootstrap = await (host as any).bootstrap();
 
+  assert.equal(reads, 1);
+  assert.deepEqual(bootstrap.runtimes.map((row: { sessionId: string }) => row.sessionId), ['normal', 'bot']);
+  const completed = diagnostics.snapshot().find(row => row.message.includes('bootstrap_completed'));
+  assert.equal(JSON.parse(completed!.message).runtimeCount, bootstrap.runtimes.length);
   assert.deepEqual(bootstrap.pendingAskUserQuestions, runtime.pendingAskUserQuestions);
 });
 
@@ -1098,12 +1108,59 @@ test('display identities require a trusted local main frame and are detached on 
     const invoke = handlers.get(CH_PROVIDER_IDENTITIES)!;
     assert.throws(() => invoke({ sender, senderFrame: { ...frame } }, 'openai', 'scope', 4), /unauthorized/);
     await invoke({ sender, senderFrame: frame }, 'openai', 'scope', 4);
-    assert.deepEqual(calls, [['openai', 'scope', 4]]);
+    await invoke({ sender, senderFrame: frame }, 'openai', 'scope', 4, 'saved');
+    await invoke({ sender, senderFrame: frame }, 'openai', 'scope', 4, 'refresh');
+    assert.throws(() => invoke({ sender, senderFrame: frame }, 'openai', 'scope', 4, 'unknown'), /Invalid profile read/);
+    assert.deepEqual(calls, [['openai', 'scope', 4, undefined], ['openai', 'scope', 4, 'saved'], ['openai', 'scope', 4, 'refresh']]);
   } finally { host.dispose(); }
   assert.equal(handlers.has(CH_PROVIDER_IDENTITIES), false);
 });
 
-test('a live turn allows adding accounts and changing priority while protecting credential edits', async () => {
+test('only the initiating account window gets OAuth progress and can cancel its operation', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const ipc = {
+    handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
+    removeHandler: (channel: string) => handlers.delete(channel),
+  };
+  const settings = { conversationSpaces: fakeConversationSpaces(), getPublic: () => ({}) };
+  const bridge = { registerIpc() {}, registerWindow() {}, runtimeSummaries: [] };
+  const host = new HostController(settings as any, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
+  const received: unknown[][] = [];
+  const window = () => {
+    const frame = { url: 'http://127.0.0.1:4242', send: (...args: unknown[]) => received.push([frame, ...args]) };
+    const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, removeListener() {} };
+    host.registerWindow(sender as any, frame.url);
+    return { sender, senderFrame: frame };
+  };
+  const first = window(), other = window();
+  let active!: AbortSignal, started!: () => void;
+  const pending = new Promise<void>(resolve => { started = resolve; });
+  host.attachProviderAccounts({
+    async command(_request: unknown, _credential: unknown, signal: AbortSignal, progress: (event: ProviderSignInProgress) => void) {
+      active = signal;
+      progress({ phase: 'exchanging' });
+      started();
+      await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    },
+    cancel() {},
+  } as any);
+  try {
+    host.registerIpc();
+    const signIn = handlers.get(CH_PROVIDER_ACCOUNTS)!(first, { action: 'add', expectedRevision: 1, operationId: 10,
+      providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' });
+    await pending;
+    assert.deepEqual(received, [[first.senderFrame, CH_PROVIDER_SIGN_IN_PROGRESS, { phase: 'exchanging', operationId: 10 }]]);
+    const cancel = handlers.get(CH_PROVIDER_ACCOUNTS_CANCEL)!;
+    cancel(other, 10);
+    cancel(first, 11);
+    assert.equal(active.aborted, false);
+    cancel(first, 10);
+    assert.equal(active.aborted, true);
+    await signIn;
+  } finally { host.dispose(); }
+});
+
+test('a live turn allows adding, removing and reordering accounts while protecting credential replacement', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const ipc = {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
@@ -1123,14 +1180,16 @@ test('a live turn allows adding accounts and changing priority while protecting 
     const event = { sender, senderFrame: frame };
     const reorder = { action: 'reorder', expectedRevision: 4, providerId: 'openai', accountIds: ['b', 'a'] };
     await invoke(event, reorder);
-    await assert.rejects(async () => invoke(event, { action: 'remove', accountId: 'a', expectedRevision: 5 }), /active turn/);
+
     const oauth = { action: 'add', expectedRevision: 5, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' };
     const key = { ...oauth, expectedRevision: 6, executionBindingId: 'openai', authKind: 'api_key' };
     await invoke(event, oauth);
     await invoke(event, key, 'fixture-key');
     await assert.rejects(async () => invoke(event, { ...oauth, executionBindingId: 'openai' }), /Authentication method/);
     await assert.rejects(async () => invoke(event, { ...oauth, action: 'reconnect', accountId: 'a' }), /active turn/);
-    assert.deepEqual(calls, [reorder, oauth, key]);
+    const remove = { action: 'remove', accountId: 'a', expectedRevision: 7 };
+    await invoke(event, remove);
+    assert.deepEqual(calls, [reorder, oauth, key, remove]);
   } finally { host.dispose(); }
 });
 

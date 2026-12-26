@@ -4,6 +4,7 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { GoogleAuthProvider, OAuthCredential } from 'firebase/auth';
 import { AccountService, type AccountSessionStore } from '../src/main/account.ts';
+import { brokerAccountSessionStore } from '../src/main/account-broker-storage.ts';
 import { browserSignIn, parseBrowserCredential } from '../src/main/account-browser.ts';
 import { parseAccountCommand, type AccountState } from '../src/shared/account.ts';
 
@@ -119,6 +120,103 @@ test('sign-out during background refresh cannot resurrect a session', async () =
   release(Response.json({ id_token: 'late-id', refresh_token: 'late-refresh', user_id: 'u1', expires_in: '3600' }));
   await assert.rejects(pending);
   assert.equal(saved.value, null); assert.equal(service.snapshot().user, null);
+});
+test('sign-out fences a pending broker write, including its token, and survives restart', async () => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const order: string[] = [];
+  let record: string | undefined = session();
+  const saved = brokerAccountSessionStore({
+    resolve: async () => record,
+    async set(providerId, value) {
+      started.resolve();
+      await release.promise;
+      record = value;
+      order.push('write');
+      return { providerId, configured: true };
+    },
+    async delete() { order.push('delete'); record = undefined; },
+  });
+  const open = () => new AccountService(config, saved, async () => {}, mockFetch(() =>
+    Response.json({ id_token: 'late-id', refresh_token: 'late-refresh', user_id: 'u1', expires_in: '3600' })));
+  const service = open();
+  const pending = service.getIdToken();
+  await started.promise;
+  const logout = service.execute({ type: 'signOut' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, []);
+  await assert.rejects(service.getIdToken(), /请先登录/);
+  release.resolve();
+  await assert.rejects(pending, /取消/);
+  assert.equal((await logout).user, null);
+  assert.deepEqual(order, ['write', 'delete']);
+  assert.equal((await open().execute({ type: 'status' })).user, null);
+});
+test('old refresh and expiry responses queued behind a login cannot overwrite the new session', async () => {
+  for (const expired of [false, true]) {
+    const saved = store(session());
+    const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<Response>();
+    saved.write = async value => {
+      if (JSON.parse(value).refreshToken === 'replacement') {
+        started.resolve();
+        await release.promise;
+      }
+      saved.value = value;
+    };
+    const service = new AccountService(config, saved, async () => {}, mockFetch(url => {
+      if (url.includes('securetoken')) return response.promise;
+      return Response.json(url.includes('lookup') ? { users: [] } : { ...authResponse, refreshToken: 'replacement' });
+    }));
+    const refresh = assert.rejects(service.getIdToken());
+    const login = service.execute({ type: 'signIn', email: 'a@example.com', password: 'fixture' });
+    await started.promise;
+    response.resolve(expired ? Response.json({ error: { message: 'TOKEN_EXPIRED' } }, { status: 400 }) :
+      Response.json({ id_token: 'late-id', refresh_token: 'late-refresh', user_id: 'u1', expires_in: '3600' }));
+    await new Promise(resolve => setImmediate(resolve));
+    release.resolve();
+    await refresh;
+    assert.equal((await login).error, null);
+    assert.equal(JSON.parse(saved.value!).refreshToken, 'replacement');
+    assert.equal(await service.getIdToken(), authResponse.idToken);
+  }
+});
+test('failed credential deletion leaves sign-out available for retry and allows a subsequent login', async () => {
+  const saved = store(session());
+  let attempts = 0;
+  saved.remove = async () => {
+    if (++attempts === 1) throw Error('locked');
+    saved.value = null;
+  };
+  const service = new AccountService(config, saved, async () => {}, mockFetch(url =>
+    Response.json(url.includes('lookup') ? { users: [{ localId: 'u1' }] } : authResponse)));
+  const failed = await service.execute({ type: 'signOut' });
+  assert.ok(failed.error);
+  assert.equal(failed.user?.uid, 'u1');
+  assert.equal((await service.execute({ type: 'signOut' })).user, null);
+  assert.equal(attempts, 2);
+  assert.equal(saved.value, null);
+  const next = await service.execute({ type: 'signIn', email: 'a@example.com', password: 'fixture' });
+  assert.equal(next.user?.uid, 'u1');
+  assert.equal(JSON.parse(saved.value!).refreshToken, authResponse.refreshToken);
+});
+test('cancelling password re-authentication aborts the request and discards a late success', async () => {
+  const saved = store(session());
+  const started = Promise.withResolvers<AbortSignal>(), release = Promise.withResolvers<Response>();
+  const service = new AccountService(config, saved, async () => {}, async (url, init) => {
+    assert.match(String(url), /signInWithPassword/);
+    started.resolve(init!.signal!);
+    return release.promise;
+  });
+  const login = service.execute({ type: 'signIn', email: 'a@example.com', password: 'fixture', expectUid: 'u1' });
+  const signal = await started.promise;
+  await service.execute({ type: 'cancel' });
+  release.resolve(Response.json({ ...authResponse, refreshToken: 'late' }));
+  const result = await login;
+  assert.equal(signal.aborted, true);
+  assert.equal(result.error, '登录已取消。');
+  assert.equal(result.busy, false);
+  assert.equal(result.credentialRevision, undefined);
+  assert.equal(saved.value, session());
 });
 test('credentials from another Firebase project are not restored', async () => {
   const saved = store(session().replace('demo-lingxi', 'another-project'));

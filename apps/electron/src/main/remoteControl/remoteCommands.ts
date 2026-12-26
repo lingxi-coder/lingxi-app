@@ -55,11 +55,13 @@ export interface RemotePromptEcho {
  * Decoding and scaling images, which Electron's `nativeImage` does in
  * production (`nativeImageCodec.ts`); tests supply a fake.
  */
+export type ImageEncoding = { type: 'png' } | { type: 'jpeg'; quality: number };
 export interface ImageCodec {
-  /** The pixel size, or `undefined` if the bytes cannot be decoded. */
-  size(bytes: Uint8Array): { width: number; height: number } | undefined;
-  /** A copy scaled to the given size and encoded as asked; `undefined` if that is not possible. */
-  scale(bytes: Uint8Array, width: number, height: number, encode: { type: 'png' } | { type: 'jpeg'; quality: number }): Uint8Array | undefined;
+  decode(bytes: Buffer): {
+    width: number;
+    height: number;
+    resize(width: number, height: number): (encode: ImageEncoding) => Uint8Array | undefined;
+  } | undefined;
 }
 
 export interface RemoteCommandsDeps {
@@ -139,19 +141,20 @@ export function fitImage(
   maxSide = IMAGE_GET_MAX_SIDE,
 ): { media_type: string; base64: string } {
   const bytes = Buffer.from(image.base64, 'base64');
-  const size = codec?.size(bytes);
+  const size = codec?.decode(bytes);
   const longest = size === undefined ? 0 : Math.max(size.width, size.height);
   if (bytes.length <= IMAGE_GET_MAX_BYTES && (size === undefined || longest <= maxSide)) return image;
   if (codec === undefined || size === undefined) throw new RemoteRpcError('internal', 'the image is too large to send');
   const factor = longest > maxSide ? maxSide / longest : 1;
   const width = Math.max(1, Math.round(size.width * factor));
   const height = Math.max(1, Math.round(size.height * factor));
-  const attempts: Array<{ type: 'png' } | { type: 'jpeg'; quality: number }> = [
+  const encodeImage = size.resize(width, height);
+  const attempts: ImageEncoding[] = [
     ...(image.media_type === 'image/png' ? [{ type: 'png' } as const] : []),
     ...JPEG_QUALITIES.map((quality) => ({ type: 'jpeg', quality }) as const),
   ];
   for (const encode of attempts) {
-    const scaled = codec.scale(bytes, width, height, encode);
+    const scaled = encodeImage(encode);
     if (scaled !== undefined && scaled.length <= IMAGE_GET_MAX_BYTES) {
       return { media_type: encode.type === 'png' ? 'image/png' : 'image/jpeg', base64: Buffer.from(scaled).toString('base64') };
     }

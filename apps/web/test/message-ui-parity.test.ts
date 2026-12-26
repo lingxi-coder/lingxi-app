@@ -123,3 +123,45 @@ test('Computer captures are open by default and remain collapsible when the live
     assert.doesNotMatch(view.markup, /rc-image-ref/);
   } finally { await view.unmount(); }
 });
+
+test('streaming updates only the mounted answer and retains history, including a later agent anchor', async () => {
+  const builder = new TranscriptBuilder(Array.from({ length: 1000 }, (_, index) => ({
+    role: 'assistant', transcript_uuid: 'uuid-' + index, blocks: [{ type: 'text', text: 'line ' + index }],
+  })));
+  const send = (text: string) => builder.apply({ type: 'event', event: { type: 'text_delta', text } });
+  send('answer');
+  builder.apply({ type: 'event', event: { type: 'session_agent_list', session_id: 's', agents: [...messageUIData().agents!] } });
+  send(' starts');
+  const first = builder.snapshot();
+  const historical = first.conversation.items.at(-2)!;
+  assert.ok(historical.type === 'narration');
+  let reads = 0;
+  const text = historical.text;
+  Object.defineProperty(historical, 'text', { get() { reads++; return text; } });
+  const viewport = { current: null }, following = { current: true };
+  const fetchImage = async () => '';
+  const render = () => createElement(TranscriptView, { locale: 'en', viewport, following, transcript: builder.snapshot(),
+    deviceName: 'Test', running: true, fetchImage });
+  const view = await Mounted.create(render());
+  try {
+    const before = view.texts('.rc-assistant');
+    assert.ok(before.length < 100 && before.includes('line 999') && !before.includes('line 1'));
+    assert.ok(reads > 0);
+    const mountedReads = reads;
+    send(' here');
+    const second = builder.snapshot();
+    assert.equal(second.stream, first.stream);
+    assert.equal(second.agentAnchors, first.agentAnchors);
+    await view.update(render());
+    assert.equal(reads, mountedReads, 'historical narration should not execute on another token');
+    assert.equal(view.texts('.rc-assistant').at(-1), 'answer starts here');
+    assert.equal(view.texts('.rc-agent-group').length, 1);
+    builder.prepend([{ role: 'user', blocks: [{ type: 'text', text: 'older' }] }], 1);
+    send(' now');
+    const third = builder.snapshot();
+    assert.notEqual(third.stream, second.stream);
+    assert.equal(third.conversation.items.at(-2), historical);
+    await view.update(render());
+    assert.equal(view.texts('.rc-assistant').at(-1), 'answer starts here now');
+  } finally { await view.unmount(); }
+});

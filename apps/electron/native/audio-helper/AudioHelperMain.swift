@@ -1399,7 +1399,7 @@ final class SherpaRuntime {
         return tts
     }
 
-    static func makeTransducer(directory: URL, sampleRate: Int, endpoints: Bool) -> SherpaOnnxRecognizer {
+    private static func transducerConfig(directory: URL, sampleRate: Int, endpoints: Bool) -> SherpaOnnxOnlineRecognizerConfig {
         let encoder = directory.appending(path: "encoder-epoch-99-avg-1.int8.onnx").path
         let decoder = directory.appending(path: "decoder-epoch-99-avg-1.onnx").path
         let joiner = directory.appending(path: "joiner-epoch-99-avg-1.int8.onnx").path
@@ -1414,30 +1414,85 @@ final class SherpaRuntime {
             numThreads: 2,
             provider: "cpu"
         )
-        var config = sherpaOnnxOnlineRecognizerConfig(
+        return sherpaOnnxOnlineRecognizerConfig(
             featConfig: sherpaOnnxFeatureConfig(sampleRate: sampleRate, featureDim: 80),
             modelConfig: modelConfig,
             enableEndpoint: endpoints,
             rule3MinUtteranceLength: .greatestFiniteMagnitude,
             decodingMethod: "greedy_search"
         )
+    }
+
+    static func makeTransducer(directory: URL, sampleRate: Int, endpoints: Bool) -> SherpaOnnxRecognizer {
+        var config = transducerConfig(directory: directory, sampleRate: sampleRate, endpoints: endpoints)
         return withUnsafePointer(to: &config) { SherpaOnnxRecognizer(config: $0) }
     }
 
-    static func transcribe(samples: [Float], sampleRate: Int, languageIdentifier: String, modelID: String? = nil, root: URL) throws -> HelperTranscript {
-        guard let model = recognitionModel(for: languageIdentifier, modelID: modelID, root: root),
-              let directory = modelDirectory(for: model, root: root) else {
-            throw HelperError.modelMissing("an installed offline recognition model is required for \(languageBase(languageIdentifier))")
+    // The Swift online wrapper permanently owns a stream. A finished stream
+    // cannot accept new input, so cache only the underlying C recognizer.
+    private final class RecognitionModel {
+        let handle: OpaquePointer
+        let online: Bool
+
+        init(_ handle: OpaquePointer?, online: Bool) throws {
+            guard let handle else { throw HelperError.unavailable("could not initialize offline recognition") }
+            self.handle = handle
+            self.online = online
         }
-        let text: String
+
+        deinit {
+            if online { SherpaOnnxDestroyOnlineRecognizer(handle) }
+            else { SherpaOnnxDestroyOfflineRecognizer(handle) }
+        }
+
+        func decode(_ samples: [Float], sampleRate: Int, cancellation: AudioCancellationFlag?) throws -> String {
+            let failure = HelperError.unavailable("offline recognition failed")
+            if online {
+                guard let stream = SherpaOnnxCreateOnlineStream(handle) else { throw failure }
+                defer { SherpaOnnxDestroyOnlineStream(stream) }
+                SherpaOnnxOnlineStreamAcceptWaveform(stream, Int32(sampleRate), samples, Int32(samples.count))
+                func drain() throws {
+                    while SherpaOnnxIsOnlineStreamReady(handle, stream) != 0 {
+                        try Task.checkCancellation()
+                        try cancellation?.check()
+                        SherpaOnnxDecodeOnlineStream(handle, stream)
+                    }
+                }
+                try drain()
+                SherpaOnnxOnlineStreamInputFinished(stream)
+                try drain()
+                guard let result = SherpaOnnxGetOnlineStreamResult(handle, stream) else { throw failure }
+                defer { SherpaOnnxDestroyOnlineRecognizerResult(result) }
+                return result.pointee.text.map { String(cString: $0) } ?? ""
+            }
+            guard let stream = SherpaOnnxCreateOfflineStream(handle) else { throw failure }
+            defer { SherpaOnnxDestroyOfflineStream(stream) }
+            SherpaOnnxAcceptWaveformOffline(stream, Int32(sampleRate), samples, Int32(samples.count))
+            SherpaOnnxDecodeOfflineStream(handle, stream)
+            guard let result = SherpaOnnxGetOfflineStreamResult(stream) else { throw failure }
+            defer { SherpaOnnxDestroyOfflineRecognizerResult(result) }
+            return result.pointee.text.map { String(cString: $0) } ?? ""
+        }
+    }
+
+    private static let recognition = OfflineModelCache<RecognitionModel>()
+    private static let speech = OfflineModelCache<SherpaOnnxOfflineTtsWrapper>()
+
+    static func invalidate(modelID: String) async {
+        switch GeneratedVoiceModelCatalog.byID(modelID)?.kind {
+        case .stt: await recognition.invalidate(modelID: modelID)
+        case .tts: await speech.invalidate(modelID: modelID)
+        case nil: break
+        }
+    }
+
+    private static func makeRecognitionModel(
+        _ model: GeneratedOfflineModelEntry, directory: URL, sampleRate: Int
+    ) throws -> RecognitionModel {
         switch model.runtimeParams {
         case .asrOnlineTransducer:
-            let recognizer = makeTransducer(directory: directory, sampleRate: sampleRate, endpoints: false)
-            recognizer.acceptWaveform(samples: samples, sampleRate: sampleRate)
-            while recognizer.isReady() { recognizer.decode() }
-            recognizer.inputFinished()
-            while recognizer.isReady() { recognizer.decode() }
-            text = recognizer.getResult().text
+            var config = transducerConfig(directory: directory, sampleRate: sampleRate, endpoints: false)
+            return try RecognitionModel(SherpaOnnxCreateOnlineRecognizer(&config), online: true)
         case .asrOfflineMoonshine:
             let tokens = directory.appending(path: "tokens.txt").path
             let modelConfig = sherpaOnnxOfflineModelConfig(
@@ -1456,11 +1511,29 @@ final class SherpaRuntime {
                 modelConfig: modelConfig,
                 decodingMethod: "greedy_search"
             )
-            let recognizer = withUnsafePointer(to: &config) { SherpaOnnxOfflineRecognizer(config: $0) }
-            text = recognizer.decode(samples: samples, sampleRate: sampleRate).text
+            return try RecognitionModel(SherpaOnnxCreateOfflineRecognizer(&config), online: false)
         default:
             throw HelperError.modelMissing("the installed model does not support speech recognition")
         }
+    }
+
+    static func transcribe(
+        samples: [Float], sampleRate: Int, languageIdentifier: String, modelID: String? = nil,
+        root: URL, cancellation: AudioCancellationFlag? = nil
+    ) async throws -> HelperTranscript {
+        guard let model = recognitionModel(for: languageIdentifier, modelID: modelID, root: root),
+              let directory = modelDirectory(for: model, root: root) else {
+            throw HelperError.modelMissing("an installed offline recognition model is required for \(languageBase(languageIdentifier))")
+        }
+        let text = try await recognition.withModel(
+            modelID: model.id, directory: directory, sampleRate: sampleRate,
+            checkCancellation: { try cancellation?.check() },
+            load: { try makeRecognitionModel(model, directory: directory, sampleRate: sampleRate) }
+        ) { recognizer in
+            try recognizer.decode(samples, sampleRate: sampleRate, cancellation: cancellation)
+        }
+        try Task.checkCancellation()
+        try cancellation?.check()
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             throw HelperError.noSpeech("no speech was recognized")
@@ -1468,19 +1541,9 @@ final class SherpaRuntime {
         return HelperTranscript(text: trimmed, language: languageIdentifier, confidence: nil)
     }
 
-    static func synthesize(
-        text: String,
-        voiceID: String,
-        languageIdentifier: String,
-        rate: Double,
-        maximumPayloadBytes: Int,
-        cancellation: AudioCancellationFlag,
-        root: URL
-    ) throws -> (Data, Int32) {
-        guard let (model, voice, directory) = voiceEntry(for: voiceID, languageIdentifier: languageIdentifier, root: root) else {
-            throw HelperError.modelMissing("the requested offline voice is not installed")
-        }
-        let speakerID = Int32(model.voices.firstIndex(where: { $0.id == voice.id }) ?? 0)
+    private static func makeSpeechModel(
+        _ model: GeneratedOfflineModelEntry, directory: URL
+    ) throws -> SherpaOnnxOfflineTtsWrapper {
         switch model.runtimeParams {
         case .ttsKitten:
             var config = sherpaOnnxOfflineTtsConfig(
@@ -1496,22 +1559,7 @@ final class SherpaRuntime {
                 maxNumSentences: 2,
                 silenceScale: 0.2
             )
-            let tts = try makeOfflineTts(&config)
-            let collector = PCM16SampleCollector(maximumBytes: maximumPayloadBytes, cancellation: cancellation)
-            let context = Unmanaged.passUnretained(collector).toOpaque()
-            let generated = tts.generateWithConfig(
-                text: text,
-                config: SherpaOnnxGenerationConfigSwift(speed: Float(max(0.5, min(2, rate))), sid: Int(speakerID)),
-                callback: sherpaTtsProgressCallback,
-                arg: context
-            )
-            try cancellation.check()
-            let (pcm, failure) = collector.result()
-            if let failure { throw failure }
-            guard generated.n > 0, generated.sampleRate > 0, !pcm.isEmpty else {
-                throw HelperError.synthesisFailed("the offline synthesizer failed to generate speech")
-            }
-            return (pcm, Int32(generated.sampleRate))
+            return try makeOfflineTts(&config)
         case .ttsVits:
             var config = sherpaOnnxOfflineTtsConfig(
                 model: sherpaOnnxOfflineTtsModelConfig(
@@ -1525,7 +1573,29 @@ final class SherpaRuntime {
                 maxNumSentences: 2,
                 silenceScale: 0.2
             )
-            let tts = try makeOfflineTts(&config)
+            return try makeOfflineTts(&config)
+        default:
+            throw HelperError.modelMissing("the requested offline model does not support speech synthesis")
+        }
+    }
+
+    static func synthesize(
+        text: String,
+        voiceID: String,
+        languageIdentifier: String,
+        rate: Double,
+        maximumPayloadBytes: Int,
+        cancellation: AudioCancellationFlag,
+        root: URL
+    ) async throws -> (Data, Int32) {
+        guard let (model, voice, directory) = voiceEntry(for: voiceID, languageIdentifier: languageIdentifier, root: root) else {
+            throw HelperError.modelMissing("the requested offline voice is not installed")
+        }
+        let speakerID = Int32(model.voices.firstIndex(where: { $0.id == voice.id }) ?? 0)
+        return try await speech.withModel(
+            modelID: model.id, directory: directory, checkCancellation: { try cancellation.check() },
+            load: { try makeSpeechModel(model, directory: directory) }
+        ) { tts in
             let collector = PCM16SampleCollector(maximumBytes: maximumPayloadBytes, cancellation: cancellation)
             let context = Unmanaged.passUnretained(collector).toOpaque()
             let generated = tts.generateWithConfig(
@@ -1541,8 +1611,6 @@ final class SherpaRuntime {
                 throw HelperError.synthesisFailed("the offline synthesizer failed to generate speech")
             }
             return (pcm, Int32(generated.sampleRate))
-        default:
-            throw HelperError.modelMissing("the requested offline model does not support speech synthesis")
         }
     }
 }
@@ -2229,11 +2297,6 @@ actor ModelStore {
         let task: Task<Void, Never>
     }
 
-    private struct PartialDownloadMetadata: Codable {
-        let etag: String?
-        let lastModified: String?
-    }
-
     private let root: URL
     private let writer: LineWriter
     private let snapshotProvider: @Sendable () async -> HelperSnapshot
@@ -2351,6 +2414,7 @@ actor ModelStore {
             await install.task.value
             clearTask(modelID, token: install.token, allowDuringQuiescing: true)
         }
+        await SherpaRuntime.invalidate(modelID: modelID)
         guard referenceCounts[modelID, default: 0] == 0 else {
             throw HelperError.busy("the selected offline model is currently in use")
         }
@@ -2404,6 +2468,11 @@ actor ModelStore {
                 throw HelperError.download("the downloaded archive did not contain the expected model files")
             }
             try checkInstallActive(modelID, token: token)
+            await SherpaRuntime.invalidate(modelID: modelID)
+            try checkInstallActive(modelID, token: token)
+            guard referenceCounts[modelID, default: 0] == 0 else {
+                throw HelperError.busy("the selected offline model is currently in use")
+            }
             let final = root.appending(path: modelID, directoryHint: .isDirectory)
             let activation = root.appending(path: ".activate-\(modelID)-\(UUID().uuidString)", directoryHint: .isDirectory)
             try? FileManager.default.removeItem(at: activation)
@@ -2516,7 +2585,7 @@ actor ModelStore {
             return
         }
         guard let url = URL(string: model.sourceURL) else { throw HelperError.download("the model URL is invalid") }
-        var existingBytes = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value ?? 0
+        let existingBytes = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? NSNumber)?.int64Value ?? 0
         let existingMetadata = loadPartialMetadata(for: model.id)
         var request = URLRequest(url: url)
         if existingBytes > 0 {
@@ -2525,67 +2594,20 @@ actor ModelStore {
                 request.setValue(ifRange, forHTTPHeaderField: "If-Range")
             }
         }
-        let (bytes, response) = try await downloadSession.bytes(for: request)
-        guard let response = response as? HTTPURLResponse else {
-            throw HelperError.download("the model download failed")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        let transfer = ModelArchiveDownload(
+            archive: archive, metadata: metadataURL(for: model.id),
+            offset: existingBytes, estimate: model.approxSizeBytes
+        )
+        let outcome = try await transfer.run(request: request, configuration: downloadSession.configuration) { received, total in
+            try? await self.updateState(model.id, state: .downloading(receivedBytes: received, totalBytes: total), token: token)
         }
-        if existingBytes > 0 && response.statusCode == 416 {
-            // The retained archive may already be complete, or its range may
-            // be invalid. Restart once from zero instead of retaining a retry loop.
-            try checkInstallActive(model.id, token: token)
+        try checkInstallActive(model.id, token: token)
+        if case .restart = outcome {
+            // A rejected non-empty range can only be retried once, from zero.
             try discardPartialDownload(modelID: model.id, archive: archive)
-            return try await download(model: model, archive: archive, token: token)
+            try await download(model: model, archive: archive, token: token)
         }
-        if existingBytes > 0 && response.statusCode == 200 {
-            // The server ignored Range; consume its full body without appending.
-            existingBytes = 0
-        }
-        guard response.statusCode == 200 || response.statusCode == 206 else {
-            throw HelperError.download("the model download failed")
-        }
-        savePartialMetadata(
-            PartialDownloadMetadata(
-                etag: response.value(forHTTPHeaderField: "ETag"),
-                lastModified: response.value(forHTTPHeaderField: "Last-Modified")
-            ),
-            for: model.id
-        )
-        if !FileManager.default.fileExists(atPath: archive.path) {
-            FileManager.default.createFile(atPath: archive.path, contents: nil)
-        }
-        let handle = try FileHandle(forWritingTo: archive)
-        defer { try? handle.close() }
-        if existingBytes > 0 {
-            try handle.seekToEnd()
-        } else {
-            try handle.truncate(atOffset: 0)
-        }
-        let expectedBytes = max(
-            model.approxSizeBytes,
-            existingBytes + Int64(response.expectedContentLength > 0 ? response.expectedContentLength : 0)
-        )
-        try await updateState(model.id, state: .downloading(receivedBytes: existingBytes, totalBytes: expectedBytes), token: token)
-        var buffer = Data()
-        var writtenBytes = existingBytes
-        var lastPublishedBytes = existingBytes
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            buffer.append(byte)
-            if buffer.count >= 64 * 1024 {
-                handle.write(buffer)
-                writtenBytes += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if writtenBytes - lastPublishedBytes >= 256 * 1024 {
-                    lastPublishedBytes = writtenBytes
-                    try await updateState(model.id, state: .downloading(receivedBytes: writtenBytes, totalBytes: expectedBytes), token: token)
-                }
-            }
-        }
-        if !buffer.isEmpty {
-            handle.write(buffer)
-            writtenBytes += Int64(buffer.count)
-        }
-        try await updateState(model.id, state: .downloading(receivedBytes: writtenBytes, totalBytes: expectedBytes), token: token)
     }
 
     private func discardPartialDownload(modelID: String, archive: URL) throws {
@@ -2596,15 +2618,10 @@ actor ModelStore {
         }
     }
 
-    private func loadPartialMetadata(for modelID: String) -> PartialDownloadMetadata? {
+    private func loadPartialMetadata(for modelID: String) -> ModelArchiveDownload.Metadata? {
         let url = metadataURL(for: modelID)
         guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(PartialDownloadMetadata.self, from: data)
-    }
-
-    private func savePartialMetadata(_ metadata: PartialDownloadMetadata, for modelID: String) {
-        guard let data = try? JSONEncoder().encode(metadata) else { return }
-        try? data.write(to: metadataURL(for: modelID), options: .atomic)
+        return try? JSONDecoder().decode(ModelArchiveDownload.Metadata.self, from: data)
     }
 
     private func metadataURL(for modelID: String) -> URL {
@@ -3848,11 +3865,16 @@ actor HelperStateStore {
             let text: String
             if let modelID = input["modelId"] as? String {
                 guard !modelID.isEmpty else { throw HelperError.modelMissing("offline model required") }
-                let root = storageRoot
-                text = try await Task.detached(priority: .userInitiated) {
-                    try SherpaRuntime.transcribe(samples: samples, sampleRate: 16000, languageIdentifier: language,
-                                                 modelID: modelID, root: root).text
-                }.value
+                _ = try await models.retain(modelID: modelID)
+                do {
+                    text = try await SherpaRuntime.transcribe(
+                        samples: samples, sampleRate: 16000, languageIdentifier: language, modelID: modelID, root: storageRoot
+                    ).text
+                } catch {
+                    await models.release(modelID: modelID)
+                    throw error
+                }
+                await models.release(modelID: modelID)
             } else {
                 text = try await BotSegmentRecognizer().recognize(samples, language: language)
             }
@@ -4657,15 +4679,10 @@ actor HelperStateStore {
                 }
             } else {
                 guard let modelID = effective.modelId else { throw HelperError.modelMissing("the selected offline recognizer is unavailable") }
-                let decoded = try await Task.detached(priority: .userInitiated) {
-                    try SherpaRuntime.transcribe(
-                        samples: captured.0,
-                        sampleRate: captured.2,
-                        languageIdentifier: context.language,
-                        modelID: modelID,
-                        root: self.storageRoot
-                    )
-                }.value
+                let decoded = try await SherpaRuntime.transcribe(
+                    samples: captured.0, sampleRate: captured.2, languageIdentifier: context.language,
+                    modelID: modelID, root: storageRoot, cancellation: context.cancellation
+                )
                 try ensureCurrent(context.identity)
                 try context.cancellation.check()
                 transcript = decoded
@@ -4811,17 +4828,10 @@ actor HelperStateStore {
         do {
             _ = try await models.retain(modelID: modelID)
             retained = true
-            let generated = try await Task.detached(priority: .userInitiated) {
-                try SherpaRuntime.synthesize(
-                    text: text,
-                    voiceID: voiceID,
-                    languageIdentifier: language,
-                    rate: rate,
-                    maximumPayloadBytes: maximumPayloadBytes,
-                    cancellation: cancellation,
-                    root: self.storageRoot
-                )
-            }.value
+            let generated = try await SherpaRuntime.synthesize(
+                text: text, voiceID: voiceID, languageIdentifier: language, rate: rate,
+                maximumPayloadBytes: maximumPayloadBytes, cancellation: cancellation, root: storageRoot
+            )
             try cancellation.check()
             guard !generated.0.isEmpty, generated.0.count.isMultiple(of: 2),
                   generated.0.count <= maximumPayloadBytes,

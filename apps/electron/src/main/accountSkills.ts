@@ -20,6 +20,16 @@ class SyncError extends Error {
   constructor(readonly code: Failure) { super(code); }
 }
 
+/** End this sync's wait without cancelling the account refresh shared by other services. */
+function waitForSync<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', cancel));
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort', cancel, { once: true });
+  });
+}
+
 /** A single conditional write protects other devices' edits, including initial creation. */
 export class AccountSkillsStore {
   constructor(private readonly project: string, private readonly fetcher: typeof fetch = fetch) {}
@@ -194,9 +204,9 @@ export class AccountSkillsService {
     this.publish();
     const timer = setTimeout(() => controller.abort(), 20_000);
     try {
-      const token = await this.account.getIdToken();
+      const token = await waitForSync(this.account.getIdToken(), controller.signal);
       if (!current()) return;
-      const result = await this.store.request(uid, token, controller.signal, change);
+      const result = await waitForSync(this.store.request(uid, token, controller.signal, change), controller.signal);
       if (current()) this.state = { ...this.state, ...result, lastChecked: Date.now() };
     } catch (error) {
       if (!current()) return;

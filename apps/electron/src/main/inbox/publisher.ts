@@ -79,7 +79,9 @@ export class SummaryPublisher {
     generation: number,
     expectedPreferencesRevision: number,
     patch: Partial<InboxPreferences>,
+    checkChat: () => void,
   ) {
+    checkChat();
     let result: { item?: InboxItem };
     try {
       result = await this.post(uid, epoch, {
@@ -92,31 +94,54 @@ export class SummaryPublisher {
       });
     } catch (error) {
       if (!(error instanceof Error) || error.message !== 'PREFERENCE_REVISION_CONFLICT') throw error;
+      checkChat();
       // The newer profile is authoritative; replaying a migration against its new revision would clobber an owner's edit.
       result = await this.post(uid, epoch, { action: 'get', key, generation });
     }
-    if (result.item?.key === key && result.item.ref.generation === generation && !this.stopped && this.context().epoch === epoch)
+    checkChat();
+    if (result.item?.key === key && result.item.ref.generation === generation)
       this.store.rememberMirror(JSON.stringify(uid), result.item);
   }
-  private async syncPromotedRead(uid: string, epoch: number, key: string, generation: number, ceiling: number) {
+  private async syncPromotedRead(uid: string, epoch: number, key: string, generation: number, ceiling: number, checkChat: () => void) {
     const through = this.store.promotedRead(uid, key);
     if (!through || through > ceiling) return;
     const operationId = createHash('sha256')
       .update(JSON.stringify(['promoted', key, generation, through]))
       .digest('hex');
-    await this.syncLocalRead(uid, epoch, key, generation, through, operationId);
-    if (!this.stopped && this.context().epoch === epoch) this.store.promotedReadSent(uid, key, through);
+    await this.syncLocalRead(uid, epoch, key, generation, through, checkChat, operationId);
+    checkChat();
+    this.store.promotedReadSent(uid, key, through);
   }
 
-  private async syncLocalRead(uid: string, epoch: number, key: string, generation: number, through: number, operationId?: string) {
+  private async syncLocalRead(uid: string, epoch: number, key: string, generation: number, through: number, checkChat: () => void, operationId?: string) {
+    checkChat();
     const { item } = await this.post<{ item: InboxItem }>(uid, epoch, { action: 'get', key, generation });
+    checkChat();
     if (item.readThrough >= through) return;
     const { item: updated } = await this.post<{ item: InboxItem }>(uid, epoch, {
       action: 'markRead', key, generation, through, operationId,
       manualUnreadRevision: item.manualUnreadRevision, preserveManualUnread: true,
     });
+    checkChat();
     if (updated.readThrough < through) throw new Error('ASSISTANT_READ_NOT_CONFIRMED');
   }
+
+  private *pendingEntries(uid: string, generation: number, entries: LocalEntry[], legacy: ReadonlyMap<string, boolean>, check: () => void) {
+    // Finish comparing each batch synchronously. No snapshot crosses an await as permission to publish.
+    const batchSize = 256;
+    for (let offset = 0; offset < entries.length; offset += batchSize) {
+      check();
+      const batch = entries.slice(offset, offset + batchSize);
+      const settled = this.store.settledPublications(uid, generation, batch.map(entry => entry.item.key));
+      const pending = [];
+      for (const entry of batch) {
+        const signature = createHash('sha256').update(JSON.stringify(entry.summary)).digest('hex');
+        if (legacy.has(entry.item.key) || settled.get(entry.item.key) !== signature) pending.push({ entry, signature });
+      }
+      yield* pending;
+    }
+  }
+
   private async sync(uid: string, epoch: number) {
     const consentEpoch = this.consentEpoch;
     const enabled = this.store.enabled(uid),
@@ -207,7 +232,7 @@ export class SummaryPublisher {
         this.store.confirmChat(uid, key, generation, revision, true);
         this.changed();
       }
-      for (const entry of group.entries) {
+      for (const { entry, signature } of this.pendingEntries(uid, generation, group.entries, legacy, check)) {
         check();
         const { key } = entry.item;
         const chat = this.store.chatConsent(uid, key);
@@ -217,12 +242,11 @@ export class SummaryPublisher {
           const current = this.store.chatConsent(uid, key);
           if (!current.enabled || current.revision !== chat.revision) throw new Error('STALE_CONSENT');
         };
-        const signature = createHash('sha256').update(JSON.stringify(entry.summary)).digest('hex');
         const prev = this.store.publication(uid, key);
         if (prev?.generation === generation && legacy.has(key)) {
           const archived = legacy.get(key)!;
-          await this.preferences(uid, epoch, key, generation, this.store.archiveExpected(scope, key), { archived });
-          check();
+          await this.preferences(uid, epoch, key, generation, this.store.archiveExpected(scope, key), { archived }, checkChat);
+          checkChat();
           this.store.archiveSynced(scope, key, archived);
         }
         if (
@@ -230,7 +254,7 @@ export class SummaryPublisher {
           prev.signature === signature &&
           this.store.confirmedChat(uid, key, generation, chat.revision)
         ) {
-          await this.syncPromotedRead(uid, epoch, key, generation, entry.item.sourceCursor);
+          await this.syncPromotedRead(uid, epoch, key, generation, entry.item.sourceCursor, checkChat);
           continue;
         }
         checkChat();
@@ -254,9 +278,11 @@ export class SummaryPublisher {
         ) {
           const personal = this.store.row(JSON.stringify(uid), entry);
           if (personal.readThrough > entry.summary.baseline)
-            await this.syncLocalRead(uid, epoch, key, generation, personal.readThrough);
+            await this.syncLocalRead(uid, epoch, key, generation, personal.readThrough, checkChat);
           if (personal.manualUnread) {
+            checkChat();
             const { item: cloud } = await this.post<{ item: InboxItem }>(uid, epoch, { action: 'get', key, generation });
+            checkChat();
             // A migration must not recreate a reminder already handled on another client.
             if (cloud.manualUnreadRevision === 0 && !cloud.manualUnread)
               await this.post(uid, epoch, {
@@ -272,13 +298,14 @@ export class SummaryPublisher {
               archived: personal.archived,
               pinOrder: personal.pinOrder,
               notificationMode: personal.notificationMode,
-            });
+            }, checkChat);
           }
         }
         checkChat();
         this.store.published(uid, key, generation, revision, signature);
         this.store.confirmChat(uid, key, generation, chat.revision, false);
-        await this.syncPromotedRead(uid, epoch, key, generation, entry.item.sourceCursor);
+        await this.syncPromotedRead(uid, epoch, key, generation, entry.item.sourceCursor, checkChat);
+        checkChat();
         if (legacy.has(key)) this.store.archiveSynced(scope, key, legacy.get(key)!);
         this.changed();
       }

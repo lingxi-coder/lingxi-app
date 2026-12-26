@@ -7,7 +7,7 @@
 //! `tokio::sync::Notify`.
 //!
 //! The lifecycle:
-//! 1. TUI app creates an `mpsc::unbounded_channel::<TurnEvent>()`.
+//! 1. TUI app creates a [turn_channel] with a shared stream budget.
 //! 2. TUI wraps the sender in `BridgeOutputStream` and passes it to the
 //!    `ConversationOrchestrator` as its `output: Arc<dyn OutputStream>`.
 //! 3. TUI keeps the receiver and the sender (so the channel stays open
@@ -24,7 +24,8 @@ use lingxi_core::host::{
 use lingxi_core::types::utf16_json::{JsonValueView, Utf16JsonProjection};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc::UnboundedSender;
+mod queue;
+pub use queue::{turn_channel, TurnReceiver, TurnSender};
 
 /// Convert exact source JSON to the display-only `Value` accepted by the TUI
 /// tool renderer. Strings and object keys use their source carrier's display
@@ -590,7 +591,7 @@ pub enum TurnEvent {
 /// ever needed (currently one bridge per session — the channel lives for
 /// the whole TUI lifetime).
 pub struct BridgeOutputStream {
-    tx: UnboundedSender<TurnEvent>,
+    tx: TurnSender,
     heartbeats: Arc<CoalescedToolHeartbeats>,
     omit_thinking: AtomicBool,
     permission_mode_provider: std::sync::OnceLock<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
@@ -600,7 +601,7 @@ impl BridgeOutputStream {
     /// Wrap a sender. The receiver lives on the TUI side and is drained
     /// by the render loop.
     #[must_use]
-    pub fn new(tx: UnboundedSender<TurnEvent>) -> Self {
+    pub fn new(tx: TurnSender) -> Self {
         Self {
             tx,
             heartbeats: Arc::new(CoalescedToolHeartbeats::default()),
@@ -626,19 +627,25 @@ impl OutputStream for BridgeOutputStream {
     }
 
     async fn emit_assistant_message_identity(&self, message_id: &lingxi_core::types::MessageId) {
-        let _ = self.tx.send(TurnEvent::MessageIdentity(*message_id));
+        let _ = self
+            .tx
+            .send_output(TurnEvent::MessageIdentity(*message_id))
+            .await;
     }
 
     async fn emit_message_retracted(&self, message_id: &lingxi_core::types::MessageId) {
-        let _ = self.tx.send(TurnEvent::MessageRetracted(*message_id));
+        let _ = self
+            .tx
+            .send_output(TurnEvent::MessageRetracted(*message_id))
+            .await;
     }
 
     async fn emit_message_boundary(&self, _stop_reason: Option<&str>, _request_id: Option<&str>) {
-        let _ = self.tx.send(TurnEvent::TextBoundary);
+        let _ = self.tx.send_output(TurnEvent::TextBoundary).await;
     }
 
     async fn emit_turn_started(&self) {
-        let _ = self.tx.send(TurnEvent::TurnStarted);
+        let _ = self.tx.send_output(TurnEvent::TurnStarted).await;
     }
 
     async fn emit_text(&self, text: &Utf16JsonProjection) {
@@ -650,7 +657,7 @@ impl OutputStream for BridgeOutputStream {
             Ok(text) => TurnEvent::TextDelta(text),
             Err(_) => TurnEvent::TextDeltaUtf16(units.to_vec()),
         };
-        let _ = self.tx.send(event);
+        let _ = self.tx.send_output(event).await;
     }
 
     async fn emit_system_notice(
@@ -658,13 +665,16 @@ impl OutputStream for BridgeOutputStream {
         body: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         is_error: bool,
     ) {
-        let _ = self.tx.send(TurnEvent::SystemNotice {
-            body: client::protocol::text::ClientTextDto::from_code_units(
-                body.string_units("")
-                    .expect("system notice is a root JSON string"),
-            ),
-            is_error,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::SystemNotice {
+                body: client::protocol::text::ClientTextDto::from_code_units(
+                    body.string_units("")
+                        .expect("system notice is a root JSON string"),
+                ),
+                is_error,
+            })
+            .await;
     }
 
     async fn emit_mod_log(
@@ -672,13 +682,16 @@ impl OutputStream for BridgeOutputStream {
         plugin: &str,
         text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) {
-        let _ = self.tx.send(TurnEvent::UiLog {
-            plugin: plugin.to_string(),
-            text: client::protocol::text::ClientTextDto::from_code_units(
-                text.string_units("")
-                    .expect("Mod log output is a root-string projection"),
-            ),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::UiLog {
+                plugin: plugin.to_string(),
+                text: client::protocol::text::ClientTextDto::from_code_units(
+                    text.string_units("")
+                        .expect("Mod log output is a root-string projection"),
+                ),
+            })
+            .await;
     }
 
     async fn emit_mod_toast(
@@ -687,14 +700,17 @@ impl OutputStream for BridgeOutputStream {
         text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
         timeout_ms: u64,
     ) {
-        let _ = self.tx.send(TurnEvent::UiToast {
-            plugin: plugin.to_string(),
-            text: client::protocol::text::ClientTextDto::from_code_units(
-                text.string_units("")
-                    .expect("Mod toast output is a root-string projection"),
-            ),
-            timeout_ms,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::UiToast {
+                plugin: plugin.to_string(),
+                text: client::protocol::text::ClientTextDto::from_code_units(
+                    text.string_units("")
+                        .expect("Mod toast output is a root-string projection"),
+                ),
+                timeout_ms,
+            })
+            .await;
     }
 
     async fn emit_mod_notify(
@@ -702,13 +718,16 @@ impl OutputStream for BridgeOutputStream {
         plugin: &str,
         text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) {
-        let _ = self.tx.send(TurnEvent::UiNotify {
-            plugin: plugin.to_string(),
-            text: client::protocol::text::ClientTextDto::from_code_units(
-                text.string_units("")
-                    .expect("Mod notify output is a root-string projection"),
-            ),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::UiNotify {
+                plugin: plugin.to_string(),
+                text: client::protocol::text::ClientTextDto::from_code_units(
+                    text.string_units("")
+                        .expect("Mod notify output is a root-string projection"),
+                ),
+            })
+            .await;
     }
 
     async fn emit_mod_status(
@@ -716,22 +735,28 @@ impl OutputStream for BridgeOutputStream {
         plugin: &str,
         text: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
     ) {
-        let _ = self.tx.send(TurnEvent::UiStatus {
-            plugin: plugin.to_string(),
-            text: text.map(|text| {
-                client::protocol::text::ClientTextDto::from_code_units(
-                    text.string_units("")
-                        .expect("Mod status output is a root-string projection"),
-                )
-            }),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::UiStatus {
+                plugin: plugin.to_string(),
+                text: text.map(|text| {
+                    client::protocol::text::ClientTextDto::from_code_units(
+                        text.string_units("")
+                            .expect("Mod status output is a root-string projection"),
+                    )
+                }),
+            })
+            .await;
     }
 
     async fn emit_user_transcript_row_identity(&self, row_token: &str, uuid: &str) {
-        let _ = self.tx.send(TurnEvent::TranscriptRowIdentity {
-            row_token: row_token.to_string(),
-            uuid: uuid.to_string(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::TranscriptRowIdentity {
+                row_token: row_token.to_string(),
+                uuid: uuid.to_string(),
+            })
+            .await;
     }
 
     async fn emit_assistant_transcript_row_uuids(
@@ -739,20 +764,29 @@ impl OutputStream for BridgeOutputStream {
         message_id: &lingxi_core::types::MessageId,
         uuids: &[Option<String>],
     ) {
-        let _ = self.tx.send(TurnEvent::AssistantTranscriptRowUuids {
-            message_id: *message_id,
-            uuids: uuids.to_vec(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::AssistantTranscriptRowUuids {
+                message_id: *message_id,
+                uuids: uuids.to_vec(),
+            })
+            .await;
     }
 
     async fn emit_server_fallback_query_model_change(&self, to_model: &str) {
-        let _ = self.tx.send(TurnEvent::ServerFallbackQueryModelChange {
-            to_model: to_model.to_string(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ServerFallbackQueryModelChange {
+                to_model: to_model.to_string(),
+            })
+            .await;
     }
 
     async fn emit_assistant_block_start(&self, block_key: u64) {
-        let _ = self.tx.send(TurnEvent::AssistantBlockStart { block_key });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::AssistantBlockStart { block_key })
+            .await;
     }
 
     async fn emit_assistant_block_identity(
@@ -760,10 +794,13 @@ impl OutputStream for BridgeOutputStream {
         block_key: u64,
         row_id: &lingxi_core::types::MessageId,
     ) {
-        let _ = self.tx.send(TurnEvent::AssistantBlockIdentity {
-            block_key,
-            message_uuid: row_id.as_uuid().to_string(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::AssistantBlockIdentity {
+                block_key,
+                message_uuid: row_id.as_uuid().to_string(),
+            })
+            .await;
     }
 
     async fn emit_server_fallback_tombstone(
@@ -771,10 +808,13 @@ impl OutputStream for BridgeOutputStream {
         message: &ServerFallbackTombstoneMessage,
         display_only: bool,
     ) {
-        let _ = self.tx.send(TurnEvent::ServerFallbackTombstone {
-            message: message.clone(),
-            display_only,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ServerFallbackTombstone {
+                message: message.clone(),
+                display_only,
+            })
+            .await;
     }
 
     async fn emit_refusal_continuation_begin(
@@ -783,20 +823,26 @@ impl OutputStream for BridgeOutputStream {
         replaces_uuids: &[lingxi_core::types::MessageId],
         display_salvage_text: bool,
     ) {
-        let _ = self.tx.send(TurnEvent::RefusalContinuation {
-            phase: RefusalContinuationPhase::Begin,
-            salvage_text: salvage_text.to_string(),
-            join: RefusalContinuationJoin::Exact,
-            replaces_uuids: replaces_uuids.to_vec(),
-            display_salvage_text,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::RefusalContinuation {
+                phase: RefusalContinuationPhase::Begin,
+                salvage_text: salvage_text.to_string(),
+                join: RefusalContinuationJoin::Exact,
+                replaces_uuids: replaces_uuids.to_vec(),
+                display_salvage_text,
+            })
+            .await;
     }
 
     async fn emit_thinking(&self, thinking: &str, _signature: Option<&str>) {
         if self.omit_thinking.load(Ordering::Relaxed) {
             return;
         }
-        let _ = self.tx.send(TurnEvent::ThinkingDelta(thinking.to_string()));
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ThinkingDelta(thinking.to_string()))
+            .await;
     }
 
     fn set_thinking_display(&self, mode: Option<&str>) {
@@ -808,12 +854,15 @@ impl OutputStream for BridgeOutputStream {
         &self,
         text: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     ) {
-        let _ = self.tx.send(TurnEvent::SubagentActivity {
-            text: client::protocol::text::ClientTextDto::from_code_units(
-                text.string_units("")
-                    .expect("subagent activity is a root JSON string"),
-            ),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::SubagentActivity {
+                text: client::protocol::text::ClientTextDto::from_code_units(
+                    text.string_units("")
+                        .expect("subagent activity is a root JSON string"),
+                ),
+            })
+            .await;
     }
 
     async fn emit_attachment(&self, attachment: lingxi_core::host::AttachmentKind) {
@@ -825,16 +874,22 @@ impl OutputStream for BridgeOutputStream {
             // nothing, which is visible; guessing draws something false.
             _ => return,
         };
-        let _ = self.tx.send(TurnEvent::Attachment { attachment });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::Attachment { attachment })
+            .await;
     }
 
     async fn emit_api_retry(&self, message: &str, attempt: u32, max_retries: u32, delay_ms: u64) {
-        let _ = self.tx.send(TurnEvent::ApiRetry {
-            message: message.to_string(),
-            attempt,
-            max_retries,
-            delay_ms,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ApiRetry {
+                message: message.to_string(),
+                attempt,
+                max_retries,
+                delay_ms,
+            })
+            .await;
     }
 
     async fn emit_tool_call(
@@ -843,11 +898,14 @@ impl OutputStream for BridgeOutputStream {
         tool: &str,
         input: &Utf16JsonProjection,
     ) {
-        let _ = self.tx.send(TurnEvent::ToolUseStart {
-            id: id.clone(),
-            tool: tool.to_string(),
-            input: projection_to_display_value(input),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ToolUseStart {
+                id: id.clone(),
+                tool: tool.to_string(),
+                input: projection_to_display_value(input),
+            })
+            .await;
     }
 
     async fn emit_tool_heartbeat(
@@ -861,6 +919,8 @@ impl OutputStream for BridgeOutputStream {
             tool: tool.to_string(),
             elapsed_ms,
         };
+        // This single coalesced wake-up is already bounded. Do not introduce
+        // a cancellation point between arming the mailbox and publishing it.
         if self.heartbeats.publish(update)
             && self
                 .tx
@@ -885,16 +945,22 @@ impl OutputStream for BridgeOutputStream {
             .filter(|message| !message.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| format!("Running {hook_event} hook {hook_name}\u{2026}"));
-        let _ = self.tx.send(TurnEvent::HookProgressStarted {
-            id: progress_id.to_string(),
-            text,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::HookProgressStarted {
+                id: progress_id.to_string(),
+                text,
+            })
+            .await;
     }
 
     async fn emit_hook_progress_finished(&self, progress_id: &str) {
-        let _ = self.tx.send(TurnEvent::HookProgressFinished {
-            id: progress_id.to_string(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::HookProgressFinished {
+                id: progress_id.to_string(),
+            })
+            .await;
     }
 
     async fn emit_tool_result(
@@ -913,27 +979,32 @@ impl OutputStream for BridgeOutputStream {
         // `model_content` so `body_text` can surface it; the structured fields
         // stay intact for tools that render off them (Bash stdout/stderr,
         // Edit/Write diffs).
-        let result = projection_to_display_value(result);
-        let model_text = model_text.string_at("").unwrap_or_default();
-        let result = match result.as_object() {
-            Some(obj) if !model_text.is_empty() && !obj.contains_key("model_content") => {
-                let mut obj = obj.clone();
-                obj.insert(
-                    "model_content".to_string(),
-                    serde_json::Value::String(model_text.to_string()),
-                );
-                serde_json::Value::Object(obj)
+        let mut result = projection_to_display_value(result);
+        if let Some(obj) = result.as_object_mut() {
+            if !obj.contains_key("model_content") {
+                let body = model_text.string_at("").unwrap_or_default();
+                if !body.is_empty() {
+                    obj.insert(
+                        "model_content".to_owned(),
+                        serde_json::Value::String(body.to_owned()),
+                    );
+                }
             }
-            _ => result.clone(),
-        };
-        let _ = self.tx.send(TurnEvent::ToolUseResult {
-            id: id.clone(),
-            tool: tool.to_string(),
-            result,
-        });
+        }
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ToolUseResult {
+                id: id.clone(),
+                tool: tool.to_string(),
+                result,
+            })
+            .await;
         if matches!(tool, "EnterPlanMode" | "ExitPlanMode") {
             if let Some(mode) = self.permission_mode_provider.get().and_then(|read| read()) {
-                let _ = self.tx.send(TurnEvent::PermissionModeChanged(mode));
+                let _ = self
+                    .tx
+                    .send_output(TurnEvent::PermissionModeChanged(mode))
+                    .await;
             }
         }
     }
@@ -943,9 +1014,12 @@ impl OutputStream for BridgeOutputStream {
     }
 
     async fn emit_compaction_phase(&self, phase: &str) {
-        let _ = self.tx.send(TurnEvent::CompactPhase {
-            phase: phase.into(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::CompactPhase {
+                phase: phase.into(),
+            })
+            .await;
     }
 
     async fn emit_compaction_skipped(&self) {
@@ -968,16 +1042,19 @@ impl OutputStream for BridgeOutputStream {
         bytes_saved: u64,
         summary: &Utf16JsonProjection,
     ) {
-        let _ = self.tx.send(TurnEvent::CompactionCompleted {
-            messages_before,
-            messages_after,
-            bytes_saved,
-            summary: client::protocol::text::ClientTextDto::from_code_units(
-                summary
-                    .string_units("")
-                    .expect("compaction summary is a root-string projection"),
-            ),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::CompactionCompleted {
+                messages_before,
+                messages_after,
+                bytes_saved,
+                summary: client::protocol::text::ClientTextDto::from_code_units(
+                    summary
+                        .string_units("")
+                        .expect("compaction summary is a root-string projection"),
+                ),
+            })
+            .await;
     }
 
     async fn emit_context_pressure(
@@ -987,18 +1064,24 @@ impl OutputStream for BridgeOutputStream {
         used_tokens: u64,
         context_window_tokens: u64,
     ) {
-        let _ = self.tx.send(TurnEvent::ContextPressure {
-            banner,
-            used_fraction,
-            used_tokens,
-            context_window_tokens,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::ContextPressure {
+                banner,
+                used_fraction,
+                used_tokens,
+                context_window_tokens,
+            })
+            .await;
     }
 
     async fn emit_terminal_sequence(&self, seq: &str) {
-        let _ = self.tx.send(TurnEvent::TerminalSequence {
-            seq: seq.to_string(),
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::TerminalSequence {
+                seq: seq.to_string(),
+            })
+            .await;
     }
 
     async fn emit_end_turn(&self, stop_reason: &str, cost: &CostSnapshot) {
@@ -1006,8 +1089,11 @@ impl OutputStream for BridgeOutputStream {
         // status-line refreshes to the post-turn cost in the next
         // render pass. Format follows claude-code's `toFixed(4)` parity.
         let cost_str = format!("${:.4}", cost.total_usd);
-        let _ = self.tx.send(TurnEvent::CostUpdated(cost_str));
-        let _ = self.tx.send(TurnEvent::CostSnapshotUpdated(cost.clone()));
+        let _ = self.tx.send_output(TurnEvent::CostUpdated(cost_str)).await;
+        let _ = self
+            .tx
+            .send_output(TurnEvent::CostSnapshotUpdated(cost.clone()))
+            .await;
 
         // Map stop_reason → TurnOutcome. Mirrors the M5-13 stdio REPL
         // mapping. Unknown/unrecognised reasons fall back to EndTurn.
@@ -1015,7 +1101,7 @@ impl OutputStream for BridgeOutputStream {
             "max_tokens" => TurnOutcome::MaxTurns,
             _ => TurnOutcome::EndTurn,
         };
-        let _ = self.tx.send(TurnEvent::TurnEnded(outcome));
+        let _ = self.tx.send_output(TurnEvent::TurnEnded(outcome)).await;
     }
 
     #[allow(
@@ -1036,19 +1122,22 @@ impl OutputStream for BridgeOutputStream {
         upgrade_paths: Option<&[String]>,
         credits_required: bool,
     ) {
-        let _ = self.tx.send(TurnEvent::RateLimit {
-            status: status.map(str::to_owned),
-            rate_limit_type: rate_limit_type.map(str::to_owned),
-            utilization,
-            resets_at,
-            claim_resets_at,
-            overage_status: overage_status.map(str::to_owned),
-            overage_resets_at,
-            overage_disabled_reason: overage_disabled_reason.map(str::to_owned),
-            fallback_available,
-            upgrade_paths: upgrade_paths.map(<[String]>::to_vec),
-            credits_required,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::RateLimit {
+                status: status.map(str::to_owned),
+                rate_limit_type: rate_limit_type.map(str::to_owned),
+                utilization,
+                resets_at,
+                claim_resets_at,
+                overage_status: overage_status.map(str::to_owned),
+                overage_resets_at,
+                overage_disabled_reason: overage_disabled_reason.map(str::to_owned),
+                fallback_available,
+                upgrade_paths: upgrade_paths.map(<[String]>::to_vec),
+                credits_required,
+            })
+            .await;
     }
 
     async fn emit_provider_account_routing(
@@ -1057,11 +1146,12 @@ impl OutputStream for BridgeOutputStream {
     ) {
         let _ = self
             .tx
-            .send(TurnEvent::UsageRoute(crate::session_usage::RecentRoute {
+            .send_output(TurnEvent::UsageRoute(crate::session_usage::RecentRoute {
                 model: event.model.clone(),
                 selected_account_id: event.selected_account_id.clone(),
                 identity_generation: event.identity_generation,
-            }));
+            }))
+            .await;
     }
 
     async fn emit_raw_utilization(
@@ -1071,12 +1161,15 @@ impl OutputStream for BridgeOutputStream {
         seven_day_utilization: Option<f64>,
         seven_day_resets_at: Option<u64>,
     ) {
-        let _ = self.tx.send(TurnEvent::RawUtilization {
-            five_hour_utilization,
-            five_hour_resets_at,
-            seven_day_utilization,
-            seven_day_resets_at,
-        });
+        let _ = self
+            .tx
+            .send_output(TurnEvent::RawUtilization {
+                five_hour_utilization,
+                five_hour_resets_at,
+                seven_day_utilization,
+                seven_day_resets_at,
+            })
+            .await;
     }
 }
 
@@ -1086,7 +1179,7 @@ mod tests {
 
     #[tokio::test]
     async fn server_fallback_callbacks_keep_row_identity_and_continuation_facts_ordered() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let stream = BridgeOutputStream::new(tx);
         let row_id = lingxi_core::types::MessageId::new();
         stream
@@ -1158,7 +1251,7 @@ mod tests {
 
     #[tokio::test]
     async fn assistant_identity_and_retraction_preserve_exact_id() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let stream = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::MessageId::new();
         stream.emit_assistant_message_identity(&id).await;
@@ -1170,11 +1263,10 @@ mod tests {
             matches!(rx.recv().await, Some(TurnEvent::MessageRetracted(actual)) if actual == id)
         );
     }
-    use tokio::sync::mpsc;
 
     #[tokio::test]
     async fn emit_text_translates_to_text_delta() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.emit_text(&Utf16JsonProjection::from("hello")).await;
         let ev = rx.recv().await.unwrap();
@@ -1184,7 +1276,7 @@ mod tests {
     #[tokio::test]
     async fn exact_text_fragments_reach_the_reducer_without_crossing_response_boundaries() {
         for boundary in [false, true] {
-            let (tx, mut rx) = mpsc::unbounded_channel();
+            let (tx, mut rx) = turn_channel();
             let bridge = BridgeOutputStream::new(tx);
             let mut active = crate::active_turn::ActiveTurn::new();
             let mut messages = Vec::new();
@@ -1209,7 +1301,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_system_notice_translates_to_error_notice() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_system_notice(&"transcript unavailable".into(), true)
@@ -1223,7 +1315,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_mod_log_keeps_plugin_and_text_separate() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let text = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(
             r#""Found a \ud800 mismatch""#,
@@ -1259,7 +1351,7 @@ mod tests {
 
     #[tokio::test]
     async fn mod_toast_and_status_keep_source_units_until_rendering() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let toast = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(r#""toast \ud800""#)
             .unwrap();
@@ -1302,7 +1394,7 @@ mod tests {
 
     #[tokio::test]
     async fn transcript_row_identity_events_keep_persisted_uuids_separate_from_message_ids() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let message_id = lingxi_core::types::MessageId::new();
         let persisted_uuid = "83f67a72-a806-49b7-9a18-e57307177a86";
@@ -1327,7 +1419,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_mod_log_keeps_plain_text_separate() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let text = lingxi_core::types::utf16_json::Utf16JsonProjection::from_serde_value(
             &serde_json::json!("Found a mismatch"),
@@ -1347,7 +1439,7 @@ mod tests {
         // The orchestrator emits this before every compaction pass (manual
         // AND auto); the bridge must forward it or the TUI's `Compacting
         // conversation…` progress UI never appears.
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         lingxi_core::host::OutputStream::emit_compaction_started(&bridge).await;
         let ev = rx.recv().await.unwrap();
@@ -1356,7 +1448,7 @@ mod tests {
 
     #[tokio::test]
     async fn compaction_phases_and_failure_finish_reach_the_tui() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.emit_compaction_phase("summarizing").await;
         bridge.emit_compaction_phase("restoring").await;
@@ -1384,7 +1476,7 @@ mod tests {
 
     #[tokio::test]
     async fn compaction_completed_keeps_exact_source_utf16_summary() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let summary =
             Utf16JsonProjection::parse(r#""before\ud800after""#).expect("valid exact JSON string");
@@ -1405,7 +1497,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_thinking_translates_to_thinking_delta() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.emit_thinking("let me reason", Some("sig-abc")).await;
         let ev = rx.recv().await.unwrap();
@@ -1414,7 +1506,7 @@ mod tests {
 
     #[tokio::test]
     async fn omitted_thinking_display_drops_thinking_until_restored() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.set_thinking_display(Some("omitted"));
         bridge.emit_thinking("hidden", None).await;
@@ -1430,7 +1522,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_tool_call_translates_to_tool_use_start() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::ToolUseId::new();
         bridge
@@ -1457,7 +1549,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_call_with_lone_surrogate_keeps_the_complete_display_object() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::ToolUseId::new();
         let source = Utf16JsonProjection::parse(
@@ -1482,7 +1574,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_result_with_lone_surrogates_keeps_output_status_and_model_text() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::ToolUseId::new();
         let result = Utf16JsonProjection::parse(
@@ -1508,8 +1600,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tool_result_only_fills_missing_nonempty_model_content() {
+        let (tx, mut rx) = turn_channel();
+        let bridge = BridgeOutputStream::new(tx);
+        for (wire, body) in [
+            (r#"{"model_content":"kept"}"#, "new"),
+            ("{}", ""),
+            ("[1,2]", "new"),
+        ] {
+            let source = Utf16JsonProjection::parse(wire).unwrap();
+            bridge
+                .emit_tool_result(
+                    &lingxi_core::types::ToolUseId::new(),
+                    "Bash",
+                    &Utf16JsonProjection::from(body),
+                    &source,
+                    None,
+                )
+                .await;
+            let TurnEvent::ToolUseResult { result, .. } = rx.recv().await.unwrap() else {
+                panic!("expected tool result");
+            };
+            assert_eq!(
+                result,
+                serde_json::from_str::<serde_json::Value>(wire).unwrap()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn plan_tool_result_reports_the_live_gate_mode_to_the_composer() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.set_permission_mode_provider(|| Some("acceptEdits".into()));
         bridge
@@ -1533,7 +1654,7 @@ mod tests {
 
     #[tokio::test]
     async fn hook_progress_is_transient_and_preserves_status_message() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_hook_progress_started(
@@ -1558,7 +1679,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_tool_heartbeat_translates_without_transcript_payload() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::ToolUseId::new();
         bridge.emit_tool_heartbeat(&id, "Bash", 12_345).await;
@@ -1580,7 +1701,7 @@ mod tests {
 
     #[tokio::test]
     async fn tool_heartbeats_coalesce_under_consumer_backpressure() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let id = lingxi_core::types::ToolUseId::new();
 
@@ -1599,7 +1720,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_end_turn_endturn_reason_translates_to_endturn() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let cost = lingxi_core::host::CostSnapshot::default();
         bridge.emit_end_turn("end_turn", &cost).await;
@@ -1620,7 +1741,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_end_turn_max_tokens_translates_to_maxturns() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let cost = lingxi_core::host::CostSnapshot::default();
         bridge.emit_end_turn("max_tokens", &cost).await;
@@ -1640,7 +1761,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_end_turn_formats_real_cost_4dp() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let cost = lingxi_core::host::CostSnapshot {
             total_usd: 0.0234,
@@ -1655,7 +1776,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_rate_limit_translates_to_rate_limit_event() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_rate_limit(
@@ -1704,7 +1825,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_rate_limit_all_none_still_forwards() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_rate_limit(
@@ -1719,7 +1840,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_context_pressure_translates_to_event() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_context_pressure(
@@ -1755,7 +1876,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_context_pressure_none_clears() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge.emit_context_pressure(None, 0.0, 0, 0).await;
         assert!(matches!(
@@ -1766,7 +1887,7 @@ mod tests {
 
     #[tokio::test]
     async fn emit_raw_utilization_translates_to_event() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         bridge
             .emit_raw_utilization(Some(0.42), Some(1_750_000_000), None, None)
@@ -1792,7 +1913,7 @@ mod tests {
         // TurnStarted is fired by the SPAWNER (app.rs), not the bridge.
         // Documenting that contract: the bridge has no method that
         // produces TurnStarted; callers send it manually.
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         tx.send(TurnEvent::TurnStarted).unwrap();
         assert!(matches!(rx.recv().await.unwrap(), TurnEvent::TurnStarted));
     }

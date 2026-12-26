@@ -48,11 +48,12 @@ async function fixture(fakeWorker = false) {
    })
  `,
     );
-  let owner = 'mock';
+  let owner = 'mock', epoch = 0;
   const service = new ImChannels({
     root,
     entry,
     account: () => owner,
+    epoch: () => epoch,
     bun: 'bun',
     cli: join(root, 'never-call'),
     vault: { isEncryptionAvailable: () => false, encryptString: unavailable, decryptString: unavailable },
@@ -70,8 +71,12 @@ async function fixture(fakeWorker = false) {
     values: { PORT: String(port) },
   });
   const { revision } = await list();
-  const act = (action: Exclude<ImCommand['action'], 'list'>) =>
-    service.execute({ action, id: 'fakechat', scope, revision });
+  let runId: string | undefined;
+  const act = async (action: Exclude<ImCommand['action'], 'list'>) => {
+    const rows = await service.execute({ action, id: 'fakechat', scope, revision, runId: action === 'start' ? undefined : runId });
+    runId = rows.find(r => r.id === 'fakechat')?.runId;
+    return rows;
+  };
   const wait = async (status: ImStatus) => {
     for (let i = 0; i < 130; i++) {
       if ((await list()).status === status) return;
@@ -94,6 +99,8 @@ async function fixture(fakeWorker = false) {
     release,
     configPath: join(root, createHash('sha256').update(owner).digest('hex'), 'fakechat.json'),
     switchAccount: () => { owner = 'another-owner'; service.accountChanged(); },
+    rotateLogin: () => { epoch++; service.accountChanged(); },
+    service,
     drop: async (replace = false) => {
       const work = root;
       writeFileSync(join(work, 'close-listener'), '');
@@ -111,6 +118,24 @@ async function fixture(fakeWorker = false) {
     },
   };
 }
+
+test('old controls cannot stop a replacement worker or survive a login rotation', async t => {
+  const f = await fixture(true);
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.wait('running');
+  const { id, scope, revision, runId } = await f.list();
+  await f.act('stop');
+  await f.act('start');
+  await f.wait('running');
+  await assert.rejects(f.service.execute({ id, scope, revision, action: 'stop', runId }), /stale channel/);
+  assert.equal((await f.list()).status, 'running');
+  f.rotateLogin();
+  const loggedInAgain = await f.list();
+  assert.notEqual(loggedInAgain.scope, scope);
+  assert.equal(loggedInAgain.status, 'stopped');
+});
 
 test('a running channel is still visible and stoppable after its file is damaged', async t => {
   const f = await fixture(true);

@@ -142,14 +142,15 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
         }
         if (route != SettingsRoutes.TOOLS_AGENT) Text(settingsLabel("Edits replace only the chosen key in this layer. Effective values can include other layers. Use null to inherit."), color = LingXiTheme.palette.text4)
         if (route == SettingsRoutes.CUSTOM_PROVIDERS) ProviderBulkImport(bridge,layer)
-        val raw = runCatching { JSONObject(snapshot.layersJson ?: "{}").optJSONObject(layer) }.getOrNull()
-        val effective = JSONObject(snapshot.effectiveJson)
-        val provenance = JSONObject(snapshot.provenanceJson)
+        val raw = remember(snapshot.layersJson, layer) { runCatching { JSONObject(snapshot.layersJson ?: "{}").optJSONObject(layer) }.getOrNull() }
+        val effective = remember(snapshot.effectiveJson) { JSONObject(snapshot.effectiveJson) }
+        val provenance = remember(snapshot.provenanceJson) { JSONObject(snapshot.provenanceJson) }
         val toolsPage = route == SettingsRoutes.TOOLS_AGENT
         if (toolsPage) ToolFlagGroups(bridge, state, layer, raw, effective, provenance)
         layeredPageKeys[route].orEmpty().filter { route != SettingsRoutes.HOOKS && (!toolsPage || it !in booleanSettings) }.forEach { key ->
             val readOnly = layer == "managed" || key in snapshot.locked.orEmpty() || raw == null
-            val rawValue = raw?.opt(key)?.let { prettyJsonValue(it) } ?: "null"
+            val rawValue = remember(raw, key) { raw?.opt(key)?.let { prettyJsonValue(it) } ?: "null" }
+            val effectiveValue = remember(effective, key) { prettyJsonValue(effective.opt(key)) }
             val draft = remember(state.generation, route, layer, key) { SettingsValueDraft(rawValue) }
             LaunchedEffect(rawValue) { draft.observe(rawValue) }
             ReportSettingsDraft("$route/$layer/$key",draft.dirty)
@@ -162,10 +163,18 @@ internal fun EngineSettingsPage(route: String, bridge: SettingsEngineBridge, onR
             }) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(if (key in snapshot.mergedKeys.orEmpty()) stringResource(R.string.settings_effective_merged) else stringResource(R.string.settings_source_fmt, settingsLabel(provenance.optString(key, "defaults"))))
-                    SelectionContainer { Text("${settingsLabel("Effective value")}: ${prettyJsonValue(effective.opt(key))}", color = LingXiTheme.palette.text4) }
+                    SelectionContainer { Text("${settingsLabel("Effective value")}: $effectiveValue", color = LingXiTheme.palette.text4) }
                     if (readOnly) Text(settingsLabel(if (raw == null) "Layer data unavailable" else "Managed policy: read-only"))
                     androidx.compose.runtime.key(state.generation, route, layer, key) {
-                        TypedSettingField(key, draft.value, { draft.edit(it); error = null }, readOnly, state.models)
+                        if (key == "providers") {
+                            val original = raw?.optJSONObject(key)
+                            ProviderFields(draft.providers(original), { profile, next ->
+                                if (!readOnly) {
+                                    draft.editProvider(original, profile, next)
+                                    error = null
+                                }
+                            }, readOnly)
+                        } else TypedSettingField(key, draft.value, { draft.edit(it); error = null }, readOnly, state.models)
                     }
                     if (draft.externalChange) Text(settingsLabel("This layer changed while you were editing. Review your draft before saving."))
                     if (draft.dirty) TextButton(onClick = { draft.reset(rawValue) }) { Text(settingsLabel("Discard draft and reload")) }

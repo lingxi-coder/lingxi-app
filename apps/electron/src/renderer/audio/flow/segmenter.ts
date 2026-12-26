@@ -116,41 +116,46 @@ export class StreamingSpeechSegmenter {
 
   private drainSegments(): string[] {
     const segments: string[] = [];
-    for (;;) {
-      const length = this.nextBoundaryLength();
-      if (length === null) return segments;
-      const characters = [...this.pendingText];
-      const rawSegment = characters.slice(0, length).join('');
-      this.pendingText = characters.slice(length).join('');
-      this.emittedText += rawSegment;
+    const characters = [...this.pendingText];
+    let offset = 0;
+    while (offset < characters.length) {
+      const length = this.nextBoundaryLength(characters, offset);
+      if (!length) break;
+      const rawSegment = characters.slice(offset, offset + length).join('');
+      offset += length;
       const segment = sanitizeSpeakableText(rawSegment);
       if (segment) segments.push(segment);
     }
+    if (offset) {
+      this.emittedText += characters.slice(0, offset).join('');
+      this.pendingText = characters.slice(offset).join('');
+    }
+    return segments;
   }
 
-  private nextBoundaryLength(): number | null {
-    const characters = [...this.pendingText];
-    if (characters.length < this.minimumSegmentLength) return null;
-    const scanLimit = Math.min(characters.length, this.hardBoundaryThreshold);
+  private nextBoundaryLength(characters: string[], offset: number): number | null {
+    const remaining = characters.length - offset;
+    if (remaining < this.minimumSegmentLength) return null;
+    const scanLimit = Math.min(remaining, this.hardBoundaryThreshold);
 
     for (let index = 0; index < scanLimit; index += 1) {
-      if (index + 1 >= this.minimumSegmentLength && STRONG_BOUNDARIES.has(characters[index]!)) {
+      if (index + 1 >= this.minimumSegmentLength && STRONG_BOUNDARIES.has(characters[offset + index]!)) {
         return index + 1;
       }
     }
 
-    if (characters.length >= this.softBoundaryThreshold) {
+    if (remaining >= this.softBoundaryThreshold) {
       let softLength: number | null = null;
       for (let index = 0; index < scanLimit; index += 1) {
-        if (index + 1 >= this.minimumSegmentLength && SOFT_BOUNDARIES.has(characters[index]!)) softLength = index + 1;
+        if (index + 1 >= this.minimumSegmentLength && SOFT_BOUNDARIES.has(characters[offset + index]!)) softLength = index + 1;
       }
       if (softLength !== null) return softLength;
     }
 
-    if (characters.length < this.hardBoundaryThreshold) return null;
+    if (remaining < this.hardBoundaryThreshold) return null;
     let fallbackLength: number | null = null;
     for (let index = 0; index < scanLimit; index += 1) {
-      if (index + 1 >= this.minimumSegmentLength && FALLBACK_BOUNDARIES.has(characters[index]!)) fallbackLength = index + 1;
+      if (index + 1 >= this.minimumSegmentLength && FALLBACK_BOUNDARIES.has(characters[offset + index]!)) fallbackLength = index + 1;
     }
     return fallbackLength ?? this.hardBoundaryThreshold;
   }
@@ -163,8 +168,8 @@ export function sanitizeSpeakableText(markdown: string): string {
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
     .replace(/^[#>*-]+\s*/gm, '')
     .replace(/[*_~]/g, ' ')
-    .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
-    .replace(/([，。！？；：、,.!?;:])\s+/g, '$1')
     .replace(/\s+/g, ' ')
+    .replace(/ ([，。！？；：、,.!?;:])/g, '$1')
+    .replace(/([，。！？；：、,.!?;:]) /g, '$1')
     .trim();
 }

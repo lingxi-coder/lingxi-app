@@ -4,6 +4,7 @@ import { lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  INBOX_PAGE_SIZE,
   inboxKey,
   type InboxItem,
   type InboxPreferences,
@@ -211,6 +212,8 @@ type Personal = Pick<
   | keyof InboxPreferences
 >;
 type SavedPersonal = Personal & { mirrorGeneration?: number };
+const SAVE_PERSONAL =
+  'INSERT INTO personal VALUES(?,?,?) ON CONFLICT(uid,key) DO UPDATE SET state=excluded.state WHERE personal.state<>excluded.state';
 type ScopedMutation = Exclude<InboxMutation, { action: 'markAllRead' }>;
 export function validateTarget(p: ScopedMutation): void {
   if (
@@ -474,28 +477,33 @@ export class LocalInboxStore {
     try {
       const page = this.db
         .prepare(
-          'SELECT e.key,e.cursor,e.manual,f.revision AS failureRevision FROM read_entry e LEFT JOIN batch_failure f USING(uid,id,key) WHERE e.uid=? AND e.id=? ORDER BY e.key LIMIT 50',
+          `SELECT e.key,e.cursor,e.manual,f.revision AS failureRevision,p.state,
+            (t.key IS NOT NULL AND COALESCE(c.enabled,1)=1) AS promote
+          FROM read_entry e
+          LEFT JOIN batch_failure f USING(uid,id,key)
+          LEFT JOIN personal p ON p.uid=e.uid AND p.key=e.key
+          LEFT JOIN account a ON a.uid=? AND a.enabled=1
+          LEFT JOIN chat_consent c ON c.uid=a.uid AND c.key=e.key
+          LEFT JOIN chat_attempt t ON t.uid=a.uid AND t.key=e.key
+          WHERE e.uid=? AND e.id=? ORDER BY e.key LIMIT 50`,
         )
-        .all(uid, id);
+        .all(account, uid, id);
+      const personal = new Map<string, SavedPersonal>();
       const del = this.db.prepare('DELETE FROM read_entry WHERE uid=? AND id=? AND key=?');
       let changed = 0;
       for (const frozen of page) {
         const key = String(frozen.key),
           entry = entries.get(key);
         if (entry && entry.item.sourceCursor >= Number(frozen.cursor)) {
-          const row = this.row(uid, entry),
+          if (frozen.state != null) personal.set(key, JSON.parse(String(frozen.state)));
+          const row = this.row(uid, entry, personal),
             through = Math.max(row.readThrough, Number(frozen.cursor));
           if (frozen.failureRevision && Number(frozen.cursor) >= Math.max(row.sourceCursor, row.readThrough))
             this.observeFailure(uid, entry, Number(frozen.failureRevision));
           const clears = row.manualUnread && row.manualUnreadRevision === frozen.manual;
           // A private row can be published while the account-wide server snapshot is being admitted.
           // The new cloud row must receive the frozen cursor without clearing any newer cloud-side manual flag.
-          if (
-            account &&
-            this.enabled(account) &&
-            this.chatConsent(account, key).enabled &&
-            this.db.prepare('SELECT 1 FROM chat_attempt WHERE uid=? AND key=?').get(account, key)
-          ) {
+          if (account && frozen.promote) {
             this.db
               .prepare(
                 'INSERT INTO promoted_read VALUES(?,?,?) ON CONFLICT(uid,key) DO UPDATE SET cursor=MAX(cursor,excluded.cursor)',
@@ -539,6 +547,18 @@ export class LocalInboxStore {
       .prepare('SELECT generation,revision,signature FROM publication WHERE uid=? AND key=?')
       .get(uid, key) as { generation: number; revision: number; signature: string } | undefined;
   }
+  /** Only a synchronous skip hint. Any operation that sends data must check live consent. */
+  settledPublications(uid: string, generation: number, keys: string[]): Map<string, string> {
+    if (!keys.length) return new Map();
+    const rows = this.db.prepare(`SELECT p.key,p.signature FROM publication p
+      JOIN chat_confirm a ON a.uid=p.uid AND a.key=p.key AND a.generation=p.generation
+      LEFT JOIN chat_consent c ON c.uid=p.uid AND c.key=p.key
+      LEFT JOIN promoted_read r ON r.uid=p.uid AND r.key=p.key
+      WHERE p.uid=? AND p.generation=? AND p.key IN (${keys.map(() => '?').join(',')})
+        AND COALESCE(c.enabled,1)=1 AND a.revision=COALESCE(c.revision,1)
+        AND r.key IS NULL`).all(uid, generation, ...keys);
+    return new Map(rows.map(row => [String(row.key), String(row.signature)]));
+  }
   published(uid: string, key: string, generation: number, revision: number, signature: string) {
     this.db
       .prepare('INSERT OR REPLACE INTO publication VALUES(?,?,?,?,?)')
@@ -558,6 +578,9 @@ export class LocalInboxStore {
     return saved && JSON.parse(String(saved.state));
   }
   private remember(uid: string, row: InboxItem, mirrorGeneration?: number) {
+    this.db.prepare(SAVE_PERSONAL).run(uid, row.key, this.serializePersonal(row, mirrorGeneration));
+  }
+  private serializePersonal(row: InboxItem, mirrorGeneration?: number) {
     const {
       readThrough,
       manualUnread,
@@ -569,28 +592,55 @@ export class LocalInboxStore {
       notificationModeBeforeMute,
       pinOrder,
     } = row;
-    this.db.prepare(
-      'INSERT INTO personal VALUES(?,?,?) ON CONFLICT(uid,key) DO UPDATE SET state=excluded.state WHERE personal.state<>excluded.state',
-    ).run(
-      uid,
-      row.key,
-      JSON.stringify({
-        readThrough,
-        manualUnread,
-        manualUnreadRevision,
-        stateRevision,
-        preferencesRevision: preferencesRevision ?? 0,
-        archived,
-        notificationMode,
-        notificationModeBeforeMute,
-        pinOrder,
-        mirrorGeneration,
-      }),
-    );
+    return JSON.stringify({
+      readThrough,
+      manualUnread,
+      manualUnreadRevision,
+      stateRevision,
+      preferencesRevision: preferencesRevision ?? 0,
+      archived,
+      notificationMode,
+      notificationModeBeforeMute,
+      pinOrder,
+      mirrorGeneration,
+    });
   }
   rememberMirror(uid: string, row: InboxItem): InboxItem | undefined {
+    const merged = this.mergeMirror(row, this.personal(uid, row.key));
+    if (merged) this.remember(uid, merged, row.ref.generation);
+    return merged;
+  }
+  /** One consistent read of this page only. Repeated snapshots need no writes. */
+  rememberMirrors(uid: string, rows: readonly InboxItem[]): Map<string, InboxItem> {
+    const result = new Map<string, InboxItem>();
+    if (!rows.length) return result;
+    if (rows.length > INBOX_PAGE_SIZE) throw new Error('INVALID_INPUT');
+    this.db.exec('BEGIN');
+    try {
+      const keys = rows.map(row => row.key);
+      const saved = new Map(this.db
+        .prepare(`SELECT key,state FROM personal WHERE uid=? AND key IN (${keys.map(() => '?').join(',')})`)
+        .all(uid, ...keys).map(row => [String(row.key), String(row.state)]));
+      let write: ReturnType<DatabaseSync['prepare']> | undefined;
+      for (const row of rows) {
+        const previous = saved.get(row.key);
+        const merged = this.mergeMirror(row, previous === undefined ? undefined : JSON.parse(previous));
+        if (!merged) continue;
+        result.set(row.key, merged);
+        const next = this.serializePersonal(merged, row.ref.generation);
+        if (next === previous) continue;
+        (write ??= this.db.prepare(SAVE_PERSONAL)).run(uid, row.key, next);
+        saved.set(row.key, next);
+      }
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  private mergeMirror(row: InboxItem, saved: SavedPersonal | undefined): InboxItem | undefined {
     const generation = row.ref.generation;
-    const saved = this.personal(uid, row.key);
     if (saved?.mirrorGeneration !== undefined && saved.mirrorGeneration > generation) return;
     let merged = row;
     if (saved?.mirrorGeneration === generation) {
@@ -611,7 +661,6 @@ export class LocalInboxStore {
         pinOrder: preferences.pinOrder,
       };
     }
-    this.remember(uid, merged, generation);
     return merged;
   }
   row(uid: string, entry: LocalEntry, rows?: Map<string, SavedPersonal>, generation?: number): InboxItem {

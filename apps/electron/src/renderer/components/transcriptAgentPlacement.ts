@@ -1,5 +1,5 @@
 import type { SessionAgentSummaryDto } from '@lingxi/bridge-client';
-import type { RunItem, ToolRunItem } from '../model/runItem';
+import type { CommandRunItem, RunItem, ToolRunItem } from '../model/runItem';
 import type { TranscriptRow } from './transcriptRows';
 
 /**
@@ -86,7 +86,19 @@ export function anchorTranscriptAgents(previous: AgentAnchors, items: readonly R
   return anchors;
 }
 
-export type AgentTranscriptRow = TranscriptRow | { type: 'agents'; id: string; agents: SessionAgentSummaryDto[]; launches: ReadonlyMap<string, ToolRunItem>; sourceIds: string[] };
+// Only replace a standalone launch acknowledgement. Preserve any attached report.
+function backgroundReceipt(output: string) {
+  const match = /^⍼ started ([^\r\n]+) in background as (\S+) \(([^()\s]+)\)$/.exec(output.trim());
+  return match && { command: match[1], name: match[2], suffix: match[3]! };
+}
+
+export function isCodeReviewReceipt(output: string): boolean {
+  return backgroundReceipt(output)?.command === 'code-review';
+}
+
+export type AgentTranscriptRow = Exclude<TranscriptRow, CommandRunItem>
+  | (CommandRunItem & { reviewAgent?: SessionAgentSummaryDto })
+  | { type: 'agents'; id: string; agents: SessionAgentSummaryDto[]; launches: ReadonlyMap<string, ToolRunItem>; sourceIds: string[] };
 
 export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items: readonly RunItem[], agents: readonly SessionAgentSummaryDto[], anchors: AgentAnchors): AgentTranscriptRow[] {
   // Most sessions have no child agents. Avoid building multiple full-history
@@ -101,12 +113,19 @@ export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items
   }
   // A successful launch receipt adds no information once its agent card exists.
   // Keep the stored event, unmatched receipts, errors, and any additional output.
+  const reviews = new Map<string, SessionAgentSummaryDto>();
   const rows = inputRows.filter(row => {
     if (row.type !== 'command' || row.isError) return true;
-    const receipt = /^⍼ started [^\r\n]+ in background as (\S+) \(([^()\s]+)\)$/.exec(row.output.trim());
+    const receipt = backgroundReceipt(row.output);
     if (!receipt) return true;
-    return !agents.some(agent => agent.agent_id !== 'main'
-      && agent.name === receipt[1] && agent.agent_id.endsWith(receipt[2]!));
+    const match = agents.find(agent => agent.agent_id !== 'main'
+      && agent.name === receipt.name && agent.agent_id.endsWith(receipt.suffix));
+    if (!match) return true;
+    if (receipt.command !== 'code-review') return false;
+    // Keep the review at its request even if the agent listing arrives much later.
+    reviews.set(row.id, match);
+    byId.delete(match.agent_id);
+    return true;
   });
   const groups = new Map<string | null, SessionAgentSummaryDto[]>();
   const visible = new Set(rows.flatMap(row => row.type === 'tool-group' ? row.tools.map(tool => tool.id) : [row.id]));
@@ -174,7 +193,8 @@ export function placeTranscriptAgents(inputRows: readonly TranscriptRow[], items
       }
       if (tools.length) result.push({ ...row, id: `tool-group:${tools[0]!.id}`, tools });
     } else {
-      result.push(row);
+      const reviewAgent = reviews.get(row.id);
+      result.push(row.type === 'command' && reviewAgent ? { ...row, reviewAgent } : row);
       insert(row.id);
     }
   }

@@ -55,9 +55,17 @@ export class LocalAppServiceBroker {
   private readonly tokens = new Map<string, ServiceLease>();
   private server?: Server;
   private listening?: Promise<number>;
-  private readonly revoked = new Set<string>();
+  private readonly activeRuns = new Map<string, string>();
+  private disposed = false;
+  /** Only the runtime commit can admit a run. Requests never register themselves. */
+  activate(appId: string, runId: string): void {
+    if (this.disposed) throw new Error('Service broker has been disposed');
+    const previous = this.activeRuns.get(appId);
+    if (previous && previous !== runId) this.revoke(appId, previous);
+    this.activeRuns.set(appId, runId);
+  }
   private lease(appId: string, runId: string, name: string, port: number, origin?: string): ServiceLease {
-    if (this.revoked.has(`${appId}:${runId}`)) throw new Error('Application run has ended');
+    if (this.activeRuns.get(appId) !== runId) throw new Error('Application run has ended');
     if (!Number.isInteger(port) || port < 1 || port > 65535 || !runId || !name) throw new Error('Invalid service registration');
     const key = `${appId}:${runId}:${name}`;
     let lease = this.leases.get(key);
@@ -160,14 +168,16 @@ export class LocalAppServiceBroker {
     return `ws://127.0.0.1:${gatewayPort}/${lease.token}${localPath(path)}`;
   }
   revoke(appId: string, runId: string): void {
-    this.revoked.add(`${appId}:${runId}`);
+    if (this.activeRuns.get(appId) !== runId) return;
+    this.activeRuns.delete(appId);
     for (const [key, lease] of this.leases) if (lease.appId === appId && lease.runId === runId) {
       lease.controller.abort(); for (const socket of lease.sockets) socket.destroy();
       this.leases.delete(key); this.tokens.delete(lease.token);
     }
   }
   async dispose(): Promise<void> {
-    for (const lease of this.leases.values()) this.revoke(lease.appId, lease.runId);
+    this.disposed = true;
+    for (const [appId, runId] of this.activeRuns) this.revoke(appId, runId);
     this.server?.closeAllConnections(); await new Promise<void>(resolve => this.server ? this.server.close(() => resolve()) : resolve());
   }
 }

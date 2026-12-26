@@ -132,15 +132,15 @@ pub struct TuiBuild {
     pub auto_available: bool,
     /// Bridge receiver — the TUI render loop drains this into
     /// `tui::streaming::apply_event`.
-    pub bridge_rx: tokio::sync::mpsc::UnboundedReceiver<tui_core::orchestrator_bridge::TurnEvent>,
+    pub bridge_rx: tui_core::orchestrator_bridge::TurnReceiver,
     /// (MULTIMODAL.1) A clone of the bridge SENDER, handed to the TUI so its
     /// live-key turn-spawn pump (`tui::root::pump_turn`) can emit `TurnStarted`
     /// / `TurnEnded` on the SAME channel the orchestrator's `BridgeOutputStream`
     /// streams text/tool events onto. Both ends land on `bridge_rx`, so the
     /// spawned streaming turn's spinner + completion render through the one
-    /// bridge pump. `UnboundedSender` is `Clone`, so cloning it here does not
+    /// bridge pump. `TurnSender` is `Clone`, so cloning it here does not
     /// disturb the `BridgeOutputStream` that owns the original.
-    pub turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    pub turn_tx: tui_core::orchestrator_bridge::TurnSender,
     /// Event-driven workflow lifecycle/progress feed. The TUI merges these
     /// updates into `turn_tx`; this is deliberately separate from the
     /// orchestrator output receiver so workflow pushes cannot be starved by a
@@ -2188,7 +2188,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
     resume_cwd: Option<std::path::PathBuf>,
 ) -> Result<TuiBuild, InitError> {
     crate::startup_trace::mark("tui_runtime_build_start");
-    let (bridge_tx, bridge_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (bridge_tx, bridge_rx) = tui_core::orchestrator_bridge::turn_channel();
     // (MULTIMODAL.1) Clone the sender BEFORE it is moved into the
     // `BridgeOutputStream` so the TUI's turn-spawn pump can emit
     // `TurnStarted`/`TurnEnded` on the same channel the orchestrator streams on.
@@ -2835,7 +2835,7 @@ mod tests {
         action: tui::bottom_pane::PermissionAction,
         rules: Arc<tokio::sync::Mutex<Vec<permission::PermissionRule>>>,
     ) -> tui::TurnEvent {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let snapshot = Arc::new(std::sync::Mutex::new(
             tui::bottom_pane::permissions_editor_view::PermissionsSnapshot::load(&paths),
         ));

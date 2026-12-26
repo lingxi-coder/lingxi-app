@@ -2,12 +2,12 @@ import { CH_BOT_DESKTOP_CHANGED } from '../shared/botDesktop.js';
 import { CH_DECISION } from '../shared/decision.js';
 import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
-import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
+import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
 import type { UsageAccountKey, UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand } from '../shared/providerAccounts.js';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_LIMITS, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand, type ProviderSignInProgress } from '../shared/providerAccounts.js';
 import type { DesktopProviderAccounts } from './provider-accounts.js';
 import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstallPlan, vaultUpsertFor } from './provider-vault.js';
-import { ProviderVaultLinks } from './provider-vault-links.js';
+import { ProviderVaultLinks, VaultLinksError } from './provider-vault-links.js';
 import { CH_PROVIDER_VAULT, CH_PROVIDER_VAULT_SYNCED, parseProviderVaultCommand, type ProviderVaultCommand, type ProviderVaultPull, type ProviderVaultReply, type ProviderVaultSynced, type ProviderVaultSyncResult } from '../shared/providerVault.js';
 import type { VaultExport } from '../../../../packages/llm-vault/contracts';
 import { CH_ACCOUNT, CH_ACCOUNT_CHANGED } from '../shared/account.js';
@@ -34,7 +34,7 @@ import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
-import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest } from '../shared/git.js';
+import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
 import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
@@ -115,6 +115,7 @@ import {
   CH_NATIVE_AUDIO_FINISH_LISTEN,
   CH_NATIVE_AUDIO_FLOW_LEASE,
   CH_NATIVE_AUDIO_OPERATION,
+  CH_NATIVE_AUDIO_PREVIEW,
   CH_NATIVE_AUDIO_REQUEST,
 } from '../shared/nativeAudio.js';
 import { providerById, providersFromCatalog } from '../shared/providers.js';
@@ -713,7 +714,7 @@ export class HostController {
   private realtimeAudioController?: RealtimeAudioController;
   private realtimeAudioWindow?: WebContents;
   private realtimeAudioStartingSession?: string;
-  private realtimeAudioStartToken?: object;
+  private realtimeAudioStartToken?: AbortController;
   private readonly audioFlowLeases = new Map<WebContents, { sessionId: string; leaseId: string; runtime: SessionRuntime; release: () => void }>();
   private readonly detachedAudioLeases = new Set<{ release: () => void }>();
   private readonly sessionCatalog: ProjectSessionCatalog;
@@ -770,8 +771,9 @@ export class HostController {
     return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, providersUnavailable: !accounts || accounts.providersUnavailable, observedAt };
   }
   private providerAccounts?: DesktopProviderAccounts;
-  private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>;
-  attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>): void { this.usageService = service; }
+  private readonly providerSignIns = new WeakMap<WebContents, Map<number, AbortController>>();
+  private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek' | 'accountLimits'>>;
+  attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek' | 'accountLimits'>>): void { this.usageService = service; }
   attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; this.attachUsageService(service); }
   attachLocalAppAuthoring(capture: (appId: string, ref: SessionRef, version: number) => Promise<CapturedLocalAppAuthoring>): void {
     this.captureLocalAppAuthoring = capture;
@@ -965,7 +967,7 @@ export class HostController {
     const runtime = this.bridge.get(sessionId);
     if (runtime) {
       if (runtime.projectPath !== projectPath) throw new Error('session belongs to a different project');
-    } else if (!this.terminals?.list(scope).length) {
+    } else if (!this.terminals?.hasScope(scope)) {
       await this.assertSessionBelongsToProject(scope);
     }
     return scope;
@@ -989,10 +991,14 @@ export class HostController {
       this.botSpeechGrants.close(webContents.id);
       this.liveVoice.close('desktop-' + webContents.id);
       this.decision?.cancelOwner(webContents.id);
+      this.nativeAudio?.cancelAudioPreviews?.(webContents);
       const lease = this.audioFlowLeases.get(webContents);
       this.audioFlowLeases.delete(webContents);
       if (lease) this.detachedAudioLeases.add(lease);
-      if (this.realtimeAudioWindow === webContents) this.realtimeAudioStartToken = undefined;
+      if (this.realtimeAudioWindow === webContents) {
+        this.realtimeAudioStartToken?.abort();
+        this.realtimeAudioStartToken = undefined;
+      }
       if (this.realtimeAudioWindow === webContents) void this.realtimeAudioController?.stop().catch((error) => {
         this.diagnostics.add('warn', 'host', `realtime audio teardown failed: ${sanitizeDiagnostic(error)}`);
       });
@@ -1111,6 +1117,24 @@ export class HostController {
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
+      if ((request as TurnFileRequest).kind === 'turnFiles') {
+        const operation = request as TurnFileRequest;
+        const { snapshot, action, ids } = operation;
+        const runtime = this.bridge.get(scope.sessionId);
+        if (!runtime || typeof snapshot !== 'string' || !/^[0-9a-f-]{36}$/.test(snapshot)
+          || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return { turnAction: 'unavailable' };
+        if (action === 'state') return runtime.turnFiles(operation);
+        if (action !== 'undo' && action !== 'redo') throw new Error('Invalid turn file action');
+        const workspace = runtime.engineWorkspacePath || scope.projectPath;
+        return this.git.changeTurnFiles({ ...scope, projectPath: workspace }, () => {
+          this.assertSender(event);
+          const active = this.settings.getPublic().activeSession;
+          if (active?.sessionId !== scope.sessionId || active.projectPath !== scope.projectPath ||
+              this.isProjectClosing(scope.projectPath) || this.bridge.get(scope.sessionId) !== runtime ||
+              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents) throw new Error('Session changed or busy');
+          return runtime.turnFiles(operation);
+        });
+      }
       let watches = this.gitWatches.get(event.sender);
       if (!watches) { watches = new Map(); this.gitWatches.set(event.sender, watches); }
       if (!watches.has(scope.projectPath)) {
@@ -1146,14 +1170,23 @@ export class HostController {
       if (!this.terminals) throw new Error('terminal service is unavailable');
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
-      if (request['kind'] === 'list' || request['kind'] === 'create') {
+      if (request['kind'] === 'list' || request['kind'] === 'listTabs' || request['kind'] === 'snapshot' || request['kind'] === 'create') {
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
           const scope = await this.validateSessionScope(request['scope']);
           this.assertSender(event);
           const delivery = this.terminalDelivery(event.sender);
-          if (request['kind'] === 'list') {
-            const snapshots = this.terminals!.list(scope);
+          if (request['kind'] === 'snapshot') {
+            const id = request['terminalId'];
+            if (typeof id !== 'string' || !id || id.length > 128) throw new Error('invalid terminal id');
+            const owner = this.terminals!.scopeOf(id);
+            if (!owner || owner.sessionId !== scope.sessionId || owner.projectPath !== scope.projectPath) return undefined;
+            const snapshot = this.terminals!.get(id);
+            if (snapshot) delivery.restore(snapshot);
+            return snapshot;
+          }
+          if (request['kind'] === 'list' || request['kind'] === 'listTabs') {
+            const snapshots = request['kind'] === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
             for (const snapshot of snapshots) delivery.watch(snapshot);
             return snapshots;
           }
@@ -1170,10 +1203,10 @@ export class HostController {
         this.terminalDeliveries.get(event.sender)?.acknowledge(id, sequence as number);
         return;
       }
-      const terminal = this.terminals.get(id);
-      if (!terminal) throw new Error('terminal no longer exists');
+      const scope = this.terminals.scopeOf(id);
+      if (!scope) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
-      if (!this.settings.isTrustedWorkspace(terminal.scope.projectPath) || this.isProjectClosing(terminal.scope.projectPath)) throw new Error('project is unavailable');
+      if (!this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
       switch (request['kind']) {
         case 'input':
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
@@ -1400,13 +1433,13 @@ export class HostController {
     this.ipc.handle(CH_CONVERSATION_SPACE, async (event: IpcMainInvokeEvent, value: unknown) => {
       this.assertSender(event);
       if (value !== 'chat' && value !== 'code') throw new Error('invalid conversation space');
-      const previous = this.modeNavigation?.mode ?? this.settings.conversationSpaces.snapshot().activeMode;
+      const previous = this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
       if (previous === value) return this.modeNavigation?.pending ?? this.bootstrap();
       const displayed = this.settings.getPublic().activeSession;
       const confirmed = displayed ? this.settings.conversationSpaces.find(displayed)?.mode
-        ?? this.settings.conversationSpaces.snapshot().activeMode : this.settings.conversationSpaces.snapshot().activeMode;
+        ?? this.settings.conversationSpaces.activeMode : this.settings.conversationSpaces.activeMode;
       const generation = ++this.navigationGeneration;
-      const target = this.draftSelections.get(value) ?? this.settings.conversationSpaces.snapshot().navigation[value].session;
+      const target = this.draftSelections.get(value) ?? this.settings.conversationSpaces.navigationFor(value).session;
       const publicationCurrent = target ? this.captureSessionOpen(target.sessionId) : () => true;
       // Reserve intent before awaiting disk or the navigation lane. Otherwise
       // a rapid Code -> Chat request sees the still-committed Chat snapshot.
@@ -1416,7 +1449,7 @@ export class HostController {
         if (generation !== this.navigationGeneration) return this.bootstrap();
         try { return await this.switchConversationSpace(value, generation, publicationCurrent); }
         catch (error) {
-          if (generation === this.navigationGeneration && this.settings.conversationSpaces.snapshot().activeMode === value) {
+          if (generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === value) {
             await this.settings.conversationSpaces.setMode(confirmed);
           }
           throw error;
@@ -1615,19 +1648,60 @@ export class HostController {
       }
       return context;
     });
-    this.ipc.handle(CH_SESSION_HISTORY, async (event: IpcMainInvokeEvent, sessionId: unknown, before: unknown) => {
+    const speculativeHistory = new Map<string, AbortController>();
+    this.ipc.handle(CH_SESSION_HISTORY_CANCEL, (event: IpcMainInvokeEvent, requestId: unknown) => {
+      this.assertSender(event);
+      if (!isSessionId(requestId)) throw new Error('Invalid history request');
+      speculativeHistory.get(`${event.sender.id}:${requestId}`)?.abort();
+    });
+    this.ipc.handle(CH_SESSION_HISTORY, async (event: IpcMainInvokeEvent, sessionId: unknown, before: unknown, requestId?: unknown) => {
       this.assertSender(event);
       if (!isSessionId(sessionId)) throw new Error('Invalid history session');
+      if (requestId !== undefined && !isSessionId(requestId)) throw new Error('Invalid history request');
       const cursor = historyCursor(before);
       const ref = this.settings.getPublic().activeSession;
       const runtime = this.bridge.get(sessionId);
       if (!ref || ref.sessionId !== sessionId || !runtime || runtime.projectPath !== ref.projectPath) throw new Error('This chat is no longer active');
-      const state = await runtime.getWorkspaceState();
-      if (!state.transcript_path) throw new Error('History source is unavailable');
-      const page = await this.sessionCatalog.readHistory(ref.projectPath, sessionId, state.transcript_path, cursor);
-      this.assertSender(event);
-      if (this.bridge.get(sessionId) !== runtime || this.settings.getPublic().activeSession?.sessionId !== sessionId) throw new Error('This chat is no longer active');
-      return page;
+      const key = requestId === undefined ? undefined : `${event.sender.id}:${requestId}`;
+      if (key && speculativeHistory.has(key)) throw new Error('Duplicate history request');
+      const controller = key ? new AbortController() : undefined;
+      const abort = () => controller?.abort();
+      if (key && controller) {
+        speculativeHistory.set(key, controller);
+        event.sender.once('destroyed', abort);
+      }
+      const confirmed = runtime.liveHistoryPath;
+      const checkOwner = () => {
+        controller?.signal.throwIfAborted();
+        this.assertSender(event);
+        if (this.bridge.get(sessionId) !== runtime || this.settings.getPublic().activeSession?.sessionId !== sessionId
+          || runtime.projectPath !== ref.projectPath || (confirmed && runtime.liveHistoryPath !== confirmed)) {
+          throw new Error('This chat is no longer active');
+        }
+      };
+      try {
+        const path = confirmed ?? (await runtime.getWorkspaceState()).transcript_path;
+        if (!path) throw new Error('History source is unavailable');
+        checkOwner();
+        const page = controller
+          ? await this.sessionCatalog.readHistory(ref.projectPath, sessionId, path, cursor, undefined, controller.signal)
+          : await this.sessionCatalog.readHistory(ref.projectPath, sessionId, path, cursor);
+        checkOwner();
+        return page;
+      } catch (error) {
+        checkOwner();
+        // The v2 worker returns error strings. Convert only its permanent
+        // cursor failures to a discriminated IPC reply, before Electron wraps errors.
+        if (error instanceof Error && /^(?:History (?:source changed|moved since the previous page|anchor is unavailable)\. Reopen this chat|History cursor is no longer valid$|Invalid history cursor$)/.test(error.message)) {
+          return { stale: true };
+        }
+        throw error;
+      } finally {
+        if (key) {
+          speculativeHistory.delete(key);
+          event.sender.removeListener('destroyed', abort);
+        }
+      }
     });
     const thumbnailRequests = new Map<string, AbortController>();
     this.ipc.handle(CH_SESSION_IMAGE_CANCEL, (event: IpcMainInvokeEvent, requestId: unknown) => {
@@ -1691,7 +1765,7 @@ export class HostController {
         return this.scheduled.scopes().filter((scope) => !scope.projectPath || spaces.projects[scope.projectPath]?.includes(spaces.activeMode));
       }
       if (typeof request['scopeId'] !== 'string') throw new Error('Invalid scheduled scope');
-      if (request['action'] === 'context') return this.scheduled.context(request['scopeId'], this.settings.conversationSpaces.snapshot().activeMode);
+      if (request['action'] === 'context') return this.scheduled.context(request['scopeId'], this.settings.conversationSpaces.activeMode);
       if (request['action'] === 'folders') return this.scheduled.routineFolders(request['scopeId']);
       if (request['action'] === 'manage') {
         const validated = validateClientCommand({ type: 'cron_manage', request_id: 'host-scheduled', request: request['request'] });
@@ -1699,7 +1773,7 @@ export class HostController {
         // Only a Bot's routine has a folder of its own to run in.
         const folderId = request['folderId'];
         if (folderId !== undefined && (typeof folderId !== 'string' || folderId.length === 0 || folderId.length > 64)) throw new Error('Invalid scheduled folder');
-        return this.scheduled.manage(request['scopeId'], validated.request, this.settings.conversationSpaces.snapshot().activeMode, folderId);
+        return this.scheduled.manage(request['scopeId'], validated.request, this.settings.conversationSpaces.activeMode, folderId);
       }
       if (request['action'] === 'open') {
         const generation = ++this.navigationGeneration;
@@ -1716,7 +1790,7 @@ export class HostController {
           }
           return this.bootstrap();
         });
-        const previousMode = this.settings.conversationSpaces.snapshot().activeMode;
+        const previousMode = this.settings.conversationSpaces.activeMode;
         const mode = ref.mode ?? previousMode;
         return this.enqueueSessionOpen(ref.sessionId, async (publicationCurrent) => {
           await this.enqueueNavigation(async () => {
@@ -1724,7 +1798,7 @@ export class HostController {
           });
           try { return await this.openSessionAndActivateInternal(ref, undefined, generation, mode, undefined, publicationCurrent); }
           catch (error) {
-            if (generation === this.navigationGeneration && this.settings.conversationSpaces.snapshot().activeMode === mode) {
+            if (generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === mode) {
               await this.settings.conversationSpaces.setMode(previousMode);
             }
             throw error;
@@ -1916,6 +1990,11 @@ export class HostController {
       }
       return result;
     });
+    this.ipc.handle(CH_USAGE_LIMITS, (event: IpcMainInvokeEvent, key: UsageAccountKey) => {
+      this.assertSender(event);
+      if (!this.usageService?.accountLimits) throw new Error('Limits unavailable.');
+      return this.usageService.accountLimits(key);
+    });
     this.ipc.handle(CH_USAGE_WEEK, (event: IpcMainInvokeEvent, key: UsageAccountKey) => {
       this.assertSender(event);
       if (!this.usageService?.accountWeek) throw new Error('Limits unavailable.');
@@ -1942,9 +2021,10 @@ export class HostController {
       if (report.accountsUnavailable) throw new Error('Account directory unavailable.');
       await this.providerVault.syncUsage(expectedUid, { accounts: report.accounts, observedAt: report.observedAt });
     });
-    this.ipc.handle(CH_PROVIDER_IDENTITIES, (event: IpcMainInvokeEvent, providerId: string, scope: string, revision: number) => {
+    this.ipc.handle(CH_PROVIDER_IDENTITIES, (event: IpcMainInvokeEvent, providerId: string, scope: string, revision: number, mode?: unknown) => {
       this.assertSender(event);
-      return this.providerAccounts?.displayIdentities(providerId, scope, revision) ?? [];
+      if (mode !== undefined && mode !== 'saved' && mode !== 'refresh') throw new Error('Invalid profile read.');
+      return this.providerAccounts?.displayIdentities(providerId, scope, revision, mode) ?? [];
     });
     this.ipc.handle(CH_PROVIDER_ACCOUNTS, async (event: IpcMainInvokeEvent, request?: unknown, credential?: unknown) => {
       this.assertSender(event);
@@ -1958,9 +2038,9 @@ export class HostController {
         || !Number.isSafeInteger(command.expectedRevision) || command.expectedRevision < 0
         || (command.operationId !== undefined && (!Number.isSafeInteger(command.operationId) || command.operationId < 0))
         || (credential !== undefined && typeof credential !== 'string')) throw new Error('Invalid account operation.');
-      // Adds get a fresh ID in DesktopProviderAccounts.command. Like priority
-      // changes, they refresh routing without replacing an in-use credential.
-      if (!['list', 'test', 'reorder', 'add'].includes(command.action)) this.assertNoActiveTurn();
+      // Adding and removing account IDs refreshes routing for subsequent calls.
+      // Replacing credentials under an existing ID still requires idle runtimes.
+      if (!['list', 'test', 'reorder', 'add', 'remove'].includes(command.action)) this.assertNoActiveTurn();
       if (command.action === 'add') {
         const provider = await this.requireCredentialProvider(command.executionBindingId ?? command.providerId);
         if ((command.authKind === 'oauth') !== (provider.id === 'openai-chatgpt')
@@ -1968,11 +2048,30 @@ export class HostController {
       }
       const abort = new AbortController();
       const cancel = () => abort.abort();
+      const operationId = (command.action === 'add' && command.authKind === 'oauth') || command.action === 'reconnect'
+        ? command.operationId : undefined;
+      const progress = (update: ProviderSignInProgress) => {
+        try {
+          this.assertSender(event);
+          event.senderFrame?.send(CH_PROVIDER_SIGN_IN_PROGRESS, { operationId, ...update });
+        } catch { /* A closed or navigated window must not interrupt a credential commit. */ }
+      };
+      if (operationId !== undefined) {
+        const signIns = this.providerSignIns.get(event.sender) ?? new Map<number, AbortController>();
+        if (signIns.has(operationId)) throw new Error('Sign-in already in progress.');
+        signIns.set(operationId, abort);
+        this.providerSignIns.set(event.sender, signIns);
+      }
       event.sender.once('destroyed', cancel);
-      const before = cloudSync && command.action === 'add' ? new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId)) : undefined;
+      let before: Set<string> | undefined;
       let result: ProviderAccountSnapshot;
-      try { result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal); }
-      finally { event.sender.removeListener('destroyed', cancel); }
+      try {
+        if (cloudSync && command.action === 'add') before = new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId));
+        result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal, operationId === undefined ? undefined : progress);
+      } finally {
+        event.sender.removeListener('destroyed', cancel);
+        if (operationId !== undefined) this.providerSignIns.get(event.sender)?.delete(operationId);
+      }
       // The key is saved on this Mac first and the reply goes now; the cloud sync runs behind it, reports through
       // CH_PROVIDER_VAULT_SYNCED, and a vault that cannot take the key never undoes the local save.
       if (!cloudSync || typeof credential !== 'string' || !credential.trim()) return result;
@@ -1991,7 +2090,7 @@ export class HostController {
     this.ipc.handle(CH_PROVIDER_ACCOUNTS_CANCEL, (event: IpcMainInvokeEvent, operationId?: unknown) => {
       this.assertSender(event);
       if (typeof operationId !== 'number' || !Number.isSafeInteger(operationId) || operationId < 0) throw new Error('Invalid account operation.');
-      this.providerAccounts?.cancel(operationId as number | undefined);
+      this.providerSignIns.get(event.sender)?.get(operationId)?.abort();
     });
     this.ipc.handle(CH_PLUGIN_SECRET_GET, async (
       event: IpcMainInvokeEvent,
@@ -2094,9 +2193,14 @@ export class HostController {
         this.assertRestartAllowed(ref, current, recovering);
       });
     });
-    this.ipc.handle(CH_DIAGNOSTICS_GET, (event: IpcMainInvokeEvent) => { this.assertSender(event); return this.diagnostics.snapshot(); });
-    this.ipc.handle(CH_DIAGNOSTICS_COPY, (event: IpcMainInvokeEvent) => {
+    this.ipc.handle(CH_DIAGNOSTICS_GET, async (event: IpcMainInvokeEvent) => {
       this.assertSender(event);
+      await this.diagnostics.ready;
+      return this.diagnostics.snapshot();
+    });
+    this.ipc.handle(CH_DIAGNOSTICS_COPY, async (event: IpcMainInvokeEvent) => {
+      this.assertSender(event);
+      await this.diagnostics.ready;
       clipboard.writeText(this.diagnosticReport());
     });
     this.ipc.handle(CH_CLIPBOARD_WRITE_TEXT, (event: IpcMainInvokeEvent, text: unknown) => {
@@ -2116,6 +2220,7 @@ export class HostController {
         filters: [{ name: 'JSON', extensions: ['json'] }],
       });
       if (result.canceled || !result.filePath) return null;
+      await this.diagnostics.ready;
       writeFileSync(result.filePath, this.diagnosticReport(), { encoding: 'utf8', mode: 0o600 });
       return result.filePath;
     });
@@ -2136,10 +2241,14 @@ export class HostController {
       this.assertSender(event);
       return readMicrophoneAccess(this.mediaAccess);
     });
-    this.ipc.handle(CH_NATIVE_AUDIO_REQUEST, async (event: IpcMainInvokeEvent, command: unknown) => {
+    this.ipc.handle(CH_NATIVE_AUDIO_REQUEST, async (event: IpcMainInvokeEvent, command: unknown, previewId?: unknown) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
-      return this.nativeAudio.request(command);
+      const sender = event.sender;
+      if (typeof previewId !== 'string' || !isSessionId(previewId)) return this.nativeAudio.request(command, undefined, sender);
+      return this.nativeAudio.request(command, snapshot => {
+        if (!sender.isDestroyed() && this.targets.has(sender)) sender.send(CH_NATIVE_AUDIO_PREVIEW, { previewId, snapshot });
+      }, sender);
     });
     this.ipc.handle('lingxi:audio:bot-live', async (event: IpcMainInvokeEvent, session: string, command: unknown) => {
       this.assertSender(event);
@@ -2241,6 +2350,8 @@ export class HostController {
         configurationOverride,
         {
           session: session ? { ...session } : undefined,
+          ...(owner && (flow as { agentFlow?: unknown }).agentFlow === true && configurationOverride === undefined
+            ? { agentFlow: true } : {}),
           ...(owner && (flow as { localSpeechOnly?: unknown }).localSpeechOnly === true ? { localSpeechOnly: true } : {}),
           ...(streamID ? { flowStreamID: streamID } : {}),
         },
@@ -2289,42 +2400,68 @@ export class HostController {
           throw new Error('录音目标已改变或设备正忙。');
         }
         const release = this.retainAudioRuntime(runtime);
-        const startToken = {};
+        const startToken = new AbortController();
         this.realtimeAudioStartToken = startToken;
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
-        if (recording?.chatVoice) {
-          const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
-          if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
-              destination.accountScope !== recording.accountScope) throw new Error('录音接收方已改变，请重新确认。');
-          await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
-            mode: 'realtime', interaction: 'turn_based', voice: null,
-            cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
-          } }, undefined, runtime, recording);
-          return;
-        }
-        const capability = (await this.nativeAudio.request({ type: 'get_snapshot' })).snapshot.realtimeReadiness;
-        if (this.realtimeAudioStartToken !== startToken) return;
-        if (!capability?.ready) throw new Error(capability?.reason ?? '实时音频尚未就绪，请检查语音设置。');
-        const voice = configuration.conversation.voice;
-        if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== (configuration.conversation.cloud.modelId ?? capability.defaultModelId ?? null))) throw new Error('实时音色属于其他 profile 或音频模型，请重新选择。');
-        const context = runtime.audioSessionContext;
-        const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
-        if (!recording) {
-          const active = this.settings.getPublic().activeSession;
-          if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
-            || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
-            || this.botSpeechGrants.activeInput || this.liveVoice.active) throw new Error('Realtime audio context changed');
-        }
-        if (recording && (!target || recording.isolated !== target.isolated ||
-            this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
-            this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
-            target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
-            capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
-          throw new Error('录音接收方已改变，请重新确认。');
-        }
-        await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? { kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId, sessionId: context?.sessionId } : undefined, runtime, recording);
+          const validSession = () => {
+            const current = this.settings.getPublic();
+            return !startToken.signal.aborted && current.activeSession?.sessionId === session.sessionId &&
+              this.bridge.get(session.sessionId) === runtime && (current.voiceRevision ?? 0) === revision;
+          };
+          const sameAccount = (checked: typeof runtime.audioSessionContext) => {
+            const current = runtime.audioSessionContext;
+            return !!checked && checked.sessionId === current?.sessionId &&
+              checked.profileId === current.profileId && checked.accountScope === current.accountScope;
+          };
+          if (recording?.chatVoice) {
+            const checked = runtime.audioSessionContext;
+            const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
+            if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
+                destination.accountScope !== recording.accountScope) throw new Error('录音接收方已改变，请重新确认。');
+            await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
+              mode: 'realtime', interaction: 'turn_based', voice: null,
+              cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
+            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked));
+            return;
+          }
+          // Never spend a previous account's approval on its replacement. A live
+          // conversation can recheck once. A reviewed recording must stay pinned.
+          for (let attempt = 0; ; attempt++) {
+            const context = runtime.audioSessionContext;
+            const lifetime = runtime.audioSessionSignal;
+            const signal = lifetime ? AbortSignal.any([startToken.signal, lifetime]) : startToken.signal;
+            const current = () => validSession() && !signal.aborted && sameAccount(context);
+            let failure: unknown;
+            const capability = await this.nativeAudio.checkRealtime(configuration, context, signal)
+              .catch((error: unknown) => { failure = error; return undefined; });
+            if (this.realtimeAudioStartToken !== startToken) return;
+            if (!current()) {
+              if (!recording && !attempt && validSession() && runtime.audioSessionContext) continue;
+              throw new Error('Realtime audio context changed');
+            }
+            if (failure) throw failure;
+            if (!capability?.ready) throw new Error(capability?.reason ?? '实时音频尚未就绪，请检查语音设置。');
+            const voice = configuration.conversation.voice;
+            if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== (configuration.conversation.cloud.modelId ?? capability.defaultModelId ?? null))) throw new Error('实时音色属于其他 profile 或音频模型，请重新选择。');
+            const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
+            if (!recording) {
+              const active = this.settings.getPublic().activeSession;
+              if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
+                || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
+                || this.botSpeechGrants.activeInput || this.liveVoice.active) throw new Error('Realtime audio context changed');
+            }
+            if (recording && (!target || recording.isolated !== target.isolated ||
+                this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
+                this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
+                target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
+                capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
+              throw new Error('录音接收方已改变，请重新确认。');
+            }
+            await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? { kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId, sessionId: context?.sessionId } : undefined, runtime, recording, current);
+            return;
+          }
         } finally {
           release();
           this.realtimeAudioStartingSession = undefined;
@@ -2335,6 +2472,7 @@ export class HostController {
         if (command === 'stop') {
           // Closing belongs to the capturing window, even if the active tab
           // has since changed. A late preflight may never start the mic.
+          this.realtimeAudioStartToken?.abort();
           this.realtimeAudioStartToken = undefined;
           await this.realtimeAudioController.stop();
           this.realtimeAudioWindow = undefined;
@@ -2520,7 +2658,7 @@ export class HostController {
       catalogCount: this.catalogs.size,
       durationMs: Date.now() - bootstrapStartedAt,
       revision,
-      runtimeCount: this.runtimeSummaries().length,
+      runtimeCount: snapshot.runtimes.length,
     }));
     return snapshot;
   }
@@ -2695,17 +2833,31 @@ export class HostController {
     const uid = this.account?.snapshot().user?.uid;
     if (!uid || !this.providerVault) return { ok: false, code: 'SIGN_IN_REQUIRED' };
     try {
-      const accounts = new Set((await this.providerAccounts!.snapshot()).accounts.map(entry => entry.accountId));
-      const vaultId = vaultIdForAccount(account.providerId, account.accountId, this.vaultLinks.vaultIdFor(uid, account.accountId), id => {
-        const holder = this.vaultLinks.accountFor(uid, id);
-        return !!holder && holder !== account.accountId && accounts.has(holder);
-      });
+      const vault = this.providerVault;
+      const links = this.vaultLinks;
       const profile = this.isBuiltinProvider(account.providerId) ? undefined : (await this.customProfiles())[account.providerId];
-      const input = vaultId ? vaultUpsertFor({ vaultId, ...account }, this.isBuiltinProvider, profile, apiKey) : null;
-      if (!input) return { ok: false, code: 'UNSUPPORTED_PROVIDER' };
-      await this.providerVault.upsert(uid, input);
-      this.vaultLinks.link(uid, input.id, account.accountId);
-      return { ok: true };
+      const accounts = await this.providerAccounts!.snapshot();
+      if (!accounts.accounts.some(entry => entry.accountId === account.accountId)) return { ok: false, code: 'PROVIDER_NOT_FOUND' };
+      for (let attempt = 0; ; attempt++) {
+        const view = links.forSync(uid, account.accountId);
+        const vaultId = vaultIdForAccount(account.providerId, account.accountId, view.linked, view.heldByAnother);
+        const input = vaultId ? vaultUpsertFor({ vaultId, ...account }, this.isBuiltinProvider, profile, apiKey) : null;
+        if (!input) return { ok: false, code: 'UNSUPPORTED_PROVIDER' };
+        if (view.heldByAnother(input.id)) return { ok: false, code: 'REVISION_CONFLICT' };
+        const commit = view.prepare(input.id);
+        try {
+          await vault.upsert(uid, view.linked ? input : { ...input, expectedRevision: 0 });
+        } catch (error) {
+          if (attempt || view.linked || !(error instanceof ProviderVaultError) || error.code !== 'REVISION_CONFLICT') throw error;
+          // Only retry creation if another local account concurrently acquired the default ID.
+          // Never turn a conflicting create into an unconditional overwrite.
+          const fresh = links.forSync(uid, account.accountId);
+          if (fresh.linked || !fresh.heldByAnother(input.id) || input.id !== account.providerId) throw error;
+          continue;
+        }
+        commit();
+        return { ok: true };
+      }
     } catch (error) { return { ok: false, code: error instanceof ProviderVaultError ? error.code : 'INTERNAL' }; }
   }
 
@@ -2739,14 +2891,15 @@ export class HostController {
     try {
       if (command.action === 'remove') await vault.remove(uid, command.id, command.expectedRevision);
       if (command.action === 'pull') {
+        this.vaultLinks.prune(uid, (await this.providerAccounts!.snapshot()).accounts.map(account => account.accountId));
         const exported = await vault.exportKeys(uid, command.ids);
         pulled = [];
-        this.vaultLinks.prune(uid, (await this.providerAccounts!.snapshot()).accounts.map(account => account.accountId));
         for (const provider of exported) pulled.push(await this.installVaultProvider(uid, provider));
         for (const id of command.ids) if (!exported.some(provider => provider.id === id)) pulled.push({ id, ok: false, code: 'PROVIDER_NOT_FOUND' });
       }
     } catch (error) {
       if (error instanceof ProviderVaultError) return { ok: false, code: error.code };
+      if (error instanceof VaultLinksError) return { ok: false, code: 'INSTALL_FAILED' };
       throw error;
     }
     // The keys are in by now: a list that cannot be read only leaves the renderer's list as it was.
@@ -2869,7 +3022,7 @@ export class HostController {
     const active = this.settings.getPublic().activeSession;
     const source = active && this.settings.conversationSpaces.find(active);
     if (!source || source.sessionId !== sourceId || source.mode === target
-      || this.settings.conversationSpaces.snapshot().activeMode !== source.mode) throw new Error('The source conversation is no longer selected.');
+      || this.settings.conversationSpaces.activeMode !== source.mode) throw new Error('The source conversation is no longer selected.');
     const runtime = this.bridge.get(sourceId);
     if (!runtime) throw new Error('The source conversation is unavailable.');
     const generation = this.navigationGeneration;
@@ -2877,7 +3030,7 @@ export class HostController {
     const current = () => {
       const selected = this.settings.getPublic().activeSession;
       return !controller.signal.aborted && generation === this.navigationGeneration
-        && this.settings.conversationSpaces.snapshot().activeMode === source.mode
+        && this.settings.conversationSpaces.activeMode === source.mode
         && selected?.sessionId === sourceId && selected.projectPath === source.projectPath;
     };
     if (!retained) {
@@ -3001,7 +3154,7 @@ export class HostController {
       // Recovery never changes an App's current owner; a newer explicit rebind wins.
       await this.localAppSession.finish(saved);
       await this.assertLocalAppSessionRuntime(owned, runtime, path);
-      if (generation === this.navigationGeneration && this.settings.conversationSpaces.snapshot().activeMode === 'code') {
+      if (generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === 'code') {
         this.bridge.activateSession(owned);
         this.settings.activateProject(project);
         this.settings.setActiveSessionDraft(owned);
@@ -3085,7 +3238,7 @@ export class HostController {
   }
 
   private async switchConversationSpace(space: ConversationSpace, generation: number, publicationCurrent = () => true): Promise<BootstrapState> {
-    const current = () => publicationCurrent() && generation === this.navigationGeneration && this.settings.conversationSpaces.snapshot().activeMode === space;
+    const current = () => publicationCurrent() && generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === space;
     if (!current()) return this.bootstrap();
     const draft = this.draftSelections.get(space);
     if (draft) {
@@ -3097,7 +3250,7 @@ export class HostController {
       }
       return this.bootstrap();
     }
-    const navigation = this.settings.conversationSpaces.snapshot().navigation[space];
+    const navigation = this.settings.conversationSpaces.navigationFor(space);
     if (navigation.session) return this.enqueueSessionOpen(navigation.session.sessionId,
       admitted => this.openSessionAndActivateInternal(navigation.session!, undefined, generation, space, undefined, () => admitted() && publicationCurrent()));
     // An empty space still needs a live draft: the composer controls require
@@ -3128,12 +3281,12 @@ export class HostController {
       this.assertNotAppData(workspace);
       const wasEmpty = this.settings.getPublic().projects.length === 0;
       this.settings.addProject(workspace, additionalFolders);
-      await this.settings.conversationSpaces.addProject(workspace, admittedMode ?? this.settings.conversationSpaces.snapshot().activeMode);
+      await this.settings.conversationSpaces.addProject(workspace, admittedMode ?? this.settings.conversationSpaces.activeMode);
       // General project creation supplies the first draft. App creation only
       // adds metadata; the renderer explicitly admits its one authoring chat.
       if (wasEmpty && createInitialSession && generation === this.navigationGeneration) {
-        const mode = this.settings.conversationSpaces.snapshot().activeMode;
-        const current = () => generation === this.navigationGeneration && this.settings.conversationSpaces.snapshot().activeMode === mode;
+        const mode = this.settings.conversationSpaces.activeMode;
+        const current = () => generation === this.navigationGeneration && this.settings.conversationSpaces.activeMode === mode;
         const ref = await this.bridge.newSession(workspace, undefined, { mode, projectId: workspace, activate: current });
         const owned: OwnedConversation = { ...ref, mode, projectId: workspace };
         await this.settings.conversationSpaces.register(owned);
@@ -3144,7 +3297,7 @@ export class HostController {
         }
       }
     } else {
-      await this.settings.conversationSpaces.addProject(workspace, this.settings.conversationSpaces.snapshot().activeMode);
+      await this.settings.conversationSpaces.addProject(workspace, this.settings.conversationSpaces.activeMode);
       if (generation === this.navigationGeneration) this.settings.activateProject(workspace);
     }
     let fingerprint: string | undefined;
@@ -3953,7 +4106,7 @@ export class HostController {
         const title = source.row?.title ?? catalogTitle(sourceRef.projectPath) ?? catalogTitle(ref.projectPath);
         if (runtime?.hasActiveWork) throw new Error('Wait for active work and pending interactions before archiving this chat.');
         this.settings.setSessionArchived(sourceRef, true, title);
-        const selected = this.settings.conversationSpaces.snapshot().navigation[owner.mode].session;
+        const selected = this.settings.conversationSpaces.navigationFor(owner.mode).session;
         if (selected?.sessionId === owner.sessionId) await this.settings.conversationSpaces.setNavigation(owner.mode, owner.projectId);
         this.remoteControlUi?.sessionsChanged();
         await this.terminals?.closeScope(sourceRef);
@@ -3962,7 +4115,7 @@ export class HostController {
         await this.loadProjectSessions(sourceRef.projectPath);
         if (sourceRef.projectPath !== ref.projectPath) await this.loadProjectSessions(ref.projectPath);
         const current = () => generation === this.navigationGeneration
-          && this.settings.conversationSpaces.snapshot().activeMode === owner.mode;
+          && this.settings.conversationSpaces.activeMode === owner.mode;
         if (active && current()) {
           const replacement = await this.bridge.newSession(sourceRef.projectPath, undefined,
             { mode: owner.mode, projectId: owner.projectId, activate: current });
@@ -4260,7 +4413,7 @@ export class HostController {
     await this.terminals?.closeScope(active);
     await this.bridge.closeSession(active);
     const current = () => generation === this.navigationGeneration && (!owner
-      || this.settings.conversationSpaces.snapshot().activeMode === owner.mode);
+      || this.settings.conversationSpaces.activeMode === owner.mode);
     // A Bot's replacement chat is the Bot's before it starts, in the folder the old one worked in.
     const replacement = botId !== undefined && this.botsUi
       ? await this.botsUi.openSession(botId, undefined, undefined, true, botFolderId)
@@ -4301,6 +4454,7 @@ export class HostController {
       : Promise.resolve(disposeCatalog());
     this.metadataLifecycleEpoch++;
     for (const token of this.metadataSources.keys()) this.releaseMetadataSource(token);
+    this.realtimeAudioStartToken?.abort();
     this.realtimeAudioStartToken = undefined;
     for (const lease of this.audioFlowLeases.values()) lease.release();
     this.audioFlowLeases.clear();
@@ -4340,12 +4494,12 @@ export class HostController {
       CH_DECISION, CH_APPLICATION_ICON, CH_IMAGE_SAVE,
       CH_GIT_REQUEST, CH_TERMINAL_REQUEST, CH_BOOTSTRAP, CH_SETTINGS_GET, CH_SETTINGS_UPDATE, CH_SETTINGS_FILE_OPEN, CH_WORKSPACE_PICK, CH_WORKSPACE_SET,
       CH_PROJECT_FOLDER_PICK, CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE,
-      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
+      CH_PROJECT_REMOVE, CH_SESSION_PIN_SET, CH_CONVERSATION_SPACE, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL,
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
       CH_WORKSPACE_FILES_SEARCH, CH_BROWSER_PREVIEW, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
-      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:usage:daily', 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
+      CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_LIMITS, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:usage:daily', 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,
       CH_BRIDGE_RESTART, CH_DIAGNOSTICS_GET, CH_MICROPHONE_ACCESS_GET,

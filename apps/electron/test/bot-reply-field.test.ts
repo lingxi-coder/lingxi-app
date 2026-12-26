@@ -690,3 +690,28 @@ test('the log shows a time as the day and the hour, in the language and the time
   assert.equal(formatLogTime(at, 'en'), new Intl.DateTimeFormat('en', { dateStyle: 'short', timeStyle: 'short' }).format(at));
   assert.equal(formatLogTime(at, 'zh-Hant'), new Intl.DateTimeFormat('zh-Hant', { dateStyle: 'short', timeStyle: 'short' }).format(at));
 });
+
+test('the triage index is scoped to the Team and current refresh and reads each task ID once', async () => {
+  let reads = 0;
+  const counted = (id: string) => ({ ...item(id), get taskId() { reads++; return id; } });
+  let release!: (page: TriageLogPage) => void;
+  const old = new Promise<TriageLogPage>(resolve => { release = resolve; });
+  let refresh = false;
+  const log = new BotTriageLogController(() => ({
+    targets: async () => [TRIP, WORK],
+    async page({ cursor }) {
+      if (!cursor) return { items: [counted('shared')], nextCursor: 'next' };
+      if (!refresh) return old;
+      return { items: [counted('shared'), counted('second')] };
+    },
+  }));
+  await log.load();
+  const stale = log.more(TRIP);
+  refresh = true;
+  await log.load();
+  release({ items: [counted('second')] });
+  await stale;
+  await Promise.all([log.more(TRIP), log.more(WORK)]);
+  assert.equal(reads, 8);
+  for (const section of log.getSnapshot().sections) assert.deepEqual(section.items.map(row => row.taskId), ['shared', 'second']);
+});

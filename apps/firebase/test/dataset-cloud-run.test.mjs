@@ -27,6 +27,40 @@ test('managed Dataset transport preserves the application credential and pins th
   assert.equal(requests.length, 2);
 });
 
+test('a Cloud Run refresh shares only the pending workload identity and tolerates a cancelled waiter', async () => {
+  const origin = 'https://test-replica.run.app';
+  let clients = 0, reads = 0, release;
+  const auth = { async getIdTokenClient() {
+    clients++;
+    return { async getRequestHeaders() {
+      reads++;
+      if (reads === 2) await new Promise(resolve => { release = resolve; });
+      if (reads === 3) throw new Error('refresh failed');
+      return new Headers({ authorization: 'Bearer workload-' + reads });
+    } };
+  } };
+  const sent = [];
+  const send = createPrivateDatasetFetch(origin, auth, async (_, { headers }) => {
+    sent.push([headers.get('authorization'), headers.get('x-serverless-authorization')]);
+  });
+  await Promise.all([send(origin), send(origin)]);
+  assert.deepEqual([clients, reads], [1, 1]);
+  sent.length = 0;
+  const cancel = new AbortController();
+  const abandoned = send(origin, { signal: cancel.signal });
+  const peers = Array.from({ length: 8 }, (_, i) => send(origin, { headers: { authorization: 'user-' + i } }));
+  cancel.abort();
+  await assert.rejects(abandoned, { name: 'AbortError' });
+  await assert.rejects(send('https://other.run.app'), /Unexpected/);
+  release();
+  await Promise.all(peers);
+  assert.equal(reads, 2);
+  assert.deepEqual(sent, peers.map((_, i) => ['user-' + i, 'Bearer workload-2']));
+  await Promise.all([send(origin), send(origin)].map(call => assert.rejects(call, /refresh failed/)));
+  await send(origin);
+  assert.deepEqual([clients, reads, sent.length], [1, 4, 9]);
+});
+
 test('Core verifies direct Dataset commands while the product gateway verifies share and render', async () => {
   const events = [];
   const handle = createTeamsHandler({

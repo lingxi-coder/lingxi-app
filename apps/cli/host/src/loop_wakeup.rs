@@ -20,7 +20,7 @@ impl CliLoopHost {
     pub async fn bind(
         runtime: &crate::init::Runtime,
         queue: Arc<msgqueue::MessageQueueManager>,
-        tx: tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+        tx: tui_core::orchestrator_bridge::TurnSender,
         reason: orchestrator::prompt::mid_turn_input::CancelReasonFlag,
     ) -> Arc<Self> {
         let state = Arc::new(loop_tools::LoopRuntime::default());
@@ -205,7 +205,7 @@ struct CliDelivery {
     session_id: Arc<std::sync::Mutex<Option<lingxi_core::types::SessionId>>>,
     queue: Arc<msgqueue::MessageQueueManager>,
     orch: Weak<orchestrator::ConversationOrchestrator>,
-    tx: tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: tui_core::orchestrator_bridge::TurnSender,
     state: Arc<loop_tools::LoopRuntime>,
 }
 #[async_trait::async_trait]

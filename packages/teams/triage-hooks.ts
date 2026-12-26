@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ExecutionScope, TriageLogItem } from './execution.js';
 import type { TeamsApi } from './index.js';
-import { findTriage, TRIAGE_LOADING, TriageLogReader, triageLogRead, type TriageLogView } from './triage-log.js';
+import { findTaskTriage, TRIAGE_LOADING, TriageLogReader, triageLogRead, type TriageLogView } from './triage-log.js';
 
 const none: ReadonlyMap<string, TriageLogItem> = new Map();
 
@@ -39,6 +39,7 @@ export function useTriageReasons(api: Pick<TeamsApi, 'messages'>, scope: Executi
   const looked = useRef<{ key: string; ids: Set<string> }>({ key: '', ids: new Set() });
   const current = useRef(key);
   current.current = key;
+  useEffect(() => () => { looked.current = { key: '', ids: new Set() }; }, [api, key]);
   const wanted = taskIds.join(',');
   useEffect(() => {
     if (!request || !online || !taskIds.length) return;
@@ -46,8 +47,10 @@ export function useTriageReasons(api: Pick<TeamsApi, 'messages'>, scope: Executi
     const fresh = taskIds.filter(id => !looked.current.ids.has(id));
     if (!fresh.length) return;
     for (const id of fresh) looked.current.ids.add(id);
-    void findTriage(triageLogRead(api, scope, request), fresh).then(found => {
-      if (current.current !== key || !found.size) return;
+    const lookup = looked.current;
+    const active = () => current.current === key && looked.current === lookup;
+    void findTaskTriage(api, scope, request, fresh, active).then(found => {
+      if (!active() || !found.size) return;
       setState(old => ({ key, found: new Map([...(old.key === key ? old.found : none), ...found]) }));
     });
   // `key` is what `scope` and `request` say, `wanted` is `taskIds`.

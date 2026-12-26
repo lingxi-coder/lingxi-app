@@ -23,6 +23,11 @@ test('project membership and independent navigation survive restart without assi
   await store.setNavigation('code', project);
   await store.setMode('code');
   const reopenedStore = new ConversationSpaceStore(root, join(root, '.lingxi'));
+  const selection = reopenedStore.navigationFor('chat');
+  assert.deepEqual(selection.session, chat);
+  selection.session!.sessionId = 'edited';
+  selection.projectId = project;
+  assert.deepEqual(reopenedStore.navigationFor('chat'), { projectId: null, session: chat });
   const reopened = reopenedStore.snapshot();
   assert.equal(reopened.activeMode, 'code');
   assert.deepEqual(reopened.projects[project], ['code', 'chat']);

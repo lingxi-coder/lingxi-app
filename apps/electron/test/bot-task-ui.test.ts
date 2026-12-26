@@ -188,7 +188,7 @@ test('a listener that fails does not stop a task, and is reported', async (t) =>
     warn: (message) => s.warnings.push(message),
     changed: () => { throw new Error('the window is gone'); },
   });
-  broken.load();
+  await broken.load();
   const task = await broken.delegate(s.chat(s.bots['Alice']!), delegation(s.bots['Bob']!));
   assert.equal(task.status.state, 'working');
   assert.ok(s.warnings.some((message) => /the change was not announced: the window is gone/.test(message)));

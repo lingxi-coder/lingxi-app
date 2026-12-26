@@ -149,6 +149,16 @@ fun UnifiedAppsPage(apps: UnifiedLocalApps, onBack: () -> Unit, onOpen: (String)
     RequiresCodeDialog(requiresCode) { requiresCode = false }
 }
 
+/** A log refresh is a read, not a mutation requiring a details reload. */
+internal suspend fun readLatestAppLogs(
+    appId: String,
+    history: suspend (String) -> List<AppRun>,
+    read: suspend (String, String) -> String,
+): Pair<List<AppRun>, String> {
+    val runs = history(appId)
+    return runs to runs.lastOrNull()?.let { read(appId, it.runId) }.orEmpty()
+}
+
 @Composable
 fun UnifiedAppDetailsPage(apps: UnifiedLocalApps, appId: String, onBack: () -> Unit, onOpen: (String) -> Unit,
     onAuthoring: (String?, String, AuthoringDirectory?) -> Unit, onRestoreAuthoring: (String, String, Boolean, Long) -> Unit,
@@ -159,6 +169,7 @@ fun UnifiedAppDetailsPage(apps: UnifiedLocalApps, appId: String, onBack: () -> U
     var releases by remember(appId) { mutableStateOf<List<AppRelease>>(emptyList()) }
     var runs by remember(appId) { mutableStateOf<List<AppRun>>(emptyList()) }
     var logs by remember(appId) { mutableStateOf("") }
+    var readingLogs by remember(appId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var requiresCode by remember { mutableStateOf(false) }
@@ -190,7 +201,25 @@ fun UnifiedAppDetailsPage(apps: UnifiedLocalApps, appId: String, onBack: () -> U
             agentTasksError = failure.message ?: failure.toString()
         }
     }
+    LaunchedEffect(appId, readingLogs) {
+        if (!readingLogs) return@LaunchedEffect
+        val previous = runs
+        try {
+            val (history, text) = readLatestAppLogs(appId, apps::runs, apps::logs)
+            if (readingLogs && !busy && runs === previous) {
+                runs = history
+                logs = text
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            if (readingLogs) error = failure.message
+        } finally {
+            readingLogs = false
+        }
+    }
     suspend fun reload() {
+        readingLogs = false
         record = apps.get(appId)
         releases = apps.releases(appId)
         runs = apps.runs(appId)
@@ -294,7 +323,14 @@ fun UnifiedAppDetailsPage(apps: UnifiedLocalApps, appId: String, onBack: () -> U
                     item { Text(stringResource(R.string.local_app_v2_permissions), style = MaterialTheme.typography.titleMedium) }
                     item { Text("相机、麦克风、照片和文件由外部浏览器处理。请在浏览器的网站权限中管理授权和清除站点数据；灵犀不会代替浏览器授予或撤销这些权限。", style = MaterialTheme.typography.bodySmall) }
                 }
-                item { Row { Text(stringResource(R.string.local_app_v2_logs), style = MaterialTheme.typography.titleMedium); TextButton(onClick = { action { val run = apps.runs(appId).lastOrNull(); logs = run?.let { apps.logs(appId, it.runId) }.orEmpty() } }) { Text(stringResource(R.string.local_app_v2_read_logs)) } } }
+                item {
+                    Row {
+                        Text(stringResource(R.string.local_app_v2_logs), style = MaterialTheme.typography.titleMedium)
+                        TextButton(enabled = !busy && !readingLogs, onClick = { error = null; readingLogs = true }) {
+                            Text(stringResource(R.string.local_app_v2_read_logs))
+                        }
+                    }
+                }
                 item { Text(logs.ifEmpty { stringResource(R.string.local_app_v2_logs_empty) }, style = MaterialTheme.typography.bodySmall) }
                 item { TextButton(enabled = !busy, onClick = { deleting = true }) { Text(stringResource(R.string.local_app_v2_remove), color = MaterialTheme.colorScheme.error) } }
             }

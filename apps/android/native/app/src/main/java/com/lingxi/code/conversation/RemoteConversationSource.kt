@@ -33,7 +33,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Base64
@@ -43,6 +47,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 interface RemoteSessionPort {
     /** The session's updates, starting with the state held so far; following ends with the collection. */
     fun follow(): Flow<RemoteSessionUpdateFfi>
+    fun setPageVisible(visible: Boolean) {}
     suspend fun setForeground(foreground: Boolean)
     suspend fun loadOlder()
     suspend fun sessionActivityPage(after: ULong): String = error("remote activity unavailable")
@@ -131,7 +136,20 @@ class RemoteConversationSource(
     override val pendingPermission: StateFlow<PermissionPromptState?> = mutablePermission.asStateFlow()
     override val modelState: StateFlow<EngineModelState> = mutableModels.asStateFlow()
 
-    override val externalFeed: Flow<ExternalFeedItem> = channelFlow {
+    // Keep the draft and idempotent retry state in the existing owner. Only the
+    // visible page (or one still draining sent work) owns a live session lease.
+    // A fresh identity makes pause/reopen observable even if StateFlow conflates the pause.
+    private val following = MutableStateFlow<Any?>(Any())
+    internal fun setPageVisible(visible: Boolean) = port.setPageVisible(visible)
+    internal fun pauseFollowing() { following.value = null }
+    internal fun resumeFollowing(): Boolean = following.compareAndSet(null, Any())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    override val externalFeed: Flow<ExternalFeedItem> = following.flatMapLatest { active ->
+        if (active != null) followUpdates() else emptyFlow()
+    }.buffer(0)
+
+    private fun followUpdates(): Flow<ExternalFeedItem> = channelFlow<ExternalFeedItem> {
         val mapper = RemoteFeedMapper(strings, thisDeviceName, expectedSessionId = sessionId) { port.promptOriginBotName(it) }
         var modelsRequested = false
         port.follow().collect { incoming ->
@@ -206,6 +224,16 @@ class RemoteConversationSource(
                 launch { runCatching { port.listModels() }.getOrNull()?.let(::applyModelList) }
             }
         }
+    }.buffer(0).catch { error ->
+        if (error is CancellationException || error !is Exception) throw error
+        val message = error.message ?: strings.resolve(R.string.remote_err_generic, "远程会话不可用")
+        synchronized(accountAdmissionLock) {
+            accountGeneration++
+            mutableMeta.value = mutableMeta.value.copy(phase = RemoteSessionPhaseFfi.ERROR,
+                preview = null, error = RemoteSessionErrorFfi("ATTACH_FAILED", message))
+        }
+        mutablePermission.value = null
+        emit(ExternalFeedItem.Readiness(false, message))
     }
 
     /** Only a visible thumbnail, an open viewer, or an explicit resend requests bytes. */

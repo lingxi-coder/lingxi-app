@@ -13,7 +13,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from mobile_linux_source import resolve_sdk
 
 
-def fetch(output):
+ARCHITECTURES = {"arm64-v8a": "arm64", "x86_64": "x86_64"}
+
+
+def fetch(output, abis=None):
+    selected = dict.fromkeys(ARCHITECTURES if abis is None else abis)
+    if not selected or not selected.keys() <= ARCHITECTURES.keys():
+        raise ValueError("select at least one supported rootfs ABI")
     resolved = resolve_sdk()
     sdk = Path(resolved["root"]).resolve()
     pins = json.loads((sdk / "docs/toolchains/runtime-pins.json").read_text(encoding="utf-8"))
@@ -24,7 +30,8 @@ def fetch(output):
     output = output.resolve()
     if output.is_relative_to(sdk) or sdk.is_relative_to(output):
         raise ValueError("output overlaps immutable SDK source")
-    for abi, asset_arch in (("arm64-v8a", "arm64"), ("x86_64", "x86_64")):
+    for abi in selected:
+        asset_arch = ARCHITECTURES[abi]
         evidence = sdk / "docs/mobile-linux/releases" / version / abi
         manifest = json.loads((evidence / "rootfs-manifest.json").read_text(encoding="utf-8"))
         record = manifest["archive"]
@@ -60,8 +67,10 @@ def fetch(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--abi", action="append", choices=ARCHITECTURES,
+                        help="fetch only this ABI (repeatable, defaults to all)")
     args = parser.parse_args()
     try:
-        fetch(args.output)
+        fetch(args.output, args.abi)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"fetch-sdk-rootfs: {error}\n")

@@ -135,11 +135,13 @@ export class BotTasks implements DelegationBackend {
   }
 
   /** Read the tasks on disk. What was still going on when the app stopped did not finish. */
-  load(): void {
-    const { tasks, problems } = this.taskStore.loadAll();
+  async load(): Promise<void> {
+    const { tasks, problems } = await this.taskStore.loadAll();
     for (const problem of problems) this.warn(`Bot task not read: ${problem}`);
     const filesByBot = new Map<string, Map<string, readonly TaskFile[]>>();
+    let indexed = 0;
     for (const task of tasks) {
+      if (++indexed % 128 === 0) await new Promise<void>(resolve => setImmediate(resolve));
       this.tasks.set(task.task_id, task);
       for (const [bot, files] of [[task.receiver.bot_id, task.inputs], [task.sender.bot_id, task.artifacts]] as const) {
         if (!files.length) continue;
@@ -154,11 +156,17 @@ export class BotTasks implements DelegationBackend {
       }
     }
     const { store } = this.options;
-    for (const { botId, record } of store.entries()) {
-      if (!record) continue;
-      recoverTaskFileTransfers(store.workspaceDir(botId), filesByBot.get(botId) ?? new Map(), () => store.nativeFileHelper(),
-        error => this.warn(`Bot ${botId}: task files could not be recovered: ${String(error)}`));
-    }
+    const workspaces = store.entries().filter(entry => entry.record);
+    let next = 0;
+    const recover = async () => {
+      while (next < workspaces.length) {
+        const { botId } = workspaces[next++]!;
+        await recoverTaskFileTransfers(store.workspaceDir(botId), filesByBot.get(botId) ?? new Map(), () => store.nativeFileHelper(),
+          error => this.warn(`Bot ${botId}: task files could not be recovered: ${String(error)}`));
+      }
+    };
+    // Each inbox has one owner. Finish its receipts in order before admitting new work.
+    await Promise.all(Array.from({ length: Math.min(4, workspaces.length) }, recover));
   }
 
   /** Every task there is, newest first. */

@@ -1,6 +1,8 @@
 package com.lingxi.code.remote
 
 import android.graphics.Bitmap
+import com.lingxi.code.bindings.client.ImageRefDto
+import java.io.ByteArrayOutputStream
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -35,5 +37,28 @@ class RemoteImageShrinkInstrumentedTest {
             bitmap.recycle()
             file.delete()
         }
+    }
+
+    @Test fun restoredAttachmentsKeepOriginalBytesAndDimensionsButOnlyThumbnailBitmaps() = runBlocking {
+        val original = Bitmap.createBitmap(1568, 1568, Bitmap.Config.ARGB_8888)
+        val bytes = ByteArrayOutputStream()
+        try {
+            assertTrue(original.compress(Bitmap.CompressFormat.JPEG, 90, bytes))
+        } finally {
+            original.recycle()
+        }
+        val image = ImageRefDto("image/jpeg", Base64.getEncoder().encodeToString(bytes.toByteArray()))
+        val restored = restoreRemoteImages(List(4) { image })
+        assertEquals(4, restored.size)
+        restored.forEach {
+            assertEquals(1568, it.width)
+            assertEquals(1568, it.height)
+            assertEquals(392, it.thumb.width)
+            assertEquals(392, it.thumb.height)
+            assertEquals(image.base64, it.base64)
+            assertEquals(image.mediaType, it.mediaType)
+        }
+        val bad = ImageRefDto("image/jpeg", "AQID")
+        assertTrue(runCatching { restoreRemoteImages(listOf(image, bad)) }.isFailure)
     }
 }

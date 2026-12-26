@@ -31,6 +31,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,6 +106,7 @@ fun MessageBubble(
     remoteImageCacheKey: String = "",
     loadRemoteImage: (suspend (String, Boolean) -> ByteArray)? = null,
     agents: List<SessionAgentUi> = emptyList(),
+    streaming: Boolean = false,
 ) {
     val t = LingXiTheme.palette
     val lineHeight = LocalMessageStyle.current.lineHeight
@@ -213,11 +220,11 @@ fun MessageBubble(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (message.blocks.isEmpty()) {
-                        PlanAwareText(markdown = message.text, onOpenLink = onOpenLink)
+                        PlanAwareText(markdown = message.text, onOpenLink = onOpenLink, streamId = message.id.takeIf { streaming })
                     } else {
                         transcriptBlocks(message.blocks).forEach { block ->
                             when (block) {
-                                is TranscriptBlock.Prose -> PlanAwareText(block.text, onOpenLink = onOpenLink)
+                                is TranscriptBlock.Prose -> PlanAwareText(block.text, onOpenLink = onOpenLink, streamId = message.id.takeIf { streaming })
                                 is TranscriptBlock.Plan -> PlanDocumentCard(block.markdown, block.writing, onOpenLink)
                                 is TranscriptBlock.Tools -> ToolGroupView(block, expandedToolCalls, onToggleToolCall, agents)
                                 is TranscriptBlock.Visualization -> VisualizationCard(block.status, block.reference)
@@ -381,8 +388,19 @@ fun AIText(
     modifier: Modifier = Modifier,
     onOpenLink: (String) -> Unit = {},
     compact: Boolean = false,
+    streamId: String? = null,
 ) {
-    val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
+    val blocks = if (streamId != null) androidx.compose.runtime.key(streamId) {
+        val latest by rememberUpdatedState(markdown)
+        val rendered by produceState<Pair<String, List<MdBlock>>?>(null, streamId) {
+            val parser = StreamingMarkdown()
+            snapshotFlow { latest }.conflate().collect { text ->
+                val result = withContext(Dispatchers.Default) { parser.update(text) }
+                if (latest == text) value = text to result
+            }
+        }
+        rendered?.takeIf { markdown.startsWith(it.first) }?.second.orEmpty()
+    } else remember(markdown) { parseMarkdownBlocks(markdown) }
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(8.dp),

@@ -107,7 +107,7 @@ final class SideChatEntry: Identifiable {
     let source: EngineConversationSource
     private(set) var draftRevision: UInt64 = 0
     var draft = "" {
-        didSet { if Array(draft.utf16) != Array(oldValue.utf16) { draftRevision &+= 1 } }
+        didSet { if !draft.utf16.elementsEqual(oldValue.utf16) { draftRevision &+= 1 } }
     }
     var draftSourceCodeUnits: [UInt16]? {
         didSet { if draftSourceCodeUnits != oldValue { draftRevision &+= 1 } }

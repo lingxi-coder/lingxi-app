@@ -1,4 +1,4 @@
-import { logicalProviderId, type ProviderAccountModelAvailability } from '../../shared/providerAccounts';
+import { logicalProviderId, type ProviderAccountModelAvailability, type ProviderAccountSnapshot } from '../../shared/providerAccounts';
 import type { ModelDetailsDto, ProviderModelCatalogEntryDto } from '@lingxi/bridge-client';
 import { formatTokens } from '../formatTokens';
 import { providerById } from '../../shared/providers';
@@ -100,17 +100,52 @@ export async function waitForModelSelection(
   });
 }
 
+interface AvailabilityIndex {
+  firstByModel: Map<string, ProviderAccountModelAvailability>;
+  byBinding: Map<string, Map<string, { first: ProviderAccountModelAvailability; anyEligible: boolean }>>;
+}
+
+const availabilityIndexes = new WeakMap<readonly ProviderAccountModelAvailability[], AvailabilityIndex>();
+
+// Account refreshes replace this snapshot. The menu takes the first match,
+// while Fusion admits a binding if any matching row has an eligible account.
+function availabilityIndex(rows: readonly ProviderAccountModelAvailability[]): AvailabilityIndex {
+  const cached = availabilityIndexes.get(rows);
+  if (cached) return cached;
+  const index: AvailabilityIndex = { firstByModel: new Map(), byBinding: new Map() };
+  for (const row of rows) {
+    const { executionBindingId, modelId } = row;
+    if (!index.firstByModel.has(modelId)) index.firstByModel.set(modelId, row);
+    let models = index.byBinding.get(executionBindingId);
+    if (!models) index.byBinding.set(executionBindingId, models = new Map());
+    const existing = models.get(modelId);
+    if (existing) existing.anyEligible ||= row.eligibleAccountIds.length > 0;
+    else models.set(modelId, { first: row, anyEligible: row.eligibleAccountIds.length > 0 });
+  }
+  availabilityIndexes.set(rows, index);
+  return index;
+}
+
+export function hasEligibleModel(rows: readonly ProviderAccountModelAvailability[], profile: string, modelId: string): boolean {
+  const binding = profile === 'builtin' ? 'anthropic' : profile;
+  return availabilityIndex(rows).byBinding.get(binding)?.get(modelId)?.anyEligible ?? false;
+}
+
+function firstAvailability(model: ModelReference, rows: readonly ProviderAccountModelAvailability[]) {
+  const index = availabilityIndex(rows);
+  const profile = model.providerId === 'builtin' ? 'anthropic' : model.providerId;
+  return profile ? index.byBinding.get(profile)?.get(model.requestModel)?.first : index.firstByModel.get(model.requestModel);
+}
+
 /** Eligibility is projected by the shared runtime, never inferred from provider configuration. */
 export function accountModelAvailability(reference: string, rows?: readonly ProviderAccountModelAvailability[]): ProviderAccountModelAvailability | undefined {
-  const model = modelReference(reference);
-  const profile = model.providerId === 'builtin' ? 'anthropic' : model.providerId;
-  return rows?.find(row => (!profile || row.executionBindingId === profile) && row.modelId === model.requestModel);
+  return rows && firstAvailability(modelReference(reference), rows);
 }
 export function resolveModelSelection(reference: string, availability?: readonly ProviderAccountModelAvailability[]): ModelSelectionDecision {
   const parsed = modelReference(reference);
   const providerId = parsed.providerId === 'builtin' ? 'anthropic' : parsed.providerId ?? '';
   if (!availability) return { kind: 'loading', providerId, reference };
-  const row = accountModelAvailability(reference, availability);
+  const row = firstAvailability(parsed, availability);
   return row?.eligibleAccountIds.length ? { kind: 'select', reference }
     : { kind: 'connect', providerId: providerId || row?.executionBindingId || '', reference };
 }
@@ -154,28 +189,44 @@ export function modelReference(reference: string): ModelReference {
   };
 }
 
+export function indexModelDetails<T extends ModelCatalogDetail>(rows: readonly T[]): ReadonlyMap<string, T> {
+  const index = new Map<string, T>();
+  for (const row of rows) {
+    const key = row.reference;
+    if (!index.has(key)) index.set(key, row);
+  }
+  return index;
+}
+
+type ModelDetails = readonly ModelCatalogDetail[] | ReadonlyMap<string, ModelCatalogDetail>;
+function detailsIndex(details: ModelDetails) {
+  return 'get' in details ? details : indexModelDetails(details);
+}
+
 export function modelDisplayLabel(
   model: ModelReference,
-  details: readonly ModelCatalogDetail[],
+  details: ModelDetails,
 ): string {
-  return details.find((detail) => detail.reference === model.reference)?.display_name?.trim()
+  const detail = 'get' in details ? details.get(model.reference) : details.find(row => row.reference === model.reference);
+  return detail?.display_name?.trim()
     || model.label;
 }
 
 export function filterModelGroups(
   groups: readonly ModelProviderGroup[],
   query: string,
-  details: readonly ModelCatalogDetail[] = [],
+  details: ModelDetails = [],
 ): readonly ModelProviderGroup[] {
   const normalized = query.trim().toLocaleLowerCase();
   if (!normalized) return groups;
+  const index = detailsIndex(details);
 
   return groups.flatMap((group) => {
     const providerMatches = `${group.providerLabel} ${group.providerId ?? ''}`
       .toLocaleLowerCase()
       .includes(normalized);
     const models = group.models.filter((model) => providerMatches || [
-      modelDisplayLabel(model, details),
+      modelDisplayLabel(model, index),
       model.label,
       model.requestModel,
       model.reference,
@@ -184,9 +235,32 @@ export function filterModelGroups(
   });
 }
 
+/** The conversation rail owns account selection. Bots still select exact
+ * bindings because they do not have a per-conversation account menu. */
+export function conversationModelGroups(references: readonly string[], current: string | null, snapshot?: ProviderAccountSnapshot) {
+  const active = modelReference(current ?? '').providerId;
+  const rank = (model: ModelReference) => {
+    const row = accountModelAvailability(model.reference, snapshot?.modelAvailability);
+    const direct = row?.eligibleAccountIds.some(id => snapshot?.accounts.some(account =>
+      account.enabled && account.accountId === id && account.executionBindingId === model.providerId));
+    // A fallback API key on the subscription route is not a subscription.
+    return Number(!!direct) * 8 + Number(!!row?.eligibleAccountIds.length) * 4 +
+      Number(model.providerId === active) * 2 + Number(model.providerId === 'openai-chatgpt');
+  };
+  return groupModelReferences(references).map(group => {
+    if (group.providerId !== 'openai') return group;
+    const models = new Map<string, ModelReference>();
+    for (const model of group.models) {
+      const previous = models.get(model.requestModel);
+      if (!previous || rank(model) > rank(previous)) models.set(model.requestModel, model);
+    }
+    return { ...group, models: [...models.values()] };
+  });
+}
+
 export function modelBillingGroups(
   group: ModelProviderGroup,
-  details: readonly ModelCatalogDetail[] = [],
+  details: ModelDetails = [],
   availability?: readonly ProviderAccountModelAvailability[],
 ): readonly ModelBillingGroup[] {
   if (group.providerId === 'openai') {
@@ -200,10 +274,11 @@ export function modelBillingGroups(
   }
   if (group.providerId !== 'openrouter') return [{ label: null, models: group.models }];
 
+  const index = detailsIndex(details);
   const free: ModelReference[] = [];
   const paid: ModelReference[] = [];
   for (const model of group.models) {
-    const detail = details.find((candidate) => candidate.reference === model.reference);
+    const detail = index.get(model.reference);
     const isFree = detail?.pricing?.billing_mode === 'free'
       || model.requestModel === 'openrouter/free'
       || model.requestModel.endsWith(':free');

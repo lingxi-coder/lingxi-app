@@ -298,6 +298,83 @@ scenario('a CSV file is inferred, then created and imported row by row with idem
   assert.ok(puts.every(request => request.command.expectedRevision === 0 && request.command.schemaVersion === 1));
 });
 
+async function csvForm(api: TeamsApi, size: number) {
+  const page = await mount(still, workspace(api));
+  await page.click(page.oneByClass('personal-dataset-primary'));
+  await page.during(() => page.find(node => node.type === 'input' && node.props.name === 'source' && node.props.value === 'csv')[0].props.onChange({}));
+  const choose = async (count: number) => {
+    const csv = 'Qty,Item\n' + Array.from({ length: count }, (_, index) => (index + 1) + ',Tea\n').join('');
+    const file = { name: 'items.csv', size: csv.length, text: async () => csv };
+    await page.during(() => page.find(node => node.type === 'input' && node.props.type === 'file')[0].props.onChange({ currentTarget: { files: [file] } }));
+  };
+  await choose(size);
+  return { page, choose, submit: () => page.submit(forms(page, 'tw-dsw-create')[0]) };
+}
+
+scenario('CSV retry waits for concurrent confirmations and only sends unconfirmed original row IDs', async context => {
+  withDom(context);
+  const { api: base, actions } = fake();
+  const puts: Req[] = [];
+  const confirmed = new Set<number>();
+  let release!: () => void;
+  let attempt = 1;
+  const api = { ...base, datasets: async (request: Req) => {
+    if (request.command.action !== 'put') return base.datasets!(request);
+    puts.push(request);
+    const position = request.command.value.Qty;
+    if (attempt === 1 && position === 2) await new Promise<void>(resolve => { release = resolve; });
+    if ((attempt === 1 && position === 1) || (attempt === 2 && position === 100)) throw new Error('DATA_UNAVAILABLE');
+    confirmed.add(position);
+    return {};
+  } } as unknown as TeamsApi;
+  const { page, submit } = await csvForm(api, 100);
+  await submit();
+  assert.equal(page.has('Retry'), false, 'an in-flight row still holds the form lock');
+  await page.during(release);
+  assert.ok(confirmed.has(2) && confirmed.has(3));
+  assert.equal(page.find(node => node.type === 'progress')[0].props.value, confirmed.size);
+  const original = new Set(confirmed);
+  const first = puts.length;
+  attempt++;
+  await submit();
+  assert.ok(puts.slice(first).every(request => !original.has(request.command.value.Qty)));
+  assert.deepEqual(puts[first], puts[0], 'the failed first row uses the same operation on retry');
+  assert.equal(page.find(node => node.type === 'progress')[0].props.value, 99);
+  assert.equal(puts.length, 101);
+  attempt++;
+  await submit();
+  assert.equal(puts.length, 102);
+  assert.deepEqual(puts[101], puts[100], 'the tail failure retries only the last row');
+  assert.equal(actions().filter(action => action === 'create').length, 1);
+  assert.equal(confirmed.size, 100);
+  await page.unmount();
+});
+
+scenario('changing the CSV or a field discards the previous attempt and progress', async context => {
+  withDom(context);
+  const { api: base } = fake();
+  const puts: Req[] = [];
+  const api = { ...base, datasets: async (request: Req) => {
+    if (request.command.action !== 'put') return base.datasets!(request);
+    puts.push(request);
+    if (request.command.record === 'row-000003') throw new Error('DATA_UNAVAILABLE');
+    return {};
+  } } as unknown as TeamsApi;
+  const { page, choose, submit } = await csvForm(api, 3);
+  await submit();
+  await page.type(page.oneByLabel('Field name 1'), 'Count');
+  assert.equal(page.find(node => node.type === 'progress').length, 0);
+  await submit();
+  await choose(2);
+  assert.equal(page.find(node => node.type === 'progress').length, 0);
+  await submit();
+  const firstRows = puts.filter(request => request.command.record === 'row-000001');
+  assert.equal(new Set(firstRows.map(request => request.dataset)).size, 3);
+  assert.equal(new Set(firstRows.map(request => request.operation)).size, 3);
+  assert.equal(puts.length, 8);
+  await page.unmount();
+});
+
 scenario('workspace offers eligible channels and directs Bot shares only to supported destinations', async () => {
   const { eligibleDestination } = loadTeamsModule<typeof import('../../../packages/teams/DatasetDestination')>('DatasetDestination');
   const channel: TeamConversation = { id: 'updates', kind: 'channel', title: 'Updates', participants: ['user:u1'],
@@ -309,39 +386,160 @@ scenario('workspace offers eligible channels and directs Bot shares only to supp
   assert.equal(eligibleDestination(dm, 'u1', false), false);
 });
 
-scenario('leaving during a migration keeps the original operation for explicit server cancellation', async context => {
-  withDom(context);
+function migrationStorage() {
   const storage = new Map<string, string>();
   Object.defineProperty(window, 'localStorage', { value: {
     getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value),
     removeItem: (key: string) => storage.delete(key),
   } });
-  const { api: base } = fake();
-  const operations: (string | undefined)[] = [];
-  let release!: (reply: unknown) => void;
-  const api = { ...base, datasets: async (request: Req) => {
-    switch (request.command.action) {
-      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
-      case 'beginMigration': operations.push(request.operation); return { migration: 'm', state: 'building' };
-      case 'advanceMigration': return new Promise(resolve => { release = resolve; });
-      case 'cancelMigration': assert.equal(request.command.migration, 'm'); return { state: 'cancelled' };
-      default: return base.datasets!(request);
-    }
-  } } as unknown as TeamsApi;
+  return storage;
+}
+
+async function startMigration(api: TeamsApi) {
   const page = await mount(still, workspace(api));
   const tab = (title: string) => page.find(node => node.type === 'button' && node.props.role === 'tab' && textOf(node) === title)[0];
   await page.click(tab('Structure'));
   await page.click(page.byLabel('Remove field note')[0]);
   await page.click(page.button('Check records'));
   await page.click(page.button('Update structure'));
+  return { page, tab };
+}
+
+scenario('a rejected migration start clears the stale preview and refreshes the editable schema', async context => {
+  withDom(context);
+  const storage = migrationStorage();
+  const { api: base } = fake();
+  let starts = 0;
+  const api = { ...base, datasets: async (request: Req) => {
+    switch (request.command.action) {
+      case 'describe': if (starts) return { ...described('orders'), schema: schema('Updated orders'), schemaVersion: 3 }; break;
+      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+      case 'beginMigration': starts++; throw new Error('DATA_CONFLICT');
+    }
+    return base.datasets!(request);
+  } } as unknown as TeamsApi;
+  const { page, tab } = await startMigration(api);
+  assert.equal(storage.size, 0);
+  assert.equal(page.has('Continue'), false);
+  assert.equal(page.has('Update structure'), false);
+  assert.equal(page.oneByLabel('Field name 2').props.disabled, false);
+  assert.equal(page.find(node => node.type === 'input' && node.props.value === 'Updated orders').length, 1);
+  await page.click(tab('Records'));
+  await page.click(tab('Structure'));
+  assert.equal(page.has('Continue'), false);
+  assert.equal(starts, 1);
+  await page.unmount();
+});
+
+for (const outcome of ['lost reply', 'unavailable', 'conflict on recovery'] as const) {
+  scenario('a migration with an unknown start result recovers the same operation after ' + outcome, async context => {
+    withDom(context);
+    const storage = migrationStorage();
+    const { api: base } = fake();
+    const starts: Req[] = [], cancelled: string[] = [];
+    const jobs = new Set<string>();
+    const api = { ...base, datasets: async (request: Req) => {
+      switch (request.command.action) {
+        case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+        case 'beginMigration':
+          starts.push(request);
+          if (outcome === 'lost reply') jobs.add(request.operation!);
+          if (starts.length === 1) throw new Error('DATA_UNAVAILABLE');
+          if (outcome === 'conflict on recovery') throw new Error('DATA_CONFLICT');
+          jobs.add(request.operation!);
+          return { migration: 'known', state: 'building' };
+        case 'cancelMigration': cancelled.push(request.command.migration); return { state: 'cancelled' };
+        default: return base.datasets!(request);
+      }
+    } } as unknown as TeamsApi;
+    const { page, tab } = await startMigration(api);
+    assert.equal(storage.size, 1);
+    await page.click(tab('Records'));
+    await page.click(tab('Structure'));
+    await page.click(page.button('Cancel'));
+    assert.equal(starts.length, 2);
+    assert.deepEqual(starts[1], starts[0]);
+    assert.equal(jobs.size, outcome === 'conflict on recovery' ? 0 : 1);
+    assert.deepEqual(cancelled, outcome === 'conflict on recovery' ? [] : ['known']);
+    assert.equal(storage.size, 0);
+    assert.equal(page.oneByLabel('Field name 1').props.disabled, false);
+    await page.unmount();
+  });
+}
+
+scenario('a late rejection cannot clear another window’s newer migration', async context => {
+  withDom(context);
+  const storage = migrationStorage();
+  const { api: base } = fake();
+  let rejectStart!: (error: Error) => void;
+  const api = { ...base, datasets: async (request: Req) => {
+    switch (request.command.action) {
+      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+      case 'beginMigration': return new Promise((_, reject) => { rejectStart = reject; });
+      default: return base.datasets!(request);
+    }
+  } } as unknown as TeamsApi;
+  const { page } = await startMigration(api);
+  const [key, before] = [...storage.entries()][0]!;
+  const newer = JSON.stringify({ ...JSON.parse(before), operation: 'newer', migration: 'running' });
+  storage.set(key, newer);
+  await page.during(() => rejectStart(new Error('DATA_CONFLICT')));
+  assert.equal(storage.get(key), newer);
+  assert.equal(page.has('Continue'), true);
+  await page.unmount();
+});
+
+scenario('a conflict during advance keeps the active migration available for cancellation', async context => {
+  withDom(context);
+  const storage = migrationStorage();
+  const { api: base } = fake();
+  let starts = 0;
+  const cancelled: string[] = [];
+  const api = { ...base, datasets: async (request: Req) => {
+    switch (request.command.action) {
+      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+      case 'beginMigration': starts++; return { migration: 'existing', state: 'building' };
+      case 'advanceMigration': throw new Error('DATA_CONFLICT');
+      case 'cancelMigration': cancelled.push(request.command.migration); return { state: 'cancelled' };
+      default: return base.datasets!(request);
+    }
+  } } as unknown as TeamsApi;
+  const { page } = await startMigration(api);
+  assert.equal(storage.size, 1);
+  await page.click(page.button('Continue'));
+  assert.equal(storage.size, 1);
+  await page.click(page.button('Cancel'));
+  assert.equal(starts, 1);
+  assert.deepEqual(cancelled, ['existing']);
+  assert.equal(storage.size, 0);
+  await page.unmount();
+});
+
+scenario('leaving during a migration keeps its ID for direct server cancellation', async context => {
+  withDom(context);
+  const storage = migrationStorage();
+  const { api: base } = fake();
+  const operations: (string | undefined)[] = [];
+  const cancelled: string[] = [];
+  let release!: (reply: unknown) => void;
+  const api = { ...base, datasets: async (request: Req) => {
+    switch (request.command.action) {
+      case 'previewMigration': return { planDigest: 'b'.repeat(64), valid: 10, invalidRecords: [], next: null };
+      case 'beginMigration': operations.push(request.operation); return { migration: 'm', state: 'building' };
+      case 'advanceMigration': return new Promise(resolve => { release = resolve; });
+      case 'cancelMigration': cancelled.push(request.command.migration); return { state: 'cancelled' };
+      default: return base.datasets!(request);
+    }
+  } } as unknown as TeamsApi;
+  const { page, tab } = await startMigration(api);
   await page.click(tab('Records'));
   await page.during(() => release({ state: 'building' }));
   assert.equal(storage.size, 1);
   await page.click(tab('Structure'));
   assert.equal(page.has('Continue'), true);
   await page.click(page.button('Cancel'));
-  assert.equal(operations.length, 2);
-  assert.equal(operations[0], operations[1]);
+  assert.equal(operations.length, 1);
+  assert.deepEqual(cancelled, ['m']);
   assert.equal(storage.size, 0);
 });
 

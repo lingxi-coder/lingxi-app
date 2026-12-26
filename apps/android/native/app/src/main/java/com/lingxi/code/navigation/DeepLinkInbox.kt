@@ -2,13 +2,53 @@ package com.lingxi.code.navigation
 
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
+import com.lingxi.code.conversation.ConversationLaunchRequest
+import com.lingxi.code.model.SessionMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 
 /** One persisted, bounded FIFO for cold starts, warm intents and configuration changes. */
 class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
     private val mutable = MutableStateFlow(saved.get<ArrayList<String>>("deepLinks")?.filter { DeepLink.parse(it) != null }.orEmpty().take(CAPACITY))
     val links = mutable.asStateFlow()
+    private val epoch = MutableStateFlow(0L)
+    val ownerEpoch = epoch.asStateFlow()
+    private val pending = MutableStateFlow(saved.get<String>("conversationLink")?.let(::decodeConversation))
+    val conversation = pending.asStateFlow()
+
+    // One owner for the entire FIFO. Rotate before admitting or replaying any
+    // links, including after a configuration change or saved state restore.
+    fun bindOwner(uid: String?) {
+        val owner = uid?.let { "user:$it" } ?: "guest"
+        if (saved.get<String>("linkOwner") == owner) return
+        saved["linkOwner"] = owner
+        epoch.value++
+        update(emptyList())
+        setConversation(null)
+        // Keep lastLinkIntent so restoring the Activity can't re-enqueue an old launch.
+    }
+
+    fun setConversation(request: ConversationLaunchRequest?) {
+        saved["conversationLink"] = request?.let {
+            JSONObject().put("id", it.sessionId).put("turn", it.turnId)
+                .put("workspace", it.workspaceKey).put("mode", it.sessionMode.name)
+                .put("generation", it.runtimeGeneration).put("path", it.transcriptPath).toString()
+        }
+        pending.value = request
+    }
+
+    fun completeConversation(request: ConversationLaunchRequest) {
+        if (request == pending.value) setConversation(null)
+    }
+
+    private fun decodeConversation(raw: String) = runCatching {
+        val json = JSONObject(raw)
+        fun optional(key: String) = json.opt(key) as? String
+        ConversationLaunchRequest(json.getString("id"), (json.opt("turn") as? Number)?.toLong(),
+            optional("workspace"), SessionMode.valueOf(json.getString("mode")),
+            optional("generation"), optional("path"))
+    }.getOrNull()
     fun deliver(raw: String?, restoringActivity: Boolean = false): Boolean {
         if (raw != null && restoringActivity && saved.get<String>("lastLinkIntent") == raw) return true
         val accepted = enqueue(raw)
@@ -24,7 +64,9 @@ class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
     }
     fun next(readiness: DeepLinkReadiness): String? {
         val first = mutable.value.firstOrNull() ?: return null
-        val independent = DeepLink.parse(first)?.route?.let { it.startsWith("team/") || it.startsWith("friend/") || it.startsWith("market/bot/") } == true
+        val link = DeepLink.parse(first) ?: return null
+        val independent = link.route.startsWith("team/") || link.route.startsWith("friend/") ||
+            link.route.startsWith("market/bot/") || (link.route == "settings/im-channels" && link.params.isEmpty())
         return first.takeIf { readiness.canNavigate || (independent && readiness.foreground && readiness.onboardingComplete && !readiness.blockingSurfaceOpen) }
     }
     fun complete(raw: String) {

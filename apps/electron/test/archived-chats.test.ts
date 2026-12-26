@@ -31,3 +31,19 @@ test('renders full archived list and an honest empty state', () => {
   assert.equal((render(records).match(/<li /g) ?? []).length, 35);
   assert.match(render([]), /No archived conversations/);
 });
+
+test('large archives show a bounded first page without losing searchable records', () => {
+  const archivedSessions = Array.from({ length: 500 }, (_, i) => ({
+    projectPath: '/one', projectId: '/one', mode: 'chat', title: 'Archive entry ' + i, sessionId: 's' + i,
+    archivedAt: new Date(2026, 0, i + 1).toISOString(),
+  }));
+  const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) }, React.createElement(ArchivedChats, {
+    bridge: { bootstrap: { settings: { archivedSessions }, conversationSpaces: { activeMode: 'chat', projects: { '/one': ['chat'] } } } },
+    onClose() {},
+  } as never)));
+  assert.equal((html.match(/<li /g) ?? []).length, 50);
+  assert.match(html, /Archive entry 499/);
+  assert.doesNotMatch(html, /Archive entry 0</);
+  assert.match(html, /Next page/);
+  assert.equal(archivedChatRows(archivedSessions, 'Archive entry 0')[0]?.sessionId, 's0');
+});

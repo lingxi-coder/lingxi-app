@@ -1,3 +1,4 @@
+import { decodeImage } from './image-bitmap.js';
 import { useRef, useState } from 'react';
 import { teamsErrorText } from './errors';
 import { useTeamsText } from './i18n';
@@ -23,7 +24,7 @@ function wasEdited(draft: ProfileDraft, key: keyof ProfileFields): boolean {
 async function thumbnail(file: File): Promise<string> {
   if (!file.size || file.size > 20 * 1024 * 1024
     || (file.type ? !avatarTypes.includes(file.type) : !/\.(png|jpe?g|webp)$/iu.test(file.name))) throw new Error('TEAM_AVATAR_INVALID');
-  const image = await createImageBitmap(file);
+  const { bitmap: image } = await decodeImage(file, avatarEdge, 'avatar');
   try {
     const { width, height } = image;
     const edge = Math.min(width, height);

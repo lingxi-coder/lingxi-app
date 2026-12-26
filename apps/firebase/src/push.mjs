@@ -164,23 +164,52 @@ export class PushStore {
     });
   }
 
+  async #pruneInstallations(refs) {
+    try {
+      return await this.db.runTransaction(async tx => {
+        const devices = await tx.getAll(...refs, { fieldMask: ['expiresAt', 'registrationHash'] });
+        const now = this.clock();
+        const expired = devices.filter(doc => millis(doc.get('expiresAt')) <= now);
+        const claims = new Map();
+        for (const doc of expired) {
+          const hash = doc.get('registrationHash');
+          if (hash) claims.set(hash, this.claim(hash));
+        }
+        // A renewed installation or a transferred registration must win even if the
+        // original query saw an expired device. Recheck both in this transaction.
+        if (claims.size) {
+          const owners = await tx.getAll(...claims.values(), { fieldMask: ['installationId'] });
+          const byId = new Map(expired.map(doc => [doc.id, doc.get('registrationHash')]));
+          for (const owner of owners) {
+            if (byId.get(owner.get('installationId')) === owner.id) tx.delete(owner.ref);
+          }
+        }
+        for (const doc of expired) tx.delete(doc.ref);
+        return expired.length;
+      });
+    } catch (error) {
+      // After Firestore's own conflict retries, isolate busy devices without
+      // increasing the number of transactions running in parallel.
+      if (refs.length < 2 || (error.code !== 10 && error.code !== 'aborted')) throw error;
+      const mid = Math.floor(refs.length / 2);
+      const left = await this.#pruneInstallations(refs.slice(0, mid));
+      return left + await this.#pruneInstallations(refs.slice(mid));
+    }
+  }
+
   async prune() {
     let deleted = 0;
     // Bound each invocation. The query is repeated because deletes shift pages.
     for (let page = 0; page < 20; page++) {
-      const snapshot = await this.db.collection('pushInstallations').where('expiresAt', '<=', new Date(this.clock())).limit(100).get();
+      const snapshot = await this.db.collection('pushInstallations').where('expiresAt', '<=', new Date(this.clock())).select().limit(100).get();
       if (snapshot.empty) break;
-      await pooled(snapshot.docs, async doc => {
-        const removed = await this.db.runTransaction(async (tx) => {
-          const current = (await tx.get(doc.ref)).data();
-          if (!current || !(millis(current.expiresAt) <= this.clock())) return false;
-          const claimRef = current.registrationHash ? this.claim(current.registrationHash) : null;
-          const claim = claimRef ? (await tx.get(claimRef)).data() : null;
-          if (claim?.installationId === doc.id) tx.delete(claimRef);
-          tx.delete(doc.ref);
-          return true;
-        });
-        if (removed) deleted++;
+      const batches = [];
+      for (let i = 0; i < snapshot.docs.length; i += 16) {
+        batches.push(snapshot.docs.slice(i, i + 16).map(doc => doc.ref));
+      }
+      await pooled(batches, async refs => {
+        const removed = await this.#pruneInstallations(refs);
+        deleted += removed;
       });
     }
     await deleteExpiredSnapshots(this.db, this.db.collection('pushSelfLimits').where('expiresAt', '<=', new Date(this.clock())));

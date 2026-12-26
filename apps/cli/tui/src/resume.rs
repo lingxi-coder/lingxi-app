@@ -101,7 +101,7 @@ pub struct ResumeState {
     /// Catalog rows not yet exposed to the renderer. Keeping these separate
     /// reproduces Claude's `allStatLogs` + `nextIndex` picker shape without
     /// forcing the terminal to render every historical session at startup.
-    remaining_rows: Vec<ResumeRow>,
+    remaining_rows: std::collections::VecDeque<ResumeRow>,
     /// Index into the FILTERED rows of the highlighted row.
     pub selected: usize,
     /// Type-to-search query — filters rows by title (case-insensitive substring).
@@ -123,7 +123,7 @@ impl ResumeState {
         };
         Self {
             rows,
-            remaining_rows,
+            remaining_rows: remaining_rows.into(),
             selected: 0,
             query: String::new(),
             in_search_mode: false,
@@ -205,6 +205,36 @@ pub enum ResumeOutcome {
 /// - anything else → `Stay`.
 #[must_use]
 pub fn handle_resume_key(state: &mut ResumeState, key: KeyEvent) -> ResumeOutcome {
+    // Escape restores the exact selected source from the full catalog. Locate
+    // it once, then reveal the entire page containing it in one transfer.
+    if key.code == KeyCode::Esc {
+        if !state.in_search_mode {
+            return ResumeOutcome::Cancel;
+        }
+        if state.query.is_empty() {
+            state.in_search_mode = false;
+            return ResumeOutcome::Stay;
+        }
+        let index = state
+            .selected_row()
+            .and_then(|selected| {
+                state
+                    .rows
+                    .iter()
+                    .chain(&state.remaining_rows)
+                    .position(|row| {
+                        row.uuid == selected.uuid && row.transcript_path == selected.transcript_path
+                    })
+            })
+            .unwrap_or(0);
+        state.query.clear();
+        let needed = (index + 1).saturating_sub(state.rows.len());
+        let count =
+            (needed.div_ceil(RESUME_PAGE_SIZE) * RESUME_PAGE_SIZE).min(state.remaining_rows.len());
+        state.rows.extend(state.remaining_rows.drain(..count));
+        state.selected = index;
+        return ResumeOutcome::Stay;
+    }
     let mut n = state.filtered().len();
     match key.code {
         // Search owns keyboard focus until confirmation or an arrow moves it
@@ -245,39 +275,6 @@ pub fn handle_resume_key(state: &mut ResumeState, key: KeyEvent) -> ResumeOutcom
             // results open on Enter; Escape remains the cancellation action.
             None => ResumeOutcome::Stay,
         },
-        KeyCode::Esc => {
-            if state.in_search_mode {
-                if state.query.is_empty() {
-                    state.in_search_mode = false;
-                    ResumeOutcome::Stay
-                } else {
-                    let selected = state
-                        .selected_row()
-                        .map(|row| (row.uuid, row.transcript_path.clone()));
-                    state.query.clear();
-                    if let Some((uuid, path)) = selected {
-                        while state.has_more()
-                            && !state
-                                .rows
-                                .iter()
-                                .any(|row| row.uuid == uuid && row.transcript_path == path)
-                        {
-                            state.load_more();
-                        }
-                        state.selected = state
-                            .rows
-                            .iter()
-                            .position(|row| row.uuid == uuid && row.transcript_path == path)
-                            .unwrap_or(0);
-                    } else {
-                        state.selected = 0;
-                    }
-                    ResumeOutcome::Stay
-                }
-            } else {
-                ResumeOutcome::Cancel
-            }
-        }
         KeyCode::Backspace => {
             state.query.pop();
             state.selected = 0;
@@ -789,6 +786,43 @@ mod tests {
         assert!(s.in_search_mode);
         assert_eq!(s.selected_uuid(), Some(wanted_uuid));
         assert_eq!(s.rows.len(), RESUME_PAGE_SIZE + 1);
+    }
+
+    #[test]
+    fn clearing_search_reveals_only_the_selected_sources_page() {
+        for (count, target, shown) in [
+            (50, 49, 50),
+            (51, 50, 51),
+            (5_000, 4_901, 4_950),
+            (10_000, 9_999, 10_000),
+        ] {
+            let mut rows: Vec<_> = (0..count).map(|_| row("unrelated")).collect();
+            rows[target].title = "wanted".into();
+            rows[target].transcript_path = "/other/history.jsonl".into();
+            // A matching UUID alone must not jump to another transcript.
+            rows[0].uuid = rows[target].uuid;
+            let expected = rows[target].clone();
+            let mut state = ResumeState::new(rows);
+            state.in_search_mode = true;
+            state.query = "wanted".into();
+            assert_eq!(
+                handle_resume_key(&mut state, key(KeyCode::Esc)),
+                ResumeOutcome::Stay
+            );
+            assert_eq!(state.selected_row(), Some(&expected));
+            assert_eq!(state.rows.len(), shown);
+            assert_eq!(state.has_more(), shown != count);
+            assert!(state.in_search_mode);
+            assert_eq!(
+                handle_resume_key(&mut state, key(KeyCode::Esc)),
+                ResumeOutcome::Stay
+            );
+            assert!(!state.in_search_mode);
+            assert_eq!(
+                handle_resume_key(&mut state, key(KeyCode::Esc)),
+                ResumeOutcome::Cancel
+            );
+        }
     }
 
     #[test]

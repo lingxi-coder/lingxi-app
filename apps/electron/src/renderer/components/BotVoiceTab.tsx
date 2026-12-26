@@ -5,13 +5,15 @@ import { defaultNativeAudioSnapshot, type NativeAudioSnapshot } from '../../shar
 import type { UseBridge } from '../bridge/bridgeTypes';
 import { tr } from '../i18n/locale';
 import { Field } from './BotFields';
-import { voicePageModel, voicePreviewRequest, voiceSelectionFromValue, voiceSelectionOptionValue } from './settings/pages/Voice';
+import { botSpeechPreview, botVoiceProblem, botVoiceProblemLabel } from '../audio/botVoiceStatus';
+import { voiceAccountOptions, voiceDirectoryKey } from '../audio/voiceAccounts';
+import { profileLabel, voicePageModel, voicePreviewRequest, voiceSelectionFromValue, voiceSelectionOptionValue } from './settings/pages/Voice';
 
 export type BotVoiceBridge = Pick<UseBridge, 'bootstrap' | 'audioSnapshot' | 'audioRequest' | 'audioExecute' | 'audioCancel'>;
 const defaults = audioConfigurationDefaults();
 const empty = defaultNativeAudioSnapshot();
 
-type Option<T> = { label: string; value: T };
+type Option<T> = { label: string; value: T; disabled?: boolean };
 function Choice<T>({ label, inherited, current, choices, onChange, disabled, idOf = JSON.stringify }: {
   label: string; inherited: string; current: T | undefined; choices: Option<T>[];
   disabled: boolean; onChange(value: T | undefined): void; idOf?(value: T): string;
@@ -23,7 +25,7 @@ function Choice<T>({ label, inherited, current, choices, onChange, disabled, idO
       onChange={event => onChange(choices[Number(event.target.value)]?.value)}>
       <option value={-1}>{tr('bots_voice_inherit')} · {inherited}</option>
       {missing && <option value={-2} disabled>{tr('bots_voice_missing')}</option>}
-      {choices.map(({ label }, index) => <option key={index} value={index}>{label}</option>)}
+      {choices.map(({ label, value, disabled }, index) => <option key={idOf(value)} disabled={disabled} value={index}>{label}</option>)}
     </select>}
   </Field>;
 }
@@ -40,9 +42,11 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
   const base = bridge.audioSnapshot ?? empty;
   const account = base.sessionContext?.accountScope;
   const { configuration, issue } = useMemo(() => resolveBotVoice(global, value, account), [global, value, account]);
-  const [observed, setObserved] = useState<{ request: typeof configuration; snapshot: NativeAudioSnapshot }>();
+  const directory = bridge.bootstrap?.providerAccountSnapshot;
+  const scope = JSON.stringify([account, base.sessionContext?.sessionId, base.sessionContext?.profileId, voiceDirectoryKey(directory)]);
+  const [observed, setObserved] = useState<{ request: typeof configuration; scope: string; snapshot: NativeAudioSnapshot }>();
   const [trial, setTrial] = useState<'idle' | 'playing' | 'stopping'>('idle');
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string>();
   const active = useRef<{ timer?: number }>();
   const busy = trial !== 'idle';
   const locked = disabled || busy;
@@ -52,12 +56,12 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
     setTrial('stopping');
     window.clearTimeout(run.timer);
     void bridge.audioCancel('settings').catch(() => {
-      if (active.current === run) setFailed(true);
+      if (active.current === run) setFailed(tr('bots_voice_preview_failed'));
     });
   };
   useEffect(() => {
     setTrial('idle');
-    setFailed(false);
+    setFailed(undefined);
     return () => {
       const run = active.current;
       if (!run) return;
@@ -65,19 +69,30 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
       window.clearTimeout(run.timer);
       void bridge.audioCancel('settings').catch(() => {});
     };
-  }, [bridge.audioCancel, account, base.sessionContext?.sessionId, base.sessionContext?.profileId]);
+  }, [bridge.audioCancel, scope, configuration]);
   useEffect(() => {
     let current = true;
     if (!issue && bridge.audioRequest) {
-      void bridge.audioRequest({ type: 'get_snapshot', configuration }).then(result => {
-        if (current && result.type !== 'error') setObserved({ request: configuration, snapshot: result.snapshot });
+      const accept = (snapshot: NativeAudioSnapshot) => {
+        if (current && snapshot.sessionContext?.accountScope === account
+          && snapshot.sessionContext?.sessionId === base.sessionContext?.sessionId
+          && snapshot.sessionContext?.profileId === base.sessionContext?.profileId) {
+          setObserved({ request: configuration, scope, snapshot });
+        }
+      };
+      void bridge.audioRequest({ type: 'get_snapshot', configuration: botSpeechPreview(configuration) }, accept).then(result => {
+        if (result.type !== 'error' || result.error.code !== 'cancelled') accept(result.snapshot);
       }).catch(() => { if (current) setObserved(undefined); });
     }
     return () => { current = false; };
-  }, [bridge.audioRequest, account, base.sessionContext?.sessionId, base.sessionContext?.profileId, configuration, issue]);
-  const snapshot = observed?.request === configuration && observed.snapshot.sessionContext?.accountScope === account
-    && observed.snapshot.sessionContext?.sessionId === base.sessionContext?.sessionId
-    && observed.snapshot.sessionContext?.profileId === base.sessionContext?.profileId ? observed.snapshot : base;
+  }, [bridge.audioRequest, scope, configuration, issue]);
+  const matched = observed?.request === configuration && observed.scope === scope;
+  const sameRoute = (global.speech.source === 'automatic' && account === 'unbound'
+    && configuration.speech.cloud.profileId === base.sessionContext?.profileId)
+    || configuration.speech.source === global.speech.source &&
+    configuration.speech.cloud.binding === global.speech.cloud.binding &&
+    configuration.speech.cloud.profileId === global.speech.cloud.profileId;
+  const snapshot = matched ? observed.snapshot : base;
   const model = voicePageModel(configuration, snapshot);
   const { speech } = configuration;
   const cloud = speech.source === 'provider';
@@ -86,19 +101,13 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
     { label: sourceLabel('offline'), value: { source: 'offline' } },
   ];
   if (account) {
-    // The snapshot normally contains just the selected provider. Keep the
-    // configured alternatives visible when the preview changes that snapshot.
-    const profiles = new Map<string, string>();
-    for (const entry of bridge.bootstrap?.providerAccountSnapshot?.accounts ?? []) {
-      if (entry.enabled) profiles.set(entry.executionBindingId, entry.displayName || entry.providerId);
-    }
-    for (const entry of [...(base.providerCapabilities ?? []), ...(snapshot.providerCapabilities ?? [])]) {
-      if (entry.kind === 'speech' && entry.supported && !profiles.has(entry.profileId)) {
-        profiles.set(entry.profileId, entry.providerId + ' · ' + entry.profileId);
-      }
-    }
-    for (const [profileId, label] of profiles) {
-      services.push({ label, value: { source: 'provider', profileId, accountScope: account } });
+    const selected = value.service?.source === 'provider' ? value.service.profileId : null;
+    const catalog = [...(base.providerCapabilities ?? []), ...(snapshot.providerCapabilities ?? [])]
+      .filter(item => item.kind === 'speech' && item.supported).map(item => item.profileId);
+    for (const { value: profileId, label, disabled } of voiceAccountOptions(directory, catalog, selected, {
+      profile: profileLabel, automatic: tr('composer_context_policy_auto'), unavailable: tr('desktop_flow_cloud_accounts_unavailable'),
+    })) {
+      services.push({ label, disabled, value: { source: 'provider', profileId, accountScope: account } });
     }
   }
   const profileId = speech.cloud.binding === 'follow_session' ? snapshot.sessionContext?.profileId : speech.cloud.profileId;
@@ -127,26 +136,32 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
   }
   const unavailable = model.speechRoute.status !== 'ready' || (cloud && speech.voice
     && !voices.some(item => item.value?.id === speech.voice?.id));
-  const warning = issue === 'rate' ? tr('desktop_voice_cloud_rate') : issue === 'account' ? tr('bots_voice_account')
-    : issue || unavailable || bridge.bootstrap?.settings.audioConfigurationError ? tr('bots_voice_unavailable') : '';
+  const problem = botVoiceProblem(configuration, snapshot, directory, matched || sameRoute);
+  const warning = issue === 'account' ? tr('bots_voice_account') : problem ? botVoiceProblemLabel(problem)
+    : issue === 'rate' ? tr('desktop_voice_cloud_rate') : issue === 'model' ? tr('desktop_audio_gate_missing_model')
+    : unavailable || bridge.bootstrap?.settings.audioConfigurationError ? tr('bots_voice_unavailable') : '';
+  const fail = (cause: unknown) => {
+    const problem = botVoiceProblem(configuration, snapshot, directory, false, cause);
+    setFailed(problem ? botVoiceProblemLabel(problem) : tr('bots_voice_preview_failed'));
+  };
   const preview = async () => {
     if (active.current || warning || disabled) return;
     const request = voicePreviewRequest(configuration, snapshot.localeTag);
     const run = { timer: window.setTimeout(stop, 30_000) };
     active.current = run;
     setTrial('playing');
-    setFailed(false);
+    setFailed(undefined);
     try {
       const { result } = await bridge.audioExecute(request.operation, undefined, request.configuration, 'settings');
       if (active.current === run && (result.type === 'failed' || result.type === 'failed_without_resource')
-        && (result.type === 'failed' || result.error.kind !== 'cancelled')) setFailed(true);
-    } catch { if (active.current === run) setFailed(true); }
+        && (result.type === 'failed' || result.error.kind !== 'cancelled')) fail(result.error.message);
+    } catch (error) { if (active.current === run) fail(error); }
     finally {
       window.clearTimeout(run.timer);
       if (active.current === run) { active.current = undefined; setTrial('idle'); }
     }
   };
-  const change = (patch: Partial<BotVoice>) => { setFailed(false); onChange({ ...value, ...patch }); };
+  const change = (patch: Partial<BotVoice>) => { setFailed(undefined); onChange({ ...value, ...patch }); };
   const rates = Array.from(new Set([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, configuration.rate])).sort((a, b) => a - b);
   return <div className="bots-fields">
     <Field label={tr('bots_voice_reply')} hint={tr('bots_voice_hint')}>{control =>
@@ -157,7 +172,9 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
       </select>}
     </Field>
     <Choice label={tr('desktop_voice_speech_source')} current={value.service} inherited={sourceLabel(global.speech.source)}
-      choices={services} disabled={locked} onChange={service => change({ service })} />
+      idOf={service => service.source === 'provider' ? JSON.stringify([service.source, service.profileId, service.accountScope]) : service.source}
+      choices={services} disabled={locked} onChange={service => change({ service,
+        voice: service ? null : undefined, modelId: service ? null : undefined })} />
     {(speech.source !== 'system' || value.modelId !== undefined) && <Choice label={tr('bots_voice_model')} current={value.modelId}
       inherited={(cloud ? global.speech.cloud.modelId : global.speech.offlineModelId) ?? tr('bots_voice_default')}
       choices={models} disabled={locked} onChange={modelId => change({ modelId })} />}
@@ -166,14 +183,14 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
     <Choice label={tr('desktop_voice_speech_rate')} current={value.rate} inherited={global.rate + '×'}
       choices={rates.map(rate => ({ value: rate, label: rate + '×' }))} disabled={locked} onChange={rate => change({ rate })} />
     {value.reply !== 'text' && <p className="bots-hint">{tr(cloud ? 'bots_voice_team_cloud' : 'bots_voice_team_local')}</p>}
-    {warning && <p className="bots-hint" role="status">{warning}</p>}
+    {warning && <p className="bots-hint" role={problem ? 'alert' : 'status'}>{warning}</p>}
     <div className="bots-row-actions">
       <button type="button" disabled={trial === 'stopping' || !busy && (disabled || !!warning)}
         onClick={busy ? stop : () => void preview()}>
         {trial === 'stopping' ? tr('bots_voice_stopping') : busy ? tr('composer_stop') : tr(cloud ? 'audio_preview_cloud' : 'voice_preview')}
       </button>
-      <button type="button" disabled={locked || sameBotVoice(value)} onClick={() => { setFailed(false); onChange({ ...defaultBotVoice }); }}>{tr('bots_voice_reset')}</button>
+      <button type="button" disabled={locked || sameBotVoice(value)} onClick={() => { setFailed(undefined); onChange({ ...defaultBotVoice }); }}>{tr('bots_voice_reset')}</button>
     </div>
-    {failed && <p className="bots-problem" role="alert">{tr('bots_voice_preview_failed')}</p>}
+    {failed && <p className="bots-problem" role="alert">{failed}</p>}
   </div>;
 }

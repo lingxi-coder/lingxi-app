@@ -976,10 +976,16 @@ try {
     await click(`${dialog} .tw-friend-results button`);
     await setValue(`${dialog} textarea`, 'See you at the review');
     await click(`${dialog} .tw-lookup-actions button.tw-primary`);
-    await wait(`document.querySelector('${dialog} [role="status"]')?.textContent.includes('Casey')`);
+    const toast = '.friend-request-notice[role="status"] .friend-request-toast';
+    await wait(`document.querySelector('${toast}')?.textContent.includes('Friend request sent to Casey')`);
+    assert.ok(await shown(toast));
+    if (screenshots) {
+      await run(`Promise.all(document.querySelector('${toast}').getAnimations().map(animation => animation.finished)).then(() => true)`);
+      writeFileSync(join(screenshots, 'friend-request-toast-dark.png'), (await win.webContents.capturePage()).toPNG());
+    }
     assert.ok((await calls()).some(([type, command]) => type === 'friends' && command.action === 'request' && command.note === 'See you at the review'));
-    await clickAt(8, 64);
     await wait(`!document.querySelector('${dialog}') && document.activeElement?.matches(${JSON.stringify(add)})`);
+    await wait(`!document.querySelector('${toast}')`);
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft for the review');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ friendSettings: true }));

@@ -538,7 +538,10 @@ test('a delivery whose binding is gone after a republish is dropped only after t
 });
 test('a saved delivery without a deadline is rejected by the reader',async t=>{
  const f=fixture(t);await f.privateStore.saveDelivery('owner',{schemaVersion:1,teamId,generation:1,taskId:'task00001',commandId:'delivery001',payload:{}} as any);
- await assert.rejects(f.privateStore.deliveries('owner'),/UNSAFE_TEAM_STORAGE/);
+ const rejected: string[] = [];
+ assert.deepEqual(await f.privateStore.deliveries('owner', (id, code) => rejected.push(id + '/' + code)), []);
+ assert.deepEqual(rejected, ['task00001/UNSAFE_TEAM_STORAGE']);
+ assert.ok(existsSync(join((await f.privateStore.owner('owner')).outbox, 'task00001')));
 });
 test('a revoke while startTask is pending still saves the execution and delivers a failed result',async t=>{
  let modelRuns=0;const f=fixture(t,async o=>{if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};if(o.bootstrap.type==='inspect_result')return {status:'not_found',cursor};modelRuns++;return {status:'completed',cursor,text:'Must not run',finishedAt:Date.now()};});
@@ -1323,6 +1326,79 @@ function conversing(request:unknown,result:unknown,answered=true){const child=ne
  child.stdin.on('data',(data:Buffer)=>{for(const line of data.toString().split('\n').filter(Boolean))written.push(JSON.parse(line));
   if(written.length===1)setImmediate(()=>{emit(request);if(!answered)setTimeout(end,20);});else if(written.length===2)setImmediate(end);});
  return {spawn:()=>child,written};}
+test('the host requests a scope projection only for running checks and accepts a full response from older servers', async t => {
+  const service = new TeamsService({ snapshot: () => ({ user: { uid: 'owner' } }), getIdToken: async () => 'fixture', onChanged: () => () => {} }, {});
+  t.after(() => service.close());
+  (service as any).connect = async () => ({ db: {} });
+  (service as any).sdk = { collection: () => ({}), onSnapshot: () => () => {} };
+  const context = service.hostContext()!, sent: string[] = [];
+  const command = { schemaVersion: 1, commandId: 'command001', teamId, generation: 1, action: 'validateTask', payload: {} };
+  const full = { scope: { localApps: [], datasets: [] }, delegates: [{ sharedBotId }] };
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    sent.push(new URL(url).search);
+    assert.deepEqual(JSON.parse(String(init.body)), command);
+    return Response.json(full);
+  });
+  assert.deepEqual(await service.hostMessages(context, command, undefined, undefined, 'scope'), full);
+  assert.deepEqual(await service.hostMessages(context, command), full);
+  assert.deepEqual(sent, ['?view=scope', '']);
+});
+
+test('chat and account frames share only their own preflight and still check a direct invocation and post-read revocation', async t => {
+  const runs: TeamHostProcessOptions[] = [], accountId = '00000000-0000-4000-8000-000000000001';
+  let renewals = 0;
+  const f = fixture(t, hold(runs), {
+    modelAccounts: async () => ({ ...accounts(), providerAccountCredentials: {
+      [accountId]: { identity_generation: 1, credential_revision: 1, kind: { kind: 'api_key', key: 'fixture' } },
+    } }),
+    renewModelAccount: async () => { renewals++; },
+  });
+  const service = f.mock.service, host = service.hostMessages.bind(service), read = service.hostReadChat.bind(service);
+  const views: unknown[] = [];
+  let revoked = false;
+  service.hostMessages = async (context, command, open, signal, view) => {
+    if (command.action === 'validateTask') {
+      views.push(view);
+      if (revoked) throw new TeamsApiError('TASK_REVOKED', 403);
+    }
+    return host(context, command, open, signal, view);
+  };
+  await f.connector.publishLocalBot('owner', f.input);
+  f.mock.tasks.push(queued());
+  f.mock.wake();
+  await settle(() => runs.length === 1);
+  const options = runs[0]!;
+  const result = { version: 3, type: 'result', status: 'completed', cursor, text: 'Done', finishedAt: 1, dispatchedRequests: 1, deniedTools: 0, usage: { status: 'missing' } };
+  const query = { kind: 'range' as const, from_seq_exclusive: 0, to_seq_inclusive: 1 };
+  const chat = { version: 3, type: 'read_chat', id: 'read_chat-1', query };
+  const refresh = { version: 3, type: 'provider_account_refresh', id: 'provider_account_refresh-1',
+    account_id: accountId, identity_generation: 1, credential_revision: 1 };
+  const dispatch = (request: unknown) => runTeamHost({ ...options, spawnProcess: conversing(request, result).spawn, timeoutMs: 3000 });
+  views.length = 0;
+  await dispatch(chat);
+  assert.deepEqual(views, ['scope', 'scope']);
+  views.length = 0;
+  await dispatch(refresh);
+  assert.deepEqual(views, ['scope']);
+  assert.equal(renewals, 1);
+  views.length = 0;
+  await Promise.all([options.readChat!(query), options.readChat!(query)]);
+  assert.deepEqual(views, ['scope', 'scope', 'scope', 'scope']);
+  await assert.rejects(dispatch({ ...refresh, identity_generation: 2 }), /TEAM_HOST_PROTOCOL/);
+  assert.equal(renewals, 1);
+  views.length = 0;
+  service.hostReadChat = async (context, request) => {
+    const data = await read(context, request);
+    revoked = true;
+    return data;
+  };
+  const denied = conversing(chat, result);
+  await assert.rejects(runTeamHost({ ...options, spawnProcess: denied.spawn, timeoutMs: 3000 }), /TEAM_HOST_PROTOCOL/);
+  assert.deepEqual(views, ['scope', 'scope']);
+  assert.equal(denied.written.length, 1, 'the chat reference was not released to the worker');
+  await assert.rejects(options.readChat!(query), /TASK_REVOKED/);
+});
+
 test('a worker list read crosses the real TeamsService boundary and returns its actual API result',async t=>{
  const service=new TeamsService({snapshot:()=>({user:{uid:'owner'}}),getIdToken:async()=>'synthetic-token',onChanged:()=>()=>{}},{});t.after(()=>service.close());
  (service as any).connect=async()=>({db:{}});(service as any).sdk={};const context=service.hostContext()!,actions:string[]=[];
@@ -1961,19 +2037,43 @@ test('the Desktop service reads a hosted service session through the API and wat
  (service as any).dataSession={read:async()=>{throw Error('A service session is not in the data session');},close:async()=>{}};
  const sent:Array<{url:string;body:any}>=[];const real=globalThis.fetch;t.after(()=>{globalThis.fetch=real;});
  globalThis.fetch=(async(url:string,init:RequestInit)=>{const body=JSON.parse(init.body as string);sent.push({url,body});
-  if(body.action==='sync')return new Response(JSON.stringify({conversation:{lastSeq:1,lastChangeSeq:1},hasMore:false,changes:body.after?[]:[{seq:1,messageId:'message000001'}],
-   messages:body.after?[]:[{id:'message000001',seq:1,changeSeq:1,changeId:'change000001',text:'Hello',author:{kind:'user',uid:'caller',displayName:'Caller'},createdAt:'2026-11-13T00:00:00.000Z',editedAt:null}]}));
+  if(body.action==='history')return new Response(JSON.stringify({lastSeq:1,lastChangeSeq:1,next:null,
+   messages:[{id:'message000001',seq:1,changeSeq:1,changeId:'change000001',text:'Hello',author:{kind:'user',uid:'caller',displayName:'Caller'},createdAt:'2026-11-13T00:00:00.000Z',editedAt:null}]}));
   return new Response(JSON.stringify(body.action==='listServices'?{published:[],entered:[]}:{tasks:[]}));}) as typeof fetch;
  const context=service.hostContext()!;
  const read=await service.hostReadChat(context,{teamId:serviceId,generation:1,conversationId:'session001',mode:'recent',throughSeq:1});
  assert.deepEqual(read.messages.map(m=>[m.messageId,m.text,m.createdAt]),[['message000001','Hello',Date.UTC(2026,10,13)]]);
- assert.deepEqual(sent[0]!.body,{action:'sync',serviceId,generation:1,conversationId:'session001',after:0});assert.ok(sent[0]!.url.endsWith('/v1/teams/messages'));
+ assert.deepEqual(sent[0]!.body,{action:'history',serviceId,generation:1,conversationId:'session001',before:2});assert.ok(sent[0]!.url.endsWith('/v1/teams/messages'));
  // The host's task list for a service sets no listener: a service's records cannot be watched, and the host asks again on its timer.
  await service.hostMessages(context,{schemaVersion:1,commandId:'command001',serviceId,generation:1,action:'listHostTasks',payload:{}});assert.equal(watched,0);
  assert.deepEqual(await service.services({action:'listServices'},'owner'),{published:[],entered:[]});assert.ok(sent.at(-1)!.url.endsWith('/v1/services'));
  await assert.rejects(service.services({action:'listServices'},'other'),/INVALID_SESSION/);
  // Another account starts with nothing followed and reads nothing with the old context.
  uid='other';epoch++;await assert.rejects(service.hostReadChat(context,{teamId:serviceId,generation:1,conversationId:'session001',mode:'recent',throughSeq:1}),/INVALID_SESSION/);
+});
+test('host status merges pending reads only for the same account epoch', async t => {
+  let epoch = 0;
+  const service = new TeamsService({snapshot: () => ({user: {uid: 'owner'}}), sessionEpoch: () => epoch,
+    getIdToken: async () => 'token', onChanged: () => () => {}}, {});
+  t.after(() => service.close());
+  const pending: Array<() => void> = [];
+  service.attachHost({ revoke() {}, close() {}, status: () => new Promise(resolve => pending.push(() => resolve({ bots: [] }))) } as any);
+  const first = service.hostStatus('owner');
+  assert.equal(service.hostStatus('owner'), first);
+  assert.equal(pending.length, 1);
+  epoch++;
+  service.hostContext();
+  const next = service.hostStatus('owner');
+  assert.equal(pending.length, 2);
+  pending[0]!();
+  await assert.rejects(first, /INVALID_SESSION/);
+  assert.equal(service.hostStatus('owner'), next);
+  pending[1]!();
+  await next;
+  const again = service.hostStatus('owner');
+  assert.equal(pending.length, 3);
+  pending[2]!();
+  await again;
 });
 test('a withdrawn service stops its running request and is asked nothing more until the account starts again',async t=>{
  const serviceId='s_service_0001';const runs:TeamHostProcessOptions[]=[];const f=fixture(t,hold(runs));
@@ -4626,4 +4726,88 @@ test('live room clears the private admission, input and worker output after an i
   }), /DRAFT_CANCELLED/);
   assert.ok(scratch && !existsSync(scratch));
   assert.ok(!existsSync(join(paths.root, 'data-private', principal.taskId)));
+});
+
+test('a terminal worker protocol error waits for a successful result read, without replaying its permit', async t => {
+  let runs = 0, failures = 0, originalCommand = '', elapsed = 0;
+  const f = fixture(t, async ({ bootstrap }) => {
+    if (bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+    runs++;
+    const [intent] = await f.privateStore.executions('owner');
+    originalCommand = intent!.commandId;
+    const results = join((await f.privateStore.owner('owner')).runtime, 'results');
+    mkdirSync(results, { recursive: true, mode: 0o700 });
+    writeFileSync(join(results, intent!.taskId + '.json'), JSON.stringify({ version: 3, type: 'result',
+      text: 'Successful reply', status: 'completed', finishedAt: Date.now(), usage: { status: 'missing' } }), { mode: 0o600 });
+    throw new TeamHostFailure('TEAM_HOST_PROTOCOL');
+  }, { retryMs: 100, monotonicNow: () => elapsed });
+  const read = f.privateStore.savedResult.bind(f.privateStore);
+  f.privateStore.savedResult = async (...args) => {
+    if (!failures++) throw Object.assign(new Error('transient'), { code: 'EIO' });
+    return read(...args);
+  };
+  await f.connector.publishLocalBot('owner', f.input);
+  f.mock.tasks.push(queued()); f.mock.wake();
+  await settle(() => failures === 1 && (f.connector as any).active.size === 0);
+  assert.deepEqual(await pendingFiles(f), [0, 1]);
+  elapsed = 101; f.mock.wake();
+  await settle(() => completions(f).length > 0);
+  await f.connector.idle();
+  assert.equal(runs, 1);
+  assert.deepEqual(completions(f).map(c => [c.commandId, c.payload.outcome, c.payload.text]), [[originalCommand, 'completed', 'Successful reply']]);
+  assert.deepEqual(await pendingFiles(f), [0, 0]);
+});
+
+test('a damaged delivery stays fenced while a different team delivers, then a repair is detected', async t => {
+  const reports: string[] = [];
+  const f = fixture(t, undefined, { diagnostics: event => { if (event === 'team_task_delivery_unreadable') reports.push(event); } });
+  await f.connector.publishLocalBot('owner', f.input); await f.connector.idle();
+  await seedDelivery(f, Date.now() + 60_000);
+  const [sample] = await f.privateStore.deliveries('owner');
+  const bad = { ...sample!, taskId: 'task00002', teamId: 'team00002', payload: { ...sample!.payload, taskId: 'task00002' } };
+  await f.privateStore.saveExecution('owner', await savedExecution(f, { teamId: bad.teamId, taskId: bad.taskId,
+    scope: { teamId: bad.teamId, sharedBotId, conversationId, sessionEpoch: 1 }, deadlineAt: bad.deadlineAt,
+    commandId: bad.commandId, payload: bad.payload }));
+  await f.privateStore.saveDelivery('owner', bad);
+  const file = join((await f.privateStore.owner('owner')).outbox, bad.taskId);
+  writeFileSync(file, '{"schemaVersion":');
+  await wakeAndIdle(f); await wakeAndIdle(f);
+  assert.deepEqual(completions(f).map(c => c.commandId), ['delivery001']);
+  assert.equal(reports.length, 1);
+  assert.ok(existsSync(file));
+  assert.equal(await f.privateStore.awaitingRecovery('owner', bad.taskId), false);
+  assert.deepEqual((await f.privateStore.executions('owner')).map(row => row.taskId), [bad.taskId]);
+  writeFileSync(file, JSON.stringify(bad));
+  assert.deepEqual(await f.privateStore.deliveries('owner'), [bad]);
+});
+
+test('a terminal task with an unreadable result retains its permit until confirmed absence, including after restart', async t => {
+  let models = 0;
+  const f = fixture(t, async ({ bootstrap }) => {
+    if (bootstrap.type === 'inspect_scope') return { status: 'inspected', cursor };
+    models++;
+    throw new TeamHostFailure('MODEL_UNAVAILABLE');
+  });
+  const original = f.privateStore.savedResult.bind(f.privateStore);
+  let blocked = true;
+  f.privateStore.savedResult = async (...args) => {
+    if (blocked) throw Object.assign(Error('read unavailable'), { code: 'EIO' });
+    return original(...args);
+  };
+  await f.connector.publishLocalBot('owner', f.input);
+  f.mock.tasks.push(queued()); f.mock.wake();
+  await settle(() => models === 1 && (f.connector as any).active.size === 0);
+  await f.connector.idle();
+  const [record] = await f.privateStore.executions('owner');
+  assert.equal(record?.terminalResultPending, true);
+  assert.equal(record?.payload.permitId, permit(f, 1));
+  assert.deepEqual(await pendingFiles(f), [0, 1]);
+  f.connector.close();
+  blocked = false;
+  const restarted = new TeamConnector({ ...(f.connector as any).options });
+  t.after(() => restarted.close());
+  await restarted.idle();
+  assert.equal(models, 1);
+  assert.deepEqual(completions(f).map(c => [c.payload.outcome, c.payload.permitId]), [['failed', record!.payload.permitId]]);
+  assert.deepEqual(await pendingFiles(f), [0, 0]);
 });

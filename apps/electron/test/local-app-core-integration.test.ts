@@ -24,7 +24,8 @@ test('real Rust library owns Desktop static, Python and Node fixture lifecycles'
   const root = await fs.mkdtemp(join(tmpdir(), 'local-app-real-core-')), config = join(root, 'config');
   const core = new LocalAppCoreClient(binary!, config);
   const store = new CoreLocalAppStore(join(config, 'local-apps/v2'), core), broker = new LocalAppServiceBroker();
-  const runtime = new LocalAppRuntime(store, () => undefined, { environment: { PATH: process.env.PATH, HOME: root }, onRunEnded: (appId, runId) => broker.revoke(appId, runId) });
+  const runtime = new LocalAppRuntime(store, () => undefined, { environment: { PATH: process.env.PATH, HOME: root },
+    onRunStarted: (appId, runId) => broker.activate(appId, runId), onRunEnded: (appId, runId) => broker.revoke(appId, runId) });
   t.after(async () => { await runtime.dispose(); await broker.dispose(); await core.dispose(); await fs.rm(root, { recursive: true, force: true }); });
   const sessionId = randomUUID();
   for (const name of ['static', 'python', 'node']) {

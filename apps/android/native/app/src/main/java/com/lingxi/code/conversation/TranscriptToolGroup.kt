@@ -47,14 +47,20 @@ internal sealed interface TranscriptBlock {
     }
 }
 
-internal fun isAgentLaunchTool(tool: String): Boolean = tool.lowercase() in setOf("agent", "task", "spawn_agent", "fork_agent")
-internal fun isTaskProgressTool(tool: String): Boolean = Regex("^(Task_?(Create|Get|Update|List)|Todo_?Write|List_?Checks|update_plan)$", RegexOption.IGNORE_CASE).matches(tool)
+private val agentLaunchers = setOf("agent", "task", "spawn_agent", "fork_agent")
+private val taskProgress = Regex("^(Task_?(Create|Get|Update|List)|Todo_?Write|List_?Checks|update_plan)$", RegexOption.IGNORE_CASE)
+private val selectPrefix = Regex("^select:\\s*", RegexOption.IGNORE_CASE)
+private val toolSeparators = Regex("[,\\s]+")
+private val messageTools = setOf("sendmessage", "send_message")
+
+internal fun isAgentLaunchTool(tool: String): Boolean = tool.lowercase() in agentLaunchers
+internal fun isTaskProgressTool(tool: String): Boolean = taskProgress.matches(tool)
 internal fun isTaskWorkflow(call: ToolCallUi): Boolean {
-    fun member(name: String) = isTaskProgressTool(name) || name.lowercase() in setOf("sendmessage", "send_message")
+    fun member(name: String) = isTaskProgressTool(name) || name.lowercase() in messageTools
     if (member(call.tool)) return true
     if (call.tool != "ToolSearch") return false
-    val targets = call.header?.primary?.trim()?.replace(Regex("^select:\\s*", RegexOption.IGNORE_CASE), "")
-        ?.split(Regex("[,\\s]+"))?.map { it.removePrefix("+") } ?: return false
+    val targets = call.header?.primary?.trim()?.replace(selectPrefix, "")
+        ?.split(toolSeparators)?.map { it.removePrefix("+") } ?: return false
     return targets.isNotEmpty() && targets.all(::member)
 }
 
@@ -74,8 +80,8 @@ internal fun toolGroupingKey(call: ToolCallUi): String? {
 internal fun isImageInspectionTool(name: String): Boolean =
     name.substringAfterLast("__").lowercase() in setOf("view_image", "viewimage", "read_image", "readimage")
 
-private fun summaryAction(call: ToolCallUi): String? {
-    if (isTaskWorkflow(call)) return "task-workflow"
+private fun summaryAction(call: ToolCallUi, workflow: Boolean): String? {
+    if (workflow) return "task-workflow"
     if (isImageInspectionTool(call.tool)) return "image"
     return when (call.header?.verb) {
         ToolVerbUi.Read -> "read"
@@ -101,7 +107,8 @@ private val routineActions = setOf("read", "search", "update", "create", "fetch"
 
 private fun activityGroupingKey(call: ToolCallUi): String? {
     val key = toolGroupingKey(call) ?: return null
-    return if (!call.tool.startsWith("mcp", ignoreCase = true) && summaryAction(call) in routineActions) "file-and-command-activity" else key
+    if (key == "task-workflow") return key
+    return if (!call.tool.startsWith("mcp", ignoreCase = true) && summaryAction(call, false) in routineActions) "file-and-command-activity" else key
 }
 
 internal fun sameToolGroup(first: ToolCallUi, next: ToolCallUi): Boolean =
@@ -109,16 +116,19 @@ internal fun sameToolGroup(first: ToolCallUi, next: ToolCallUi): Boolean =
 
 internal fun consecutiveToolGroups(calls: List<ToolCallUi>): List<List<ToolCallUi>> {
     val groups = mutableListOf<MutableList<ToolCallUi>>()
+    var lastKey: String? = null
     calls.forEach { call ->
-        val last = groups.lastOrNull()
-        if (last != null && sameToolGroup(last.last(), call)) last.add(call)
+        val key = activityGroupingKey(call)
+        if (key != null && key == lastKey) groups.last().add(call)
         else groups.add(mutableListOf(call))
+        lastKey = key
     }
     return groups
 }
 
 internal fun transcriptBlocks(blocks: List<MessageContent>): List<TranscriptBlock> = buildList {
     val pending = mutableListOf<ToolCallUi>()
+    var pendingKey: String? = null
     var visualizations = 0
     fun flush() {
         if (pending.isNotEmpty()) { add(TranscriptBlock.Tools(pending.toList())); pending.clear() }
@@ -129,7 +139,9 @@ internal fun transcriptBlocks(blocks: List<MessageContent>): List<TranscriptBloc
                 flush()
                 add(TranscriptBlock.Plan(block.call.planMarkdown, block.call.status == AgentToolStatus.Running, block.call.id))
             } else {
-                if (pending.lastOrNull()?.let { !sameToolGroup(it, block.call) } == true) flush()
+                val key = activityGroupingKey(block.call)
+                if (pending.isNotEmpty() && (key == null || key != pendingKey)) flush()
+                pendingKey = key
                 pending.add(block.call)
             }
             is MessageContent.Text -> if (block.text.isNotBlank()) {
@@ -195,9 +207,14 @@ internal fun ToolGroupView(group: TranscriptBlock.Tools, expandedIds: Set<String
     val focused by interaction.collectIsFocusedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val first = group.calls.first()
-    val workflow = group.calls.all(::isTaskWorkflow)
+    var workflow = true
     val labels = mutableListOf<String>()
-    for ((action, calls) in group.calls.groupBy { summaryAction(it) ?: it.tool }) {
+    val actions = group.calls.groupBy { call ->
+        val isTask = isTaskWorkflow(call)
+        if (!isTask) workflow = false
+        summaryAction(call, isTask) ?: call.tool
+    }
+    for ((action, calls) in actions) {
         val done = calls.all { it.status == AgentToolStatus.Completed }
         labels += when (action) {
             "read" -> stringResource(if (done) R.string.chat_tool_group_read_done else R.string.chat_tool_group_read)

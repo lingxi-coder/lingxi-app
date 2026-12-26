@@ -1,3 +1,4 @@
+import type { SessionModelAccount } from '../shared/sessionModelAccount.js';
 import type { ProviderAccountSnapshot, ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { BotSkillProfile } from '../shared/bots.js';
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
@@ -107,6 +108,7 @@ export interface BridgeRuntimeVersions {
 
 export interface BridgeManagerOptions {
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;
+  retainDailyUsage?: (scope: string, session: string) => () => void;
   onDailyUsage?: (scope: string, session: string, rows: readonly import('@lingxi/bridge-client').AccountUsageRowDto[], baseline: boolean | 'seed') => void;
   onProviderAccountRouting?: (event: ProviderAccountRouting) => void;
   renewProviderAccount?: (accountId: string, identityGeneration: number, credentialRevision: number) => Promise<void>;
@@ -166,6 +168,10 @@ export interface BridgeManagerOptions {
   /** This session’s explicit selection; never the default for new sessions. */
   getPendingMessagePriority?: () => import('../shared/settings.js').PendingMessagePriority | undefined;
   getSavedModel?: () => string | undefined;
+  sessionAccounts?: {
+    get(ref: SessionRef): SessionModelAccount | undefined;
+    save(ref: SessionRef, model: string, account: SessionModelAccount): void;
+  };
   getSavedPermissionMode?: () => PermissionModeId | undefined;
   onPermissionModeSelected?: (mode: PermissionModeId) => void;
   getSavedFastMode?: () => boolean | undefined;

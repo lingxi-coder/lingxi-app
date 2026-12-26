@@ -2,6 +2,8 @@
 export const desktopCatalog: Record<string, Record<string, string>> = {
   desktop_history_loading: { 'zh-Hans': '正在加载更早的消息…', 'zh-Hant': '正在載入更早的訊息…', en: 'Loading earlier messages…', ja: '過去のメッセージを読み込み中…', ko: '이전 메시지를 불러오는 중…' },
   desktop_history_load_more: { 'zh-Hans': '加载更早的消息', 'zh-Hant': '載入更早的訊息', en: 'Load earlier messages', ja: '過去のメッセージを読み込む', ko: '이전 메시지 불러오기' },
+  desktop_history_changed: { 'zh-Hans': '聊天记录已变更', 'zh-Hant': '聊天記錄已變更', en: 'Chat history changed', ja: '履歴が変更されました', ko: '채팅 기록이 변경되었습니다' },
+  desktop_history_reopen: { 'zh-Hans': '重新打开对话', 'zh-Hant': '重新開啟對話', en: 'Reopen chat', ja: 'チャットを開き直す', ko: '채팅 다시 열기' },
   desktop_history_retry: { 'zh-Hans': '重试加载', 'zh-Hant': '重試載入', en: 'Retry loading', ja: '再試行', ko: '다시 시도' },
   desktop_history_failed: { 'zh-Hans': '历史消息加载失败', 'zh-Hant': '歷史訊息載入失敗', en: 'Could not load earlier messages', ja: '過去のメッセージを読み込めませんでした', ko: '이전 메시지를 불러오지 못했습니다' },
   "desktop_project_trust_title": {

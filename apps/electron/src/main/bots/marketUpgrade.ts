@@ -1,6 +1,5 @@
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import type {
   BotPackageManifest,
   BotUpgradeFile,
@@ -18,7 +17,6 @@ import {
   downloadBotRelease,
   installedDescription,
   packageSkillName,
-  type BotReleaseContent,
   type CheckedBotRelease,
 } from './marketRelease.js';
 import { validateBotManifest } from './package.js';
@@ -268,14 +266,7 @@ export class BotMarketUpgrader {
       releaseId,
     );
     const next = checked.manifest;
-    // Each look unpacks in a folder of its own, gone afterwards: a look and an upgrade of the same Bot can overlap.
-    const directory = await fs.mkdtemp(join(await fs.realpath(tmpdir()), 'lingxi-bot-market-'));
-    let downloaded: BotReleaseContent;
-    try {
-      downloaded = await downloadBotRelease(api, checked, directory);
-    } finally {
-      await fs.rm(directory, { recursive: true, force: true });
-    }
+    const downloaded = await downloadBotRelease(api, checked);
     this.account(account);
     const hash = (m: BotPackageManifest, path: string) =>
       m.files.find((f) => f.path === path)?.sha256;

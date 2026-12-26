@@ -88,6 +88,37 @@ test('pruning an expired self-Push quota preserves a concurrent renewal', { skip
   }
 });
 
+test('push pruning batched snapshots preserve a renewal and transferred claim after the initial scan',
+  { skip: !process.env.FIRESTORE_EMULATOR_HOST }, async t => {
+    assert.match(process.env.FIRESTORE_EMULATOR_HOST, /^(127\.0\.0\.1|localhost):\d+$/u);
+    const app = initializeApp({ projectId: 'demo-lingxi-backend' }, randomUUID());
+    const db = getFirestore(app, 'push-prune-' + randomUUID());
+    t.after(async () => { await db.terminate(); await deleteApp(app); });
+    const worker = new PushStore(db, () => 10), initial = db.batch();
+    for (let i = 0; i < 102; i++) {
+      const id = String(i).padStart(3, '0');
+      initial.set(worker.device(id), { expiresAt: Timestamp.fromMillis(9), registrationHash: 'hash' + id });
+      initial.set(worker.claim('hash' + id), { installationId: id });
+    }
+    await initial.commit();
+    const run = db.runTransaction.bind(db);
+    let change;
+    const transactions = t.mock.method(db, 'runTransaction', async callback => {
+      // The first page has already been selected. Make every batch see the changes.
+      change ??= db.batch()
+        .update(worker.device('000'), { expiresAt: Timestamp.fromMillis(20) })
+        .update(worker.claim('hash001'), { installationId: 'new' })
+        .delete(worker.device('002')).commit();
+      await change;
+      return run(callback);
+    });
+    assert.deepEqual(await worker.prune(), { deleted: 100 });
+    assert.equal(transactions.mock.callCount(), 8);
+    assert.deepEqual((await db.collection('pushInstallations').get()).docs.map(doc => doc.id), ['000']);
+    assert.deepEqual((await db.collection('pushRegistrationClaims').get()).docs.map(doc => doc.id), ['hash000', 'hash001', 'hash002']);
+    assert.equal((await worker.claim('hash001').get()).get('installationId'), 'new');
+  });
+
 test('push overlaps up to four sends and rechecks a queued device after logout', async () => {
   const devices = Array.from({ length: 9 }, (_, i) => ({
     id: String(i), uid: 'user-a', revision: 1, fcmInstallationId: String(i),

@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
@@ -34,7 +35,7 @@ async function main() {
       await delay(120);
       await run(`(() => {
         const stage = document.querySelector('.desktop-stage');
-        stage.scrollTop = 140;
+        stage.scrollTop = ${count >= 140 ? 320 : 140};
         stage.dispatchEvent(new Event('scroll'));
         window.historyWheelEvents = 0;
       })()`);
@@ -137,10 +138,28 @@ async function main() {
       }; })()`);
       results.push({ count, ...state, phases, tail });
     }
-    process.stdout.write(JSON.stringify(results) + '\n');
+    // A same-session resume can publish the same UUID again. The old
+    // request stays unresolved here so a session-only gate would deadlock.
+    for (let resume = 0; resume < 2; resume++) {
+      await run('window.stageScrollFixture.historySetup(40)');
+      if (resume) {
+        // A scroll queued before the cursor changed must not consume the next page.
+        const reads = await run(`(async () => {
+          const stage = document.querySelector('.desktop-stage');
+          stage.scrollTop = 0;
+          stage.dispatchEvent(new Event('scroll'));
+          await Promise.resolve();
+          return window.stageScrollFixture.historyRequests();
+        })()`);
+        assert.equal(reads, 0, 'a trailing scroll waits for fresh input');
+      }
+      await run("document.querySelector('.transcript-history-loader button').click()");
+      await waitForFixture(win.webContents, 'window.stageScrollFixture.historyRequests() === 1');
+    }
+    await run('window.stageScrollFixture.completeHistory()');
+    return results;
   } finally {
     win.destroy();
-    app.quit();
   }
 }
-main().catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+runSettingsFixture(app, main);

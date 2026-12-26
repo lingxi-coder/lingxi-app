@@ -250,6 +250,7 @@ struct LocalAppDetailPage: View {
     let captureActionPresentation: () -> LocalAppActionPresentation
     @State private var releases: [UnifiedAppRelease] = []
     @State private var logs = ""
+    @State private var logReadID: UUID?
     @State private var dataPath = ""
     @State private var error: String?
     @State private var consent: UnifiedAppRelease?
@@ -311,7 +312,12 @@ struct LocalAppDetailPage: View {
                     Text("local_app_export_hint").font(.footnote).foregroundStyle(.secondary)
                     Text("local_app_browser_data_hint").font(.footnote).foregroundStyle(.secondary)
                 }
-                Section("local_app_logs") { Text(logs.isEmpty ? String(localized: "local_app_logs_empty") : logs).font(.caption.monospaced()).textSelection(.enabled); Button("local_app_logs_refresh") { Task { await load() } } }
+                Section("local_app_logs") {
+                    Text(logs.isEmpty ? String(localized: "local_app_logs_empty") : logs)
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                    Button("local_app_logs_refresh") { Task { await refreshLogs() } }
+                        .disabled(logReadID != nil)
+                }
                 Section("local_app_publish") {
                     Button("local_app_publish_market") {
                         if let mode = developmentMode() {
@@ -344,7 +350,8 @@ struct LocalAppDetailPage: View {
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
         }
         .navigationTitle("apps_details").navigationBarTitleDisplayMode(.inline)
-        .task(id:appId) { await load() }
+        .task(id:appId) { logs = ""; await load() }
+        .onDisappear { logReadID = nil }
         .fileExporter(isPresented: $exportingSource, document: sourceDocument, contentType: .zip, defaultFilename: "local-app-source") { result in
             sourceDocument = nil
             if case .failure(let failure) = result { error = failure.localizedDescription }
@@ -435,12 +442,41 @@ struct LocalAppDetailPage: View {
         } catch { self.error = error.localizedDescription; await library.refresh() }
     }
     private func operation(_ value: String) { Task { do { try await library.action(value,id:appId); await load() } catch { self.error = error.localizedDescription } } }
-    private func load() async {
+    private func refreshLogs() async {
+        guard logReadID == nil else { return }
+        let token = UUID()
+        logReadID = token
+        defer { if logReadID == token { logReadID = nil } }
+        let previous = library.runs[appId]?.runId
         do {
-            await library.refresh(); releases = try await library.releases(appId)
-            dataPath = try UnifiedLocalApps.guestDirectory(await library.layout(appId).dataPath)
-            if let run = library.runs[appId] { logs = try await library.logs(appId,runID:run.runId) }
-        } catch { self.error = error.localizedDescription }
+            let text = try await library.latestLogText(appId)
+            guard logReadID == token, !Task.isCancelled, previous == library.runs[appId]?.runId else { return }
+            logs = text
+        } catch {
+            if logReadID == token && !Task.isCancelled { self.error = error.localizedDescription }
+        }
+    }
+
+    private func load() async {
+        let token = UUID()
+        logReadID = token
+        defer { if logReadID == token { logReadID = nil } }
+        do {
+            await library.refresh()
+            let available = try await library.releases(appId)
+            let directory = try UnifiedLocalApps.guestDirectory(await library.layout(appId).dataPath)
+            guard logReadID == token, !Task.isCancelled else { return }
+            releases = available
+            dataPath = directory
+            let runID = library.runs[appId]?.runId
+            let text: String
+            if let runID { text = try await library.logs(appId, runID: runID) }
+            else { text = "" }
+            guard logReadID == token, !Task.isCancelled, runID == library.runs[appId]?.runId else { return }
+            logs = text
+        } catch {
+            if logReadID == token && !Task.isCancelled { self.error = error.localizedDescription }
+        }
     }
 }
 

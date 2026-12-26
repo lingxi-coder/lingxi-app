@@ -101,3 +101,58 @@ for (const lostAt of ['listing', 'version', 'upload', 'publish', 'expired']) tes
   await unpackSource(uploaded!, inventory, join(root, 'uploaded'));
   assert.ok(stages.filter(stage => stage === (lostAt === 'expired' ? 'upload' : lostAt)).length >= 2);
 });
+
+test('stored ZIP local and central records both carry the reference CRC32', async t => {
+  const { root } = await packageFixture(t);
+  await fs.writeFile(join(root, 'sample'), '123456789');
+  const bytes = await packSource(root, [{ path: 'sample' }]);
+  const central = bytes.readUInt32LE(bytes.length - 6);
+  assert.equal(bytes.readUInt32LE(14), 0xcbf43926);
+  assert.equal(bytes.readUInt32LE(central + 16), 0xcbf43926);
+});
+
+test('distribution requests start together and preserve web tie priority, anonymous access and one-sided support', async () => {
+  for (const skipNative of [false, true]) {
+    const pending = new Map<string, (response: Response) => void>();
+    const current = { marketOrigin: { appId: 'r', releaseId: 'web' } } as DesktopLocalApp;
+    const client = new LocalAppMarketClient({} as CoreLocalAppStore, async () => { throw Error('unexpected authentication'); }, 'https://market.example/', (_url, init) => {
+      assert.equal(new Headers(init?.headers).has('Authorization'), false);
+      return new Promise(resolve => pending.set(JSON.parse(String(init?.body)).target.environment, resolve));
+    });
+    const installed = client.install('r', current);
+    assert.deepEqual([...pending.keys()], ['web', 'native']);
+    const result = (versionId: string) => Response.json({ data: { schema: 2, appId: 'r', versionId, sequence: 4 } });
+    pending.get('native')!(skipNative ? Response.json({ error: { code: 'NO_COMPATIBLE_RELEASE' } }, { status: 404 }) : result('native'));
+    pending.get('web')!(result('web'));
+    assert.equal(await installed, current);
+  }
+});
+test('a fatal distribution failure cancels its sibling without starting a download', async () => {
+  let cancelled = false;
+  const client = new LocalAppMarketClient({} as CoreLocalAppStore, async () => '', 'https://market.example/', async (_url, init) => {
+    if (JSON.parse(String(init?.body)).target.environment === 'native') throw new Error('timeout');
+    return new Promise<Response>((_, reject) => init!.signal!.addEventListener('abort', () => { cancelled = true; reject(Error('aborted')); }));
+  });
+  await assert.rejects(client.install('r'), /timeout/);
+  assert.equal(cancelled, true);
+});
+
+test('the in-memory and filesystem validators reject a file that is also a parent directory in either order', async t => {
+  const { visitSource } = await import('../src/main/local-apps/sourcePackage.js');
+  for (const reverse of [false, true]) {
+    const { source, inventory, bytes } = await (async () => {
+      const source = await fs.mkdtemp(join(tmpdir(), 'lingxi-file-conflict-'));
+      t.after(() => fs.rm(source, { recursive: true, force: true }));
+      await fs.mkdir(join(source, 'dir'));
+      await fs.writeFile(join(source, 'row'), 'x');
+      await fs.writeFile(join(source, 'dir/y'), 'x');
+      const inventory = ['row', 'dir/y'].map(path => ({ path, sizeBytes: 1, sha256: sha256(Buffer.from('x')), executable: false }));
+      const bytes = await packSource(source, reverse ? [...inventory].reverse() : inventory);
+      return { source, inventory, bytes };
+    })();
+    const malformed = Buffer.from(bytes.toString('latin1').replaceAll('row', 'dir'), 'latin1');
+    inventory[0]!.path = 'dir';
+    await assert.rejects(visitSource(malformed, inventory, 'dir', () => {}), /conflict/);
+    await assert.rejects(unpackSource(malformed, inventory, join(source, 'expanded'), 'dir'), /conflict/);
+  }
+});

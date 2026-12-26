@@ -47,6 +47,22 @@ test('asset storage deduplicates identical bytes and rejects aggregate chat stor
   });
 });
 
+test('repeated attachments share storage and verification while counting every input byte', async t => {
+  await withRoot(async root => {
+    const journal = new LocalAppChatAssetJournal(join(root, 'chat'), { maxChatAssetBytes: 3 });
+    const original = payload(Buffer.from('abc'));
+    original.content.push(original.content[1]!);
+    const first = await journal.storeMessage(original);
+    assert.equal(first.newMessageBytes, 6);
+    assert.equal(first.assetHashes.length, 1);
+    const open = t.mock.method(fs, 'open');
+    const second = await journal.storeMessage(original);
+    const reads = open.mock.calls.filter(call => String(call.arguments[0]).endsWith('.bin'));
+    assert.equal(reads.length, 1);
+    assert.deepEqual(await journal.rehydrateMessage(second.message), original);
+  });
+});
+
 test('new message file count, file size, aggregate bytes and inline source kind are bounded', async () => {
   await withRoot(async root => {
     const journal = new LocalAppChatAssetJournal(join(root, 'chat'), {
@@ -118,5 +134,60 @@ test('pruning removes only assets that no canonical journal message references',
     await journal.pruneUnreferenced([first.message]);
     assert.deepEqual(await fs.readdir(join(root, 'chat', 'assets')), [`${first.assetHashes[0]}.bin`]);
     assert.deepEqual(await journal.rehydrateMessage(first.message), payload(Buffer.from('first'), 'user-1'));
+  });
+});
+
+test('asset extraction copies metadata before yielding and never serializes inline data', async () => {
+  await withRoot(async root => {
+    const journal = new LocalAppChatAssetJournal(root);
+    const bytes = Buffer.alloc(256 * 1024, 0x42);
+    const input = payload(bytes);
+    input.content.push(input.content[1]!);
+    const expected = structuredClone(input);
+    const encode = JSON.stringify;
+    let largest = 0;
+    let pending;
+    let canonical: unknown;
+    try {
+      JSON.stringify = ((...args: Parameters<typeof encode>) => {
+        const text = encode(...args);
+        largest = Math.max(largest, text?.length ?? 0);
+        return text;
+      }) as typeof encode;
+      canonical = journal.canonicalizeMessage(input);
+      pending = journal.storeMessage(input);
+    } finally { JSON.stringify = encode; }
+    assert.ok(largest > 0 && largest < 4096);
+    assert.deepEqual(input, expected);
+    input.content[1]!.metadata!.filename = 'changed';
+    input.content[1]!.source!.value = '';
+    const stored = await pending;
+    assert.deepEqual(stored.message, canonical);
+    assert.equal(stored.assetHashes.length, 1);
+    assert.equal(stored.newMessageBytes, bytes.length * 2);
+    assert.deepEqual(await journal.rehydrateMessage(stored.message), expected);
+  });
+});
+
+test('rehydration measures exact UTF-8 bytes without serializing inline data or reading attachments beyond the page', async t => {
+  await withRoot(async root => {
+    const original = payload(Buffer.alloc(1024, 8), '文件"\n');
+    original.content.push(original.content[1]!, payload(Buffer.alloc(2)).content[1]!, payload(Buffer.alloc(3)).content[1]!);
+    const text = { role: 'assistant', id: 'a', content: '文件已收到\n"OK"' };
+    const expected = Buffer.byteLength(JSON.stringify([original, text]));
+    const journal = new LocalAppChatAssetJournal(root, { maxHistoryResponseBytes: expected });
+    const stored = await journal.storeMessage(original);
+    const encode = t.mock.method(JSON, 'stringify');
+    const page = await journal.rehydrateMessages([stored.message, text]);
+    const hydrated = encode.mock.calls.filter(c => (c.result as string).includes(original.content[1]!.source!.value));
+    encode.mock.restore();
+    assert.equal(hydrated.length, 0);
+    assert.equal(page.serializedBytes, expected);
+    assert.deepEqual(page.messages, [original, text]);
+    const open = t.mock.method(fs, 'open');
+    await assert.rejects(journal.rehydrateMessages([text, text, stored.message]), { code: 'history_page_too_large' });
+    const small = new LocalAppChatAssetJournal(root, { maxHistoryResponseBytes: 8 });
+    await assert.rejects(small.rehydrateMessages([stored.message]), { code: 'history_message_too_large' });
+    assert.equal(open.mock.callCount(), 0);
   });
 });

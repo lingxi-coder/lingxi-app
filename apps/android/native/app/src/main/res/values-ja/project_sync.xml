@@ -1,0 +1,3 @@
+<resources>
+    <string name="project_sync_review_backup">元のファイルがありません。外部フォルダのバックアップ「%1$s」を確認してください。元のファイルを復元するか、バックアップを移動してから再度書き出してください。</string>
+</resources>

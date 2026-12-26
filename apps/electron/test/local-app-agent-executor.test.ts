@@ -4,8 +4,31 @@ import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LocalAppAgentExecutor, type LocalAppAgentExecutorOptions } from '../src/main/local-apps/agentExecutor.ts';
+import { AgentOutputLines, LocalAppAgentExecutor, type LocalAppAgentExecutorOptions } from '../src/main/local-apps/agentExecutor.ts';
 import type { LocalAppAgentExecution } from '../src/main/local-apps/agentBroker.ts';
+
+test('agent output counts bytes once per chunk and separates the line and stream limits', () => {
+  const data = Buffer.from('中文🎉\nsecond\n残');
+  for (const stride of [1, 3, data.length]) {
+    const output = new AgentOutputLines();
+    const lines: string[] = [];
+    for (let i = 0; i < data.length; i += stride) lines.push(...output.push(data.subarray(i, i + stride)));
+    assert.deepEqual(lines, ['中文🎉', 'second']);
+    assert.ok(output.hasRemainder());
+    assert.deepEqual([...output.push(Buffer.from('行\n'))], ['残行']);
+    assert.ok(!output.hasRemainder());
+  }
+  const maximum = 8 * 1024 * 1024;
+  const payload = Buffer.alloc(maximum, 'a');
+  const output = new AgentOutputLines();
+  assert.deepEqual([...output.push(payload)], []);
+  assert.deepEqual([...output.push(Buffer.from('\nx\n'))].map(line => line.length), [maximum, 1]);
+  assert.throws(() => [...new AgentOutputLines().push(Buffer.alloc(maximum + 1))]);
+  const stream = new AgentOutputLines();
+  payload[maximum - 1] = 10;
+  for (let i = 0; i < 8; i++) assert.equal([...stream.push(payload)].length, 1);
+  assert.throws(() => [...stream.push(Buffer.from('\n'))]);
+});
 
 // Real child pipes exercise framing, cancellation and reaping; no provider access.
 function accountEnvelope(key = 'TEST_KEY') { const id = '11111111-1111-4111-8111-111111111111'; return { providerAccountHome: '/mock/host', providerAccounts: { storeScope: 'mock', configRevision: 1, health: [], accounts: [{ accountId: id, providerId: 'test', executionBindingId: 'test', displayName: 'Mock', authKind: 'api_key' as const, credentialRef: { storeScope: 'mock', secretRef: `acct.${id}` }, enabled: true, userPriority: 0, configRevision: 1, identityGeneration: 1 }] }, providerAccountCredentials: { [id]: { identity_generation: 1, credential_revision: 1, kind: { kind: 'api_key' as const, key } } } }; }

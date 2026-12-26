@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DailyUsage } from '../src/main/dailyUsage';
@@ -73,6 +73,79 @@ test('unknown restored totals set a baseline and old daily records expire', asyn
     (await store.read(key)).map((d) => d.input),
     [36],
   );
+});
+
+test('duplicate snapshots and concurrent chart reads share the committed ledger', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'daily-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'usage.json');
+  const store = new DailyUsage(path);
+  const reads = t.mock.method(store as any, 'readLedger');
+  await Promise.all([store.read(key), store.read(key), store.record(key.scope, 'a', [row(1)], false, midnight - 1)]);
+  await Promise.all(Array.from({ length: 100 }, () => store.record(key.scope, 'a', [row(1)], false, midnight)));
+  const chart = await store.read(key);
+  assert.deepEqual(chart.map(day => day.input), [18]);
+  chart[0]!.input = 999;
+  await store.record(key.scope, 'a', [row(2)], false, midnight);
+  assert.deepEqual((await store.read(key)).map(day => day.input), [18, 18]);
+  assert.equal(reads.mock.callCount(), 1);
+});
+
+test('a failed load retries and a failed atomic replace never advances the cached watermark', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'daily-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'usage.json');
+  let changes = 0;
+  const store = new DailyUsage(path, () => changes++);
+  await writeFile(path, '{');
+  await assert.rejects(store.read(key), SyntaxError);
+  await rm(path);
+  await store.record(key.scope, 'chat', [row(2)], false, midnight);
+  await rename(path, path + '.saved');
+  await mkdir(path);
+  await assert.rejects(store.record(key.scope, 'chat', [row(3)], false, midnight));
+  assert.equal(changes, 1);
+  assert.equal((await store.read(key))[0]?.input, 36);
+  await rm(path, { recursive: true });
+  await rename(path + '.saved', path);
+  await store.record(key.scope, 'chat', [row(3)], false, midnight);
+  assert.equal(changes, 2);
+  assert.equal((await new DailyUsage(path).read(key))[0]?.input, 54);
+});
+
+test('expired closed sessions release their baselines while idle and replacing runtimes keep theirs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'daily-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'usage.json');
+  const store = new DailyUsage(path);
+  const retained = async () => Object.keys(JSON.parse(await readFile(path, 'utf8')).sessions).length;
+  const previous = store.retain(key.scope, 'chat');
+  const idle = store.retain(key.scope, 'idle');
+  const closed = store.retain('different-store', 'chat');
+  await store.record(key.scope, 'chat', [row(8)], false, midnight);
+  await store.record(key.scope, 'idle', [row(3)], false, midnight);
+  await store.record('different-store', 'chat', [row(9)], false, midnight);
+  closed();
+  const replacement = store.retain(key.scope, 'chat');
+  previous();
+  previous();
+  const later = midnight + 31 * DAY_MS;
+  await store.record(key.scope, 'new', [row(1)], false, later);
+  assert.equal(await retained(), 3);
+  await store.record(key.scope, 'chat', [row(9)], false, later);
+  await store.record(key.scope, 'idle', [row(4)], false, later);
+  assert.deepEqual((await store.read(key)).map(entry => entry.input), [54]);
+  const finalDay = later + 31 * DAY_MS;
+  const sweep = store.record(key.scope, 'new', [row(2)], false, finalDay);
+  const last = store.record(key.scope, 'chat', [row(10)], false, finalDay);
+  replacement();
+  idle();
+  await Promise.all([sweep, last, store.flush()]);
+  assert.deepEqual((await store.read(key)).map(entry => entry.input), [36]);
+  await store.record(key.scope, 'new', [row(3)], false, finalDay);
+  assert.equal(await retained(), 2);
+  await store.record(key.scope, 'idle', [row(4)], true, finalDay);
+  assert.deepEqual((await store.read(key)).map(entry => entry.input), [54]);
 });
 
 test('a tracked session counts a new key on resume and never replays an idle key after 30 days', async (t) => {

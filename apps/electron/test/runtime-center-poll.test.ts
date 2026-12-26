@@ -405,3 +405,73 @@ test('draining task_row replies after the row-refresh effect mounts never trigge
     mock.timers.reset();
   }
 });
+
+test('task list polling hands off between overview and inspector without interrupting output polling', () => {
+  const effects = effectEntries(functionBody(runtimeCenterSource, 'RuntimeCenterInspector'));
+  const tasks = effects.find(entry => entry.body.includes('taskInFlightRef.current, bridge.refreshTasks'));
+  const output = effects.find(entry => entry.body.includes('bridge.taskOutput('));
+  assert.ok(tasks && output);
+  assert.ok(tasks.body.includes('center.overviewOpen ||'));
+  assert.ok(tasks.deps.includes('center.overviewOpen'));
+  assert.ok(!output.body.includes('center.overviewOpen') && !output.deps.includes('center.overviewOpen'));
+  const overview = effectEntries(functionBody(runtimeCenterSource, 'RuntimeCenterOverview'))
+    .find(entry => entry.body.includes('hasActiveTaskRef.current, bridge.refreshTasks'));
+  assert.ok(overview);
+  let lists = 0, outputs = 0;
+  const center = { overviewOpen: true, inspectorOpen: true };
+  const taskInFlightRef = { current: true };
+  const context = {
+    sideOpen: false, center, active: { kind: 'task', id: 't' }, task: { status: { type: 'running' } },
+    hasActiveTaskRef: { current: true }, taskInFlightRef, hasInFlightTask, startPollingWhileActive,
+    bridge: { refreshTasks: async () => { lists++; }, taskOutput: async () => { outputs++; } },
+  };
+  const mount = (body: string) => Function(...Object.keys(context), body)(...Object.values(context));
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    const stopOverview = mount(overview.body);
+    const stopOutput = mount(output.body);
+    assert.equal(mount(tasks.body), undefined);
+    mock.timers.tick(1500);
+    assert.deepEqual([lists, outputs], [2, 2]);
+    stopOverview();
+    center.overviewOpen = false;
+    const stopInspector = mount(tasks.body);
+    mock.timers.tick(1500);
+    assert.deepEqual([lists, outputs], [3, 3]);
+    taskInFlightRef.current = false;
+    stopOutput();
+    mock.timers.tick(1500);
+    assert.deepEqual([lists, outputs], [3, 3]);
+    stopInspector();
+  } finally { mock.timers.reset(); }
+});
+
+test('only the inspector loads the selected agent on open, return and completion', t => {
+  const opener = readFileSync(join(import.meta.dirname, '../src/renderer/bridge/useBridge.ts'), 'utf8');
+  const start = opener.indexOf('const openRuntimeItem =');
+  const end = opener.indexOf('const closeRuntimeItem =', start);
+  assert.ok(start >= 0 && end > start);
+  assert.doesNotMatch(opener.slice(start, end), /loadSessionAgentTranscript/);
+  const effects = effectEntries(functionBody(runtimeCenterSource, 'RuntimeCenterInspector'))
+    .filter(entry => entry.body.includes('bridge.loadSessionAgentTranscript('));
+  assert.equal(effects.length, 1);
+  assert.match(effects[0]!.deps, /bridge\.conversation\.sessionKey/);
+  const effect = new Function('bridge', 'sideOpen', 'center', 'active', 'agent', effects[0]!.body);
+  const calls: string[] = [];
+  const bridge = { loadSessionAgentTranscript: async (id: string) => { calls.push(id); } };
+  const select = (id: string, status: string, sideOpen = false) =>
+    effect(bridge, sideOpen, { inspectorOpen: true }, { kind: 'agent', id }, { status });
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const stop = select('active', 'running');
+  t.mock.timers.tick(1499);
+  assert.deepEqual(calls, ['active']);
+  t.mock.timers.tick(1);
+  stop();
+  select('active', 'running', true);
+  t.mock.timers.tick(3000);
+  assert.deepEqual(calls, ['active', 'active']);
+  select('active', 'running')();
+  select('other', 'completed');
+  t.mock.timers.tick(3000);
+  assert.deepEqual(calls, ['active', 'active', 'active', 'other']);
+});

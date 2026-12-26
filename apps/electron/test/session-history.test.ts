@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { test } from 'node:test';
 import ts from 'typescript';
 import type { MessageDto } from '@lingxi/bridge-client';
+import { historyReadAhead } from '../src/renderer/bridge/historyReadAhead';
 import { historyCursor, historyOverview, initialDisplayPage, initialHistory, recentTranscript } from '../src/shared/sessionHistory';
 import { conversationFromMessages, emptyConversation, prependHistory, reduceEvent } from '../src/renderer/bridge/conversation';
 import { addRuntimeResources, emptyRuntimeCenterState, prependRuntimeHistory, resourcesFromRestoredMessages, reduceRuntimeCenterEvent } from '../src/renderer/bridge/runtimeCenterState';
@@ -142,7 +143,7 @@ function loader() {
   const states = new Map([[uuid(100), { conversation: conversationFromMessages([boundary(10), message(11)]), history: initialHistory([boundary(10)]), runtimeCenter: emptyRuntimeCenterState() }]]);
   let reads = 0;
   const context: any = {
-    useCallback: (fn: unknown) => fn, Promise, prependHistory, messageFrom: String,
+    readAhead: undefined, useCallback: (fn: unknown) => fn, Promise, prependHistory, messageFrom: String,
     addRuntimeResources, resourcesFromRestoredMessages, prependRuntimeHistory,
     activeSessionIdRef: { current: uuid(100) }, sessionLoadingRef: { current: false },
     runtimeStatesRef: { current: states }, historyFlights: { current: new Map() },
@@ -233,4 +234,124 @@ test('loading a pre-compact plan call recovers the approved plan from the curren
   assert.equal(plan?.content, 'Plan read from a file');
   assert.equal(plan?.status, 'approved');
   assert.equal(state.runtimeCenter.submittedPlan?.id, 'cross-plan');
+});
+
+test('upward scrolling prepares only one page and demand joins the in-flight read', async () => {
+  const f = loader(), id = uuid(100), state = f.states.get(id)!;
+  const ahead = historyReadAhead(id, state.history.before!, f.context.host.loadSessionHistory);
+  f.context.readAhead = ahead;
+  ahead.prepare();
+  ahead.prepare();
+  assert.equal(f.reads, 1);
+  assert.equal(f.states.get(id), state);
+  const loading = f.context.load();
+  assert.equal(f.states.get(id)!.history.loading, true);
+  f.response.resolve({ messages: [message(1)], before: null });
+  await loading;
+  assert.equal(f.reads, 1);
+  assert.equal(f.states.get(id)!.conversation.items.length, 3);
+});
+
+test('a ready page skips loading feedback and cannot cross session or resume boundaries', async () => {
+  const f = loader(), id = uuid(100), before = f.states.get(id)!.history.before!;
+  const ahead = historyReadAhead(id, before, f.context.host.loadSessionHistory);
+  f.context.readAhead = ahead;
+  ahead.prepare();
+  f.response.resolve({ messages: [message(1)], before: null });
+  await Promise.resolve();
+  assert.equal(ahead.take(uuid(101), before), undefined);
+  assert.equal(ahead.take(id, { ...before }), undefined);
+  const loading = f.context.load();
+  assert.equal(f.states.get(id)!.history.loading, false);
+  await loading;
+  assert.equal(f.states.get(id)!.conversation.items.length, 3);
+  assert.equal(f.reads, 1);
+});
+
+test('a failed speculative read is silent and the explicit request retries once', async () => {
+  const f = loader(), id = uuid(100), state = f.states.get(id)!;
+  const ahead = historyReadAhead(id, state.history.before!, async () => { throw new Error('busy'); });
+  f.context.readAhead = ahead;
+  ahead.prepare();
+  await Promise.resolve();
+  assert.equal(f.states.get(id), state);
+  f.response.resolve({ messages: [message(1)], before: null });
+  await f.context.load();
+  assert.equal(f.reads, 1);
+  assert.equal(f.states.get(id)!.conversation.items.length, 3);
+});
+
+test('a replacement cursor with the same session and UUID starts its own flight', async () => {
+  const f = loader(), id = uuid(100);
+  const obsolete = f.context.load();
+  await Promise.resolve();
+  const nextRead = deferred<any>();
+  f.context.host.loadSessionHistory = () => nextRead.promise;
+  f.states.set(id, { conversation: conversationFromMessages([message(500)]), history: initialHistory([boundary(10)]), runtimeCenter: emptyRuntimeCenterState() });
+  const next = f.context.load();
+  assert.notEqual(next, obsolete);
+  f.response.resolve({ messages: [message(1)], before: null });
+  await obsolete;
+  assert.equal(f.context.load(), next, 'stale cleanup must not remove the newer request');
+  nextRead.resolve({ messages: [message(2)], before: null });
+  await next;
+  assert.deepEqual(f.states.get(id)!.conversation.items.flatMap(transcriptRowUuids), [uuid(2), uuid(500)]);
+});
+
+test('a stale response disables repeat reads until a new resume', async () => {
+  const f = loader();
+  f.response.resolve({ stale: true });
+  await f.context.load();
+  assert.equal(f.states.get(uuid(100))!.history.stale, true);
+  await f.context.load();
+  assert.equal(f.reads, 1);
+});
+
+test('a pause expires a prepared page and a new gesture can prefetch again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cursor = { uuid: uuid(30) };
+  let calls = 0;
+  const ahead = historyReadAhead(uuid(1), cursor, async () => ({ messages: [message(++calls)], before: null }));
+  ahead.prepare(); await Promise.resolve();
+  t.mock.timers.tick(30_001);
+  ahead.prepare(); await Promise.resolve();
+  assert.equal(calls, 2);
+  const read = await ahead.take(uuid(1), cursor)?.page;
+  assert.deepEqual(read, { messages: [message(2)], before: null });
+});
+
+test('cleanup cancels abandoned reads but never a read claimed by demand', async () => {
+  const requests: string[] = [], cancelled: string[] = [];
+  const cursor = { uuid: uuid(12) }, response = deferred<any>();
+  const ahead = historyReadAhead(uuid(1), cursor, id => { requests.push(id); return response.promise; },
+    async id => { cancelled.push(id); });
+  ahead.prepare(); ahead.release(); ahead.prepare();
+  const claimed = ahead.take(uuid(1), cursor);
+  ahead.release();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(cancelled, [requests[0]]);
+  response.resolve({ messages: [], before: null });
+  assert.deepEqual(await claimed?.page, { messages: [], before: null });
+});
+
+test('incremental prepend indexes survive branching, replays and new live events', () => {
+  const tool: MessageDto = { role: 'user', transcript_uuid: uuid(999), blocks: [{
+    type: 'tool_result', id: 'saved', tool: 'Read', result_json: '"done"', is_error: false, display: { body_lines: 1, body: 'done' },
+  }] };
+  const original = conversationFromMessages([tool]);
+  let current = original;
+  for (let i = 0; i < 500; i++) current = prependHistory(current, [message(i)], String(i));
+  assert.equal(current.items.length, 501);
+  assert.equal(current.toolIndex.saved, 500);
+  assert.equal(original.toolIndex.saved, 0);
+  assert.equal(prependHistory(current, [message(10)], 'duplicate'), current);
+  const branch = prependHistory(original, [message(10)], 'other');
+  assert.equal(branch.items.length, 2);
+  assert.equal(branch.toolIndex.saved, 1);
+  const live = reduceEvent(current, { type: 'tool_use_result', id: 'saved', tool: 'Read', is_error: false,
+    result_json: '"changed"', display: { body_lines: 1, body: 'changed' } } as any);
+  const after = prependHistory(live, [message(700)], 'after-live');
+  assert.equal(after.toolIndex.saved, 501);
+  assert.equal((after.items[501] as any).result.body, 'changed');
+  assert.equal((original.items[0] as any).result.body, 'done');
 });

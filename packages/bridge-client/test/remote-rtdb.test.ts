@@ -770,3 +770,77 @@ test('reconnect() on a closed or ended subscription does nothing', async () => {
   await settle();
   assert.equal(u.fake.calls.length, 1);
 });
+
+test('REST timeout includes token acquisition and leaves a shared token refresh usable', async () => {
+  const clock = new ManualClock();
+  let release!: (token: string) => void;
+  const token = new Promise<string>(resolve => { release = resolve; });
+  const fake = new FakeFetch().next(() => json(200, 2));
+  const { rtdb } = restClient(fake, { clock, requestTimeoutMs: 1000, getIdToken: () => token });
+  const timeout = assert.rejects(rtdb.get('/old'), (e: unknown) => e instanceof RtdbError && e.status === 0);
+  clock.advance(500);
+  const later = rtdb.get('/new');
+  clock.advance(500);
+  await timeout;
+  release('token');
+  assert.equal(await later, 2);
+  assert.deepEqual(fake.calls.map(call => new URL(call.url).pathname), ['/new.json']);
+  assert.equal(clock.pending, 0);
+});
+
+test('a pending token cannot delay reconnect, close or handshake timeout, even if it arrives late', async () => {
+  for (const action of ['reconnect', 'close', 'timeout']) {
+    let release!: (token: string) => void;
+    const pending = new Promise<string>(resolve => { release = resolve; });
+    let calls = 0;
+    const t = harness({ getIdToken: () => ++calls === 1 ? pending : Promise.resolve('fresh') });
+    const stream = t.fake.nextStream();
+    const sub = t.listen();
+    if (action === 'reconnect') sub.reconnect();
+    else if (action === 'close') sub.close();
+    else {
+      t.clock.advance(30_000);
+      await settle();
+      t.clock.advance(500);
+    }
+    if (action !== 'close') {
+      await t.request(1);
+      assert.match(t.fake.calls[0]!.url, /auth=fresh$/);
+      t.clock.advance(31_000);
+      stream.write(sse('put', { path: '/', data: 1 }));
+      await until(() => t.events.length === 1);
+    }
+    release('stale');
+    await settle();
+    assert.equal(t.fake.calls.length, action === 'close' ? 0 : 1);
+    sub.close();
+    await settle();
+    assert.equal(t.clock.pending, 0);
+  }
+});
+
+test('stalled error bodies cannot hold a subscription open or report a superseded refusal', async () => {
+  for (const action of ['retry', 'fatal', 'close', 'reconnect']) {
+    const t = harness();
+    let cancelled = 0;
+    t.fake.next(() => new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode('x')); },
+      cancel() { cancelled++; return new Promise<void>(() => {}); },
+    }), { status: action === 'retry' ? 503 : 403 }));
+    t.fake.nextStream();
+    const sub = t.listen();
+    await t.request(1);
+    if (action === 'close') sub.close();
+    else if (action === 'reconnect') sub.reconnect();
+    else t.clock.advance(5_000);
+    await settle();
+    assert.equal(cancelled, 1);
+    if (action === 'retry') t.clock.advance(500);
+    if (action === 'retry' || action === 'reconnect') await t.request(2);
+    else assert.equal(t.fake.calls.length, 1);
+    assert.deepEqual(t.errors, action === 'fatal' ? [{ kind: 'http', status: 403, message: 'HTTP 403' }] : []);
+    sub.close();
+    await settle();
+    assert.equal(t.clock.pending, 0);
+  }
+});

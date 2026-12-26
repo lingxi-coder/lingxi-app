@@ -26,6 +26,7 @@ class NotificationsPerformanceTest {
 
     private class Disk : NotificationStorage {
         val reads = linkedSetOf<NotificationRead>()
+        var expiryChecks = 0
         private val seen = mutableMapOf<String, Long>()
         private val cloud = mutableMapOf<String, LeasedNotification>()
         private val local = mutableMapOf<String, LeasedNotification>()
@@ -35,7 +36,12 @@ class NotificationsPerformanceTest {
         override fun localEntries(owner: String, ids: Set<String>, now: Long) =
             ids.mapNotNull { local[it]?.entry }.filter { it.lastActivityAt > now - NOTIFICATION_HISTORY_MS }
         override fun admit(owner: String, commands: List<NotificationRead>, now: Long): Set<NotificationRead> {
+            assertTrue("Drain must not run a capacity check", commands.isNotEmpty())
             reads.addAll(commands)
+            return emptySet()
+        }
+        override fun expireObservations(owner: String, now: Long): Set<NotificationRead> {
+            expiryChecks++
             return emptySet()
         }
         override fun acknowledge(owner: String, commands: List<NotificationRead>, seen: Map<String, Long>, now: Long, badge: NotificationCountLease?) {
@@ -507,6 +513,7 @@ class NotificationsPerformanceTest {
         assertEquals(exact.map { it.id }.chunked(50), calls.take(2).map { it.getJSONArray("ids").strings() })
         assertEquals(listOf(1L, 2L, 1L), calls.drop(2).map { it.getLong("generation") })
         assertEquals(listOf("m1", "m1", "m2"), calls.drop(2).flatMap { it.getJSONArray("messageIds").strings() })
+        assertEquals(calls.size, disk.expiryChecks)
         assertTrue(disk.reads.isEmpty())
     }
 
@@ -529,6 +536,7 @@ class NotificationsPerformanceTest {
         model.networkChanged(true)
         runCurrent()
         assertEquals(ids.chunked(50), batches)
+        assertEquals(batches.size, disk.expiryChecks)
         assertTrue(disk.reads.isEmpty())
     }
 

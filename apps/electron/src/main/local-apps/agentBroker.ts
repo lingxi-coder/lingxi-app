@@ -719,8 +719,14 @@ export class LocalAppAgentBroker {
       chats.set(entry.name, { path, row });
     }
 
+    const tasksByChat = new Map<string, typeof tasks>();
     for (const task of tasks) {
       const { record, fence } = task;
+      if (record.chat) {
+        const related = tasksByChat.get(record.chat.chatId) ?? [];
+        related.push(task);
+        tasksByChat.set(record.chat.chatId, related);
+      }
       const row = record.chat ? chats.get(record.chat.chatId)?.row : undefined;
       if (row && !('deleted' in row) && (record.cleanupPending || fence === 'valid')) {
         task.cleanupConfirmed = await this.readCleanupReceipt(record, row.sessionId);
@@ -734,9 +740,11 @@ export class LocalAppAgentBroker {
     // an interrupted admission or a lost task file; neither case proves that
     // deleting the row or its assets is safe.
     const userRows = new Map<string, number>();
+    const projectedMessages = new Map<string, Set<string>>();
     for (const [chatId, { row }] of chats) {
       if ('deleted' in row) continue;
       const messageIds = new Set<string>();
+      projectedMessages.set(chatId, messageIds);
       for (const item of row.messages) {
         if (typeof item.runId !== 'string') throw new Error('Chat message has no task identity');
         const key = requestKey({ appId }, item.runId), record = tasksByKey.get(key), message = messageRecord(item.message), id = messageId(item.message);
@@ -757,7 +765,7 @@ export class LocalAppAgentBroker {
     const committedByChat = new Map<string, LocalAppAgentChatCheckpoint | undefined>();
     for (const [chatId, { row }] of chats) {
       if ('deleted' in row) continue;
-      const related = tasks.filter(task => task.record.chat?.chatId === chatId);
+      const related = tasksByChat.get(chatId) ?? [];
       if (related.some(task => task.uncertain)) continue;
       const confirmed = related.filter(task => task.record.run.state === 'succeeded' && !abandonCompletions.has(task.record));
       const successors = new Map<string | undefined, LedgerRecord[]>();
@@ -824,6 +832,8 @@ export class LocalAppAgentBroker {
       }
     }
     const interrupted = new Map<string, { path: string; record: LedgerRecord; hadFence: boolean }>();
+    const interruptedChats = new Set<string>();
+    const abandonedChats = new Set<string>();
     for (const { path, record, principal, fence, cleanupConfirmed } of tasks) {
       const key = requestKey(principal, record.publicRunId);
       if (this.uncertainTasks.has(key)) continue;
@@ -845,7 +855,11 @@ export class LocalAppAgentBroker {
         record.interruptionPending = true;
         await durableAgentJson(path, record); await this.syncAgentParents(appId, 'tasks');
       }
-      if (record.interruptionPending) interrupted.set(key, { path, record, hadFence: fence === 'valid' });
+      if (record.interruptionPending) {
+        interrupted.set(key, { path, record, hadFence: fence === 'valid' });
+        if (record.chat) interruptedChats.add(record.chat.chatId);
+      }
+      if (record.chat && record.abandonedCompletion) abandonedChats.add(record.chat.chatId);
     }
     for (const [chatId, { path, row }] of chats) {
       const key = this.chatKey(appId, chatId);
@@ -855,16 +869,25 @@ export class LocalAppAgentBroker {
         continue;
       }
       const chat = row as ChatRecord;
-      const previous = JSON.stringify(chat);
-      chat.committedCheckpoint = committedByChat.get(chatId);
-      chat.messages = chat.messages.filter(item => {
-        const record = tasksByKey.get(requestKey({ appId }, item.runId!));
-        return !record?.abandonedCompletion?.assistantMessage || messageId(item.message) !== messageId(record.abandonedCompletion.assistantMessage);
-      });
-      if (chat.state === 'running' || chat.activeRunId || tasks.some(task => task.record.chat?.chatId === chatId && task.record.interruptionPending)) {
-        chat.state = 'interrupted'; chat.activeRunId = undefined;
+      const checkpoint = committedByChat.get(chatId);
+      let changed = !sameCheckpoint(chat.committedCheckpoint, checkpoint);
+      if (changed) chat.committedCheckpoint = checkpoint;
+      if (abandonedChats.has(chatId)) {
+        const retained = chat.messages.filter(item => {
+          const record = tasksByKey.get(requestKey({ appId }, item.runId!));
+          if (!record?.abandonedCompletion?.assistantMessage) return true;
+          const abandoned = messageId(record.abandonedCompletion.assistantMessage);
+          if (!abandoned || messageId(item.message) !== abandoned) return true;
+          projectedMessages.get(chatId)?.delete(abandoned);
+          return false;
+        });
+        if (retained.length !== chat.messages.length) { chat.messages = retained; changed = true; }
       }
-      if (JSON.stringify(chat) !== previous) { chat.updatedAt = this.now(); await durableAgentJson(path, chat); }
+      if (chat.state === 'running' || chat.activeRunId || (interruptedChats.has(chatId) && chat.state !== 'interrupted')) {
+        chat.state = 'interrupted'; chat.activeRunId = undefined;
+        changed = true;
+      }
+      if (changed) { chat.updatedAt = this.now(); await durableAgentJson(path, chat); }
       this.chats.set(key, chat);
     }
     for (const { path, record, hadFence } of interrupted.values()) {
@@ -887,7 +910,9 @@ export class LocalAppAgentBroker {
     for (const { record } of tasks) if (record.chat && record.run.state === 'succeeded' && record.assistantMessage) {
       if (this.uncertainTasks.has(requestKey(record.owner, record.publicRunId)) || this.uncertainChats.has(this.chatKey(appId, record.chat.chatId))) continue;
       const chat = this.chats.get(this.chatKey(appId, record.chat.chatId));
-      if (chat && !chat.messages.some(message => messageId(message.message) === record.assistantMessage!.id)) {
+      const projected = projectedMessages.get(record.chat.chatId);
+      if (chat && projected && !projected.has(record.assistantMessage.id)) {
+        projected.add(record.assistantMessage.id);
         chat.messages.push({ message: structuredClone(record.assistantMessage), runId: record.publicRunId });
         chat.state = 'idle'; chat.activeRunId = undefined; await this.saveChat(chat);
       }
@@ -957,7 +982,7 @@ export class LocalAppAgentBroker {
     // history validation. This lets an exact terminal Chat retry return its
     // existing run after the host transcript has advanced.
     const parsed = parseRunAgentInput(value, { persistentChat: true });
-    const fingerprint = agentDigest(parsed.publicInput);
+    const fingerprint = parsed.executionInput.protocolInputDigest;
     const epoch = this.epochs.get(principal.appId) ?? 0;
     await this.initialize();
     return this.exclusive(async () => {

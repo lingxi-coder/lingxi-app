@@ -2,12 +2,33 @@ package com.lingxi.code.teams
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Mirrors packages/teams/voice-input. Keep only the input and one decoded window. */
 internal class BotWave(private val input: ByteArray) {
-    companion object { const val MAX = 64 * 1024 * 1024 }
+    companion object {
+        const val MAX = 64 * 1024 * 1024
+        const val PLAYBACK_RATE = 16_000
+
+        /** The writer consumes each chunk before returning. Wipe even malformed or cancelled input. */
+        suspend fun play(input: ByteArray, write: suspend (ByteArray) -> Unit) {
+            try {
+                val source = BotWave(input)
+                // Use one continuous output sample clock. The 650 ms overlap belongs to ASR only.
+                val samples = ((source.frames.toLong() * PLAYBACK_RATE + source.hz - 1) / source.hz).toInt()
+                for (start in 0 until samples step PLAYBACK_RATE) {
+                    val chunk = ByteArray(min(PLAYBACK_RATE, samples - start) * 2)
+                    try {
+                        withContext(Dispatchers.Default) { source.decodeInto(chunk, 0, start) }
+                        write(chunk)
+                    } finally { chunk.fill(0) }
+                }
+            } finally { input.fill(0) }
+        }
+    }
     private val data = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN)
     private var offset = 0
     private var hz = 0
@@ -49,20 +70,23 @@ internal class BotWave(private val input: ByteArray) {
         require(index in 0 until count)
         val first = ((index * 25000L - 650).coerceAtLeast(0) * hz / 1000).toInt()
         val end = min(frames, ((index + 1) * 25 * hz))
-        val size = (((end - first) * 16000L + hz - 1) / hz).toInt()
-        val pcm = ByteBuffer.allocate(size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        val size = (((end - first).toLong() * PLAYBACK_RATE + hz - 1) / hz).toInt()
+        return ByteArray(size * 2).also { decodeInto(it, first, 0) }
+    }
+
+    private fun decodeInto(output: ByteArray, first: Int, sampleOffset: Int) {
+        val pcm = ByteBuffer.wrap(output).order(ByteOrder.LITTLE_ENDIAN)
         fun sample(frame: Int): Double {
             val p = offset + min(frame, frames - 1) * channels * 2
             val left = data.getShort(p).toInt()
             return if (channels == 1) left.toDouble() else (left + data.getShort(p + 2)) / 2.0
         }
-        for (i in 0 until size) {
-            val at = first + i * hz.toDouble() / 16000
+        for (i in 0 until output.size / 2) {
+            val at = first + (sampleOffset + i) * hz.toDouble() / PLAYBACK_RATE
             val n = at.toInt()
             val a = at - n
             pcm.putShort((sample(n) * (1 - a) + sample(n + 1) * a).roundToInt().toShort())
         }
-        return pcm.array()
     }
 
     fun clear() = input.fill(0)

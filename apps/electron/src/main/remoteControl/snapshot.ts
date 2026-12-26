@@ -221,7 +221,7 @@ function omitted(event: { type: string }, size: number): RemoteRecord {
 }
 
 /** The record for a retained engine event, or nothing when the table holds it back. */
-export function recordForEvent(envelope: SequencedRuntimeEventEnvelope<ClientEvent>): RemoteSeqRecord | undefined {
+export function recordForEvent(envelope: SequencedRuntimeEventEnvelope<ClientEvent>, sizes?: WeakMap<RemoteRecord, number>): RemoteSeqRecord | undefined {
   const disposition = eventDisposition(envelope.event.type);
   if (disposition === 'withheld' || disposition === 'drop') return undefined;
   // The base events are the snapshot's starting point, not records.
@@ -229,6 +229,7 @@ export function recordForEvent(envelope: SequencedRuntimeEventEnvelope<ClientEve
   const { event, truncated } = mapEvent(envelope.sessionId, envelope.event, envelope.sequence);
   const record: RemoteRecord = { type: 'event', event, ...(truncated ? { truncated: true } : {}) };
   const size = jsonBytes(record);
+  if (size <= EVENT_MAX_BYTES) sizes?.set(record, size);
   return { seq: envelope.sequence, record: size > EVENT_MAX_BYTES ? omitted(event, size) : record };
 }
 
@@ -255,8 +256,9 @@ export function recordForPrompt(sessionId: string, entry: PromptJournalEntry, bo
   };
 }
 
-export function recordForInteraction(interaction: InteractionRecord): RemoteSeqRecord {
+export function recordForInteraction(interaction: InteractionRecord, sizes?: WeakMap<RemoteRecord, number>): RemoteSeqRecord {
   const size = jsonBytes(interaction.record);
+  if (size <= EVENT_MAX_BYTES) sizes?.set(interaction.record, size);
   return {
     seq: interaction.sequence,
     record: size > EVENT_MAX_BYTES ? { type: 'omitted', event_type: interaction.record.type, size_bytes: size } : interaction.record,
@@ -311,17 +313,17 @@ export function canResume(
  * latest state is sent whatever its sequence (`allState`): a model chosen
  * before the base is still the model.
  */
-export function recordsAfter(view: RemoteRuntimeView, afterSeq: number, allState = false, botAware = false): RemoteSeqRecord[] {
+export function recordsAfter(view: RemoteRuntimeView, afterSeq: number, allState = false, botAware = false, sizes?: WeakMap<RemoteRecord, number>): RemoteSeqRecord[] {
   if (!allState && afterSeq === view.lastSequence) return [];
   const items: RemoteSeqRecord[] = [];
   const seen = new Set<number>();
   const add = (item: RemoteSeqRecord | undefined, any = false): void => {
     if (item !== undefined && (any || item.seq > afterSeq) && !seen.has(item.seq)) { seen.add(item.seq); items.push(item); }
   };
-  for (const envelope of view.events) add(envelope.sequence > afterSeq ? recordForEvent(envelope) : undefined);
-  for (const envelope of view.state) add(allState || envelope.sequence > afterSeq ? recordForEvent(envelope) : undefined, allState);
+  for (const envelope of view.events) add(envelope.sequence > afterSeq ? recordForEvent(envelope, sizes) : undefined);
+  for (const envelope of view.state) add(allState || envelope.sequence > afterSeq ? recordForEvent(envelope, sizes) : undefined, allState);
   for (const entry of view.prompts) add(entry.sequence > afterSeq ? recordForPrompt(view.sessionId, entry, botAware) : undefined);
-  for (const interaction of view.interactions) add(interaction.sequence > afterSeq ? recordForInteraction(interaction) : undefined);
+  for (const interaction of view.interactions) add(interaction.sequence > afterSeq ? recordForInteraction(interaction, sizes) : undefined);
   items.sort((a, b) => a.seq - b.seq);
   return coalesceRecords(items);
 }
@@ -385,7 +387,14 @@ export function buildSnapshot(view: RemoteRuntimeView, botAware = false): Sessio
     first_message_index: first,
   }];
   for (const messages of pages) frames.push({ phase: 'messages', session_id: sessionId, messages });
-  for (const records of pageBySize(recordsAfter(view, view.baseSequence, true, botAware))) frames.push({ phase: 'records', session_id: sessionId, records });
+  const sizes = new WeakMap<RemoteRecord, number>();
+  const retained = recordsAfter(view, view.baseSequence, true, botAware, sizes);
+  const pagesOfRecords = pageBySize(retained, PAGE_MAX_BYTES, item => {
+    // Coalesced deltas, omission markers and prompts were never sized in this form.
+    const bytes = sizes.get(item.record);
+    return bytes === undefined ? jsonBytes(item) : bytes + '{"seq":'.length + String(item.seq).length + ',"record":'.length + 1;
+  });
+  for (const records of pagesOfRecords) frames.push({ phase: 'records', session_id: sessionId, records });
   frames.push({
     phase: 'end',
     session_id: sessionId,

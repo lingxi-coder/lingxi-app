@@ -24,7 +24,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use bytes::Bytes;
+use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
+
+use crate::version::{DATA_CHANNEL_BUFFER_HIGH_BYTES, FRAGMENT_MAX_BYTES, MESSAGE_MAX_BYTES};
 
 /// What a viewer asks of a new peer connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,11 +64,113 @@ pub enum PeerEvent {
     Open,
     /// One binary DataChannel message (one fragment). Adapters must not pass text
     /// messages through: they end the peer with `Closed("protocol_error")`.
-    Message(Vec<u8>),
+    Message(Bytes),
     /// The connection state changed.
     State(PeerConnectionState),
     /// The DataChannel or connection ended, whoever ended it. Always the last event.
     Closed(String),
+}
+
+// Allow one maximum-size snapshot plus a normal send window. Tiny messages
+// also pay a minimum charge so queue nodes cannot grow without limit.
+const RECEIVE_BYTES: usize = MESSAGE_MAX_BYTES + DATA_CHANNEL_BUFFER_HIGH_BYTES;
+const MIN_CHARGE: usize = 1024;
+const EVENT_SLOTS: usize = 2048;
+
+struct Incoming {
+    data: Bytes,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Incoming {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Single producer for a direct peer. A send error ends the stream, including
+/// an explicit close reason when a slow consumer exhausts either limit.
+pub struct PeerEventSender {
+    events: mpsc::Sender<PeerEvent>,
+    budget: Arc<Semaphore>,
+    ended: bool,
+}
+
+/// Ordered, budgeted events. Only the sender below can populate this stream.
+pub struct PeerEvents(mpsc::Receiver<PeerEvent>);
+
+impl PeerEvents {
+    /// The final slot is exclusively for Closed, even during overload.
+    pub fn channel() -> (PeerEventSender, Self) {
+        let (events, receiver) = mpsc::channel(EVENT_SLOTS + 1);
+        let sender = PeerEventSender {
+            events,
+            budget: Arc::new(Semaphore::new(RECEIVE_BYTES)),
+            ended: false,
+        };
+        (sender, Self(receiver))
+    }
+
+    /// Read the next event in transport order.
+    pub async fn recv(&mut self) -> Option<PeerEvent> {
+        self.0.recv().await
+    }
+}
+
+impl PeerEventSender {
+    /// Wait for the consumer to drop its receiver.
+    pub async fn closed(&self) {
+        self.events.closed().await;
+    }
+
+    /// Charge the actual WebRTC receive buffer, including spare capacity.
+    pub fn send_binary(&mut self, data: bytes::BytesMut) -> Result<(), &'static str> {
+        let capacity = data.capacity();
+        self.enqueue(PeerEvent::Message(data.freeze()), capacity)
+    }
+
+    /// Queue an event. Use `send_binary` for a transport-owned mutable buffer.
+    pub fn send(&mut self, event: PeerEvent) -> Result<(), &'static str> {
+        self.enqueue(event, 0)
+    }
+
+    // Transfer the same charged buffer through both queues. RPC releases
+    // its charge by dropping the fragment.
+    fn enqueue(&mut self, event: PeerEvent, capacity: usize) -> Result<(), &'static str> {
+        if self.ended || self.events.is_closed() {
+            return Err("closed");
+        }
+        let event = match event {
+            PeerEvent::Closed(_) => {
+                self.ended = true;
+                event
+            }
+            _ if self.events.capacity() <= 1 => return self.fail("receive_overflow"),
+            PeerEvent::Message(data) => {
+                if data.len() > FRAGMENT_MAX_BYTES {
+                    return self.fail("protocol_error");
+                }
+                let Ok(charge) = u32::try_from(capacity.max(data.len()).max(MIN_CHARGE)) else {
+                    return self.fail("receive_overflow");
+                };
+                let Ok(permit) = self.budget.clone().try_acquire_many_owned(charge) else {
+                    return self.fail("receive_overflow");
+                };
+                PeerEvent::Message(Bytes::from_owner(Incoming {
+                    data,
+                    _permit: permit,
+                }))
+            }
+            other => other,
+        };
+        self.events.try_send(event).map_err(|_| "closed")
+    }
+
+    fn fail(&mut self, reason: &'static str) -> Result<(), &'static str> {
+        self.ended = true;
+        let _ = self.events.try_send(PeerEvent::Closed(reason.into()));
+        Err(reason)
+    }
 }
 
 /// How applying the answer ended.
@@ -95,7 +200,7 @@ pub struct PeerOfferer {
     /// The control surface.
     pub peer: Arc<dyn PeerHandle>,
     /// Events, starting with whatever happens during negotiation.
-    pub events: mpsc::UnboundedReceiver<PeerEvent>,
+    pub events: PeerEvents,
 }
 
 impl std::fmt::Debug for PeerOfferer {
@@ -128,4 +233,101 @@ pub trait PeerHandle: Send + Sync {
 
     /// Close the channel and the connection. Idempotent.
     fn close(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::direct::DirectLink;
+    use crate::testing::FakePeerNetwork;
+    use crate::transport::{FragmentLink, LinkEvent};
+
+    #[tokio::test]
+    async fn transport_spare_capacity_is_charged_until_the_last_reference_drops() {
+        let (mut sender, mut events) = PeerEvents::channel();
+        let mut packet = bytes::BytesMut::with_capacity(FRAGMENT_MAX_BYTES);
+        packet.extend_from_slice(b"short");
+        let capacity = packet.capacity();
+        let original = packet.as_ptr();
+        sender.send_binary(packet).unwrap();
+        let Some(PeerEvent::Message(data)) = events.recv().await else {
+            panic!()
+        };
+        assert_eq!(data.as_ptr(), original);
+        let copy = data.clone();
+        drop(data);
+        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES - capacity);
+        drop(copy);
+        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES);
+    }
+
+    #[tokio::test]
+    async fn slow_rpc_keeps_one_budget_across_both_queues_and_closes_in_order() {
+        let peer = FakePeerNetwork::new()
+            .create_offerer(PeerConfig {
+                stun_urls: vec![],
+                channel_label: "lingxi-agent".into(),
+                gather_timeout: Duration::from_secs(1),
+            })
+            .await
+            .unwrap();
+        let (mut sender, events) = PeerEvents::channel();
+        sender.budget = Arc::new(Semaphore::new(2 * FRAGMENT_MAX_BYTES));
+        let (link, mut rpc) = DirectLink::start(peer.peer, events);
+        let message = |id| PeerEvent::Message(Bytes::from(vec![id; FRAGMENT_MAX_BYTES]));
+        sender.send(message(1)).unwrap();
+        sender.send(PeerEvent::Open).unwrap();
+        // Seeing Open guarantees the first fragment is in the second queue.
+        link.wait_open().await.unwrap();
+        sender.send(message(2)).unwrap();
+        assert_eq!(sender.budget.available_permits(), 0);
+        let Some(LinkEvent::Fragment(first)) = rpc.recv().await else {
+            panic!()
+        };
+        assert_eq!(first[0], 1);
+        assert_eq!(sender.budget.available_permits(), 0);
+        drop(first);
+        sender.send(message(3)).unwrap();
+        assert_eq!(sender.send(message(4)), Err("receive_overflow"));
+        assert_eq!(sender.send(message(5)), Err("closed"));
+        for id in [2, 3] {
+            let Some(LinkEvent::Fragment(data)) = rpc.recv().await else {
+                panic!()
+            };
+            assert_eq!(data[0], id);
+        }
+        assert_eq!(
+            rpc.recv().await,
+            Some(LinkEvent::Closed("receive_overflow".into()))
+        );
+        link.close("closed");
+        assert_eq!(rpc.recv().await, None);
+        assert_eq!(sender.budget.available_permits(), 2 * FRAGMENT_MAX_BYTES);
+    }
+
+    #[tokio::test]
+    async fn full_event_queue_reserves_terminal_slot_and_new_peer_has_fresh_budget() {
+        let (mut sender, mut events) = PeerEvents::channel();
+        for _ in 0..EVENT_SLOTS {
+            sender.send(PeerEvent::Message(Bytes::new())).unwrap();
+        }
+        assert_eq!(
+            sender.budget.available_permits(),
+            RECEIVE_BYTES - EVENT_SLOTS * MIN_CHARGE
+        );
+        assert_eq!(sender.send(PeerEvent::Open), Err("receive_overflow"));
+        for _ in 0..EVENT_SLOTS {
+            assert!(matches!(events.recv().await, Some(PeerEvent::Message(_))));
+        }
+        assert_eq!(
+            events.recv().await,
+            Some(PeerEvent::Closed("receive_overflow".into()))
+        );
+        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES);
+        let (mut replacement, mut events) = PeerEvents::channel();
+        replacement.send(PeerEvent::Open).unwrap();
+        assert_eq!(events.recv().await, Some(PeerEvent::Open));
+        drop(events);
+        assert_eq!(replacement.send(PeerEvent::Open), Err("closed"));
+    }
 }

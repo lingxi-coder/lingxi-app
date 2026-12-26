@@ -1626,11 +1626,12 @@ internal class InboxController private constructor(
         }
         if (target.through == 0L) return emptyList()
         val response = TeamHttp.request("$TEAMS_API_ROOT/v1/teams/messages", token,
-            JSONObject().put("action", "history").put(field, ref.sourceId).put("generation", ref.generation)
-                .put("conversationId", ref.conversationId).put("before", target.through + 1))
+            JSONObject().put("action", "noticeMessage").put(field, ref.sourceId).put("generation", ref.generation)
+                .put("conversationId", ref.conversationId).put("seq", target.through).put("messageId", target.messageId))
         val raw = response.getJSONArray("messages")
-        val messages = (0 until minOf(raw.length(), 50)).map { com.lingxi.code.teams.TeamMessage.parse(raw.getJSONObject(it)) }
-        val anchor = messages.singleOrNull { it.seq == target.through && (target.messageId == null || it.id == target.messageId) && !it.recalled }
+        if (raw.length() != 1) return null
+        val anchor = com.lingxi.code.teams.TeamMessage.parse(raw.getJSONObject(0))
+            .takeIf { it.seq == target.through && (target.messageId == null || it.id == target.messageId) && !it.recalled }
             ?: return null
         return listOf(anchor.text)
     }

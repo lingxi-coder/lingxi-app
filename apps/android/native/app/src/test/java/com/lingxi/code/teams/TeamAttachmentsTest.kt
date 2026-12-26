@@ -60,6 +60,20 @@ class TeamAttachmentsTest {
         assertEquals(part, JSONObject(encoded).getJSONObject("payload").getJSONArray("data").getString(2))
     }
 
+    @Test fun visualizationPartKeepsBase64AndHonorsFinalBodyLimit() {
+        val bytes = ("<p>" + "?".repeat(2 * 1024 * 1024 - 7) + "</p>").toByteArray()
+        val part = Base64.getEncoder().encodeToString(bytes)
+        val escaped = JSONObject().put("action", "putPart").put("data", part).toString().replace("/", "\\/")
+        val request = object : JSONObject() { override fun toString() = escaped }.put("action", "putPart")
+        val body = TeamHttp.requestBody(request)
+        assertTrue(escaped.length > 3 * 1024 * 1024)
+        assertTrue(body.size <= 3 * 1024 * 1024)
+        assertEquals(part, JSONObject(body.toString(Charsets.UTF_8)).getString("data"))
+        assertThrows(TeamMessageFailure::class.java) {
+            TeamHttp.requestBody(JSONObject().put("action", "putPart").put("data", "a".repeat(3 * 1024 * 1024)))
+        }
+    }
+
     @Test fun aFileIsSentAsOneOfFourTypesOrNotAtAll() {
         assertEquals("image/png", TeamAttachments.type("a.bin", "image/png"))
         assertEquals("image/jpeg", TeamAttachments.type("a", "IMAGE/JPG"))
@@ -172,6 +186,13 @@ class TeamAttachmentsTest {
         assertFalse(TeamAttachments.canSend("see this", listOf(ready, ready.copy(state = TeamDraftFile.State.Uploading))))
         assertFalse(TeamAttachments.canSend("see this", listOf(ready.copy(state = TeamDraftFile.State.Failed, error = "UPLOAD_QUOTA_EXCEEDED"))))
         assertFalse(TeamAttachments.canSend("x".repeat(8193), listOf(ready)))
+        val boundary = "😀".repeat(2048)
+        for (text in listOf(boundary, boundary + "x", " ", "", "中文")) {
+            for (files in listOf(emptyList(), listOf(ready), listOf(ready.copy(state = TeamDraftFile.State.Uploading)))) {
+                assertEquals(TeamAttachments.canSend(text, files), TeamAttachments.canSend(text, files, TeamsComposeLogic.byteLength(text)))
+            }
+        }
+        assertTrue(TeamAttachments.canSend(boundary, emptyList(), TeamsComposeLogic.byteLength(boundary)))
         assertEquals("a.txt, b.pdf", TeamAttachments.said("", listOf("a.txt", "b.pdf")))
         assertEquals("hello", TeamAttachments.said("hello", listOf("a.txt")))
     }

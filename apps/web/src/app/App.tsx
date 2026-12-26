@@ -1,15 +1,9 @@
 import { OpenLinkPage } from '../pages/OpenLinkPage';
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { hasTeamsCatalog } from '../../../../packages/teams/i18n';
-import WorkspaceNotifications from '../inbox/WorkspaceNotifications';
 import { ConsoleLayout } from '../layouts/ConsoleLayout';
 import { PrivacyPage, DataDeletionPage } from '../pages/PrivacyPage';
 import { LoginPage } from '../pages/LoginPage';
-import {
-  ApiKeysPage,
-  BillingPage,
-  ConsoleOverviewPage,
-} from '../pages/ConsolePages';
 import { DownloadPage, HomePage, PricingPage } from '../pages/PublicPages';
 import { IconMoon, IconSun } from '../components/Icons';
 import { PublicLayout } from '../layouts/PublicLayout';
@@ -19,6 +13,9 @@ import { usePersistentState } from './usePersistentState';
 import { isRemoteRoute, parseChatRoute, parseServiceRoute, useRouter } from './router';
 import { useTheme } from './useTheme';
 
+const loadWorkspaceNotifications = () => import('../inbox/WorkspaceNotifications');
+const WorkspaceNotifications = lazy(loadWorkspaceNotifications);
+const ConsolePages = lazy(() => import('../pages/ConsolePages'));
 const loadUsagePage = () => import('../pages/UsagePage');
 const UsagePage = lazy(loadUsagePage);
 const AdminModelsPage = lazy(() => import('../pages/AdminModelsPage'));
@@ -65,7 +62,13 @@ export function App() {
   const languageRequest = useRef(0);
 
   useEffect(() => {
-    if (!preparePage || hasTeamsCatalog(locale)) return;
+    if (!preparePage) return;
+    if (preparePage !== loadUsagePage) void loadWorkspaceNotifications().catch(() => {});
+    // Start the destination alongside the notification boundary, even with a warm catalog.
+    if (hasTeamsCatalog(locale)) {
+      void preparePage().catch(() => {});
+      return;
+    }
     let active = true;
     // Begin both imports together. The lazy view reuses the page module when the catalog is ready.
     void preparePage().catch(() => {});
@@ -146,12 +149,13 @@ export function App() {
       </button>
     </main> : <main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>;
   }
-  const workspace = (content: React.ReactNode, httpOnly = false) => <WorkspaceNotifications httpOnly={httpOnly}>
-    {languageSwitchFailed && <p role="alert">{languageError}</p>}
+  const workspace = (content: React.ReactNode, httpOnly = false) =>
     <Suspense fallback={<main role="status">{locale === 'zh' ? '正在加载…' : 'Loading…'}</main>}>
-      {content}
-    </Suspense>
-  </WorkspaceNotifications>;
+      <WorkspaceNotifications httpOnly={httpOnly}>
+        {languageSwitchFailed && <p role="alert">{languageError}</p>}
+        {content}
+      </WorkspaceNotifications>
+    </Suspense>;
   const section = remote || route === '/login/remote' ? 'remote' : teams ? 'teams' : friends ? 'friends'
     : services ? 'services' : inbox ? 'messages' : undefined;
   const toggleTheme = () => setTheme(current => current === 'light' ? 'dark' : 'light');
@@ -194,11 +198,9 @@ export function App() {
   if (route.startsWith('/console')) {
     const content = route === '/console/usage'
       ? <Suspense fallback={<p>{locale === 'zh' ? '正在读取用量…' : 'Loading usage…'}</p>}><UsagePage locale={locale} /></Suspense>
-      : route === '/console/api-keys'
-        ? <ApiKeysPage locale={locale} />
-        : route === '/console/billing'
-          ? <BillingPage locale={locale} region={region} />
-          : <ConsoleOverviewPage locale={locale} region={region} />;
+      : <Suspense fallback={<p role="status">{locale === 'zh' ? '正在加载控制台…' : 'Loading console…'}</p>}>
+          <ConsolePages route={route} locale={locale} region={region} />
+        </Suspense>;
 
     return (
       <ConsoleLayout

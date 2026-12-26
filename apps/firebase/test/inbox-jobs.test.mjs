@@ -12,7 +12,7 @@ import { scheduleInboxRecovery } from '../src/inbox-recovery.mjs';
 import { reconcileInvitationOfferPage } from '../src/invitation-offers.mjs';
 import * as functions from '../src/index.mjs';
 import { notificationStartTime } from '../src/notification-cutover.mjs';
-import { notificationVersion } from '../src/notifications.mjs';
+import { expirePendingNotifications, notificationVersion } from '../src/notifications.mjs';
 
 test('notification admission stays disabled until an explicit valid UTC cutoff', () => {
   assert.equal(notificationStartTime(undefined), Infinity);
@@ -176,6 +176,18 @@ test('cutover requires the exact ready timestamp-first membership baseline compo
   const deploy = index => ({ ...index, state: 'READY',
     name: `projects/demo-fixture/databases/(default)/collectionGroups/${index.collectionGroup}/indexes/index` });
   const ready = indexes.map(deploy);
+  for (const [group, fields] of [['tasks', 'requester.uid,state'], ['inbox', 'category,isUnread']]) {
+    const match = i => i.collectionGroup === group && i.fields.map(f => f.fieldPath).join() === fields;
+    assert.throws(() => requireNotificationCompositeIndexes(indexes.filter(i => !match(i)), ready),
+      /definition is missing/u);
+    assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.filter(i => !match(i))),
+      /missing or building/u);
+  }
+  const unread = index => index.collectionGroup === 'inboxCountEvents' && index.fields[0].fieldPath === 'seq';
+  assert.throws(() => requireNotificationCompositeIndexes(indexes.filter(index => !unread(index)), ready),
+    /definition is missing: inboxCountEvents COLLECTION seq, actor, at/u);
+  assert.throws(() => requireNotificationCompositeIndexes(indexes, ready.filter(index => !unread(index))),
+    /missing or building: inboxCountEvents COLLECTION seq, actor, at/u);
   assert.doesNotThrow(() => requireNotificationCompositeIndexes(indexes, ready));
   for (const field of ['seenAt', 'result']) {
     const summary = index => index.collectionGroup === 'inboxNotices' &&
@@ -210,7 +222,7 @@ test('public Inbox work and maintenance use separate rate-limited queues', () =>
   for (const type of ['fold', 'readBatch', 'notificationDeliver', 'replyRound', 'heldReply'])
     assert.equal(inboxTaskQueue(type), 'inboxWork', type);
   for (const type of ['bootstrap', 'reconcile', 'inboxRecovery', 'notificationSweep', 'assistantConsentPrune',
-    'invitationAuthoritySweep', 'conversationMemberRemoval'])
+    'invitationAuthoritySweep', 'friendOfferExpiry', 'visualizationSweep', 'conversationMemberRemoval'])
     assert.equal(inboxTaskQueue(type), 'inboxMaintenance', type);
   assert.ok(inboxStageFunctions.every(name => functions[name]?.__endpoint));
   assert.equal(functions.pruneTeamUploads.__endpoint.scheduleTrigger.schedule, 'every 5 minutes');
@@ -329,25 +341,85 @@ test('cutover requires all notification authority triggers with the same cutoff'
   /onInboxAssistantConsent has a mismatched NOTIFICATIONS_START_AT/u);
 });
 
+test('bootstrap merges live creates and only caches confirmed jobs for a bounded time and account count', async () => {
+  let now = 1_000, failure;
+  const creates = [];
+  const collection = prefix => ({ doc(id) {
+    const path = prefix + '/' + id;
+    return { path, collection: name => collection(path + '/' + name), async create() {
+      creates.push(path);
+      if (failure) throw failure;
+    } };
+  } });
+  const jobs = new InboxJobs({ db: { collection }, clock: () => now });
+  await Promise.all([jobs.bootstrap('a'), jobs.bootstrap('a'), jobs.bootstrap('b')]);
+  await jobs.bootstrap('a');
+  assert.equal(creates.length, 2);
+  now += 60_000;
+  failure = { code: 6 };
+  await jobs.bootstrap('a');
+  await jobs.bootstrap('a');
+  assert.equal(creates.length, 3);
+  failure = new Error('offline');
+  await Promise.all([jobs.bootstrap('b'), jobs.bootstrap('b')].map(p => assert.rejects(p, /offline/)));
+  assert.equal(creates.length, 4);
+  failure = { code: 'already-exists' };
+  await jobs.bootstrap('b');
+  await jobs.bootstrap('b');
+  assert.equal(creates.length, 5);
+  failure = null;
+  for (let i = 0; i < 1024; i++) await jobs.bootstrap('other-' + i);
+  await jobs.bootstrap('a');
+  assert.equal(creates.length, 1030);
+  assert.equal(creates.at(-1), creates[0]);
+});
+
+test('pending expiry counts only the successful attempt and reads each page once inside the transaction', async () => {
+  const account = { collection: () => ({ doc: id => ({ path: 'badge/' + id }) }) };
+  const notices = [1, 2].map(actionUntil => ({
+    id: String(actionUntil), ref: { parent: { parent: account } },
+    data: () => ({ notificationVersion, actionUntil, key: 'team', seenAt: null, result: 'pending' })
+  }));
+  const query = { where: () => query, orderBy: () => query, limit: () => query, select: () => query };
+  const updates = [];
+  let reads = 0;
+  const db = {
+    collectionGroup: () => query,
+    async runTransaction(callback) {
+      const run = docs => callback({
+        async get(q) { assert.equal(q, query); reads++; return { docs, size: docs.length, empty: !docs.length }; },
+        update(ref, patch) { updates.push(patch); }, set() {}
+      });
+      await run(notices);
+      updates.length = 0;
+      return run(notices.slice(1));
+    }
+  };
+  assert.deepEqual(await expirePendingNotifications(db, 3), { scanned: 1, processed: 1, oldestAt: 2 });
+  assert.equal(reads, 2);
+  assert.deepEqual(updates, [{ seenAt: 3, result: 'unavailable' }]);
+});
+
 test('notification expiry queues an immediate continuation when it reaches its page budget', async () => {
   const account = { collection: () => ({ doc: id => ({ path: 'badge/' + id }) }) };
   const expired = new Map(Array.from({ length: 4001 }, (_, i) => [i, {
     id: String(i), ref: { i, parent: { parent: account } },
     data: () => ({ notificationVersion, retainUntil: i + 1, key: 'test-channel', seenAt: null })
   }]));
-  let pageSize;
+  let pageSize, reads = 0;
   const query = {
-    where: () => query, orderBy: () => query,
+    where: () => query, orderBy: () => query, select: () => query,
     limit: size => { pageSize = size; return query; },
-    get: async () => {
-      const docs = Array.from(expired.values()).slice(0, pageSize);
-      return { docs, empty: !docs.length, size: docs.length };
-    }
   };
   const db = {
     collectionGroup: () => query,
     runTransaction: async callback => callback({
-      getAll: async (...refs) => refs.map(({ i }) => expired.get(i)),
+      get: async q => {
+        assert.equal(q, query);
+        reads++;
+        const docs = Array.from(expired.values()).slice(0, pageSize);
+        return { docs, empty: !docs.length, size: docs.length };
+      },
       delete: ({ i }) => expired.delete(i),
       set: () => {}
     })
@@ -365,5 +437,6 @@ test('notification expiry queues an immediate continuation when it reaches its p
   assert.equal(queued[0].payload.cutoff, first.cutoff);
   assert.equal((await jobs.notificationSweep(queued[0].payload)).processed, 1);
   assert.equal(expired.size, 0);
+  assert.equal(reads, 21);
   assert.equal(queued.length, 1);
 });

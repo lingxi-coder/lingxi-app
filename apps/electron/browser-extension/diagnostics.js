@@ -6,6 +6,63 @@ const MAX_ENTRIES = 256;
 const MAX_LINE = 1024;
 const MAX_OUTPUT = 24_000;
 
+// tabData is unique to one debugger attachment. Direct CDP and diagnostics may
+// both own a domain. Queue their changes so a late disable cannot win a race.
+const attachments = new WeakMap();
+function domains(tabData) {
+  if (!attachments.has(tabData)) attachments.set(tabData, {
+    direct:new Set(), observing:new Map(), pending:Promise.resolve(), document:0,
+  });
+  return attachments.get(tabData);
+}
+function enqueue(owner, operation) {
+  const next = owner.pending.then(operation);
+  owner.pending = next.catch(() => undefined);
+  return next;
+}
+async function release(owner, domain, state) {
+  if (owner.observing.get(domain) !== state || !state) return;
+  owner.observing.delete(domain);
+  if (!owner.direct.has(domain)) {
+    if (domain === 'Runtime') delete owner.context;
+    try { await owner.send(domain + '.disable'); } catch { /* Detached or already disabled. */ }
+  }
+}
+export function clearDiagnostics(tabData, sameDocument = false) {
+  if (!tabData) return;
+  const owner = domains(tabData);
+  owner.document++;
+  if (!sameDocument || !owner.direct.has('Runtime')) delete owner.context;
+  const state = tabData.diagnostics;
+  delete tabData.diagnostics;
+  return enqueue(owner, async () => {
+    await release(owner, 'Runtime', state);
+    await release(owner, 'Network', state);
+  });
+}
+export function directCommand(tabData, send, method, params) {
+  if (!/^(Runtime|Network)\.(enable|disable)$/.test(method)) return send(method, params);
+  const owner = domains(tabData);
+  const [domain, action] = method.split('.');
+  return enqueue(owner, async () => {
+    if (action === 'disable' && owner.observing.has(domain)) {
+      owner.direct.delete(domain);
+      return {};
+    }
+    if (method === 'Runtime.enable') {
+      const { frameTree } = await send('Page.getFrameTree');
+      owner.frameId = frameTree.frame.id;
+    }
+    const result = await send(method, params);
+    if (action === 'enable') owner.direct.add(domain);
+    else {
+      owner.direct.delete(domain);
+      if (domain === 'Runtime') delete owner.context;
+    }
+    return result;
+  });
+}
+
 function append(entries, entry) {
   if (entries.length === MAX_ENTRIES) entries.shift();
   entries.push(entry);
@@ -41,11 +98,20 @@ function networkEntry(state, params) {
 }
 
 export function diagnosticEvent(source, method, params, tabData) {
+  if (!tabData || source.sessionId !== undefined) return;
+  const owner = attachments.get(tabData);
+  if (owner && method === 'Runtime.executionContextCreated' && params.context.auxData?.isDefault &&
+      params.context.auxData.frameId === (tabData.diagnostics?.frameId ?? owner.frameId)) {
+    const { id, origin, auxData } = params.context;
+    owner.context = { id, origin, frameId:auxData.frameId };
+  }
+  if (owner && (method === 'Runtime.executionContextsCleared' ||
+      (method === 'Runtime.executionContextDestroyed' && params.executionContextId === owner.context?.id))) delete owner.context;
   const state = tabData?.diagnostics;
-  if (!state || source.sessionId !== undefined || state.tabId !== source.tabId) return;
+  if (!state || state.tabId !== source.tabId) return;
   if ((method === 'Page.frameNavigated' && !params.frame.parentId) ||
       (['Page.navigatedWithinDocument', 'Page.frameDetached'].includes(method) && params.frameId === state.frameId)) {
-    delete tabData.diagnostics;
+    void clearDiagnostics(tabData, method === 'Page.navigatedWithinDocument');
     return;
   }
   if (method === 'Network.requestWillBeSent' && state.network) networkEntry(state, params);
@@ -57,6 +123,7 @@ export function diagnosticEvent(source, method, params, tabData) {
   }
   if (method === 'Runtime.executionContextsCleared') {
     delete state.contextId;
+    if (owner && state.console) void enqueue(owner, () => release(owner, 'Runtime', state));
     delete state.console;
   }
   if (method === 'Runtime.executionContextDestroyed' && params.executionContextId === state.contextId) {
@@ -98,7 +165,7 @@ function render(entries, limit, format) {
 
 export async function diagnosticAction(input, tabData, sendCommand, verify) {
   if (input.policy?.fullCdp !== true) {
-    delete tabData.diagnostics;
+    await clearDiagnostics(tabData);
     throw new Error('Full CDP access is disabled in Browser settings');
   }
   const { action, tabId, expectedOrigin, policy, limit = 100 } = input;
@@ -118,32 +185,44 @@ export async function diagnosticAction(input, tabData, sendCommand, verify) {
       [input.clear, input.onlyErrors].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new Error('Invalid diagnostic options');
   const matches = consoleFilter(input.pattern);
   if (input.urlPattern !== undefined && (typeof input.urlPattern !== 'string' || input.urlPattern.length > MAX_LINE)) throw new Error('Invalid URL pattern');
+  const owner = domains(tabData);
+  const generation = owner.document;
   await verify();
   const { frameTree:{ frame } } = await sendCommand('Page.getFrameTree');
+  if (generation !== owner.document) throw new Error('The browser document changed during observation');
   if (!frame.id || !frame.loaderId || originOf(frame.url) !== expectedOrigin) {
-    delete tabData.diagnostics;
+    await clearDiagnostics(tabData);
     throw new Error('The approved browser document changed');
   }
   let state = tabData.diagnostics;
   if (!state || state.origin !== expectedOrigin || state.frameId !== frame.id || state.loaderId !== frame.loaderId ||
       state.policy.revision !== policy.revision || state.tabId !== tabId || state.sessionId !== input.sessionId) {
+    if (state) void clearDiagnostics(tabData);
     state = { tabId, sessionId:input.sessionId, origin:expectedOrigin, policy, frameId:frame.id, loaderId:frame.loaderId };
     tabData.diagnostics = state;
   }
   const channel = isConsole ? 'console' : 'network';
   if (!state[channel]) {
-    if (isConsole) {
-      // Force a new context list after navigation. Ignore historical events
-      // replayed during Runtime.enable until the subscription is ready.
-      await sendCommand('Runtime.disable');
+    const domain = isConsole ? 'Runtime' : 'Network';
+    await enqueue(owner, async () => {
       if (state !== tabData.diagnostics) throw new Error('The browser document changed during observation');
-      await sendCommand('Runtime.enable');
-    } else {
-      await sendCommand('Network.enable', { maxPostDataSize:0 });
-    }
-    await verify();
-    if (state !== tabData.diagnostics) throw new Error('The browser document changed during observation');
-    state[channel] = [];
+      if (state[channel]) return;
+      owner.send = sendCommand;
+      owner.observing.set(domain, state);
+      try {
+        // Ignore historical events replayed during enable until verification succeeds.
+        if (!owner.direct.has(domain)) await sendCommand(domain + '.enable', isConsole ? undefined : { maxPostDataSize:0 });
+        else if (isConsole && owner.context?.frameId === state.frameId && owner.context.origin === state.origin) {
+          state.contextId = owner.context.id;
+        }
+        await verify();
+        if (state !== tabData.diagnostics) throw new Error('The browser document changed during observation');
+        state[channel] = [];
+      } catch (error) {
+        await release(owner, domain, state);
+        throw error;
+      }
+    });
     return { text:`Started observing ${channel} activity in tab ${tabId}. Call ${action} again after the page activity to read it.` };
   }
   const text = render(state[channel], limit, entry => {

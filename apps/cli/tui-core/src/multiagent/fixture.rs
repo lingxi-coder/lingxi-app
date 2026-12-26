@@ -43,6 +43,8 @@ mod tests {
         vec![MultiAgentEvent::TasksRefreshed(
             (0..n)
                 .map(|i| TaskRow {
+                    is_monitor: false,
+                    is_parked: false,
                     unread: false,
                     model: None,
                     effort: None,

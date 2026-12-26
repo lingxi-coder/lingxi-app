@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTeamsText } from './i18n';
-import { TeamCall, type CallView } from './team-call';
+import type { TeamCall, CallView } from './team-call';
 import type { TeamsApi, VoiceAdmission } from './index';
+
+let callModule: Promise<typeof import('./team-call')> | undefined;
+function loadTeamCall() {
+  return callModule ??= import('./team-call').catch(error => {
+    callModule = undefined;
+    throw error;
+  });
+}
 
 export function TeamCallButton({
   api,
@@ -17,10 +25,13 @@ export function TeamCallButton({
   const t = useTeamsText(locale);
   const dialog = useRef<HTMLDialogElement>(null);
   const call = useRef<TeamCall>();
+  const joining = useRef<symbol>();
   const [state, setState] = useState<CallView>();
   const [available, setAvailable] = useState(false);
   useEffect(() => {
     let active = true;
+    setAvailable(false);
+    setState(undefined);
     void api
       .teamVoice?.({ action: 'capabilities' })
       .then((value) => {
@@ -28,18 +39,48 @@ export function TeamCallButton({
       })
       .catch(() => {});
     const hidden = () => {
-      if (document.hidden) call.current?.stop();
+      if (!document.hidden) return;
+      if (joining.current) {
+        joining.current = undefined;
+        setState({ phase: 'ended' });
+      }
+      call.current?.stop();
     };
     document.addEventListener('visibilitychange', hidden);
     return () => {
       active = false;
+      joining.current = undefined;
       document.removeEventListener('visibilitychange', hidden);
       call.current?.stop();
+      call.current = undefined;
     };
   }, [api]);
   if (!available) return null;
+  async function join() {
+    if (!api.teamVoice || call.current || joining.current || document.hidden) return;
+    const attempt = joining.current = Symbol();
+    setState({ phase: 'connecting' });
+    try {
+      const { TeamCall } = await loadTeamCall();
+      if (joining.current !== attempt) return;
+      if (document.hidden) {
+        setState({ phase: 'ended' });
+        return;
+      }
+      const client = new TeamCall((next) => {
+        if (call.current === client) setState(next);
+      }, api.roomSocket);
+      call.current = client;
+      void client.start(() => api.teamVoice!({ action: 'joinRoom', ...scope }));
+    } catch {
+      if (joining.current === attempt) setState({ phase: 'ended', denied: true });
+    } finally {
+      if (joining.current === attempt) joining.current = undefined;
+    }
+  }
   function leave() {
-    if (!state || state.phase === 'ended') {
+    if (joining.current || !state || state.phase === 'ended') {
+      joining.current = undefined;
       dialog.current?.close();
       call.current = undefined;
       setState(undefined);
@@ -153,19 +194,7 @@ export function TeamCallButton({
           {state?.phase === 'take' && (
             <button onClick={() => call.current?.control({ action: 'take' })}>{t('teams_speech_take')}</button>
           )}
-          {!state && (
-            <button
-              onClick={() => {
-                const client = new TeamCall((next) => {
-                  if (call.current === client) setState(next);
-                }, api.roomSocket);
-                call.current = client;
-                void client.start(() => api.teamVoice!({ action: 'joinRoom', ...scope }));
-              }}
-            >
-              {t('teams_room_join')}
-            </button>
-          )}
+          {!state && <button onClick={join}>{t('teams_room_join')}</button>}
           {live && (
             <button onClick={() => call.current?.mute(state?.phase !== 'muted')}>
               {t(state?.phase === 'muted' ? 'teams_speech_unmute' : 'teams_speech_mute')}

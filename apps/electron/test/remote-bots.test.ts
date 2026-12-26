@@ -308,6 +308,30 @@ test('bots.watch answers with the list, then sends the full list when a status c
   assert.equal((await w.nextBots())[0]!.status, 'idle');
 });
 
+test('changes during a slow Bot publication schedule a single trailing scan', async t => {
+  const w = world(t);
+  const bot = w.bot('Slow', { remote: true });
+  await w.call('bots.watch', {});
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  w.service.lastActivityAt = async () => { calls++; await gate.promise; return calls; };
+  const change = () => { w.fx.policy.notifySessionsChanged(); w.fx.clock.advance(LIST_DEBOUNCE_MS); };
+  change();
+  await until(() => calls === 1, 'first scan');
+  for (let i = 0; i < 5; i++) change();
+  await flush();
+  assert.equal(calls, 1);
+  gate.resolve();
+  await until(() => w.aware.channel.of('bots.changed').length === 1, 'first result');
+  await flush();
+  w.fx.clock.advance(LIST_DEBOUNCE_MS);
+  await until(() => calls === 2, 'trailing scan');
+  await flush();
+  assert.equal(w.aware.channel.of('bots.changed').at(-1)?.bots[0]?.bot_id, bot);
+  w.fx.clock.advance(LIST_DEBOUNCE_MS);
+  assert.equal(calls, 2);
+});
+
 test('chats of ordinary sessions never move the Bots, and a viewer that did not ask to watch is sent nothing', async (t) => {
   const w = world(t, { ordinary: true });
   const bot = w.bot('Scribe', { remote: true });

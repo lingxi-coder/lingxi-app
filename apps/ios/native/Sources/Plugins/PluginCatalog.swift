@@ -29,6 +29,7 @@ struct PluginCatalog: Equatable {
         let enabledJSON = nonBlank(root["enabled_json"]) ?? "{}"
         let enabled = (try? JSONSerialization.jsonObject(with: Data(enabledJSON.utf8))) as? [String: Any] ?? [:]
         let revisions = root["revisions"] as? [String: Any] ?? [:]
+        var installedIDs = Set<String>(), availableIDs = Set<String>()
         return PluginCatalog(
             installed: objects(root["installed"]).map { row in
                 let name = row["name"] as? String ?? ""
@@ -41,9 +42,10 @@ struct PluginCatalog: Equatable {
                     defaultEnabled: row["default_enabled"] as? Bool ?? true,
                     description: row["description"] as? String ?? "",
                     dependencies: (row["dependencies"] as? [Any] ?? []).compactMap { $0 as? String },
-                    configSchemaJSON: nonBlank(row["config_schema_json"]) ?? "null"
+                    configSchemaJSON: nonBlank(row["config_schema_json"]) ?? "null",
+                    builtin: row["source"] as? String == "builtin"
                 )
-            }.filter { !$0.id.trimmingCharacters(in: .whitespaces).isEmpty },
+            }.filter { !$0.id.trimmingCharacters(in: .whitespaces).isEmpty && installedIDs.insert($0.id).inserted },
             available: objects(root["available"]).map { row in
                 AvailablePlugin(
                     id: row["id"] as? String ?? "",
@@ -54,7 +56,7 @@ struct PluginCatalog: Equatable {
                     installed: row["installed"] as? Bool ?? false,
                     upgradeAvailable: row["upgrade_available"] as? Bool ?? false
                 )
-            }.filter { !$0.id.trimmingCharacters(in: .whitespaces).isEmpty },
+            }.filter { !$0.id.trimmingCharacters(in: .whitespaces).isEmpty && availableIDs.insert($0.id).inserted },
             marketplaces: objects(root["marketplaces"]).map { row in
                 PluginMarketplace(
                     name: row["name"] as? String ?? "",
@@ -86,6 +88,7 @@ struct InstalledPlugin: Equatable, Identifiable {
     let description: String
     let dependencies: [String]
     let configSchemaJSON: String
+    var builtin = false
 
     /// The marketplace the plugin was installed from, from its `name@marketplace` id.
     var marketplace: String? {

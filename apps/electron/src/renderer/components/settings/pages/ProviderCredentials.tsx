@@ -1,3 +1,4 @@
+import { providerAccountPoll } from './providerAccountPoll';
 import { logicalProviderId, providerAccountSummary, type ProviderAccountSnapshot } from '../../../../shared/providerAccounts';
 import { ProviderAccounts } from './ProviderAccounts';
 import { ProviderBrandIcon } from './ProviderBrandIcon';
@@ -15,15 +16,18 @@ import type { PageContentProps } from '../SettingsScreen';
 import { PROVIDERS, providerById, providersFromCatalog } from '../../../../shared/providers';
 import { modelCapabilitySummary, modelReference, selectedModelIdsForPickerSettings, waitForModelSelection } from '../../../bridge/modelCatalog';
 
-export function initialProviderSelection(initialProviderId?: string): string {
-  return providerById(logicalProviderId(initialProviderId ?? ''))?.id ?? 'anthropic';
+export function initialProviderSelection(initialProviderId?: string, catalog: readonly { id: string }[] = []): string {
+  const id = logicalProviderId(initialProviderId ?? '');
+  return catalog.find(provider => provider.id === id)?.id ?? providerById(id)?.id ?? 'anthropic';
 }
 
 export function ProviderCredentials({ bridge, onLayerLockChange, initialProviderId, pendingModelReference: requestedModelReference, onClose }: PageContentProps) {
   useI18n();
   const t = useT();
   const snapshot = bridge.bootstrap;
-  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(() => initialProviderId ? initialProviderSelection(initialProviderId) : null);
+  const catalogProviders = providersFromCatalog(bridge.desktop.providerModelCatalog ?? []);
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(() =>
+    initialProviderId ? initialProviderSelection(initialProviderId, catalogProviders) : null);
   const [pendingModelReference, setPendingModelReference] = useState(requestedModelReference);
   const [applyError, setApplyError] = useState<string>();
   const [settingsRetryError, setSettingsRetryError] = useState<string>();
@@ -52,35 +56,28 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
   const [accountSnapshot, setAccountSnapshot] = useState<ProviderAccountSnapshot | undefined>(snapshot?.providerAccountSnapshot);
   const [accountStatusError, setAccountStatusError] = useState(false);
   const [refreshingAccounts, setRefreshingAccounts] = useState(false);
-  const accountRefresh = useRef(0);
+  const poll = useRef<ReturnType<typeof providerAccountPoll>>();
   useEffect(() => {
     setAccountSnapshot(snapshot?.providerAccountSnapshot);
   }, [snapshot?.providerAccountSnapshot]);
-  const refreshAccounts = async () => {
-    const generation = ++accountRefresh.current;
-    setRefreshingAccounts(true);
-    try {
-      if (!bridge.providerAccounts) throw new Error('Account status unavailable');
-      const next = await bridge.providerAccounts.snapshot();
-      if (accountRefresh.current === generation) { setAccountSnapshot(next); setAccountStatusError(false); }
-    } catch {
-      if (accountRefresh.current === generation) setAccountStatusError(true);
-    } finally {
-      if (accountRefresh.current === generation) setRefreshingAccounts(false);
-    }
-  };
   useEffect(() => {
     if (selectedProviderId !== null) return;
-    void refreshAccounts();
-    const timer = setInterval(() => { void refreshAccounts(); }, 15_000);
-    return () => { ++accountRefresh.current; clearInterval(timer); };
+    const reader = providerAccountPoll(async () => {
+      if (!bridge.providerAccounts) throw new Error('Account status unavailable');
+      return bridge.providerAccounts.snapshot();
+    }, next => {
+      setAccountSnapshot(next);
+      setAccountStatusError(false);
+    }, () => setAccountStatusError(true), setRefreshingAccounts);
+    poll.current = reader;
+    reader.refresh();
+    return () => { reader.dispose(); poll.current = undefined; };
   }, [selectedProviderId, bridge.providerAccounts]);
   const currentModel = useRef(bridge.desktop.currentModel);
   currentModel.current = bridge.desktop.currentModel;
   const abort = useRef<AbortController>();
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => { void bridge.refreshModelPicker().catch(() => undefined); }, [bridge.refreshModelPicker]);
-  const catalogProviders = providersFromCatalog(bridge.desktop.providerModelCatalog ?? []);
   // Presets make credential management reachable without an engine. They do
   // not assert that any account or model is available for inference.
   const usingPresets = catalogProviders.length === 0;
@@ -143,7 +140,7 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
       </label>
       <button type="button" className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} aria-disabled={refreshingAccounts} onClick={() => {
         if (refreshingAccounts) return;
-        void refreshAccounts();
+        poll.current?.refresh();
         void bridge.refreshModelPicker('manual').catch(() => undefined);
       }}>
         {refreshingAccounts ? <span className="pa-spinner" /> : <Icon name="refresh" />}
@@ -181,7 +178,14 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
       <Icon name="search" size={20} />
       <p>{tr('provider_accounts_no_matches')}</p>
     </div>}
-    <CloudProviders onPulled={async () => { await bridge.reloadProviderSettings?.().catch(() => undefined); await refreshAccounts(); await bridge.refreshModelPicker('manual').catch(() => undefined); }} />
+    <CloudProviders onPullStart={() => {
+      const reader = poll.current;
+      reader?.pause();
+      return () => reader?.resume(true);
+    }} onPulled={async () => {
+      await bridge.reloadProviderSettings?.().catch(() => undefined);
+      await bridge.refreshModelPicker('manual').catch(() => undefined);
+    }} />
   </div>;
   return <div className="provider-settings-content" style={theme}>
     <button ref={backButton} type="button" className="settings-provider-back" data-testid="provider-list-back" disabled={applying} onClick={() => setSelectedProviderId(null)}>

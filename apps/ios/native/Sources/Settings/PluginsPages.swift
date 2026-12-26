@@ -21,8 +21,6 @@ private struct PluginOperationError: LocalizedError {
 }
 
 extension DesktopSettingsRepository {
-    var pluginCatalog: PluginCatalog { PluginCatalog.parse(catalogs["plugin"]) }
-
     /// Asks for the plugin catalog and waits (up to 30 s) for it to arrive, changed or not.
     func reloadPluginCatalog() async {
         let before = catalogArrivals["plugin"]
@@ -241,15 +239,17 @@ struct PluginsPage: View {
         }
         .task(id: repository.catalogs["plugin"]) {
             let catalog = catalog
-            vendors = await Task.detached {
+            let loaded = await Task.detached {
                 var vendors: [String: String] = [:]
+                var lookup = PluginDetailsReader.VendorLookup()
                 for plugin in catalog.installed {
-                    vendors[plugin.id] = PluginDetailsReader.vendor(
+                    vendors[plugin.id] = lookup.vendor(
                         pluginDir: URL(filePath: plugin.path), marketplaceDir: marketplaceDir(catalog, plugin)
                     )
                 }
                 return vendors
             }.value
+            if !Task.isCancelled { vendors = loaded }
         }
         .pluginConfirmation($confirmation)
         .alert(String(localized: "plugins_marketplace_add"), isPresented: $addingMarketplace) {

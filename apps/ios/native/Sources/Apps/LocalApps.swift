@@ -6,16 +6,33 @@ actor LocalAppServiceClient {
     private struct TargetCompatibility: Decodable, Sendable { let compatible: Bool }
     private var handle: MobileLocalAppServiceHandle?
     private var linuxAttached = false
-    func request<T: Decodable & Sendable>(_ fields: [String: LocalAppJSON], as type: T.Type = T.self,
-                                          purpose: LocalAppRequestPurpose = .ordinary) async throws -> T {
-        try LocalAppDevelopmentAdmission.requireServiceRequest(fields, purpose: purpose)
+    struct Summary: Decodable, Sendable {
+        let record: UnifiedAppRecord
+        let current: UnifiedAppRun?
+        let latest: UnifiedAppRun?
+    }
+
+    func summaries() async throws -> [Summary] {
+        let service = try await preparedService()
+        let response = await iosLocalAppSummaries(service: service)
+        return try JSONDecoder().decode(LocalAppServiceEnvelope<[Summary]>.self, from: Data(response.utf8)).result()
+    }
+
+    private func preparedService() async throws -> MobileLocalAppServiceHandle {
         if handle == nil {
             let service = try buildIosLocalAppService(configHome: MobileUserStorage.directories().configHome, runtime: nil)
             let target = await MainActor.run { UnifiedAppMarket.targets.last! }
             let _: LocalAppJSON = try await send(service, ["op": .string("configureTarget"), "target": try .encode(target)])
-            handle = service
+            if handle == nil { handle = service }
         }
-        guard var service = handle else { throw LocalAppServiceFailure("SERVICE_UNAVAILABLE", "Local apps are unavailable.") }
+        guard let handle else { throw LocalAppServiceFailure("SERVICE_UNAVAILABLE", "Local apps are unavailable.") }
+        return handle
+    }
+
+    func request<T: Decodable & Sendable>(_ fields: [String: LocalAppJSON], as type: T.Type = T.self,
+                                          purpose: LocalAppRequestPurpose = .ordinary) async throws -> T {
+        try LocalAppDevelopmentAdmission.requireServiceRequest(fields, purpose: purpose)
+        var service = try await preparedService()
         if !linuxAttached, ["start", "resume", "restart", "repair"].contains(fields["op"]?.text ?? ""), let id = fields["appId"]?.text {
             let record: UnifiedAppRecord = try await send(service, ["op": .string("get"), "appId": .string(id)])
             let revision = fields["revision"] ?? .number(Double(record.currentRevision))
@@ -192,6 +209,25 @@ final class LocalAppAgentHandoffPreparations {
         states.removeValue(forKey: key)
         return true
     }
+}
+
+/// Match the app summary's serving-run preference and newest-history fallback
+/// without refreshing other apps or reading releases and directory layouts.
+@MainActor
+func localAppLogText(
+    current: () async throws -> UnifiedAppRun?,
+    history: () async throws -> [UnifiedAppRun],
+    read: (String) async throws -> String
+) async throws -> String {
+    let selected: UnifiedAppRun?
+    if let serving = try await current() {
+        selected = serving
+    } else {
+        selected = try await history().max { $0.startedAtMs < $1.startedAtMs }
+    }
+    guard let selected else { return "" }
+    try Task.checkCancellation()
+    return try await read(selected.runId)
 }
 
 @MainActor
@@ -404,16 +440,17 @@ final class UnifiedLocalApps {
         do {
             let previousRuns = runs
             let previousAppIDs = Set(records.map(\.appId))
-            let rows: [UnifiedAppRecord] = try await client.request(["op": .string("list")])
-            records = rows.filter { !$0.removed }.sorted { $0.updatedAtMs > $1.updatedAtMs }
+            let summaries = try await client.summaries().sorted { $0.record.updatedAtMs > $1.record.updatedAtMs }
+            try Task.checkCancellation()
+            records = summaries.map(\.record)
             let currentAppIDs = Set(records.map(\.appId))
             for removedAppID in previousAppIDs.subtracting(currentAppIDs) {
                 await cancelAgentApp(removedAppID)
             }
-            runs = runs.filter { key, _ in records.contains(where: { $0.appId == key }) }
-            for record in records {
-                let status: LocalAppRuntimeStatus = try await client.request(["op": .string("status"), "appId": .string(record.appId)])
-                if let current = status.run {
+            runs = runs.filter { key, _ in currentAppIDs.contains(key) }
+            for summary in summaries {
+                let record = summary.record
+                if let current = summary.current {
                     if current.phase == "running" {
                         await agentBackground.cancelOutdated(
                             appID: record.appId,
@@ -431,8 +468,7 @@ final class UnifiedLocalApps {
                     runs[record.appId] = current
                 }
                 else {
-                    let history: [UnifiedAppRun] = try await client.request(["op": .string("runs"), "appId": .string(record.appId)])
-                    runs[record.appId] = history.max(by: { $0.startedAtMs < $1.startedAtMs })
+                    runs[record.appId] = summary.latest
                     if previousRuns[record.appId]?.phase == "running" {
                         await cancelAgentApp(record.appId)
                     }
@@ -481,6 +517,16 @@ final class UnifiedLocalApps {
     }
     func grant(_ id: String, digest: String) async throws {
         try await action("grant", id: id, extra: ["digest": .string(digest)])
+    }
+    func latestLogText(_ id: String) async throws -> String {
+        try await localAppLogText(current: {
+            let status: LocalAppRuntimeStatus = try await client.request(["op": .string("status"), "appId": .string(id)])
+            return status.run
+        }, history: {
+            try await client.request(["op": .string("runs"), "appId": .string(id)])
+        }, read: { runID in
+            try await logs(id, runID: runID)
+        })
     }
     func logs(_ id: String, runID: String) async throws -> String {
         let value: LocalAppJSON = try await client.request(["op": .string("logs"), "appId": .string(id), "runId": .string(runID)])

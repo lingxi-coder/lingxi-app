@@ -8,6 +8,24 @@ import UIKit
 enum TeamVisualizationTransfer {
     nonisolated static let maximumBytes = 50 * 1024 * 1024
     nonisolated static let partBytes = 2 * 1024 * 1024
+    nonisolated static let partType = "application/octet-stream"
+
+    nonisolated static func acceptsBinary(_ header: String?) -> Bool {
+        header?.split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces).lowercased() == partType } == true
+    }
+
+    nonisolated static func partLocator(_ packet: [String: Any], teamID: String, generation: Int, conversation: String) throws -> String {
+        var locator = packet
+        locator["data"] = nil
+        locator["teamId"] = teamID
+        locator["generation"] = generation
+        locator["conversationId"] = conversation
+        let header = try JSONSerialization.data(withJSONObject: locator, options: .withoutEscapingSlashes)
+        guard header.count <= 1024, let value = String(data: header, encoding: .ascii) else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return value
+    }
     static let editableChars = 128 * 1024
     nonisolated private static let concurrentParts = 2
     nonisolated static let bridgeBytes = 256 * 1024
@@ -289,29 +307,39 @@ enum TeamVisualizationTransfer {
               missing.allSatisfy(transfer.parts.indices.contains) else {
             throw TeamMessageFailure(code: "INVALID_DATA")
         }
+        let binary = plan["binaryParts"] as? Bool == true
         try await withThrowingTaskGroup(of: Void.self) { group in
             for (position, index) in missing.enumerated() {
                 if position >= concurrentParts { try await group.next() }
                 try Task.checkCancellation()
                 group.addTask {
-                    let encoded = try await encode(transfer.payload, index: index)
-                    try await putPart(index, encoded, message, version, request)
+                    if binary {
+                        let start = index * partBytes
+                        let bytes = transfer.payload.subdata(in: start..<min(start + partBytes, transfer.payload.count))
+                        try await putPart(index, bytes, message, version, request)
+                    } else {
+                        let encoded = try await encode(transfer.payload, index: index)
+                        try await putPart(index, encoded, message, version, request)
+                    }
                 }
             }
             while try await group.next() != nil {}
         }
     }
 
-    private static func putPart(_ index: Int, _ data: String, _ message: String, _ version: String, _ request: Request) async throws {
+    private static func putPart<T: Sendable>(_ index: Int, _ data: T, _ message: String, _ version: String, _ request: Request) async throws {
         try Task.checkCancellation()
         _ = try await request(["action": "putPart", "message": message, "version": version, "index": index, "data": data])
     }
 
-    private static func encodedPart(_ index: Int, request: Request) async throws -> String {
+    private enum Part: Sendable { case bytes(Data), encoded(String) }
+
+    private static func readPart(_ index: Int, request: Request) async throws -> Part {
         try Task.checkCancellation()
         let response = try await request(["action": "readPart", "index": index])
+        if let bytes = response["data"] as? Data { return .bytes(bytes) }
         guard let encoded = response["data"] as? String else { throw TeamMessageFailure(code: "INVALID_DATA") }
-        return encoded
+        return .encoded(encoded)
     }
 
     static func transientNetworkFailure(_ error: Error) -> Bool {
@@ -411,10 +439,18 @@ enum TeamVisualizationTransfer {
                 try Task.checkCancellation()
                 let offset = index * partBytes, size = min(partBytes, total - offset)
                 group.addTask {
-                    let encoded = try await encodedPart(index, request: request)
+                    let part = try await readPart(index, request: request)
                     try Task.checkCancellation()
-                    guard encoded.utf8.count == (size + 2) / 3 * 4,
-                          let bytes = Data(base64Encoded: encoded), bytes.count == size, digest(bytes) == expected else {
+                    let bytes: Data
+                    switch part {
+                    case .bytes(let data): bytes = data
+                    case .encoded(let encoded):
+                        guard encoded.utf8.count == (size + 2) / 3 * 4, let data = Data(base64Encoded: encoded) else {
+                            throw TeamMessageFailure(code: "INVALID_DATA")
+                        }
+                        bytes = data
+                    }
+                    guard bytes.count == size, digest(bytes) == expected else {
                         throw TeamMessageFailure(code: "INVALID_DATA")
                     }
                     return (offset, bytes)

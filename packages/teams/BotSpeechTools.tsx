@@ -18,6 +18,7 @@ export interface SpeechToolsProps<T> {
   name: string;
   room?: number;
   call?: T;
+  playbackWarning?(call: T): string | undefined;
   raw?: LiveWire;
   insert(text: string): void;
 }
@@ -37,7 +38,7 @@ export function BotSpeechTools<T>(props: SpeechToolsProps<T>) {
   </>;
 }
 
-function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled, name, room, call, insert, record, close }: SpeechToolsProps<T> & { close(): void }) {
+function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled, name, room, call, playbackWarning, insert, record, close }: SpeechToolsProps<T> & { close(): void }) {
   const modal = useRef<HTMLDialogElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const target = useRef(call);
@@ -81,6 +82,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
     void session.start();
   }
   const session = connection.current?.session;
+  const playbackProblem = (call ? playbackWarning?.(call) : undefined) ?? state?.playbackProblem;
   useLayoutEffect(() => {
     const binding = connection.current;
     if (!binding || ['ended','unconfirmed','stopping'].includes(binding.session.snapshot.phase)) return;
@@ -202,7 +204,10 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
   const visiblePhase = rawState?.phase ?? state?.phase;
   const leave = () => {
     if (rawState && rawState.phase!=='ended') { void rawCall.current?.stop(); return; }
-    if (session && state?.phase !== 'ended') { void session.hangup(); return; }
+    if (session && state?.phase !== 'ended') {
+      void session.hangup();
+      if (!session.waitingForPermission) return;
+    }
     // A modal makes the underlying rich-text editor inert. Restore focus
     // before the caller inserts the reviewed text through its normal edit path.
     modal.current?.close();
@@ -252,6 +257,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
     {raw && checked && !destination && !busy && !state && !source && <small>{tr('bots_input_raw_unavailable')}</small>}
     {!rawState && call && !source && !busy && !state && <section>
       <h3>{tr('bots_input_call')}</h3>
+      {playbackProblem && <p role="alert"><bdi>{playbackProblem}</bdi></p>}
       <p>{tr('bots_input_call_hint')}</p>
       <div className="bot-speech-actions">
         <button type="button" className="primary" disabled={disabled || blocked}
@@ -261,7 +267,10 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
     {state && session && <section className="bot-call" data-phase={state.phase}>
       <h3 role="status"><span className="bot-call-indicator" />{tr('bots_input_' + (state.muted && state.phase === 'listening' ? 'muted' : state.phase))}</h3>
       {state.task !== 'idle' && state.phase !== 'ended' && <strong>{tr('bots_input_' + state.task)}</strong>}
-      {state.issue && <p role="alert">{tr('bots_input_' + state.issue)}</p>}
+      {playbackProblem && <p role="alert"><bdi>{playbackProblem}</bdi></p>}
+      {state.issue && !(state.issue === 'playback' && playbackProblem) && <p role="alert">{tr('bots_input_' + state.issue)}</p>}
+      {state.canReplay && state.phase === 'listening' && state.task === 'idle' &&
+        <button type="button" onClick={() => void session.retryPlayback()}>{tr('bots_audio_play')}</button>}
       {state.reply && <p className="bot-call-reply">{state.reply}</p>}
       {state.task === 'approval' && !['ended','stopping','unconfirmed'].includes(state.phase) && <button type="button" onClick={() => {
         session.mute(true);
@@ -288,8 +297,8 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
         <div className="bot-speech-actions">
           <button type="button" disabled={['connecting','stopping','unconfirmed'].includes(state.phase)}
             onClick={() => session.mute(!state.muted)}>{tr(state.muted ? 'bots_input_unmute' : 'bots_input_mute')}</button>
-          <button type="button" className="hangup" disabled={state.phase === 'stopping'}
-            onClick={() => void session.hangup()}>{tr('bots_input_hangup')}</button>
+          <button type="button" className="hangup" disabled={state.phase === 'stopping' && !session.waitingForPermission}
+            onClick={leave}>{tr('bots_input_hangup')}</button>
         </div>
         {['thinking','approval'].includes(state.task) && !['stopping','unconfirmed'].includes(state.phase)
           && <button type="button" onClick={() => {

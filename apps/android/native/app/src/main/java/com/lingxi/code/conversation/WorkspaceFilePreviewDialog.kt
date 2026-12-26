@@ -45,7 +45,7 @@ import java.util.UUID
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun WorkspaceFilePreviewDialog(snapshot: FileSnapshot, entry: WorkspaceFileEntry, onDismiss: () -> Unit) {
     if (entry.kind == "image") {
-        ImagePreviewDialog(ImagePreviewSource.LocalFile(snapshot.file, fileMime(entry.name)), onDismiss, closeTag = "files.preview.close", previewTag = "files.preview")
+        ImagePreviewDialog(ImagePreviewSource.LocalFile(snapshot.file, fileMime(entry.name), snapshot), onDismiss, closeTag = "files.preview.close", previewTag = "files.preview")
         return
     }
     val context = LocalContext.current

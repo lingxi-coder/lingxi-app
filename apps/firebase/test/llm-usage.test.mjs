@@ -3,6 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createLlmHandler } from '../src/llm-api.mjs';
 import { LlmUsageStore } from '../src/llm-usage.mjs';
+import { VaultStore } from '../src/llm-vault.mjs';
 
 test('the reporting routes use the authenticated owner and accept Desktop limits only from a native client', async () => {
   const seen = [];
@@ -41,6 +42,54 @@ test('the reporting routes use the authenticated owner and accept Desktop limits
     }),
     { code: 'INVALID_USAGE' },
   );
+});
+
+test('usage reports project binding fields for both reads, preserving legacy creation time and overlapping accounts', async () => {
+  const records = Array.from({ length: 20 }, (_, index) => ({
+    presetId: 'openai', label: 'Account ' + index, baseUrl: 'https://api.openai.com/v1', protocol: 'openai',
+    revision: 1, generationId: index ? 'id-' + index : null, createdAt: new Date(index + 1),
+    models: Array.from({ length: 100 }, (_, i) => ({ id: 'model-' + i })), sealed: 'synthetic',
+  }));
+  const reads = [];
+  const query = fields => ({
+    orderBy(field) { assert.equal(field, 'createdAt'); return this; },
+    select(...keys) { return query(keys); },
+    get() {
+      const projected = fields ? records.map(row => Object.fromEntries(fields.map(field => [field, row[field]]))) : records;
+      reads.push({ fields, bytes: Buffer.byteLength(JSON.stringify(projected)) });
+      return { docs: projected.map((row, index) => ({ id: 'provider-' + index, data: () => row })) };
+    },
+  });
+  let report;
+  const ref = { set(value) { report = value; }, get() { return { data: () => report }; } };
+  const db = {
+    collection: () => ({ doc: id => db.doc('llmVault/' + id) }),
+    doc: () => ({ collection(name) {
+      if (name === 'providers') return query();
+      if (name === 'usage') return { doc: () => ({ get: () => ({ data: () => undefined }) }) };
+      return { doc: () => ref, get: () => ({ docs: [] }) };
+    } }),
+    runTransaction: fn => fn({ get: target => target.get(), set: (target, value) => target.set(value) }),
+  };
+  const vault = new VaultStore(db), usage = new LlmUsageStore(db, () => 100, async () => ({ state: 'available', days: [] }));
+  const expected = await usage.read('alice', await vault.list('alice'));
+  assert.equal(expected.providers.length, 1);
+  const handler = createLlmHandler({ vault, usage, verifyToken: async () => ({ uid: 'alice' }) });
+  const response = await handler(new Request('https://api.test/llmApi/usage', { headers: { Authorization: 'Bearer demo' } }));
+  assert.deepEqual(await response.json(), expected);
+  const body = { provider: 'openai', managementCredential: 'fixture', expectedBinding: expected.providers[0].binding };
+  await usage.query('alice', body, vault);
+  assert.equal(report.binding, body.expectedBinding);
+  assert.equal(reads.length, 4);
+  for (const read of reads.slice(1)) {
+    assert.ok(read.bytes < reads[0].bytes);
+    assert.deepEqual(read.fields, ['presetId', 'baseUrl', 'protocol', 'desktopType', 'label', 'generationId', 'createdAt', 'revision']);
+  }
+  usage.fetchReport = async () => {
+    records[0].createdAt = new Date(99);
+    return { state: 'available', days: [] };
+  };
+  await assert.rejects(usage.query('alice', body, vault), { code: 'PROVIDER_CHANGED' });
 });
 
 test('custom endpoints and unconfigured providers cannot receive reporting credentials', async () => {

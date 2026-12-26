@@ -1584,11 +1584,14 @@ test('live transcript identity requires both resume proofs and expires on worksp
   const pending = runtime.resumeOwnedSession(path);
   resumeProof(client);
   assert.equal(runtime.ownsLiveTranscript(path), false);
+  assert.equal(runtime.liveHistoryPath, undefined);
   acknowledgement.resolve(undefined);
   await pending;
   assert.equal(runtime.ownsLiveTranscript(path), true);
+  assert.equal(runtime.liveHistoryPath, path);
   assert.equal(runtime.ownsLiveTranscript('/other/selected.jsonl'), false);
   const release = runtime.beginWorkspaceChange();
   release();
   assert.equal(runtime.ownsLiveTranscript(path), false);
+  assert.equal(runtime.liveHistoryPath, undefined);
 });

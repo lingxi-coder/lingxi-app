@@ -3,6 +3,9 @@ import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfigurat
 import { resolveNativeAudioRoute } from '../../shared/nativeAudioRoute.js';
 import type { NativeAudioSnapshot } from '../../shared/nativeAudio.js';
 import { tr } from '../i18n/locale';
+import { audioAccountIssue } from '../../shared/audioAccountIssue';
+import type { ProviderAccountSnapshot } from '../../shared/providerAccounts';
+import { voiceAccountName, voiceSelection, withKnownVoiceQuota } from './voiceAccounts';
 
 export interface AudioFeatureGate {
   visible: boolean;
@@ -10,6 +13,7 @@ export interface AudioFeatureGate {
   canRequestPermission?: boolean;
   reason?: string;
   reasonCode?: string;
+  quotaOperation?: 'recognition' | 'speech' | 'realtime';
 }
 
 /** Start the native operation on a user gesture so its permission wait shares cancellation and ownership. */
@@ -21,6 +25,12 @@ export function canStartAudio(gate: AudioFeatureGate): boolean {
 export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: NativeAudioSnapshot, operation: AudioOperationKindDto): AudioFeatureGate {
   const kind = operation === 'listen' ? 'recognition' : 'speech';
   const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
+  const issue = snapshot.providerIssues?.[kind];
+  const fixedLocalVoice = kind === 'speech' && configuration.speech.voice && configuration.speech.voice.source !== 'provider';
+  if (issue && (preference.source === 'provider' || (preference.source === 'automatic' && !fixedLocalVoice))) {
+    return { visible: true, ready: false, reasonCode: issue, reason: tr(`desktop_flow_cloud_${issue}`),
+      ...(issue === 'quota_exhausted' ? { quotaOperation: kind } : {}) };
+  }
   const route = resolveNativeAudioRoute(configuration, snapshot, kind);
   const provider = preference.source === 'provider' || route.effective?.source === 'provider';
   if (route.reason === 'providerOperationUnsupported') return { visible: true, ready: false, reason: tr('audio_operation_unsupported'), reasonCode: route.reason };
@@ -66,12 +76,17 @@ export function audioFeatureGate(configuration: AudioConfigurationV4, snapshot: 
 export function audioConversationGate(configuration: AudioConfigurationV4, snapshot: NativeAudioSnapshot): AudioFeatureGate {
   if (configuration.conversation.mode === 'realtime') {
     const live = snapshot.realtimeReadiness;
+    const issue = audioAccountIssue(live?.reason);
+    if (issue) return { visible: true, ready: false, reasonCode: issue, reason: tr(`desktop_flow_cloud_${issue}`),
+      ...(issue === 'quota_exhausted' ? { quotaOperation: 'realtime' as const } : {}) };
     const ready = live?.supported === true && live.ready;
     return { visible: true, ready, ...(!ready ? { reason: tr('audio_realtime_unavailable'), reasonCode: 'realtimeUnavailable' } : {}) };
   }
   const input = audioFeatureGate(configuration, snapshot, 'listen');
   const output = audioFeatureGate(configuration, snapshot, 'speak');
-  const gate = canStartAudio(input) && !output.ready ? output : input;
+  // A known quota block takes precedence over an incomplete sibling preview.
+  const gate = input.quotaOperation ? input : output.quotaOperation ? output
+    : canStartAudio(input) && !output.ready ? output : input;
   return { ...gate, visible: input.visible && output.visible };
 }
 
@@ -82,10 +97,16 @@ export function voiceStateAfterAudioFailure(kind: string): 'idle' | 'denied' | '
   return 'idle';
 }
 
-export interface AudioSetupGuidance { title: string; description: string; titleKey: string; descriptionKey: string }
+export interface AudioSetupGuidance { title: string; description: string; titleKey: string; descriptionKey: string; operationKey?: string; quotaOperation?: AudioFeatureGate['quotaOperation'] }
 
 function guidance(titleKey: string, descriptionKey: string): AudioSetupGuidance {
   return { title: tr(titleKey), description: tr(descriptionKey), titleKey, descriptionKey };
+}
+
+export function quotaGuidance(operation: NonNullable<AudioFeatureGate['quotaOperation']>): AudioSetupGuidance {
+  const operationKey = operation === 'realtime' ? 'audio_realtime_conversation'
+    : operation === 'speech' ? 'desktop_voice_cloud_speech' : 'desktop_voice_cloud_recognition';
+  return { ...guidance('desktop_flow_cloud_quota_exhausted', 'desktop_flow_cloud_switch'), operationKey, quotaOperation: operation };
 }
 
 /** A blocked tap can refresh configuration, but must never queue a delayed microphone start. */
@@ -93,18 +114,37 @@ export function blockedAudioGuidance(gate: AudioFeatureGate, refresh: () => Prom
   if (canStartAudio(gate)) return null;
   if (gate.reasonCode === 'busy' || gate.reasonCode === 'permission_denied') return audioSetupGuidance('unavailable', gate.reasonCode);
   void refresh().catch(() => undefined);
+  if (gate.quotaOperation) return quotaGuidance(gate.quotaOperation);
+  if (audioAccountIssue(gate.reasonCode)) return audioSetupGuidance('unavailable', gate.reasonCode);
   return guidance('audio_guide_configuration_title', gate.reasonCode === 'realtimeUnavailable' ? 'audio_realtime_unavailable' : 'audio_guide_configuration_detail');
 }
 
 /** Offer an actionable setting, without exposing transport or route internals. */
-export function audioSetupGuidance(kind: string, message = ''): AudioSetupGuidance | null {
+export function audioSetupGuidance(kind: string, message = '', operation?: AudioFeatureGate['quotaOperation']): AudioSetupGuidance | null {
   if (kind === 'cancelled') return null;
+  const issue = audioAccountIssue(message);
+  if (issue === 'quota_exhausted' && operation) return quotaGuidance(operation);
+  if (issue) return guidance(`desktop_flow_cloud_${issue}`, issue === 'rate_limited' || issue === 'check_timeout' || issue === 'request_timeout' || issue === 'service_error'
+    ? 'desktop_flow_cloud_retry' : 'desktop_flow_cloud_switch');
   if (kind === 'permission_denied' || /授权|permission|denied/i.test(message)) return guidance('audio_guide_permission_title', 'desktop_audio_guide_permission_detail');
   if (/foreground/i.test(message)) return guidance('desktop_audio_guide_foreground_title', 'desktop_audio_guide_foreground_detail');
-  if (/\b429\b/.test(message)) return guidance('audio_guide_quota_title', 'desktop_audio_guide_quota_detail');
+  if (/\b429\b/.test(message)) return guidance('desktop_flow_cloud_rate_limited', 'desktop_flow_cloud_retry');
   if (kind === 'no_speech' || /no speech|no-speech/i.test(message)) return guidance('voice_no_speech_recognized', 'desktop_audio_guide_no_speech_detail');
   if (kind === 'unsupported' || message === 'unsupported' || /providerOperationUnsupported|不支持/i.test(message)) return guidance('audio_operation_unsupported', 'desktop_audio_guide_unsupported_detail');
   if (/systemUnavailable|noAvailableSource|missing_model|missingModel|语言|模型/i.test(message)) return guidance('audio_guide_configuration_title', 'desktop_audio_guide_model_detail');
   if (kind === 'busy' || message === 'busy') return guidance('desktop_audio_gate_busy', 'desktop_audio_guide_busy_detail');
   return guidance('audio_guide_retry_title', 'audio_guide_retry_detail');
+}
+
+// Dictation uses recognition even in a realtime conversation. A sibling
+// speech account must not block this operation or supply its error label.
+export function dictationGate(voice: AudioConfigurationV4, snapshot: NativeAudioSnapshot, directory?: ProviderAccountSnapshot) {
+  const checked = withKnownVoiceQuota(voice, snapshot, directory);
+  const gate = audioFeatureGate(voice, checked, 'listen');
+  const selection = voiceSelection(voice.recognition, checked, directory);
+  const issue = audioAccountIssue(gate.reasonCode);
+  return {
+    checked, gate, issue, selectionKey: selection.key,
+    accountName: () => voiceAccountName(directory, selection.profile, checked.quotaScopes?.recognition ?? selection.scope),
+  };
 }

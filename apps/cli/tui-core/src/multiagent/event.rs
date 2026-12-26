@@ -172,6 +172,8 @@ mod tests {
     #[test]
     fn variants_construct_and_compare() {
         let a = MultiAgentEvent::TasksRefreshed(vec![TaskRow {
+            is_monitor: false,
+            is_parked: false,
             unread: false,
             model: None,
             effort: None,

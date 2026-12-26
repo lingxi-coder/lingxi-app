@@ -137,6 +137,31 @@ test('a revocation holds in memory even when it cannot be saved, and the failure
   assert.equal(JSON.parse(files.store.get(PATH)!).users['uid-1'].length, 1, 'the file still lists it');
 });
 
+test('revocation retries persist across repeated failures and stop once the current registry is saved', () => {
+  for (const flushByOtherChange of [false, true]) {
+    const { registry, files, clock } = setup();
+    const phone = device();
+    registry.approve('uid-1', phone);
+    files.failWrites = true;
+    assert.throws(() => registry.revoke('uid-1', phone.device_id), /disk full/);
+    clock.advance(11 * 60_000);
+    assert.equal(registry.isRevoked('uid-1', phone.device_id), false, 'temporary rejection expired');
+    assert.throws(() => registry.revoke('uid-1', phone.device_id), /disk full/);
+    assert.equal(registry.revoke('uid-2', phone.device_id), false);
+    files.failWrites = false;
+    if (flushByOtherChange) registry.approve('uid-2', device());
+    const beforeRetry = files.log.length;
+    assert.equal(registry.revoke('uid-1', phone.device_id), false);
+    assert.equal(files.log.length > beforeRetry, !flushByOtherChange);
+    const afterRetry = files.log.length;
+    assert.equal(registry.revoke('uid-1', phone.device_id), false);
+    assert.equal(files.log.length, afterRetry);
+    const restored = setup(files).registry;
+    assert.deepEqual(restored.list('uid-1'), []);
+    assert.equal(restored.list('uid-2').length, Number(flushByOtherChange));
+  }
+});
+
 test('a revoked device is refused for ten minutes, unless it is approved again', () => {
   const { registry, clock } = setup();
   const phone = device();

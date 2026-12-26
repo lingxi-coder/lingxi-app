@@ -68,6 +68,22 @@ import XCTest
             XCTAssertEqual(source.model.pendingPermissions.map(\.requestId), [202])
         }
 
+        func testSpilledPermissionsKeepOrderAndTerminalIDs() async {
+            let source = makeSource()
+            let listener = EngineListener(source: source)
+            for id in 1...600 {
+                listener.enqueueForTesting(.permissionRequestResolved(requestId: UInt64(id), resolution: .cancelled))
+            }
+            listener.enqueuePermission(makeRequest(id: 600))
+            listener.enqueuePermission(makeRequest(id: 601))
+            listener.enqueueForTesting(.permissionRequestResolved(requestId: 601, resolution: .expired))
+            listener.enqueuePermission(makeRequest(id: 602))
+            XCTAssertGreaterThan(listener.spooledCountForTesting, 0)
+            await listener.waitUntilIdle()
+            XCTAssertEqual(source.model.pendingPermissions.map(\.requestId), [602])
+            XCTAssertTrue(listener.isIdleForTesting)
+        }
+
         private func assertExistingPumpRemovesPermission(resolution: PermissionResolutionDto) async {
             let source = makeSource()
             let listener = EngineListener(source: source)

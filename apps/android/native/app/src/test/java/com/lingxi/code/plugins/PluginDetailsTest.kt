@@ -47,6 +47,24 @@ class PluginDetailsTest {
     }
 
     @Test
+    fun catalogLookupCachesOwnersAndMissesOnlyUntilTheNextRefresh() {
+        val market = File(root, "market")
+        val lookup = PluginDetailsReader.VendorLookup()
+        val first = File(root, "one")
+        val second = File(root, "two")
+        assertNull(lookup.vendor(first, market))
+        write("market/.lingxi-plugin/marketplace.json", """{"owner":{"name":"Owner"}}""")
+        assertNull(lookup.vendor(second, market))
+        val refreshed = PluginDetailsReader.VendorLookup()
+        assertEquals("Owner", refreshed.vendor(first, market))
+        write("market/.lingxi-plugin/marketplace.json", """{"owner":{"name":"New"}}""")
+        assertEquals("Owner", refreshed.vendor(second, market))
+        write("two/.lingxi-plugin/plugin.json", """{"author":"Author"}""")
+        assertEquals("Author", refreshed.vendor(second, market))
+        assertEquals("New", PluginDetailsReader.VendorLookup().vendor(first, market))
+    }
+
+    @Test
     fun theVendorFallsBackToTheMarketplaceOwner() {
         write("plugin/.lingxi-plugin/plugin.json", """{"name":"p"}""")
         write("market/.lingxi-plugin/marketplace.json", """{"name":"lingxi","owner":{"name":"LingXi"}}""")

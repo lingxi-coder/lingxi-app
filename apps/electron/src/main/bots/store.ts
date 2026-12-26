@@ -20,6 +20,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { BotMarketOrigin } from '../../shared/botMarket.js';
 import { BOT_SKILL_PROFILE_MAX_BYTES, skillProfileTooLarge, type BotSkillProfile } from '../../shared/bots.js';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
@@ -28,7 +29,7 @@ import { isPermissionModeId } from '../host-utils.js';
 import { isSessionId } from '../sessionIdentity.js';
 import { resolveServerBin } from '../bridgeDiscovery.js';
 import { isInside, writeFileAtomic } from './files.js';
-import { botMarketFiles, recoverMarketFiles, marketUpgradeJournal, type MarketFileEdit } from './marketFiles.js';
+import { botMarketFiles, marketUpgradeJournal, type MarketFileEdit } from './marketFiles.js';
 import { projectDirName } from './projectDirName.js';
 
 export const BOT_RECORD_VERSION = 2;
@@ -547,6 +548,10 @@ function realDirectory(path: string): string {
   return real;
 }
 
+class PendingMarketRecovery extends Error {
+  constructor() { super('BOT_UPGRADE_BUSY'); }
+}
+
 export class BotStore {
   readonly locations: BotLocations;
   private readonly now: () => number;
@@ -772,16 +777,20 @@ export class BotStore {
 
   get(botId: string): BotRecord {
     // While the helper owns its journal, observers still see the last complete
-    // record. Never enter synchronous recovery on an in-progress transaction.
+    // record. An abandoned journal has no trusted previous record in memory.
     const previous = this.marketWrites.get(botId);
     if (previous) return parseRecord(previous, botId);
     const path = this.recordPath(botId);
     let text: string;
     try {
       if (!lstatSync(this.botDir(botId)).isDirectory()) throw new Error('Unsafe Bot directory');
+      if (this.recoveries.has(botId)) throw new PendingMarketRecovery();
       if (existsSync(join(this.botDir(botId), marketUpgradeJournal))) {
-        recoverMarketFiles(this.marketFileBinary(), this.root, botId);
+        const failed = this.recoveryFailures.get(botId);
+        if (failed && failed.retryAt > this.now()) throw failed.error;
+        throw new PendingMarketRecovery();
       }
+      this.recoveryFailures.delete(botId);
       if (statSync(path).size > MAX_BOT_BYTES) throw new Error('bot.json is too large');
       text = readFileSync(path, 'utf8');
     } catch (error) {
@@ -791,10 +800,56 @@ export class BotStore {
     return parseRecord(text, botId);
   }
 
+  private readonly recoveries = new Map<string, Promise<void>>();
+  private readonly recoveryFailures = new Map<string, { error: Error; retryAt: number }>();
+
+  /** The native helper holds the same per-Bot lock as a Market write. Concurrent
+   * readers join it and never observe the interval between its file exchanges. */
+  private recover(botId: string): Promise<void> {
+    const pending = this.recoveries.get(botId);
+    if (pending) return pending;
+    const operation = Promise.resolve().then(async () => {
+      await botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'recover' });
+      if (existsSync(join(this.botDir(botId), marketUpgradeJournal))) throw new Error('BOT_UPGRADE_STORAGE');
+      this.recoveryFailures.delete(botId);
+    }).catch(cause => {
+      const error = cause instanceof Error ? cause : new Error('BOT_UPGRADE_STORAGE');
+      this.recoveryFailures.set(botId, { error, retryAt: this.now() + 30_000 });
+      throw error;
+    }).finally(() => this.recoveries.delete(botId));
+    this.recoveries.set(botId, operation);
+    return operation;
+  }
+
+  async getAfterRecovery(botId: string): Promise<BotRecord> {
+    try { return this.get(botId); }
+    catch (error) {
+      if (!(error instanceof PendingMarketRecovery)) throw error;
+      await this.recover(botId);
+      return this.get(botId);
+    }
+  }
+
+  /** Called before startup task loading and on explicit library reads. Limit
+   * native helpers and re-read the catalog if it could have changed while waiting. */
+  async entriesAfterRecovery() {
+    const entries = this.entries((await readdir(this.root)).sort());
+    const waiting = entries.filter(entry => entry.error instanceof PendingMarketRecovery);
+    if (!waiting.length) return entries;
+    const worker = async () => {
+      for (let entry; (entry = waiting.pop());) {
+        try { await this.getAfterRecovery(entry.botId); }
+        catch { /* entries() below reports each unavailable Bot independently. */ }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, waiting.length) }, worker));
+    return this.entries();
+  }
+
   /** Every Bot folder with the Bot read from it, or why it cannot be read. A folder without `bot.json` is a Bot that was never finished and is left out. */
-  entries(): Array<{ botId: string; record?: BotRecord; error?: Error }> {
+  entries(names: readonly string[] = readdirSync(this.root).sort()): Array<{ botId: string; record?: BotRecord; error?: Error }> {
     const entries: Array<{ botId: string; record?: BotRecord; error?: Error }> = [];
-    for (const botId of readdirSync(this.root).sort()) {
+    for (const botId of names) {
       if (!isBotId(botId)) continue;
       try {
         entries.push({ botId, record: this.get(botId) });
@@ -808,8 +863,14 @@ export class BotStore {
 
   /** Every Bot, oldest first. A Bot whose record is damaged is named in the error. */
   list(): BotRecord[] {
+    return this.records(this.entries());
+  }
+  async listAfterRecovery(): Promise<BotRecord[]> {
+    return this.records(await this.entriesAfterRecovery());
+  }
+  private records(entries: ReturnType<BotStore['entries']>): BotRecord[] {
     const records: BotRecord[] = [];
-    for (const entry of this.entries()) {
+    for (const entry of entries) {
       if (entry.record === undefined) throw new Error(`Cannot load Bot ${entry.botId}: ${entry.error?.message ?? 'unreadable'}`);
       records.push(entry.record);
     }
@@ -894,11 +955,13 @@ export class BotStore {
 
   private readonly marketWrites = new Map<string, string>();
   assertMarketIdle(botId: string): void {
-    if (this.marketWrites.has(botId)) throw new Error('BOT_UPGRADE_BUSY');
+    if (this.marketWrites.has(botId) || this.recoveries.has(botId)) throw new Error('BOT_UPGRADE_BUSY');
   }
 
   async marketFiles(botId: string, paths: string[]): Promise<Array<string | null>> {
     this.checkedId(botId);
+    const recovery = this.recoveries.get(botId);
+    if (recovery) await recovery;
     const data = JSON.parse(await botMarketFiles(this.marketFileBinary(), this.root, botId, { action: 'read', paths })) as unknown;
     if (!Array.isArray(data) || data.length !== paths.length || data.some(value => value !== null && typeof value !== 'string'))
       throw new Error('BOT_UPGRADE_STORAGE');

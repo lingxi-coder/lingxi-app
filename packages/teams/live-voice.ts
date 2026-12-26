@@ -43,7 +43,7 @@ export class LiveBotCall {
   private ending = false;
   private minimized = false;
   get started() { return this.began > 0; }
-  private transfer?: string;
+  private closing?: Promise<void>;
 
   constructor(private readonly wire: LiveWire, private readonly update: (state:LiveState)=>void,
     private readonly open = openCallMicrophone, private readonly makeSpeaker = () => new AudioContext()) {}
@@ -204,7 +204,7 @@ export class LiveBotCall {
   async stop(issue?: LiveState['issue'], transfer?:string) {
     if (this.ending && this.state.phase!=='unconfirmed') return;
     this.ending=true;
-    this.transfer ??= transfer;
+    if (this.closing) return this.closing;
     this.patch({phase:'stopping', muted:true, issue, offer:undefined});
     clearInterval(this.clock);
     this.unwatch?.();
@@ -218,15 +218,25 @@ export class LiveBotCall {
       if (this.speaker && this.speaker.state!=='closed') throw new Error('PLAYBACK_OPEN');
       this.mic=undefined;
       const receipt={captureClosed:true,playbackClosed:true};
-      const response=this.transfer ? await this.request('release',{...receipt,request:this.transfer}) : await this.request('end',receipt);
+      const response=transfer ? await this.request('release',{...receipt,request:transfer}) : await this.request('end',receipt);
       if (response?.closed!==true) throw new Error('NOT_CONFIRMED');
     };
-    try {
-      await Promise.race([release(), new Promise<never>((_,reject)=>{timeout=setTimeout(()=>reject(new Error('TIMEOUT')),6500);})]);
-      this.patch({phase:'ended'});
-    } catch {
-      this.transfer=undefined;
-      this.patch({phase:'unconfirmed',issue:'stop'});
-    } finally { clearTimeout(timeout); }
+    // A deadline ends observation only. Late confirmation belongs to this
+    // exact transfer, and a retry must not re-close the same microphone.
+    const closed = release().then(
+      () => this.patch({phase:'ended',issue:undefined}),
+      () => this.patch({phase:'unconfirmed',issue:'stop'}),
+    ).finally(() => {
+      clearTimeout(timeout);
+      this.closing = undefined;
+    });
+    const observed = Promise.race([closed, new Promise<void>(resolve => {
+      timeout = setTimeout(() => {
+        this.patch({phase:'unconfirmed',issue:'stop'});
+        resolve();
+      }, 6500);
+    })]);
+    this.closing = observed;
+    await observed;
   }
 }

@@ -606,12 +606,13 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
   taskInFlightRef.current = !!task && hasInFlightTask([task]);
 
   useEffect(() => {
-    if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'agent' || agent?.status !== 'running') return undefined;
+    if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'agent') return undefined;
     const refresh = () => { void bridge.loadSessionAgentTranscript(active.id).catch(() => undefined); };
     refresh();
+    if (agent?.status !== 'running') return undefined;
     const timer = setInterval(refresh, 1_500);
     return () => clearInterval(timer);
-  }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, agent?.status, bridge.loadSessionAgentTranscript]);
+  }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, agent?.status, bridge.conversation.sessionKey, bridge.loadSessionAgentTranscript]);
 
   useEffect(() => {
     if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'task' || !task) return undefined;
@@ -648,9 +649,9 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
   // arrival (or a genuine non-preserve wipe), so it cannot reintroduce the
   // per-tick storm `task?.status.type` was excluded to prevent.
   useEffect(() => {
-    if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'task' || !task) return undefined;
+    if (sideOpen || !center.inspectorOpen || center.overviewOpen || !active || active.kind !== 'task' || !task) return undefined;
     return startPollingWhileActive(() => taskInFlightRef.current, bridge.refreshTasks);
-  }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, !!task, bridge.refreshTasks]);
+  }, [sideOpen, center.inspectorOpen, center.overviewOpen, active?.kind, active?.id, !!task, bridge.refreshTasks]);
 
   useEffect(() => {
     // The pinned overview already owns discovery polling when both are open.

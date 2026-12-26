@@ -18,3 +18,4 @@ git -C "$core" archive --output="$context/core.tar" "$pin" Cargo.toml Cargo.lock
 tar -xf "$context/core.tar" -C "$context/lingxi-data"
 rm "$context/core.tar"
 cp "$deploy/product-data.Dockerfile" "$context/Dockerfile"
+cp "$deploy/build-product-data.sh" "$context/build-product-data.sh"

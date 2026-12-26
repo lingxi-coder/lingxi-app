@@ -44,7 +44,7 @@ export async function dispatchVisualizationAction(scope: Scope, worker: ActionWo
   const send = <T>(request: Record<string, unknown>) => worker.command<T>(account.uid, {
     action: 'teamVisualization', request: { teamId, conversationId, appId, releaseDigest, ...request },
   }, signal);
-  const { action } = await send<{ action: Claim | null }>({ action: 'claimAppAction' });
+  const { action } = await send<{ action: Claim | null }>({ action: 'claimAppAction', tool: tool.name });
   if (!action || !current() || signal.aborted || action.tool !== tool.name) return;
   const { job, lease, record, partition, revision, actor, changes } = action;
   if (![job, lease, record].every(id => identifier.test(id)) || !ownerId.test(actor) || !Number.isSafeInteger(revision)

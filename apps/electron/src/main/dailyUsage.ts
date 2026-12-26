@@ -17,8 +17,10 @@ const keyId = (key: UsageAccountKey) => hash(key.scope, key.id, key.generation);
 // together, so repeated turn completions and restored sessions cannot double count.
 export class DailyUsage {
   private queue = Promise.resolve();
+  // One writer per profile. Readers share the initial read and see only committed snapshots.
+  private ledger?: Promise<Ledger>;
   // An open runtime can emit another cumulative snapshot even after 30 idle days.
-  private readonly liveSessions = new Set<string>();
+  private readonly liveSessions = new Map<string, number>();
   constructor(
     private readonly path: string,
     private readonly onChange?: () => void,
@@ -28,7 +30,31 @@ export class DailyUsage {
     return this.queue;
   }
 
-  private async load(): Promise<Ledger> {
+  /** A replacement runtime may open the same session before the old one drains. */
+  retain(scope: string, session: string): () => void {
+    const slot = hash(scope, session);
+    this.liveSessions.set(slot, (this.liveSessions.get(slot) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      // Keep the watermark until every previously submitted snapshot settles.
+      this.queue = this.queue.then(() => {
+        const count = this.liveSessions.get(slot)!;
+        if (count === 1) this.liveSessions.delete(slot);
+        else this.liveSessions.set(slot, count - 1);
+      });
+    };
+  }
+
+  private load(): Promise<Ledger> {
+    return this.ledger ??= this.readLedger().catch(error => {
+      this.ledger = undefined;
+      throw error;
+    });
+  }
+
+  private async readLedger(): Promise<Ledger> {
     try {
       return JSON.parse(await readFile(this.path, 'utf8'));
     } catch (error) {
@@ -59,41 +85,42 @@ export class DailyUsage {
     }
     if (!totals.size) return Promise.resolve();
     const slot = hash(scope, session);
-    this.liveSessions.add(slot);
     const task = this.queue.then(async () => {
       const ledger = await this.load();
       const day = utcDay(now);
       const previous = ledger.sessions[slot];
-      const state = previous ?? { day, totals: {} };
-      let changed = false;
-      let published = false;
+      let updated: Record<string, Counts> | undefined;
+      let bucket: Record<string, Counts> | undefined;
       for (const [id, counts] of totals) {
-        const last = state.totals[id] ?? zero();
+        const last = previous?.totals[id] ?? zero();
         if (fields.some((f) => !Number.isSafeInteger(counts[f]) || counts[f] < last[f])) continue;
         if (fields.every((f) => counts[f] === last[f])) continue;
-        state.totals[id] = counts;
-        changed = true;
+        (updated ??= { ...previous?.totals })[id] = counts;
         // A resumed session may predate recording. Without a saved watermark
         // its first cumulative snapshot cannot be assigned to a single day.
         // A new key in a known session, however, starts at zero.
         if (baseline === 'seed' || (baseline && !previous)) continue;
-        published = true;
-        const bucket = (ledger.days[day] ??= {});
-        const sum = (bucket[id] ??= zero());
+        bucket ??= { ...ledger.days[day] };
+        const sum = { ...(bucket[id] ?? zero()) };
         for (const field of fields) sum[field] += counts[field] - last[field];
+        bucket[id] = sum;
       }
-      if (!changed) return;
-      state.day = day;
-      ledger.sessions[slot] = state;
+      if (!updated) return;
+      const next: Ledger = {
+        days: { ...ledger.days },
+        sessions: { ...ledger.sessions, [slot]: { day, totals: updated } },
+      };
+      if (bucket) next.days[day] = bucket;
       const first = utcDay(now - 29 * DAY_MS);
-      for (const date of Object.keys(ledger.days)) if (date < first) delete ledger.days[date];
-      for (const [id, state] of Object.entries(ledger.sessions))
-        if (state.day < first && !this.liveSessions.has(id)) delete ledger.sessions[id];
+      for (const date of Object.keys(next.days)) if (date < first) delete next.days[date];
+      for (const [id, state] of Object.entries(next.sessions))
+        if (state.day < first && !this.liveSessions.has(id)) delete next.sessions[id];
       const temp = this.path + '.' + randomUUID();
       try {
-        await writeFile(temp, JSON.stringify(ledger), { flag: 'wx', mode: 0o600 });
+        await writeFile(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 });
         await rename(temp, this.path);
-        if (published) this.onChange?.();
+        this.ledger = Promise.resolve(next);
+        if (bucket) this.onChange?.();
       } finally {
         await rm(temp, { force: true });
       }

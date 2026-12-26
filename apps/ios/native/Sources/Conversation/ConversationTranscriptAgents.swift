@@ -13,10 +13,6 @@ struct ConversationTranscriptAgents: View {
     let activeAgentID: String
     let onSelect: (String) -> Void
 
-    private var childAgents: [ConversationAgentSummary] {
-        agents.filter { $0.id != ConversationModel.mainAgentID }
-    }
-
     static func rowIdentifier(for agentID: String) -> String {
         "conversation.agent-row.\(agentID)"
     }
@@ -57,9 +53,11 @@ struct ConversationTranscriptAgents: View {
     }
 
     var body: some View {
+        let childAgents = agents.filter { $0.id != ConversationModel.mainAgentID }
+        let grouped = childAgents.count > 1
         if !childAgents.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                if childAgents.count > 1 {
+                if grouped {
                     Button(action: onToggleGroup) {
                         HStack(spacing: 9) {
                             HStack(spacing: 2) {
@@ -83,7 +81,7 @@ struct ConversationTranscriptAgents: View {
                     .accessibilityIdentifier("conversation.agent-group")
                     .accessibilityValue(groupExpanded ? String(localized: "chat_agent_details_collapse") : String(localized: "chat_agent_details_expand"))
                 }
-                if childAgents.count == 1 || groupExpanded {
+                if !grouped || groupExpanded {
                     ForEach(childAgents) { agent in
                         Button { onSelect(agent.id) } label: {
                             HStack(spacing: 9) {
@@ -102,7 +100,7 @@ struct ConversationTranscriptAgents: View {
                         .focused($focusedAgentID, equals: agent.id)
                         .accessibilityIdentifier(Self.rowIdentifier(for: agent.id))
                         .accessibilityLabel(accessibilityLabel(for: agent))
-                        .padding(.leading, childAgents.count > 1 ? 24 : 0)
+                        .padding(.leading, grouped ? 24 : 0)
                     }
                 }
             }

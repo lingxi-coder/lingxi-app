@@ -62,7 +62,8 @@ export async function readSourceNotice(api: SourceApi, scope: Scope, target: Inb
   if (!Number.isSafeInteger(target.through) || target.through < 1 || target.through >= Number.MAX_SAFE_INTEGER)
     throw Error('TARGET_UNAVAILABLE');
   type Page = { messages: SourceMessage[] };
-  const command = { action: 'history' as const, conversationId: scope.conversationId, before: target.through + 1 };
+  const command = { action: 'noticeMessage' as const, conversationId: scope.conversationId, seq: target.through,
+    ...(messageId ? { messageId } : {}) };
   // A notice is an explicit preview. Reauthorize current source and membership on the service on every load.
   const page = 'messages' in api
     ? await api.messages<Page>({ ...command, ...teamScope })

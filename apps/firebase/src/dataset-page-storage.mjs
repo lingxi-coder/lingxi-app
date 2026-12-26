@@ -27,9 +27,9 @@ async function retireNext(db, job, now) {
     let query = db.collection(queue).where('team', '==', data.retiredTeam).orderBy('__name__').limit(40);
     if (data.after) query = query.startAfter(data.after);
     const { docs } = await tx.get(query);
-    for (const doc of docs) tx.update(doc.ref, { retire: true, expiresAt: now });
+    for (const doc of docs) tx.update(doc.ref, { retire: true, expiresAt: now, failures: 0 });
     if (docs.length < 40) tx.delete(job);
-    else tx.update(job, { after: docs.at(-1).id, expiresAt: now });
+    else tx.update(job, { after: docs.at(-1).id, expiresAt: now, failures: 0 });
   });
 }
 
@@ -59,7 +59,7 @@ async function reclaim(db, bucket, item, now) {
     if (!row || row.status === 'retired') { tx.delete(item.ref); return; }
     if (row.destination.team !== team || !Number.isSafeInteger(row.bytes) || row.bytes < 0) throw new Error('Invalid page reservation');
     if (!job.get('retire') && row.status === 'active' && await stillPublished(tx, db, row)) {
-      tx.update(item.ref, { expiresAt: now + recheck });
+      tx.update(item.ref, { expiresAt: now + recheck, failures: 0 });
       return;
     }
     if (row.status !== 'deleting') tx.update(ref, { status: 'deleting' });
@@ -82,14 +82,42 @@ async function reclaim(db, bucket, item, now) {
   });
 }
 
+// A recall, publication or another sweep may already have replaced this exact job.
+// Only defer the version read by the queue scan, even when expiresAt did not change.
+async function deferFailed(item, now) {
+  const failures = (item.get('failures') ?? 0) + 1;
+  const delay = Math.min(6 * 60 * 60_000, 10 * 60_000 * 2 ** Math.min(failures - 1, 6));
+  try {
+    await item.ref.update({ failures, expiresAt: now + delay }, { lastUpdateTime: item.updateTime });
+    return failures;
+  } catch (error) {
+    // Firestore NOT_FOUND / FAILED_PRECONDITION mean a newer mutation won.
+    if (error.code !== 5 && error.code !== 9) throw error;
+    return 0;
+  }
+}
+
 export async function sweepDatasetPages(db, bucket, now) {
-  const due = await db.collection(queue).where('expiresAt', '<=', now).orderBy('expiresAt').limit(40).get();
+  const deadline = Date.now() + 180_000;
+  const query = db.collection(queue).where('expiresAt', '<=', now).orderBy('expiresAt').limit(40);
   const failures = [];
-  await pooled(due.docs, async item => {
-    try {
-      if (item.get('retiredTeam')) await retireNext(db, item.ref, now);
-      else await reclaim(db, bucket, item, now);
-    } catch (error) { failures.push(error); }
-  }, 4);
-  if (failures.length) throw new AggregateError(failures, 'Dataset page cleanup failed');
+  let cursor, repeated = 0;
+  for (let page = 0; page < 5 && Date.now() < deadline; page++) {
+    const due = await (cursor ? query.startAfter(cursor) : query).get();
+    await pooled(due.docs, async item => {
+      if (Date.now() >= deadline) return;
+      try {
+        if (item.get('retiredTeam')) await retireNext(db, item.ref, now);
+        else await reclaim(db, bucket, item, now);
+      } catch (error) {
+        failures.push(error);
+        try { if (await deferFailed(item, now) >= 3) repeated++; }
+        catch (retryError) { failures.push(retryError); }
+      }
+    }, 4);
+    if (due.docs.length < 40) break;
+    cursor = due.docs.at(-1);
+  }
+  if (failures.length) throw new AggregateError(failures,
+    repeated ? `Dataset page cleanup failed (${repeated} jobs failed at least three times)` : 'Dataset page cleanup failed');
 }

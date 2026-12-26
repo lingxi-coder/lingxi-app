@@ -107,25 +107,46 @@ fn network_error(error: reqwest::Error) -> RtdbError {
     RtdbError::new(0, redact(&format!("network error: {detail}")))
 }
 
-async fn http_error(response: reqwest::Response) -> RtdbError {
-    let status = response.status();
-    let mut message = status
-        .canonical_reason()
-        .map_or_else(|| format!("HTTP {}", status.as_u16()), str::to_owned);
-    if let Ok(bytes) = response.bytes().await {
-        let body: String = String::from_utf8_lossy(&bytes).chars().take(2048).collect();
-        match serde_json::from_str::<Value>(&body) {
-            Ok(Value::Object(object)) if object.get("error").is_some_and(Value::is_string) => {
-                message = object["error"].as_str().unwrap_or_default().to_owned();
-            }
-            _ if !body.is_empty() => message = body,
-            _ => {}
+// At most 2048 UTF-8 scalar values are inspected for an error message.
+// Do not collect an arbitrarily large server response just to truncate it.
+const ERROR_BODY_LIMIT: usize = 2048 * 4;
+
+fn response_error(status: StatusCode, body: &[u8]) -> RtdbError {
+    let body: String = String::from_utf8_lossy(body).chars().take(2048).collect();
+    let message = match serde_json::from_str::<Value>(&body) {
+        Ok(Value::Object(object)) if object.get("error").is_some_and(Value::is_string) => {
+            object["error"].as_str().unwrap_or_default().to_owned()
         }
-    }
+        _ if !body.is_empty() => body,
+        _ => status
+            .canonical_reason()
+            .map_or_else(|| format!("HTTP {}", status.as_u16()), str::to_owned),
+    };
     RtdbError::new(
         status.as_u16(),
         redact(&message).chars().take(300).collect::<String>(),
     )
+}
+
+async fn http_error(mut response: reqwest::Response) -> RtdbError {
+    let status = response.status();
+    let mut body = Vec::new();
+    while body.len() < ERROR_BODY_LIMIT {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let n = chunk.len().min(ERROR_BODY_LIMIT - body.len());
+                body.extend_from_slice(&chunk[..n]);
+                // A stream of immediately-ready empty frames must also yield
+                // to the enclosing cancellation and deadline checks.
+                if n == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => return response_error(status, &[]),
+        }
+    }
+    response_error(status, &body)
 }
 
 impl RtdbClient {
@@ -365,8 +386,8 @@ fn fail(sender: &mpsc::UnboundedSender<ListenItem>, error: RtdbListenError) -> N
     Next::Stop
 }
 
-/// Token acquisition and response headers share this listen startup budget. The
-/// body is not covered; [`SSE_IDLE_TIMEOUT`] starts only after this handshake.
+/// Token acquisition, headers and fatal error details share this budget.
+/// A successful subscription streams separately; [`SSE_IDLE_TIMEOUT`] starts only after this handshake.
 const SSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 async fn connect_once(
@@ -436,17 +457,7 @@ async fn connect_once(
         return Next::Now;
     }
     if !response.status().is_success() {
-        let error = http_error(response).await;
-        if fatal_status(error.status) {
-            return fail(
-                sender,
-                RtdbListenError::Http {
-                    status: error.status,
-                    message: error.message,
-                },
-            );
-        }
-        return Next::Backoff;
+        return listen_http_error(response, deadline, sender, control, state).await;
     }
     let connected_at = Instant::now();
     let next = pump(response, sender, control, state, connected_at).await;
@@ -454,6 +465,36 @@ async fn connect_once(
         state.attempt = 0;
     }
     next
+}
+
+async fn listen_http_error(
+    response: reqwest::Response,
+    deadline: Instant,
+    sender: &mpsc::UnboundedSender<ListenItem>,
+    control: &SseControl,
+    state: &mut SseState,
+) -> Next {
+    let status = response.status();
+    if !fatal_status(status.as_u16()) {
+        return Next::Backoff;
+    }
+    let error = tokio::select! {
+        biased;
+        () = control.cancel.cancelled() => return Next::Stop,
+        () = control.reconnect.notified() => {
+            state.attempt = 0;
+            return Next::Now;
+        }
+        () = tokio::time::sleep_until(deadline) => response_error(status, &[]),
+        error = http_error(response) => error,
+    };
+    fail(
+        sender,
+        RtdbListenError::Http {
+            status: error.status,
+            message: error.message,
+        },
+    )
 }
 
 // eventsource-stream 0.2.3 slices one byte off an initial three-byte UTF-8 BOM.
@@ -776,6 +817,78 @@ mod tests {
             "failed token acquisition lost its refresh state"
         );
         assert_eq!(*tokens.0.lock().unwrap(), vec![true]);
+    }
+
+    fn stalled_response(status: StatusCode, chunk: Bytes) -> reqwest::Response {
+        let body = futures_util::stream::iter([Ok::<_, std::io::Error>(chunk)])
+            .chain(futures_util::stream::pending());
+        http::Response::builder()
+            .status(status)
+            .body(reqwest::Body::wrap_stream(body))
+            .unwrap()
+            .into()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listen_error_ignores_retry_body_and_limits_fatal_details() {
+        let control = token_control();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut state = token_state(false);
+        let now = Instant::now();
+        let deadline = now + SSE_HANDSHAKE_TIMEOUT;
+        let retry = stalled_response(StatusCode::SERVICE_UNAVAILABLE, Bytes::new());
+        assert!(matches!(
+            listen_http_error(retry, deadline, &sender, &control, &mut state).await,
+            Next::Backoff
+        ));
+        let large = stalled_response(StatusCode::FORBIDDEN, Bytes::from(vec![b'x'; 65536]));
+        assert!(matches!(
+            listen_http_error(large, deadline, &sender, &control, &mut state).await,
+            Next::Stop
+        ));
+        assert_eq!(now, Instant::now());
+        assert!(matches!(receiver.try_recv(), Ok(ListenItem::Error(
+            RtdbListenError::Http { status: 403, message }
+        )) if message == "x".repeat(300)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listen_error_respects_close_reconnect_and_remaining_deadline() {
+        for action in ["close", "reconnect", "timeout"] {
+            let control = token_control();
+            let (sender, mut receiver) = mpsc::unbounded_channel();
+            let mut state = token_state(false);
+            state.attempt = 4;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            let response = stalled_response(StatusCode::FORBIDDEN, Bytes::from_static(b"partial"));
+            let next = {
+                let read = listen_http_error(response, deadline, &sender, &control, &mut state);
+                tokio::pin!(read);
+                assert!(futures_util::poll!(&mut read).is_pending());
+                match action {
+                    "close" => control.close(),
+                    "reconnect" => control.reconnect(),
+                    _ => tokio::time::advance(Duration::from_secs(1)).await,
+                }
+                read.await
+            };
+            if action == "timeout" {
+                assert_eq!(Instant::now(), deadline);
+                assert!(matches!(next, Next::Stop));
+                assert!(matches!(receiver.try_recv(), Ok(ListenItem::Error(
+                    RtdbListenError::Http { status: 403, message }
+                )) if message == "Forbidden"));
+            } else {
+                assert!(Instant::now() < deadline);
+                assert!(receiver.try_recv().is_err());
+                if action == "reconnect" {
+                    assert!(matches!(next, Next::Now));
+                    assert_eq!(state.attempt, 0);
+                } else {
+                    assert!(matches!(next, Next::Stop));
+                }
+            }
+        }
     }
 
     #[test]

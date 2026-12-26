@@ -190,53 +190,60 @@ pub fn prepare_cli(args: &Open, parsed: &mut crate::argv::Argv) -> Result<(), St
         .get("workspace")
         .cloned()
         .or_else(|| (kind == "project").then(|| id.unwrap_or_default().to_owned()));
-    let mut roots = std::collections::BTreeSet::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        roots.insert(cwd);
-    }
-    if let Ok(projects) = std::fs::read_dir(home.join("projects")) {
-        for project in projects.flatten() {
-            if let Ok(entries) = std::fs::read_dir(project.path()) {
-                for entry in entries
-                    .flatten()
-                    .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
-                {
-                    use std::io::BufRead;
-                    if let Ok(file) = std::fs::File::open(entry.path()) {
-                        for line in std::io::BufReader::new(file).lines().take(64).flatten() {
-                            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                                if let Some(cwd) = value.get("cwd").and_then(|x| x.as_str()) {
-                                    roots.insert(cwd.into());
+    let candidates =
+        workspace_candidates(kind, requested.as_deref(), current_cwd.as_deref(), || {
+            let mut roots = std::collections::BTreeSet::new();
+            if let Ok(cwd) = std::env::current_dir() {
+                roots.insert(cwd);
+            }
+            if let Ok(projects) = std::fs::read_dir(home.join("projects")) {
+                for project in projects.flatten() {
+                    if let Ok(entries) = std::fs::read_dir(project.path()) {
+                        for entry in entries
+                            .flatten()
+                            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+                        {
+                            use std::io::BufRead;
+                            if let Ok(file) = std::fs::File::open(entry.path()) {
+                                for line in std::io::BufReader::new(file).lines().take(64).flatten()
+                                {
+                                    if let Ok(value) =
+                                        serde_json::from_str::<serde_json::Value>(&line)
+                                    {
+                                        if let Some(cwd) = value.get("cwd").and_then(|x| x.as_str())
+                                        {
+                                            roots.insert(cwd.into());
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
-    }
-    let candidates: Vec<_> = roots
-        .into_iter()
-        .filter_map(|path| path.canonicalize().ok())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|path| {
-            if let Some(key) = &requested {
-                return *key
-                    == format!(
-                        "project.{:x}",
-                        Sha256::digest(path.to_string_lossy().as_bytes())
-                    );
-            }
-            if kind != "session" {
-                return current_cwd.as_ref() == Some(path);
-            }
-            home.join("projects")
-                .join(session::jsonl::project_dir_name(&path.to_string_lossy()))
-                .join(format!("{}.jsonl", id.unwrap_or_default()))
-                .is_file()
-        })
-        .collect();
+            roots
+                .into_iter()
+                .filter_map(|path| path.canonicalize().ok())
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .filter(|path| {
+                    if let Some(key) = &requested {
+                        return *key
+                            == format!(
+                                "project.{:x}",
+                                Sha256::digest(path.to_string_lossy().as_bytes())
+                            );
+                    }
+                    if kind != "session" {
+                        return current_cwd.as_ref() == Some(path);
+                    }
+                    home.join("projects")
+                        .join(session::jsonl::project_dir_name(&path.to_string_lossy()))
+                        .join(format!("{}.jsonl", id.unwrap_or_default()))
+                        .is_file()
+                })
+                .collect()
+        });
     if candidates.len() != 1 {
         return Err("Project is unavailable or ambiguous in this local data directory".into());
     }
@@ -299,4 +306,50 @@ pub fn prepare_cli(args: &Open, parsed: &mut crate::argv::Argv) -> Result<(), St
     parsed.deep_link_origin = true;
     parsed.brief = false;
     Ok(())
+}
+
+// An unscoped new conversation is local to the current directory. Even if
+// resolving it fails, history is neither needed nor an acceptable substitute.
+fn workspace_candidates(
+    kind: &str,
+    workspace: Option<&str>,
+    cwd: Option<&std::path::Path>,
+    discover: impl FnOnce() -> Vec<std::path::PathBuf>,
+) -> Vec<std::path::PathBuf> {
+    if kind == "new" && workspace.is_none() {
+        return cwd.map(std::path::Path::to_path_buf).into_iter().collect();
+    }
+    discover()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::workspace_candidates;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn new_uses_current_directory_without_opening_history_even_when_missing() {
+        let cwd = Path::new("current");
+        let no_history = || panic!("unexpected history scan");
+        assert_eq!(
+            workspace_candidates("new", None, Some(cwd), no_history),
+            [cwd.to_path_buf()]
+        );
+        assert!(workspace_candidates("new", None, None, no_history).is_empty());
+    }
+
+    #[test]
+    fn workspace_and_session_resolution_keep_all_history_matches() {
+        let matches = vec![PathBuf::from("one"), PathBuf::from("two")];
+        for (kind, scope) in [
+            ("new", Some("project.id")),
+            ("session", None),
+            ("project", Some("project.id")),
+        ] {
+            assert_eq!(
+                workspace_candidates(kind, scope, None, || matches.clone()),
+                matches
+            );
+        }
+    }
 }

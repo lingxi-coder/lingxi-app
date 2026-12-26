@@ -7,6 +7,38 @@ final class RemoteControlTests: XCTestCase {
     private let host = "Hk3xQ9vR2mT7wL1pZ8cN4a"
     private let session = "11111111-2222-4333-8444-555555555555"
 
+    func testOnlyInactiveVerifiedRemoteExportsAreReclaimed() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = RemoteExportCache(root: root.appendingPathComponent("Exports", isDirectory: true))
+        let file = root.appendingPathComponent("demo")
+        let checkpoint = file.appendingPathExtension("checkpoint")
+        let partial = file.appendingPathExtension("part")
+        let data = Data([1, 2, 3, 4])
+        try data.write(to: checkpoint)
+        try data.write(to: partial)
+        try data.write(to: file)
+        let first = try await cache.publish(file)
+        try data.write(to: file)
+        var second: RemoteFileExport? = try await cache.publish(file)
+        let old = try XCTUnwrap(second?.url)
+        XCTAssertNotEqual(old, first.url)
+        second = nil
+        await cache.prune(budget: 1)
+        XCTAssertEqual(try Data(contentsOf: old), data)
+        // Release is asynchronous and must take effect before checking eviction.
+        for _ in 0..<100 where FileManager.default.fileExists(atPath: old.path) {
+            await Task.yield()
+            await cache.prune(now: Date().addingTimeInterval(7200), budget: 1)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertEqual(try Data(contentsOf: first.url), data)
+        XCTAssertEqual(try Data(contentsOf: partial), data)
+        XCTAssertEqual(try Data(contentsOf: checkpoint), data)
+        withExtendedLifetime(first) {}
+    }
+
     @MainActor
     func testIsolatedSimulatorDoesNotInitializeFirebase() throws {
         try XCTSkipUnless(IsolatedSimulatorTesting.enabled, "Requires the isolated simulator fixture")

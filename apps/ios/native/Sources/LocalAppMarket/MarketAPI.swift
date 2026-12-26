@@ -64,31 +64,82 @@ struct MarketFailure: Error, LocalizedError, Sendable {
 private struct MarketEnvelope<T: Decodable>: Decodable { let data: T }
 private struct MarketErrorEnvelope: Decodable { let error: Detail; struct Detail: Decodable { let code: String; let message: String } }
 
-/// Anonymous catalog/distribution calls and explicitly authenticated publishing.
-final class MarketAPI: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    let baseURL: URL
-    private let configuration: URLSessionConfiguration
+private final class MarketRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    private let baseURL: URL
     private let followsRedirects: Bool
-    private lazy var session: URLSession = {
-        configuration.httpAdditionalHeaders = nil; configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil
-        return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
-    }()
+    init(baseURL: URL, followsRedirects: Bool) {
+        self.baseURL = baseURL
+        self.followsRedirects = followsRedirects
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard followsRedirects else { completionHandler(nil); return }
+        let authenticated = task.originalRequest?.value(forHTTPHeaderField: "Authorization") != nil
+        let sameOrigin = request.url?.host == baseURL.host && request.url?.port == baseURL.port
+        completionHandler(request.url?.scheme == "https" && (!authenticated || sameOrigin) ? request : nil)
+    }
+}
+
+/// Anonymous catalog/distribution calls and explicitly authenticated publishing.
+final class MarketAPI: Sendable {
+    let baseURL: URL
+    private let redirects: MarketRedirects
+    private let session: URLSession
+
     init(baseURL: URL, configuration: URLSessionConfiguration = .ephemeral, followsRedirects: Bool = true) throws {
         guard baseURL.scheme == "https", baseURL.host != nil, baseURL.user == nil, baseURL.password == nil else { throw MarketFailure("HTTPS_REQUIRED") }
-        self.baseURL = baseURL; self.configuration = configuration; self.followsRedirects = followsRedirects
+        self.baseURL = baseURL
+        configuration.httpAdditionalHeaders = nil
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        let redirects = MarketRedirects(baseURL: baseURL, followsRedirects: followsRedirects)
+        self.redirects = redirects
+        self.session = URLSession(configuration: configuration, delegate: redirects, delegateQueue: nil)
     }
+
+    deinit { session.finishTasksAndInvalidate() }
+
     var browseURL: URL? {
         guard var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return nil }
         parts.path = "/"; parts.queryItems = [URLQueryItem(name: "platform", value: "ios")]; parts.fragment = nil
         return parts.url
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard followsRedirects else { completionHandler(nil); return }
-        // Authenticated writes never forward credentials across an origin.
-        let authenticated = task.originalRequest?.value(forHTTPHeaderField: "Authorization") != nil
-        let sameOrigin = request.url?.host == baseURL.host && request.url?.port == baseURL.port
-        completionHandler(request.url?.scheme == "https" && (!authenticated || sameOrigin) ? request : nil)
+        redirects.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
     }
+
+    func bestDistribution(_ id: String, targets: [UnifiedAppManifest.Target], versionID: String? = nil) async throws -> MarketDistribution {
+        try await Self.selectDistribution(targets: targets) { target in
+            try await self.distribution(id, target: target, versionID: versionID)
+        }
+    }
+
+    static func selectDistribution(targets: [UnifiedAppManifest.Target],
+                                   fetch: @escaping @Sendable (UnifiedAppManifest.Target) async throws -> MarketDistribution) async throws -> MarketDistribution {
+        try Task.checkCancellation()
+        return try await withThrowingTaskGroup(of: (Int, MarketDistribution?).self) { group in
+            for (index, target) in targets.enumerated() {
+                group.addTask {
+                    try Task.checkCancellation()
+                    do {
+                        return (index, try await fetch(target))
+                    } catch let error as MarketFailure where error.code == "NO_COMPATIBLE_RELEASE" {
+                        return (index, nil)
+                    }
+                }
+            }
+            var candidates = Array<MarketDistribution?>(repeating: nil, count: targets.count)
+            for try await (index, result) in group { candidates[index] = result }
+            try Task.checkCancellation()
+            // Preserve target order on equal sequence, regardless of network completion order.
+            guard let result = candidates.compactMap({ $0 }).max(by: { $0.sequence < $1.sequence }) else {
+                throw MarketFailure("NO_COMPATIBLE_RELEASE", "No release supports this device and distribution channel.")
+            }
+            return result
+        }
+    }
+
     func capabilities() async throws {
         struct Value: Decodable { let apiVersion: String }
         let envelope: MarketEnvelope<Value> = try await request("capabilities")
@@ -145,17 +196,111 @@ final class MarketAPI: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
     func download(_ artifact: MarketDistribution.Artifact, to destination: URL, progress: @escaping @Sendable (Double) async -> Void) async throws {
         guard artifact.downloadUrl.scheme == "https", artifact.sizeBytes > 0, artifact.sizeBytes <= 25 * 1024 * 1024 else { throw MarketFailure("INVALID_ARTIFACT") }
-        let (bytes,response) = try await session.bytes(from: artifact.downloadUrl); try Self.check(response)
-        if response.expectedContentLength > 25 * 1024 * 1024 { throw MarketFailure("SIZE_LIMIT") }
-        FileManager.default.createFile(atPath: destination.path, contents:nil)
-        let file = try FileHandle(forWritingTo:destination); defer { try? file.close() }
-        var buffer = Data(); var total = 0
-        for try await byte in bytes {
-            try Task.checkCancellation(); buffer.append(byte); total += 1
-            guard total <= artifact.sizeBytes else { throw MarketFailure("SIZE_MISMATCH") }
-            if buffer.count >= 65536 { try file.write(contentsOf:buffer); buffer.removeAll(keepingCapacity:true); await progress(Double(total)/Double(artifact.sizeBytes)) }
+        let transfer = MarketArtifactDownload(destination: destination, size: artifact.sizeBytes, redirects: redirects)
+        try await transfer.run(url: artifact.downloadUrl, configuration: session.configuration, progress: progress)
+    }
+}
+
+/// URLSession serializes response, chunk and completion callbacks. The cancellation
+/// handler only touches the task, never the file or the delegate's accounting.
+private final class MarketArtifactDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let destination: URL
+    private let size: Int
+    private let redirects: MarketRedirects
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private let samples = AsyncStream<Double>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    private var completion: CheckedContinuation<Void, Error>?
+    private var file: FileHandle?
+    private var received = 0
+    private var published = 0
+    private var failure: Error?
+
+    init(destination: URL, size: Int, redirects: MarketRedirects) {
+        self.destination = destination
+        self.size = size
+        self.redirects = redirects
+    }
+
+    func run(url: URL, configuration: URLSessionConfiguration,
+             progress: @escaping @Sendable (Double) async -> Void) async throws {
+        try Task.checkCancellation()
+        let pump = Task {
+            for await value in samples.stream { await progress(value) }
         }
-        try file.write(contentsOf:buffer)
-        guard total == artifact.sizeBytes else { throw MarketFailure("SIZE_MISMATCH") }; await progress(1)
+        do {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    completion = continuation
+                    let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+                    let transfer = session.dataTask(with: url)
+                    lock.withLock { task = transfer }
+                    if Task.isCancelled { transfer.cancel() } else { transfer.resume() }
+                }
+            } onCancel: {
+                self.lock.withLock { self.task }?.cancel()
+            }
+        } catch {
+            pump.cancel()
+            await pump.value
+            try Task.checkCancellation()
+            throw error
+        }
+        await pump.value
+        try Task.checkCancellation()
+        await progress(1)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        redirects.urlSession(session, task: task, willPerformHTTPRedirection: response, newRequest: request, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        do {
+            try MarketAPI.check(response)
+            guard response.expectedContentLength <= 25 * 1024 * 1024 else { throw MarketFailure("SIZE_LIMIT") }
+            guard file == nil, FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            file = try FileHandle(forWritingTo: destination)
+            completionHandler(.allow)
+        } catch {
+            failure = error
+            completionHandler(.cancel)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard failure == nil, let file, dataTask.state != .canceling else { return }
+        do {
+            guard data.count <= size - received else { throw MarketFailure("SIZE_MISMATCH") }
+            try file.write(contentsOf: data)
+            received += data.count
+            if received - published >= 65536, received < size {
+                published = received
+                samples.continuation.yield(Double(received) / Double(size))
+            }
+        } catch {
+            failure = error
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { session.finishTasksAndInvalidate() }
+        lock.withLock { self.task = nil }
+        do { try file?.close() } catch { failure = failure ?? error }
+        samples.continuation.finish()
+        if let error = failure ?? error {
+            completion?.resume(throwing: error)
+        } else if file == nil || received != size {
+            completion?.resume(throwing: MarketFailure("SIZE_MISMATCH"))
+        } else {
+            completion?.resume()
+        }
+        completion = nil
+        file = nil
     }
 }

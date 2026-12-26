@@ -1,3 +1,4 @@
+import os
 import plistlib
 import unittest
 from pathlib import Path
@@ -9,9 +10,11 @@ import run_goal_mobile_ci as ci
 class NativeHostTests(unittest.TestCase):
     def run_suite(self, regressions_only):
         seen = []
+        self.builds = []
 
         def xcode(command, **kwargs):
             if "build-for-testing" in command:
+                self.builds.append(command)
                 root = Path(command[command.index("-derivedDataPath") + 1]) / "Build/Products"
                 root.mkdir(parents=True)
                 targets = [{"BlueprintName": name, "EnvironmentVariables": {"KEEP": "1"}}
@@ -40,3 +43,22 @@ class NativeHostTests(unittest.TestCase):
 
     def test_goal_oracle_is_not_inherited_by_regressions(self):
         self.assertEqual(self.run_suite(False), ["http://127.0.0.1:1234", None])
+
+    def test_cache_reuses_repositories_without_sharing_checkouts_or_builds(self):
+        builds = []
+        with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": "/tmp/fixture SwiftPM"}):
+            for regressions in (True, False):
+                self.run_suite(regressions)
+                builds.extend(self.builds)
+        checkouts = set()
+        for build in builds:
+            self.assertNotIn("-disablePackageRepositoryCache", build)
+            self.assertEqual(build[build.index("-packageCachePath") + 1], "/tmp/fixture SwiftPM")
+            derived = Path(build[build.index("-derivedDataPath") + 1])
+            checkout = Path(build[build.index("-clonedSourcePackagesDirPath") + 1])
+            self.assertEqual(checkout, derived / "SourcePackages")
+            checkouts.add(checkout)
+        self.assertEqual(len(checkouts), 2)
+        with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": ""}):
+            self.run_suite(False)
+            self.assertIn("-disablePackageRepositoryCache", self.builds[0])

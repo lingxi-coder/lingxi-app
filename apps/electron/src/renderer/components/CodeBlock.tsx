@@ -1,13 +1,100 @@
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import hljs from 'highlight.js/lib/common';
 
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 
 export const EXPLICIT_HIGHLIGHT_MAX_CHARS = 100_000;
 export const AUTO_HIGHLIGHT_MAX_CHARS = 20_000;
+
+type Highlighter = typeof import('highlight.js/lib/core').default;
+let hljs: Highlighter | undefined;
+let commonReady = false;
+const loading = new Map<string, Promise<void>>();
+
+// Literal imports allow the production bundler to split grammars. Only
+// auto-detection and aliases outside this list need the common bundle.
+const grammars = {
+  'xml': () => import('highlight.js/lib/languages/xml'),
+  'bash': () => import('highlight.js/lib/languages/bash'),
+  'c': () => import('highlight.js/lib/languages/c'),
+  'cpp': () => import('highlight.js/lib/languages/cpp'),
+  'csharp': () => import('highlight.js/lib/languages/csharp'),
+  'css': () => import('highlight.js/lib/languages/css'),
+  'markdown': () => import('highlight.js/lib/languages/markdown'),
+  'diff': () => import('highlight.js/lib/languages/diff'),
+  'ruby': () => import('highlight.js/lib/languages/ruby'),
+  'go': () => import('highlight.js/lib/languages/go'),
+  'graphql': () => import('highlight.js/lib/languages/graphql'),
+  'ini': () => import('highlight.js/lib/languages/ini'),
+  'java': () => import('highlight.js/lib/languages/java'),
+  'javascript': () => import('highlight.js/lib/languages/javascript'),
+  'json': () => import('highlight.js/lib/languages/json'),
+  'kotlin': () => import('highlight.js/lib/languages/kotlin'),
+  'less': () => import('highlight.js/lib/languages/less'),
+  'lua': () => import('highlight.js/lib/languages/lua'),
+  'makefile': () => import('highlight.js/lib/languages/makefile'),
+  'perl': () => import('highlight.js/lib/languages/perl'),
+  'objectivec': () => import('highlight.js/lib/languages/objectivec'),
+  'php': () => import('highlight.js/lib/languages/php'),
+  'php-template': () => import('highlight.js/lib/languages/php-template'),
+  'plaintext': () => import('highlight.js/lib/languages/plaintext'),
+  'python': () => import('highlight.js/lib/languages/python'),
+  'python-repl': () => import('highlight.js/lib/languages/python-repl'),
+  'r': () => import('highlight.js/lib/languages/r'),
+  'rust': () => import('highlight.js/lib/languages/rust'),
+  'scss': () => import('highlight.js/lib/languages/scss'),
+  'shell': () => import('highlight.js/lib/languages/shell'),
+  'sql': () => import('highlight.js/lib/languages/sql'),
+  'swift': () => import('highlight.js/lib/languages/swift'),
+  'yaml': () => import('highlight.js/lib/languages/yaml'),
+  'typescript': () => import('highlight.js/lib/languages/typescript'),
+  'vbnet': () => import('highlight.js/lib/languages/vbnet'),
+  'wasm': () => import('highlight.js/lib/languages/wasm'),
+};
+
+function grammarKey(language?: string) {
+  const name = normalizedLanguage(language);
+  return name && Object.prototype.hasOwnProperty.call(grammars, name) ? name as keyof typeof grammars : 'common';
+}
+
+function available(key: ReturnType<typeof grammarKey>) {
+  return commonReady || (key !== 'common' && !!hljs?.getLanguage(key));
+}
+
+export function loadCodeHighlighter(language?: string): Promise<void> {
+  const key = grammarKey(language);
+  if (available(key)) return Promise.resolve();
+  const pending = loading.get(key);
+  if (pending) return pending;
+  const task = (key === 'common'
+    ? import('highlight.js/lib/common').then(module => {
+      hljs = module.default;
+      commonReady = true;
+    })
+    : Promise.all([import('highlight.js/lib/core'), grammars[key]()]).then(([core, grammar]) => {
+      hljs ??= core.default;
+      if (!hljs.getLanguage(key)) hljs.registerLanguage(key, grammar.default);
+    })).finally(() => loading.delete(key));
+  loading.set(key, task);
+  return task;
+}
+
+export function useCodeHighlighter(enabled: boolean, language?: string) {
+  const key = grammarKey(language);
+  const [, refresh] = useState(0);
+  const ready = enabled && available(key);
+  useEffect(() => {
+    if (!enabled || ready) return;
+    let active = true;
+    void loadCodeHighlighter(language).then(() => {
+      if (active) refresh(n => n + 1);
+    }, () => { /* Retain the plain text. A later mount can retry. */ });
+    return () => { active = false; };
+  }, [enabled, language, ready]);
+  return ready;
+}
 
 const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
   'c++': 'cpp',
@@ -68,18 +155,23 @@ function languageLabel(language?: string): string {
   return LANGUAGE_LABELS[language] ?? language.toUpperCase();
 }
 
+export function canHighlightCode(code: string, language?: string) {
+  const normalized = normalizedLanguage(language);
+  return code.length > 0 && normalized !== 'plaintext' &&
+    code.length <= (normalized ? EXPLICIT_HIGHLIGHT_MAX_CHARS : AUTO_HIGHLIGHT_MAX_CHARS);
+}
+
 export function highlightCodeForDisplay(code: string, language: string | undefined, closed: boolean): HighlightedCode {
   const normalized = normalizedLanguage(language);
   const fallback = { language: normalized ?? language, label: languageLabel(normalized ?? language) };
-  if (!closed) return fallback;
+  if (!closed || !hljs || !canHighlightCode(code, language)) return fallback;
 
   try {
     if (normalized) {
-      if (code.length > EXPLICIT_HIGHLIGHT_MAX_CHARS || !hljs.getLanguage(normalized)) return fallback;
+      if (!hljs.getLanguage(normalized)) return fallback;
       const highlighted = hljs.highlight(code, { language: normalized, ignoreIllegals: true });
       return { html: highlighted.value, language: normalized, label: languageLabel(normalized) };
     }
-    if (code.length > AUTO_HIGHLIGHT_MAX_CHARS) return fallback;
     const highlighted = hljs.highlightAuto(code);
     return {
       html: highlighted.value,
@@ -89,6 +181,22 @@ export function highlightCodeForDisplay(code: string, language: string | undefin
   } catch {
     return fallback;
   }
+}
+
+export function syntaxVariables(syntax: ReturnType<typeof useT>['syntax']) {
+  return {
+    '--syntax-keyword': syntax.keyword,
+    '--syntax-type': syntax.type_name,
+    '--syntax-function': syntax.function,
+    '--syntax-string': syntax.string_lit,
+    '--syntax-number': syntax.number,
+    '--syntax-comment': syntax.comment,
+    '--syntax-punctuation': syntax.punctuation,
+    '--syntax-operator': syntax.operator,
+    '--syntax-variable': syntax.variable,
+    '--syntax-constant': syntax.constant,
+    '--syntax-attribute': syntax.attribute,
+  };
 }
 
 export interface CodeBlockProps {
@@ -116,9 +224,10 @@ export const CodeBlock = memo(function CodeBlock({
 }: CodeBlockProps) {
   const t = useT();
   useI18n();
+  const ready = useCodeHighlighter(closed && preview == null && canHighlightCode(code, language), language);
   const highlighted = useMemo(
-    () => highlightCodeForDisplay(code, language, closed),
-    [closed, code, language],
+    () => highlightCodeForDisplay(code, language, ready),
+    [ready, code, language],
   );
   const [copyState, setCopyState] = useState<CopyState>('idle');
   const resetTimer = useRef<ReturnType<typeof setTimeout>>();
@@ -154,17 +263,7 @@ export const CodeBlock = memo(function CodeBlock({
     '--code-focus': t.accent,
     '--code-success': t.ok,
     '--code-error': t.danger,
-    '--syntax-keyword': t.syntax.keyword,
-    '--syntax-type': t.syntax.type_name,
-    '--syntax-function': t.syntax.function,
-    '--syntax-string': t.syntax.string_lit,
-    '--syntax-number': t.syntax.number,
-    '--syntax-comment': t.syntax.comment,
-    '--syntax-punctuation': t.syntax.punctuation,
-    '--syntax-operator': t.syntax.operator,
-    '--syntax-variable': t.syntax.variable,
-    '--syntax-constant': t.syntax.constant,
-    '--syntax-attribute': t.syntax.attribute,
+    ...syntaxVariables(t.syntax),
   } as CSSProperties;
   // Syntax highlighting is cached independently of translated toolbar labels.
   const displayLanguage = !highlighted.language ? tr('drawer_tab_code')

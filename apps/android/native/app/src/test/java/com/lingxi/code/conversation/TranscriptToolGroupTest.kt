@@ -99,6 +99,40 @@ class TranscriptToolGroupTest {
     private fun message(id: String, vararg blocks: MessageContent) = com.lingxi.code.model.Message(
         role = com.lingxi.code.model.Role.Ai, text = "", id = id, blocks = blocks.toList())
 
+    @Test fun streamingDeltasReuseSettledRowsAndOnlyRelevantChangesInvalidateTheKey() {
+        val messages = List(1000) { index -> message("m$index", MessageContent.Text("settled $index")) }
+        val run = AgentRunState(7)
+        val start = state().copy(messages = messages, streaming = true, agentRun = run)
+        val key = start.historyKey(null)
+        val history = buildChatHistory(start, null)
+        val live = message("live")
+        repeat(100) { index ->
+            val next = start.copy(streamingMessage = live.copy(text = "delta $index"),
+                agentRun = run.copy(revision = index, reasoning = "reason $index"))
+            assertEquals(key, next.historyKey(null))
+            val rows = history.withTail(next)
+            assertEquals(1001, rows.size)
+            assertSame(history.rows.last(), rows[999])
+            assertEquals("delta $index", (rows.last() as ChatRenderItem.Streaming).message.text)
+            if (index == 99) assertEquals(buildChatRenderItems(next), rows)
+        }
+        assertNotEquals(key, start.historyKey("anchor"))
+        assertNotEquals(key, start.copy(session = start.session.copy(id = "other")).historyKey(null))
+        assertNotEquals(key, start.copy(messages = messages + live).historyKey(null))
+        assertNotEquals(key, start.copy(agentRunsByMessageId = mapOf("m0" to run)).historyKey(null))
+        assertNotEquals(key, start.copy(agentRun = run.copy(active = false)).historyKey(null))
+        assertNotEquals(key, start.copy(agentRun = run.copy(tools = listOf(
+            AgentToolRunState("tool", "Read", status = AgentToolStatus.Running)))).historyKey(null))
+    }
+
+    @Test fun foldIndexAppliesToTheDynamicTailAndLinkAnchorsExposeOnlyTheirMessage() {
+        val one = message("a", MessageContent.Text("first")).copy(transcriptUuid = "anchor")
+        val two = message("b", MessageContent.Text("second")).copy(loopFoldedItemIds = setOf("a", "live"))
+        val current = state(one, two).copy(streamingMessage = message("live").copy(text = "hidden"))
+        assertEquals(listOf("b"), buildChatRenderItems(current).map { it.key })
+        assertEquals(listOf("a", "b"), buildChatRenderItems(current, "anchor").map { it.key })
+    }
+
     @Test fun skillPromptIsCollapsedWithoutReclassifyingAnUnrelatedUserMessage() {
         val text = "# LingXi API guide\n\nFull instructions."
         val call = ToolCallUi("skill", "Skill", status = AgentToolStatus.Completed, skillBody = text)
@@ -230,5 +264,18 @@ class TranscriptToolGroupTest {
         val group = buildChatRenderItems(state(recorded).copy(agentRun = stale))
             .filterIsInstance<ChatRenderItem.Tools>().single()
         assertEquals(AgentToolStatus.Unknown, group.calls.single().status)
+    }
+
+    @Test fun toolSearchUsesCurrentHeaderAndStableWorkflowBoundaries() {
+        fun search(text: String) = ToolCallUi("search", "ToolSearch", header =
+            ToolHeaderUi(ToolVerbUi.Generic, label = "Search", primary = text, title = "Search"))
+        val task = ToolCallUi("task", "TaskList")
+        val selected = search("SeLeCt: +Task_Get,  Send_Message")
+        assertTrue(sameToolGroup(task, selected))
+        assertFalse(sameToolGroup(task, search("select: Task_Get, Read")))
+        val tools = listOf(task, selected, ToolCallUi("other", "Bash"), ToolCallUi("read", "Read"))
+        assertEquals(listOf(2, 2), consecutiveToolGroups(tools).map { it.size })
+        assertEquals(listOf(2, 2), transcriptBlocks(tools.map { MessageContent.Tool(it) })
+            .filterIsInstance<TranscriptBlock.Tools>().map { it.calls.size })
     }
 }

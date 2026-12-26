@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   DEFAULT_VOICE_FLOW_STATE,
+  voiceFlowDetail,
   VoiceFlowController,
   type VoiceFlowAudio,
   type VoiceFlowTrackedSpeechEvent,
@@ -164,6 +165,40 @@ test('offline Agent keeps one microphone while replies run and sends only new fi
   assert.equal(h.bridge.sent.length, 3);
   assert.deepEqual(h.audio.operations.map(row => row.operation.type), ['listen', 'speak']);
   assert.equal((h.audio.operations[1]!.operation as any).text, '合并后的答复。');
+  h.controller.dispose();
+});
+
+test('a model failure pauses both local and provider speech without speaking or reopening the microphone', async () => {
+  for (const source of ['system', 'provider'] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const config = audioConfigurationDefaults();
+    config.speech.source = source;
+    audio.queue({ type: 'transcript', text: 'question' }, { type: 'transcript', text: 'retry' });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1, config), onStateChange() {} });
+    await controller.start();
+    bridge.emit(bridge.sent[0]!.token, { type: 'completion', terminal: 'quota_exhausted', text: '500 You have no credits remaining.' });
+    timers.advance(5000);
+    assert.equal(controller.getState().phase, 'paused');
+    assert.match(controller.getState().detail, /credits/i);
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen']);
+    await controller.retry();
+    assert.deepEqual(bridge.sent.map(row => row.text), ['question', 'retry']);
+    assert.deepEqual(bridge.cancelCalls, []);
+    controller.dispose();
+  }
+});
+
+test('a terminal API error stops a streaming microphone and ignores late recognition', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: 'question', isFinal: true });
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', terminal: 'api_error', text: 'service failed' });
+  assert.equal(h.audio.cancellations.length, 1);
+  h.listen.resolve({ type: 'transcript', text: 'late' });
+  await h.done;
+  h.timers.advance(5000);
+  assert.equal(h.controller.getState().phase, 'paused');
+  assert.equal(h.bridge.sent.length, 1);
+  assert.equal(h.audio.operations.length, 1);
   h.controller.dispose();
 });
 
@@ -384,6 +419,8 @@ test('repeated Flow retry during an active listen does not start a competing cap
   const start = controller.start();
   await controller.retry();
   assert.deepEqual(audio.operations.map(({ operation }) => operation.type), ['listen']);
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   listen.resolve({ type: 'failed', error: { kind: 'cancelled', message: 'test complete' } });
   await start;
@@ -405,6 +442,8 @@ test('ending Flow listening waits for and sends the finalized in-flight transcri
 
   const start = controller.start();
   await flush();
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   await controller.orb();
 
@@ -417,6 +456,28 @@ test('ending Flow listening waits for and sends the finalized in-flight transcri
   await start;
   assert.deepEqual(bridge.sent.map((entry) => entry.text), ['请总结刚才的讨论']);
   assert.equal(controller.getState().phase, 'thinking');
+  controller.dispose();
+});
+
+test('after automatic capture stops, Flow shows recognition then a quota error without sending or relistening', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  const listen = deferred<AudioOperationResultDto>();
+  audio.queue(listen.promise);
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+  const start = controller.start();
+  controller.noteCaptureStarted();
+  controller.noteCaptureEnded();
+  controller.noteCaptureStarted();
+  await controller.orb();
+  assert.equal(controller.getState().phase, 'recognizing');
+  assert.equal(audio.finishRequests.length, 0);
+  listen.resolve({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } });
+  await start;
+  timers.advance(30_000);
+  assert.equal(controller.getState().phase, 'failed');
+  assert.equal(voiceFlowDetail(controller.getState()), 'Out of audio credits. Switch accounts.');
+  assert.deepEqual(bridge.sent, []);
+  assert.equal(audio.operations.length, 1);
   controller.dispose();
 });
 
@@ -437,6 +498,7 @@ test('a stale finish-listen response cannot revive Flow after stop', async () =>
 
   const start = controller.start();
   await flush();
+  controller.noteCaptureStarted();
   const finishTap = controller.orb();
   await flush();
   assert.deepEqual(audio.finishRequests, [1]);
@@ -478,6 +540,71 @@ test('interrupting cancels current UI audio and sends only the replacement promp
   assert.deepEqual(bridge.sent.map((entry) => entry.text), ['原问题', '替代问题']);
   assert.ok(audio.cancellations.length > 0);
   controller.dispose();
+});
+
+test('interruption trusts the close result and ignores the retired speech result', async () => {
+  for (const confirmed of [true, false]) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const speech = deferred<AudioOperationResultDto>(), replacement = deferred<AudioOperationResultDto>();
+    const close = deferred<void>();
+    audio.cancel = async () => { await close.promise; if (!confirmed) throw new Error('native audio owner could not be ended'); };
+    audio.queue({ type: 'transcript', text: 'first' }, speech.promise, replacement.promise);
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    bridge.emit(bridge.sent[0]!.token, { type: 'completion', text: 'An answer.', terminal: 'turn_ended' });
+    const interrupt = controller.orb();
+    await flush();
+    assert.equal(audio.operations.length, 2, 'wait for the owner close');
+    close.resolve();
+    await flush();
+    speech.resolve({ type: 'failed', error: { kind: 'unavailable', message: 'native audio cancellation was requested; cleanup remains unconfirmed' } });
+    await flush();
+    assert.equal(controller.getState().phase, confirmed ? 'interrupting' : 'failed');
+    assert.equal(audio.operations.length, confirmed ? 3 : 2);
+    replacement.resolve({ type: 'transcript', text: 'next' });
+    await interrupt;
+    assert.deepEqual(bridge.sent.map(row => row.text), confirmed ? ['first', 'next'] : ['first']);
+    controller.dispose();
+  }
+});
+
+test('cleanup uncertainty is retryable without asking for audio configuration', async () => {
+  const audio = new FakeAudio();
+  audio.queue({ type: 'failed', error: { kind: 'unavailable', message: 'native audio cancellation was requested; cleanup remains unconfirmed' } });
+  const controller = new VoiceFlowController({ audio, bridge: new FakeBridge(), timers: new FakeTimers(), getPreferences: () => preferences(1), onStateChange() {} });
+  await controller.start();
+  assert.equal(controller.getState().phase, 'failed');
+  assert.doesNotMatch(controller.getState().detail, /native audio cancellation/);
+  controller.dispose();
+});
+
+test('an API error during interruption pauses an empty replacement but allows a new question', async () => {
+  for (const replacement of [null, '', 'new question']) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const speech = deferred<AudioOperationResultDto>(), listen = deferred<AudioOperationResultDto>();
+    audio.queue({ type: 'transcript', text: 'first' }, speech.promise, listen.promise);
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'message', text: 'Initial reply.' });
+    const interrupt = controller.orb();
+    await flush();
+    bridge.emit(token, { type: 'completion', terminal: 'quota_exhausted', text: '' });
+    assert.equal(controller.getState().phase, 'interrupting');
+    assert.match(voiceFlowDetail(controller.getState()), /credits/i);
+    listen.resolve(replacement === null
+      ? { type: 'failed', error: { kind: 'no_speech', message: 'silence' } }
+      : { type: 'transcript', text: replacement });
+    await interrupt;
+    speech.resolve({ type: 'playback_completed', duration_ms: 200 });
+    timers.advance(5000);
+    await flush();
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'speak', 'listen']);
+    assert.deepEqual(bridge.sent.map(row => row.text), replacement ? ['first', replacement] : ['first']);
+    assert.equal(controller.getState().phase, replacement ? 'thinking' : 'paused');
+    if (!replacement) assert.match(controller.getState().detail, /credits/i);
+    controller.dispose();
+  }
 });
 
 test('old reply completion does not start another listen during interruption', async () => {
@@ -522,6 +649,8 @@ test('a delayed stop cannot pause a restarted Flow or discard its result', async
   const newStart = controller.start();
   cancellation.resolve();
   await stopped;
+  assert.equal(controller.getState().phase, 'checking');
+  controller.noteCaptureStarted();
   assert.equal(controller.getState().phase, 'listening');
   previous.resolve({ type: 'failed', error: { kind: 'cancelled', message: 'stopped' } });
   current.resolve({ type: 'transcript', text: 'new question' });
@@ -749,4 +878,76 @@ test('Flow sends one completed reply to provider speech and pins the decision th
     assert.equal(spoken[0]?.text, text + '最后一句。');
     controller.dispose();
   }
+});
+
+test('repeated deltas for the same turn publish only one turn ID', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge();
+  audio.queue({ type: 'transcript', text: 'hello' });
+  let updates = 0;
+  const controller = new VoiceFlowController({ audio, bridge, timers: new FakeTimers(),
+    getPreferences: () => preferences(3), onStateChange: () => { updates++; } });
+  await controller.start();
+  const before = updates;
+  for (let i = 0; i < 100; i++) bridge.emit(bridge.sent[0]!.token, { type: 'delta', turnId: 9, text: 'x' });
+  assert.equal(updates - before, 1);
+  assert.equal(controller.getState().activeTurnId, 9);
+  controller.dispose();
+});
+
+test('a quota marker stops Flow immediately without giving up the pending turn owner', async () => {
+  for (const terminal of [true, false]) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: 'question' });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'quota_exhausted', text: '' });
+    assert.equal(controller.getState().phase, 'paused');
+    assert.match(voiceFlowDetail(controller.getState()), /credits/i);
+    if (terminal) bridge.emit(token, { type: 'completion', terminal: 'quota_exhausted', text: '' });
+    timers.advance(5000); await flush();
+    assert.equal(audio.operations.length, 1);
+    await controller.stop();
+    assert.equal(bridge.cancelCalls.length, terminal ? 0 : 1);
+    controller.dispose();
+  }
+});
+
+test('a silent or empty interruption waits for the original reply without reopening or cancelling', async () => {
+  for (const empty of [{ type: 'transcript', text: '' },
+    { type: 'failed', error: { kind: 'no_speech', message: 'quiet' } }] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: 'first' }, empty, { type: 'playback_completed', duration_ms: 100 });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'started', text: '', turnId: 21 });
+    await controller.orb(); await flush();
+    timers.advance(5000); await flush();
+    assert.equal(controller.getState().phase, 'thinking');
+    assert.deepEqual(bridge.cancelCalls, []);
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'listen']);
+    bridge.emit(token, { type: 'message', text: 'Original answer.' });
+    await flush();
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'listen', 'speak']);
+    controller.dispose();
+  }
+});
+
+test('a terminal API failure pauses before turn_ended and ignores late deltas', async () => {
+  const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+  audio.queue({ type: 'transcript', text: 'question' });
+  const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+  await controller.start();
+  const token = bridge.sent[0]!.token;
+  bridge.emit(token, { type: 'api_error', text: '' });
+  assert.equal(controller.getState().phase, 'paused');
+  bridge.emit(token, { type: 'delta', text: 'untrusted' });
+  bridge.emit(token, { type: 'completion', terminal: 'api_error', text: '' });
+  timers.advance(5000); await flush();
+  assert.equal(audio.operations.length, 1);
+  assert.equal(controller.getState().phase, 'paused');
+  await controller.stop();
+  assert.equal(bridge.cancelCalls.length, 0);
+  controller.dispose();
 });

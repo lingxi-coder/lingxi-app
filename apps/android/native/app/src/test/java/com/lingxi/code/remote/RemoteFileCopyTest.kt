@@ -95,4 +95,29 @@ class RemoteFileCopyTest {
         }
         assertEquals(8191L, Files.size(target.toPath()))
     }
+
+    @Test fun exportDeletesOnlyItsOwnCompletedCacheFileAfterSuccess() {
+        val root = temporary.newFolder("remote-files")
+        val id = "a".repeat(32)
+        val cache = root.resolve(id).apply { writeBytes(bytes) }
+        val checkpoint = root.resolve("$id.$id.checkpoint").apply { writeText("resume") }
+        val partial = root.resolve("$id.$id.part").apply { writeText("partial") }
+        val document = temporary.newFile("document")
+        assertThrows(IOException::class.java) {
+            exportRemoteDownload(root, id) { throw IOException("provider close failed") }
+        }
+        assertArrayEquals(bytes, cache.readBytes())
+        exportRemoteDownload(root, id) { it.copyTo(document, overwrite = true) }
+        assertEquals(false, cache.exists())
+        assertArrayEquals(bytes, document.readBytes())
+        assertEquals("resume", checkpoint.readText())
+        assertEquals("partial", partial.readText())
+        cache.writeBytes(bytes)
+        exportRemoteDownload(root, id) {
+            val other = root.resolve("replacement").apply { writeText("other download") }
+            check(other.renameTo(it))
+        }
+        assertEquals("other download", cache.readText())
+        assertThrows(IllegalArgumentException::class.java) { exportRemoteDownload(root, "../document") {} }
+    }
 }

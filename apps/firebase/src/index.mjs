@@ -9,31 +9,18 @@ import { getMessaging } from 'firebase-admin/messaging';
 import { setGlobalOptions } from 'firebase-functions/v2';
 import { onRequest } from 'firebase-functions/v2/https';
 import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
-import { HostedBotServices } from './hosted-bot-service.mjs';
-import { createInboxEnqueue, createInboxHandler } from './inbox-http.mjs';
 import { onTaskDispatched } from 'firebase-functions/v2/tasks';
 import { info, warn } from 'firebase-functions/logger';
-import { InboxStore } from './inbox-store.mjs';
-import { InboxDelivery } from './inbox-delivery.mjs';
-import { InboxJobs, inboxBootstrapTask, inboxTaskQueue } from './inbox-jobs.mjs';
-import { digest } from './inbox-model.mjs';
-import { recoverInboxWork, scheduleInboxRecovery } from './inbox-recovery.mjs';
+import { digest } from './inbox-keys.mjs';
+import { createInboxEnqueue, inboxBootstrapTask, inboxTaskQueue } from './inbox-queue.mjs';
+import { lazyRuntime } from './runtime-loader.mjs';
+import { PAIR_CONVERSATION_ID, visualizationWatchPath } from './team-paths.mjs';
 import { waitForWork } from './async-work.mjs';
 import { inboxStageProject, inboxStageServiceAccount } from './inbox-stage-config.mjs';
-import { enqueueInvitationSweep, reconcileInvitationOfferPage, retireRemovedInvitation } from './invitation-offers.mjs';
 import { notificationStartTime } from './notification-cutover.mjs';
-import { HeldReplyJobs, becameHeld } from './held-reply-jobs.mjs';
-import { ReplyRoundJobs, becameCandidate, becameWinner } from './reply-round-jobs.mjs';
 import { mirrorFriendChat, mirrorFriendRead } from './friend-summary.mjs';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
-import { createPushHandler, PushStore } from './push.mjs';
-import { PAIR_CONVERSATION_ID, drainPresenceRepair, reconcilePresenceMembership, sweepMemberPresence, cleanTeamMembershipPage, createTeamsHandler, datasetBodyLimit, reconcileTeamMembershipCleanups, teamProfileBodyLimit, teamsHttpRequest, TeamsStore, visualizationWatchPath } from './teams.mjs';
-import { FriendsStore, friendNotifier } from './friends.mjs';
-import { SharedBotsStore, followupComplete, hostFollowupDelay, flushHostFollowups, notifyBotHostChange, prunePrivateBotSignals } from './shared-bots.mjs';
-import { wakeChatSchedulesOnTaskChange } from './chat-schedules.mjs';
-import { sweepUploads } from './team-attachments.mjs';
-import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
 
 const app = initializeApp();
 const productionProject = 'lingxi-5e4b2';
@@ -78,10 +65,19 @@ export const marketGateway = marketProxySecret && onRequest({ region: 'us-centra
   return handle(req, res);
 });
 
-const pushStore = new PushStore(getFirestore(app, 'push-notifications'));
-const pushHandler = createPushHandler({ store: pushStore, messaging: getMessaging(app),
-  verifyToken: (token) => getAuth(app).verifyIdToken(token, true),
-  origins: [...(firebaseProject === productionProject ? ['https://lingxios.net'] : []), `https://${firebaseProject}.web.app`] });
+const verifyToken = token => getAuth(app).verifyIdToken(token, true);
+const teamsDb = getFirestore(app);
+const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
+const enqueue = createInboxEnqueue(app);
+const loadPushStore = lazyRuntime(async () => {
+  const { PushStore } = await import('./push.mjs');
+  return new PushStore(getFirestore(app, 'push-notifications'));
+});
+const loadPushHandler = lazyRuntime(async () => {
+  const { createPushHandler } = await import('./push.mjs');
+  return createPushHandler({ store: await loadPushStore(), messaging: getMessaging(app), verifyToken,
+    origins: [...(firebaseProject === productionProject ? ['https://lingxios.net'] : []), `https://${firebaseProject}.web.app`] });
+});
 const pushServiceAccount = inboxStaging ? inboxStageServiceAccount : 'push-api@' + firebaseProject + '.iam.gserviceaccount.com';
 
 export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
@@ -90,82 +86,64 @@ export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxIn
   for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
   const input = new Request(new URL(req.url, 'https://push.internal'), { method: req.method, headers,
     ...(!['GET', 'HEAD'].includes(req.method) ? { body: req.rawBody } : {}) });
-  const output = await pushHandler(input);
+  const output = await (await loadPushHandler())(input);
   output.headers.forEach((value, key) => res.set(key, value));
   res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
 });
 
-const teamsDb = getFirestore(app);
-const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
-const friendsStore = new FriendsStore(teamsDb, Date.now, { auth: getAuth(app),
-  notificationsStartAt,
-  notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
+const loadFriends = lazyRuntime(async () => {
+  const [{ FriendsStore, friendNotifier }, pushStore] = await Promise.all([import('./friends.mjs'), loadPushStore()]);
+  return new FriendsStore(teamsDb, Date.now, { auth: getAuth(app), notificationsStartAt,
+    notify: friendNotifier({ db: teamsDb, pushStore, messaging: getMessaging(app) }) });
+});
 
 export const prunePushRegistrations = onSchedule({ ...background, schedule: 'every 24 hours', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount, retryCount: 3 }, () => waitForWork([pushStore.prune(), friendsStore.prune()]));
+  serviceAccount: pushServiceAccount, retryCount: 3 }, async event => {
+  const [pushStore, friendsStore] = await Promise.all([loadPushStore(), loadFriends()]);
+  await waitForWork([pushStore.prune(), friendsStore.prune(enqueue, Date.parse(event.scheduleTime))]);
+});
 
 export const pruneTeamUploads = onSchedule({ ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 540, maxInstances: 1,
-  serviceAccount: pushServiceAccount, retryCount: 3 }, async () => { await sweepUploads(teamsDb); });
+  serviceAccount: pushServiceAccount, retryCount: 3 }, async () => {
+  const { sweepUploads } = await import('./team-attachments.mjs');
+  await sweepUploads(teamsDb);
+});
 
 const renderOrigin = process.env.LINGXI_DATASET_RENDER_ORIGIN;
 const useRenderSecret = datasetStaging || !!renderOrigin;
 // Declared only where it is used: firebase-tools requires every declared secret to exist, and production has no render service.
 const renderKey = useRenderSecret ? defineSecret('LINGXI_DATASET_RENDER_KEY') : undefined;
-const verifyToken = token => getAuth(app).verifyIdToken(token, true);
-let teamDataset, teamsHandler;
-function loadTeamDataset() {
-  return teamDataset ??= import('./team-dataset-runtime.mjs').then(({ createTeamDatasetRuntime }) =>
-    createTeamDatasetRuntime({ app, db: teamsDb, renderOrigin,
-      renderSecret: renderKey && (() => renderKey.value()) }));
-}
+const loadTeamDataset = lazyRuntime(async () => {
+  const { createTeamDatasetRuntime } = await import('./team-dataset-runtime.mjs');
+  return createTeamDatasetRuntime({ app, db: teamsDb, renderOrigin,
+    renderSecret: renderKey && (() => renderKey.value()) });
+});
 export const pruneTeamVisualizations = onSchedule({ ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC',
   region: 'us-central1', memory: '256MiB', timeoutSeconds: 240, maxInstances: 1,
-  serviceAccount: pushServiceAccount }, async () => { await (await loadTeamDataset()).visualizations?.sweep(); });
+  serviceAccount: pushServiceAccount }, async event => {
+  const cutoff = Date.parse(event.scheduleTime);
+  await (await loadTeamDataset()).visualizations?.sweep(cutoff, () =>
+    enqueue({ type: 'visualizationSweep', cutoff }, digest('visualizationSweep', cutoff), 2));
+});
 // Reuses an existing service identity. Default-database IAM and token-signing
 // permission require a deployment preflight; no resource is provisioned here.
-async function serveTeams(req, res) {
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-  const url = new URL(req.url, 'https://teams.internal');
-  if (url.pathname === '/v1/teams/presence') {
-    res.status(404).json({ error: 'NOT_FOUND' });
-    return;
-  }
-  const limit = teamProfileBodyLimit(url.pathname) ?? datasetBodyLimit(url.pathname)
-    ?? (req.method === 'POST' && url.pathname === '/v1/teams/messages' ? attachmentWriteRequestBytes : undefined);
-  if (limit && req.rawBody?.byteLength > limit) {
-    res.status(413).json({ error: { code: 'REQUEST_TOO_LARGE' } });
-    return;
-  }
-  const visualizationRead = url.pathname === '/v1/teams/visualizations' || url.pathname === visualizationWatchPath
-    ? new AbortController() : undefined;
-  if (visualizationRead) res.once('close', () => { if (!res.writableFinished) visualizationRead.abort(); });
-  const request = teamsHttpRequest(url, req.method, headers, req.rawBody, visualizationRead?.signal);
-  const dataset = await loadTeamDataset();
-  teamsHandler ??= createTeamsHandler({ store: new TeamsStore(teamsDb), friends: friendsStore,
-    ...dataset.teams, verifyToken, createCustomToken: uid => getAuth(app).createCustomToken(uid), origins: browserOrigins });
-  const output = await dataset.browser?.(request) ?? await teamsHandler(request);
-  if (visualizationRead?.signal.aborted) return;
-  output.headers.forEach((value, key) => res.set(key, value));
-  res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
-}
+const loadTeamsHttp = lazyRuntime(async () => {
+  const { createTeamsHttp } = await import('./teams-http-runtime.mjs');
+  return createTeamsHttp({ db: teamsDb, verifyToken, createCustomToken: uid => getAuth(app).createCustomToken(uid),
+    origins: browserOrigins, loadFriends, loadTeamDataset });
+});
+const serveTeams = async (req, res) => (await loadTeamsHttp())(req, res);
 // Keep presence bursts out of the team command pool and skip dataset startup.
-const presenceHandler = createTeamsHandler({ presenceOnly: true, store: new TeamsStore(teamsDb), verifyToken, origins: browserOrigins });
+const loadPresenceHttp = lazyRuntime(async () => {
+  const { createPresenceHttp } = await import('./teams-http-runtime.mjs');
+  return createPresenceHttp({ db: teamsDb, verifyToken, origins: browserOrigins });
+});
 export const teamsPresenceApi = onRequest({
   region: 'us-central1', minInstances: 0, maxInstances: 4, cpu: 1, concurrency: 80,
   memory: '512MiB', timeoutSeconds: 30, invoker: inboxStaging ? [pushServiceAccount] : 'public', serviceAccount: pushServiceAccount,
-}, async (req, res) => {
-  const url = new URL(req.url, 'https://teams.internal');
-  if (url.pathname !== '/v1/teams/presence' || !['POST', 'OPTIONS'].includes(req.method)) {
-    res.status(404).json({ error: 'NOT_FOUND' });
-    return;
-  }
-  const output = await presenceHandler(teamsHttpRequest(url, req.method, new Headers(req.headers), req.rawBody));
-  output.headers.forEach((value, key) => res.set(key, value));
-  res.status(output.status).send(Buffer.from(await output.arrayBuffer()));
-});
+}, async (req, res) => (await loadPresenceHttp())(req, res));
 export const teamsApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
   timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount,
   ...(useRenderSecret ? { secrets: [renderKey] } : {}) }, serveTeams);
@@ -184,13 +162,11 @@ export const teamsWatchApi = onRequest({ region: 'us-central1', minInstances: 0,
 
 // The source change receipts are committed with the conversation transaction by
 // both SDK and HTTP writers. Eventarc and Cloud Tasks use the same ordered fold.
-const enqueue = createInboxEnqueue(app);
-const inbox = new InboxStore(teamsDb,Date.now,enqueue,cost=>info('inbox.fanout',cost),notificationsStartAt);
-const delivery = new InboxDelivery({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue,
-  observeUnknown: data => warn('inbox.pushOutcomeUnknown', data) });
-const heldReplies = new HeldReplyJobs({ db: teamsDb, enqueue, notificationsStartAt });
-const replyRounds = new ReplyRoundJobs({ db: teamsDb, enqueue });
-const jobs = new InboxJobs(inbox, delivery, enqueue, heldReplies, replyRounds);
+const loadInbox = lazyRuntime(async () => {
+  const [{ createInboxRuntime }, pushStore] = await Promise.all([import('./inbox-runtime.mjs'), loadPushStore()]);
+  return createInboxRuntime({ db: teamsDb, pushStore, messaging: getMessaging(app), enqueue,
+    notificationsStartAt, verifyToken, origins: browserOrigins });
+});
 const triggerOpts = {
   ...background,
   database: '(default)',
@@ -221,24 +197,29 @@ function recordInboxDispatch({ data, scheduledTime, retryCount, queueName }) {
 }
 export const inboxWork = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 16, rateLimits: { maxConcurrentDispatches: 16 } }, async req => {
   recordInboxDispatch(req);
-  if (inboxTaskQueue(req.data.type) === 'inboxWork') return jobs.run(req.data);
+  if (inboxTaskQueue(req.data.type) === 'inboxWork') return (await loadInbox()).jobs.run(req.data);
 });
 export const inboxMaintenance = onTaskDispatched({ ...inboxWorkerOpts, maxInstances: 4,
   rateLimits: { maxConcurrentDispatches: 4, maxDispatchesPerSecond: 4 }
 }, async req => {
   recordInboxDispatch(req);
-  if (req.data.type === 'invitationAuthoritySweep') return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
+  if (req.data.type === 'visualizationSweep') return (await loadTeamDataset()).visualizations?.resumeSweep(req.data.cutoff);
+  if (req.data.type === 'friendOfferExpiry') return (await loadFriends()).pruneOffers(enqueue, req.data.cutoff, req.data.pass);
+  if (req.data.type === 'invitationAuthoritySweep') {
+    const { reconcileInvitationOfferPage } = await import('./invitation-offers.mjs');
+    return reconcileInvitationOfferPage(teamsDb, enqueue, req.data, Date.now());
+  }
+  const { jobs } = await loadInbox();
   if (req.data.type === 'notificationSweep') {
     info('inbox.notificationSweep', await jobs.notificationSweep(req.data));
   } else if (req.data.type === 'inboxRecovery') {
+    const { recoverInboxWork } = await import('./inbox-recovery.mjs');
     const result = await recoverInboxWork(jobs, req.data);
     if (result.scanned) info('inbox.recovery', result);
   } else if (inboxTaskQueue(req.data.type) === 'inboxMaintenance') {
     await jobs.run(req.data);
   }
 });
-const inboxHandler = createInboxHandler({ inbox, jobs,
-  verifyToken: token => getAuth(app).verifyIdToken(token, true), origins: browserOrigins });
 export const inboxApi = onRequest(
   {
     region: 'us-central1',
@@ -248,16 +229,7 @@ export const inboxApi = onRequest(
     invoker: 'public',
     serviceAccount: pushServiceAccount
   },
-  async (req, res) => {
-    const headers = new Headers();
-    for (const [key, value] of Object.entries(req.headers))
-      if (value) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
-    const response = await inboxHandler(
-      teamsHttpRequest(new URL(req.url, 'https://inbox.internal'), req.method, headers, req.rawBody)
-    );
-    response.headers.forEach((value, key) => res.set(key, value));
-    res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
-  }
+  async (req, res) => (await loadInbox()).serve(req, res)
 );
 const refOf = (kind, { sourceId, conversationId }) => ({
   kind,
@@ -270,8 +242,8 @@ export const onDatasetTaskDelivery = onDocumentCreated(
 
 // Server message writers advance the conversation ledger with each message commit; clients cannot write messages.
 const conversationTrigger = (collection, kind) =>
-  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, e => {
-    return jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime, e.id);
+  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/conversations/{conversationId}' }, async e => {
+    return (await loadInbox()).jobs.conversation(refOf(kind, e.params), e.data.before.data(), e.data.after.data(), e.data.after.updateTime, e.id);
   });
 export const onInboxTeamConversation = conversationTrigger('teams', 'team');
 export const onInboxServiceConversation = conversationTrigger('services', 'service');
@@ -281,11 +253,16 @@ const readTrigger = (collection, kind) =>
     async e => {
       const ref = refOf(kind, e.params),
         uid = e.params.uid;
+      const { inbox, jobs } = await loadInbox();
       if (await inbox.foldRead(uid, ref, e.data.after.data())) await jobs.wake(ref);
     }
   );
 export const onInboxTeamRead = readTrigger('teams', 'team');
 export const onInboxServiceRead = readTrigger('services', 'service');
+async function queueInvitationSweep(input) {
+  const { enqueueInvitationSweep } = await import('./invitation-offers.mjs');
+  return enqueueInvitationSweep(enqueue, input);
+}
 const membershipTrigger = (collection, kind) =>
   onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/members/{uid}' }, async e => {
     const { uid, sourceId } = e.params;
@@ -293,7 +270,7 @@ const membershipTrigger = (collection, kind) =>
     const generationChanged = before?.generation !== after?.generation;
     const work = [];
     if (kind === 'team' && hasTeamDuty(before, 'manageInvites') && (!hasTeamDuty(after, 'manageInvites') || generationChanged))
-      work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, senderUid: uid, eventId: e.id }));
+      work.push(queueInvitationSweep({ teamId: sourceId, senderUid: uid, eventId: e.id }));
     if (generationChanged) {
       const eventId = e.id;
       work.push(enqueue({ type: 'reconcile', uid, kind, sourceId, eventId }, digest('reconcile', kind, sourceId, uid, eventId)));
@@ -306,24 +283,27 @@ export const onInboxTeamMember = membershipTrigger('teams', 'team');
 export const onInboxServiceMember = membershipTrigger('services', 'service');
 export const onTeamMembershipCleanup = onDocumentWritten(
   { ...triggerOpts, document: 'teams/{teamId}/membershipCleanups/{uid}' },
-  event => {
+  async event => {
+    const { cleanTeamMembershipPage } = await import('./teams.mjs');
     const job = event.data.after.data();
     if (job) return cleanTeamMembershipPage(teamsDb, event.params.teamId, event.params.uid, job.generation, job.page);
   });
 export const onHostedBotAudienceCleanup = onDocumentWritten(
   { ...triggerOpts, document: 'services/{serviceId}/maintenance/audience', retry: true },
-  event => {
+  async event => {
+    const { HostedBotServices } = await import('./hosted-bot-service.mjs');
     const page = event.data?.after.data();
     if (page) return new HostedBotServices(teamsDb).sweepPage(teamsDb.doc(`services/${event.params.serviceId}`), page);
   });
 export const onPresenceRepair = onDocumentCreated(
   { ...triggerOpts, retry: true, document: 'presenceRepairs/{job}' },
-  event => event.data && drainPresenceRepair(teamsDb, event.data.ref));
+  async event => event.data && (await import('./teams.mjs')).drainPresenceRepair(teamsDb, event.data.ref));
 export const onPresenceMembershipChange = onDocumentWritten(
   { ...triggerOpts, document: 'users/{uid}/teams/{teamId}' },
-  event => {
+  async event => {
     const change = event.data;
     if (!change || change.before.exists === change.after.exists) return;
+    const { reconcilePresenceMembership } = await import('./teams.mjs');
     return reconcilePresenceMembership(teamsDb, event.params.uid, event.params.teamId, change.after.exists);
   });
 // Keep delay out of the four single-concurrency event handlers. The
@@ -334,6 +314,7 @@ export const botHostDelivery = onTaskDispatched({
   const { key, seconds, nanos } = data;
   if (!/^[a-f0-9]{64}$/.test(key) || !Number.isSafeInteger(seconds) || !Number.isSafeInteger(nanos))
     throw new Error('INVALID_HOST_DELIVERY');
+  const { flushHostFollowups } = await import('./shared-bots.mjs');
   await flushHostFollowups(teamsDb, teamsDb.collection('botHostFollowups').doc(key), new Timestamp(seconds, nanos));
 });
 
@@ -344,6 +325,7 @@ export const onBotHostFollowup = onDocumentCreated(
     if (!after) return;
     const { paths, wide, expected } = after.data();
     const created = after.createTime;
+    const { flushHostFollowups, hostFollowupDelay } = await import('./shared-bots.mjs');
     const at = created.toMillis() + hostFollowupDelay(paths.length, wide, expected);
     if (at <= Date.now()) return flushHostFollowups(teamsDb, after.ref, created);
     const data = { key: after.id, seconds: created.seconds, nanos: created.nanoseconds };
@@ -360,23 +342,27 @@ export const onBotHostGroupReady = onDocumentUpdated(
   { ...triggerOpts, document: 'botHostFollowups/{key}' },
   async event => {
     const change = event.data;
+    const { followupComplete, flushHostFollowups } = await import('./shared-bots.mjs');
     if (!change || !followupComplete(change.after.data()) || followupComplete(change.before.data())) return;
     await flushHostFollowups(teamsDb, change.after.ref, change.after.createTime);
   });
 export const onBotHostChange = onDocumentWritten(
   { ...triggerOpts, document: 'botHostEvents/{key}' },
-  event => {
+  async event => {
     const change = event.data?.after.data();
     // Collapse a burst before any fan-out. The transaction checks the
     // latest revision again and only the final state needs delivery.
     if (!change || change.delivered) return;
-    return new Promise(resolve => setTimeout(resolve, 750))
-      .then(() => notifyBotHostChange(teamsDb, event.params.key, change));
+    const [{ notifyBotHostChange }] = await Promise.all([
+      import('./shared-bots.mjs'), new Promise(resolve => setTimeout(resolve, 750))
+    ]);
+    return notifyBotHostChange(teamsDb, event.params.key, change);
   });
 export const sweepTeamPresence = onSchedule({
   ...background, schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 1,
 }, async () => {
+  const { sweepMemberPresence } = await import('./teams.mjs');
   await sweepMemberPresence(teamsDb, Date.now(), {
     report(metrics) {
       const { expiry, cleanup } = metrics;
@@ -391,34 +377,17 @@ export const sweepTeamMembershipCleanups = onSchedule({
   ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3,
 }, async () => {
+  const { reconcileTeamMembershipCleanups } = await import('./teams.mjs');
   const result = await reconcileTeamMembershipCleanups(teamsDb);
   if (result.attempted) info('teams.membershipCleanup', result);
 });
 const taskTrigger = (collection, kind) =>
-  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/tasks/{taskId}' }, async e => {
-    const task = e.data.after.data() ?? e.data.before.data();
-    if (!task?.requester || !task.conversationId) return;
-    const ref = {
-      kind,
-      sourceId: e.params.sourceId,
-      conversationId: task.conversationId,
-      generation: task.requester.generation
-    };
-    const work = [jobs.run({ type: 'task', uid: task.requester.uid, ref, taskId: e.params.taskId })];
-    const before = e.data.before.data(), after = e.data.after.data();
-    if (kind === 'team') work.push(wakeChatSchedulesOnTaskChange(teamsDb, e.params.sourceId, e.params.taskId, before, after, Date.now()));
-    if (kind === 'team' && (becameHeld(before, after) ||
-        (before?.state === 'awaiting_approval' && after?.state !== 'awaiting_approval')))
-      work.push(heldReplies.held(e.params.sourceId, e.params.taskId, after?.heldAt ? after : before));
-    // A task that opens a reply round, and one that wins it: the round's two timers (`reply-round-jobs.mjs`). Only a Team has rounds.
-    if (kind === 'team' && becameCandidate(e.data.before.data(), e.data.after.data())) work.push(replyRounds.candidate(e.params.sourceId, e.params.taskId));
-    if (kind === 'team' && becameWinner(e.data.before.data(), e.data.after.data())) work.push(replyRounds.winner(e.params.sourceId, e.params.taskId));
-    await waitForWork(work);
-  });
+  onDocumentWritten({ ...busyTriggerOpts, document: collection + '/{sourceId}/tasks/{taskId}' },
+    async e => (await loadInbox()).taskChanged(kind, e));
 export const onInboxTeamTask = taskTrigger('teams', 'team');
 export const onInboxServiceTask = taskTrigger('services', 'service');
 const botNotificationPolicyTrigger = (collection, kind) =>
-  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/sharedBots/{botId}' }, e => {
+  onDocumentWritten({ ...triggerOpts, document: collection + '/{sourceId}/sharedBots/{botId}' }, async e => {
     const before = e.data.before.data()?.identity, after = e.data.after.data()?.identity;
     if (!before || (before.revision === after?.revision && before.state === after?.state)) return;
     const queued = enqueue({ type: 'botNotificationPolicy', kind, eventId: e.id, ...e.params },
@@ -427,18 +396,20 @@ const botNotificationPolicyTrigger = (collection, kind) =>
         || (after?.state === 'published' && after.maintainer.uid === before.maintainer.uid
           && after.maintainer.generation === before.maintainer.generation
           && JSON.stringify(before.usePolicy) === JSON.stringify(after.usePolicy))) return queued;
-    return Promise.all([queued, prunePrivateBotSignals(teamsDb.doc('teams/' + e.params.sourceId), { ...before, sharedBotId: e.params.botId }, after)]);
+    return Promise.all([queued, import('./shared-bots.mjs').then(({ prunePrivateBotSignals }) =>
+      prunePrivateBotSignals(teamsDb.doc('teams/' + e.params.sourceId), { ...before, sharedBotId: e.params.botId }, after))]);
   });
 export const onInboxTeamBotPolicy = botNotificationPolicyTrigger('teams', 'team');
 export const onInboxServiceBotPolicy = botNotificationPolicyTrigger('services', 'service');
-export const onInboxNotice = onDocumentCreated({ ...busyTriggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, e =>
-  delivery.onNotice(e.params.uid, e.params.id)
+export const onInboxNotice = onDocumentCreated({ ...busyTriggerOpts, document: 'users/{uid}/inboxNotices/{id}' }, async e =>
+  (await loadInbox()).delivery.onNotice(e.params.uid, e.params.id)
 );
 export const onNotificationOfferRemoved = onDocumentWritten({
   ...triggerOpts, document: 'users/{uid}/teamOffers/{offerId}'
 }, async e => {
   const previous = e.data.before.data(), current = e.data.after.data();
   if (!previous?.version || current?.version === previous.version) return;
+  const { retireRemovedInvitation } = await import('./invitation-offers.mjs');
   return retireRemovedInvitation(teamsDb, e.params.uid, e.params.offerId, previous.version, Date.now());
 });
 export const pruneNotifications = onSchedule({
@@ -446,12 +417,16 @@ export const pruneNotifications = onSchedule({
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
 }, async e => {
   const cutoff = Date.parse(e.scheduleTime);
+  const { jobs } = await loadInbox();
   await waitForWork(['history', 'pending'].map(sweep => jobs.queueNotificationSweep(sweep, cutoff)));
 });
 export const sweepInboxWork = onSchedule({
   ...background, schedule: '* * * * *', timeZone: 'Etc/UTC', region: 'us-central1',
   memory: '256MiB', timeoutSeconds: 60, maxInstances: 1, serviceAccount: pushServiceAccount, retryCount: 3
-}, e => scheduleInboxRecovery(enqueue, Date.parse(e.scheduleTime)));
+}, async e => {
+  const { scheduleInboxRecovery } = await import('./inbox-recovery.mjs');
+  return scheduleInboxRecovery(enqueue, Date.parse(e.scheduleTime));
+});
 
 export const onInboxReadBatch = onDocumentCreated({ ...triggerOpts, document: 'users/{uid}/inboxReadBatches/{id}' },
   ({ params: { uid, id } }) => enqueue({ type: 'readBatch', uid, id }, digest('readBatch', uid, id)));
@@ -499,7 +474,7 @@ const scopePolicyTrigger = (collection, kind) =>
       const eventId = e.id;
       const work = [enqueue({ type: 'scanMembers', kind, sourceId, eventId }, digest('scanMembers', kind, sourceId, eventId))];
       if (kind === 'team' && before.state === 'active' && after.state !== 'active' && before.kind !== 'pair')
-        work.push(enqueueInvitationSweep(enqueue, { teamId: sourceId, eventId: e.id }));
+        work.push(queueInvitationSweep({ teamId: sourceId, eventId: e.id }));
       await waitForWork(work);
     }
   );
@@ -546,16 +521,14 @@ export const marketTeamEligibility = onRequest({ region: 'us-central1', minInsta
 // (Hosting rewrites cap at 60 s and may buffer a stream); `/v1/llm` on Hosting serves the rest.
 function modelProxy() {
   const vaultKey = defineSecret('provider-vault-key');
-  let handler;
+  const loadHandler = lazyRuntime(async () => {
+    const [{ createModelProxyHandler }, dataset] = await Promise.all([import('./llm-runtime.mjs'),
+      process.env.LINGXI_DATASET_WEB_AGENT === '1' ? loadTeamDataset() : undefined]);
+    return createModelProxyHandler({ db: teamsDb, vaultKey, verifyToken, origins: browserOrigins, datasetGateway: dataset?.gateway });
+  });
   return onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 4, memory: '256MiB', timeoutSeconds: 300,
     invoker: 'public', serviceAccount: `llm-proxy@${firebaseProject}.iam.gserviceaccount.com`, secrets: [vaultKey] },
-  async (req, res) => {
-    const handle = await (handler ??= Promise.all([import('./llm-runtime.mjs'),
-      process.env.LINGXI_DATASET_WEB_AGENT === '1' ? loadTeamDataset() : undefined])
-      .then(([{ createModelProxyHandler }, dataset]) =>
-        createModelProxyHandler({ db: teamsDb, vaultKey, verifyToken, origins: browserOrigins, datasetGateway: dataset?.gateway })));
-    return handle(req, res);
-  });
+  async (req, res) => (await loadHandler())(req, res));
 }
 export const llmApi = inboxStaging ? undefined : modelProxy();
 

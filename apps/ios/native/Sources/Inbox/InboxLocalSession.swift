@@ -10,9 +10,13 @@ struct InboxLocalSession: Equatable, Sendable {
     var sessionID: String { canonicalSessionID(session.sessionId) }
 
     struct Projection: Sendable {
+        var account: String?
+        var sourceID: String?
         var rows: [InboxRow] = []
         var activity: [String: InboxAssistantActivity] = [:]
         var sessions: [String: InboxLocalSession] = [:]
+        fileprivate var pending: [Int] = []
+        var needsActionRetry: Bool { !pending.isEmpty }
     }
 
     private static var activityDirectory: URL {
@@ -58,32 +62,52 @@ struct InboxLocalSession: Equatable, Sendable {
         return InboxAssistantPendingActions.decode(data, for: activity)
     }
 
-    static func load(_ catalog: [InboxLocalSession]) -> Projection {
-        let root = activityDirectory
+    static func load(_ catalog: [InboxLocalSession], account: String? = nil,
+                     previous: Projection? = nil, refreshing sessionID: String? = nil,
+                     retryPendingOnly: Bool = false, from directory: URL? = nil,
+                     readSummary: (URL) throws -> Data = { try Data(contentsOf: $0) }) -> Projection {
+        let root = directory ?? activityDirectory
         guard let raw = try? String(contentsOf: root.appending(path: "source-id"), encoding: .utf8),
               let sourceID = UUID(uuidString: raw.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased() else {
             return Projection()
         }
 
         let decoder = JSONDecoder()
-        var result = Projection()
-        for var entry in catalog {
-            if Task.isCancelled { return result }
-            guard let id = UUID(uuidString: entry.sessionID)?.uuidString.lowercased() else { continue }
+        let cached = previous?.account == account && previous?.sourceID == sourceID ? previous : nil
+        let activeID = sessionID.map(canonicalSessionID)
+        // Retries use the same catalog as the initial load. Refresh only
+        // the rows whose sidecar was missing, including their summary version.
+        let retry = retryPendingOnly ? cached : nil
+        var result = retry ?? Projection(account: account, sourceID: sourceID)
+        result.pending = []
+        func project(_ source: InboxLocalSession, replacing index: Int? = nil) {
+            var entry = source
+            guard let id = UUID(uuidString: entry.sessionID)?.uuidString.lowercased() else { return }
             let ref = InboxRef(kind: .assistant, sourceId: sourceID, conversationId: id, generation: 1)
             entry.ref = ref
             var row = InboxRow(key: ref.key, ref: ref, category: .assistant,
                                title: entry.session.title, context: entry.context,
                                lastActivityAt: Int64(entry.session.updatedAt.timeIntervalSince1970 * 1_000),
                                archived: entry.session.isArchived)
-            let directory = root.appending(path: id, directoryHint: .isDirectory)
-            let path = directory.appending(path: "summary.json")
-            if let data = try? Data(contentsOf: path), data.count <= 4_096,
-               var activity = try? decoder.decode(InboxAssistantActivity.self, from: data),
-               activity.sourceId == sourceID, activity.cursor >= 0, activity.sourceRevision >= 0,
-               activity.pendingActionCount >= 0, (0...activity.cursor).contains(activity.baselineCursor) {
-                activity.exactPendingActions = pendingActions(at: directory, activity: activity)
-                result.activity[ref.key] = activity
+            let activity: InboxAssistantActivity?
+            // Entries carry their catalog metadata and source. Recheck the active
+            // session and delayed sidecars, reusing only unchanged owners.
+            if let cached, cached.sessions[ref.key] == entry, activeID != id,
+               let prior = cached.activity[ref.key], prior.notificationActions != nil {
+                activity = prior
+            } else {
+                let directory = root.appending(path: id, directoryHint: .isDirectory)
+                if let data = try? readSummary(directory.appending(path: "summary.json")), data.count <= 4_096,
+                   var decoded = try? decoder.decode(InboxAssistantActivity.self, from: data),
+                   decoded.sourceId == sourceID, decoded.cursor >= 0, decoded.sourceRevision >= 0,
+                   decoded.pendingActionCount >= 0, (0...decoded.cursor).contains(decoded.baselineCursor) {
+                    decoded.exactPendingActions = pendingActions(at: directory, activity: decoded)
+                    activity = decoded
+                } else { activity = nil }
+            }
+            result.activity[ref.key] = activity
+            if let activity {
+                if activity.notificationActions == nil { result.pending.append(index ?? result.rows.count) }
                 row = InboxAssistantSummary(activity: activity).updating(row)
                 switch activity.previewKind {
                 case "reply": row.preview = String(localized: "inbox_preview_reply")
@@ -92,8 +116,22 @@ struct InboxLocalSession: Equatable, Sendable {
                 default: break
                 }
             }
-            result.rows.append(row)
-            result.sessions[ref.key] = entry
+            if let index { result.rows[index] = row }
+            else {
+                result.rows.append(row)
+                result.sessions[ref.key] = entry
+            }
+        }
+        if let retry {
+            for index in retry.pending {
+                if Task.isCancelled { return result }
+                if let entry = retry.sessions[retry.rows[index].key] { project(entry, replacing: index) }
+            }
+        } else {
+            for entry in catalog {
+                if Task.isCancelled { return result }
+                project(entry)
+            }
         }
         return result
     }

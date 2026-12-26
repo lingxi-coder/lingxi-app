@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react';
-import { downloadAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
+import { ATTACHMENT_PREVIEW_BYTES, downloadAttachment, previewAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
 import { messageErrorText } from './errors.js';
 import { executionCommand, type ExecutionScope } from './execution.js';
 import type { MessageApi } from './messages.js';
@@ -96,13 +96,13 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
       pending.current = undefined;
     };
   }, [api, file.revoked]);
-  const read = async <T,>(use: (bytes: Uint8Array<ArrayBuffer>) => T): Promise<T | undefined> => {
+  const read = async <T,>(use: (bytes: Uint8Array<ArrayBuffer>) => T, load = downloadAttachment): Promise<T | undefined> => {
     if (pending.current) return;
     const request = new AbortController();
     pending.current = request;
     setBusy(true); setActionError('');
     try {
-      const bytes = await downloadAttachment(api, scope, file, request.signal);
+      const bytes = await load(api, scope, file, request.signal);
       if (!request.signal.aborted) return use(bytes);
     } catch (failure) {
       if (!request.signal.aborted) setActionError(failure instanceof Error ? failure.message : 'SERVICE_UNAVAILABLE');
@@ -174,7 +174,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
         {!loaded && loading}</>}
   </div>;
   const actions = <>
-    {file.mime === 'text/plain' ? <button type="button" disabled={busy} onClick={() => void read(bytes => { setText(new TextDecoder().decode(bytes.subarray(0, 256 * 1024))); setOpen(true); })}>{t('common_open')}</button> : null}
+    {file.mime === 'text/plain' ? <button type="button" disabled={busy} onClick={() => void read(bytes => { setText(new TextDecoder().decode(bytes)); setOpen(true); }, previewAttachment)}>{t('common_open')}</button> : null}
     <button type="button" className="tw-icon-btn" disabled={busy} aria-label={t('tw_file_save_fmt', file.name)} title={t('common_save')} onClick={() => void read(bytes => save(file, bytes))}><Icon name="download" /></button>
     {onRevoke ? <button type="button" className="tw-icon-btn tw-danger" aria-label={t('tw_file_take_back_fmt', file.name)} title={t('tw_handover_take_back')} onClick={() => { if (open) setOpen(false); onRevoke(file); }}><Icon name="trash" /></button> : null}
   </>;
@@ -194,7 +194,7 @@ function MessageFile({ api, scope, file, locale, save, onRevoke, tile }: { api: 
       <small role={actionError ? 'alert' : 'status'}>{actionError ? messageErrorText(actionError, locale) : busy ? t('teams_loading') : size}</small></span>
     <span className="tw-file-actions">{actions}</span>
     {open ? <Dialog className={picture ? 'tw-picture-dialog' : undefined} title={file.name} closeLabel={t('common_close')} onClose={() => setOpen(false)}>
-      {picture ? fullPicture : <pre className="tw-file-textview">{text}{file.byteLength > 256 * 1024 ? `\n${t('tw_file_truncated')}` : ''}</pre>}
+      {picture ? fullPicture : <pre className="tw-file-textview">{text}{file.byteLength > ATTACHMENT_PREVIEW_BYTES ? `\n${t('tw_file_truncated')}` : ''}</pre>}
     </Dialog> : null}
   </li>;
 }

@@ -87,6 +87,13 @@ internal class QueuedConversationTurns(
         }
     }
 
+    /** Only receipts created before relay admission need transferring to the decoded event. */
+    fun restoreIngress(event: ClientEvent, owner: Long?, attach: Boolean, rejected: Boolean) {
+        if (owner != null) rawOwners[event] = owner
+        if (attach) attachSnapshots[event] = true
+        if (rejected) rejectionReceipts[event] = true
+    }
+
     fun rejectionNotice(recovery: QueuedTurnRecovery): ClientEvent? = if (recovery.rejectedIds.isEmpty()) null else
         ClientEvent.SystemNotice("The queued prompt was not delivered. Its input can be sent again.".toClientTextDto(), true)
             .also { rejectionReceipts[it] = true }

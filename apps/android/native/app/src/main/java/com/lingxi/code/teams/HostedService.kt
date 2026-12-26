@@ -109,13 +109,13 @@ internal data class HostedServiceSession(val id: String, val title: String) {
 /** An open session as far as it has been read: its messages by id, and how much of the change log they include. */
 internal data class HostedServiceLog(
     val after: Long = 0,
+    val messages: List<TeamMessage> = emptyList(),
     private val byId: Map<String, TeamMessage> = emptyMap(),
     val before: Long? = null,
     val earlier: Long? = null,
     val lastSeq: Long = 0,
     val olderWindow: Boolean = false,
 ) {
-    val messages: List<TeamMessage> get() = byId.values.sortedBy { it.seq }
     /**
      * Takes one `sync` page read from [after]: the next log and whether more is to be read. A page that does not continue
      * the log, names a message it does not carry, or carries a message of someone else is refused whole.
@@ -123,6 +123,9 @@ internal data class HostedServiceLog(
     fun apply(page: JSONObject, uid: String, sharedBotId: String): Pair<HostedServiceLog, Boolean> {
         val changes = page.getJSONArray("changes")
         val carried = page.getJSONArray("messages").let { a -> (0 until a.length()).map { TeamMessage.parse(a.getJSONObject(it)) } }.associateBy { it.id }
+        val more = page.getBoolean("hasMore")
+        val latest = maxOf(lastSeq, page.optJSONObject("conversation")?.optLong("lastSeq") ?: 0)
+        if (changes.length() == 0) return (if (latest == lastSeq) this else copy(lastSeq = latest)) to false
         val next = byId.toMutableMap()
         for (index in 0 until changes.length()) {
             val change = changes.getJSONObject(index)
@@ -131,31 +134,35 @@ internal data class HostedServiceLog(
             // A session holds what its one person and the service's one Bot wrote.
             val own = if (message.authorKind == "user") message.authorUid == uid else message.sharedBotId == sharedBotId
             if (!own) throw TeamMessageFailure("INVALID_DATA")
-            if (message.id in next || !olderWindow && (before == null || message.seq >= (byId.values.minOfOrNull { it.seq } ?: 0))) {
+            if (message.id in next || !olderWindow && (before == null || message.seq >= (messages.firstOrNull()?.seq ?: 0))) {
                 next[message.id] = message
             }
         }
         val ordered = next.values.sortedBy { it.seq }
         val window = if (olderWindow) ordered.take(200) else ordered.takeLast(200)
         return copy(
-            after = after + changes.length(), byId = window.associateBy { it.id },
+            after = after + changes.length(), messages = window, byId = window.associateBy { it.id },
             earlier = if (!olderWindow && ordered.size > 200) window.first().seq else earlier,
-            lastSeq = maxOf(lastSeq, page.optJSONObject("conversation")?.optLong("lastSeq") ?: 0),
-        ) to (page.getBoolean("hasMore") && changes.length() > 0)
+            lastSeq = latest,
+        ) to more
     }
 
     fun appendOlder(page: JSONObject, uid: String, bot: String): HostedServiceLog {
         val merged = (history(page, uid, bot) + messages).distinctBy { it.id }.sortedBy { it.seq }
-        return copy(byId = merged.take(200).associateBy { it.id },
+        val window = merged.take(200)
+        return copy(messages = window, byId = window.associateBy { it.id },
             earlier = page.optLong("next").takeUnless { page.isNull("next") }, olderWindow = merged.size > 200 || olderWindow)
     }
 
     companion object {
-        fun fromHistory(page: JSONObject, uid: String, bot: String): HostedServiceLog = HostedServiceLog(
-            after = page.getLong("lastChangeSeq"), byId = history(page, uid, bot).associateBy { it.id },
-            before = page.getLong("lastSeq"), earlier = page.optLong("next").takeUnless { page.isNull("next") },
-            lastSeq = page.getLong("lastSeq"),
-        )
+        fun fromHistory(page: JSONObject, uid: String, bot: String): HostedServiceLog {
+            val byId = history(page, uid, bot).associateBy { it.id }
+            return HostedServiceLog(
+                after = page.getLong("lastChangeSeq"), messages = byId.values.sortedBy { it.seq }, byId = byId,
+                before = page.getLong("lastSeq"), earlier = page.optLong("next").takeUnless { page.isNull("next") },
+                lastSeq = page.getLong("lastSeq"),
+            )
+        }
 
         private fun history(page: JSONObject, uid: String, bot: String): List<TeamMessage> =
             page.getJSONArray("messages").objects().map(TeamMessage::parse).onEach {

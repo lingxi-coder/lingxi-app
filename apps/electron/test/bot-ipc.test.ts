@@ -1,7 +1,7 @@
 import { CH_BOTS_MARKET } from '../src/shared/botMarket.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -646,4 +646,63 @@ test('an answer to a request is checked before it reaches the requests, and a wi
   const bare = new BotsUi({ service: s.service, content: new BotContent(s.store), tasks: noTasks, loginItem: noLoginItem }).handlers();
   assert.deepEqual(await bare[CH_BOTS_WORKSPACE_REQUESTS_LIST]!(), []);
   await assert.rejects(Promise.resolve().then(() => bare[CH_BOTS_WORKSPACE_REQUEST_DECIDE]!(bot.botId, request_id, 'approve')), /unavailable/);
+});
+
+test('startup, list and detail share async journal recovery without exposing partial Bot records', {
+  skip: process.platform === 'win32' && 'fixture helper uses a POSIX shebang',
+}, async t => {
+  const s = setup(t);
+  const good = s.store.create({ name: 'Original' });
+  const bad = s.store.create({ name: 'Original B' });
+  const other = s.store.create({ name: 'Independent' });
+  const journal = (id: string) => join(s.store.botDir(id), '.market-upgrade.json');
+  const helper = join(s.root, 'delayed-helper.cjs');
+  const log = join(s.store.root, 'attempts');
+  const release = join(s.store.root, 'release');
+  writeFileSync(helper, `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const { root, botId, action } = JSON.parse(fs.readFileSync(0, 'utf8'));
+if (action !== 'recover') process.exit(3);
+fs.appendFileSync(path.join(root, 'attempts'), botId + '\\n');
+const started = Date.now();
+const wait = setInterval(() => {
+  if (!fs.existsSync(path.join(root, 'release')) && Date.now() - started < 5000) return;
+  clearInterval(wait);
+  if (botId === '${bad.bot_id}') { console.error('UNSAFE_BOT_UPGRADE'); process.exit(2); }
+  fs.renameSync(path.join(root, botId, '.market-upgrade.json'), path.join(root, botId, 'bot.json'));
+}, 10);
+`, { mode: 0o700 });
+  t.mock.method(s.store as any, 'marketFileBinary', () => helper);
+  for (const record of [good, bad]) {
+    writeFileSync(journal(record.bot_id), readFileSync(s.store.recordPath(record.bot_id)));
+    writeFileSync(s.store.recordPath(record.bot_id), 'partial');
+  }
+  const { TaskStore } = await import('../src/main/bots/tasks.js');
+  const loading = new TaskStore(s.store).loadAll();
+  const listing = assert.rejects(s.call(CH_BOTS_LIST), /BOT_UPGRADE_UNSAFE_FILE/);
+  const detail = s.call(CH_BOTS_GET, good.bot_id);
+  const failed = assert.rejects(s.call(CH_BOTS_GET, bad.bot_id), /BOT_UPGRADE_UNSAFE_FILE/);
+  const attempts = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [];
+  try {
+    for (let i = 0; i < 300 && attempts().length < 2; ++i) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(attempts().length, 2);
+    assert.throws(() => s.store.get(good.bot_id), /BOT_UPGRADE_BUSY/);
+    assert.throws(() => s.store.update(good.bot_id, 1, { name: 'Race' }), /BOT_UPGRADE_BUSY/);
+    assert.equal((await s.call(CH_BOTS_GET, other.bot_id)).name, 'Independent');
+  } finally { writeFileSync(release, ''); }
+  assert.equal((await detail).name, 'Original');
+  await Promise.all([listing, failed]);
+  const tasks = await loading;
+  assert.ok(tasks.problems.some(problem => problem.includes(bad.bot_id) && problem.includes('BOT_UPGRADE_UNSAFE_FILE')));
+  assert.equal(existsSync(journal(good.bot_id)), false);
+  assert.equal(existsSync(journal(bad.bot_id)), true);
+  await assert.rejects(s.call(CH_BOTS_LIST), /BOT_UPGRADE_UNSAFE_FILE/);
+  assert.deepEqual(attempts().sort(), [good.bot_id, bad.bot_id].sort());
+  const previous = readFileSync(s.store.recordPath(good.bot_id), 'utf8');
+  (s.store as any).marketWrites.set(good.bot_id, previous);
+  writeFileSync(journal(good.bot_id), previous);
+  writeFileSync(s.store.recordPath(good.bot_id), 'partial');
+  assert.equal((await s.call(CH_BOTS_GET, good.bot_id)).name, 'Original');
+  assert.equal(attempts().length, 2);
 });

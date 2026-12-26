@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { resolveServerBin } from '../bridgeDiscovery.js';
@@ -31,17 +31,26 @@ export function windowsBotAvailable(): boolean {
 
 let storageWorker: Worker | undefined;
 
-function storageChannel(): Worker {
-  if (storageWorker) return storageWorker;
+function createStorageWorker(): Worker {
   const source = fileURLToPath(import.meta.url);
-  const worker = new Worker(join(dirname(source), source.endsWith('.ts')
+  // The settings worker and main can share a Rollup chunk. Entries still
+  // live in out/main even when this module runs from out/main/chunks.
+  const folder = dirname(source);
+  const root = basename(folder) === 'chunks' ? dirname(folder) : folder;
+  const worker = new Worker(join(root, source.endsWith('.ts')
     ? 'windowsStorageWorker.mjs' : 'windowsStorageWorker.js'), {
     workerData: bridgeExecutable(), execArgv: [],
   });
+  worker.unref();
+  return worker;
+}
+
+function storageChannel(): Worker {
+  if (storageWorker) return storageWorker;
+  const worker = createStorageWorker();
   const reset = () => { if (storageWorker === worker) storageWorker = undefined; };
   worker.on('error', reset);
   worker.on('exit', reset);
-  worker.unref();
   storageWorker = worker;
   return worker;
 }
@@ -66,4 +75,76 @@ export function windowsPrivateStorage(path: string, kind: 'create' | 'directory'
   const identity = String.fromCharCode(...words.subarray(1, size + 1));
   if (!/^[0-9]+:[0-9]+$/u.test(identity)) throw new Error('UNSAFE_TEAM_STORAGE');
   return identity;
+}
+
+type StorageKind = 'create' | 'directory' | 'file';
+const unsafe = () => new Error('UNSAFE_TEAM_STORAGE');
+
+/** The native protocol has no request IDs and accepts a single pending check.
+ * Keep this worker separate from the synchronous constructors so neither lane
+ * can take the other's reply. A timeout retires the entire stdio connection. */
+export class AsyncStorageChecks {
+  private worker?: Worker;
+  private serial = Promise.resolve();
+  private outstanding = 0;
+  private sequence = 0;
+
+  constructor(private readonly create: () => Worker = createStorageWorker, private readonly timeout = 15_000) {}
+
+  check(path: string, kind: StorageKind): Promise<string> {
+    if (this.outstanding >= 256) return Promise.reject(unsafe());
+    ++this.outstanding;
+    const deadline = Date.now() + this.timeout;
+    const result = this.serial.then(() => this.send(path, kind, deadline));
+    const finish = () => { --this.outstanding; };
+    this.serial = result.then(finish, finish);
+    return result;
+  }
+
+  private send(path: string, kind: StorageKind, deadline: number): Promise<string> {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw unsafe();
+    if (!this.worker) {
+      const created = this.create();
+      const reset = () => { if (this.worker === created) this.worker = undefined; };
+      created.on('error', reset);
+      created.on('exit', reset);
+      this.worker = created;
+    }
+    const worker = this.worker;
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        worker.off('message', onReply);
+        worker.off('error', fail);
+        worker.off('exit', fail);
+        worker.unref();
+      };
+      const fail = () => {
+        cleanup();
+        if (this.worker === worker) this.worker = undefined;
+        void worker.terminate().catch(() => undefined);
+        reject(unsafe());
+      };
+      const onReply = (reply: { id: number; value: string; failed: boolean }) => {
+        if (reply?.id !== id || reply.failed || typeof reply.value !== 'string') return fail();
+        cleanup();
+        if (/^[0-9]{1,10}:[0-9]{1,20}$/u.test(reply.value)) resolve(reply.value);
+        else reject(unsafe());
+      };
+      const timer = setTimeout(fail, remaining);
+      worker.on('message', onReply);
+      worker.once('error', fail);
+      worker.once('exit', fail);
+      worker.ref();
+      try { worker.postMessage({ id, kind, path }); } catch { fail(); }
+    });
+  }
+}
+
+const asyncChecks = new AsyncStorageChecks();
+export async function windowsPrivateStorageAsync(path: string, kind: StorageKind): Promise<string> {
+  if (process.platform !== 'win32') throw unsafe();
+  return asyncChecks.check(path, kind);
 }

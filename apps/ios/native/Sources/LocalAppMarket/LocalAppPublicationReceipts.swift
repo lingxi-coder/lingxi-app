@@ -2,11 +2,29 @@ import Foundation
 
 /// Persist the mutation identity before any server write. A failed disk write
 /// stops publication; a retry can recover a server result with the same key.
-@MainActor
-final class LocalAppPublicationReceipts {
+actor LocalAppPublicationReceipts {
+    // Separate market screens share one writer per physical receipts file.
+    // Its synchronous methods never suspend between reading and committing.
+    private actor Registry {
+        var stores: [String: LocalAppPublicationReceipts] = [:]
+
+        func open(_ directory: URL) throws -> LocalAppPublicationReceipts {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let canonical = directory.standardizedFileURL.resolvingSymlinksInPath()
+            if let store = stores[canonical.path] { return store }
+            let store = LocalAppPublicationReceipts(directory: canonical)
+            stores[canonical.path] = store
+            return store
+        }
+    }
+
+    private static let registry = Registry()
+    static func open(directory: URL) async throws -> LocalAppPublicationReceipts {
+        try await registry.open(directory)
+    }
+
     private let file: URL
-    init(directory: URL) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    private init(directory: URL) {
         file = directory.appendingPathComponent("receipts.json")
     }
     private func load() throws -> [String: String] {
@@ -34,11 +52,24 @@ final class LocalAppPublicationReceipts {
         return proposed
     }
     func preparedArchive(_ archive: URL, releaseKey: String, proposed: Data) throws -> Data {
+        try archiveAndDigest(archive, releaseKey: releaseKey, proposed: proposed).bytes
+    }
+
+    func reviewedArchiveDigest(_ archive: URL, releaseKey: String, reviewed: Data) throws -> String {
+        let cached = try archiveAndDigest(archive, releaseKey: releaseKey, proposed: reviewed)
+        guard cached.bytes == reviewed else {
+            throw MarketFailure("PUBLISH_ARCHIVE_CHANGED", "Retry the reviewed publication or create a new local release.")
+        }
+        guard reviewed.count <= 25 * 1024 * 1024 else { throw MarketFailure("UPLOAD_TOO_LARGE") }
+        return cached.digest
+    }
+
+    private func archiveAndDigest(_ archive: URL, releaseKey: String, proposed: Data) throws -> (bytes: Data, digest: String) {
         let hashKey = releaseKey + ":archiveHash"
         if FileManager.default.fileExists(atPath: archive.path), let expected = try get(hashKey) {
             let bytes = try Data(contentsOf: archive)
             guard UnifiedAppMarket.digest(bytes) == expected else { throw MarketFailure("PUBLISH_ARCHIVE_CHANGED") }
-            return bytes
+            return (bytes, expected)
         }
         guard try get(releaseKey + ":createVersion") == nil,
               try get(releaseKey + ":versionID") == nil else { throw MarketFailure("PUBLISH_ARCHIVE_MISSING", "Preserve the pending publication for recovery.") }
@@ -49,7 +80,8 @@ final class LocalAppPublicationReceipts {
         let handle = try FileHandle(forWritingTo: archive)
         defer { try? handle.close() }
         try handle.synchronize()
-        try set(hashKey, UnifiedAppMarket.digest(proposed))
-        return proposed
+        let digest = UnifiedAppMarket.digest(proposed)
+        try set(hashKey, digest)
+        return (proposed, digest)
     }
 }

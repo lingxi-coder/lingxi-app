@@ -89,6 +89,26 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         XCTAssertFalse(status.playing)
     }
 
+    func testKnownQuotaStopsCaptureAndPlaybackBeforeDispatch() async throws {
+        let host = CallbackCloudHost()
+        host.exhausted = true
+        let fixture = try makeFixture(host: host)
+        let listen = await fixture.service.execute(request(fixture.service, .listen(language: "en-US")))
+        let speech = await fixture.service.execute(request(fixture.service, .speak(text: "hello", language: nil, rate: nil, voice: nil)))
+        for result in [listen, speech] {
+            guard case let .failed(failure) = result else { return XCTFail("quota must block before dispatch") }
+            XCTAssertEqual(AudioSetupGuidance.fromError(failure.message), .quota)
+        }
+        XCTAssertEqual(fixture.recorder.startCount, 0)
+        XCTAssertTrue(fixture.playback.playedBytes.isEmpty)
+        XCTAssertTrue(host.transcribedAudio.isEmpty)
+        XCTAssertTrue(host.synthesisTexts.isEmpty)
+        host.exhausted = false
+        let recovered = await fixture.service.execute(request(fixture.service, .listen(language: "en-US")))
+        guard case .transcript = recovered else { return XCTFail("fresh account health must allow a retry") }
+        XCTAssertEqual(fixture.recorder.startCount, 1)
+    }
+
     func testCallbackLiveRecognitionCapturesThenTranscribes() async throws {
         let host = CallbackCloudHost()
         let fixture = try makeFixture(host: host)
@@ -140,6 +160,7 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
 
 @MainActor
 private final class CallbackCloudHost: IOSAudioProviderHostDriving {
+    var exhausted = false
     var synthesisTexts: [String] = []
     var lastTranscriptionRequest: [String: Any]?
     var lastSynthesisRequest: [String: Any]?
@@ -147,6 +168,9 @@ private final class CallbackCloudHost: IOSAudioProviderHostDriving {
     func capabilities(requestJson: String) async throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as! [String: Any]
         let kind = request["kind"] as? String ?? ""
+        if exhausted {
+            return #"{"profileId":"openai:work","supported":true,"readiness":"ready","accountIssue":"quota_exhausted","modelId":"m","models":[{"id":"m","voices":[]}]}"#
+        }
         let model = kind == "speech" ? "tts-model" : "asr-model"
         return #"{"profileId":"openai:work","providerId":"openai","supported":true,"readiness":"ready","modelId":""# + model + #"","models":[{"id":""# + model + #"","voices":[]}]}"#
     }

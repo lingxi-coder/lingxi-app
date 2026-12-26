@@ -262,6 +262,35 @@ class AndroidAudioServiceCoreTest {
     }
 
     @Test
+    fun selectedAccountQuotaStopsCaptureAndPlaybackBeforeDispatchAndClearsOnSwitch() = runTest {
+        val driver = FakeDriver().apply { completePlayback = true }
+        val provider = FakeProvider().apply { exhaustedProfile = "account.A" }
+        val service = AndroidAudioServiceCore(FakeRuntime(), driver, 64, epoch, provider)
+        fun selected(profile: String): AudioConfigurationV4 {
+            val cloud = AudioCloudBinding("explicit_profile", profile, "audio-model")
+            return AudioConfigurationV4(recognition = AudioRecognitionPreference(AudioSource.PROVIDER, cloud = cloud),
+                speech = AudioSpeechPreference(AudioSource.PROVIDER, cloud = cloud))
+        }
+        val a = selected("account.A")
+        val b = selected("account.B")
+        val listen = service.execute(request("blocked-record", DeviceAudioOperation.Listen("en-US", a))) as DeviceAudioResult.Failed
+        val speech = service.execute(request("blocked-speak", DeviceAudioOperation.Speak("hello", null, null, null, configuration = a))) as DeviceAudioResult.Failed
+        assertEquals(AudioAccountIssue.Quota.message, listen.error.message)
+        assertEquals(AudioAccountIssue.Quota.message, speech.error.message)
+        assertEquals(0, driver.wavCaptures)
+        assertFalse(driver.playStarted.isCompleted)
+        assertEquals(0, provider.transcriptions + provider.syntheses)
+        assertTrue(service.execute(request("switch-record", DeviceAudioOperation.Listen("en-US", b))) is DeviceAudioResult.Transcript)
+        provider.exhaustedProfile = "account.B"
+        assertTrue(service.execute(request("switch-speak", DeviceAudioOperation.Speak("hello", null, null, null, configuration = a))) is DeviceAudioResult.PlaybackCompleted)
+        assertTrue(service.execute(request("blocked-b", DeviceAudioOperation.Listen("en-US", b))) is DeviceAudioResult.Failed)
+        assertEquals(1, driver.wavCaptures)
+        assertEquals(1, provider.transcriptions)
+        assertEquals(1, provider.syntheses)
+        assertEquals(0, service.diagnostics().activeLeaseCount)
+    }
+
+    @Test
     fun cloudFileRecognitionCapturesWavAndDispatchesAdmittedConfiguration() = runTest {
         val driver = FakeDriver()
         val provider = FakeProvider()
@@ -558,13 +587,15 @@ class AndroidAudioServiceCoreTest {
         var capture: DeviceAudioCapture? = null
         var configuration: AudioConfigurationV4? = null
         var blockTranscription = false
+        var exhaustedProfile: String? = null
         val transcriptionStarted = CompletableDeferred<Unit>()
         val cancelled = mutableListOf<String>()
         val probes = mutableListOf<AudioCloudBinding>()
         override suspend fun capabilities(request: DeviceAudioRequest, configuration: AudioConfigurationV4, kind: String): ProviderAudioCapability {
             probes += if (kind == "recognition") configuration.recognition.cloud else configuration.speech.cloud
             return ProviderAudioCapability(supported, if (supported) "ready" else "unsupported", "test capability",
-                "audio-profile", "openai", "audio-model", listOf("audio-model"))
+                probes.last().profileId ?: "audio-profile", "openai", "audio-model", listOf("audio-model"),
+                accountIssue = if (exhaustedProfile != null && probes.last().profileId == exhaustedProfile) AudioAccountIssue.Quota else null)
         }
         override suspend fun transcribe(request: DeviceAudioRequest, configuration: AudioConfigurationV4, capture: DeviceAudioCapture): SttResult {
             transcriptions++; this.capture = capture; this.configuration = configuration

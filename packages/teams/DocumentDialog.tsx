@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { DOCUMENT_BYTES } from './execution-validation.js';
 import { executionCommand, type ArtifactRevised, type ArtifactRevisions, type ExecutionScope, type RevisionAuthor, type TeamArtifact } from './execution.js';
 import type { TeamsApi } from './index.js';
@@ -54,7 +54,8 @@ export function DocumentDialog({ api, scope, first, locale, renderMarkdown, peop
   const author = (who: RevisionAuthor) => who.kind === 'user'
     ? people?.directory.find(member => member.uid === who.uid)?.displayName || t('teams_member')
     : people?.bots.find(bot => bot.sharedBotId === who.sharedBotId)?.name || t('teams_bot_tag');
-  const when = (ms: number) => new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }).format(ms);
+  const showingHistory = !!history;
+  const when = useMemo(() => showingHistory && new Intl.DateTimeFormat(intlTag(locale), { dateStyle: 'medium', timeStyle: 'short' }), [showingHistory, locale]);
   const body = (text: string) => renderMarkdown ? <div className="tw-md">{renderMarkdown(text)}</div> : <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{text}</div>;
   const alert = error ? <p role="alert">{messageErrorText(error, locale)}</p> : null;
 
@@ -82,7 +83,7 @@ export function DocumentDialog({ api, scope, first, locale, renderMarkdown, peop
       <button type="button" disabled={busy} aria-label={t('tw_doc_open_revision_fmt', row.revision)}
         onClick={() => void attempt(async () => { setShown(await read(row.revision)); setHistory(undefined); })}>{t('tw_doc_revision')} {row.revision}</button>
       <span>{row.title}</span>
-      <span className="tw-hint">{author(row.author)} · {when(row.createdAt)}{row.revision === history.currentRevision ? ` · ${t('teams_doc_current')}` : ''}</span>
+      <span className="tw-hint">{author(row.author)} · {when && when.format(row.createdAt)}{row.revision === history.currentRevision ? ` · ${t('teams_doc_current')}` : ''}</span>
     </li>)}</ol>
     {alert}
     <div className="tw-dialog-actions"><button type="button" onClick={() => { setHistory(undefined); setError(''); }}>{t('remote_back')}</button></div>

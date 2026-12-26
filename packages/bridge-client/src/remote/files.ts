@@ -25,11 +25,17 @@ export interface FileSource {
   readonly size: number;
   /** Must return exactly min(length, size-offset) bytes. No whole-file buffering. */
   read(offset: number, length: number): Promise<Uint8Array>;
+  /** Opt in only for sources that can read a whole negotiated window (at most 16 frames). */
+  readWindow?(offset: number, length: number): Promise<Uint8Array>;
+  /** Recheck revocable access after waiting for capacity, immediately before each send. */
+  authorizeFrame?(): void;
 }
 export interface FileSink {
   readonly offset: number;
   /** Append sequential bytes. offset must report only durable progress. */
   write(offset: number, bytes: Uint8Array): Promise<void>;
+  /** Count staged frames against ingress capacity until the checkpoint completes. */
+  readonly bufferUntilCheckpoint?: boolean;
   /** Flush all appended bytes and durably publish their checkpoint. */
   checkpoint?(): Promise<void>;
   /** Verify size/hash and atomically publish; may be retried after a lost reply. */
@@ -152,7 +158,9 @@ export class FileChannel {
   private readonly sinks = new Map<string, FileSink>();
   private readonly commits = new Map<string, Promise<FileReceipt>>();
   private readonly windows = new FileWindowLimiter();
-  private incoming = Promise.resolve();
+  // Ordered per transfer. One slow disk or worker must not delay other files.
+  private readonly incoming = new Map<string, Promise<void>>();
+  private readonly staged = new Map<string, number>();
   private queued = 0;
   private closed: Error | undefined;
   private readonly shutdown = new AbortController();
@@ -166,16 +174,29 @@ export class FileChannel {
     if (!ID.test(id) || this.sinks.has(id) || this.sending.has(id) || this.commits.has(id) || this.sinks.size >= FILE_MAX_ACTIVE) throw new Error('file receiver busy');
     this.sinks.set(id, sink);
   }
+  private tail(id: string): Promise<void> {
+    return this.incoming.get(id) ?? Promise.resolve();
+  }
+  private track(id: string, work: Promise<void>): void {
+    const tail = work.catch(error => this.close(asError(error)));
+    this.incoming.set(id, tail);
+    void tail.then(() => { if (this.incoming.get(id) === tail) this.incoming.delete(id); });
+  }
+  private releaseStaged(id: string): void {
+    this.queued -= this.staged.get(id) ?? 0;
+    this.staged.delete(id);
+  }
   commit(id: string): Promise<FileReceipt> {
     const pending = this.commits.get(id);
     if (pending) return pending;
-    const commit = this.incoming.then(async () => {
+    const commit = this.tail(id).then(async () => {
       if (this.closed) throw this.closed;
       const sink = this.sinks.get(id);
       if (!sink) throw new Error('unknown transfer');
       try { return await sink.finish(); }
       finally {
         this.sinks.delete(id);
+        this.releaseStaged(id);
         await sink.close().catch(() => undefined);
       }
     });
@@ -188,25 +209,27 @@ export class FileChannel {
   /** Network interruption releases the handle while retaining durable progress. */
   async detach(id: string): Promise<void> {
     const committing = this.commits.get(id);
-    const detach = this.incoming.then(async () => {
+    const detach = this.tail(id).then(async () => {
       await committing?.catch(() => undefined);
       const sink = this.sinks.get(id);
       this.sinks.delete(id);
+      this.releaseStaged(id);
       await sink?.close();
     });
-    this.incoming = detach.catch(error => this.close(asError(error)));
+    this.track(id, detach);
     await detach;
   }
   async cancel(id: string): Promise<void> {
     // Queue cancellation behind writes already accepted from this channel.
     const committing = this.commits.get(id);
-    const cancel = this.incoming.then(async () => {
+    const cancel = this.tail(id).then(async () => {
       await committing?.catch(() => undefined);
       const sink = this.sinks.get(id);
       this.sinks.delete(id);
+      this.releaseStaged(id);
       await sink?.cancel();
     });
-    this.incoming = cancel.catch(error => this.close(asError(error)));
+    this.track(id, cancel);
     await cancel;
   }
   async send(offer: FileOffer, source: FileSource, control: FileControl, progress?: FileProgress, signal?: AbortSignal): Promise<FileReceipt> {
@@ -235,15 +258,21 @@ export class FileChannel {
         const end = Math.min(offer.size, s.sent + chunkBytes * 16);
         s.windows.push({ end, release });
         progress?.(s.ack, offer.size);
+        signal?.throwIfAborted();
+        if (this.closed) throw this.closed;
+        const base = s.sent;
+        const window = source.readWindow && await wait(source.readWindow(base, end - base));
+        if (window && window.length !== end - base) throw new Error('file changed while reading');
         while (s.sent < end) {
           signal?.throwIfAborted();
           if (this.closed) throw this.closed;
           const length = Math.min(chunkBytes, end - s.sent);
-          const bytes = await wait(source.read(s.sent, length));
+          const bytes = window ? window.subarray(s.sent - base, s.sent - base + length) : await wait(source.read(s.sent, length));
           if (bytes.length !== length) throw new Error('file changed while reading');
           await wait(this.link.whenWritable?.() ?? Promise.resolve());
           signal?.throwIfAborted();
           if (this.closed) throw this.closed;
+          source.authorizeFrame?.();
           const start = s.sent;
           s.sent += length; // ACK may arrive synchronously from an in-memory link.
           try { this.link.sendFragment(encodeFileFrame(s.sent === end ? 2 : 0, offer.transfer_id, start, bytes)); }
@@ -321,14 +350,19 @@ export class FileChannel {
       // storage catches up. Reserve that header so valid concurrent cancels do
       // not exceed the receive bound when all four windows are queued.
       if (this.queued > (FILE_WINDOW_BYTES + FILE_HEADER_BYTES * 17) * FILE_MAX_ACTIVE) throw new Error('file receive window exceeded');
-      this.incoming = this.incoming.then(async () => {
+      this.track(message.id, this.tail(message.id).then(async () => {
         if (this.closed) return;
         const sink = this.sinks.get(message.id);
         if (!sink) throw new Error('file transfer not accepted');
         if (message.kind !== 3) await sink.write(message.offset, message.payload);
         if (message.kind === 2 || message.kind === 3) await sink.checkpoint?.();
         if (message.kind === 3 && sink.offset !== message.offset) throw new Error('invalid file flush barrier');
-        this.queued -= frame.length;
+        if (message.kind === 0 && sink.bufferUntilCheckpoint) {
+          this.staged.set(message.id, (this.staged.get(message.id) ?? 0) + frame.length);
+        } else {
+          this.queued -= frame.length;
+          this.releaseStaged(message.id);
+        }
         if (this.closed) return;
         // Kind 0 does not create a durable checkpoint. Repeating the previous
         // offset for every frame serializes unrelated writes behind ACK sends.
@@ -337,7 +371,7 @@ export class FileChannel {
         if (message.kind === 0) return;
         await this.link.whenWritable?.();
         this.link.sendFragment(encodeFileFrame(message.kind === 3 ? 4 : 1, message.id, sink.offset));
-      }).catch(error => this.close(asError(error)));
+      }));
     } catch (error) { this.close(asError(error)); }
   }
   close(error = new Error('file channel closed')): void {
@@ -348,10 +382,10 @@ export class FileChannel {
     this.link.close('file_channel_closed');
     for (const s of this.sending.values()) s.fail?.(error);
     // In-flight writes finish before handles are closed and checkpoints retained.
-    void this.incoming.then(async () => {
+    void Promise.all(this.incoming.values()).then(async () => {
       await Promise.allSettled([...this.commits.values()]);
       for (const sink of this.sinks.values()) await sink.close().catch(() => undefined);
-      this.sinks.clear();
+      this.sinks.clear(); this.staged.clear(); this.queued = 0;
     });
   }
 }

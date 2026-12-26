@@ -32,7 +32,10 @@ import { useI18n } from '../i18n/useI18n';
  * allocates a style object only for the rare bold/italic/underline segment.
  */
 
-import { memo, useMemo, type CSSProperties } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { highlightCodeForDisplay, syntaxVariables, useCodeHighlighter } from './CodeBlock';
+import { reviewLanguage } from './gitDiff';
+import { transcriptWindowRange } from './useTranscriptWindow';
 import type {
   CodeSegmentDto,
   DiffLineKindDto,
@@ -195,10 +198,19 @@ interface DiffRowProps {
   row: DiffRowDto;
   gutterWidth: number;
   dark: boolean;
+  language?: string;
 }
 
-const DiffRow = memo(function DiffRow({ row, gutterWidth, dark }: DiffRowProps) {
+const DiffRow = memo(function DiffRow({ row, gutterWidth, dark, language }: DiffRowProps) {
   const kind = rowKind(row.kind);
+  // Preserve native word emphasis and deletion styling. Only the plain,
+  // path-backed replay rows need colors. Never auto-detect or parse huge lines.
+  const highlighted = useMemo(() => {
+    const [part] = row.segments;
+    if (!language || kind === 'remove' || row.word_diffed || row.segments.length !== 1
+      || !part || part.class !== 'plain' || part.emph || part.text.length > 4096) return;
+    return highlightCodeForDisplay(part.text, language, true).html;
+  }, [kind, language, row]);
   return (
     <div style={ROW_STYLE[kind]}>
       <span
@@ -218,14 +230,16 @@ const DiffRow = memo(function DiffRow({ row, gutterWidth, dark }: DiffRowProps) 
       </span>
       <span style={SIGIL_STYLE[kind]}>{SIGIL[kind]}</span>
       <span style={CONTENT_STYLE[kind]}>
-        {row.segments.map((segment, i) => (
-          // Segments are pre-split and positional; the index IS their identity
-          // and the array is replaced wholesale, so an index key is correct
-          // here in a way it never is for the transcript's item list.
-          <span key={i} style={segmentStyle(segment, kind, dark)}>
-            {segment.text}
-          </span>
-        ))}
+        {highlighted !== undefined
+          ? <span className="history-diff" dangerouslySetInnerHTML={{ __html: highlighted }} />
+          : row.segments.map((segment, i) => (
+              // Segments are pre-split and positional; the index IS their identity
+              // and the array is replaced wholesale, so an index key is correct
+              // here in a way it never is for the transcript's item list.
+              <span key={i} style={segmentStyle(segment, kind, dark)}>
+                {segment.text}
+              </span>
+            ))}
         {row.segments.length === 0 && ' '}
       </span>
     </div>
@@ -236,17 +250,45 @@ const DiffRow = memo(function DiffRow({ row, gutterWidth, dark }: DiffRowProps) 
 
 export interface DiffViewProps {
   diff: StructuredDiffDto;
+  /** Owned by one historical edit, including while its outer row is unmounted. */
+  position?: { top: number; left: number; width: number };
 }
 
-export const DiffView = memo(function DiffView({ diff }: DiffViewProps) {
+export const DiffView = memo(function DiffView({ diff, position }: DiffViewProps) {
   const t = useT();
   useI18n();
+  const scroller = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(position?.top ?? 0);
+  // ToolCall mounts this view only while expanded. Share the existing file
+  // review highlighter and restrict its work to the mounted scroll window.
+  const deferred = !diff.language && diff.file_path ? reviewLanguage(diff.file_path) : undefined;
+  const language = useCodeHighlighter(!!deferred, deferred) ? deferred : undefined;
+  const localPosition = useRef({ top: 0, left: 0, width: 0 });
+  const scroll = position ?? localPosition.current;
+  const windowed = diff.rows.length > 64;
+  const offsets = useMemo(() => {
+    if (!windowed) return [];
+    const result = [0];
+    for (let i = 0; i < diff.rows.length; i++) {
+      const separator = i > 0 && diff.rows[i - 1]!.hunk !== diff.rows[i]!.hunk;
+      result.push(result[i]! + 18 + (separator ? 22 : 0));
+    }
+    return result;
+  }, [windowed, diff.rows]);
+  const { start, end } = windowed ? transcriptWindowRange(offsets, scrollTop, 420, 6) : { start: 0, end: diff.rows.length };
+  useLayoutEffect(() => {
+    const node = scroller.current;
+    if (!node || !position) return;
+    node.scrollTop = position.top;
+    node.scrollLeft = position.left;
+  }, [position]);
 
   // Every theme-dependent color is written ONCE here; the frozen child styles
   // above reference these variables and therefore never need re-creating.
   // Memoized on the palette so a diff repainting mid-stream does not rebuild
   // twenty custom properties per frame.
   const themeVars = useMemo(() => ({
+    ...syntaxVariables(t.syntax),
     '--diff-add': t.add,
     '--diff-del': t.del,
     '--diff-add-bg': `color-mix(in oklab, ${t.add} 10%, transparent)`,
@@ -282,19 +324,30 @@ export const DiffView = memo(function DiffView({ diff }: DiffViewProps) {
           {diff.removals > 0 && <span style={{ color: t.del }}>−{diff.removals}</span>}
         </div>
       )}
-      <div style={SCROLLER_STYLE}>
-        {diff.rows.map((row, i) => {
+      <div ref={scroller} style={SCROLLER_STYLE} onScroll={position || windowed ? event => {
+        const node = event.currentTarget;
+        scroll.top = node.scrollTop;
+        scroll.left = node.scrollLeft;
+        // Retain horizontal extent when the widest visible row scrolls out.
+        if (node.scrollWidth > node.clientWidth) scroll.width = Math.max(scroll.width, node.scrollWidth);
+        if (windowed) setScrollTop(node.scrollTop);
+      } : undefined}>
+        <div style={windowed ? { lineHeight: '18px', minWidth: scroll.width, paddingTop: offsets[start],
+          paddingBottom: offsets[diff.rows.length]! - offsets[end]! } : undefined}>
+        {(windowed ? diff.rows.slice(start, end) : diff.rows).map((row, index) => {
+          const i = start + index;
           const previous = i > 0 ? diff.rows[i - 1] : undefined;
           // A hunk index CHANGE is where the elision marker belongs. There is
           // no separator row kind on the wire, by design.
           const separator = previous !== undefined && previous.hunk !== row.hunk;
           return (
-            <div key={`${row.hunk}:${row.kind}:${row.line_no}:${i}`} style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 22px' }}>
+            <div key={`${row.hunk}:${row.kind}:${row.line_no}:${i}`} style={windowed ? undefined : { contentVisibility: 'auto', containIntrinsicSize: 'auto 22px' }}>
               {separator && <div style={HUNK_SEPARATOR_STYLE}>⋯</div>}
-              <DiffRow row={row} gutterWidth={diff.gutter_width} dark={t.dark} />
+              <DiffRow row={row} gutterWidth={diff.gutter_width} dark={t.dark} language={language} />
             </div>
           );
         })}
+        </div>
         {diff.truncated_rows > 0 && (
           <div style={TRUNCATED_STYLE}>
             {tr(diff.truncated_rows === 1 ? 'desktop_ui_diff_more_line' : 'desktop_ui_diff_more_lines', diff.truncated_rows)}

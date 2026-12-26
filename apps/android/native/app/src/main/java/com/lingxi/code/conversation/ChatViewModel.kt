@@ -597,11 +597,11 @@ class ChatViewModel(
             val eventsSubscribed = CompletableDeferred<Unit>()
             val activationReady = CompletableDeferred<Unit>()
             if (boundSource !is EngineConversationSource && boundSource !is RecoveringConversationSource) activationReady.complete(Unit)
-            val inbound = kotlinx.coroutines.channels.Channel<ClientEvent>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            val inbound = kotlinx.coroutines.channels.Channel<ClientEvent>(kotlinx.coroutines.channels.Channel.RENDEZVOUS)
             launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     boundSource.collectClientEvents({ eventsSubscribed.complete(Unit) }) { event ->
-                        if (sourceGeneration == generation) inbound.trySend(event)
+                        if (sourceGeneration == generation) inbound.send(event)
                     }
                 } finally {
                     eventsSubscribed.complete(Unit)

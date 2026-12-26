@@ -261,7 +261,7 @@ impl remote_control_client::transport::FragmentLink for MemEnd {
             ));
         }
         self.sent.lock().unwrap().push(fragment.clone());
-        let _ = self.to_peer.send(LinkEvent::Fragment(fragment));
+        let _ = self.to_peer.send(LinkEvent::Fragment(fragment.into()));
         Ok(())
     }
     fn close(&self, reason: &str) {

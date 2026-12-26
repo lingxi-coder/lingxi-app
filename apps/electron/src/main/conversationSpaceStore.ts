@@ -106,6 +106,9 @@ export class ConversationSpaceStore {
 
   private get value(): StoredSpaces { return this.registry.value; }
   get activeMode(): ConversationSpace { return this.value.activeMode; }
+  navigationFor(space: ConversationSpace): SpaceNavigation {
+    return structuredClone(this.value.navigation[space]);
+  }
   get activeSession(): OwnedConversation | undefined {
     const session = this.value.navigation[this.activeMode].session;
     return session && structuredClone(session);
@@ -197,6 +200,15 @@ export class ConversationSpaceStore {
   }
 
   trustedWorkspaces(): string[] { return [...this.value.trustedWorkspaces]; }
+
+  managedSessionPaths(projects: readonly string[]): Set<string> {
+    const visible = new Set(projects);
+    const paths = new Set<string>();
+    for (const row of this.value.sessions) {
+      if (row.projectId === null || visible.has(row.projectId)) paths.add(row.projectPath);
+    }
+    return paths;
+  }
 
   trustWorkspace(workspace: string): Promise<void> {
     return this.transaction(async () => {

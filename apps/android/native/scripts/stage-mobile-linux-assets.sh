@@ -2,11 +2,13 @@
 set -euo pipefail
 
 VARIANT=""
+VERIFIED_BY_GRADLE=false
 INPUT_DIR=""
 APK_DIR=""
 ABIS="arm64-v8a,x86_64"
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --verified-by-gradle) VERIFIED_BY_GRADLE=true; shift ;;
     --variant) VARIANT="${2:-}"; shift 2 ;;
     --input) INPUT_DIR="${2:-}"; shift 2 ;;
     --apk-dir) APK_DIR="${2:-}"; shift 2 ;;
@@ -34,7 +36,11 @@ SDK_ROOT="$(python3 "${REPO_ROOT}/scripts/lib/mobile_linux_source.py" --root)"
 NATIVE_ROOT="${ANDROID_DIR}/app/build/mobileLinuxNative/${VARIANT}/native-support"
 OUTPUT="${ANDROID_DIR}/app/build/generated/mobileLinux/${VARIANT}/assets/mobile-linux"
 
-"${SCRIPT_DIR}/verify-mobile-linux-native.sh" --variant "${VARIANT}" --abis "${ABIS}"
+# The Gradle stage task depends on verify<Distribution>MobileLinuxNative.
+# Standalone invocations keep the complete check.
+if [[ "${VERIFIED_BY_GRADLE}" == false ]]; then
+  "${SCRIPT_DIR}/verify-mobile-linux-native.sh" --variant "${VARIANT}" --abis "${ABIS}"
+fi
 
 exec python3 "${SCRIPT_DIR}/stage-mobile-linux-assets.py" \
   --input "${INPUT_DIR}" --output "${OUTPUT}" --sdk-root "${SDK_ROOT}" \

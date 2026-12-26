@@ -72,14 +72,14 @@ export class MarketApiClient {
     this.base = new URL(base.replace(/\/$/, '') + '/');
     if (this.base.protocol !== 'https:' && !['127.0.0.1', 'localhost'].includes(this.base.hostname)) throw new Error('Market requires HTTPS');
   }
-  async request<T>(path: string, body?: unknown, authenticated = false, method = body === undefined ? 'GET' : 'POST', extraHeaders: Record<string, string> = {}): Promise<T> {
+  async request<T>(path: string, body?: unknown, authenticated = false, method = body === undefined ? 'GET' : 'POST', extraHeaders: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
     const url = new URL(path.replace(/^\//, ''), this.base);
     if (url.origin !== this.base.origin || !url.pathname.startsWith(this.base.pathname)) throw new Error('Invalid market API route');
     const headers: Record<string, string> = { Accept: 'application/json', ...extraHeaders };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (authenticated) headers.Authorization = `Bearer ${await this.token()}`;
     if (method !== 'GET') headers['Idempotency-Key'] ??= randomUUID();
-    const response = await this.fetcher(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(30_000) });
+    const response = await this.fetcher(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000) });
     const result = JSON.parse(await marketBody(response)) as { data?: T; error?: { code?: string; message?: string } };
     if (!response.ok) throw Object.assign(new Error(result.error?.message ?? `Market request failed (${response.status})`), { code: result.error?.code });
     return result.data as T;
@@ -90,12 +90,18 @@ export class LocalAppMarketClient extends MarketApiClient {
   constructor(private readonly store: CoreLocalAppStore, token: () => Promise<string>, base = localAppMarketApiRoot, fetcher: typeof fetch = fetch, private readonly accountId?: () => string | undefined) { super(token, base, fetcher); }
   async install(remoteId: string, existing?: DesktopLocalApp): Promise<DesktopLocalApp> {
     if (existing && existing.marketOrigin?.appId !== remoteId) throw new Error('Update does not belong to this local installation');
-    const candidates: Distribution[] = [];
-    for (const target of desktopTargets()) {
-      try { candidates.push(await this.request<Distribution>(`apps/${encodeURIComponent(remoteId)}/distribution`, { target })); }
-      catch (error) { if ((error as { code?: string }).code !== 'NO_COMPATIBLE_RELEASE') throw error; }
-    }
-    const distribution = candidates.sort((a, b) => b.sequence - a.sequence)[0];
+    const siblings = new AbortController();
+    const candidates = await Promise.all(desktopTargets().map(async target => {
+      try {
+        return await this.request<Distribution>(`apps/${encodeURIComponent(remoteId)}/distribution`, { target }, false, 'POST', {}, siblings.signal);
+      } catch (error) {
+        if ((error as { code?: string })?.code === 'NO_COMPATIBLE_RELEASE') return undefined;
+        siblings.abort(error);
+        throw error;
+      }
+    }));
+    // Promise.all keeps target order, so web still wins equal sequence numbers.
+    const distribution = candidates.filter((value): value is Distribution => value !== undefined).sort((a, b) => b.sequence - a.sequence)[0];
     if (!distribution || distribution.schema !== 2 || distribution.appId !== remoteId) throw new Error('No compatible release for this Desktop');
     if (existing?.marketOrigin?.releaseId === distribution.versionId) return existing;
     if (distribution.artifact.sizeBytes <= 0 || distribution.artifact.sizeBytes > 25 * 1024 * 1024) throw new Error('Package exceeds download limit');
@@ -182,8 +188,9 @@ export async function publishMarketPackage(options: {
       // No mutation can precede this receipt. An orphan archive is safe to replace.
       bytes = await options.archive();
       await durableWrite(archive, bytes);
-      release = { archiveHash: sha256(bytes), sizeBytes: bytes.length, createKey: randomUUID(), uploadKey: randomUUID(), publishKey: randomUUID(),
-        versionBody: { format: 'zip', filename: 'source.zip', sizeBytes: bytes.length, sha256: sha256(bytes), notes: options.metadata.notes } };
+      const archiveHash = sha256(bytes);
+      release = { archiveHash, sizeBytes: bytes.length, createKey: randomUUID(), uploadKey: randomUUID(), publishKey: randomUUID(),
+        versionBody: { format: 'zip', filename: 'source.zip', sizeBytes: bytes.length, sha256: archiveHash, notes: options.metadata.notes } };
       receipt.releases[digest] = release;
     }
     // Persist fixed bodies and keys before contacting the server, including retries.

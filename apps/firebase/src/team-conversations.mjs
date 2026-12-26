@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { archivedChannelKind, channelDuties } from './team-duties.mjs';
 import { sharedBotPermits } from './team-execution-contract.mjs';
 
-export const PAIR_CONVERSATION_ID = 'friend_chat';
+export { PAIR_CONVERSATION_ID } from './team-paths.mjs';
 
 const segment = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const id = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/u);
@@ -25,7 +25,7 @@ const inputSchema = z.object({
 
 /** SharedBot conversations use the same authoritative conversations collection
  * and membership ACL as human Chats. The caller owns the transaction/receipt. */
-export async function prepareSharedConversation(transaction, team, identity, input) {
+export async function prepareSharedConversation(transaction, team, identity, input, reader = transaction) {
   const { conversationId, kind, title, participantUids, sharedBotIds } = input;
   requireUnreservedId(conversationId);
   if (!participantUids.includes(identity.uid)
@@ -33,11 +33,11 @@ export async function prepareSharedConversation(transaction, team, identity, inp
     throw new TeamConversationError(400, 'Invalid conversation participants');
   }
   const ref = team.collection('conversations').doc(conversationId);
-  const [existing, ...botDocs] = await transaction.getAll(ref, ...sharedBotIds.map(id => team.collection('sharedBots').doc(id)));
+  const [existing, ...botDocs] = await reader.getAll(ref, ...sharedBotIds.map(id => team.collection('sharedBots').doc(id)));
   if (botDocs.some(doc => !doc.exists)) throw new TeamConversationError(403, 'Registered Bot required');
   const bots = botDocs.map(doc => doc.data());
   const memberUids = [...new Set([...participantUids, ...bots.map(bot => bot.identity.maintainer.uid)])].sort();
-  const members = await transaction.getAll(...memberUids.map(uid => team.collection('members').doc(uid)));
+  const members = await reader.getAll(...memberUids.map(uid => team.collection('members').doc(uid)));
   if (members.some(member => !member.exists)) throw new TeamConversationError(403, 'Current participants required', 'PARTICIPANT_REQUIRED');
   const memberById = new Map(members.map(doc => [doc.id, doc.data()]));
   for (const bot of bots) {

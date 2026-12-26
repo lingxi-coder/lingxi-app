@@ -2,6 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStd
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mapLimited } from './teams/mapLimited.js';
 
 const CREDENTIAL_BROKER_BIN = process.platform === 'win32'
   ? 'lingxi-credential-client.exe'
@@ -162,6 +163,11 @@ function parsePluginSecretAccount(account: string): PluginSecretRef | undefined 
   }
 }
 
+// Each retrieve spawns a helper. Concurrent engine launches share the same broker budget.
+const PLUGIN_READ_LIMIT = 4;
+type PluginReadPool = { active: number; waiters: Array<() => void> };
+const pluginReads = new WeakMap<ProviderCredentialBroker, PluginReadPool>();
+
 /** Resolve all broker-owned plugin secrets for the one-shot engine envelope. */
 export async function resolveSessionLaunchPluginSecrets(
   credentialBroker?: ProviderCredentialBroker,
@@ -170,12 +176,26 @@ export async function resolveSessionLaunchPluginSecrets(
   if (!credentialBroker) return result;
   const refs = await credentialBroker.listPluginSecrets();
   if (refs.length > 256) throw new Error('credential broker contains too many plugin secrets');
-  const entries = await Promise.all(refs.map(async ({ pluginId, key }) => ({
-    pluginId,
-    key,
-    value: await credentialBroker.resolvePluginSecret(pluginId, key),
-  })));
-  for (const { pluginId, key, value } of entries) {
+  const pool: PluginReadPool = pluginReads.get(credentialBroker) ?? { active: 0, waiters: [] };
+  pluginReads.set(credentialBroker, pool);
+  let failed = false;
+  const values = await mapLimited(refs, PLUGIN_READ_LIMIT, async ({ pluginId, key }) => {
+    if (pool.active < PLUGIN_READ_LIMIT) pool.active++;
+    else await new Promise<void>(resolve => pool.waiters.push(resolve));
+    try {
+      if (failed) return undefined; // A sibling failed while we waited for another launch.
+      return await credentialBroker.resolvePluginSecret(pluginId, key);
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      const resume = pool.waiters.shift();
+      if (resume) resume();
+      else pool.active--;
+    }
+  });
+  for (const [index, { pluginId, key }] of refs.entries()) {
+    const value = values[index];
     if (value === undefined) continue;
     (result[pluginId] ??= Object.create(null))[key] = value;
   }

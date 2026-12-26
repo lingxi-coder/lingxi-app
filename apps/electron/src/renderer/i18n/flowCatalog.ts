@@ -6,6 +6,27 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
     "オーブをタップして聴き取りを開始",
     "오브를 눌러 듣기 시작"
   ],
+  "checking": [
+    "正在检查语音服务",
+    "正在檢查語音服務",
+    "Checking voice service",
+    "音声サービスを確認中",
+    "음성 서비스 확인 중"
+  ],
+  "checking_detail": [
+    "显示“正在聆听”后再说话",
+    "顯示「正在聆聽」後再說話",
+    "Wait for Listening before you speak.",
+    "「聴き取り中」と表示されたら話してください。",
+    "듣기 시작 후 말씀해 주세요."
+  ],
+  "cloud_service_error": [
+    "语音服务暂时不可用，请重试",
+    "語音服務暫時無法使用，請重試",
+    "Voice service unavailable. Try again.",
+    "音声サービスを利用できません。もう一度お試しください。",
+    "음성 서비스를 사용할 수 없습니다. 다시 시도하세요."
+  ],
   "preparing_audio": [
     "正在准备本机音频服务…",
     "正在準備本機音訊服務…",
@@ -75,6 +96,27 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
     "The Flow question could not be sent.",
     "フローモードの質問を送信できませんでした。",
     "플로우 질문 전송에 실패했습니다."
+  ],
+  "model_quota": [
+    "模型额度已用完，请切换账号或模型。",
+    "模型額度已用完，請切換帳號或模型。",
+    "Out of credits. Switch accounts or models.",
+    "利用枠を使い切りました。アカウントかモデルを変更してください。",
+    "크레딧을 모두 사용했습니다. 계정이나 모델을 변경하세요."
+  ],
+  "model_error": [
+    "模型请求失败，请查看聊天中的错误。",
+    "模型請求失敗，請查看聊天中的錯誤。",
+    "Model request failed. See the chat for details.",
+    "モデルのリクエストに失敗しました。チャットをご確認ください。",
+    "모델 요청에 실패했습니다. 채팅에서 오류를 확인하세요."
+  ],
+  "audio_close_pending": [
+    "音频尚未确认停止，请稍后重试。",
+    "音訊尚未確認停止，請稍後重試。",
+    "Audio stop unconfirmed. Retry in a moment.",
+    "音声の停止を確認できません。しばらくしてから再試行してください。",
+    "오디오 중지를 확인할 수 없습니다. 잠시 후 다시 시도하세요."
   ],
   "playback_unconfirmed": [
     "本机语音服务未确认播放完成。",
@@ -222,6 +264,69 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
     "Flow listens again automatically after speaking",
     "読み上げが終わると自動的に聴き取りを再開します",
     "말하기가 끝나면 플로우가 자동으로 다시 듣습니다"
+  ],
+  "cloud_quota_exhausted": [
+    "云端语音额度已用完，请更换账号",
+    "雲端語音額度已用完，請更換帳號",
+    "Out of audio credits. Switch accounts.",
+    "音声の利用枠を使い切りました。アカウントを変更してください。",
+    "음성 할당량을 모두 사용했습니다. 계정을 변경하세요."
+  ],
+  "cloud_rate_limited": [
+    "云端语音请求过多，请稍后重试",
+    "雲端語音請求過多，請稍後重試",
+    "Audio rate limit reached. Try again later.",
+    "音声のリクエストが多すぎます。しばらくしてから再試行してください。",
+    "음성 요청이 너무 많습니다. 잠시 후 다시 시도하세요."
+  ],
+  "cloud_needs_auth": [
+    "语音账号认证失败，请检查 API Key",
+    "語音帳號驗證失敗，請檢查 API Key",
+    "Audio sign-in failed. Check the API key.",
+    "音声の認証に失敗しました。API キーを確認してください。",
+    "음성 인증에 실패했습니다. API 키를 확인하세요."
+  ],
+  "cloud_access_denied": [
+    "当前账号没有此语音服务的使用权限",
+    "目前帳號沒有此語音服務的使用權限",
+    "This account cannot use this audio service.",
+    "このアカウントでは音声サービスを利用できません。",
+    "이 계정은 해당 음성 서비스를 사용할 수 없습니다."
+  ],
+  "cloud_accounts_unavailable": [
+    "没有可用的语音账号，请检查账号设置",
+    "沒有可用的語音帳號，請檢查帳號設定",
+    "No audio account available. Check settings.",
+    "利用できる音声アカウントがありません。設定を確認してください。",
+    "사용 가능한 음성 계정이 없습니다. 설정을 확인하세요."
+  ],
+  "cloud_request_timeout": [
+    "云端语音请求超时，请重试",
+    "雲端語音請求逾時，請重試",
+    "Cloud audio request timed out. Try again.",
+    "音声リクエストがタイムアウトしました。もう一度お試しください。",
+    "음성 요청 시간이 초과되었습니다. 다시 시도하세요."
+  ],
+  "cloud_check_timeout": [
+    "检查语音账号超时，请重试",
+    "檢查語音帳號逾時，請重試",
+    "Audio account check timed out. Retry.",
+    "音声アカウントの確認がタイムアウトしました。再試行してください。",
+    "음성 계정 확인 시간이 초과되었습니다. 다시 시도하세요."
+  ],
+  "cloud_retry": [
+    "等待服务恢复后再试，或切换到系统或离线语音。",
+    "等待服務恢復後再試，或切換到系統或離線語音。",
+    "Wait before retrying, or switch to system or offline audio.",
+    "しばらく待つか、システム音声またはオフライン音声に変更してください。",
+    "잠시 기다리거나 시스템 또는 오프라인 음성으로 변경하세요."
+  ],
+  "cloud_switch": [
+    "请检查服务商账号，或在语音设置中切换到系统或离线语音。",
+    "請檢查服務商帳號，或在語音設定中切換到系統或離線語音。",
+    "Check the provider account or choose system or offline audio in voice settings.",
+    "プロバイダーのアカウントを確認するか、設定でシステム音声またはオフライン音声を選択してください。",
+    "제공업체 계정을 확인하거나 음성 설정에서 시스템 또는 오프라인 음성을 선택하세요."
   ],
   "turn_based_processing": [
     "轮流说话模式正在处理回复",

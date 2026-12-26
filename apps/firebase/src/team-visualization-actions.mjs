@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { FieldValue } from 'firebase-admin/firestore';
 import { z } from 'zod';
+import { pooled } from './async-work.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { conversationRef, fail, id, key } from './team-visualization-contract.mjs';
 
@@ -9,14 +10,15 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const uid = z.string().min(1).max(128).regex(/^[^/\u0000-\u001f\u007f]+$/u);
 const channel = { teamId: id, conversationId: id };
 const app = { appId: id, releaseDigest: digest };
+const tool = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const policy = z.object({
   ...channel, ...app, owner: uid, dataset: id, grant: id, alias: id,
-  tool: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  tool,
   revisionField: id, fields: z.array(id).min(1).max(8),
 }).strict().refine(entry => new Set(entry.fields).size === entry.fields.length && !entry.fields.includes(entry.revisionField));
 const positive = z.number().int().positive();
 const result = z.enum(['applied', 'conflict', 'rejected']);
-const claimRequest = z.object({ action: z.literal('claimAppAction'), ...channel, ...app }).strict();
+const claimRequest = z.object({ action: z.literal('claimAppAction'), ...channel, ...app, tool: tool.optional() }).strict();
 const finishRequest = z.object({ action: z.literal('finishAppAction'), ...channel, ...app, job: id, lease: id, result }).strict();
 export const appActionRequests = [claimRequest, finishRequest];
 
@@ -103,14 +105,26 @@ export function createVisualizationActions({ db, policies, clock }) {
   }
 
   async function claim(input, user, authorize) {
-    if (!entries.some(rule => matches(rule, input, user))) fail(403, 'DATA_ACCESS_REQUIRED');
-    const poll = jobs(input).where('availableAt', '<=', clock()).orderBy('availableAt').limit(16);
-    for (const candidate of (await poll.get()).docs) {
+    // The server-pinned policy fingerprint already includes owner, app and release, including on old jobs.
+    const eligible = [...rules].filter(([, rule]) => matches(rule, input, user));
+    // Older workers omit the tool. Never lease to one when this release routes to multiple tools.
+    if (!input.tool && new Set(eligible.map(([, rule]) => rule.tool)).size > 1) fail(400, 'INVALID_DATA_REQUEST');
+    const allowed = eligible.filter(([, rule]) => !input.tool || rule.tool === input.tool).map(([fingerprint]) => fingerprint);
+    if (!allowed.length) fail(403, 'DATA_ACCESS_REQUIRED');
+    const now = clock(), pages = [];
+    // Firestore permits at most 30 alternatives per query. Merge in queue order across policy groups.
+    for (let start = 0; start < allowed.length; start += 30) {
+      pages.push(jobs(input).where('policy', 'in', allowed.slice(start, start + 30))
+        .where('availableAt', '<=', now).orderBy('availableAt').select('availableAt').limit(16).get());
+    }
+    const candidates = (await Promise.all(pages)).flatMap(page => page.docs)
+      .sort((a, b) => a.get('availableAt') - b.get('availableAt') || a.id.localeCompare(b.id));
+    for (const candidate of candidates.slice(0, 16)) {
       const claimed = await db.runTransaction(async tx => {
         const request = (await tx.get(candidate.ref)).data();
         if (!request || request.result || request.availableAt > clock()) return;
         const rule = rules.get(request.policy);
-        if (rule && !matches(rule, input, user)) return;
+        if (rule && (!matches(rule, input, user) || (input.tool && rule.tool !== input.tool))) return;
         let valid = Boolean(rule && request.deadline > clock() && fieldsOf(rule, request.changes));
         if (valid) {
           try {
@@ -145,5 +159,19 @@ export function createVisualizationActions({ db, policies, clock }) {
     });
   }
 
-  return { pinned, patch, claim, finish };
+  // Removed policies have no polling client. Retire unleased or expired leases independently of claims.
+  async function sweep() {
+    const now = clock();
+    const due = await db.collectionGroup('visualizationActions').where('availableAt', '<=', now)
+      .orderBy('availableAt').select('policy', 'deadline').limit(64).get();
+    const obsolete = job => !rules.has(job.policy) || job.deadline <= now;
+    await pooled(due.docs.filter(doc => obsolete(doc.data())), doc => db.runTransaction(async tx => {
+      const current = (await tx.get(doc.ref)).data();
+      if (current && !current.result && current.availableAt <= now && obsolete(current)) {
+        tx.update(doc.ref, { availableAt: FieldValue.delete(), lease: FieldValue.delete(), result: 'rejected', expiresAt: expire() });
+      }
+    }));
+  }
+
+  return { pinned, patch, claim, finish, sweep };
 }

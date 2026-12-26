@@ -1,6 +1,9 @@
 package com.lingxi.code.settings
 
 import androidx.compose.foundation.layout.*
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.ViewModel
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -41,11 +44,41 @@ private object ConnectCatalog {
         }.also { cached = it }
 }
 
+// An Activity-scoped in-memory editor survives rotation. Credentials never
+// enter SavedStateHandle, a Bundle, or the retained Activity context.
+internal class ConnectEditorModel : ViewModel() {
+    var sheet by mutableStateOf<ConnectEditor?>(null)
+        private set
+
+    fun open(uid: String?, existing: ConnectChannel?) { sheet = ConnectEditor(uid, existing) }
+    fun bindOwner(uid: String?) { sheet?.takeIf { it.uid != uid }?.let(::close) }
+    fun close(editor: ConnectEditor) {
+        if (sheet !== editor) return
+        editor.draft = emptyMap()
+        editor.record = null
+        sheet = null
+    }
+    override fun onCleared() { sheet?.let(::close) }
+}
+
+internal class ConnectEditor(val uid: String?, val existing: ConnectChannel?) {
+    var selected by mutableStateOf(existing)
+    var record by mutableStateOf<ConnectRecord?>(null)
+    var draft by mutableStateOf<Map<String, String>>(emptyMap())
+}
+
+internal fun savedSecretHint(field: String, record: ConnectRecord, draft: Map<String, String>): Int? {
+    if (field !in record.saved || !draft[field].isNullOrBlank()) return null
+    return if (record.canKeep(field, draft)) R.string.connect_saved else R.string.connect_new_server
+}
+
 @Composable
 internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: (Boolean) -> Unit = {}) {
     val account by model.state.collectAsStateWithLifecycle()
     val uid = account.user?.uid
     val context = LocalContext.current
+    val activity = LocalActivity.current as ComponentActivity
+    val editor = viewModel<ConnectEditorModel>(activity)
     key(uid) {
         val repository = remember {
             // Connect is device-only. The Keystore key can't follow a restored backup.
@@ -56,8 +89,7 @@ internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: 
         var configured by remember { mutableStateOf<Set<String>?>(null) }
         var failed by remember { mutableStateOf(false) }
         var refresh by remember { mutableIntStateOf(0) }
-        var showing by remember { mutableStateOf(false) }
-        var selected by remember { mutableStateOf<ConnectChannel?>(null) }
+        val sheet = editor.sheet?.takeIf { it.uid == uid }
 
         LaunchedEffect(refresh) {
             failed = false
@@ -78,7 +110,7 @@ internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: 
             } else {
                 if (available.isNotEmpty()) {
                     Button(
-                        onClick = { selected = null; showing = true },
+                        onClick = { editor.open(uid, null) },
                         modifier = Modifier.align(Alignment.End).testTag("connect.add"),
                     ) { Text(stringResource(R.string.connect_add)) }
                 }
@@ -92,20 +124,23 @@ internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: 
                             label = channel.label, icon = LXIconName.Message,
                             sub = stringResource(R.string.connect_configured), isLast = index == added.lastIndex,
                             modifier = Modifier.testTag("connect.row." + channel.id),
-                            onTap = { selected = channel; showing = true },
+                            onTap = { editor.open(uid, channel) },
                         )
                     }
                 }
             }
         }
-        if (showing) {
-            DisposableEffect(Unit) {
+        if (sheet != null) {
+            DisposableEffect(sheet) {
                 onSheetChanged(true)
-                onDispose { onSheetChanged(false) }
+                onDispose {
+                    onSheetChanged(false)
+                    if (!activity.isChangingConfigurations) editor.close(sheet)
+                }
             }
-            ConnectSheet(repository, selected, available, onClose = { showing = false }) { channel, removed ->
+            ConnectSheet(repository, sheet, available, onClose = { editor.close(sheet) }) { channel, removed ->
                 configured = if (removed) ids - channel.id else ids + channel.id
-                showing = false
+                editor.close(sheet)
             }
         }
     }
@@ -114,36 +149,35 @@ internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConnectSheet(
-    repository: ConnectRepository, existing: ConnectChannel?, available: List<ConnectChannel>,
+    repository: ConnectRepository, editor: ConnectEditor, available: List<ConnectChannel>,
     onClose: () -> Unit, onChanged: (ConnectChannel, Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var selected by remember { mutableStateOf(existing) }
-    val channel = selected
-    var record by remember { mutableStateOf<ConnectRecord?>(null) }
-    // Credentials must never enter the saved instance state.
-    var draft by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    val existing = editor.existing
+    val channel = editor.selected
+    val record = editor.record
+    val draft = editor.draft
     var busy by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var removing by remember { mutableStateOf(false) }
     var discard by remember { mutableStateOf(false) }
     var loadAttempt by remember { mutableIntStateOf(0) }
-    fun dirty() = record?.hasChanges(draft) == true
+    fun dirty() = editor.record?.hasChanges(editor.draft) == true
     fun close() {
         if (!busy) {
             if (dirty()) discard = true else onClose()
         }
     }
     LaunchedEffect(channel, loadAttempt) {
-        if (channel == null) return@LaunchedEffect
+        if (channel == null || editor.record != null) return@LaunchedEffect
         failed = false
         try {
             val initial = if (existing != null) repository.load(channel) else {
                 val values = if ("PORT" in channel.fields) mapOf("PORT" to "8787") else emptyMap()
                 ConnectRecord(values, emptySet())
             }
-            record = initial
-            draft = initial.fields
+            editor.record = initial
+            editor.draft = initial.fields
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }
     }
@@ -182,7 +216,7 @@ private fun ConnectSheet(
                     available.forEachIndexed { index, item ->
                         SettingsRow(label = item.label, icon = LXIconName.Message,
                             isLast = index == available.lastIndex, modifier = Modifier.testTag("connect.choose." + item.id),
-                            onTap = { selected = item })
+                            onTap = { editor.selected = item })
                     }
                 }
             } else {
@@ -206,15 +240,14 @@ private fun ConnectSheet(
                                 field == "PORT" && field in invalid -> stringResource(R.string.connect_port_range)
                                 field == "ALLOW" && channel.id in numericSenderChannels -> stringResource(R.string.connect_numeric_ids)
                                 badValue -> stringResource(R.string.connect_invalid)
-                                field in initial.saved && !initial.canKeep(field, draft) -> stringResource(R.string.connect_new_server)
-                                field in initial.saved -> stringResource(R.string.connect_saved)
+                                field in initial.saved -> savedSecretHint(field, initial, draft)?.let { stringResource(it) }
                                 field == "ALLOW" -> channel.senderHint + " · " + stringResource(R.string.connect_separate)
                                 field == "ROOMS" -> stringResource(R.string.connect_separate)
                                 else -> null
                             }
                             OutlinedTextField(
                                 value = value, enabled = !busy, singleLine = true, isError = badValue,
-                                onValueChange = { draft = draft + (field to it); failed = false },
+                                onValueChange = { editor.draft = editor.draft + (field to it); failed = false },
                                 label = { Text(stringResource(connectLabel(field))) },
                                 supportingText = if (hint != null || badValue) {
                                     { Text(hint ?: stringResource(R.string.connect_invalid)) }

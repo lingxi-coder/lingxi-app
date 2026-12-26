@@ -760,6 +760,8 @@
     <string name="project_loading_message">正在讀取專案…</string>
     <string name="project_page_crons">本專案的定時任務</string>
     <string name="project_page_manage">管理</string>
+    <string name="project_incomplete_reimport">重新授權後匯入未完成。請先從原目錄重新匯入，再匯出。</string>
+    <string name="project_wrong_directory">無法確認這是原專案目錄。請選擇原目錄，或將其他目錄匯入為新專案。</string>
     <string name="project_reauthorizing_message">正在重新授權並匯入…</string>
     <string name="project_reimporting_message">正在從外部目錄重新匯入…</string>
     <string name="project_relative_time_just_now">剛剛</string>
@@ -2832,6 +2834,15 @@
     <string name="provider_account_remote_oauth_hint">請在執行請求的主機上新增或重新連線 OAuth 帳號。</string>
     <string name="provider_accounts_read_failed">無法讀取帳號狀態，請重新整理或重新連線主機。</string>
     <string name="provider_account_last_selected">最近一次呼叫使用此帳號</string>
+    <string name="provider_account_usage_hours">%1$s 小時</string>
+    <string name="provider_account_usage_week">每週</string>
+    <string name="provider_account_usage_used">已用 %1$s</string>
+    <string name="provider_account_usage_reset">%1$s 重設</string>
+    <string name="provider_account_usage_unavailable">暫時無法取得額度</string>
+    <string name="provider_account_auth_invalid">授權已過期或無效</string>
+    <string name="provider_account_key_invalid">API Key 無效或已過期</string>
+    <string name="provider_account_inactive">未啟用</string>
+    <string name="provider_account_move_first">置頂</string>
     <string name="provider_account_ready">可用</string>
     <string name="provider_accounts_host_hint">在執行請求的主機上管理帳號、驗證與優先順序。</string>
     <string name="slash_result_temporary">暫時結果 · 不加入訊息記錄</string>
@@ -3198,6 +3209,8 @@
     <string name="teams_doc_too_long">文件過長，無法儲存。請縮短後重試。</string>
     <string name="teams_doc_conflict_fmt">在你編輯期間，文件已被修改（現為版本 %1$d）。你的內容尚未儲存。請對照下方的較新版本，然後儲存或放棄你的修改。</string>
     <string name="teams_doc_newer">較新的版本</string>
+    <string name="teams_draft_read_failed">無法讀取本機草稿。</string>
+    <string name="teams_draft_write_failed">草稿變更尚未儲存到本機。</string>
     <string name="teams_doc_unsaved">你有尚未儲存的修改。</string>
     <string name="teams_doc_keep_editing">繼續編輯</string>
     <string name="teams_doc_discard">放棄修改</string>

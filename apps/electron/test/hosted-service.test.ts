@@ -9,9 +9,9 @@ const scope = { teamId: serviceId, generation: 1, conversationId };
 const pad = (n: number) => String(n).padStart(6, '0');
 /** A session as the API's `sync` serves it: a change log and the current text of each message. */
 function session() {
-  const messages = new Map<string, Record<string, unknown>>(), changes: Array<{ seq: number; messageId: string }> = [], calls: any[] = [];
+  const messages = new Map<string, Record<string, unknown>>(), changes: Array<{ seq: number; messageId: string; operation: string }> = [], calls: any[] = [];
   let lastSeq = 0;
-  const change = (messageId: string) => { changes.push({ seq: changes.length + 1, messageId }); return changes.length; };
+  const change = (messageId: string) => { changes.push({ seq: changes.length + 1, messageId, operation: messages.has(messageId) ? 'edit' : 'create' }); return changes.length; };
   const api = {
     calls, changes, messages,
     say(text: string, bot = false) {
@@ -26,7 +26,13 @@ function session() {
       messages.set(messageId, { ...messages.get(messageId)!, text, changeSeq, changeId: `change${pad(changeSeq)}`, editedAt: new Date(1700000100000).toISOString() });
     },
     call: async (command: Record<string, unknown>) => {
-      calls.push(command); const after = command.after as number, page = changes.filter(c => c.seq > after).slice(0, 100);
+      calls.push(command);
+      if (command.action === 'history') {
+        const end = Math.min(lastSeq, ((command.before ?? Infinity) as number) - 1);
+        const start = Math.max(0, end - 50);
+        return { messages: [...messages.values()].slice(start, end), next: start ? start + 1 : null, lastSeq, lastChangeSeq: changes.length };
+      }
+      const after = command.after as number, page = changes.filter(c => c.seq > after).slice(0, Number(command.limit ?? 100));
       return { conversation: { id: conversationId, lastSeq, lastChangeSeq: changes.length }, changes: page.map(c => ({ id: `change${pad(c.seq)}`, ...c })),
         messages: [...new Set(page.map(c => c.messageId))].map(id => messages.get(id)), hasMore: (page.at(-1)?.seq ?? after) < changes.length };
     },
@@ -81,7 +87,7 @@ test('a session is read through the API with the Team reader\'s requests and ans
   assert.deepEqual([recent.lastSeq, recent.lastChangeSeq, recent.hasMore], [3, 3, false]);
   assert.equal(recent.messages[0]!.createdAt, 1700000000001);
   // Every call names the service, never a Team.
-  assert.ok(s.calls.every(c => c.action === 'sync' && c.serviceId === serviceId && c.generation === 1 && !('teamId' in c)));
+  assert.ok(s.calls.every(c => c.action === 'history' && c.serviceId === serviceId && c.generation === 1 && !('teamId' in c)));
   assert.deepEqual((await reader.read({ ...scope, mode: 'range', fromSeqExclusive: 1, toSeqInclusive: 3 })).messages.map(m => m.seq), [2, 3]);
   assert.deepEqual((await reader.read({ ...scope, mode: 'byId', messageId: first })).messages.map(m => m.text), ['What should we pack?']);
   assert.deepEqual((await reader.read({ ...scope, mode: 'byId', messageId: 'message999999' })).messages, []);
@@ -103,8 +109,8 @@ test('a long session is followed page by page, and concurrent reads of it do not
   for (let i = 0; i < 250; i++) s.say(`message ${i}`);
   const [recent, range] = await Promise.all([reader.read({ ...scope, mode: 'recent', throughSeq: 250 }), reader.read({ ...scope, mode: 'range', fromSeqExclusive: 0, toSeqInclusive: 250 })]);
   assert.equal(recent.messages.length, 200); assert.equal(recent.hasMore, true); assert.equal(range.messages.length, 250);
-  // Three pages for the first read; the second found everything followed and asked once for news.
-  assert.deepEqual(s.calls.map(c => c.after), [0, 100, 200, 250]);
+  // Four pages for the first read. A wider range must also fetch the oldest page.
+  assert.deepEqual(s.calls.map(c => c.before), [251, 201, 151, 101, 251, 201, 151, 101, 51]);
 });
 
 test('a session whose log or messages do not add up is refused, and read again from the start', async () => {
@@ -117,12 +123,12 @@ test('a session whose log or messages do not add up is refused, and read again f
     if (broken === 'author') page.messages[1] = { ...page.messages[1], author: { kind: 'system' } };
     return page;
   });
-  await assert.rejects(reader.read({ ...scope, mode: 'recent', throughSeq: 2 }), { message: 'CHANGE_GAP' });
+  await assert.rejects(reader.read({ ...scope, mode: 'changes', afterChangeSeq: 0, throughMessageSeq: 2 }), { message: 'CHANGE_GAP' });
   broken = 'missing'; await assert.rejects(reader.read({ ...scope, mode: 'recent', throughSeq: 2 }), { message: 'MESSAGE_GAP' });
   broken = 'author'; await assert.rejects(reader.read({ ...scope, mode: 'recent', throughSeq: 2 }), { message: 'INVALID_DATA' });
   broken = undefined;
   assert.equal((await reader.read({ ...scope, mode: 'recent', throughSeq: 2 })).messages.length, 2);
-  assert.equal(s.calls.at(-1).after, 0);
+  assert.equal(s.calls.at(-1).before, 3);
   // The API's refusal reaches the Bot's host as it is.
   const refused = createServiceChatReader(async () => { throw new TeamsApiError('SERVICE_WITHDRAWN', 410); });
   await assert.rejects(refused.read({ ...scope, mode: 'recent', throughSeq: 1 }), { code: 'SERVICE_WITHDRAWN' });
@@ -151,4 +157,49 @@ test('hosted Bot catch-up pages return changes to earlier messages independently
   assert.deepEqual(page.messages.map(row => [row.seq,row.text]), [[1,'edited']]);
   assert.equal(page.hasMore, true);
   assert.equal((await reader.read({ ...input, afterChangeSeq:3, throughChangeSeq:4 })).hasMore, false);
+});
+
+test('hosted reads stay bounded, reauthorize cache hits, and isolate generations and evicted sessions', async () => {
+  const s = session();
+  for (let i = 1; i <= 2000; i++) s.say(String(i));
+  for (let i = 1; i <= 500; i++) s.edit('message000001', String(i));
+  let allowed = true;
+  const reader = createServiceChatReader(command => {
+    if (!allowed) throw new TeamsApiError('SERVICE_WITHDRAWN', 410);
+    return s.call(command);
+  }, 2);
+  const request = { ...scope, mode: 'recent' as const, throughSeq: 2000 };
+  const recent = await reader.read(request);
+  assert.equal(recent.messages.length, 200);
+  assert.equal(recent.messages[0]!.seq, 1801);
+  assert.deepEqual(s.calls.map(c => c.before), [2001, 1951, 1901, 1851]);
+  assert.deepEqual(await reader.read(request), recent);
+  assert.equal(s.calls.length, 5);
+  await reader.read({ ...request, generation: 2 });
+  await reader.read({ ...request, conversationId: 'another_session' });
+  await reader.read(request);
+  assert.equal(s.calls.length, 17);
+  allowed = false;
+  await assert.rejects(reader.read(request), { code: 'SERVICE_WITHDRAWN' });
+  const uncached = createServiceChatReader(s.call, 2, 1);
+  await uncached.read(request); await uncached.read(request);
+  assert.equal(s.calls.length, 25);
+  const edits = await uncached.read({ ...scope, mode: 'changes', afterChangeSeq: 2498, throughMessageSeq: 2000, editsOnly: true });
+  assert.equal(edits.messages[0]?.text, '500');
+  assert.equal(s.calls.at(-1).after, 2498);
+});
+
+test('hosted read retries a mixed edit watermark but admits concurrent appends', async () => {
+  const s = session();
+  for (let i = 0; i < 110; i++) s.say(String(i));
+  const reader = createServiceChatReader(async command => {
+    const result = await s.call(command);
+    if (s.calls.length === 1) s.edit('message000110', 'new');
+    if (s.calls.length === 3) s.say('after the requested range');
+    return result;
+  });
+  const read = await reader.read({ ...scope, mode: 'recent', throughSeq: 110 });
+  assert.equal(read.messages.at(-1)?.text, 'new');
+  assert.equal(read.lastChangeSeq, 111);
+  assert.equal(s.calls.length, 5);
 });

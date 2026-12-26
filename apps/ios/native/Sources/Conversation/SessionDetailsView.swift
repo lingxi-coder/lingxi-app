@@ -29,19 +29,19 @@ struct SessionDetailsView: View {
         self.convo = source.model
     }
 
-    private var runs: [ConversationExecutionRun] {
+    private func collectRuns() -> [ConversationExecutionRun] {
         convo.items.compactMap { item in
             guard case let .run(run) = item else { return nil }
             return run
         }
     }
 
-    private var workers: [ConversationCoordinatorWorker] {
+    private func workers(in runs: [ConversationExecutionRun]) -> [ConversationCoordinatorWorker] {
         var seen = Set<String>()
         return runs.flatMap(\.workers).filter { seen.insert($0.id).inserted }
     }
 
-    private var tasks: [SessionTaskRow] {
+    private func tasks(in runs: [ConversationExecutionRun]) -> [SessionTaskRow] {
         runs.flatMap { run in
             let toolRows = run.tools.map { tool in
                 SessionTaskRow(
@@ -67,7 +67,7 @@ struct SessionDetailsView: View {
         }
     }
 
-    private var planEntries: [PlanDocument] {
+    private func planEntries(in runs: [ConversationExecutionRun]) -> [PlanDocument] {
         runs.flatMap { $0.tools.compactMap(\.planDocument) } + convo.messages.flatMap { message -> [PlanDocument] in
             guard message.role != .user else { return [] }
             if let detail = convo.messageDetails[message.id], !detail.blocks.isEmpty {
@@ -86,9 +86,13 @@ struct SessionDetailsView: View {
     }
 
     var body: some View {
-        ScrollView {
+        let runs = collectRuns()
+        let workers = workers(in: runs)
+        let tasks = tasks(in: runs)
+        let planEntries = planEntries(in: runs)
+        return ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                overviewCard
+                overviewCard(runs: runs, workerCount: workers.count, taskCount: tasks.count)
                 executionSection(
                     title: String(localized: "session_details_agents"),
                     subtitle: String(localized: "session_details_agents_subtitle"),
@@ -189,7 +193,7 @@ struct SessionDetailsView: View {
         .accessibilityIdentifier("session-details.root")
     }
 
-    private var overviewCard: some View {
+    private func overviewCard(runs: [ConversationExecutionRun], workerCount: Int, taskCount: Int) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 ZStack {
@@ -229,9 +233,9 @@ struct SessionDetailsView: View {
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 metric(value: "\(runs.count)", label: String(localized: "session_details_runs"), color: t.accent)
-                metric(value: "\(workers.count)", label: String(localized: "session_details_agent_count"), color: t.accent2)
-                metric(value: "\(tasks.count)", label: String(localized: "session_details_task_count"), color: t.accent3)
-                metric(value: statusLabel, label: String(localized: "session_details_status"), color: statusColor)
+                metric(value: "\(workerCount)", label: String(localized: "session_details_agent_count"), color: t.accent2)
+                metric(value: "\(taskCount)", label: String(localized: "session_details_task_count"), color: t.accent3)
+                metric(value: statusLabel(runs.last?.status), label: String(localized: "session_details_status"), color: statusColor(runs.last?.status))
             }
         }
         .padding(16)
@@ -246,14 +250,14 @@ struct SessionDetailsView: View {
         convo.activeModelSource ?? (convo.activeModelId.isEmpty ? convo.model.name : convo.activeModelId)
     }
 
-    private var statusLabel: String {
+    private func statusLabel(_ status: ConversationExecutionStatus?) -> String {
         if convo.streaming { return String(localized: "chat_status_running") }
-        return runs.last?.status.label ?? String(localized: "session_details_status_ready")
+        return status?.label ?? String(localized: "session_details_status_ready")
     }
 
-    private var statusColor: Color {
+    private func statusColor(_ status: ConversationExecutionStatus?) -> Color {
         if convo.streaming { return t.accent }
-        switch runs.last?.status {
+        switch status {
         case .completed: return t.ok
         case .failed: return t.danger
         default: return t.text3

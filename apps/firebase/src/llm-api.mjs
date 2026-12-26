@@ -53,7 +53,7 @@ export function createLlmHandler({ vault, verifyToken, origins = [], clock = Dat
       const source = origin ? 'web' : CLIENTS.includes(client) ? client : 'unknown';
       if (route === 'GET /providers') return finish(reply({ providers: (await vault.list(user.uid)).map(describe) }));
 
-      if (route === 'GET /usage') return finish(reply(await usage.read(user.uid, await vault.list(user.uid))));
+      if (route === 'GET /usage') return finish(reply(await usage.read(user.uid, await vault.list(user.uid, undefined, { usageOnly: true }))));
       if (route === 'POST /usage/query') {
         await vault.take(user.uid, 'usageQuery', { perMinute: 8, perDay: 200 });
         return finish(reply(await usage.query(user.uid, await readJson(request, 16_384), vault, signal)));

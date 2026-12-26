@@ -6,6 +6,7 @@ import type { MessageApi } from './messages.js';
  * carries it. Its bytes are read back through the service every time, so they are only ever shown to someone who reads that conversation now.
  */
 export const ATTACHMENT_PART_BYTES = 700 * 1024, ATTACHMENT_FILE_BYTES = 10 * 1024 * 1024, ATTACHMENT_MESSAGE_FILES = 5, ATTACHMENT_MESSAGE_BYTES = 20 * 1024 * 1024;
+export const ATTACHMENT_PREVIEW_BYTES = 256 * 1024;
 export const ATTACHMENT_WRITE_PARTS = 3, ATTACHMENT_READ_PARTS = 5;
 export const MEDIA_ATTACHMENT_TYPES = ['audio/wav', 'video/mp4'] as const;
 export const ATTACHMENT_TYPES = ['image/png', 'image/jpeg', 'application/pdf', 'text/plain', ...MEDIA_ATTACHMENT_TYPES] as const;
@@ -183,6 +184,51 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
   const checked = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'finalizeUpload', { uploadId }, `${uploadId}_f`), signal));
   signal?.throwIfAborted();
   if (checked.state !== 'verified') throw new Error(checked.code ?? 'UPLOAD_FAILED');
+}
+
+interface TextPreview {
+  attachmentId: string; sha256: string; byteLength: number;
+  preview: { sha256: string; data: string } | null;
+}
+
+/** Read a verified UTF-8 prefix. A legacy file has no prefix digest and needs whole-file verification. */
+export async function previewAttachment(api: Api, scope: ExecutionScope, file: MessageAttachment, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+  signal?.throwIfAborted();
+  if (file.revoked) throw new Error('ATTACHMENT_REVOKED');
+  if (file.mime !== 'text/plain') throw new Error('ATTACHMENT_TYPE');
+  if (file.byteLength <= ATTACHMENT_PREVIEW_BYTES) return downloadAttachment(api, scope, file, signal);
+  if (!Number.isSafeInteger(file.byteLength) || file.byteLength > ATTACHMENT_FILE_BYTES) throw new Error('ATTACHMENT_DAMAGED');
+  const legacy = async () => {
+    const bytes = await downloadAttachment(api, scope, file, signal);
+    let end = ATTACHMENT_PREVIEW_BYTES;
+    while (end && (bytes[end]! & 0xc0) === 0x80) end--;
+    return bytes.subarray(0, end);
+  };
+  let result: TextPreview;
+  try {
+    result = await api.messages<TextPreview>(
+      executionCommand(scope, 'readAttachmentParts', { attachmentId: file.attachmentId, index: 0, previewOnly: true }), signal);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'INVALID_INPUT') return legacy(); // Pre-preview server.
+    throw error;
+  }
+  signal?.throwIfAborted();
+  if (result?.attachmentId !== file.attachmentId || result.sha256 !== file.sha256 || result.byteLength !== file.byteLength)
+    throw new Error('ATTACHMENT_DAMAGED');
+  if (result.preview === null) return legacy();
+  const data = result.preview?.data;
+  if (typeof data !== 'string' || data.length > 4 * Math.ceil(ATTACHMENT_PREVIEW_BYTES / 3)) throw new Error('ATTACHMENT_DAMAGED');
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    const raw = atob(data);
+    if (raw.length < ATTACHMENT_PREVIEW_BYTES - 3 || raw.length > ATTACHMENT_PREVIEW_BYTES) throw new Error();
+    bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    if (await sha256Hex(bytes) !== result.preview.sha256) throw new Error();
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch { throw new Error('ATTACHMENT_DAMAGED'); }
+  signal?.throwIfAborted();
+  return bytes;
 }
 
 /** A file of a message, whole and checked against what the message says it is. Asked of the service every time; nothing is kept. */

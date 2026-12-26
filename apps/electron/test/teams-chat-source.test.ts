@@ -203,3 +203,28 @@ test('bounded catch-up changes retain recalls and edits on their own pages', asy
   await assert.rejects(f.reader.read({ ...request, throughChangeSeq:653 }), /INVALID_READ_CURSOR/);
   f.reader.close();
 });
+
+test('the Teams window forwards one shared result to isolated port consumers while ordinary reads stay mutable', async () => {
+  const f = fixture();
+  const request: ChatReadRequest = { ...f.scope, mode: 'range', fromSeqExclusive: 200, toSeqInclusive: 650 };
+  const [a, b, ordinary] = await Promise.all([f.reader.readForTransfer(request), f.reader.readForTransfer(request), f.reader.read(request)]);
+  assert.equal(f.state().networkQueries, 3);
+  assert.equal(a, b);
+  assert.notEqual(a.messages[0], ordinary.messages[0]);
+  ordinary.messages[0]!.text = 'local edit';
+  const { port1, port2 } = new MessageChannel();
+  try {
+    const receive = () => new Promise<{ messages: { text: string }[] }>(resolve => {
+      port2.onmessage = event => resolve(event.data);
+      port1.postMessage({ messages: a.messages });
+    });
+    const first = await receive();
+    first.messages[0]!.text = 'receiver edit';
+    const second = await receive();
+    assert.equal(second.messages[0]!.text, 'x'.repeat(1024));
+    assert.equal(a.messages.length, 450);
+  } finally { port1.close(); port2.close(); }
+  f.afterNextPage(f.signOut);
+  await assert.rejects(f.reader.readForTransfer({ ...f.scope, mode: 'recent', throughSeq: 100 }), /INVALID_SESSION/u);
+  f.reader.close();
+});

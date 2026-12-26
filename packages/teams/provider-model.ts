@@ -187,39 +187,52 @@ export function supportedColumns(table: CatalogTable): CatalogColumn[] { return 
 /** Key columns from the table's own primary key (none when one of its columns cannot be read), no partition and every readable column. */
 export function registerDraftOf(table: CatalogTable): RegisterDraft {
   const names = supportedColumns(table).map(column => column.name);
-  return { key: table.key.length && table.key.every(name => names.includes(name)) ? [...table.key] : [], partition: '', columns: names };
+  const readable = new Set(names);
+  return { key: table.key.length && table.key.every(name => readable.has(name)) ? [...table.key] : [], partition: '', columns: names };
 }
 
-/** A key column is a shown column that can never be empty. */
+/** Keep table order for candidates and the original draft order for submission. */
+export function registerSelection(table: CatalogTable, columns: readonly string[]) {
+  const shown = supportedColumns(table), selected = new Set(columns);
+  const keys: string[] = [], partitions: string[] = [];
+  let every = true;
+  for (const column of shown) {
+    if (!selected.has(column.name)) { every = false; continue; }
+    if (!column.nullable) keys.push(column.name);
+    if (columnKind(column.shape) === 'text') partitions.push(column.name);
+  }
+  return { shown, selected, keys, partitions, every };
+}
+
 export function keyCandidates(table: CatalogTable, draft: RegisterDraft): string[] {
-  return supportedColumns(table).filter(column => draft.columns.includes(column.name) && !column.nullable).map(column => column.name);
+  return registerSelection(table, draft.columns).keys;
 }
 
-/** A partition is a shown text column. */
 export function partitionCandidates(table: CatalogTable, draft: RegisterDraft): string[] {
-  return supportedColumns(table).filter(column => draft.columns.includes(column.name) && columnKind(column.shape) === 'text').map(column => column.name);
+  return registerSelection(table, draft.columns).partitions;
 }
 
 export type RegisterProblem = 'columns' | 'key' | 'partition';
 
 export function registerProblem(table: CatalogTable, draft: RegisterDraft): RegisterProblem | undefined {
   if (!draft.columns.length) return 'columns';
-  const keys = keyCandidates(table, draft);
+  const { keys, partitions } = registerSelection(table, draft.columns);
   if (!draft.key.length || draft.key.length > 8 || draft.key.some(name => !keys.includes(name))) return 'key';
-  if (draft.partition && !partitionCandidates(table, draft).includes(draft.partition)) return 'partition';
+  if (draft.partition && !partitions.includes(draft.partition)) return 'partition';
   return undefined;
 }
 
 export function registerInput(provider: string, namespace: string, table: CatalogTable, draft: RegisterDraft): RegisterDatasetInput {
-  const every = supportedColumns(table).every(column => draft.columns.includes(column.name));
+  const { every } = registerSelection(table, draft.columns);
   return { provider, namespace, table: table.name, key: draft.key, ...(every ? {} : { columns: draft.columns }), ...(draft.partition ? { partition: draft.partition } : {}) };
 }
 
 /** Narrowing the columns drops what the key and partition no longer have. */
 export function withColumns(table: CatalogTable, draft: RegisterDraft, columns: string[]): RegisterDraft {
   const next = { ...draft, columns };
-  const keys = keyCandidates(table, next);
-  return { ...next, key: next.key.filter(name => keys.includes(name)), partition: partitionCandidates(table, next).includes(next.partition) ? next.partition : '' };
+  const { keys, partitions } = registerSelection(table, columns);
+  const available = new Set(keys);
+  return { ...next, key: next.key.filter(name => available.has(name)), partition: partitions.includes(next.partition) ? next.partition : '' };
 }
 
 // ------------------------------------------------------------------------------------------------------ sharing a live dataset

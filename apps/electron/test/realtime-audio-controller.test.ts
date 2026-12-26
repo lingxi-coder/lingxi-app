@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MediaCaptureStopError } from '../src/main/audio/nativeAudioManager';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { NativeAudioEvent } from '../src/shared/nativeAudio';
@@ -371,13 +372,62 @@ test('separate native voice recording pins the selected profile without changing
   configuration.conversation.cloud = { binding: 'explicit_profile', profileId: 'voice', modelId: null };
   const sessionContext = { sessionId: 's', profileId: 'chat', accountScope: 'chat-account' };
   for (const [providerId, defaultModelId] of [['zhipu','glm-realtime'],['qwen','qwen3.8-omni-flash-realtime'],['qwen','qwen3.5-omni-plus-realtime']]) {
-    const realtimeReadiness = { supported: true, ready: true, providerId, profileId:'voice', defaultModelId };
+    const realtimeReadiness = { supported: true, ready: true, providerId, profileId:'voice', defaultModelId, accountScope: 'voice-account' };
     const target = recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8);
     assert.equal(target?.isolated, true);
+    assert.equal(target?.accountScope, 'voice-account');
     assert.equal(target?.profileId, 'voice');
     assert.equal(sessionContext.profileId, 'chat');
     realtimeReadiness.profileId = 'changed';
     assert.equal(recordingDestination({ sessionContext, realtimeReadiness }, configuration, 's', 8), undefined);
+  }
+});
+
+test('a session switch or configuration edit during connection rejects a reviewed clip before the first byte', async () => {
+  const f = setup();
+  const clip = { ...recordedTurn(), reviewId: '00000000-0000-4000-8000-000000000002' };
+  let current = true;
+  await f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, clip, () => current);
+  current = false;
+  f.send({ ...ready, model: clip.model, accountScope: clip.accountScope, profileId: clip.profileId });
+  assert.deepEqual(f.inputs, []);
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.states.at(-1)?.rejectedReviewId, clip.reviewId);
+  await f.controller.stop();
+});
+
+test('reviewed recordings bind the voice account generation, including explicit groups', async () => {
+  const scope = (id: string, generation: number) => JSON.stringify({ store_scope: 's', account_id: id, identity_generation: generation });
+  const sessionContext = { sessionId: 's', profileId: 'account.A', accountScope: scope('A', 1) };
+  for (const profileId of ['openai', 'account.B']) {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    config.conversation.cloud = { binding: 'explicit_profile', profileId, modelId: null };
+    const target = (accountScope?: string) => recordingDestination({ sessionContext, realtimeReadiness: {
+      supported: true, ready: true, providerId: 'openai', profileId, defaultModelId: 'gpt-realtime-2.1', accountScope,
+    } }, config, 's', 8);
+    assert.equal(target(), undefined);
+    assert.equal(target('unbound'), undefined);
+    const clip = { ...recordedTurn(), ...target(scope('B', 1))!, reviewId: '00000000-0000-4000-8000-000000000001' };
+    assert.equal(isRecordedTurn(clip), true);
+    assert.equal(isRecordedTurn({ ...clip, reviewId: 'invalid' }), false);
+    assert.equal(clip.accountScope, scope('B', 1));
+    assert.notEqual(target(scope('B', 2))!.accountScope, clip.accountScope);
+    for (const accountScope of [scope('B', 1), scope('B', 2), scope('A', 1), undefined]) {
+      const f = setup();
+      await f.controller.start(config, undefined, f.runtime, clip);
+      f.send({ ...ready, isolated: true, model: clip.model, requestedProfileId: profileId, profileId: 'account.B', accountScope });
+      await tick();
+      assert.deepEqual(f.inputs.map(i => i.type), accountScope === clip.accountScope ? ['audio', 'audio', 'commit'] : []);
+      if (accountScope !== clip.accountScope) {
+        assert.equal(f.states.at(-1)?.phase, 'failed');
+        assert.equal(f.states.at(-1)?.rejectedReviewId, clip.reviewId);
+      } else {
+        f.send({ type: 'error', message: 'after commit' });
+        assert.equal(f.states.at(-1)?.rejectedReviewId, undefined);
+      }
+      await f.controller.stop();
+    }
   }
 });
 
@@ -394,7 +444,7 @@ test('isolated GLM and Qwen native replies require explicit isolation and never 
       config.conversation.cloud = { binding: 'explicit_profile', profileId: turn.profileId, modelId: model };
       await f.controller.start(config, undefined, f.runtime, turn);
       f.send({ ...ready, isolated, model, requestedProfileId: turn.profileId, profileId: 'account.fixture',
-        accountScope: 'account.voice', inputFormat: { ...ready.inputFormat, sampleRateHz: 16_000 } });
+        accountScope: turn.accountScope, inputFormat: { ...ready.inputFormat, sampleRateHz: 16_000 } });
       if (isolated) {
         assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
         f.send(delta);
@@ -438,7 +488,7 @@ test('ordinary Chat voice binds the reviewed question without starting a microph
     await f.controller.start(config, undefined, f.runtime, turn);
     assert.equal(f.starts[0].interaction, 'chat_voice');
     assert.equal(f.starts[0].question, 'describe');
-    f.send({ ...ready, model, isolated: true, requestedProfileId: turn.profileId, accountScope: 'selected',
+    f.send({ ...ready, model, isolated: true, requestedProfileId: turn.profileId, accountScope: turn.accountScope,
       inputFormat: { ...ready.inputFormat, sampleRateHz: 16000 } });
     assert.deepEqual(f.inputs.map(i => i.type), ['audio', 'audio', 'commit']);
     f.send(delta); f.send({type: 'turn_completed'});
@@ -531,4 +581,62 @@ test('an interruptible greeting waits for the microphone handle even on a turn-o
   f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
   await f.controller.stop();
   assert.equal(f.stops(), 1);
+});
+
+test('error with an exact close receipt releases the realtime owner exactly once, even across repeated stop', async () => {
+  for (const confirmed of [true, false]) {
+    const closed = deferred<void>();
+    let releases = 0;
+    const f = setup({ retainRuntime: () => () => { releases++; }, stopCapture: async () => {
+      throw new MediaCaptureStopError('recording failed', confirmed, closed.promise);
+    } });
+    await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+    await assert.rejects(f.controller.stop(), /recording failed/);
+    assert.equal(releases, confirmed ? 1 : 0);
+    closed.resolve(); await tick();
+    await f.controller.stop();
+    assert.equal(releases, 1);
+    assert.equal(f.stops(), 1);
+  }
+});
+
+test('played PCM buffers are released while remaining packets stay queued', () => {
+  const f = setup();
+  const c = f.controller as any;
+  c.queue = [1, 2, 3].map(id => ({ data: Buffer.from([id, 0]), bytes: 2, sampleRateHz: 24000 }));
+  assert.equal(c.dequeuePlayback().data[0], 1);
+  assert.equal(c.queue[0], undefined);
+  assert.equal(c.dequeuePlayback().data[0], 2);
+  assert.equal(c.dequeuePlayback().data[0], 3);
+  assert.equal(c.queue.length, 0);
+});
+
+
+test('a realtime quota event is visible before delayed device close and cannot be overwritten by it', async () => {
+  const gate = deferred<void>();
+  let releases = 0;
+  const f = setup({ stopCapture: () => gate.promise, retainRuntime: () => () => { releases++; } });
+  await f.controller.start(audioConfigurationDefaults());
+  f.send(ready); await tick();
+  f.send({ type: 'error', reasonCode: 'quota_exhausted', message: 'private diagnostic' });
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.states.at(-1)?.detail, 'Cloud audio quota exhausted');
+  assert.equal(releases, 0);
+  gate.resolve(); await tick();
+  assert.equal(releases, 1);
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+});
+
+test('account changes during teardown revoke the pending realtime start', async () => {
+  const gate = deferred<void>();
+  const f = setup({ stopCapture: () => gate.promise });
+  await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+  let current = true;
+  const replacement = f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, undefined, () => current);
+  await tick();
+  current = false;
+  gate.resolve();
+  await assert.rejects(replacement, /context changed/);
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.captures(), 1);
 });

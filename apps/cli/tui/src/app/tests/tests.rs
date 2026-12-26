@@ -78,7 +78,7 @@ impl Drop for FakeTerminalRestoreGuard {
 /// behavior tests drive keys/events directly through the private seams
 /// the loop itself uses.
 fn test_app(messages: Vec<RenderedMessage>) -> RataApp<'static> {
-    let (_events_tx, events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_events_tx, events_rx) = tui_core::orchestrator_bridge::turn_channel();
     let (_permission_tx, permission_rx) = tokio::sync::mpsc::channel(1);
     let (_ask_user_question_tx, ask_user_question_rx) = tokio::sync::mpsc::channel(1);
     let (_computer_access_tx, computer_access_rx) = tokio::sync::mpsc::channel(1);
@@ -141,7 +141,7 @@ fn recovered_background_initial_prompt_is_submitted_once_after_replay() {
 #[test]
 fn session_switch_fence_rechecks_turn_arriving_after_picker_selection() {
     let mut app = test_app(Vec::new());
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = tui_core::orchestrator_bridge::turn_channel();
     app.events_rx = rx;
     let turn = CancellationToken::new();
     let arriving = turn.clone();
@@ -259,6 +259,36 @@ fn idle_exit_probe_unwinds_app_and_releases_the_terminal_restore_scope() {
         restore_dropped.load(Ordering::SeqCst),
         "the normal exit unwinds the enclosing terminal restore guard"
     );
+}
+
+#[tokio::test]
+async fn streaming_backlog_still_services_approval_and_keyboard_in_the_first_tick() {
+    let mut app = test_app(Vec::new());
+    let (tx, rx) = tui_core::orchestrator_bridge::turn_channel();
+    app.events_rx = rx;
+    tx.send(TurnEvent::TurnStarted).unwrap();
+    for _ in 0..300 {
+        tx.send_output(TurnEvent::TextDelta("x".into()))
+            .await
+            .unwrap();
+    }
+    let (permit, permissions) = tokio::sync::mpsc::channel(1);
+    app.permission_rx = permissions;
+    let (exchange, _reply) = tool_exchange();
+    assert!(permit.try_send(exchange).is_ok());
+    let mut terminal = inline_test_terminal(app.viewport_height(80));
+    let mut driver = FakeEventDriver {
+        queued: VecDeque::from([Event::Key(press(KeyCode::Char('z')))]),
+        ..Default::default()
+    };
+    let done = AtomicBool::new(false);
+    let exit = || done.swap(true, Ordering::SeqCst);
+    app.run_inner(&mut terminal, None, Some(&exit), &mut driver)
+        .unwrap();
+    assert_eq!(driver.reads, 1);
+    assert!(app.chat_widget.has_open_permission());
+    assert!(!app.events_rx.is_empty());
+    assert_eq!(app.chat_widget.bottom_pane().composer().text(), "");
 }
 
 #[test]

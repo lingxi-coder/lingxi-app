@@ -1,3 +1,4 @@
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { retireTeamVisualizations } from './team-visualization-storage.mjs';
 import { packagePartBytes } from './team-visualization-contract.mjs';
@@ -7,7 +8,8 @@ import { z } from 'zod';
 import { voiceSeat } from './voice-seat.mjs';
 import { issueHostTicket } from './voice-host.mjs';
 import { issueRoomTicket } from './voice-rooms.mjs';
-import { PAIR_CONVERSATION_ID, TeamConversationError, conversationRecord } from './team-conversations.mjs';
+import { TeamConversationError, conversationRecord } from './team-conversations.mjs';
+import { PAIR_CONVERSATION_ID, PAIR_PREFIX, datasetBrowserPath, visualizationWatchPath } from './team-paths.mjs';
 import { ChannelError, retireChannelGeneration } from './channel-settings.mjs';
 import { TeamMessagesStore, TeamMessageError } from './team-messages.mjs';
 import { attachmentWriteRequestBytes } from './team-attachment-limits.mjs';
@@ -148,8 +150,7 @@ export async function reconcileTeamMembershipCleanups(db, limit = cleanupReconci
   return { attempted: jobs.length, failed: results.filter(result => result.status === 'rejected').length };
 }
 /** A friendship is a hidden two-person `kind: 'pair'` team (docs/FRIENDS.md). Its id space is reserved, so no client can occupy one. */
-export const PAIR_PREFIX = 'f_';
-export { PAIR_CONVERSATION_ID };
+export { PAIR_CONVERSATION_ID, PAIR_PREFIX };
 const PAIR_NAME = 'Friends';
 export function displayName(user) {
   return typeof user.name === 'string' && user.name.trim() ? user.name.trim().slice(0, 80) : 'Member';
@@ -638,7 +639,7 @@ export class TeamsStore {
         if (!availableInvite(v, this.clock())) fail(409, 'INVITE_UNAVAILABLE');
         const offer = await tx.get(this.db.doc(`users/${user.uid}/teamOffers/${tid}`));
         const offerAccepted = millis(offer.data()?.expiresAt) > this.clock() &&
-          await offerHasAuthority(tx, this.db, user.uid, tid, offer.data()) && millis(offer.data()?.expiresAt) > this.clock();
+          await offerHasAuthority(batchDocumentReads(tx, [team, member]), this.db, user.uid, tid, offer.data()) && millis(offer.data()?.expiresAt) > this.clock();
         const next = await admitMember(tx, this.db, { team, epoch, user, role: v.role, now, offer, offerAccepted, joinedByLink: true });
         tx.create(receiptRef, { teamId: tid, inviteId: invitationId, generation: next });
         tx.update(invitationRef, { uses: v.uses + 1 });
@@ -788,13 +789,13 @@ const partType = 'application/octet-stream';
 const partHeader = 'X-Lingxi-Visualization-Part';
 // Waiting `changes` checks hold their request open, so they have their own route and function
 // (teamsWatchApi) and cannot use up teamsApi's instances.
-export const visualizationWatchPath = '/v1/teams/visualization-watch';
+export { visualizationWatchPath };
 const waitingChanges = body => body?.action === 'data' && body.request?.action === 'changes' && body.request.wait === true;
 
 export function datasetBodyLimit(path) {
   if (path === capturePath || path === pagesPath || path === visualizationsPath) return 3 * 1024 * 1024;
   if (path === visualizationWatchPath) return 65536;
-  if (path === datasetPath || path === '/v2/dataset-runs' || path.startsWith('/v1/dataset-browser/')) return 131072;
+  if (path === datasetPath || path === '/v2/dataset-runs' || path.startsWith(datasetBrowserPath + '/')) return 131072;
   return undefined;
 }
 
@@ -877,7 +878,7 @@ export function createTeamsHandler({ presenceOnly = false, store, friends, inbox
       'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', Vary: 'Origin' });
     const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers });
     try {
-      const path = new URL(request.url).pathname;
+      const url = new URL(request.url), path = url.pathname;
       if ((path === '/v1/teams/presence') !== presenceOnly) fail(404, 'NOT_FOUND');
       const origin = request.headers.get('Origin');
       if (origin && !origins.includes(origin)) fail(403, 'ORIGIN_NOT_ALLOWED');
@@ -1037,7 +1038,10 @@ export function createTeamsHandler({ presenceOnly = false, store, friends, inbox
         return reply({ uid: user.uid, customToken: await createCustomToken(user.uid) });
       }
       if (path === '/v1/teams/dataset-pages') return reply(await datasetPages(user, bearer[1], body));
-      if (path === '/v1/teams/messages') return reply(await new TeamMessagesStore(store.db, store.clock).execute(user, body));
+      if (path === '/v1/teams/messages') {
+        const validationView = body?.action === 'validateTask' ? url.searchParams.get('view') : undefined;
+        return reply(await new TeamMessagesStore(store.db, store.clock, { validationView }).execute(user, body));
+      }
       // Hosted Bot services: the commands about a service itself. Its sessions use /v1/teams/messages with `serviceId`.
       if (path === '/v1/services') return reply(await new HostedBotServices(store.db, store.clock).execute(user, body));
       if (path === '/v1/friends') return reply(await friends.execute(user, body));

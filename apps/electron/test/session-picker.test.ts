@@ -89,6 +89,30 @@ test('Ctrl A returns from All to the previous local scope and Ctrl W has no infe
   assert.equal(sessionPickerShortcutScope('x', 'current', 'current'), undefined);
 });
 
+test('picker indexes each localized snapshot once and retains ties and newest duplicate UUIDs', () => {
+  let timestamps = 0, titles = 0;
+  const counted = (uuid: string, label: string, modified: string) => ({
+    ...row(uuid, label, modified), path: '/' + label,
+    get title() { titles++; return label; },
+    get modified_rfc3339() { timestamps++; return modified; },
+  });
+  const old = counted(firstId, 'old', 'invalid');
+  const tie = counted(secondId, 'tie', '1970-01-01T00:00:00Z');
+  const latest = counted(firstId, 'latest', '2026-10-22T00:00:00Z');
+  const catalog = [old, latest, tie];
+  for (const query of ['l', 'la', 'latest', '', 'missing']) {
+    const results = sessionPickerRows(catalog, query, 'en');
+    assert.deepEqual(results.map(item => item.path), ['/latest', '/old', '/tie'].filter(path => path.includes(query)));
+  }
+  assert.equal(timestamps, 3);
+  assert.equal(titles, 3);
+  sessionPickerRows(catalog, 'L', 'zh-Hans');
+  assert.equal(timestamps, 6);
+  assert.equal(titles, 6);
+  assert.equal(resumeArgumentRow(firstId, catalog), latest);
+  assert.equal(sessionPickerRows([old, tie], '', 'en')[0], old);
+});
+
 const pickerSource = ts.createSourceFile('SessionPicker.tsx', readFileSync(resolve('src/renderer/components/SessionPicker.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const appSource = ts.createSourceFile('App.tsx', readFileSync(resolve('src/renderer/App.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const dialogSource = ts.createSourceFile('DesktopDialog.tsx', readFileSync(resolve('src/renderer/components/DesktopDialog.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);

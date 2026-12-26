@@ -1296,9 +1296,9 @@ final class VoiceInteractionController {
             return
         }
         let live = capability.cloudService.realtimeCapability
-        let ready = realtimeReadinessOverride?() ?? (live?.supported == true && live?.readiness == "ready")
+        let ready = realtimeReadinessOverride?() ?? (live?.supported == true && live?.readiness == "ready" && live?.accountIssue == nil)
         guard realtime.isAttached, ready else {
-            detailOverride = String(localized: "audio_realtime_unavailable")
+            detailOverride = live?.accountIssue?.message ?? String(localized: "audio_realtime_unavailable")
             Task { await capability.refreshCloudCapabilities() }
             transition(to: .configurationRequired)
             resumeAfterConfiguration = true
@@ -1462,6 +1462,9 @@ final class VoiceInteractionController {
         let readiness = currentReadiness
         let relevantIssues = readiness.issues.filter { issue in
             mode == .flow || issue.component != .tts
+        }
+        if let account = relevantIssues.first(where: { $0.kind == .unavailable && AudioAccountIssue.legacy($0.message) != nil }) {
+            return account.message
         }
         if relevantIssues.contains(where: { $0.kind == .unavailable }) {
             return String(localized: "audio_guide_configuration_detail")

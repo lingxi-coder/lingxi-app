@@ -14,6 +14,7 @@ const RECENT_REFRESH_MS = 30_000;
 /** After a failed refresh, wait this long before the network is tried again. */
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const REFRESH_TIMEOUT_MS = 30_000;
+type TokenChange = 'sign-in' | 'sign-out' | 'refresh';
 
 const dueSoon = (session: CodexOAuthSession, now: number) => session.expires_at - now / 1000 < REFRESH_LEAD_SECONDS;
 
@@ -55,7 +56,7 @@ class AccountTokenAuthority {
   private lastRefreshAt = 0;
   private lastFailureAt = 0;
   private lastFailure = CODEX_SESSION_EXPIRED;
-  private readonly listeners = new Set<(session: CodexOAuthSession | undefined) => void>();
+  private readonly listeners = new Set<(session: CodexOAuthSession | undefined, source: TokenChange) => void>();
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly opts: {
@@ -82,15 +83,15 @@ class AccountTokenAuthority {
     return next;
   }
 
-  subscribe(listener: (session: CodexOAuthSession | undefined) => void): () => void {
+  subscribe(listener: (session: CodexOAuthSession | undefined, source: TokenChange) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }
 
-  private publish(session: CodexOAuthSession | undefined): void {
+  private publish(session: CodexOAuthSession | undefined, source: TokenChange = 'refresh'): void {
     this.session = session;
     this.loaded = true;
-    for (const listener of this.listeners) listener(session);
+    for (const listener of this.listeners) listener(session, source);
   }
 
   private dueSoon(session: CodexOAuthSession): boolean {
@@ -158,7 +159,7 @@ class AccountTokenAuthority {
       this.pendingPersistence = undefined;
       this.lastFailureAt = 0;
       this.lastRefreshAt = this.now();
-      this.publish(session);
+      this.publish(session, 'sign-in');
     }, lockHeld);
   }
 
@@ -169,7 +170,7 @@ class AccountTokenAuthority {
       if (this.opts.intentId) await this.opts.store.delete(this.opts.intentId);
       this.pendingPersistence = undefined;
       this.lastFailureAt = 0;
-      this.publish(undefined);
+      this.publish(undefined, 'sign-out');
     }, lockHeld);
   }
 
@@ -319,7 +320,7 @@ export class CodexTokenManager {
   private stopped = false;
   private disposed = false;
   private timer?: ReturnType<typeof setInterval>;
-  private readonly listeners = new Set<(session: CodexOAuthSession | undefined, accountId: string) => void>();
+  private readonly listeners = new Set<(session: CodexOAuthSession | undefined, accountId: string, source: TokenChange) => void>();
   constructor(private readonly opts: {
     store: CodexSessionStore;
     fetch?: typeof fetch;
@@ -336,13 +337,13 @@ export class CodexTokenManager {
         intentId: `${accountId}.intent`,
         ...(this.opts.withAccountLock ? { withLock: <T>(operation: () => Promise<T>) => this.opts.withAccountLock!(accountId, operation) } : {}),
       });
-      authority.subscribe(session => { for (const listener of this.listeners) listener(session, accountId); });
+      authority.subscribe((session, source) => { for (const listener of this.listeners) listener(session, accountId, source); });
       if (this.stopped) authority.stop();
       this.accounts.set(accountId, authority);
     }
     return authority;
   }
-  subscribe(listener: (session: CodexOAuthSession | undefined, accountId: string) => void): () => void {
+  subscribe(listener: (session: CodexOAuthSession | undefined, accountId: string, source: TokenChange) => void): () => void {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   }

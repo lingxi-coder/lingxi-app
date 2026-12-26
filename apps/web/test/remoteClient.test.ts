@@ -477,3 +477,29 @@ test('semantic activity pages require attachment and preserve source cursors and
    assert.deepEqual(page.items[0]?.resultUuids,['00000000-0000-4000-8000-000000000003']);assert.equal(page.items[0]?.cursor,3);
  }finally{client.dispose();}
 });
+
+test('idle history eviction drops the cursor, keeps active sessions and preserves failed prompts', async () => {
+  const h = await harness();
+  const { client, controller, script } = await open(h);
+  const churn = () => { for (let n = 0; n < 10; n++) client.session('idle-' + n); };
+  try {
+    controller.activate();
+    await live(controller);
+    churn();
+    assert.equal(client.session(SESSION), controller);
+    controller.deactivate();
+    assert.equal(client.session(SESSION), controller);
+    churn();
+    const reopened = client.session(SESSION);
+    assert.notEqual(reopened, controller);
+    reopened.activate(); await live(reopened);
+    assert.equal(script.attaches.at(-1)?.resume, undefined);
+    assert.equal(reopened.getState().transcript.conversation.items.length, 2);
+    script.failWith.set('prompt.send', 'internal');
+    await reopened.sendPrompt('retain me');
+    reopened.deactivate();
+    churn();
+    assert.equal(client.session(SESSION), reopened);
+    assert.equal(reopened.getState().outgoing[0]?.text, 'retain me');
+  } finally { client.dispose(); }
+});

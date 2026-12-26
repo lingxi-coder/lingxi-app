@@ -400,7 +400,11 @@ internal object TeamExecutionContract {
             }
             // The maintainer's read of a Bot's auto-reply log: newest first, optionally of one Chat, from a cursor, at most one page of rows.
             "listTriage" -> {
-                shape(setOf("sharedBotId"), setOf("conversationId", "cursor", "limit")); requireId("sharedBotId")
+                shape(setOf("sharedBotId"), setOf("conversationId", "cursor", "limit", "taskIds")); requireId("sharedBotId")
+                if (p.has("taskIds")) {
+                    if (!p.has("conversationId") || p.has("cursor") || p.has("limit")) fail()
+                    ids("taskIds", maximum = TRIAGE_LIMIT)
+                }
                 listOf("conversationId", "cursor").filter(p::has).forEach(::requireId)
                 if (p.has("limit") && (!integer(p.opt("limit"), 1) || (p.opt("limit") as Number).toLong() > TRIAGE_LIMIT)) fail()
             }

@@ -12,6 +12,20 @@ export interface AppWorkspaceGroup {
   chats: AppDevelopmentChat[];
 }
 
+const ownerIndexes = new WeakMap<readonly SessionRef[], ReadonlyMap<string, SessionRef>>();
+
+function indexOwners(owners: readonly SessionRef[]): ReadonlyMap<string, SessionRef> {
+  const cached = ownerIndexes.get(owners);
+  if (cached) return cached;
+  const index = new Map<string, SessionRef>();
+  for (const owner of owners) {
+    const id = owner.sessionId;
+    if (!index.has(id)) index.set(id, owner);
+  }
+  ownerIndexes.set(owners, index);
+  return index;
+}
+
 /** Only native authoring records establish App ownership; a folder name never does. */
 export function localAppWorkspaceGroups(apps: readonly DesktopLocalApp[], sources: readonly LocalAppAuthoringSession[],
   catalogs: Record<string, { sessions: readonly { uuid: string; title: string; path: string; mode?: string }[] }> = {},
@@ -39,13 +53,15 @@ export function localAppWorkspaceGroups(apps: readonly DesktopLocalApp[], source
       chat.selection = source.source;
     }
   }
+  let bySession: ReadonlyMap<string, SessionRef> | undefined;
   for (const group of groups.values()) {
     if (!group.projectPath) continue;
     const shared = [...groups.values()].filter(other => other.projectPath === group.projectPath).length > 1;
     const rows = (catalogs[group.projectPath]?.sessions ?? []).filter(row => {
-      const owner = owners.find(owner => owner.sessionId === row.uuid);
-      return row.mode === 'code' && (!owner || owner.projectId === group.projectPath)
-        && (!shared || group.chats.some(chat => chat.sessionId === row.uuid));
+      if (row.mode !== 'code' || (shared && !group.chats.some(chat => chat.sessionId === row.uuid))) return false;
+      bySession ??= indexOwners(owners);
+      const owner = bySession.get(row.uuid);
+      return !owner || owner.projectId === group.projectPath;
     });
     for (const row of rows) {
       const existing = group.chats.find(chat => chat.sessionId === row.uuid);

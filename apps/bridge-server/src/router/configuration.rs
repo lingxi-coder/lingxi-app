@@ -455,79 +455,145 @@ fn source_object(fields: Vec<(String, Utf16JsonProjection)>) -> Utf16JsonProject
     Utf16JsonProjection::object(fields).expect("generated skill objects have unique fields")
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-struct SkillDigestKey {
-    path: std::path::PathBuf,
+const SKILL_DIGEST_CAPACITY: usize = 4096;
+
+struct SkillDigest {
     mtime: std::time::SystemTime,
     len: u64,
+    digest: String,
 }
 
-fn skill_digest_cache(
-) -> &'static std::sync::Mutex<std::collections::HashMap<SkillDigestKey, String>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<SkillDigestKey, String>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+#[derive(Default)]
+struct SkillDigestCache {
+    entries: std::collections::HashMap<std::path::PathBuf, SkillDigest>,
+    // One slot per path. Updating an existing version never grows this queue.
+    insertion_order: std::collections::VecDeque<std::path::PathBuf>,
 }
 
-fn skill_digest_cache_lock(
-) -> std::sync::MutexGuard<'static, std::collections::HashMap<SkillDigestKey, String>> {
-    skill_digest_cache()
+impl SkillDigestCache {
+    fn get(&self, path: &std::path::Path, mtime: std::time::SystemTime, len: u64) -> Option<&str> {
+        self.entries
+            .get(path)
+            .filter(|entry| entry.mtime == mtime && entry.len == len)
+            .map(|entry| entry.digest.as_str())
+    }
+
+    fn insert(&mut self, path: &std::path::Path, entry: SkillDigest) {
+        if let Some(previous) = self.entries.get_mut(path) {
+            *previous = entry;
+            return;
+        }
+        if self.entries.len() >= SKILL_DIGEST_CAPACITY {
+            if let Some(oldest) = self.insertion_order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.insertion_order.push_back(path.to_owned());
+        self.entries.insert(path.to_owned(), entry);
+    }
+}
+
+fn skill_digest_cache_lock() -> std::sync::MutexGuard<'static, SkillDigestCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SkillDigestCache>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn cached_skill_digest(
-    path: &std::path::Path,
-    mtime: std::time::SystemTime,
-    len: u64,
-) -> Option<String> {
-    let key = SkillDigestKey {
-        path: path.to_path_buf(),
-        mtime,
-        len,
-    };
-    skill_digest_cache_lock().get(&key).cloned()
-}
-
-fn remember_skill_digest(
-    path: &std::path::Path,
-    mtime: std::time::SystemTime,
-    len: u64,
-    digest: &str,
-) {
-    let mut cache = skill_digest_cache_lock();
-    cache.retain(|key, _| key.path != path);
-    cache.insert(
-        SkillDigestKey {
-            path: path.to_path_buf(),
-            mtime,
-            len,
-        },
-        digest.to_owned(),
+#[test]
+fn skill_digests_replace_versions_and_evict_old_paths() {
+    let mut cache = SkillDigestCache::default();
+    let mtime = std::time::UNIX_EPOCH;
+    let path = std::path::Path::new("first");
+    for len in 0..1000 {
+        cache.insert(
+            path,
+            SkillDigest {
+                mtime,
+                len,
+                digest: len.to_string(),
+            },
+        );
+    }
+    assert_eq!(cache.get(path, mtime, 999), Some("999"));
+    assert_eq!(cache.get(path, mtime, 998), None);
+    assert_eq!(
+        cache.get(path, mtime + std::time::Duration::from_secs(1), 999),
+        None
     );
+    assert_eq!(cache.insertion_order.len(), 1);
+    for n in 0..SKILL_DIGEST_CAPACITY {
+        cache.insert(
+            std::path::Path::new(&n.to_string()),
+            SkillDigest {
+                mtime,
+                len: 0,
+                digest: n.to_string(),
+            },
+        );
+    }
+    assert!(cache.get(path, mtime, 999).is_none());
+    assert_eq!(cache.entries.len(), SKILL_DIGEST_CAPACITY);
+    assert_eq!(cache.insertion_order.len(), SKILL_DIGEST_CAPACITY);
 }
 
 /// SHA-256 of a skill file. Unchanged `(path, mtime, len)` hits skip the read.
 /// The hash is [`crate::config_admin::sha256_hex`].
 async fn skill_file_sha256(path: &std::path::Path) -> Option<String> {
-    if let Ok(meta) = tokio::fs::metadata(path).await {
-        if let Ok(mtime) = meta.modified() {
-            if let Some(digest) = cached_skill_digest(path, mtime, meta.len()) {
-                return Some(digest);
-            }
+    let before = tokio::fs::metadata(path)
+        .await
+        .ok()
+        .and_then(|meta| Some((meta.modified().ok()?, meta.len())));
+    if let Some((mtime, len)) = before {
+        if let Some(digest) = skill_digest_cache_lock().get(path, mtime, len) {
+            return Some(digest.to_owned());
         }
     }
     let bytes = tokio::fs::read(path).await.ok()?;
     let digest = crate::config_admin::sha256_hex(&bytes);
-    if let Ok(meta) = tokio::fs::metadata(path).await {
-        if meta.len() == bytes.len() as u64 {
-            if let Ok(mtime) = meta.modified() {
-                remember_skill_digest(path, mtime, meta.len(), &digest);
+    if let Some((mtime, len)) = before {
+        if let Ok(meta) = tokio::fs::metadata(path).await {
+            // Never label stale bytes with the version of a concurrent replacement.
+            if meta.len() == len && len == bytes.len() as u64 && meta.modified().ok() == Some(mtime)
+            {
+                skill_digest_cache_lock().insert(
+                    path,
+                    SkillDigest {
+                        mtime,
+                        len,
+                        digest: digest.clone(),
+                    },
+                );
             }
         }
     }
     Some(digest)
+}
+
+#[tokio::test]
+async fn skill_digest_refreshes_changed_files_and_rejects_missing_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("SKILL.md");
+    std::fs::write(&path, "first").unwrap();
+    let expected = crate::config_admin::sha256_hex(b"first");
+    assert_eq!(
+        skill_file_sha256(&path).await.as_deref(),
+        Some(expected.as_str())
+    );
+    let metadata = std::fs::metadata(&path).unwrap();
+    assert_eq!(
+        skill_digest_cache_lock().get(&path, metadata.modified().unwrap(), metadata.len()),
+        Some(expected.as_str())
+    );
+    std::fs::write(&path, "second version").unwrap();
+    assert_eq!(
+        skill_file_sha256(&path).await,
+        Some(crate::config_admin::sha256_hex(b"second version"))
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert!(skill_file_sha256(&path).await.is_none());
 }
 
 struct PluginSkillCatalogRow {

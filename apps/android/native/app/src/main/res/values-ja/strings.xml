@@ -760,6 +760,8 @@
     <string name="project_loading_message">プロジェクトを読み込み中…</string>
     <string name="project_page_crons">このプロジェクトの定時タスク</string>
     <string name="project_page_manage">管理</string>
+    <string name="project_incomplete_reimport">再認証後の読み込みが完了していません。元のフォルダから再読み込みしてから書き出してください。</string>
+    <string name="project_wrong_directory">元のプロジェクトフォルダを確認できません。元のフォルダを選択するか、別のフォルダを新規プロジェクトとして読み込んでください。</string>
     <string name="project_reauthorizing_message">再承認してインポート中…</string>
     <string name="project_reimporting_message">外部ディレクトリから再インポート中…</string>
     <string name="project_relative_time_just_now">たった今</string>
@@ -2832,6 +2834,15 @@
     <string name="provider_account_remote_oauth_hint">リクエストを実行するホストで OAuth アカウントを追加または再接続してください。</string>
     <string name="provider_accounts_read_failed">アカウントの状態を読み取れません。更新するか、ホストに再接続してください。</string>
     <string name="provider_account_last_selected">前回の呼び出しで使用</string>
+    <string name="provider_account_usage_hours">%1$s 時間</string>
+    <string name="provider_account_usage_week">週間</string>
+    <string name="provider_account_usage_used">%1$s 使用済み</string>
+    <string name="provider_account_usage_reset">%1$s にリセット</string>
+    <string name="provider_account_usage_unavailable">利用上限を取得できません</string>
+    <string name="provider_account_auth_invalid">認証が期限切れか無効です</string>
+    <string name="provider_account_key_invalid">API キーが無効または期限切れです</string>
+    <string name="provider_account_inactive">非アクティブ</string>
+    <string name="provider_account_move_first">先頭に移動</string>
     <string name="provider_account_ready">利用可能</string>
     <string name="provider_accounts_host_hint">リクエストを実行するホストでアカウント、認証、優先順位を管理してください。</string>
     <string name="slash_result_temporary">一時的な結果 · メッセージには保存されません</string>
@@ -3198,6 +3209,8 @@
     <string name="teams_doc_too_long">ドキュメントが長すぎて保存できません。短くしてもう一度お試しください。</string>
     <string name="teams_doc_conflict_fmt">編集中にドキュメントが変更されました（現在はリビジョン %1$d）。入力内容はまだ保存されていません。下の新しいバージョンと見比べてから、保存するか変更を破棄してください。</string>
     <string name="teams_doc_newer">新しいバージョン</string>
+    <string name="teams_draft_read_failed">このデバイスの下書きを読み込めません。</string>
+    <string name="teams_draft_write_failed">下書きの変更がこのデバイスに保存されていません。</string>
     <string name="teams_doc_unsaved">保存されていない変更があります。</string>
     <string name="teams_doc_keep_editing">編集を続ける</string>
     <string name="teams_doc_discard">変更を破棄</string>

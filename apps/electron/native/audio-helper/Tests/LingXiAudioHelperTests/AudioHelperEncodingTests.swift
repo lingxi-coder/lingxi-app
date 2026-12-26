@@ -1528,3 +1528,31 @@ struct AudioHelperEncodingTests {
     await dispatcher.value
     eventContinuation.finish()
 }
+
+
+@Test(.timeLimit(.minutes(1)))
+func mediaWaitersHandleSignalsCancellationAndReuse() async throws {
+    let change = HelperMediaChange()
+    let initial = change.current
+    change.signal()
+    try await change.wait(after: initial)
+    let queue = HelperMediaInputQueue(sourceID: "test", maximumPayloadBytes: 1024)
+    let waiting = Task { try await queue.next() }
+    await Task.yield()
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) { _ = try await waiting.value }
+
+    let next = Task { try await queue.next() }
+    queue.append(pcm: Data([1, 0]), sampleRate: 16000, capturedAtUnixMs: 1)
+    let frame = try await next.value
+    #expect(frame?.sequence == 1)
+    let last = Task { try await queue.next() }
+    queue.finish()
+    let ended = try await last.value
+    #expect(ended == nil)
+
+    let failed = HelperMediaInputQueue(sourceID: "failure", maximumPayloadBytes: 1024)
+    let active = Task { try await failed.next() }
+    failed.fail(.unavailable("input stopped"))
+    await #expect(throws: HelperError.self) { _ = try await active.value }
+}

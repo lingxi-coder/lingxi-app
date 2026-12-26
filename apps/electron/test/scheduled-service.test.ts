@@ -1342,3 +1342,26 @@ test('ten unchanged workspaces share a scope write and a failed write remains di
   assert.equal(writes, 3);
   assert.ok(JSON.parse(await readFile(file, 'utf8')).every((s: any) => s.jobs[0].prompt === 'changed'));
 });
+
+test('one sync parses an unchanged paused catalog once and rereads a runtime replacement before retention', async t => {
+  const h = await harness(t);
+  const paused = task({ status: 'paused' });
+  await writeCatalog(h.project, [paused]);
+  const parse = t.mock.method(JSON, 'parse');
+  await h.service.sync();
+  const reads = parse.mock.calls.filter(c => c.arguments[0] === JSON.stringify({ tasks: [paused] }));
+  parse.mock.restore();
+  assert.equal(reads.length, 1);
+  const { writeFileSync } = await import('node:fs');
+  await writeCatalog(h.project, [task()]);
+  h.setManageHook(request => {
+    if (request.action !== 'list') return [];
+    const runs = Array.from({ length: 501 }, (_, i) => ({ id: 'new-' + i, taskId: 'task-1', scheduledAt: i,
+      finishedAt: i, status: 'succeeded', model: 'openai/test-model', reasoning: { type: 'automatic' } }));
+    writeFileSync(join(h.project, '.lingxi', 'scheduled_tasks.json'), JSON.stringify({ tasks: [task({ runs } as any)] }));
+    return [];
+  });
+  await h.service.sync();
+  const prune = h.requests.filter(request => request.action === 'prune_history');
+  assert.deepEqual(prune.map(request => request.automation?.runs?.map(run => run.id)), [['new-0']]);
+});

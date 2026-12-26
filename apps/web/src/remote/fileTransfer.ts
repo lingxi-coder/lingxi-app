@@ -1,7 +1,10 @@
-import { fileTransferId, hashFile, validateFileOffer, type FileOffer, type FileReceipt, type FileSink, type FileProgress, type FileSource } from '@lingxi/bridge-client/remote';
+import { FILE_WINDOW_BYTES, fileTransferId, hashFile, validateFileOffer, type FileOffer, type FileReceipt, type FileSink, type FileProgress, type FileSource } from '@lingxi/bridge-client/remote';
 import type { ViewerConnection } from './viewerConnection';
 
-export const browserFileSource = (file: Blob): FileSource => ({ size: file.size, read: async (offset, length) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer()) });
+export function browserFileSource(file: Blob): FileSource {
+  const read = async (offset: number, length: number) => new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+  return { size: file.size, read, readWindow: read };
+}
 
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -33,11 +36,11 @@ class FileStorage {
     for (const request of this.pending.values()) request.reject(error);
     this.pending.clear();
   }
-  call<T>(t: string, extra: Record<string, unknown> = {}): Promise<T> {
+  call<T>(t: string, extra: Record<string, unknown> = {}, transfer: Transferable[] = []): Promise<T> {
     if (this.failed.signal.aborted) return Promise.reject(this.failed.signal.reason);
     return new Promise((resolve, reject) => {
       const seq = this.sequence++; this.pending.set(seq, { resolve: value => resolve(value as T), reject });
-      try { this.worker.postMessage({ seq, t, ...extra }); }
+      try { this.worker.postMessage({ seq, t, ...extra }, transfer); }
       catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
     });
   }
@@ -80,10 +83,29 @@ export async function downloadFile(connection: ViewerConnection, receipt: FileRe
     const scope = await hashFile(browserFileSource(new Blob([transport.scope, '\0', offer.session_id, '\0', offer.sha256])), running);
     let offset = 0;
     let result: File | undefined;
+    const chunks: Uint8Array[] = [];
+    let buffered = 0;
     const sink: FileSink = {
       get offset() { return offset; },
-      write: async (at, bytes) => { await storage.call<number>('write', { offset: at, bytes }); },
-      checkpoint: async () => { offset = await storage.call<number>('checkpoint'); progress?.(offset, offer.size); },
+      bufferUntilCheckpoint: true,
+      write: async (at, bytes) => {
+        if (at !== offset + buffered || at + bytes.length > offer.size || chunks.length >= 16
+          || buffered + bytes.length > FILE_WINDOW_BYTES) throw new Error('invalid file window');
+        chunks.push(bytes);
+        buffered += bytes.length;
+      },
+      checkpoint: async () => {
+        if (!buffered) return; // Empty cancellation barrier after the last flush.
+        const bytes = new Uint8Array(buffered);
+        let pos = 0;
+        for (const chunk of chunks) { bytes.set(chunk, pos); pos += chunk.length; }
+        chunks.length = 0;
+        const durable = await storage.call<number>('checkpoint', { offset, bytes }, [bytes.buffer]);
+        if (durable !== offset + buffered) throw new Error('invalid file checkpoint');
+        offset = durable;
+        buffered = 0;
+        progress?.(offset, offer.size);
+      },
       finish: async () => {
         // Verification may read gigabytes. No network frames remain at this
         // point, so cancellation can safely terminate the worker immediately.

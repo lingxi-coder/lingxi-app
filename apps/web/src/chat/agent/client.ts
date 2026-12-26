@@ -1,5 +1,6 @@
 import type { ChatEvent, ChatTurn, ProviderTestResult, VaultProvider, VaultUpsert } from '../../../../../packages/llm-vault/contracts';
 import type { ResourceRef } from '../../../../../packages/teams/dataset-resource';
+import { requestDeadline } from '../../utils/requestDeadline';
 import { createSseParser } from './sse';
 
 /**
@@ -39,10 +40,10 @@ export type WebAudioRequest = { providerId: string; revision: number; generation
 export interface LlmClient {
   audio?(input: WebAudioRequest, signal: AbortSignal): Promise<{ text?: string; mp3?: string }>;
   datasetTurn?(request: DatasetTurnRequest, signal?: AbortSignal): Promise<DatasetTurn>;
-  listProviders(): Promise<VaultProvider[]>;
-  upsertProvider(input: VaultUpsert): Promise<VaultProvider>;
-  deleteProvider(id: string, expectedRevision?: number): Promise<void>;
-  testProvider(id: string, model?: string): Promise<ProviderTestResult>;
+  listProviders(signal?: AbortSignal): Promise<VaultProvider[]>;
+  upsertProvider(input: VaultUpsert, signal?: AbortSignal): Promise<VaultProvider>;
+  deleteProvider(id: string, expectedRevision?: number, signal?: AbortSignal): Promise<void>;
+  testProvider(id: string, model?: string, signal?: AbortSignal): Promise<ProviderTestResult>;
   /** Streams one turn; `onEvent` sees every event, and the promise settles with the last one (`done` or `error`). */
   streamChat(turn: ChatTurn, onEvent: (event: ChatEvent) => void, signal?: AbortSignal): Promise<ChatEvent>;
 }
@@ -50,8 +51,10 @@ export interface LlmClient {
 /** `token` answers the signed-in user's ID token, or throws when the session is no longer that user's. */
 export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL, fetcher: typeof fetch = (...args) => fetch(...args)): LlmClient {
   const call = async (path: string, init: RequestInit = {}) => {
+    const bearer = await token();
+    init.signal?.throwIfAborted();
     const response = await fetcher(`${base}${path}`, { ...init, credentials: 'omit', referrerPolicy: 'no-referrer',
-      headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${await token()}` } })
+      headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${bearer}` } })
       .catch(error => { if ((error as Error)?.name === 'AbortError') throw error; throw new LlmError('NETWORK'); });
     if (!response.ok) {
       const body = await response.json().catch(() => undefined) as { error?: { code?: unknown } } | undefined;
@@ -59,7 +62,10 @@ export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL
     }
     return response;
   };
-  const post = async <T>(path: string, body: unknown): Promise<T> => (await call(path, { method: 'POST', body: JSON.stringify(body) })).json() as Promise<T>;
+  const providers = <T>(body: unknown, owner?: AbortSignal): Promise<T> => requestDeadline(async signal => {
+    const response = await call('/providers', body === undefined ? { signal } : { method: 'POST', body: JSON.stringify(body), signal });
+    return response.json() as Promise<T>;
+  }, owner);
   return {
     ...((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_LINGXI_DATASET_WEB_AGENT === '1' ? {
       async datasetTurn(request: DatasetTurnRequest, signal?: AbortSignal): Promise<DatasetTurn> {
@@ -69,10 +75,10 @@ export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL
     async audio(input, signal) {
       return (await call('/audio', { method: 'POST', body: JSON.stringify(input), signal })).json();
     },
-    async listProviders() { return ((await (await call('/providers')).json()) as { providers: VaultProvider[] }).providers; },
-    async upsertProvider(input) { return (await post<{ provider: VaultProvider }>('/providers', input)).provider; },
-    async deleteProvider(id, expectedRevision) { await post('/providers', { action: 'delete', id, ...(expectedRevision === undefined ? {} : { expectedRevision }) }); },
-    async testProvider(id, model) { return post<ProviderTestResult>('/providers', { action: 'test', id, ...(model ? { model } : {}) }); },
+    async listProviders(signal) { return (await providers<{ providers: VaultProvider[] }>(undefined, signal)).providers; },
+    async upsertProvider(input, signal) { return (await providers<{ provider: VaultProvider }>(input, signal)).provider; },
+    async deleteProvider(id, expectedRevision, signal) { await providers({ action: 'delete', id, ...(expectedRevision === undefined ? {} : { expectedRevision }) }, signal); },
+    async testProvider(id, model, signal) { return providers<ProviderTestResult>({ action: 'test', id, ...(model ? { model } : {}) }, signal); },
     async streamChat(turn, onEvent, signal) {
       const response = await call('/chat', { method: 'POST', body: JSON.stringify(turn), signal });
       if (!response.body) throw new LlmError('UNAVAILABLE');

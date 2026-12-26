@@ -205,38 +205,40 @@ fn provider_key(row: &ModelRow) -> &str {
 /// Stable-group rows under their provider so same-provider models render
 /// contiguously beneath one dim provider header. Provider order is
 /// first-appearance (the catalog's routable-first ordering); within a provider
-/// the incoming order is preserved (stable sort).
-fn group_by_provider(mut rows: Vec<ModelRow>) -> Vec<ModelRow> {
-    let mut order: Vec<String> = Vec::new();
-    for r in &rows {
-        if !order.iter().any(|provider| provider == provider_key(r)) {
-            order.push(provider_key(r).to_string());
-        }
+/// the incoming order is preserved.
+fn group_by_provider(rows: Vec<ModelRow>) -> Vec<ModelRow> {
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Group {
+        positions: HashMap<String, usize>,
+        rows: Vec<ModelRow>,
     }
-    rows.sort_by_key(|r| {
-        order
-            .iter()
-            .position(|provider| provider == provider_key(r))
-            .unwrap_or(usize::MAX)
-    });
-    // De-duplicate models that appear more than once under the same provider
-    // header (a live/routable listing plus its catalog twin surface the same
-    // `(provider, request_model)` — e.g. GLM-5.1 twice). Keep the first, but let a
-    // later `is_current` row win so the active model stays highlighted.
-    let mut out: Vec<ModelRow> = Vec::with_capacity(rows.len());
-    for r in rows {
-        if let Some(existing) = out
-            .iter_mut()
-            .find(|e| provider_key(e) == provider_key(&r) && e.request_model == r.request_model)
-        {
-            if r.is_current && !existing.is_current {
-                *existing = r;
+
+    let mut providers = HashMap::<String, usize>::new();
+    let mut groups = Vec::<Group>::new();
+    for row in rows {
+        let key = provider_key(&row);
+        let index = providers.get(key).copied().unwrap_or_else(|| {
+            let index = groups.len();
+            groups.push(Group::default());
+            providers.insert(key.to_owned(), index);
+            index
+        });
+        let group = &mut groups[index];
+        if let Some(&position) = group.positions.get(&row.request_model) {
+            // Keep the first occurrence unless a later twin is the active one.
+            if row.is_current && !group.rows[position].is_current {
+                group.rows[position] = row;
             }
         } else {
-            out.push(r);
+            group
+                .positions
+                .insert(row.request_model.clone(), group.rows.len());
+            group.rows.push(row);
         }
     }
-    out
+    groups.into_iter().flat_map(|group| group.rows).collect()
 }
 
 impl Renderable for ModelPickerView {
@@ -652,6 +654,26 @@ mod tests {
                 fusion_analyst_capable: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn large_groups_keep_first_order_and_the_first_active_twin() {
+        let mut rows = many_rows(1024, None);
+        let mut other = rows[0].clone();
+        other.profile = Some("second".into());
+        rows.insert(1, other);
+        let mut active = rows[512].clone();
+        active.display = "winner".into();
+        active.is_current = true;
+        rows.push(active.clone());
+        active.display = "later".into();
+        rows.push(active);
+        let picker = ModelPickerView::new(rows);
+        assert_eq!(picker.rows.len(), 1025);
+        assert_eq!(picker.selected, 511);
+        assert_eq!(picker.rows[511].display, "winner");
+        assert_eq!(picker.rows[1023].request_model, "model-1023");
+        assert_eq!(provider_key(&picker.rows[1024]), "second");
     }
 
     fn render_text(p: &ModelPickerView, area: Rect) -> String {

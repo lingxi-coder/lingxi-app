@@ -438,9 +438,9 @@ export function foldPreview(pages: readonly PreviewPage[]): Preview {
 
 export type MigrationState = { state: 'building' | 'published' | 'failed' | 'cancelled'; records?: number; invalidRecords?: string[] };
 
-/** A migration that was begun: kept so a closed window can pick the same attempt up again. */
+/** Before Core replies the operation is the recovery key. Afterwards we can address the migration directly. */
 export type MigrationAttempt = {
-  operation: string; expectedVersion: number; schema: ObjectShape; mapping: Mapping; planDigest: string;
+  operation: string; migration?: string; expectedVersion: number; schema: ObjectShape; mapping: Mapping; planDigest: string;
 };
 
 export function migrationOperation(planDigest: string, attempt: string): string {
@@ -484,5 +484,7 @@ export async function readActivity(read: (shard: number, after?: string) => Prom
       if (!page.hasMore) break;
     }
   }));
-  return { events: mergeEvents(from?.events ?? [], found.flat()), cursors, more: pending.some(Boolean), state };
+  const incoming = found.flat();
+  const events = incoming.length ? mergeEvents(from?.events ?? [], incoming) : from?.events ?? [];
+  return { events, cursors, more: pending.some(Boolean), state };
 }

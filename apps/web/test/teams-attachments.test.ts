@@ -7,7 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { createElement } from 'react';
 import { TeamsWorkspace } from '../../../packages/teams/workspace';
 import type { MessageCommand, TeamMessage } from '../../../packages/teams/messages';
-import { ATTACHMENT_FILE_BYTES, ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS, admitFiles, attachmentName, attachmentType, downloadAttachment, fileSize, uploadAttachment, type MessageAttachment } from '../../../packages/teams/attachments';
+import { ATTACHMENT_FILE_BYTES, ATTACHMENT_PART_BYTES, ATTACHMENT_READ_PARTS, admitFiles, attachmentName, attachmentType, downloadAttachment, previewAttachment, fileSize, uploadAttachment, type MessageAttachment } from '../../../packages/teams/attachments';
 import { isMemberExecutionCommand } from '../../../packages/teams/execution-validation';
 import { firestoreMessage } from '../../../packages/teams/firestore';
 import { FakeTeams, conversation, memoryStorage, message, team, until } from './support/fakeTeams';
@@ -619,4 +619,42 @@ scenario('Media downloads when opened and releases the player source when recall
   assert.equal(page.find(node => node.type === 'video').length, 0);
   assert.match(page.text(), /Taken back by its sender/);
   await assert.rejects(fetch(src));
+});
+
+test('large text previews use one bounded read and reject damaged or revoked data without a full-file fallback', async () => {
+  const bytes = Buffer.alloc(ATTACHMENT_FILE_BYTES, 'a'), size = 256 * 1024 - 2;
+  bytes.write('😀', size);
+  const file = attachment('data.log', 'text/plain', bytes);
+  const prefix = bytes.subarray(0, size);
+  const preview = { sha256: sha(prefix), data: prefix.toString('base64') };
+  const response = { attachmentId: file.attachmentId, byteLength: file.byteLength, sha256: file.sha256, preview };
+  let result: unknown = response, calls = 0;
+  const pages: string[] = [];
+  const read = reader(new Map([[file.attachmentId, bytes]]), pages);
+  const api = { messages: async <T>(command: MessageCommand) => {
+    assert.ok(isMemberExecutionCommand(command) && command.action === 'readAttachmentParts');
+    if (!command.payload.previewOnly) return await read(command) as T;
+    assert.equal(command.payload.index, 0);
+    assert.ok(!isMemberExecutionCommand({ ...command, payload: { ...command.payload, index: 1 } }));
+    assert.ok(!isMemberExecutionCommand({ ...command, payload: { ...command.payload, metadataOnly: true } }));
+    calls++;
+    if (result instanceof Error) throw result;
+    return result as T;
+  } };
+  assert.equal(sha(await previewAttachment(api, scope, file)), sha(prefix));
+  assert.equal(calls, 1);
+  for (result of [{ ...response, sha256: 'x' }, { ...response, preview: { ...preview, sha256: 'x' } },
+    { ...response, preview: { ...preview, data: 'AA==' } }, { ...response, preview: undefined }, null]) {
+    await assert.rejects(previewAttachment(api, scope, file), /ATTACHMENT_DAMAGED/u);
+  }
+  result = new Error('ATTACHMENT_REVOKED');
+  await assert.rejects(previewAttachment(api, scope, file), /ATTACHMENT_REVOKED/u);
+  assert.deepEqual(pages, []);
+  for (result of [{ ...response, preview: null }, new Error('INVALID_INPUT')]) {
+    pages.length = 0;
+    assert.equal(sha(await previewAttachment(api, scope, file)), sha(prefix));
+    assert.equal(pages.length, 3);
+  }
+  assert.equal(sha(await downloadAttachment(api, scope, file)), file.sha256);
+  assert.equal(pages.length, 6);
 });

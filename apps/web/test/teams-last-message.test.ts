@@ -135,10 +135,10 @@ function watch(conversationId = '', reads?: { getDocsFromCache(): Promise<unknow
   const confirm = () => on('doc:teams/test-team/members/alice').next({ data: () => ({ generation: 1 }), metadata: { fromCache: false } });
   if (authorize) confirm();
   const document = (id: string, value: Record<string, unknown>) => ({ id, data: () => ({ kind: 'group', title: id, participants: ['user:alice'], lastSeq: 2, lastChangeSeq: 2, lastMessage: null, ...value }) });
-  const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ metadata: { fromCache: false }, docChanges: () => [], docs });
+  const directory = (docs: unknown[]) => on('query:teams/test-team/conversations').next({ size: docs.length, metadata: { fromCache: false }, docChanges: () => [], docs });
   const indexBuilding = () => on('query:teams/test-team/conversations/recent').fail({ code:'failed-precondition' });
   const member = on('doc:teams/test-team/members/alice');
-  return { received, directory, document, confirm, stop, registered: () => listeners.length, stopped: () => stopped, indexBuilding, member,
+  return { received, directory, document, confirm, stop, on, registered: () => listeners.length, stopped: () => stopped, indexBuilding, member,
     signals: on('collection:teams/test-team/signals'),
     latestPublic: () => listeners.filter(l => l.path.endsWith('/signals')).at(-1)!,
     latestPrivate: () => listeners.filter(l => l.path.endsWith('/botViews/1/changes')).at(-1)!,
@@ -518,4 +518,45 @@ test('a new feed confirms empty server channels after a fatal message listener f
   assert.deepEqual(masks(),[]);
   b.privateSignals.next(empty);b.privateSignals.next(empty);
   assert.deepEqual(masks(),[0]);
+});
+
+test('a full recent page avoids decoding discarded ID-window entries and a shorter page fills its gap', context => {
+  const chat = watch();
+  context.after(chat.stop);
+  let reads = 0;
+  const page = (docs: unknown[]) => ({ docs, size: docs.length, metadata: { fromCache: false } });
+  const ids = Array.from({ length: 50 }, (_, index) => {
+    const row = chat.document('id-' + index, {});
+    return { ...row, data() { reads++; return row.data(); } };
+  });
+  chat.on('query:teams/test-team/conversations').next(page(ids));
+  const recent = chat.on('query:teams/test-team/conversations/recent');
+  const docs = Array.from({ length: 50 }, (_, index) => chat.document('recent-' + index, {}));
+  reads = 0;
+  recent.next(page(docs));
+  assert.equal(reads, 0);
+  recent.next(page(docs.slice(0, 49)));
+  assert.equal(reads, 1);
+  const latest = chat.received.filter(event => event.kind === 'directory').at(-1)!;
+  assert.equal(latest.conversations.length, 50);
+  assert.ok(latest.conversations.some(row => row.id === 'id-0'));
+});
+
+test('a single new deletion reads only its change and the first overlapping row', async context => {
+  const empty = { size: 0, empty: true, metadata: { fromCache: false }, docs: [] };
+  const chat = watch('test-chat', { getDocsFromCache: async () => empty, getDocs: async () => empty });
+  context.after(chat.stop);
+  chat.directory([chat.document('test-chat', { lastChangeSeq: 49 })]);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  let reads = 0;
+  const docs = Array.from({ length: 50 }, (_, i) => ({
+    id: 'change' + i,
+    data() { reads++; return { seq: 50 - i, operation: 'delete', messageId: 'msg' + i, at: Timestamp.now() }; },
+  }));
+  const changes = chat.on('query:teams/test-team/conversations/test-chat/changes');
+  changes.next({ docs, size: docs.length, empty: false, metadata: { fromCache: false } });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(reads, 2);
+  const latest = chat.received.filter(event => event.kind === 'messages').at(-1)!;
+  assert.deepEqual(latest.removed, ['msg0']);
 });

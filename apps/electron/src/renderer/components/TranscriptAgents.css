@@ -3,6 +3,8 @@
 .transcript-agent-row:hover:not(:disabled),
 .transcript-agent-row:focus-within:not(:disabled) { background: transparent; color: var(--agent-ink-focus); }
 .transcript-agent-row:focus-visible { outline: 2px solid var(--agent-focus); outline-offset: -2px; }
+.transcript-agents .transcript-review { gap: 6px; padding-inline: 5px; margin-inline-start: -5px; }
+.transcript-agents .transcript-review:is(:hover, :focus-visible):not(:disabled) { outline: none; background: var(--review-hover); }
 .transcript-agent-row:active:not(:disabled) { opacity: .65; transition: none; }
 .transcript-agent-row:disabled { cursor: default; opacity: 1; }
 .transcript-agent-icon { display: flex; align-items: center; justify-content: center; flex: 0 0 20px; height: 20px; }

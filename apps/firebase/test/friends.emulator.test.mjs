@@ -1695,3 +1695,39 @@ test('a request without a version cannot be accepted directly or via a mutual re
   await rejects(request(bob, alice), 409, 'STALE_REQUEST');
   assert.deepEqual(await activePairTeams(), []);
 });
+
+test('offer expiry continues beyond 2,000 across users with a fixed grace boundary', options, async () => {
+  const cutoff = now - OFFER_GRACE_MS;
+  const writer = db.bulkWriter();
+  const writes = Array.from({ length: 2001 }, (_, i) =>
+    writer.set(db.doc('users/person_' + (i % 20) + '/teamOffers/team_' + i), { expiresAt: new Date(cutoff - i) }));
+  await Promise.all([...writes, writer.close()]);
+  const offers = db.collectionGroup('teamOffers');
+  const count = async () => (await offers.count().get()).data().count;
+  await db.doc('users/person_0/teamOffers/grace').set({ expiresAt: new Date(cutoff + 1) });
+  await db.doc('users/person_1/teamOffers/live').set({ expiresAt: new Date(now + 1000) });
+  const queue = new Map();
+  const enqueue = async (task, id) => { queue.set(id, task); };
+  assert.equal(await count(), 2003);
+  await friends.prune(enqueue);
+  assert.equal(await count(), 3);
+  assert.equal(queue.size, 1);
+  const [task] = queue.values();
+  assert.deepEqual(task, { type: 'friendOfferExpiry', cutoff, pass: 1 });
+  now += 100;
+  for (let i = 0; i < 2; i++) assert.equal(await friends.pruneOffers(enqueue, task.cutoff, task.pass), false);
+  assert.equal(queue.size, 1);
+  assert.deepEqual((await offers.get()).docs.map(doc => doc.id).sort(), ['grace', 'live']);
+});
+
+test('a team offer renewed between the expiry query and delete survives the sweep', options, async () => {
+  const ref = db.doc('users/alice/teamOffers/renewable');
+  await ref.set({ expiresAt: new Date(now - OFFER_GRACE_MS - 1) });
+  const old = await ref.get();
+  const fresh = new Date(now + OFFER_TTL_MS);
+  await ref.update({ expiresAt: fresh });
+  let page = 0;
+  const more = await friends.sweep({ limit: () => ({ get: async () => page++ ? { empty: true } : { docs: [old] } }) });
+  assert.equal(more, false);
+  assert.equal((await ref.get()).data().expiresAt.toMillis(), fresh.getTime());
+});

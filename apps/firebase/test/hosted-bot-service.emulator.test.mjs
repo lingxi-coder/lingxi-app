@@ -6,6 +6,7 @@ import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { HostedBotServices } from '../src/hosted-bot-service.mjs';
 import { deriveGrantPermit } from '../src/shared-bots.mjs';
+import { traceReads } from './transaction-reads.mjs';
 
 const options = { skip: !process.env.FIRESTORE_EMULATOR_HOST, timeout: 60000 };
 const projectId = 'demo-lingxi-hosted-service', serviceId = 's_travel_0001', sharedBotId = 'sharedbot_01';
@@ -84,6 +85,32 @@ test('service: a new service is off; a caller is told why it cannot answer, and 
   assert.equal((await service('getService', {}, alice)).availability, 'host_offline');
   const generation = await enter(alice);
   await assert.rejects(ledger('submit', ask('session_alice'), alice, generation), { code: 'HOST_UNAVAILABLE' });
+});
+
+test('service admission shares session and message reads while preserving the session cap and replay checks', options, async t => {
+  await online();
+  await service('enterService', { acknowledged: true }, alice);
+  const sessions = db.collection(`services/${serviceId}/conversations`);
+  const batch = db.batch();
+  for (let i = 0; i < 48; i++) batch.create(sessions.doc('old_' + i), { memberUids: [alice.uid], title: 'Existing' });
+  await batch.commit();
+  const reads = traceReads(t, db);
+  const create = id => ledger('createConversation', session(alice, id), alice);
+  const id = 'session_49', target = sessions.doc(id);
+  await create(id);
+  assert.equal(reads.at(-1).filter(path => path === target.path).length, 1);
+  await create('session_50');
+  await assert.rejects(create('session_51'), { code: 'SERVICE_SESSION_LIMIT' });
+  await create(id);
+  assert.equal(reads.at(-1).filter(path => path === target.path).length, 1);
+  const payload = ask(id), send = () => ledger('submit', payload, alice);
+  const receipt = await send();
+  const message = target.collection('messages').doc(payload.messageId);
+  assert.equal(reads.at(-1).filter(path => path === message.path).length, 1);
+  assert.deepEqual(await send(), receipt);
+  assert.equal(reads.at(-1).filter(path => path === message.path).length, 1);
+  await assert.rejects(ledger('submit', { ...payload, text: 'Changed' }, alice), { code: 'MESSAGE_ID_CONFLICT' });
+  assert.deepEqual((await db.doc(`services/${serviceId}/active/alice`).get()).get('taskIds'), receipt.tasks.map(task => task.taskId));
 });
 
 test('getService reads the deployment and applicable quotas in one transaction round trip', options, async () => {
@@ -170,6 +197,16 @@ test('service: a caller enters by agreeing, asks in a session of their own, and 
   await answer(receipt.tasks[0].taskId, 'session_alice');
 
   const synced = await read('sync', { conversationId: 'session_alice', after: 0 }, alice);
+  const poll = { conversationId: 'session_alice', after: 0, limit: 50 };
+  const combined = await read('syncServiceSession', poll, alice);
+  assert.deepEqual(combined.sync, synced);
+  assert.deepEqual(combined.tasks, (await ledger('listTasks', { conversationId: poll.conversationId }, alice)).tasks);
+  assert.deepEqual(combined.service, await service('getService', {}, alice));
+  assert.equal((await read('syncServiceSession', { ...poll, after: synced.conversation.lastChangeSeq }, alice)).sync.changes.length, 0);
+  assert.equal((await read('syncServiceSession', { ...poll, limit: 1 }, alice)).sync.hasMore, true);
+  await assert.rejects(read('syncServiceSession', poll, bob), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(read('syncServiceSession', poll, alice, generation + 1), { code: 'STALE_MEMBERSHIP' });
+  await assert.rejects(read('syncServiceSession', { ...poll, teamId: serviceId }, alice), { code: 'INVALID_INPUT' });
   assert.deepEqual(synced.messages.map(message => [message.author.kind, message.text]), [['user', 'What should we pack?'], ['shared_bot', 'Pack your passports.']]);
   assert.deepEqual((await read('list', {}, alice)).conversations.map(c => c.id), ['session_alice']);
   // Another caller of the same Bot sees their own session only.
@@ -477,4 +514,19 @@ test('service: the HTTP API takes service commands at /v1/services and answers w
     { status: 403, body: { error: { code: 'SERVICE_SCOPE_UNSUPPORTED' } } });
   assert.equal((await post('/v1/teams/messages', 'alice', { action: 'list', serviceId, generation: 1 })).status, 200);
   assert.equal((await post('/v1/services', 'alice', { action: 'enterService', serviceId })).status, 400);
+});
+
+test('noticeMessage uses service membership, session readers and the current generation', options, async () => {
+  await online();
+  const generation = await enter(alice);
+  await enter(bob);
+  const input = ask('session_alice');
+  await ledger('submit', input, alice, generation);
+  const target = { conversationId: input.conversationId, messageId: input.messageId, seq: 1 };
+  assert.deepEqual((await read('noticeMessage', target, alice, generation)).messages.map(m => m.text), [input.text]);
+  assert.deepEqual((await read('noticeMessage', { ...target, seq: 2 }, alice, generation)).messages, []);
+  await assert.rejects(read('noticeMessage', target, bob), { code: 'CONVERSATION_REQUIRED' });
+  await assert.rejects(read('noticeMessage', target, alice, generation + 1), { code: 'STALE_MEMBERSHIP' });
+  await service('withdrawService');
+  await assert.rejects(read('noticeMessage', target, alice, generation), { code: 'SERVICE_WITHDRAWN' });
 });

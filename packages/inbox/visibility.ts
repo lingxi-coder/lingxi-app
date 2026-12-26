@@ -18,7 +18,17 @@ export class VisibleReadFrontier {
     this.sent = this.through;
   }
   needs(seq: number) {
-    return !this.closed && Number.isSafeInteger(seq) && seq > this.through && !this.confirmed.some(([lo, hi]) => seq >= lo && seq <= hi);
+    if (this.closed || !Number.isSafeInteger(seq) || seq <= this.through) return false;
+    // mergeRanges keeps both endpoints ordered and the intervals disjoint.
+    let left = 0, right = this.confirmed.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      const [lo, hi] = this.confirmed[middle]!;
+      if (seq < lo) right = middle;
+      else if (seq > hi) left = middle + 1;
+      else return false;
+    }
+    return true;
   }
   confirm(sequences: number[]) {
     const ranges = sequences.filter(seq => this.needs(seq)).map((seq): [number, number] => [seq, seq]);

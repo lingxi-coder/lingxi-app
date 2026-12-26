@@ -87,7 +87,7 @@ window.addEventListener('message', function receive(event: MessageEvent): void {
       const current = session;
       try {
         if (!message.request || !reader) throw new Error('INVALID_INPUT');
-        const result = await reader.read(message.request);
+        const result = await reader.readForTransfer(message.request);
         if (session !== current) throw new Error('INVALID_SESSION');
         port.postMessage({ type: 'read-result', id: message.id, uid: current.uid, result });
       } catch (error) {

@@ -1,3 +1,4 @@
+import { decodeImage } from './image-bitmap.js';
 import { useEffect, useId, useRef, useState, type ReactElement } from 'react';
 import { ChatPageHeading } from './ChatTopbar';
 import { friendsErrorText } from './errors.js';
@@ -12,7 +13,7 @@ const PHOTO_MAX_BYTES = 20 * 1024 * 1024;
 
 async function prepareAvatar(file: File): Promise<string> {
   if ((file.type && !PHOTO_TYPES.includes(file.type)) || file.size > PHOTO_MAX_BYTES) throw new Error('Invalid photo');
-  const image = await createImageBitmap(file);
+  const { bitmap: image } = await decodeImage(file, 160, 'avatar');
   try {
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { alpha: false });

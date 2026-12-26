@@ -157,6 +157,9 @@ export function questionAnswers(
   return Object.fromEntries(entries);
 }
 
+const IDLE_SESSIONS = 4;
+const IDLE_HISTORY_BYTES = 16 * 1024 * 1024;
+
 type Request = ViewerConnection['request'];
 
 export interface SessionIo {
@@ -178,6 +181,7 @@ function errorMessage(error: unknown): { code: string; message: string } {
  * held back and applied after it, skipping what the snapshot already covers.
  */
 export class SessionController {
+  private idleSize?: number;
   private current: SessionState;
   private readonly listeners = new Set<() => void>();
   private notifyScheduled = false;
@@ -240,8 +244,11 @@ export class SessionController {
     readonly sessionId: string,
     private readonly io: SessionIo,
     private readonly connected: () => boolean,
+    private readonly onIdle?: () => void,
+    private readonly consumedApprovals?: Set<string>,
   ) {
     this.current = initialState(sessionId);
+    if (consumedApprovals?.has(sessionId)) this.approvalResponse = 'consumed';
   }
 
   getState = (): SessionState => this.current;
@@ -249,13 +256,38 @@ export class SessionController {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => {
+      this.listeners.delete(listener);
+      if (!this.active) this.onIdle?.();
+    };
   };
 
+  // Estimate retained data without serializing a large transcript or constructing a second buffer.
+  // A controller with unsent/failed text must survive until the user resolves it.
+  idleCost(): number | undefined {
+    if (this.active || this.listeners.size || this.current.outgoing.length || this.approvalResponse === 'inFlight') return;
+    if (this.idleSize !== undefined) return this.idleSize;
+    let bytes = 0;
+    const charge = (value: unknown, depth = 0) => {
+      if (bytes > IDLE_HISTORY_BYTES) return;
+      bytes += typeof value === 'string' ? 16 + value.length * 2 : 32;
+      if (!value || typeof value !== 'object') return;
+      if (depth > 64) { bytes = IDLE_HISTORY_BYTES + 1; return; }
+      for (const key in value) {
+        if (bytes > IDLE_HISTORY_BYTES) break;
+        charge((value as Record<string, unknown>)[key], depth + 1);
+      }
+    };
+    charge([this.baseMessages, this.records, this.current, this.assembly, this.held, this.heldPending]);
+    return this.idleSize = bytes;
+  }
+
   private commit(change: Partial<SessionState>): void {
+    this.idleSize = undefined;
     if (change.status && change.status !== 'live') this.interruptVoice();
     this.current = { ...this.current, ...change };
     if (this.approvalResponse === 'consumed') {
+      this.consumedApprovals?.add(this.sessionId);
       this.current = { ...this.current, pending: { ...this.current.pending, permissions: [] } };
     }
     if (this.notifyScheduled) return;
@@ -264,6 +296,7 @@ export class SessionController {
     queueMicrotask(() => {
       this.notifyScheduled = false;
       for (const listener of [...this.listeners]) listener();
+      if (!this.active) this.onIdle?.();
     });
   }
 
@@ -335,12 +368,20 @@ export class SessionController {
   deactivate(): void {
     if (!this.active) return;
     this.active = false;
+    this.images.clear();
+    this.assembly = undefined;
+    this.pendingSnapshot = undefined;
+    this.held = [];
+    this.heldPending = undefined;
+    this.awaitingAttach = false;
+    this.idleSize = undefined;
     this.interruptVoice();
     this.attachId += 1;
     this.clearPreview();
     this.invalidateHistory();
     this.io.clock.clearTimeout(this.resetTimer);
     if (this.connected()) void this.io.request('session.detach', { session_id: this.sessionId }).catch(() => undefined);
+    this.onIdle?.();
   }
 
   /** The connection became ready again. */
@@ -835,9 +876,7 @@ export class SessionController {
       if (id !== this.historyId) return;
       this.baseMessages = [...result.messages, ...this.baseMessages];
       this.firstMessageIndex = result.first_index;
-      const running = this.current.transcript.conversation.running;
-      this.builder = TranscriptBuilder.from(this.baseMessages, this.records);
-      this.builder.setRunning(running);
+      this.builder.prepend(result.messages, result.first_index);
       this.commit({
         transcript: this.builder.snapshot(),
         hasOlder: result.has_more !== false && this.firstMessageIndex > 0,
@@ -1214,6 +1253,8 @@ export class RemoteClient {
   private current: RemoteClientState = { sessions: undefined, bots: undefined };
   private readonly listeners = new Set<() => void>();
   private readonly controllers = new Map<string, SessionController>();
+  private readonly consumedApprovals = new Set<string>();
+  private readonly pendingCommands = new Map<string, number>();
   private readonly threadStores = new Map<string, BotThreads>();
   private readonly workspaceStores = new Map<string, BotWorkspaces>();
   /** The Bot each chat belongs to, for the chats listed to this browser and the ones it started. */
@@ -1248,21 +1289,50 @@ export class RemoteClient {
     for (const listener of [...this.listeners]) listener();
   }
 
-  /** The controller for a session, created on first use and kept. */
+  // Keep recent idle transcripts while they fit both budgets. Eviction discards the resume
+  // cursor along with the history. A subsequent session() starts with a new snapshot.
+  private trimSessions(): void {
+    let bytes = 0, retained = 0;
+    for (const [id, controller] of [...this.controllers].reverse()) {
+      if (this.pendingCommands.has(id)) continue;
+      const cost = controller.idleCost();
+      if (cost === undefined) continue;
+      if (retained >= IDLE_SESSIONS || bytes + cost > IDLE_HISTORY_BYTES) this.controllers.delete(id);
+      else { retained++; bytes += cost; }
+    }
+  }
+
+  private readonly commandRequest: Request = (method, params, options) => {
+    const id = (params as { session_id?: string })?.session_id;
+    if (!id || method.startsWith('session.') || method === 'image.get') return this.connection.request(method, params, options);
+    this.pendingCommands.set(id, (this.pendingCommands.get(id) ?? 0) + 1);
+    const release = () => {
+      const remaining = (this.pendingCommands.get(id) ?? 1) - 1;
+      if (remaining) this.pendingCommands.set(id, remaining);
+      else { this.pendingCommands.delete(id); queueMicrotask(() => this.trimSessions()); }
+    };
+    try { return this.connection.request(method, params, options).finally(release); }
+    catch (error) { release(); throw error; }
+  };
+
+  /** Reuse a resident session and update its access order. */
   session(sessionId: string): SessionController {
     let controller = this.controllers.get(sessionId);
     if (controller === undefined) {
       controller = new SessionController(
         sessionId,
         {
-          request: (method, params, options) => this.connection.request(method, params, options),
+          request: this.commandRequest,
           notify: (method, params) => this.connection.notify(method, params),
           clock: this.clock,
         },
         () => this.connection.state.phase === 'ready',
+        () => queueMicrotask(() => this.trimSessions()),
+        this.consumedApprovals,
       );
-      this.controllers.set(sessionId, controller);
-    }
+    } else this.controllers.delete(sessionId);
+    this.controllers.set(sessionId, controller);
+    this.trimSessions();
     return controller;
   }
 
@@ -1338,11 +1408,22 @@ export class RemoteClient {
     });
   }
 
-  async listFiles(session_id: string): Promise<FileReceipt[]> { this.session(session_id).requireConversation(); return this.connection.request('file.list', { session_id }).then(result => result.files.map(file => {
-    const offer = validateFileOffer(file);
-    if (offer.session_id !== session_id || file.ref !== offer.transfer_id) throw new Error('Invalid file receipt');
-    return { ...offer, ref: file.ref };
-  })); }
+  private async fileReceipts(session_id: string, page?: { limit: number; after?: string }) {
+    this.session(session_id).requireConversation();
+    const result = await this.connection.request('file.list', { session_id, ...page });
+    const files = result.files.map(file => {
+      const offer = validateFileOffer(file);
+      if (offer.session_id !== session_id || file.ref !== offer.transfer_id) throw new Error('Invalid file receipt');
+      return { ...offer, ref: file.ref };
+    });
+    const next = result.next;
+    if (next !== undefined && (typeof next !== 'string' || !/^[0-9a-f]{32}$/.test(next) || next <= (page?.after ?? ''))) {
+      throw new Error('Invalid file page');
+    }
+    return { files, next };
+  }
+  async listFiles(session: string): Promise<FileReceipt[]> { return (await this.fileReceipts(session)).files; }
+  listFilesPage(session: string, after?: string) { return this.fileReceipts(session, { limit: 64, after }); }
   async uploadFile(session: string, file: File, progress?: FileProgress, signal?: AbortSignal): Promise<FileReceipt> {
     this.session(session).requireConversation();
     return uploadFile(this.connection, session, file, progress, signal);
@@ -1451,6 +1532,8 @@ export class RemoteClient {
 
   dispose(): void {
     for (const off of this.offs.splice(0)) off();
-    for (const controller of this.controllers.values()) controller.deactivate();
+    for (const controller of [...this.controllers.values()]) controller.deactivate();
+    this.controllers.clear();
+    this.consumedApprovals.clear();
   }
 }

@@ -1,6 +1,23 @@
 {
   "indexes": [
     {
+      "collectionGroup": "visualizationActions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "policy", "order": "ASCENDING" },
+        { "fieldPath": "availableAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inboxCountEvents",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "seq", "order": "ASCENDING" },
+        { "fieldPath": "actor", "order": "ASCENDING" },
+        { "fieldPath": "at", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "teamPresence",
       "queryScope": "COLLECTION",
       "fields": [
@@ -164,6 +181,14 @@
       "fields": [
         { "fieldPath": "teamId", "order": "ASCENDING" },
         { "fieldPath": "fromUid", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "tasks",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "requester.uid", "order": "ASCENDING" },
+        { "fieldPath": "state", "order": "ASCENDING" }
       ]
     },
     {
@@ -466,6 +491,14 @@
         { "fieldPath": "category", "order": "ASCENDING" },
         { "fieldPath": "isUnread", "order": "ASCENDING" },
         { "fieldPath": "ref.sourceId", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "inbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "category", "order": "ASCENDING" },
+        { "fieldPath": "isUnread", "order": "ASCENDING" }
       ]
     },
     {
@@ -1342,6 +1375,14 @@
       "fieldPath": "expiresAt",
       "ttl": true,
       "indexes": []
+    },
+    {
+      "collectionGroup": "visualizationActions",
+      "fieldPath": "availableAt",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION" },
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
     },
     {
       "collectionGroup": "visualizationActions",

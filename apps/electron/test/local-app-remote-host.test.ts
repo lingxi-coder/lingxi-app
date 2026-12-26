@@ -63,12 +63,15 @@ async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const host = new LocalAppHost({core:{onDisconnected(){}},configHome:root,appProjectsRoot:join(root,'.apps'),currentConversationMode:()=> 'code',onRemoteAccessEnded:()=>{ended++;},preload:'/unused',mainWindow:()=>undefined,edit:async()=>{},agentCatalog:async()=>({models:[model],tools:[],skills:[]})});
   const row:any = {id,name:'Remote app',summary:'',revision:1,currentRevision:1,releaseDigest:'d'.repeat(64),background:false,grants:['agent'],phase:'stopped',manifest:{schema:2,targets:[],name:'Remote app',entry:{type:'static',path:'index.html'},capabilities:['agent'],agent:{tools:[],skills:[]}},agent:{enabled:true,model,tools:[],skills:[],background:false,maxTurns:5,timeoutMs:10000}};
   const store:any = {root, get:async()=>structuredClone(row), getRevision:async()=>structuredClone(row), list:async()=>[structuredClone(row)], save:async(value:any)=>{Object.assign(row,structuredClone(value));}, assertTarget:async()=>{}, revisionPath:()=>root, publicationIntent:async()=>undefined, core:{request:async()=>({digest:row.releaseDigest,files:[]})}, publish:async()=>{row.revision++;row.currentRevision=row.revision;return structuredClone(row);} };
+  store.runnableRevision = async () => row.dataMigrationRequired ? row.currentRevision : row.revision;
+  store.agentRevision = async (appId: string, revision: number) => ({ row: await store.getRevision(appId, revision), files: [] });
+  store.currentAgentSettings = async (appId: string) => (await store.get(appId)).agent;
   host.store = store;
   const runtime:any = {status:(value:any)=>({...value,phase:running?'running':'stopped',runningRevision:running?revision:undefined,runId:running?runId:undefined}),
     suspendStarts:(appId:string)=>{heldStarts.set(appId,(heldStarts.get(appId)??0)+1);return()=>{const count=(heldStarts.get(appId)??1)-1;if(count)heldStarts.set(appId,count);else heldStarts.delete(appId);};},
     phase:()=>running?'running':'stopped', revision:()=>running?revision:undefined, invocationId:()=>running?runId:undefined,manifest:()=>row.manifest,
     owner:()=>running?({appId:id,runId,revision,releaseDigest:row.releaseDigest}):undefined,
-    start:async(_id:string,_repair:boolean,signal?:AbortSignal,_replace?:boolean,launchRevision = row.revision)=>{if(heldStarts.has(_id))throw new Error('Application is stopping');await startHook(signal);if(honorAbort)signal?.throwIfAborted(); running=true;revision=launchRevision;}, stop:async()=>{running=false;},exclusive:async(_id:string,fn:()=>Promise<unknown>)=>fn()};
+    start:async(_id:string,_repair:boolean,signal?:AbortSignal,_replace?:boolean,launchRevision = row.revision)=>{if(heldStarts.has(_id))throw new Error('Application is stopping');await startHook(signal);if(honorAbort)signal?.throwIfAborted(); running=true;revision=launchRevision;host.services.activate(id,runId);}, stop:async()=>{running=false;},exclusive:async(_id:string,fn:()=>Promise<unknown>)=>fn()};
   host.runtime=runtime;
   const gateway:any = {open:async(run:any,requestedOwner:any)=>{assert.equal(requestedOwner.deviceId,owner.deviceId); liveSession=true;return {app_id:run.appId,revision:run.revision,url:`https://${id}-${'1'.repeat(20)}.apps.example.com/__lingxi_remote_bootstrap#ticket`,expires_at:Date.now()+60000};},
     hasAccess:()=>liveSession,hasRun:(_id:string,run:string)=>liveSession && run===runId,hasSession:(_id:string,run:string,session:string)=>liveSession && run===runId && session==='s'.repeat(43),revokeApp:(revoked:string)=>{if(revoked===id)liveSession=false;},revokeOwner:(revoked:any)=>{if(revoked.deviceId===owner.deviceId)liveSession=false;},revokeAll:()=>{liveSession=false;},dispose:async()=>{liveSession=false;}};
@@ -490,8 +493,8 @@ test('the production gateway fences a real Host and Broker response after Agent 
   try {
     await f.host.setRemoteAccess(id, true);
     const launch = new URL((await f.host.remoteOpen(id, owner)).url);
-    const request = (path: string, body: unknown, cookie?: string) => new Promise<{ status: number; body: string; cookie?: string }>((resolve, reject) => {
-      const req = httpRequest({ hostname: '127.0.0.1', port, path, method: 'POST',
+    const request = (path: string, body: unknown, cookie?: string, method = 'POST') => new Promise<{ status: number; body: string; cookie?: string }>((resolve, reject) => {
+      const req = httpRequest({ hostname: '127.0.0.1', port, path, method,
         headers: { host: launch.host, origin: launch.origin, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } }, res => {
         const chunks: Buffer[] = [];
         res.on('data', chunk => chunks.push(chunk));
@@ -501,6 +504,19 @@ test('the production gateway fences a real Host and Broker response after Agent 
     });
     const bootstrap = await request('/__lingxi_remote_bootstrap', { ticket: launch.hash.slice(1) });
     assert.equal(bootstrap.status, 204); assert.ok(bootstrap.cookie);
+    f.runtime.workspace = () => '/unused';
+    const checks = t.mock.method(f.store, 'runnableRevision');
+    const sdk = '/__lingxi_local_app_sdk.js';
+    for (const method of ['GET', 'HEAD', 'POST']) {
+      checks.mock.resetCalls();
+      const response = await request(sdk, method === 'POST' ? {} : undefined, bootstrap.cookie, method);
+      assert.equal(response.status, 200);
+      assert.equal(response.body.length === 0, method === 'HEAD');
+      assert.equal(checks.mock.callCount(), method === 'POST' ? 3 : 2);
+    }
+    checks.mock.resetCalls();
+    await f.host.remoteResource({ appId: id, runId: 'run-one', revision: 1 }, new Request(launch.origin + sdk));
+    assert.equal(checks.mock.callCount(), 1, 'direct reads always authorize themselves');
     const chat = await broker.createChat({ appId: id, releaseDigest: f.row.releaseDigest, invocationId: 'run-one' },
       { requestId: '11111111-2222-4333-8444-555555555555', title: 'Private Agent title' });
     const current = gateway.adapter.current;

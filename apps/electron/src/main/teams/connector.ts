@@ -27,7 +27,7 @@ import type { BotSandboxAvailability } from '../../shared/bots.js';
 import { validateBotManifest } from '../bots/package.js';
 import { hostDisplayName } from '../remoteControl/config.js';
 import { TeamPrivateStore, digest, validateTeamModelRoute, type AppCallOutcome, type TeamModelSelection, type TeamPersonaSnapshot, type SharedBotBinding, type PublishedDocument, type SavedExecution, type SavedDelivery, type TeamDataRef, type SavedGrantIntent } from './privateStore.js';
-import { supportsChatSchedules, validScheduleCursor, runTeamHost, runResult, LOCAL_APPS_OFFERED, DELEGATES_OFFERED, DELEGATION_REQUEST_BYTES, OPERATION_BYTES, TeamHostFailure, type ChatScheduleCapability, type TeamHostProcessOptions, type TeamHostResult, type TeamRunResult, type TeamTaskCheckpoint, type TeamTaskWait, type TeamContinuation, type BotChatScope, type TeamOperation, type TeamOperationOutcome } from './process.js';
+import { authorizedHostFrame, supportsChatSchedules, validScheduleCursor, runTeamHost, runResult, LOCAL_APPS_OFFERED, DELEGATES_OFFERED, DELEGATION_REQUEST_BYTES, OPERATION_BYTES, TeamHostFailure, type ChatScheduleCapability, type TeamHostProcessOptions, type TeamHostResult, type TeamRunResult, type TeamTaskCheckpoint, type TeamTaskWait, type TeamContinuation, type BotChatScope, type TeamOperation, type TeamOperationOutcome } from './process.js';
 import type { ScheduleManagement, HostScheduledOccurrence, TeamDataProof, TeamDatasetOffer } from './process.js';
 import type { LocalTeamHost, TeamAccountContext } from './service.js';
 import type { OpenBotVisualization } from './privateStore.js';
@@ -40,7 +40,7 @@ export interface TeamHostApi {
   hostDataOffers?(context: TeamAccountContext, proof: TeamDataProof): Promise<TeamDatasetOffer[]>;
   hostDataOperation?(context: TeamAccountContext, proof: TeamDataProof, accessVersion: number,
     operation: Record<string, unknown>, stepId?: string): Promise<Record<string, unknown>>;
-  hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal): Promise<T>;
+  hostMessages<T>(context: TeamAccountContext, command: Record<string, unknown>, openVisualization?: OpenBotVisualization, signal?: AbortSignal, view?: 'scope'): Promise<T>;
   watchHostChatSchedules(context: TeamAccountContext, bot: { teamId: string; sharedBotId: string; generation: number; ownerSince: number },
     next: (update: HostScheduleFeedUpdate) => void, failed: (error: unknown) => void): Promise<() => void>;
   hostReadChat(context: TeamAccountContext, request: ChatReadRequest): Promise<ChatReadResult>;
@@ -509,7 +509,7 @@ export class TeamConnector implements LocalTeamHost {
   /** Friendship teams the server answered MEMBERSHIP_REQUIRED: the friendship is over and no pass sends them another command (D24). Memory only; `revoke()` clears it. */
   private readonly ended = new Set<string>();
   /** taskId → earliest time another missing-result inspect may spawn. */
-  private readonly resultProbes = new Map<string, { teamId: string; at: number }>();
+  private readonly resultProbes = new Map<string, { teamId: string; at: number; unreadable?: true; terminal?: boolean }>();
   /** What the last pass found for each Bot this computer publishes. Memory only: a new start checks again. */
   private readonly served = new Map<string, Pick<SharedHostBot, 'state' | 'reason'>>();
   // All deployments on this host share one sleep/wake phase. Never order
@@ -602,7 +602,7 @@ export class TeamConnector implements LocalTeamHost {
   private available() { if (!this.isolated()) throw new Error('TEAM_HOST_ISOLATION_UNAVAILABLE'); }
   private context(uid: string) { const c = this.options.service.hostContext(); if (!c || c.uid !== uid || this.closed) throw new Error('INVALID_SESSION'); return c; }
   private assert(c: TeamAccountContext) { if (this.closed) throw new Error('INVALID_SESSION'); this.options.service.assertHostContext(c); }
-  private async command<T>(c: TeamAccountContext, binding: Pick<SharedBotBinding, 'teamId' | 'generation'>, action: string, payload: Record<string, unknown>, commandId = newId(), signal?: AbortSignal): Promise<T> {
+  private async command<T>(c: TeamAccountContext, binding: Pick<SharedBotBinding, 'teamId' | 'generation'>, action: string, payload: Record<string, unknown>, commandId = newId(), signal?: AbortSignal, view?: 'scope'): Promise<T> {
     this.assert(c);
     signal?.throwIfAborted();
     // The server's answer for a finished friendship is known: repeat it locally, so a pass that meets the team again makes no call.
@@ -612,7 +612,7 @@ export class TeamConnector implements LocalTeamHost {
     const scope = isServiceId(binding.teamId) ? { serviceId: binding.teamId } : { teamId: binding.teamId };
     const openVisualization = action === 'completeTask' && payload.visualization
       ? (artifact: Parameters<OpenBotVisualization>[0]) => this.options.privateStore.openBotVisualization(c.uid, artifact, typeof payload.taskId === 'string' ? payload.taskId : undefined) : undefined;
-    try { return await this.options.service.hostMessages<T>(c, { schemaVersion: 1, commandId, ...scope, generation: binding.generation, action, payload }, openVisualization, signal); }
+    try { return await this.options.service.hostMessages<T>(c, { schemaVersion: 1, commandId, ...scope, generation: binding.generation, action, payload }, openVisualization, signal, view); }
     catch (error) {
       // Only a friendship's team: an ordinary team the person left is skipped by the `list()` check in `discover()`. A reset since the call began owns the set.
       if (revision === this.revision && binding.teamId.startsWith(PAIR_PREFIX) && error instanceof TeamsApiError && error.status === 403 && error.code === 'MEMBERSHIP_REQUIRED') this.ended.add(binding.teamId);
@@ -1092,10 +1092,10 @@ export class TeamConnector implements LocalTeamHost {
       await authorize(); const accounts = await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!accounts) throw new Error('TEAM_MODEL_UNAVAILABLE');
       const {credential_id:_credential,provider_account_profiles:_profiles,instructions:_instructions,documents:_documents,...model} = snapshot;
       const result = runResult(await (this.options.run ?? runTeamHost)({executable:bins.host,home:paths.home,tmp:paths.tmp,assertCurrent:assert,authorize,signal:AbortSignal.timeout(45000),timeoutMs:45000,
-        accountCredentials:async request => { await authorize(); const selected=accounts.providerAccountCredentials[request.accountId];
+        accountCredentials:authorizedHostFrame(authorize, async request => { const selected=accounts.providerAccountCredentials[request.accountId];
           if (!selected || selected.identity_generation !== request.identityGeneration) throw new Error('TEAM_MODEL_UNAVAILABLE');
           await this.options.renewModelAccount?.(request.accountId,request.identityGeneration,request.credentialRevision); await authorize();
-          const refreshed=await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!refreshed) throw new Error('TEAM_MODEL_UNAVAILABLE'); return refreshed; },
+          const refreshed=await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!refreshed) throw new Error('TEAM_MODEL_UNAVAILABLE'); return refreshed; }),
         bootstrap:{version:3,type:'run_private',storageRoot,workerExecutable:bins.worker,scope,taskId,invocationId:randomUUID(),instructions:'Confirm model readiness. Reply READY. Do not call tools.',inputBatchRef:reference,knowledge:[],deadlineAt:this.now()+45000,
           model,credentials:providerAccountEnvelope(accounts,snapshot.provider_account_profiles),limits:{max_turns:1,context_window_tokens:32768,output_tokens_per_request:512,physical_dispatches:1}}}));
       assert(); if (result.status !== 'completed' || result.document || !result.text?.trim()) throw new Error('TEAM_MODEL_UNAVAILABLE'); await authorize();
@@ -2053,7 +2053,9 @@ export class TeamConnector implements LocalTeamHost {
           const promoted=await this.reconcileGrant(c,b,intent);assert();
           if(promoted){
             const paths=await this.options.privateStore.owner(c.uid,promoted.scheduledOccurrence && promoted.taskId),bins=await this.options.binaries();
-            const result=await this.options.privateStore.savedResult(c.uid,promoted.taskId,promoted.scheduledOccurrence)??runResult(await (this.options.run??runTeamHost)({executable:bins.host,home:paths.home,tmp:paths.tmp,signal:AbortSignal.timeout(10000),timeoutMs:10000,assertCurrent:assert,
+            const saved = await this.readResult(c, promoted);
+            if (saved === null) continue;
+            const result=saved??runResult(await (this.options.run??runTeamHost)({executable:bins.host,home:paths.home,tmp:paths.tmp,signal:AbortSignal.timeout(10000),timeoutMs:10000,assertCurrent:assert,
               bootstrap:{version:3,type:'inspect_result',workerExecutable:bins.worker,storageRoot:paths.runtime,scope:promoted.scope,taskId:promoted.taskId}}));assert();
             if(finished(result.status))await this.recoverResult(c,b,promoted,result,revision);
             else await this.recover(c,b,promoted,{paths,bins},revision,assert);
@@ -2084,7 +2086,17 @@ export class TeamConnector implements LocalTeamHost {
       }
       if (intent.dataset?.phase === 'pending' && (this.deferred.get(intent.taskId)?.until ?? 0) > this.elapsedNow()
         && this.now() < intent.deadlineAt) continue;
-      let result = await this.options.privateStore.savedResult(c.uid,intent.taskId,intent.scheduledOccurrence); assert();
+      const probe = this.resultProbes.get(intent.taskId);
+      if (probe?.unreadable && probe.at > this.elapsedNow()) continue;
+      const terminal = intent.terminalResultPending || probe?.terminal;
+      const saved = await this.readResult(c, intent, terminal); assert();
+      if (saved === null) continue;
+      if (probe?.unreadable) this.resultProbes.delete(intent.taskId);
+      if (!saved && terminal) {
+        if (!await handled(intent)) await this.saveResult(c, intent, this.failedResult(intent), true);
+        continue;
+      }
+      let result = saved;
       if (!result && (this.resultProbes.get(intent.taskId)?.at ?? 0) <= this.elapsedNow()) {
         try {
           const environment = { paths: await this.options.privateStore.owner(c.uid,intent.scheduledOccurrence && intent.taskId), bins: await this.options.binaries() };
@@ -2105,7 +2117,8 @@ export class TeamConnector implements LocalTeamHost {
       if (!result && !(this.now() < intent.deadlineAt) && !await handled(intent)) { this.log('team_task_recovered_failed', { taskId: intent.taskId }); result = this.failedResult(intent); synthesized = true; }
       if (result && !await handled(intent)) { this.resultProbes.delete(intent.taskId); await this.recoverResult(c,b,intent,result,revision,synthesized); }
     }
-    if (!targeted) for (const delivery of await this.options.privateStore.deliveries(c.uid)) {
+    if (!targeted) for (const delivery of await this.options.privateStore.deliveries(c.uid,
+      (taskId, code) => this.log('team_task_delivery_unreadable', { taskId, code }))) {
       // A run still in progress sends its own result; this pass takes it only once that run has ended without delivering.
       assert(); if ([...this.active.values()].some(active => active.taskId === delivery.taskId)) continue;
       if (!inScope(delivery.teamId)) continue;
@@ -2695,6 +2708,24 @@ export class TeamConnector implements LocalTeamHost {
     this.scheduleAttachments.set(key, bytes);
     return bytes;
   }
+  /** undefined is confirmed absence; null leaves this task fenced until its next read. */
+  private async readResult(c: TeamAccountContext, record: SavedExecution, terminal = false): Promise<TeamRunResult | undefined | null> {
+    try { return await this.options.privateStore.savedResult(c.uid, record.taskId, record.scheduledOccurrence); }
+    catch (error) {
+      const corrupt = error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+        || error instanceof Error && error.message === 'UNSAFE_TEAM_STORAGE';
+      this.log('team_task_result_unreadable', { taskId: record.taskId, code: corrupt ? 'UNSAFE_TEAM_STORAGE' : 'READ_FAILED' });
+      if (this.options.service.hostContext()?.uid === c.uid) {
+        this.resultProbes.set(record.taskId, { teamId: record.teamId, unreadable: true, terminal,
+          at: this.elapsedNow() + (this.options.retryMs ?? (corrupt ? 60_000 : 5000)) });
+      }
+      if (terminal && !record.terminalResultPending) {
+        await this.options.privateStore.compareExecution(c.uid, record, { ...record, terminalResultPending: true })
+          .catch(() => this.log('team_task_result_fence_failed', { taskId: record.taskId }));
+      }
+      return null;
+    }
+  }
   /** One worker attempt under the record's current permit, and what it ends in: a delivered result, a question, or an interruption left for recovery. */
   private async attempt(c: TeamAccountContext, b: SharedBotBinding, snapshot: TeamPersonaSnapshot, record: SavedExecution, accounts: ProviderAccountLaunch, { paths, bins }: HostEnvironment, outer: AbortSignal, continuation?: TeamContinuation) {
     if (record.skipMediaOnly || record.dispatched >= DISPATCH_LIMIT) {await this.saveResult(c,record,this.failedResult(record),true);return;}
@@ -2715,7 +2746,8 @@ export class TeamConnector implements LocalTeamHost {
         assert();
         const code = workspaceError(error);
         this.log('team_occurrence_workspace_unavailable', { taskId: record.taskId, code });
-        const saved = await this.options.privateStore.savedResult(c.uid, record.taskId, occurrence).catch(() => undefined);
+        const saved = await this.readResult(c, record, unsafeScheduledWorkspace(code));
+        if (saved === null) return;
         if (saved) await this.saveResult(c, record, saved, false, { binding: b, signal });
         else if (unsafeScheduledWorkspace(code)) await this.saveResult(c, record, this.failedResult(record), true);
         return;
@@ -2724,7 +2756,13 @@ export class TeamConnector implements LocalTeamHost {
     }
     // Provider calls and operations refresh current authority and Local App scope.
     let liveApps: string[] = [];
-    const authorize = async () => { assert(); const answer = await this.command<unknown>(c,b,'validateTask',{...fields,permitId,expectedLastChangeSeq:record.lastChangeSeq}); liveApps = scopeApps(answer); assert(); };
+    const authorize = async () => {
+      assert();
+      const answer = await this.command<unknown>(c, b, 'validateTask',
+        { ...fields, permitId, expectedLastChangeSeq: record.lastChangeSeq }, newId(), signal, 'scope');
+      liveApps = scopeApps(answer);
+      assert();
+    };
     // Worker frames (authorize, read_chat, provider_account_refresh) end the run on any refusal, so they retry a transient failure a few times; the poll below has its own tolerance.
     const frame = <T>(operation: () => Promise<T>) => this.retrying(signal, record.deadlineAt, operation);
     const frameAuthorize = () => frame(authorize);
@@ -2790,16 +2828,16 @@ export class TeamConnector implements LocalTeamHost {
           if (operation.tool === 'delegate') return this.operateDelegate(c,b,record,operation,frame,assert);
           return this.operate(c,b,record,operation,frame,assert);
         },
-        accountCredentials:async request => { await frameAuthorize();
+        accountCredentials:authorizedHostFrame(frameAuthorize, async request => {
           const permitted = accounts.providerAccountCredentials[request.accountId]; if (!permitted || permitted.identity_generation !== request.identityGeneration) throw new Error('TEAM_MODEL_UNAVAILABLE');
           await this.options.renewModelAccount?.(request.accountId,request.identityGeneration,request.credentialRevision); assert();
-          const current = await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!current) throw new Error('TEAM_MODEL_UNAVAILABLE'); return current; },
-        readChat:async query => { await frameAuthorize();
+          const current = await this.options.modelAccounts(snapshot.credential_id,snapshot.model_provider,snapshot.provider_account_profiles); assert(); if (!current) throw new Error('TEAM_MODEL_UNAVAILABLE'); return current; }),
+        readChat:authorizedHostFrame(frameAuthorize, async query => {
           if (query.kind==='before' && query.before_seq>record.messageSeq+1 || query.kind==='range' && query.to_seq_inclusive>record.messageSeq) throw new Error('HISTORY_BOUND_EXCEEDED');
           const request: ChatReadRequest = {...sourceScope,...(occurrence?.postId ? { postId: occurrence.postId } : {}),
             ...(query.kind==='before' ? {mode:'before' as const,beforeSeq:query.before_seq,limit:query.limit} : query.kind==='range' ? {mode:'range' as const,fromSeqExclusive:query.from_seq_exclusive,toSeqInclusive:query.to_seq_inclusive} : {mode:'byId' as const,messageId:query.message_id})};
           const result = await frame(() => this.options.service.hostReadChat(c,request)); assert(); if (result.messages.some(message=>message.seq>record.messageSeq)) throw new Error('HISTORY_BOUND_EXCEEDED');
-          await frameAuthorize(); const ref = await this.options.privateStore.dataRef(c.uid,{messages:result.messages.map(withoutMedia),complete:query.kind !== 'before' || !result.hasMore,nextBeforeSeq:query.kind === 'before' && result.hasMore ? result.messages[0]?.seq ?? null : null},record.scheduledOccurrence && record.taskId); references.push(ref); return ref; },
+          await frameAuthorize(); const ref = await this.options.privateStore.dataRef(c.uid,{messages:result.messages.map(withoutMedia),complete:query.kind !== 'before' || !result.hasMore,nextBeforeSeq:query.kind === 'before' && result.hasMore ? result.messages[0]?.seq ?? null : null},record.scheduledOccurrence && record.taskId); references.push(ref); return ref; }),
       })); } catch (error) { failure = error; }
       clearInterval(interval);
       const stop = result?.status === 'waiting' && record.ask && result.wait && result.checkpointDigest && result.pausedAt !== undefined
@@ -2810,7 +2848,8 @@ export class TeamConnector implements LocalTeamHost {
         // Only an interruption is continued: this host is closing, or the process stopped without a verdict. Discovery then asks the durable checkpoint.
         // Lost authority, a cancellation and a refusal by the worker itself end the task: the permit is spent and the model never runs again for it.
         if (code === 'CLOSED' || !signal.aborted && (INTERRUPTIONS.includes(code)||code==='TASK_INTERRUPTED'||code==='CHECKPOINT_MISMATCH')) return;
-        const saved = await this.options.privateStore.savedResult(c.uid,record.taskId,record.scheduledOccurrence).catch(() => undefined);
+        const saved = await this.readResult(c, record, true);
+        if (saved === null) return;
         await this.saveResult(c,record,saved ?? this.failedResult(record),!saved,{ binding: b, signal, run: dataRun }); return; // Delivered by discovery once the account and fence are current again.
       }
       if (stop) { await this.pause(c,b,{...record,usage:totalUsage(record.usage,result.usage,false)},stop); return; }

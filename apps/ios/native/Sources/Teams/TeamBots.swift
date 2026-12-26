@@ -441,6 +441,11 @@ enum TeamExecutionContract {
             try shape([], ["conversationId", "after"])
             for key in payload.keys { try id(key) }
         case "listTriage":
+            if payload["taskIds"] != nil {
+                try shape(["sharedBotId", "conversationId", "taskIds"])
+                try id("sharedBotId"); try id("conversationId"); try ids("taskIds", maximum: triageLimit)
+                break
+            }
             // The maintainer's read of a Bot's auto-reply log: newest first, optionally of one Chat, from a cursor, at most one page of rows.
             try shape(["sharedBotId"], ["conversationId", "cursor", "limit"]); try id("sharedBotId")
             for key in ["conversationId", "cursor"] where payload[key] != nil { try id(key) }

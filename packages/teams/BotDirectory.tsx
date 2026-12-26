@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { executionCommand, sharedBotUsable, type LocalPublishableBot, type RequestQuotas, type SelectedSharedFile, type SharedBotCard, type MemberRef, type UsePolicy, type PublishLocalBotInput, type PublishedKnowledge, type SharedList } from './execution.js';
 import type { TeamDetail, TeamsApi, TeamSummary } from './index.js';
 import { emptyBotScope, type PublishedBotScope } from './bot-scope.js';
@@ -90,7 +90,11 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   const delegationInput = friend ? {} : { ...(acceptMode === 'team_bots' ? { acceptDelegation: 'team_bots' as const } : acceptMode === 'listed' && listedFrom.length ? { acceptDelegation: 'listed' as const, acceptFrom: listedFrom } : {}),
     ...(asked.length ? { delegateTo: asked, delegation: { daily: delegationDaily } } : {}) };
   const delegationMissing = !friend && acceptMode === 'listed' && listedFrom.length === 0;
-  const audience: UsePolicy = friend || mode === 'all' ? { mode: 'all' } : { mode: 'listed', members: members.filter(member => selectedMembers.includes(membershipKey(member))).map(({ uid: memberUid, generation }) => ({ uid: memberUid, generation })) };
+  const memberKeys = useMemo(() => new Set(selectedMembers), [selectedMembers]);
+  const audience = useMemo<UsePolicy>(() => friend || mode === 'all' ? { mode: 'all' } : {
+    mode: 'listed',
+    members: members.filter(member => memberKeys.has(membershipKey(member))).map(({ uid, generation }) => ({ uid, generation })),
+  }, [friend, mode, members, memberKeys]);
   const requiredResources = selected?.requiredResources ?? [];
   const carried = current?.documents ?? [];
   // A current file stays shared unless it is dropped; a replaced one keeps its place and its package binding.
@@ -204,7 +208,7 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
         {members.map(member => {
           const key = membershipKey(member);
           return <label key={key} className="team-party">
-            <input type="checkbox" checked={selectedMembers.includes(key)} onChange={event => {
+            <input type="checkbox" checked={memberKeys.has(key)} onChange={event => {
               const checked = event.target.checked;
               setSelectedMembers(old => checked ? [...old, key] : old.filter(value => value !== key));
             }} />

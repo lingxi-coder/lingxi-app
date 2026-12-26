@@ -85,8 +85,8 @@ const payloads: Record<string, Check> = {
   putUploadParts: shape({ uploadId: id, index: partIndex, data: uploadPage }),
   finalizeUpload: shape({ uploadId: id }),
   cancelUpload: shape({ uploadId: id }),
-  readAttachmentParts: v => shape({ attachmentId: id, index: partIndex, metadataOnly: optional(trueFlag) })(v)
-    && record(v) && (!v.metadataOnly || v.index === 0),
+  readAttachmentParts: v => shape({ attachmentId: id, index: partIndex, metadataOnly: optional(trueFlag), previewOnly: optional(trueFlag) })(v)
+    && record(v) && !(v.metadataOnly && v.previewOnly) && (!v.metadataOnly && !v.previewOnly || v.index === 0),
   retryReplyVoice: shape({ taskId: id, changeId: id }),
   revokeAttachment: shape({ channelGeneration: optional(positive), attachmentId: id, changeId: id }),
   pauseSharedBot: shape({ sharedBotId: id, expectedRevision: positive }),
@@ -96,7 +96,9 @@ const payloads: Record<string, Check> = {
   cancelTask: shape({ taskId: id }),
   getTask: shape({ taskId: id }),
   listTasks: shape({ conversationId: optional(id), after: optional(id) }),
-  listTriage: shape({ sharedBotId: id, conversationId: optional(id), cursor: optional(id), limit: optional(v => integer(v) && (v as number) >= 1 && (v as number) <= TRIAGE_LOG_LIMIT) }),
+  listTriage: value => record(value) && ('taskIds' in value
+    ? shape({ sharedBotId: id, conversationId: id, taskIds: list(id, 1, TRIAGE_LOG_LIMIT) })(value)
+    : shape({ sharedBotId: id, conversationId: optional(id), cursor: optional(id), limit: optional(v => positive(v) && (v as number) <= TRIAGE_LOG_LIMIT) })(value)),
   listHeldReplies: shape({ sharedBotIds: list(id, 1, HELD_REPLY_BOT_LIMIT), conversationId: optional(id) }),
   approveReply: shape({ taskId: id, text: optional(v => typeof v === 'string' && v.trim().length >= 1 && bytes(v.trim()) <= HELD_REPLY_BYTES) }),
   rejectReply: shape({ taskId: id }),

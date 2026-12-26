@@ -4,6 +4,7 @@ import { useState, type CSSProperties } from 'react';
 import type { SessionAgentSummaryDto } from '@lingxi/bridge-client';
 import { useT } from '../theme/ThemeContext';
 import { AgentAvatar } from './AgentAvatar';
+import { Icon } from './Icon';
 import { Disclosure } from './Disclosure';
 import { statusLabel } from '../bridge/agentStatus';
 import type { ToolRunItem } from '../model/runItem';
@@ -40,6 +41,35 @@ function agentStatusText(status: string): string {
     case 'idle': return tr('remote_status_idle');
     default: return shown ? shown[0].toUpperCase() + shown.slice(1).replace(/_/g, ' ') : tr('voice_permission_unknown_label');
   }
+}
+
+export function CodeReviewRow({ agent, onOpenAgent, activeAgentId }: Pick<TranscriptAgentsProps, 'onOpenAgent' | 'activeAgentId'> & {
+  agent?: SessionAgentSummaryDto;
+}) {
+  const t = useT();
+  useI18n();
+  const running = agent?.status === 'running' || agent?.status === 'working';
+  const failed = agent?.status === 'failed' || agent?.status === 'error' || agent?.report_delivery === 'withheld';
+  const label = !agent ? tr('desktop_review_started')
+    : agent.report_delivery === 'withheld' ? tr('chat_agent_report_withheld')
+    : agent.report_delivery === 'flagged' ? tr('chat_agent_report_flagged')
+    : running ? tr('desktop_review_running')
+    : agent.report_delivery === 'pending' ? tr('chat_agent_report_pending')
+    : agent.status === 'completed' ? tr('desktop_review_completed')
+    : agentStatusText(agent.status);
+  const clickable = agent && onOpenAgent;
+  return <div className="transcript-agents" style={{ color: failed ? t.danger : t.text3,
+    '--agent-ink-focus': t.text, '--review-hover': t.surfaceHover } as CSSProperties}>
+    <button type="button" className="transcript-agent-row transcript-review" disabled={!clickable}
+      data-agent-running={running || undefined} data-agent-id={agent?.agent_id}
+      aria-current={clickable && activeAgentId === agent.agent_id ? true : undefined}
+      title={clickable ? tr('desktop_ui_agent_open_details') : undefined}
+      onClick={() => agent && onOpenAgent?.(agent.agent_id)}>
+      <span className="transcript-agent-icon"><Icon name={failed ? 'shieldAlert' : agent?.status === 'completed' ? 'check' : 'search'} size={15} /></span>
+      <span role="status">{label}</span>
+      {clickable && <Icon name="chevron" size={12} style={{ transform: 'rotate(-90deg)' }} />}
+    </button>
+  </div>;
 }
 
 const EMPTY_AGENTS: readonly SessionAgentSummaryDto[] = [];

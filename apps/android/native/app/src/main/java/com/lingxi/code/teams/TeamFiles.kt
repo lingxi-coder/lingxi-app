@@ -205,6 +205,7 @@ internal data class TeamThumbnailKey(val attachmentId: String, val sha256: Strin
 internal class TeamThumbnailCache<T : Any>(private val byteLimit: Int = 16 * 1024 * 1024) {
     private data class Entry<T>(val picture: T, val bytes: Int)
 
+    val budget = TeamPreviewBudget()
     private val entries = LinkedHashMap<TeamThumbnailKey, Entry<T>>()
     private var usedBytes = 0
 
@@ -500,7 +501,7 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
                         .testTag("teams.message.file.${file.attachmentId}"),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (file.isImage) InlinePicture(file, model, pictures)
+                    if (file.isImage) InlinePicture(file, model, pictures, conversation)
                     Row(
                         // At least 48 dp high at every font scale (U6).
                         Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp),
@@ -541,21 +542,30 @@ internal fun TeamMessageFiles(message: TeamMessage, own: Boolean, workspace: Tea
 
 /** A picture of a message in the stream, small. It is read through the service when the message comes into view. */
 @Composable
-private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel, pictures: TeamThumbnailCache<ImageBitmap>) {
+private fun InlinePicture(file: TeamMessageAttachment, model: TeamMessagingModel, pictures: TeamThumbnailCache<ImageBitmap>, conversation: String) {
     val key = TeamThumbnailKey(file.attachmentId, file.sha256)
     var picture by remember(pictures, key) { mutableStateOf(pictures.peek(key)) }
     var failed by remember(pictures, key) { mutableStateOf(false) }
-    LaunchedEffect(model, pictures, key) {
+    LaunchedEffect(model, pictures, key, conversation) {
         pictures.reuse(key)?.let { picture = it }
         if (picture != null) return@LaunchedEffect
         try {
-            val bytes = model.download(file)
-            val small = withContext(Dispatchers.Default) { TeamPictures.small(bytes, 720) }
-            if (small == null) failed = true
-            else {
-                val decoded = small.asImageBitmap()
-                pictures.store(key, decoded, small.allocationByteCount)
-                picture = decoded
+            val selection = model.previewSelection(conversation)
+            pictures.budget.withPreview(file.byteLength) {
+                model.checkPreviewSelection(selection)
+                pictures.reuse(key)?.let {
+                    picture = it
+                    return@withPreview
+                }
+                val bytes = model.download(file, selection)
+                val small = withContext(Dispatchers.Default) { TeamPictures.small(bytes, 720) }
+                model.checkPreviewSelection(selection)
+                if (small == null) failed = true
+                else {
+                    val decoded = small.asImageBitmap()
+                    pictures.store(key, decoded, small.allocationByteCount)
+                    picture = decoded
+                }
             }
         } catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }

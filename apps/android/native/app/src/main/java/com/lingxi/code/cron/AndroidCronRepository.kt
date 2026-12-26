@@ -121,7 +121,7 @@ class AndroidCronRepository private constructor(
         }
     }
 
-    internal suspend fun refreshNow(lastReconciledAtMs: Long? = null) {
+    internal suspend fun refreshNow(lastReconciledAtMs: Long? = null): AndroidCronRepositoryState =
         refreshMutex.withLock {
             _state.value = _state.value.copy(loading = true, errorMessage = null)
             val next = runCronCatching {
@@ -129,7 +129,10 @@ class AndroidCronRepository private constructor(
                 // even when the original project or its current task is unavailable.
                 postPendingNotifications()
                 val scopes = scopeScanner.scan()
-                val scopedTasks = loadScopedTasks(scopes)
+                val scan = scanCronScopes(scopes) { scope ->
+                    gateway.list(scope).map { task -> ScopedCronTask(scope, task) }
+                }
+                val scopedTasks = scan.rows
                 historyStore.records().filterNot { it.status.isTerminal }.forEach { record ->
                     scopedTasks.firstOrNull { it.scope.scopeId == record.scopeId && it.task.id == record.taskId }?.let {
                         recoverNativeTerminal(record, it.task)
@@ -152,6 +155,7 @@ class AndroidCronRepository private constructor(
                 AndroidCronRepositoryState(
                     loading = false,
                     scopes = scopes,
+                    incompleteScopes = scan.failed,
                     activeScopeId = GLOBAL_CRON_SCOPE_ID,
                     tasks = scopedTasks.map { scoped ->
                         val supported = scoped.task.mobileSupported
@@ -199,8 +203,8 @@ class AndroidCronRepository private constructor(
                 )
             }
             _state.value = next
+            next
         }
-    }
 
     internal fun recoverNativeTerminal(record: CronRunRecord, task: com.lingxi.code.bindings.runtime.CronTaskDto): Boolean {
         val automation = CronAutomation.from(task)
@@ -322,7 +326,6 @@ class AndroidCronRepository private constructor(
                 ) ?: throw IllegalStateException(
                     com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.cron_task_already_running),
                 )
-                CronWorkScheduler.enqueueExecutionChain(appContext, listOf(record))
                 CronCoordinator(appContext, this@AndroidCronRepository).reconcile("run-now")
                 record
             }
@@ -345,29 +348,14 @@ class AndroidCronRepository private constructor(
         }
     }
 
-    internal suspend fun loadScopedTasks(
-        scopes: List<CronScope> = scopeScanner.scan(),
-    ): List<ScopedCronTask> = withContext(Dispatchers.IO) {
-        scopes.flatMap { scope ->
-            runCatching { gateway.list(scope) }
-                .getOrDefault(emptyList())
-                .map { task -> ScopedCronTask(scope, task) }
-        }
-    }
-
-    internal suspend fun loadDueOccurrences(nowMs: Long): List<ScopedCronOccurrence> =
+    internal suspend fun loadDueOccurrences(nowMs: Long): CronScopeScan<ScopedCronOccurrence> =
         withContext(Dispatchers.IO) {
-            scopeScanner.scan().flatMap { scope ->
-                val tasks = runCatching { gateway.list(scope) }
-                    .getOrDefault(emptyList())
-                    .associateBy { it.id }
-                runCatching { gateway.dueOccurrences(scope, nowMs) }
-                    .getOrDefault(emptyList())
-                    .mapNotNull { (taskId, scheduledAtMs) ->
-                        tasks[taskId]
-                            ?.takeIf { it.mobileSupported && it.isActive() }
-                            ?.let { ScopedCronOccurrence(scope, it, scheduledAtMs) }
-                    }
+            scanCronScopes(scopeScanner.scan()) { scope ->
+                val tasks = gateway.list(scope).associateBy { it.id }
+                gateway.dueOccurrences(scope, nowMs).mapNotNull { (taskId, scheduledAtMs) ->
+                    tasks[taskId]?.takeIf { it.mobileSupported && it.isActive() }
+                        ?.let { ScopedCronOccurrence(scope, it, scheduledAtMs) }
+                }
             }
         }
 
@@ -422,4 +410,24 @@ internal inline fun <T> runCronCatching(block: () -> T): Result<T> = try {
     throw cancel
 } catch (error: Throwable) {
     Result.failure(error)
+}
+
+internal data class CronScopeScan<T>(val rows: List<T>, val failed: Set<String>)
+
+internal suspend fun <T> scanCronScopes(
+    scopes: List<CronScope>,
+    load: suspend (CronScope) -> List<T>,
+): CronScopeScan<T> {
+    val rows = mutableListOf<T>()
+    val failed = mutableSetOf<String>()
+    for (scope in scopes) {
+        try {
+            rows += load(scope)
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            failed += scope.scopeId
+        }
+    }
+    return CronScopeScan(rows, failed)
 }

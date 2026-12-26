@@ -239,7 +239,7 @@ export interface MemberExecutionPayloads {
   finalizeUpload: { uploadId: string };
   /** Take a file out of an unsent message. */
   cancelUpload: { uploadId: string };
-  readAttachmentParts: { attachmentId: string; index: number; metadataOnly?: true };
+  readAttachmentParts: { attachmentId: string; index: number; metadataOnly?: true; previewOnly?: true };
   /** The sender takes a file back out of a sent message. */
   retryReplyVoice: { taskId: string; changeId: string };
   revokeAttachment: { channelGeneration?: number; attachmentId: string; changeId: string };
@@ -251,7 +251,8 @@ export interface MemberExecutionPayloads {
   getTask: { taskId: string };
   listTasks: { conversationId?: string; after?: string };
   /** The auto-reply log of one Bot, read by its maintainer: newest verdict first, optionally of one Chat; `cursor` is the `nextCursor` of the page before, `limit` at most 50. Anyone else is refused (`MAINTAINER_REQUIRED`). */
-  listTriage: { sharedBotId: string; conversationId?: string; cursor?: string; limit?: number };
+  listTriage: { sharedBotId: string; conversationId?: string; cursor?: string; limit?: number; taskIds?: never }
+    | { sharedBotId: string; conversationId: string; taskIds: string[]; cursor?: never; limit?: never };
   /** The replies of one Bot that wait for you, optionally of one Chat: the drafts themselves, which only the Bot's maintainer is shown (`MAINTAINER_REQUIRED` for anyone else). */
   listHeldReplies: { sharedBotIds: string[]; conversationId?: string };
   /** The maintainer lets a held reply go: as it is, or with `text` as they changed it to (trimmed, at most 8 KiB). The service posts it, so it works while the Bot's Desktop is off; a reply that is no longer held is refused (`REPLY_APPROVED`, `REPLY_REJECTED`, `REPLY_EXPIRED`, `REPLY_SUPERSEDED`). */

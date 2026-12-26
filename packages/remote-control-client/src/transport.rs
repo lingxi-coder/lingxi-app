@@ -13,7 +13,7 @@ use crate::version::FRAGMENT_MAX_BYTES;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkEvent {
     /// The peer's next fragment, in order.
-    Fragment(Vec<u8>),
+    Fragment(bytes::Bytes),
     /// The link ended, whoever ended it; `reason` is a short machine-readable code.
     /// Always the last event.
     Closed(String),

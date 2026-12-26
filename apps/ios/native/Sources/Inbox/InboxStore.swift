@@ -72,7 +72,7 @@ final class InboxStore {
     @ObservationIgnored private var files = InboxFiles(uid: nil)
     @ObservationIgnored private let drafts = InboxDrafts()
     @ObservationIgnored private var state = InboxAccountState()
-    @ObservationIgnored private var pendingByKey: [String: [InboxOperation]] = [:]
+    @ObservationIgnored private var pendingByKey: [String: ArraySlice<InboxOperation>] = [:]
     private(set) var storageAvailable = false
     @ObservationIgnored private var remote: [InboxRow] = []
     @ObservationIgnored private var cached: [InboxRow] = []
@@ -199,7 +199,7 @@ final class InboxStore {
         switch loaded {
         case let .success(value):
             state = value
-            pendingByKey = Dictionary(grouping: value.queue, by: \.key)
+            pendingByKey = Dictionary(grouping: value.queue, by: \.key).mapValues { $0[...] }
             storageAvailable = true
         case .failure: issue = .storage
         }
@@ -1447,9 +1447,33 @@ final class InboxStore {
     private func commit(_ candidate: InboxAccountState) -> Bool {
         guard storageAvailable else { issue = .storage; return false }
         do {
-            try files.save(candidate)
+            try files.save(candidate, replacing: state)
+            let next = candidate.queue
+            if next.rebuilt {
+                pendingByKey = Dictionary(grouping: next, by: \.key).mapValues { $0[...] }
+            } else {
+                for position in next.changed.sorted() {
+                    let previous = state.queue.indices.contains(position) ? state.queue[position] : nil
+                    let replacement = next.indices.contains(position) ? next[position] : nil
+                    if let previous, let index = pendingByKey[previous.key]?.firstIndex(where: { $0.id == previous.id }) {
+                        if let replacement { pendingByKey[previous.key]?[index] = replacement }
+                        else {
+                            if index == pendingByKey[previous.key]?.startIndex { pendingByKey[previous.key]?.removeFirst() }
+                            else { pendingByKey[previous.key]?.remove(at: index) }
+                            if let remaining = pendingByKey[previous.key] {
+                                if remaining.isEmpty { pendingByKey[previous.key] = nil }
+                                else if remaining.startIndex > 64, remaining.startIndex >= remaining.count {
+                                    pendingByKey[previous.key] = Array(remaining)[...]
+                                }
+                            }
+                        }
+                    } else if let replacement {
+                        pendingByKey[replacement.key, default: []].append(replacement)
+                    }
+                }
+            }
             state = candidate
-            pendingByKey = Dictionary(grouping: candidate.queue, by: \.key)
+            state.queue.markPersisted()
             return true
         } catch { issue = .storage; return false }
     }
@@ -1585,7 +1609,8 @@ final class InboxStore {
             }
             guard epoch == life else { return }
             var candidate = state
-            candidate.queue.removeAll { $0.id == operation.id }
+            guard candidate.queue.first?.id == operation.id else { continue }
+            candidate.queue.acknowledgeFirst()
             if let accountPreferences {
                 candidate.peerReceipts = accountPreferences.dmReceipts
                 candidate.peerReceiptsRevision = accountPreferences.dmReceiptsRevision

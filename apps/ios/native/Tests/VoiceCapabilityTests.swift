@@ -21,6 +21,54 @@ final class VoiceCapabilityTests: XCTestCase {
         super.tearDown()
     }
 
+    func testConcurrentDownloadsObserveProgressWithoutRetainingSettings() async throws {
+        var pending: [String: CheckedContinuation<Void, Never>] = [:]
+        let store = VoiceModelStore(downloadOverride: { entry in
+            await withCheckedContinuation { pending[entry.id] = $0 }
+        })
+        guard let speech = GeneratedVoiceModelCatalog.all.first(where: {
+            $0.kind == .tts && !$0.voices.isEmpty && !store.state(for: $0.id).isReady
+        }), let recognition = GeneratedVoiceModelCatalog.all.first(where: {
+            $0.kind == .stt && !store.state(for: $0.id).isReady
+        }) else { throw XCTSkip("Needs two uninstalled models") }
+        defer {
+            store.cancel(speech.id)
+            store.cancel(recognition.id)
+            pending.values.forEach { $0.resume() }
+        }
+        let ready = expectation(description: "Only the successful download changes availability")
+        ready.assertForOverFulfill = true
+        let observer = NotificationCenter.default.addObserver(
+            forName: VoiceModelStore.didChangeNotification, object: nil, queue: .main
+        ) { notification in
+            if notification.object as? VoiceModelStore === store { ready.fulfill() }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        var settings: VoiceCapabilityModel? = VoiceCapabilityModel(defaults: defaults, modelStore: store)
+        weak var released = settings
+        settings?.setLanguage(try XCTUnwrap(speech.languages.first))
+        settings?.installOfflineModel(speech.id)
+        settings?.installOfflineModel(recognition.id)
+        XCTAssertEqual(settings?.modelStates[speech.id], .queued)
+        XCTAssertEqual(settings?.modelStates[recognition.id], .queued)
+        for _ in 0..<200 where pending.count != 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(pending.count, 2)
+        try XCTUnwrap(pending.removeValue(forKey: speech.id)).resume()
+        await fulfillment(of: [ready], timeout: 2)
+        XCTAssertEqual(settings?.modelStates[speech.id], .ready)
+        XCTAssertTrue(settings?.voices.contains { $0.id.hasPrefix("offline:\(speech.id):") } == true)
+        settings = nil
+        XCTAssertNil(released, "Outstanding downloads must not retain the settings model")
+        let reopened = VoiceCapabilityModel(defaults: defaults, modelStore: store)
+        XCTAssertEqual(reopened.modelStates[recognition.id], .queued)
+        reopened.cancelOfflineModel(recognition.id)
+        XCTAssertEqual(reopened.modelStates[recognition.id], .notInstalled)
+        try XCTUnwrap(pending.removeValue(forKey: recognition.id)).resume()
+        await Task.yield()
+        XCTAssertEqual(reopened.modelStates[recognition.id], .notInstalled)
+    }
+
     func testRouteAvailabilityUsesLocalizedLabels() {
         let model = VoiceCapabilityModel(defaults: defaults)
         XCTAssertEqual(model.availabilityLabel("offlineModelNotInstalled"), String(localized: "audio_model_not_installed"))

@@ -760,6 +760,8 @@
     <string name="project_loading_message">Loading projects…</string>
     <string name="project_page_crons">Scheduled tasks in this project</string>
     <string name="project_page_manage">Manage</string>
+    <string name="project_incomplete_reimport">Import did not finish after access was renewed. Reimport from the original folder before exporting.</string>
+    <string name="project_wrong_directory">Could not verify the original project folder. Select it again or import a different folder as a new project.</string>
     <string name="project_reauthorizing_message">Reauthorizing and importing…</string>
     <string name="project_reimporting_message">Re-importing from external directory…</string>
     <string name="project_relative_time_just_now">Just now</string>
@@ -2832,6 +2834,15 @@
     <string name="provider_account_remote_oauth_hint">Add or reconnect OAuth accounts on the host that runs requests.</string>
     <string name="provider_accounts_read_failed">Unable to read account status. Refresh or reconnect to the Host.</string>
     <string name="provider_account_last_selected">Used for the most recent call</string>
+    <string name="provider_account_usage_hours">%1$s h</string>
+    <string name="provider_account_usage_week">Weekly</string>
+    <string name="provider_account_usage_used">%1$s used</string>
+    <string name="provider_account_usage_reset">Resets %1$s</string>
+    <string name="provider_account_usage_unavailable">Limits unavailable</string>
+    <string name="provider_account_auth_invalid">Authentication expired or invalid</string>
+    <string name="provider_account_key_invalid">Invalid or expired API key</string>
+    <string name="provider_account_inactive">Inactive</string>
+    <string name="provider_account_move_first">Move to top</string>
     <string name="provider_account_ready">Ready</string>
     <string name="provider_accounts_host_hint">Manage accounts, authentication and priority on the host running your requests.</string>
     <string name="slash_result_temporary">Temporary result · Not saved to messages</string>
@@ -3198,6 +3209,8 @@
     <string name="teams_doc_too_long">This document is too long to save. Shorten it and try again.</string>
     <string name="teams_doc_conflict_fmt">This document was changed while you were editing (now revision %1$d). Your text has not been saved. Compare it with the newer version below, then save or discard your changes.</string>
     <string name="teams_doc_newer">Newer version</string>
+    <string name="teams_draft_read_failed">Could not read the draft on this device.</string>
+    <string name="teams_draft_write_failed">Draft changes have not been saved on this device.</string>
     <string name="teams_doc_unsaved">You have unsaved changes.</string>
     <string name="teams_doc_keep_editing">Keep editing</string>
     <string name="teams_doc_discard">Discard changes</string>

@@ -199,7 +199,7 @@ enum TeamsStreamLogic {
     // MARK: calendar arithmetic (days since 1970-01-01 in the viewer's zone; Howard Hinnant's civil algorithms)
 
     /// The local calendar day of an instant as a day number.
-    private static func localDay(_ ms: Int64, _ zone: TimeZone) -> Int {
+    static func localDay(_ ms: Int64, _ zone: TimeZone) -> Int {
         let offsetMs = Int64(zone.secondsFromGMT(for: Date(timeIntervalSince1970: Double(ms) / 1000))) * 1000
         let local = ms + offsetMs
         let quotient = local / 86_400_000

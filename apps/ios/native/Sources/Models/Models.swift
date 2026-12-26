@@ -652,23 +652,39 @@ enum RelativeTime {
     /// `rfc3339` → a short relative label. Unparseable input returns the raw
     /// string (trimmed) so the row degrades gracefully rather than going blank.
     static func format(_ rfc3339: String, now: Date = Date(), locale: Locale = .autoupdatingCurrent) -> String {
-        let date = parse(rfc3339)
-        guard let date else {
-            return rfc3339.isEmpty ? "—" : rfc3339
-        }
-        let secs = now.timeIntervalSince(date)
-        if secs < 60 { return String(localized: "project_relative_time_just_now") }
-        if secs < 7 * 86_400 {
+        Batch(now: now, locale: locale).label(for: parse(rfc3339), fallback: rfc3339)
+    }
+
+    /// One clock and locale per session list. No dated labels outlive a batch.
+    final class Batch {
+        private let now: Date
+        private let locale: Locale
+        private lazy var relative: RelativeDateTimeFormatter = {
             let formatter = RelativeDateTimeFormatter()
             formatter.locale = locale
             formatter.dateTimeStyle = .named
             formatter.unitsStyle = .full
-            return formatter.localizedString(for: date, relativeTo: now)
+            return formatter
+        }()
+        private lazy var calendarDate: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.locale = locale
+            formatter.setLocalizedDateFormatFromTemplate("MMMd")
+            return formatter
+        }()
+
+        init(now: Date = Date(), locale: Locale) {
+            self.now = now
+            self.locale = locale
         }
-        let fmt = DateFormatter()
-        fmt.locale = locale
-        fmt.setLocalizedDateFormatFromTemplate("MMMd")
-        return fmt.string(from: date)
+
+        func label(for date: Date?, fallback: String) -> String {
+            guard let date else { return fallback.isEmpty ? "—" : fallback }
+            let seconds = now.timeIntervalSince(date)
+            if seconds < 60 { return String(localized: "project_relative_time_just_now") }
+            if seconds < 7 * 86_400 { return relative.localizedString(for: date, relativeTo: now) }
+            return calendarDate.string(from: date)
+        }
     }
 
     static func parse(_ rfc3339: String) -> Date? {

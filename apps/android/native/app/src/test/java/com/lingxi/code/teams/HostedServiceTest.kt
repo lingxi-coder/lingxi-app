@@ -64,7 +64,14 @@ class HostedServiceTest {
         log.apply(page(listOf(3L to "m1"), listOf(message("m1", 1, 3, "Where to next?"))), uid, sharedBotId).let { (next, again) -> log = next; assertFalse(again) }
         assertEquals(3, log.after); assertEquals(listOf("Where to next?", "Lisbon"), log.messages.map { it.text })
         // Nothing new: the cursor stays and nothing more is asked for, whatever the page says.
-        assertFalse(log.apply(page(emptyList(), emptyList(), more = true), uid, sharedBotId).second)
+        val empty = page(emptyList(), emptyList(), more = true)
+        val (idle, again) = log.apply(empty, uid, sharedBotId)
+        assertFalse(again)
+        assertTrue(idle === log)
+        val advanced = log.apply(empty.put("conversation", JSONObject().put("lastSeq", 88)), uid, sharedBotId).first
+        assertEquals(88L, advanced.lastSeq)
+        assertTrue(advanced.messages === log.messages)
+        assertThrows(org.json.JSONException::class.java) { log.apply(empty.apply { remove("hasMore") }, uid, sharedBotId) }
         val broken = listOf(
             page(listOf(5L to "m3"), listOf(message("m3", 3, 5, "skipped"))) to "CHANGE_GAP",
             page(listOf(4L to "m3"), emptyList()) to "CHANGE_GAP",
@@ -220,11 +227,30 @@ class HostedServiceTest {
         }
     }
 
+    @Test fun warmSessionCombinesChecksAndCanStillPollOldServers() = runBlocking {
+        Fake().use { f ->
+            f.model.accountChanged()
+            f.model.lookup("https://lingxios.net/services/$serviceId")
+            f.model.enter()
+            assertTrue(f.model.send("Where to?"))
+            f.sent.clear()
+            f.refresh()
+            assertEquals(listOf("cancelTask", "syncServiceSession"), f.sent.map { it.second.getString("action") })
+            f.legacy = true
+            f.refresh()
+            f.sent.clear()
+            f.refresh()
+            assertEquals(listOf("cancelTask", "sync", "listTasks", "getService"), f.sent.map { it.second.getString("action") })
+            assertEquals("Where to?", f.model.state.value.messages.single().text)
+        }
+    }
+
     // A service as the API keeps it, for one caller.
     private inner class Fake(entered: Boolean = false) : AutoCloseable {
         var account: String? = uid
         var refuse: String? = null
         var withdrawn = false
+        var legacy = false
         private var inService = entered
         val sent = mutableListOf<Pair<String, JSONObject>>()
         val sessions = mutableListOf<Pair<String, String>>()
@@ -279,12 +305,15 @@ class HostedServiceTest {
                         .put("lastChangeSeq", all.lastOrNull()?.getLong("changeSeq") ?: 0)
                         .put("next", if (older.size > page.size) page.first().getLong("seq") else JSONObject.NULL)
                 }
-                "sync" -> {
+                "sync", "syncServiceSession" -> {
+                    if (action == "syncServiceSession" && legacy) throw TeamMessageFailure("SERVICE_SCOPE_UNSUPPORTED")
                     val list = messages[body.getString("conversationId")].orEmpty(); val after = body.getLong("after")
                     val fresh = list.filter { it.getLong("changeSeq") > after }
-                    JSONObject().put("changes", JSONArray().also { a -> fresh.forEach { a.put(JSONObject().put("seq", it.getLong("changeSeq")).put("messageId", it.getString("id"))) } })
+                    val sync = JSONObject().put("changes", JSONArray().also { a -> fresh.forEach { a.put(JSONObject().put("seq", it.getLong("changeSeq")).put("messageId", it.getString("id"))) } })
                         .put("messages", JSONArray().also { a -> fresh.forEach(a::put) }).put("hasMore", false)
                         .put("conversation", JSONObject().put("lastSeq", list.lastOrNull()?.getLong("seq") ?: 0))
+                    if (action == "sync") sync else JSONObject().put("sync", sync).put("service", view(true))
+                        .put("tasks", JSONArray(tasks.filter { it.getString("conversationId") == body.getString("conversationId") }))
                 }
                 "createConversation" -> { sessions += p.getString("conversationId") to p.getString("title"); messages[p.getString("conversationId")] = mutableListOf(); JSONObject() }
                 "listTasks" -> JSONObject().put("tasks", JSONArray().also { a -> tasks.filter { it.getString("conversationId") == p.getString("conversationId") }.forEach(a::put) })

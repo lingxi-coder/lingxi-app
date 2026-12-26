@@ -84,4 +84,35 @@ class CameraResultOwnershipTest {
         h.controller.onResult(nextHost.owner, CameraResultCoordinator.ResultKind.Media) { CapturedImage(byteArrayOf(2), 22, 10) }
         assertEquals(22, next.await().width)
     }
+
+    @Test fun pendingBackgroundDecodeIsCancelledWhenTheLaunchOwnerDetaches() = runBlocking {
+        val h = Harness()
+        val host = Host()
+        h.controller.attach(host.value())
+        val previous = async(start = CoroutineStart.UNDISPATCHED) { runCatching { h.controller.pickFromLibrary() } }
+        h.step()
+        val decoding = kotlinx.coroutines.CompletableDeferred<Thread>()
+        val callbackThread = Thread.currentThread()
+        h.controller.onResult(host.owner, CameraResultCoordinator.ResultKind.Media) {
+            decoding.complete(Thread.currentThread())
+            kotlinx.coroutines.awaitCancellation()
+        }
+        assertNotSame(callbackThread, decoding.await())
+        h.controller.detach(host.owner)
+        assertEquals(CameraFailure.Cancelled, (previous.await().exceptionOrNull() as CameraException).failure)
+    }
+
+    @Test fun unknownLengthInputEncodedOutputAndPixelCountHaveLimits() = runBlocking {
+        val bytes = ByteArray(128) { it.toByte() }
+        val buffer = CameraBuffer(128)
+        buffer.readFrom(bytes.inputStream())
+        assertArrayEquals(bytes, buffer.toByteArray())
+        assertTrue(runCatching { buffer.write(0) }.isFailure)
+        buffer.reset()
+        assertTrue(runCatching { buffer.readFrom(ByteArray(129).inputStream()) }.isFailure)
+        checkCameraDimensions(4_000, 3_000, false)
+        checkCameraDimensions(8_000, 6_000, true)
+        assertTrue(runCatching { checkCameraDimensions(8_000, 6_000, false) }.isFailure)
+        assertTrue(runCatching { checkCameraDimensions(Int.MAX_VALUE, Int.MAX_VALUE, true) }.isFailure)
+    }
 }

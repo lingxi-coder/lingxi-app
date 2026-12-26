@@ -61,6 +61,35 @@ class AgentRunToolRetentionTest {
         agentRun = run,
     )
 
+    @Test
+    fun indexedUpdatesKeepPreviousSnapshotsAndFirstOccurrence() {
+        val ids = (1..2048).shuffled(kotlin.random.Random(42))
+        val initial = ids.fold(AgentRunState(turnId = 1)) { run, id -> run.reduceTool(started(id)) }
+        val completed = ids.reversed().fold(initial) { run, id -> run.reduceTool(finished(id)) }
+        assertTrue(initial.tools.all { it.status == AgentToolStatus.Running })
+        assertEquals(ids.map { "t$it" }, completed.tools.map { it.id })
+        assertTrue(completed.tools.all { it.status == AgentToolStatus.Completed })
+        assertEquals(completed.tools.toList(), completed.tools)
+        assertEquals(completed.tools.toList().hashCode(), completed.tools.hashCode())
+        val duplicate = initial.tools.first()
+        val restored = initial.copy(tools = listOf(duplicate, duplicate)).reduceTool(finished(ids.first()))
+        assertEquals(listOf(AgentToolStatus.Completed, AgentToolStatus.Running), restored.tools.map { it.status })
+    }
+
+    @Test
+    fun shellBackedCallsKeepTheirTerminalCardAfterLateUpdates() {
+        val run = runOf(100).reduceTool(finished(1).copy(tool = "Shell", elapsedMs = 123L))
+        val shell = ShellToolCardState("s", "t1", "pwd", status = ShellToolStatus.Completed)
+        val settled = chatState(run).copy(shellTools = listOf(shell)).settleTurn(
+            run = run.finish(AgentRunOutcome.Completed),
+            settling = Message(role = Role.Ai, text = "done"),
+        )
+        val absorbed = settled.messages.single().blocks.filterIsInstance<MessageContent.Tool>()
+        assertEquals((2..100).map { "t$it" }, absorbed.map { it.call.id })
+        assertEquals(run.tools.first(), settled.run?.tools?.single())
+        assertEquals(123L, settled.run?.tools?.single()?.elapsedMs)
+    }
+
     // --- D1: the cap must never delete transcript content ------------------
 
     @Test

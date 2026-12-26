@@ -2,7 +2,7 @@ import { originOf, permitsNavigation, permittedCdpMethod, keyDescription } from 
 import { browserIdentity } from './browserIdentity.js';
 import { pageAction } from './pageActions.js';
 import { computerAction } from './computer.js';
-import { diagnosticAction, diagnosticEvent } from './diagnostics.js';
+import { clearDiagnostics, diagnosticAction, diagnosticEvent, directCommand } from './diagnostics.js';
 
 const PROTOCOL = 'lingxi-browser/1';
 const HOST = 'com.lingxi.browser';
@@ -68,24 +68,58 @@ async function createTab(state,sessionId,check) {
   check();
   const tab = await chrome.tabs.create({ url:'about:blank',active:false });
   if (!Number.isSafeInteger(tab.id)) throw new Error('The browser did not create a tab');
+  let groupId = chrome.tabGroups.TAB_GROUP_ID_NONE;
+  let touched = false;
+  const activated = info => { if (info.tabId === tab.id) touched = true; };
+  function checkBlank(current) {
+    const moved = current.groupId !== groupId || current.windowId !== tab.windowId;
+    const navigating = (current.url && current.url !== 'about:blank') || (current.pendingUrl && current.pendingUrl !== 'about:blank');
+    if (touched || moved || navigating || current.active || current.pinned) {
+      // Never reclaim or clean up a tab once the user has taken it over.
+      touched = true;
+      throw new Error(moved ? 'Tab is no longer in the session group' : 'The new tab is no longer empty or is in use');
+    }
+  }
+  // Chrome can return an empty URL until the first about:blank commits.
+  // Publishing the ID early makes a following createIfEmpty miss this tab.
+  let remaining = 100;
+  async function waitForBlank(checkLive) {
+    for (;;) {
+      const current = await chrome.tabs.get(tab.id);
+      checkBlank(current);
+      checkLive?.();
+      if (current.url === 'about:blank' && !current.pendingUrl) return current;
+      if (remaining-- <= 0) throw new Error('The browser did not finish opening the empty tab');
+      await new Promise(resolve => setTimeout(resolve,50));
+      checkLive?.();
+    }
+  }
+  chrome.tabs.onActivated.addListener(activated);
   try {
     check();
-    const groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
+    checkBlank(tab);
+    checkBlank(await chrome.tabs.get(tab.id));
+    check();
+    groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
     check();
     await chrome.tabGroups.update(groupId,{ title:`LingXi · ${sessionId.slice(0,8)}`,color:'blue' });
+    check();
+    const committed = await waitForBlank(check);
     check();
     state.groupId = groupId;
     state.tabs.add(tab.id);
     state.activeTab = tab.id;
     tabSessions.set(tab.id,sessionId);
-    return tab;
+    return committed;
   } catch (error) {
-    // A late creation can race cancellation. Clean up only an untouched blank.
-    const current = await chrome.tabs.get(tab.id).catch(() => undefined);
-    if (current?.url === 'about:blank' && !current.pendingUrl && !current.active && !current.pinned) {
+    // Cancellation can race the initial commit. Share the original wait
+    // budget and recheck ownership before closing an untouched blank.
+    if (!touched && await waitForBlank().catch(() => undefined)) {
       await chrome.tabs.remove(tab.id).catch(() => undefined);
     }
     throw error;
+  } finally {
+    chrome.tabs.onActivated.removeListener(activated);
   }
 }
 function forgetTab(tabId) {
@@ -253,7 +287,14 @@ async function execute(message) {
       ? await createTab(state,input.sessionId,check) : await ownedTab(state,input.tabId);
     check(); await ensureAttached(tab.id,check); check();
     await ownedTab(state,tab.id); check();
-    state.tabData.delete(tab.id);
+    const previous = state.tabData.get(tab.id);
+    if (previous) {
+      const closing = clearDiagnostics(previous);
+      // Keep the attachment identity for direct CDP subscriptions across navigation.
+      for (const key of Object.keys(previous)) delete previous[key];
+      await closing;
+      check();
+    }
     let destination = input.expectedOrigin;
     let historyUrl;
     if (history) {
@@ -288,6 +329,7 @@ async function execute(message) {
   const tabData = state.tabData.get(tab.id);
   delete tabData.previewPoint;
   const sendCommand = (method,params) => {
+    if (state.tabData.get(tab.id) !== tabData || !attached.has(tab.id)) throw new Error('The browser target was detached');
     if (method === 'Input.dispatchMouseEvent') tabData.previewPoint = { x:params.x,y:params.y };
     check();
     return chrome.debugger.sendCommand({ tabId:tab.id },method,params);
@@ -333,7 +375,7 @@ async function execute(message) {
     result = { data:await evaluate(tab.id,expression) };
   } else if (input.action === 'cdp') {
     if (!state.policy.fullCdp || !permittedCdpMethod(input.method)) throw new Error('This CDP method is unavailable or would escape the authorized target');
-    result = await chrome.debugger.sendCommand({ tabId:tab.id },input.method,input.params ?? {});
+    result = await directCommand(tabData,sendCommand,input.method,input.params ?? {});
   } else throw new Error('Unknown browser action');
   check(); await verifyTarget(state,tab.id,input.expectedOrigin); check(); return result;
 }

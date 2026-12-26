@@ -73,3 +73,20 @@ test('cancelled turns retain confirmed edits but exclude interrupted calls', () 
   assert.equal(metas(state)[0]?.files?.length, 1);
   assert.equal(metas(state)[0]?.files?.[0]?.diffs.length, 1);
 });
+
+test('many edits of a file preserve order, counts, and isolated snapshots', () => {
+  const events: ClientEvent[] = [], ids: string[] = [];
+  const payload = diff();
+  for (let i = 0; i < 200; i++) {
+    const id = 'call-' + i;
+    ids.push(id);
+    events.push(start(id), result(id, payload));
+  }
+  const file = metas(reduceEvents(emptyConversation(), [...events, end()]))[0]!.files![0]!;
+  payload.rows[0]!.segments[0]!.text = 'late';
+  assert.deepEqual(file.toolIds, ids);
+  assert.equal(file.additions, 400);
+  assert.equal(file.removals, 200);
+  assert.equal(file.diffs.length, 200);
+  assert.equal(file.diffs[199]!.rows[0]!.segments[0]!.text, 'updated');
+});

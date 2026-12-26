@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { fixtureAccountSnapshot } from './fixtures/provider-accounts-mock.js';
+import { identityOf } from '../src/shared/sessionModelAccount.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -13,12 +15,14 @@ import type { ProviderAccountLaunch } from '../src/main/provider-accounts.js';
 const defaultRef = { projectPath: '/workspace', sessionId: '11111111-2222-4333-8444-555555555555' };
 function runtime(store: SettingsStore, ref = defaultRef, resolveProviderAccounts?: () => Promise<ProviderAccountLaunch | undefined>, isBot = false) {
   const commands: ClientCommand[] = [];
+  const audioChecks: ClientCommand[] = [];
   const observed: string[] = [];
   const client = Object.assign(new EventEmitter(), { cancel: () => undefined,
     getWorkspaceState: async () => ({ cwd: ref.projectPath, additional_directories: [] as string[] }),
     sendCommand: (command: ClientCommand) => {
     // Audio context refreshes are independent of model persistence.
-    if (command.type !== 'get_audio_session_context') commands.push(command);
+    if (command.type === 'get_audio_session_context') audioChecks.push(command);
+    else commands.push(command);
   } });
   const preference = modelPreferenceHooks(store, () => isBot);
   const instance = new SessionRuntime({
@@ -26,15 +30,119 @@ function runtime(store: SettingsStore, ref = defaultRef, resolveProviderAccounts
     expectedSessionMode: 'code',
     launchConfig: () => ({ workspace: '/workspace', trusted: true, model: store.getPublic().model }),
     onModelSelected: (model, source) => preference.onModelSelected(ref, model, source),
+    sessionAccounts: preference.sessionAccounts,
     getSavedModel: () => preference.getSavedModel(ref),
     onModelChanged: model => observed.push(model),
     resolveProviderAccounts,
   });
   Object.assign(instance, { client, activeWorkspace: '/workspace', activeWorkspaceTrusted: true });
   (instance as any).wireClient(client, 0);
-  return { instance, client, commands, observed };
+  return { instance, client, commands, observed, audioChecks };
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('session account changes await the engine, survive resume, and leave other chats and defaults alone', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-session-account-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(dir);
+  store.setLastModel('gemini/other');
+  const api = 'openai/gpt-6.1-sol', sub = 'openai-chatgpt/gpt-6.1-sol';
+  const snapshot = fixtureAccountSnapshot(['openai', 'openai-chatgpt', 'openai-chatgpt', 'gemini'], [api, sub, 'gemini/pro']);
+  const [key, personal, work, gemini] = snapshot.accounts.map(identityOf);
+  snapshot.modelAvailability![1].eligibleAccountIds.push(work.accountId);
+  const launch = async () => ({ providerAccounts: snapshot, providerAccountCredentials: {} });
+  const request = { model: sub, storeScope: snapshot.storeScope, configRevision: 1, order: [work, personal], pinned: work };
+  const connect = (preferences: SettingsStore) => {
+    const session = runtime(preferences, defaultRef, launch);
+    Object.assign(session.instance, { state: { status: 'connected' }, selectedModelReference: sub });
+    return session;
+  };
+  const session = connect(store);
+  const ack = (s: typeof session, action: string, error?: string) => {
+    const command = s.commands.at(-1);
+    assert.ok(command?.type === 'provider_accounts' && command.action === action, action);
+    s.client.emit('event', { type: 'provider_accounts_updated', operation_id: command.operation_id, snapshot_json: '{}', error });
+    return JSON.parse(command.request_json).selection;
+  };
+  const originalCheck = session.instance.audioSessionSignal;
+  const priorCount = session.audioChecks.length;
+  const switching = session.instance.changeSessionAccount(request, () => {});
+  assert.equal(originalCheck.aborted, true, 'switching cancels outstanding voice preflight');
+  await tick();
+  await assert.rejects(session.instance.changeSessionAccount(request, () => {}));
+  ack(session, 'inject_credentials');
+  await tick();
+  assert.equal(store.getSessionAccount(defaultRef), undefined);
+  assert.deepEqual(ack(session, 'set_session_account').pinned, work);
+  await switching;
+  assert.equal(session.audioChecks.length, priorCount + 1, 'same model account change refreshes voice identity');
+  assert.equal(session.instance.audioSessionSignal.aborted, false);
+  assert.deepEqual(store.getSessionAccount(defaultRef)?.pinned, work);
+  assert.equal(store.getPublic().model, 'gemini/other');
+  assert.equal(store.getSessionAccount({ ...defaultRef, sessionId: '22222222-3333-4444-8555-666666666666' }), undefined);
+
+  const loaded = new SettingsStore(dir);
+  const resumed = connect(loaded);
+  const hydration = resumed.instance.refreshProviderAccounts();
+  await tick();
+  ack(resumed, 'inject_credentials');
+  await tick();
+  assert.deepEqual(ack(resumed, 'set_session_account').pinned, work);
+  await hydration;
+  const paid = resumed.instance.changeSessionAccount({ ...request, pinned: key, confirmMetered: true }, () => {});
+  await tick();
+  ack(resumed, 'inject_credentials');
+  await tick();
+  const selection = ack(resumed, 'set_session_account');
+  assert.deepEqual(selection.pinned, key);
+  assert.deepEqual(selection.order, []);
+  await tick();
+  assert.deepEqual(resumed.commands.at(-1), { type: 'set_model', model: api });
+  assert.deepEqual(loaded.getSessionAccount(defaultRef)?.pinned, work);
+  resumed.client.emit('event', { type: 'model_changed', model: api });
+  await paid;
+  assert.deepEqual(loaded.getSessionAccount(defaultRef)?.pinned, key);
+  assert.equal(loaded.getPublic().model, 'gemini/other');
+  assert.equal(loaded.getSessionModel(defaultRef), api);
+  await tick();
+  ack(resumed, 'inject_credentials');
+  await tick();
+  const failed = assert.rejects(resumed.instance.changeSessionAccount({ ...request, model: api, pinned: null }, () => {}));
+  await tick();
+  ack(resumed, 'inject_credentials');
+  await tick();
+  ack(resumed, 'set_session_account', 'stale');
+  await tick();
+  assert.deepEqual(ack(resumed, 'set_session_account').pinned, key, 'restore the last confirmed account');
+  await failed;
+  assert.deepEqual(loaded.getSessionAccount(defaultRef)?.pinned, key);
+  loaded.setSessionModel(defaultRef, 'openai/another');
+  assert.deepEqual(loaded.getSessionAccount(defaultRef)?.pinned, key);
+  assert.equal(loaded.getPublic().model, 'gemini/other');
+  loaded.setSessionModel(defaultRef, sub);
+  assert.equal(loaded.getSessionAccount(defaultRef), undefined);
+
+  const cross = connect(loaded);
+  const changing = cross.instance.changeSessionAccount({ ...request, pinned: gemini,
+    targetModel: 'gemini/pro', confirmMetered: true }, () => {});
+  await tick();
+  ack(cross, 'inject_credentials');
+  await tick();
+  const target = ack(cross, 'set_session_account');
+  assert.equal(target.executionBindingId, 'gemini');
+  assert.deepEqual(target.pinned, gemini);
+  await tick();
+  assert.deepEqual(cross.commands.at(-1), { type: 'set_model', model: 'gemini/pro' });
+  cross.client.emit('event', { type: 'model_changed', model: 'gemini/pro' });
+  await changing;
+  await tick();
+  ack(cross, 'inject_credentials');
+  await tick();
+  assert.deepEqual(new SettingsStore(dir).getSessionAccount(defaultRef)?.pinned, gemini);
+  assert.equal(loaded.getSessionModel(defaultRef), 'gemini/pro');
+  assert.equal(loaded.getPublic().model, 'gemini/other');
+});
+
 function modelPreferenceCommands(commands: ClientCommand[]): ClientCommand[] {
   // model_changed now refreshes the session's audio context as a separate
   // runtime concern; these tests assert model preference effects only.

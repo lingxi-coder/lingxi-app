@@ -1,6 +1,6 @@
 import { useI18n } from '../../../i18n/useI18n';
 import { tr } from '../../../i18n/locale';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SkillAdminCommandDto, SkillDto } from '@lingxi/bridge-client';
 import { publicExtensionNavigationId, publicExtensionText, publicSkillRecommendations } from '../../../../shared/publicExtensionDirectory';
 import { isPublicExtensionInstalled } from '../../../../shared/publicMarketplace';
@@ -150,6 +150,36 @@ function defaultCreateScope(editingLayer: EditableLayer): 'user' | 'project' {
   return editingLayer === 'project' ? 'project' : 'user';
 }
 
+const InstalledSkills = memo(function InstalledSkills({ entries, select }: {
+  entries: SkillCatalogItem[]; select(id: string): void;
+}) {
+  useI18n();
+  return <>{entries.map(entry => (
+    <button className="extension-hub-row extension-hub-row-open" type="button" key={entry.id}
+      onClick={() => select(entry.id)}>
+      <ExtensionIcon kind="skill" />
+      <span className="extension-hub-row-copy">
+        <span className="extension-hub-row-title">{entry.name}</span>
+        {entry.parseError
+          ? <span className="skill-row-error"><ExtensionGlyph name="circleAlert" size={15} />{tr('desktop_extension_parse_error')}</span>
+          : <span className="extension-hub-row-description">{entry.description || entry.whenToUse || tr('desktop_extension_skill_fallback')}</span>}
+      </span>
+      <span className="skill-origin">
+        {skillSourceLabel(entry.source)}{!entry.writable && <> · {tr('chat_agent_read_only')}</>}
+      </span>
+      <ExtensionGlyph name="chevronR" size={16} />
+    </button>
+  ))}</>;
+});
+
+function SkillBody({ source, initial, change }: { source: SkillDocumentEnvelope; initial: string; change(value: string): void }) {
+  const t = useT();
+  const [text, setText] = useState(initial);
+  return <textarea value={text} rows={16} readOnly={!source.writable}
+    aria-label={tr('desktop_extension_markdown_named', source.name)} style={textareaStyle(t, 16)}
+    onChange={event => { setText(event.target.value); change(event.target.value); }} />;
+}
+
 export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onClose, onRegisterNavigationRequest, onRegisterCloseRequest, linkRequest }: PageContentProps) {
   const t = useT();
   const { locale } = useI18n();
@@ -166,7 +196,9 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
   const creatingSkill = useRef(false);
   const [search, setSearch] = useState('');
   const [catalogTab, setCatalogTab] = useExtensionCatalogView(extensionScopes, catalog.entries?.length ? 'personal' : 'public');
-  const [draftContent, setDraftContent] = useState('');
+  const draftContent = useRef('');
+  const [editBase, setEditBase] = useState<SkillDocumentEnvelope | null>(null);
+  const [editorReset, setEditorReset] = useState(0);
   const [draftCreateName, setDraftCreateName] = useState('');
   const [draftCreateScope, setDraftCreateScope] = useState<'user' | 'project'>(defaultCreateScope(editingLayer));
   const [draftCreateContent, setDraftCreateContent] = useState('---\ndescription: \n---\n');
@@ -205,19 +237,21 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
   const activeSkills = catalog.entries ?? [];
   const trashedSkills = catalog.trash ?? [];
   const visibleQuery = search.trim().toLowerCase();
-  const inScope = (entry: SkillCatalogItem) => editingLayer === 'project' ? entry.source === 'project' : entry.source !== 'project';
-  const scopedSkills = activeSkills.filter(inScope);
-  const scopedTrash = trashedSkills.filter(inScope);
-  const sources = [...new Set(scopedSkills.map(entry => entry.source))];
+  const { scopedSkills, scopedTrash, sources } = useMemo(() => {
+    const inScope = (entry: SkillCatalogItem) => editingLayer === 'project' ? entry.source === 'project' : entry.source !== 'project';
+    const scopedSkills = activeSkills.filter(inScope);
+    return { scopedSkills, scopedTrash: trashedSkills.filter(inScope), sources: [...new Set(scopedSkills.map(entry => entry.source))] };
+  }, [catalog, editingLayer]);
   const activeSource = sources.length > 1 && sources.includes(sourceFilter) ? sourceFilter : '';
-  const filteredSkills = scopedSkills.filter(entry =>
+  const filteredSkills = useMemo(() => scopedSkills.filter(entry =>
     (!activeSource || entry.source === activeSource) && (!visibleQuery || [
       entry.name, entry.description, entry.whenToUse, entry.directory, entry.source, skillSourceLabel(entry.source),
-    ].join(' ').toLowerCase().includes(visibleQuery)));
-  const displayedSkills = showAllInstalled || visibleQuery ? filteredSkills : filteredSkills.slice(0, SKILL_PREVIEW_SIZE);
-  const filteredTrash = visibleQuery
+    ].join(' ').toLowerCase().includes(visibleQuery))), [activeSource, visibleQuery, scopedSkills, locale]);
+  const displayedSkills = useMemo(() => showAllInstalled || visibleQuery ? filteredSkills : filteredSkills.slice(0, SKILL_PREVIEW_SIZE),
+    [showAllInstalled, visibleQuery, filteredSkills]);
+  const filteredTrash = useMemo(() => visibleQuery
     ? scopedTrash.filter((entry) => `${entry.name} ${entry.directory}`.toLowerCase().includes(visibleQuery))
-    : scopedTrash;
+    : scopedTrash, [visibleQuery, scopedTrash]);
 
   useEffect(() => {
     if (selection.kind === 'create' || selection.kind === 'list' || selection.kind === 'recommendation') return;
@@ -281,7 +315,7 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
 
   useEffect(() => {
     if (!selectedDocument) return;
-    setDraftContent(selectedDocument.markdown);
+    setEditBase(base => base?.id === selectedDocument.id && draftContent.current !== selectedDocument.markdown ? base : null);
     setMoveScope(selectedDocument.source === 'project' ? 'user' : 'project');
     setMoveName(selectedDocument.name);
   }, [selectedDocument]);
@@ -293,8 +327,10 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
     setPurgeConfirmId(null);
   }, [editingLayer, selectedTrash]);
 
+  // A background reload must not silently rebase unsaved edits onto a newer revision.
+  const editing = editBase && editBase.id === selectedDocument?.id ? editBase : null;
   const skillDirty = selectedDocument
-    ? draftContent !== selectedDocument.markdown
+    ? editing !== null
       || moveName !== selectedDocument.name
       || moveScope !== (selectedDocument.source === 'project' ? 'user' : 'project')
     : false;
@@ -322,11 +358,15 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
     setSelection(next);
   };
 
+  const selectionRequest = useRef(requestSelection);
+  useLayoutEffect(() => { selectionRequest.current = requestSelection; });
+  const selectSkill = useCallback((id: string) => selectionRequest.current({ kind: 'skill', id }), []);
   const dialogRef = useExtensionHubDialogFocus(selection.kind !== 'list' && selection.kind !== 'recommendation', () => requestSelection({ kind: 'list' }));
 
   const discardDrafts = () => {
     if (selectedDocument) {
-      setDraftContent(selectedDocument.markdown);
+      setEditBase(null);
+      setEditorReset(value => value + 1);
       const resetDocument = selectedDocument;
       setMoveScope(resetDocument.source === 'project' ? 'user' : 'project');
       setMoveName(resetDocument.name);
@@ -376,7 +416,7 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
   };
 
   const handleSaveSkill = () => {
-    if (!selectedDocument) return;
+    if (!selectedDocument || !editing) return;
     const scope = sourceScope(selectedDocument.source);
     if (!scope) return;
     setPageError(null);
@@ -385,8 +425,8 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
       operation_id: nextConfigurationOperationId(),
       target: selectedDocument.id,
       scope,
-      revision: selectedDocument.revision,
-      payload_json: JSON.stringify({ name: selectedDocument.name, markdown: draftContent }),
+      revision: editing.revision,
+      payload_json: JSON.stringify({ name: editing.name, markdown: draftContent.current }),
     }).catch((cause: unknown) => setPageError(cause instanceof Error ? cause.message : tr('desktop_extension_skill_save_failed')));
   };
 
@@ -556,14 +596,12 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
                 {selectedDocument.parseError && <div role="alert" style={noteStyle(t, 'danger')}>{selectedDocument.parseError}</div>}
                 {selectedDocument.readonlyReason && <div style={noteStyle(t, 'warn')}>{selectedDocument.readonlyReason}</div>}
                 <Field t={t} label="SKILL.md">
-                  <textarea
-                    value={draftContent}
-                    onChange={(event) => setDraftContent(event.target.value)}
-                    rows={16}
-                    readOnly={!selectedDocument.writable}
-                    aria-label={tr('desktop_extension_markdown_named', selectedDocument.name)}
-                    style={textareaStyle(t, 16)}
-                  />
+                  <SkillBody key={JSON.stringify([selectedDocument.id, editing?.revision ?? selectedDocument.revision, editorReset])}
+                    source={selectedDocument} initial={editing ? draftContent.current : selectedDocument.markdown} change={text => {
+                      draftContent.current = text;
+                      if (text === selectedDocument.markdown) setEditBase(null);
+                      else if (!editing) setEditBase(selectedDocument);
+                    }} />
                 </Field>
                 <div style={detailGridStyle()}>
                   <Field t={t} label={tr('desktop_extension_move_to')}>
@@ -577,7 +615,7 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
                   </Field>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                  <button type="button" onClick={handleSaveSkill} disabled={!selectedDocument.writable || draftContent === selectedDocument.markdown} style={ghostButtonStyle(t, !selectedDocument.writable || draftContent === selectedDocument.markdown)}>
+                  <button type="button" onClick={handleSaveSkill} disabled={!selectedDocument.writable || !editing} style={ghostButtonStyle(t, !selectedDocument.writable || !editing)}>
                     {tr('settings_save')}
                   </button>
                   <button type="button" onClick={discardDrafts} disabled={!selectedDocument.writable || !detailDirty} style={ghostButtonStyle(t, !selectedDocument.writable || !detailDirty, true)}>
@@ -704,22 +742,7 @@ export function Skills({ bridge, extensionScopes, editingLayer, onNavigate, onCl
           {tr('apps_installed')} <span className="extension-collection-count">{filteredSkills.length}</span>
         </h2>
         {displayedSkills.length ? <div className="extension-hub-list skills-list">
-          {displayedSkills.map(entry => (
-            <button className="extension-hub-row extension-hub-row-open" type="button" key={entry.id}
-              onClick={() => requestSelection({ kind: 'skill', id: entry.id })}>
-              <ExtensionIcon kind="skill" />
-              <span className="extension-hub-row-copy">
-                <span className="extension-hub-row-title">{entry.name}</span>
-                {entry.parseError
-                  ? <span className="skill-row-error"><ExtensionGlyph name="circleAlert" size={15} />{tr('desktop_extension_parse_error')}</span>
-                  : <span className="extension-hub-row-description">{entry.description || entry.whenToUse || tr('desktop_extension_skill_fallback')}</span>}
-              </span>
-              <span className="skill-origin">
-                {skillSourceLabel(entry.source)}{!entry.writable && <> · {tr('chat_agent_read_only')}</>}
-              </span>
-              <ExtensionGlyph name="chevronR" size={16} />
-            </button>
-          ))}
+          <InstalledSkills entries={displayedSkills} select={selectSkill} />
           {filteredSkills.length > SKILL_PREVIEW_SIZE && !visibleQuery && (
             <button type="button" className="extension-see-more" aria-expanded={showAllInstalled} onClick={() => setShowAllInstalled(!showAllInstalled)}>
               {showAllInstalled ? tr('chat_tool_show_less') : tr('desktop_extension_more_skills', filteredSkills.length - SKILL_PREVIEW_SIZE)}

@@ -99,6 +99,7 @@ data class AndroidCronRepositoryState(
     val workManagerStateCounts: Map<String, Int> = emptyMap(),
     val lastReconciledAtMs: Long? = null,
     val errorMessage: String? = null,
+    val incompleteScopes: Set<String> = emptySet(),
 )
 
 internal data class ScopedCronTask(

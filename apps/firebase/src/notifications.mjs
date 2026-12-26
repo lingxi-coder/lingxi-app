@@ -148,15 +148,14 @@ export function invitationNotice(account, offerId, offer, now) {
 }
 
 async function expirePage(db, query, deadline, apply, limit) {
-  const page = await query.orderBy(deadline).limit(limit).get();
-  const oldestAt = page.empty ? null : millis(page.docs[0].data()[deadline]);
-  const processed = page.empty ? 0 : await runNotificationTransaction(db, async tx => {
-    const docs = await tx.getAll(...page.docs.map(doc => doc.ref));
+  const candidates = query.orderBy(deadline).limit(limit).select('notificationVersion', 'key', 'seenAt', 'result', deadline);
+  return runNotificationTransaction(db, async tx => {
+    const page = await tx.get(candidates);
+    const oldestAt = page.empty ? null : millis(page.docs[0].data()[deadline]);
     let processed = 0;
-    for (const doc of docs) if (apply(tx, doc)) processed++;
-    return processed;
+    for (const doc of page.docs) if (apply(tx, doc)) processed++;
+    return { scanned: page.size, processed, oldestAt };
   });
-  return { scanned: page.size, processed, oldestAt };
 }
 
 export function notificationExpiry(db, now, limit = 200) {

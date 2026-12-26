@@ -42,6 +42,7 @@ final class DesktopSettingsRepository {
     private(set) var filesJSON = "[]"
     private(set) var doctor: DoctorReportDto?
     private(set) var catalogs: [String: String] = [:]
+    private(set) var pluginCatalog = PluginCatalog()
     private(set) var documents: [String: String] = [:]
     private(set) var skillCatalog: SkillAdminCatalog?
     private(set) var skillDocument: SkillAdminDocument?
@@ -76,6 +77,7 @@ final class DesktopSettingsRepository {
         statusMessage = nil
         errorMessage = nil
         catalogs = [:]
+        pluginCatalog = PluginCatalog()
         documents = [:]
         skillCatalog = nil
         skillDocument = nil
@@ -280,6 +282,7 @@ final class DesktopSettingsRepository {
             skillCatalog = SkillAdminCatalog.parse(json)
         case let .pluginCatalog(json):
             readRequests.remove("plugin")
+            pluginCatalog = PluginCatalog.parse(json)
             catalogs["plugin"] = json
             catalogArrivals["plugin", default: 0] += 1
         case let .mcpConfigurationSnapshot(json): readRequests.remove("mcp"); catalogs["mcp"] = json

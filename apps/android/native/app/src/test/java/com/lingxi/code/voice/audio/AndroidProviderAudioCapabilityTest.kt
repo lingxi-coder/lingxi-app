@@ -5,6 +5,44 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AndroidProviderAudioCapabilityTest {
+    @Test fun sessionPreviewUsesOnlyNativeHomeAndLeavesDispatchRequestUntouched() {
+        val request = """{"previewAccountHome":"/not-trusted","kind":"speech"}"""
+        val preview = JSONObject(sessionPreviewRequest(request, "/native/config"))
+        assertEquals("/native/config", preview.getString("previewAccountHome"))
+        assertEquals("speech", preview.getString("kind"))
+        assertEquals("/not-trusted", JSONObject(request).getString("previewAccountHome"))
+    }
+
+    @Test fun blockedAccountKeepsCatalogAndAllowsHealthySiblingAfterSwitch() {
+        val fixture = JSONObject("""{"supported":true,"readiness":"ready","profileId":"account.A","providerId":"provider",
+            "accountIssue":"quota_exhausted","modelId":"m","models":[{"id":"m","voices":[{"id":"v"}]}]}""")
+        val blocked = parseProviderAudioCapability(fixture)
+        assertEquals("ready", blocked.readiness)
+        assertEquals(AudioAccountIssue.Quota, blocked.accountIssue)
+        assertEquals("v", blocked.voices.single().selection.id)
+        assertEquals(false, blocked.readyForAutomatic)
+        fixture.remove("accountIssue")
+        val healthy = parseProviderAudioCapability(fixture.put("profileId", "account.B"))
+        assertEquals(true, healthy.readyForAutomatic)
+        assertEquals("account.B", healthy.voices.single().selection.profileId)
+    }
+
+    @Test fun structuredErrorsOnlyReportQuotaForTheSelectedAccountOrUnanimousCandidates() {
+        val error = JSONObject("""{"kind":"all_accounts_unavailable","accounts":[{"accountId":"A","reasonCode":"quota_exhausted"},
+            {"accountId":"B","reasonCode":"rate_limited"}]}""")
+        assertEquals(AudioAccountIssue.Quota, AudioAccountIssue.fromError(error, "A"))
+        assertEquals(AudioAccountIssue.RateLimited, AudioAccountIssue.fromError(error, "B"))
+        assertEquals(AudioAccountIssue.Unavailable, AudioAccountIssue.fromError(error))
+        error.getJSONArray("accounts").getJSONObject(1).put("reasonCode", "quota_exhausted")
+        assertEquals(AudioAccountIssue.Quota, AudioAccountIssue.fromError(error))
+        for ((code, expected) in listOf("quota_exhausted" to AudioAccountIssue.Quota, "rate_limited" to AudioAccountIssue.RateLimited,
+            "needs_auth" to AudioAccountIssue.Authentication)) {
+            val failure = JSONObject().put("kind", "provider_error").put("reasonCode",code).put("message","HTTP 429 secret-token")
+            val errorMessage = runCatching { JSONObject().put("error",failure).throwIfError() }.exceptionOrNull()?.message
+            assertEquals(expected.message, errorMessage)
+        }
+    }
+
     @Test fun canonicalVoiceObjectsRetainExactProfileAndNullableModelScope() {
         val capability = parseProviderAudioCapability(JSONObject("""{
             "supported":true,"readiness":"ready","profileId":"actual-profile","providerId":"provider",

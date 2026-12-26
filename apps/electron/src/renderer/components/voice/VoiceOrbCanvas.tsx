@@ -64,6 +64,8 @@ export function VoiceOrbCanvas({ phase, size = 124 }: { phase: VoiceFlowPhase; s
     const center = cssSize / 2;
     const coreRadius = cssSize * 0.24;
     let frame = 0;
+    let idleTimer: number | undefined;
+    const idle = phase === 'checking' || phase === 'requestingPermission' || phase === 'paused' || phase === 'configurationRequired' || phase === 'failed';
 
     const draw = (timestamp: number) => {
       const time = reducedMotion ? 0.45 : timestamp / 1000;
@@ -112,7 +114,7 @@ export function VoiceOrbCanvas({ phase, size = 124 }: { phase: VoiceFlowPhase; s
       context.fill();
       context.globalAlpha = 1;
 
-      if (phase === 'thinking' || phase === 'requestingPermission') {
+      if (phase === 'thinking' || phase === 'checking' || phase === 'requestingPermission') {
         context.strokeStyle = '#ffffff';
         context.lineWidth = 2;
         context.globalAlpha = 0.75;
@@ -147,11 +149,14 @@ export function VoiceOrbCanvas({ phase, size = 124 }: { phase: VoiceFlowPhase; s
         context.stroke();
       }
 
-      frame = reducedMotion ? 0 : window.requestAnimationFrame(draw);
+      if (reducedMotion) return;
+      if (idle) idleTimer = window.setTimeout(() => { frame = window.requestAnimationFrame(draw); }, 100);
+      else frame = window.requestAnimationFrame(draw);
     };
 
     draw(0);
     return () => {
+      window.clearTimeout(idleTimer);
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, [phase, reducedMotion, size, t.accent, t.danger, t.text3, t.windowBg]);

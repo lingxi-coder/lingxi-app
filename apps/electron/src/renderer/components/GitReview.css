@@ -234,3 +234,7 @@
     outline-offset: -2px;
   }
 }
+.git-diff-window { position:relative; overflow-anchor:none; }
+.git-diff-window>.git-hunk { position:absolute; left:0; right:0; }
+.git-diff-window>.git-hunk>header { box-sizing:border-box; }
+.git-diff-window .git-split-row>.git-diff-line { overflow-y:hidden; scrollbar-width:none; }

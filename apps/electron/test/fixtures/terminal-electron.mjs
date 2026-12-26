@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow } from 'electron';
 import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -89,7 +90,7 @@ async function main() {
     await delay(80);
     result.migrationPreservesShell = (await state()).selected === remaining && (await state()).open && await run('document.activeElement.id === "composer"');
     trace(`result: ${JSON.stringify(result)}`);
-    console.log(JSON.stringify(result));
+    return result;
   } finally { trace('destroying window'); window.destroy(); }
 }
-main().then(() => app.quit()).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+void runSettingsFixture(app, main);

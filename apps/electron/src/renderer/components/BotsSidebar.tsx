@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from 'react-dom';
 import type { SessionRowDto } from '@lingxi/bridge-client';
 import type { BotUi } from '../../shared/bots';
-import { tr } from '../i18n/locale';
+import { currentLocale, tr } from '../i18n/locale';
 import { chatGroups, folderBaseName, folderTitle, ownFolderTitle, workspaceIdAtPath, type ChatGroup } from '../bridge/botFolders';
 import { botActivity, botRuntimes, pendingBotPath, startBotChat, type BotActivity } from '../bridge/botSession';
 import { recentBots, type BotSessionsController, type BotSessionsEntry } from '../bridge/botSessionsStore';
@@ -93,7 +93,11 @@ function chatsOf({ bot, entry, query, all, matches, visibleChat, visiblePath }: 
   const pending = read !== undefined && visibleChat !== undefined && !visibleChat.startsWith('pending-new:') && !read.some((row) => row.uuid === visibleChat);
   const chats: Chat[] = [
     ...(pending ? [{ uuid: visibleChat, title: tr('bots_new_chat'), modified_rfc3339: '', message_count: 0, workspaceId: workspaceIdAtPath(bot, visiblePath) }] : []),
-    ...(read ?? []).map((row) => ({ ...row, title: row.title.trim() })),
+    ...(read ?? []).map(row => {
+      const chat = { ...row };
+      chat.title = chat.title.trim();
+      return chat;
+    }),
   ];
   const searched = query === '' ? chats : matches(bot.name) ? chats : chats.filter((chat) => matches(titleOf(chat)));
   const { groups: all_, headed } = chatGroups(bot, searched);
@@ -138,7 +142,7 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
   const runtimes = botRuntimes(bridge.bootstrap?.runtimes ?? [], bridge.sessionRuntimeStatus);
   const runtimeKey = runtimes.map((runtime) => `${runtime.sessionId}\t${runtime.botId}\t${runtime.turnActive ? 1 : 0}`).join('\n');
   const ordered = useMemo(() => recentBots(state.bots, entries), [state.bots, entries]);
-  const matches = (value: string) => value.toLocaleLowerCase().includes(query);
+  const matches = useCallback((value: string) => value.toLocaleLowerCase().includes(query), [query]);
   const shownKey = ordered.filter((bot) => expanded.has(bot.botId)).map((bot) => bot.botId).join('\0');
 
   // The chat on screen is a Bot's: its Bot is open, as the chat's project is in the project list.
@@ -184,18 +188,27 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
 
   const loading = state.availability === undefined || (state.loading && state.bots.length === 0);
   const empty = !loading && state.error === undefined && state.bots.length === 0;
-  const visible = query === ''
-    ? ordered
-    : ordered.filter((bot) => matches(bot.name) || (expanded.has(bot.botId) && (entries[bot.botId]?.sessions ?? []).some((session) => matches(titleOf(session)))));
-
-  // The chat of a Bot that the chat view shows, if it shows one.
-  const visibleChatOf = (botId: string) => chatVisible && activeBotId === botId ? activeSession?.sessionId : undefined;
-  const visiblePathOf = (botId: string) => chatVisible && activeBotId === botId ? activeSession?.projectPath : undefined;
-  const chatsOfBot = (bot: BotUi) => chatsOf({ bot, entry: entries[bot.botId], query, all: showAll.has(bot.botId), matches, visibleChat: visibleChatOf(bot.botId), visiblePath: visiblePathOf(bot.botId) });
-  // The rows, in the order they are drawn, are one list for the arrow keys; Tab reaches one of them: the row that last had
-  // the focus, else the chat on screen, else the first.
-  const rows = visible.flatMap((bot) => [botRowKey(bot.botId), ...(expanded.has(bot.botId) ? chatRowsOf(bot.botId, chatsOfBot(bot)) : [])]);
-  const shownRow = activeBotId !== undefined && visibleChatOf(activeBotId) !== undefined ? chatRowKey(activeBotId, visibleChatOf(activeBotId)!) : undefined;
+  const locale = currentLocale();
+  const visibleChat = chatVisible ? activeSession?.sessionId : undefined;
+  const visiblePath = chatVisible ? activeSession?.projectPath : undefined;
+  // Keyboard navigation and rendering share the same groups, including placeholder rows.
+  const { visible, rows, groupsByBot } = useMemo(() => {
+    const visible = query === '' ? ordered : ordered.filter(bot => matches(bot.name) ||
+      (expanded.has(bot.botId) && (entries[bot.botId]?.sessions ?? []).some(session => matches(titleOf(session)))));
+    const rows: string[] = [];
+    const groupsByBot = new Map<string, ReturnType<typeof chatsOf>>();
+    for (const bot of visible) {
+      rows.push(botRowKey(bot.botId));
+      if (!expanded.has(bot.botId)) continue;
+      const projection = chatsOf({ bot, entry: entries[bot.botId], query, all: showAll.has(bot.botId), matches,
+        visibleChat: activeBotId === bot.botId ? visibleChat : undefined,
+        visiblePath: activeBotId === bot.botId ? visiblePath : undefined });
+      groupsByBot.set(bot.botId, projection);
+      for (const key of chatRowsOf(bot.botId, projection)) rows.push(key);
+    }
+    return { visible, rows, groupsByBot };
+  }, [ordered, entries, expanded, showAll, query, matches, activeBotId, visibleChat, visiblePath, locale]);
+  const shownRow = activeBotId !== undefined && visibleChat !== undefined ? chatRowKey(activeBotId, visibleChat) : undefined;
   const tabStop = focusedRow !== undefined && rows.includes(focusedRow) ? focusedRow : shownRow !== undefined && rows.includes(shownRow) ? shownRow : rows[0];
   const noteFocus = (event: FocusEvent<HTMLElement>) => {
     const row = event.target as HTMLElement;
@@ -317,8 +330,9 @@ export function BotsSidebar({ bots, sessions, bridge, query, chatVisible, onOpen
                     query={query}
                     all={showAll.has(bot.botId)}
                     matches={matches}
-                    visibleChat={visibleChatOf(bot.botId)}
-                    visiblePath={visiblePathOf(bot.botId)}
+                    projection={groupsByBot.get(bot.botId)}
+                    visibleChat={activeBotId === bot.botId ? visibleChat : undefined}
+                    visiblePath={activeBotId === bot.botId ? visiblePath : undefined}
                     tabStop={tabStop}
                     opening={opening}
                     busy={busy}
@@ -372,7 +386,8 @@ function ActivityDot({ activity }: { activity: BotActivity }) {
  * works in folders of the owner's has them under a heading for each folder, with a button that starts a chat there; the
  * chats of a folder the Bot no longer has are kept at the end, to be read about and not opened.
  */
-export function BotChatList({ bot, entry, query, all, matches, visibleChat, visiblePath, tabStop, opening, busy = false, bridge, onOpen, onNewChat, onMenu, onToggleAll, onRetry }: {
+export function BotChatList({ bot, entry, query, all, matches, visibleChat, visiblePath, projection, tabStop, opening, busy = false, bridge, onOpen, onNewChat, onMenu, onToggleAll, onRetry }: {
+  projection?: ReturnType<typeof chatsOf>;
   bot: BotUi;
   entry: BotSessionsEntry | undefined;
   query: string;
@@ -396,7 +411,7 @@ export function BotChatList({ bot, entry, query, all, matches, visibleChat, visi
   onRetry(): void;
 }) {
   const read = entry?.sessions;
-  const { chats, groups, headed } = chatsOf({ bot, entry, query, all, matches, visibleChat, visiblePath });
+  const { chats, groups, headed } = projection ?? chatsOf({ bot, entry, query, all, matches, visibleChat, visiblePath });
   const failed = entry?.error;
   const chatRow = (chat: Chat) => {
     const key = `${bot.botId}\0${chat.uuid}`;

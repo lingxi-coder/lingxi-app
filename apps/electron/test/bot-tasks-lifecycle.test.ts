@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { assertPrivateMode } from './private-file-permissions.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { DelegationError, type DelegationErrorCode } from '../src/main/bots/routerTools.js';
+import { TASK_TRANSFER_DIRECTORY } from '../src/main/bots/files.js';
 import { MAX_RESULT_CHARS, TaskStore, type TaskRecord } from '../src/main/bots/tasks.js';
 import { delegation, eventually, FakeSession, setupTasks } from './bot-tasks-helpers.js';
 
@@ -328,6 +329,53 @@ test('a get_task whose caller hangs up stops waiting', async (t) => {
   assert.equal((await s.tasks.getTask(s.caller, s.task.task_id, 100, gone.signal)).status.state, 'working', 'already hung up: answered at once');
 });
 
+test('restart yields while helpers run, limits parallel inboxes and drains each one in order',
+  { skip: process.platform === 'win32' }, async t => {
+  const s = setupTasks(t, ['Alice', 'Bob', 'Cora', 'Dan', 'Eve']);
+  const helper = join(s.root, 'helper.cjs'), log = join(s.root, 'log'), go = join(s.root, 'continue');
+  writeFileSync(helper, `#!${process.execPath}
+const fs = require('node:fs');
+const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+function record(kind) { fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify([kind, request.to, request.transfer]) + '\\n'); }
+record('start');
+const end = Date.now() + 5000;
+function wait() {
+  if (fs.existsSync(${JSON.stringify(go)})) record('done');
+  else if (Date.now() >= end) process.exitCode = 1;
+  else setTimeout(wait, 10);
+}
+wait();
+`, { mode: 0o700 });
+  t.mock.method(s.store, 'nativeFileHelper', () => helper);
+  for (const bot of Object.values(s.bots)) {
+    const dir = join(dirname(s.store.workspaceDir(bot.bot_id)), TASK_TRANSFER_DIRECTORY);
+    mkdirSync(dir, { recursive: true });
+    for (const prefix of ['a', 'b']) writeFileSync(join(dir, bot.bot_id + '.' + prefix.repeat(32)), '');
+  }
+  let ready = false;
+  const loading = s.make().load().then(() => { ready = true; });
+  const lines = () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [];
+  const deadline = Date.now() + 4500;
+  while (lines().length < 4 && Date.now() < deadline) await sleep(15);
+  const before = lines().length, early = ready;
+  writeFileSync(go, '');
+  await loading;
+  assert.equal(early, false);
+  assert.equal(before, 4);
+  assert.deepEqual(s.warnings, []);
+  const active = new Set<string>();
+  assert.equal(lines().length, 20);
+  for (const line of lines()) {
+    const [operation, inbox] = JSON.parse(line);
+    if (operation === 'start') {
+      assert.ok(!active.has(inbox));
+      active.add(inbox);
+      assert.ok(active.size <= 4);
+    } else assert.ok(active.delete(inbox));
+  }
+  assert.equal(active.size, 0);
+});
+
 test('after a restart a task that was under way has failed, and nothing is run again', async (t) => {
   const s = setupTasks(t, ['Alice', 'Bob']);
   const { Alice, Bob } = s.bots as Record<string, (typeof s.bots)[string]>;
@@ -345,7 +393,7 @@ test('after a restart a task that was under way has failed, and nothing is run a
   const opened = s.runtimes.opened.length;
 
   const restarted = s.make();
-  restarted.load();
+  await restarted.load();
   assert.deepEqual(restarted.list().map((task) => [task.task_id, task.state]).sort(), [
     [done.task_id, 'completed'], [canceled.task_id, 'canceled'], [working.task_id, 'failed'], [waiting.task_id, 'failed'],
   ].sort());
@@ -390,7 +438,7 @@ test('a task file that cannot be read is reported and left, and files that are n
   writeFileSync(join(directory, 'Task0000000000000other.json'), JSON.stringify({ ...other, task_id: 'Task000000000000000zzz' }));
   s.warnings.length = 0;
   const restarted = s.make();
-  restarted.load();
+  await restarted.load();
   assert.deepEqual(restarted.list().map((task) => task.task_id), [good.task_id]);
   assert.equal(s.warnings.length, 4, s.warnings.join('\n'));
   assert.ok(s.warnings.every((warning) => warning.startsWith('Bot task not read: ')));
@@ -609,4 +657,23 @@ test('a pre-send failure on a follow-up retains the message for the next confirm
   s.session().last.finish({ status: 'completed', text: 'Done' });
   await s.reached('completed');
   assert.equal(s.record(s.task.task_id).turns, 2);
+});
+
+test('historical task reads yield and merge bounded batches in filename order', async t => {
+  const s = await started(t);
+  s.session().last.finish({ status: 'completed', text: 'done' });
+  await s.reached('completed');
+  const record = s.record(s.task.task_id);
+  const taskStore = new TaskStore(s.store);
+  for (let index = 39; index >= 0; index--) taskStore.save({ ...record, task_id: String(index).padStart(22, '0') });
+  const oversized = join(s.store.tasksDir(s.Bob.bot_id), 'X'.repeat(22) + '.json');
+  writeFileSync(oversized, ''); truncateSync(oversized, 2 * 1024 * 1024 + 1);
+  let yielded = false;
+  setImmediate(() => { yielded = true; });
+  const { tasks, problems } = await taskStore.loadAll();
+  assert.equal(yielded, true);
+  assert.equal(tasks.length, 41);
+  assert.deepEqual(tasks.map(t => t.task_id), tasks.map(t => t.task_id).sort());
+  assert.equal(problems.length, 1);
+  assert.match(problems[0]!, /sensible size/);
 });

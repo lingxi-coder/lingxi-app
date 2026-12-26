@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getFirestore } from 'firebase-admin/firestore';
-import { TeamsStore } from '../src/teams.mjs';
+import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
+import { traceReads } from './transaction-reads.mjs';
 import { SharedBotsStore } from '../src/shared-bots.mjs';
 import { TeamMessagesStore } from '../src/team-messages.mjs';
 import { admissionId } from '../src/team-execution-contract.mjs';
@@ -120,6 +121,29 @@ beforeEach(async () => {
   await execute('createConversation', { conversationId: small, kind: 'group', title: 'Small', participantUids: [asker.uid], sharedBotIds: [botA, botB] }, asker);
 });
 after(async () => { await db?.terminate(); if (app) await deleteApp(app); });
+
+test('scope-only worker checks revalidate the task and source without reading delegate candidates', options, async t => {
+  const { taskId, started } = await runA();
+  const args = { ...bots[botA].host, taskId, permitId: started.permitId, expectedLastChangeSeq: 1 };
+  const handler = createTeamsHandler({ store: teams, verifyToken: async () => owner });
+  const validate = (suffix = '?view=scope', overrides = {}) => handler(new Request('https://test/v1/teams/messages' + suffix, {
+    method: 'POST', headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' },
+    body: JSON.stringify(command('validateTask', { ...args, ...overrides })),
+  }));
+  const reads = traceReads(t, db);
+  const candidates = paths => paths.filter(path => [botB, botC].some(id => path?.endsWith('/sharedBots/' + id)));
+  const full = await (await validate('')).json();
+  assert.deepEqual(offered(full), [botB, botC]);
+  assert.equal(candidates(reads.at(-1)).length, 2);
+  assert.deepEqual(await (await validate()).json(), { scope: full.scope });
+  assert.deepEqual(candidates(reads.at(-1)), []);
+  assert.equal((await validate('?view=scope', { expectedLastChangeSeq: 100 })).status, 409);
+  await taskRef(taskId).update({ cancelRequestedAt: now });
+  assert.equal((await (await validate()).json()).error.code, 'TASK_CANCELLED');
+  await taskRef(taskId).update({ cancelRequestedAt: null });
+  await chatRef(trip).collection('messages').doc(messageId(trip, 1)).update({ recalled: true });
+  assert.equal((await (await validate()).json()).error.code, 'TASK_REVOKED');
+});
 
 test('a wider-audience delegating Bot never receives a protected channel reply', options, async () => {
   const conversationId = 'channel_delegation';

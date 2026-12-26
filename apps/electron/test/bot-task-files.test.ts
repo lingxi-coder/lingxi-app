@@ -180,7 +180,7 @@ test('discard keeps a file the workspace owner independently replaced during com
   assert.equal(readFileSync(join(s.to, 'inbox', TASK, 'a.txt'), 'utf8'), contents);
 });
 
-test('restart reconciles a published batch whose native receipt was lost', (t) => {
+test('restart reconciles a published batch whose native receipt was lost', async (t) => {
   const s = setup(t), binary = resolveServerBin();
   const contents = 'complete bytes';
   s.write(join(s.from, 'a.txt'), contents);
@@ -193,7 +193,9 @@ test('restart reconciles a published batch whose native receipt was lost', (t) =
   const input = { name: 'a.txt', size: contents.length, sha256: sha256(contents), path: `inbox/${TASK}/a.txt` };
   assert.equal(readFileSync(join(s.to, 'inbox', TASK, 'b.txt'), 'utf8'), contents);
   const warnings: unknown[] = [];
-  recoverTaskFileTransfers(s.to, new Map([[TASK, [input]]]), () => binary, error => warnings.push(error));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await recoverTaskFileTransfers(s.to, new Map([[TASK, [input]]]), () => binary, error => warnings.push(error));
+  }
   assert.deepEqual(warnings, []);
   assert.equal(readFileSync(join(s.to, input.path), 'utf8'), contents);
   assert.equal(existsSync(join(s.to, 'inbox', TASK, 'b.txt')), false);

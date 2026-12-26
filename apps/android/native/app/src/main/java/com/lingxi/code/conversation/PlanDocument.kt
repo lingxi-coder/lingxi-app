@@ -62,17 +62,17 @@ internal fun planTextParts(text: String): List<PlanTextPart> {
 }
 
 @Composable
-internal fun PlanAwareText(markdown: String, onOpenLink: (String) -> Unit = {}) {
+internal fun PlanAwareText(markdown: String, onOpenLink: (String) -> Unit = {}, streamId: String? = null) {
     val parts = remember(markdown) { planTextParts(markdown) }
     parts.forEach { part ->
-        if (part.plan) PlanDocumentCard(part.text, part.writing, onOpenLink)
-        else AIText(part.text, onOpenLink = onOpenLink)
+        if (part.plan) PlanDocumentCard(part.text, part.writing, onOpenLink, streamId)
+        else AIText(part.text, onOpenLink = onOpenLink, streamId = streamId)
     }
 }
 
 @Suppress("DEPRECATION")
 @Composable
-internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (String) -> Unit = {}) {
+internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (String) -> Unit = {}, streamId: String? = null) {
     val palette = LingXiTheme.palette
     var open by rememberSaveable { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
@@ -86,7 +86,7 @@ internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (S
         }
         Spacer(Modifier.height(20.dp))
         Box(Modifier.heightIn(max = 224.dp).clip(RoundedCornerShape(2.dp))) {
-            AIText(markdown, onOpenLink = onOpenLink)
+            AIText(markdown, onOpenLink = onOpenLink, streamId = streamId)
             Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(40.dp)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, palette.surface))))
         }
@@ -104,7 +104,7 @@ internal fun PlanDocumentCard(markdown: String, writing: Boolean, onOpenLink: (S
                 }
             }
             SelectionContainer(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                AIText(markdown, Modifier.fillMaxWidth().padding(top = 20.dp), onOpenLink)
+                AIText(markdown, Modifier.fillMaxWidth().padding(top = 20.dp), onOpenLink, streamId = streamId)
             }
         }
     }

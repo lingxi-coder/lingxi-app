@@ -35,6 +35,30 @@ struct ProviderAccount: Codable, Equatable, Identifiable {
     var id: String { accountId }
 }
 
+struct AccountLimitReport: Decodable {
+    struct Window: Decodable {
+        let usedPercent: Double
+        let durationMins: Int?
+        let resetsAt: Double?
+        var valid: Bool {
+            (0...100).contains(usedPercent) && (resetsAt.map { $0 > Date.now.timeIntervalSince1970 * 1000 } ?? true)
+        }
+    }
+    let shortWindow: Window?
+    let week: Window?
+    let status: String?
+    var hours: Window? {
+        guard let shortWindow, let minutes = shortWindow.durationMins, (1..<1440).contains(minutes), shortWindow.valid else { return nil }
+        return shortWindow
+    }
+    var weekly: Window? { week?.valid == true ? week : nil }
+
+    func refreshDelay(now: Double) -> Double {
+        let next = [shortWindow?.resetsAt, week?.resetsAt].compactMap { $0 }.filter { $0 > now }.min()
+        return next.map { min(60, max(1, ($0 - now) / 1000)) } ?? 60
+    }
+}
+
 struct ProviderAccountHealth: Codable, Equatable {
     let accountId: String
     let identityGeneration: UInt64
@@ -42,6 +66,11 @@ struct ProviderAccountHealth: Codable, Equatable {
     let reason: String?
     let cooldownUntilMs: UInt64?
     let healthRevision: UInt64
+
+    var blocksLimits: Bool {
+        status == "disabled" || status == "storage_unavailable" ||
+            ["credential_missing", "credential_commit_pending", "credential_update_pending", "account_inactive", "inactive"].contains(reason ?? "")
+    }
 
     var displayStatus: String {
         switch status {
@@ -51,13 +80,18 @@ struct ProviderAccountHealth: Codable, Equatable {
         case "quota_exhausted": return String(localized: "provider_account_quota")
         case "storage_unavailable": return String(localized: "provider_account_storage_unavailable")
         case "disabled": return String(localized: "provider_account_disabled")
-        default: return status
+        default: return String(localized: "provider_account_status_unverified")
         }
     }
 
     var displayReason: String? {
-        guard let reason, !["credential_missing", "storage_unavailable", "secure_storage_unavailable"].contains(reason) else { return nil }
-        return reason.replacingOccurrences(of: "_", with: " ")
+        switch reason {
+        case "inactive", "account_inactive": return String(localized: "provider_account_inactive")
+        case "rate_limited": return String(localized: "provider_account_rate_limited")
+        case "auth_expired", "token_expired": return String(localized: "provider_account_auth_invalid")
+        case "invalid_api_key": return String(localized: "provider_account_key_invalid")
+        default: return nil
+        }
     }
 }
 
@@ -211,6 +245,7 @@ final class ProviderAccountRepository {
     private(set) var oauthSupported = true
     private var loader: SnapshotLoader?
     private var commandHandler: CommandHandler?
+    private(set) var limitsLoader: ((String, ProviderAccount) async throws -> String)?
     private(set) var deviceFlow: ProviderAccountDeviceFlow?
     private var devicePollTask: Task<Void, Never>?
     private var cancelDeviceGrant: (() -> Void)?
@@ -231,6 +266,7 @@ final class ProviderAccountRepository {
 
     private(set) var generation: UInt64 = 0
     private var readRevision: UInt64 = 0
+    @ObservationIgnored private var catalogRead: (revision: UInt64, task: Task<Bool, Never>)?
     private var lastSelections: [String: (accountID: String, identityGeneration: UInt64)] = [:]
     private var localStoreID: String?
     private var pendingSelectionScope: String?
@@ -239,7 +275,8 @@ final class ProviderAccountRepository {
     var available: Bool { loader != nil && commandHandler != nil }
 
     func configure(load: SnapshotLoader?, command: CommandHandler?, oauthSupported: Bool = true,
-                   localStoreID: String? = nil) {
+                   localStoreID: String? = nil,
+                   limits: ((String, ProviderAccount) async throws -> String)? = nil) {
         cancelDeviceOAuth()
         cancelRecoveryRefresh()
         let sameLocalStore = localStoreID.map { !$0.isEmpty && $0 == self.localStoreID } ?? false
@@ -256,9 +293,12 @@ final class ProviderAccountRepository {
             pendingSelections = []
         }
         generation &+= 1
+        catalogRead?.task.cancel()
+        catalogRead = nil
         readRevision &+= 1
         loader = load
         commandHandler = command
+        limitsLoader = oauthSupported ? limits : nil
         self.oauthSupported = oauthSupported
         self.localStoreID = localStoreID.flatMap { $0.isEmpty ? nil : $0 }
         snapshot = .empty
@@ -384,23 +424,39 @@ final class ProviderAccountRepository {
         }
     }
 
-    func refreshAfterCatalogPublication() {
+    @discardableResult
+    func refreshAfterCatalogPublication() -> Task<Bool, Never> {
         let binding = generation
-        Task { [weak self] in
-            guard let self, self.foreground, self.generation == binding else { return }
-            await self.refresh()
+        // Fence the previous catalog immediately, before the task can yield.
+        readRevision &+= 1
+        let read = readRevision
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            defer { if self.catalogRead?.revision == read { self.catalogRead = nil } }
+            guard self.foreground, self.generation == binding, self.readRevision == read else { return false }
+            return await self.readSnapshot(binding: binding, read: read)
         }
+        catalogRead = (read, task)
+        return task
+    }
+
+    func waitForCatalogRead() async {
+        if let catalogRead, catalogRead.revision == readRevision { _ = await catalogRead.task.value }
     }
 
     @discardableResult
     func refresh() async -> Bool {
-        guard let loader else { return false }
-        let binding = generation
+        if let catalogRead, catalogRead.revision == readRevision { return await catalogRead.task.value }
         readRevision &+= 1
-        let read = readRevision
+        return await readSnapshot(binding: generation, read: readRevision)
+    }
+
+    private func readSnapshot(binding: UInt64, read: UInt64) async -> Bool {
+        guard let loader else { return false }
         do {
-            let result = try Self.decode(try await loader())
+            let json = try await loader()
             guard binding == generation, read == readRevision, !Task.isCancelled else { return false }
+            let result = try Self.decode(json)
             accept(result)
             snapshotReadFailed = false
             errorMessage = nil
@@ -449,6 +505,18 @@ final class ProviderAccountRepository {
             let result = try Self.decode(response)
             readRevision &+= 1
             accept(result)
+            if request.action == "reorder" {
+                // A complete reply needs no second read. Never let a delayed
+                // fallback supersede an intervening edit or manual refresh.
+                let committedRead = readRevision
+                if result.accounts.contains(where: { health(for: $0) == nil }) {
+                    Task {
+                        guard binding == generation, readRevision == committedRead, !busy else { return }
+                        await refresh()
+                    }
+                }
+                return true
+            }
             // Metadata mutation responses may omit derived presence/health.
             // Re-read the Host rather than inferring authentication from add.
             await refresh()

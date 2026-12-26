@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import {
   filterModelGroups,
+  indexModelDetails,
   filterVisibleModelReferences,
   groupModelReferences,
   modelBillingGroups,
@@ -346,4 +347,20 @@ test('OpenAI visibility choices apply to OAuth models in the same logical provid
   assert.deepEqual(filterVisibleModelReferences([reference], [], { openai: { showInModelPicker: false } }, availability), []);
   assert.deepEqual(filterVisibleModelReferences([reference], [], { openai: { visibleModelIds: [] } }, availability), []);
   assert.deepEqual(filterVisibleModelReferences([reference], [], { openai: { visibleModelIds: ['gpt-6.1-sol'] } }, availability), [reference]);
+});
+
+test('model detail index scans once and keeps the first display and billing match', () => {
+  const groups = groupModelReferences(['openrouter/m1', 'openrouter/m2']);
+  const model = groups[0]!.models.find(row => row.reference === 'openrouter/m1')!;
+  let reads = 0;
+  const details = ['first', 'duplicate'].map((display_name, i) => ({
+    get reference() { reads++; return 'openrouter/m1'; },
+    display_name, pricing: { billing_mode: i ? 'paid' : 'free' },
+  }));
+  const index = indexModelDetails(details);
+  assert.equal(modelDisplayLabel(model, index), 'first');
+  assert.equal(filterModelGroups(groups, 'first', index).length, 1);
+  assert.equal(filterModelGroups(groups, 'duplicate', index).length, 0);
+  assert.equal(modelBillingGroups(groups[0]!, index).find(row => row.label === 'Free')?.models[0], model);
+  assert.equal(reads, 2);
 });

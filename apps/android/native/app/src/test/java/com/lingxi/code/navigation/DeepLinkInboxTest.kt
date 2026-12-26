@@ -1,10 +1,60 @@
 package com.lingxi.code.navigation
 
 import androidx.lifecycle.SavedStateHandle
+import com.lingxi.code.conversation.ConversationLaunchRequest
+import com.lingxi.code.model.SessionMode
 import org.junit.Assert.*
 import org.junit.Test
 
 class DeepLinkInboxTest {
+    @Test fun connectWithoutWorkspaceDoesNotRequireAnIdleEngine() {
+        val inbox = DeepLinkInbox(SavedStateHandle())
+        val ready = DeepLinkReadiness(true, true, false, true, false)
+        val local = "lingxi://settings/im-channels"
+        assertTrue(inbox.enqueue(local))
+        assertEquals(local, inbox.next(ready))
+        assertNull(inbox.next(ready.copy(blockingSurfaceOpen = true)))
+        assertNull(inbox.next(ready.copy(foreground = false)))
+        assertNull(inbox.next(ready.copy(onboardingComplete = false)))
+        inbox.complete(local)
+        assertTrue(inbox.enqueue("$local?workspace=work"))
+        assertNull(inbox.next(ready))
+    }
+
+    @Test fun accountChangeDropsDeferredPromptsAndNotificationsIncludingAfterRestore() {
+        val saved = SavedStateHandle()
+        val inbox = DeepLinkInbox(saved)
+        val raw = DeepLink.build("new", payload = mapOf("prompt" to "draft"))
+        inbox.bindOwner("A")
+        assertTrue(inbox.deliver(raw))
+        inbox.setConversation(ConversationLaunchRequest("session", 42L, sessionMode = SessionMode.Chat))
+        val restored = DeepLinkInbox(saved)
+        restored.bindOwner("B")
+        assertTrue(restored.deliver(raw, restoringActivity = true))
+        assertTrue(restored.links.value.isEmpty())
+        assertNull(restored.conversation.value)
+        restored.bindOwner("A")
+        assertTrue(restored.links.value.isEmpty())
+        assertTrue(restored.deliver(raw))
+        restored.bindOwner(null)
+        assertTrue(restored.links.value.isEmpty())
+    }
+
+    @Test fun pendingConversationSurvivesRecreationAndIsConsumedOnce() {
+        val saved = SavedStateHandle()
+        val first = DeepLinkInbox(saved)
+        first.bindOwner("A")
+        val request = ConversationLaunchRequest("session", 2L, "project", SessionMode.Code, "gen", "/fixture")
+        first.setConversation(request)
+        val restored = DeepLinkInbox(saved)
+        restored.bindOwner("A")
+        assertEquals(request, restored.conversation.value)
+        restored.completeConversation(request.copy(sessionId = "older"))
+        assertEquals(request, restored.conversation.value)
+        restored.completeConversation(request)
+        assertNull(DeepLinkInbox(saved).conversation.value)
+    }
+
     @Test fun `a settings link stays queued while a Connect sheet is open`() {
         val inbox = DeepLinkInbox(SavedStateHandle())
         val link = "lingxi://settings/im-channels"

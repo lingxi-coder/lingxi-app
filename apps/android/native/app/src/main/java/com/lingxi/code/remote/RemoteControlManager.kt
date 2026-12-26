@@ -57,8 +57,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.buffer
-import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
@@ -251,8 +250,18 @@ class RemoteControlManager(
     private val mutableBotChats = MutableStateFlow(RemoteBotChatsState())
     private data class ClientBinding(val uid: String, val client: RemoteClientPort)
     private data class SessionKey(val uid: String, val hostId: String, val sessionId: String)
+    private class SessionDelivery(val epoch: Int, val update: RemoteSessionUpdateFfi)
     private val mutableClient = MutableStateFlow<ClientBinding?>(null)
-    private val sinks = ConcurrentHashMap<SessionKey, CopyOnWriteArrayList<Channel<RemoteSessionUpdateFfi>>>()
+    private val sinks = ConcurrentHashMap<SessionKey, CopyOnWriteArrayList<Channel<SessionDelivery>>>()
+    private val departingPages = ConcurrentHashMap.newKeySet<SessionKey>()
+
+    internal fun setPageVisible(ownerUid: String?, hostId: String, sessionId: String, visible: Boolean) {
+        val key = SessionKey(ownerUid ?: return, hostId, sessionId)
+        synchronized(appRequestLock) {
+            if (visible) departingPages.remove(key)
+            else if (sinks.containsKey(key)) departingPages.add(key)
+        }
+    }
     private val generation = AtomicInteger()
     private val screenGeneration = AtomicInteger()
     private val sessionLifecycle = Mutex()
@@ -306,6 +315,7 @@ class RemoteControlManager(
             val old = mutableClient.getAndUpdate { null }
             val oldSinks = sinks.values.flatMap { it.toList() }
             sinks.clear()
+            departingPages.clear()
             mutableHosts.value = RemoteHostsState()
             mutableConnection.value = null
             mutableSessions.value = RemoteSessionsState()
@@ -314,7 +324,7 @@ class RemoteControlManager(
             mutableLastHostId.value = null
             Triple(next, old, oldSinks)
         }
-        oldSinks.forEach { it.close() }
+        oldSinks.forEach { it.cancel() }
         previous?.let { old ->
             runCatching { old.client.setBotsListener(null) }
             runCatching { old.client.close() }
@@ -507,14 +517,14 @@ class RemoteControlManager(
                 if (!appForeground || resumeEpoch != foregroundEpoch.get() || mutableClient.value !== binding || account.uid.value != binding.uid) return@withLock
                 awaitSessionOperations()
                 if (!appForeground || resumeEpoch != foregroundEpoch.get() || mutableClient.value !== binding || account.uid.value != binding.uid) return@withLock
-                val followed = sinks.entries.filter { it.key.uid == binding.uid && it.value.isNotEmpty() }.map { it.key }
+                val followed = sinks.entries.filter { it.key.uid == binding.uid && it.value.isNotEmpty() && it.key !in departingPages }.map { it.key }
                 val host = followed.firstOrNull()?.hostId ?: return@withLock
                 binding.client.connect(host)
                 for (session in followed.filter { it.hostId == host }) {
                     if (!appForeground || resumeEpoch != foregroundEpoch.get() || mutableClient.value !== binding) return@withLock
                     binding.client.attachSession(session.sessionId)
                     if (!appForeground || resumeEpoch != foregroundEpoch.get() || mutableClient.value !== binding) return@withLock
-                    binding.client.setSessionForeground(session.sessionId, true)
+                    if (session !in departingPages) binding.client.setSessionForeground(session.sessionId, true)
                 }
               }
             } catch (cancelled: CancellationException) {
@@ -533,8 +543,8 @@ class RemoteControlManager(
 
     /**
      * Follow [sessionId] of [hostId] for as long as the flow is collected, dialling
-     * the computer first. Updates are deltas and none may be lost, hence the
-     * unlimited buffer.
+     * the computer first. The FFI callback is suspending and serialized. A
+     * rendezvous keeps zero queued bytes even for a large replacement snapshot.
      */
     fun followSession(hostId: String, sessionId: String): Flow<RemoteSessionUpdateFfi> =
         followSession(hostId, sessionId, account.uid.value)
@@ -553,12 +563,14 @@ class RemoteControlManager(
         }
     }
 
-    internal fun followSession(hostId: String, sessionId: String, ownerUid: String?): Flow<RemoteSessionUpdateFfi> = channelFlow {
+    internal fun followSession(hostId: String, sessionId: String, ownerUid: String?): Flow<RemoteSessionUpdateFfi> = flow {
         screenGeneration.incrementAndGet()
         val key = SessionKey(checkNotNull(ownerUid) { "not signed in" }, hostId, sessionId)
-        val sink = Channel<RemoteSessionUpdateFfi>(Channel.UNLIMITED)
-        val channels = sinks.getOrPut(key) { CopyOnWriteArrayList() }
-        channels.add(sink)
+        val sink = Channel<SessionDelivery>(Channel.RENDEZVOUS)
+        val channels = synchronized(appRequestLock) {
+            if (account.uid.value != ownerUid) throw CancellationException("remote account changed")
+            sinks.getOrPut(key) { CopyOnWriteArrayList() }.also { it.add(sink) }
+        }
         var bound: RemoteClientPort? = null
         try {
             sessionLifecycle.withLock {
@@ -571,18 +583,33 @@ class RemoteControlManager(
                 }
                 client.attachSession(sessionId)
             }
-            for (update in sink) send(update)
+            for (delivery in sink) {
+                // A reconnect may race a suspended send. Only cross JNI again if
+                // the observed connection changed, and never under the account lock.
+                if (delivery.epoch != connectionEpoch.get() &&
+                    (bound?.connectionState()?.hostId ?: mutableConnection.value?.hostId) != hostId) continue
+                val current = synchronized(appRequestLock) {
+                    mutableClient.value?.client === bound && account.uid.value == ownerUid &&
+                        sinks[key] === channels && sink in channels
+                }
+                if (current) emit(delivery.update)
+            }
         } finally {
-            channels.remove(sink)
-            sink.close()
+            synchronized(appRequestLock) { channels.remove(sink) }
+            // close() can leave a pending rendezvous send suspended forever.
+            sink.cancel()
             scope.launch {
                 sessionLifecycle.withLock {
                     // A replacement collector may already own this attachment.
                     if (sinks[key]?.isNotEmpty() != true) {
                         awaitSessionOperations()
                         // A replacement may have registered while the old requests drained.
-                        if (sinks[key]?.isNotEmpty() != true) {
-                            sinks.remove(key, channels)
+                        val retired = synchronized(appRequestLock) {
+                            val removed = sinks[key] === channels && channels.isEmpty() && sinks.remove(key, channels)
+                            if (removed) departingPages.remove(key)
+                            removed
+                        }
+                        if (retired) {
                             bound?.let { client ->
                                 if (client.connectionState()?.hostId?.let { it == hostId } != false) {
                                     runCatching { client.detachSession(sessionId) }
@@ -593,7 +620,7 @@ class RemoteControlManager(
                 }
             }
         }
-    }.buffer(Channel.UNLIMITED)
+    }
 
     /**
      * Show the chats of [botId] of [hostId] for as long as the caller stays in here: dial the computer
@@ -859,11 +886,24 @@ class RemoteControlManager(
         }
 
         override suspend fun onSessionUpdate(update: RemoteSessionUpdateFfi) {
-            synchronized(appRequestLock) {
-                if (mine != generation.get() || account.uid.value != ownerUid) return
-                val hostId = mutableClient.value?.client?.connectionState()?.hostId
-                    ?: mutableConnection.value?.hostId ?: return
-                sinks[SessionKey(ownerUid, hostId, update.sessionId)]?.forEach { it.trySend(update) }
+            if (mine != generation.get() || account.uid.value != ownerUid) return
+            val binding = mutableClient.value ?: return
+            val epoch = connectionEpoch.get()
+            val hostId = binding.client.connectionState()?.hostId ?: mutableConnection.value?.hostId ?: return
+            val recipients = synchronized(appRequestLock) {
+                if (mine != generation.get() || account.uid.value != ownerUid || mutableClient.value !== binding) return
+                sinks[SessionKey(ownerUid, hostId, update.sessionId)]?.toList() ?: return
+            }
+            val delivery = SessionDelivery(epoch, update)
+            // Rust acknowledges the delta when this callback returns. Suspend outside
+            // the account lock. Cancellation of a single collector must not end the
+            // native listener or lose the update for remaining subscribers.
+            for (sink in recipients) {
+                try {
+                    sink.send(delivery)
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                }
             }
         }
     }
@@ -905,6 +945,7 @@ private class ManagerSessionPort(
     private suspend fun <T> operation(action: suspend (RemoteClientPort) -> T): T =
         manager.sessionOperation(ownerUid, hostId, action)
     override fun follow() = manager.followSession(hostId, sessionId, ownerUid)
+    override fun setPageVisible(visible: Boolean) = manager.setPageVisible(ownerUid, hostId, sessionId, visible)
     override suspend fun setForeground(foreground: Boolean) = operation { it.setSessionForeground(sessionId, foreground) }
     override suspend fun loadOlder() = operation { it.loadOlderMessages(sessionId) }
     override suspend fun sessionActivityPage(after: ULong) = operation { it.sessionActivityPage(sessionId, after) }

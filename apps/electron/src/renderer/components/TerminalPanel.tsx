@@ -2,17 +2,30 @@ import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import type { Terminal as XTerminal } from '@xterm/xterm';
-import type { TerminalScope, TerminalSnapshot } from '../../shared/terminal';
+import type { TerminalScope, TerminalTab } from '../../shared/terminal';
 import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 import { terminalCommandInput } from '../deepLinkRoutes';
+
+// Old preloads only offer the full list. Current windows transfer scrollback
+// once per mounted surface, after subscribing to that terminal's live output.
+function listTabs(scope: TerminalScope): Promise<TerminalTab[]> {
+  const api = window.lingxi!.terminal;
+  return api.listTabs?.(scope) ?? api.list(scope);
+}
+
+async function terminalSnapshot(scope: TerminalScope, id: string) {
+  const api = window.lingxi!.terminal;
+  if (api.snapshot) return api.snapshot(scope, id);
+  return (await api.list(scope)).find(tab => tab.id === id);
+}
 
 const HEIGHT_KEY = 'lingxi.terminal.height.v1';
 export const terminalScopeKey = (scope: TerminalScope) => JSON.stringify([scope.projectPath, scope.sessionId]);
 export const clampTerminalHeight = (height: number, available: number) => Math.max(100, Math.min(height, Math.max(100, available - 240)));
 
 export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) {
-  const [tabs, setTabs] = useState<TerminalSnapshot[]>([]);
+  const [tabs, setTabs] = useState<TerminalTab[]>([]);
   const [states, setStates] = useState<Record<string, { open: boolean; selected?: string }>>({});
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -27,7 +40,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
   const state = states[key];
   const visibleTabs = tabs.filter(tab => terminalScopeKey(tab.scope) === key);
   const selected = visibleTabs.find(tab => tab.id === state?.selected) ?? visibleTabs[0];
-  const merge = useCallback((records: TerminalSnapshot[]) => setTabs(previous => {
+  const merge = useCallback((records: TerminalTab[]) => setTabs(previous => {
     const next = new Map(previous.map(tab => [tab.id, tab]));
     for (const tab of records) {
       if (closedIds.current.has(tab.id)) continue;
@@ -56,7 +69,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
     setError(null);
     if (!scope || !window.lingxi?.terminal) return;
     let cancelled = false;
-    void window.lingxi!.terminal.list(scope).then(records => { if (!cancelled) merge(records); }).catch(reason => { if (!cancelled) setError(String(reason)); });
+    void listTabs(scope).then(records => { if (!cancelled) merge(records); }).catch(reason => { if (!cancelled) setError(String(reason)); });
     return () => { cancelled = true; };
   }, [key, merge]);
   const create = async () => {
@@ -89,7 +102,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
   });
   const openLink = async (owner: TerminalScope, terminalId: string, command?: string) => {
     if (!window.lingxi?.terminal) throw new Error(tr('desktop_interaction_terminal_unavailable'));
-    const records = await window.lingxi.terminal.list(owner);
+    const records = await listTabs(owner);
     merge(records);
     const existing = terminalId === 'interactive' ? undefined : records.find(tab => tab.id === terminalId);
     if (terminalId !== 'interactive' && !existing) throw new Error(tr('desktop_interaction_terminal_gone'));
@@ -111,7 +124,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
     try {
       const input = terminalCommandInput(commandReview.command);
       const tab = commandReview.terminalId
-        ? (await window.lingxi!.terminal.list(commandReview.scope)).find(tab => tab.id === commandReview.terminalId)
+        ? (await listTabs(commandReview.scope)).find(tab => tab.id === commandReview.terminalId)
         : await window.lingxi!.terminal.create(commandReview.scope);
       if (!tab || tab.status !== 'running') throw new Error(tr('desktop_interaction_shell_not_running'));
       merge([tab]);
@@ -188,7 +201,7 @@ export function TerminalPanel({ controller }: { controller: ReturnType<typeof us
 
 export function ShellIcon() { return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4" /><path d="m7 9 3 3-3 3m6 0h4" /></svg>; }
 
-function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab: TerminalSnapshot; active: boolean; focusRequest: { id: string; serial: number } | null; dark: boolean; background: string }) {
+function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab: TerminalTab; active: boolean; focusRequest: { id: string; serial: number } | null; dark: boolean; background: string }) {
   const element = useRef<HTMLDivElement>(null);
   const terminal = useRef<XTerminal | null>(null);
   const fit = useRef<(() => void) | null>(null);
@@ -232,9 +245,13 @@ function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab:
       fit.current = () => { if (activeRef.current && element.current?.clientWidth) addon.fit(); };
       observer = new ResizeObserver(() => fit.current?.()); observer.observe(element.current);
       // Subscribe before taking a fresh snapshot: discard queued chunks covered by its sequence.
-      const snapshots = await window.lingxi!.terminal.list(scopeRef.current);
+      const owner = scopeRef.current;
+      let snapshot = await terminalSnapshot(owner, tab.id);
+      if (!snapshot && !disposed && terminalScopeKey(owner) !== terminalScopeKey(scopeRef.current)) {
+        snapshot = await terminalSnapshot(scopeRef.current, tab.id);
+      }
       if (disposed) return;
-      const snapshot = snapshots.find(item => item.id === tab.id) ?? tab;
+      if (!snapshot) throw new Error(tr('desktop_interaction_terminal_gone'));
       consume(snapshot.output, snapshot.sequence);
       for (const chunk of queued) consume(chunk.data, chunk.sequence, chunk.kind === 'reset');
       queued = []; ready = true; fit.current();

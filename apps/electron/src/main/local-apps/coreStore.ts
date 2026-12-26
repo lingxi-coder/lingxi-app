@@ -51,12 +51,14 @@ export class CoreLocalAppStore implements LocalAppStore {
     try { return JSON.parse(await fs.readFile(join(this.directory(id), 'preferences.json'), 'utf8')); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; return { background: false, grantsByDigest: {} }; }
   }
-  private async row(record: AppRecord, release?: AppRelease): Promise<DesktopLocalApp> {
-    const prefsPromise = this.preferences(record.appId);
-    release ??= await this.core.request<AppRelease>({ op: 'getRelease', appId: record.appId, revision: record.latestRevision });
-    const [layout, prefs] = await Promise.all([
-      this.core.request<AppLayout>({ op: 'layout', appId: record.appId, revision: release.revision }),
-      prefsPromise,
+  private async row(record: AppRecord, supplied?: AppRelease): Promise<DesktopLocalApp> {
+    const [{ release, layout }, prefs] = await Promise.all([
+      (async () => {
+        const release = supplied ?? await this.core.request<AppRelease>({ op: 'getRelease', appId: record.appId, revision: record.latestRevision });
+        const layout = await this.core.request<AppLayout>({ op: 'layout', appId: record.appId, revision: release.revision });
+        return { release, layout };
+      })(),
+      this.preferences(record.appId),
     ]);
     this.layouts.set(`${record.appId}:${release.revision}`, layout);
     const manifest = { ...release.manifest, capabilities: [...(release.manifest.capabilities ?? [])] };
@@ -77,9 +79,47 @@ export class CoreLocalAppStore implements LocalAppStore {
       background: prefs.background, grants, agent: prefs.agent, phase: 'stopped' };
   }
   async get(id: string): Promise<DesktopLocalApp> { return this.row(await this.core.request<AppRecord>({ op: 'get', appId: id })); }
+  /** A fresh authorization read. Only a distinct latest release can require
+   * choosing between two revisions. No layout or grant materialization is needed. */
+  async runnableRevision(id: string): Promise<number> {
+    const [record, preferences] = await Promise.all([
+      this.core.request<AppRecord>({ op: 'get', appId: id }),
+      this.preferences(id),
+    ]);
+    const { latestRevision, currentRevision, dataSchemaVersion } = record;
+    if (record.appId !== id || !Number.isSafeInteger(currentRevision) || currentRevision < 1
+        || !Number.isSafeInteger(latestRevision) || latestRevision < currentRevision
+        || !preferences || typeof preferences !== 'object' || Array.isArray(preferences)) {
+      throw new Error('Invalid application state');
+    }
+    if (latestRevision === currentRevision || dataSchemaVersion === undefined) return latestRevision;
+    const latest = await this.core.request<AppRelease>({ op: 'getRelease', appId: id, revision: latestRevision });
+    if (latest.appId !== id || latest.revision !== latestRevision || !latest.manifest?.entry) {
+      throw new Error('Application release changed');
+    }
+    return localAppDataSchemaVersion(latest.manifest) === dataSchemaVersion ? latestRevision : currentRevision;
+  }
   async getRevision(id: string, revision?: number): Promise<DesktopLocalApp> {
     const record = await this.core.request<AppRecord>({ op: 'get', appId: id });
     return this.row(record, await this.core.request<AppRelease>({ op: 'getRelease', appId: id, revision: revision ?? record.currentRevision }));
+  }
+  /** One immutable release supplies the grants, manifest and Skill files for this check only. */
+  async agentRevision(id: string, revision: number) {
+    const record = await this.core.request<AppRecord>({ op: 'get', appId: id });
+    const release = await this.core.request<AppRelease & {
+      files: Array<{ path: string; sha256: string; bytes: number; executable: boolean }>;
+    }>({ op: 'getRelease', appId: id, revision });
+    if (record.appId !== id || release.appId !== id || release.revision !== revision || !Array.isArray(release.files)) {
+      throw new Error('Application Agent release changed');
+    }
+    return { row: await this.row(record, release), files: release.files };
+  }
+  async currentAgentSettings(id: string, revision: number, digest: string): Promise<LocalAppAgentSettings | undefined> {
+    // Re-read mutable state after the catalog lookup. An inactive newer release is allowed.
+    const record = await this.core.request<AppRecord>({ op: 'get', appId: id });
+    if (record.appId !== id || !Number.isSafeInteger(record.latestRevision) || record.latestRevision < revision) return undefined;
+    const prefs = await this.preferences(id);
+    return prefs.grantsByDigest?.[digest]?.includes('agent') ? prefs.agent : undefined;
   }
   async list(): Promise<DesktopLocalApp[]> { return Promise.all((await this.core.request<AppRecord[]>({ op: 'list' })).map(row => this.row(row))); }
   async save(row: DesktopLocalApp): Promise<void> {

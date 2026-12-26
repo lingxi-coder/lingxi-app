@@ -3,6 +3,7 @@ import { tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
 import { crossSessionMessage } from './messageOrigin';
 import { goalRowObjective } from './goalPresentation';
+import { narrationPreview } from './narrationPreview';
 import { readingTextAnchor } from './transcriptReadingAnchor';
 import type { AssistantReadingPosition } from '../bridge/inboxAssistantReading';
 import { transcriptRowGap, useTranscriptWindow } from './useTranscriptWindow';
@@ -27,8 +28,8 @@ import { CompactionStatus } from './CompactionStatus';
 import { Icon } from './Icon';
 import { ImagePreview } from './ImagePreview';
 import type { SessionAgentSummaryDto, UiJsonValue } from '@lingxi/bridge-client';
-import { TranscriptAgents } from './TranscriptAgents';
-import { placeTranscriptAgents } from './transcriptAgentPlacement';
+import { CodeReviewRow, TranscriptAgents } from './TranscriptAgents';
+import { isCodeReviewReceipt, placeTranscriptAgents } from './transcriptAgentPlacement';
 import { liveStageRow, stageStructure } from './stageTranscript';
 import type { ApiRetryStatus } from './ApiRetryNotice';
 import { transcriptRows, type TranscriptToolGroup } from './transcriptRows';
@@ -53,7 +54,7 @@ import {
 // ─── RUN ITEMS ───────────────────────────────────────────────
 const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessionId }: {
   item: Extract<RunItem, { type: 'narration' }>;
-  open: boolean;
+  open: boolean | undefined;
   sessionId?: string;
   onSetOpen(id: string, next: boolean): void;
 }) {
@@ -62,11 +63,13 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
   const delivery = user ? item.delivery : undefined;
   const color = item.tone === 'muted' ? t.text3 : item.tone === 'danger' ? t.danger : t.text;
   const images = item.images?.filter((image) => image.url.trim().length > 0) ?? [];
-  const collapsible = narrationShouldCollapse(item);
-  const expanded = !collapsible || open;
+  const collapsible = useMemo(() => narrationShouldCollapse(item), [item.text, item.role]);
+  const expanded = !collapsible || (open ?? narrationDefaultOpen(item, collapsible));
   const contentId = `narration-content-${item.id}`;
   const goalObjective = user ? goalRowObjective(item) : null;
   const slashCommand = user ? parseSlashCommandMessage(item.text) : null;
+  const source = goalObjective || slashCommand?.arguments || item.text;
+  const preview = expanded ? source : narrationPreview(source);
   return (
     // `data-tone` is what lets the stylesheet reach INSIDE the markdown body:
     // `.markdown-content` hard-sets `color: var(--text)`, so the colour computed
@@ -120,7 +123,7 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
         }}
       >
         {goalObjective ? (
-          <span className="goal-message-objective">{goalObjective}</span>
+          <span className="goal-message-objective">{preview}</span>
         ) : slashCommand ? (
           <div
             className="user-slash-command"
@@ -129,13 +132,13 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
           >
             <CommandIdentity command={slashCommand.name} />
             {slashCommand.arguments && (
-              slashCommand.arguments.includes('](lingxi-mention://')
-                ? <div className="user-slash-command-mentions"><MarkdownContent text={slashCommand.arguments} /></div>
-                : <span className="user-slash-command-arguments" style={{ color: t.text2 }}>{slashCommand.arguments}</span>
+              preview.includes('](lingxi-mention://')
+                ? <div className="user-slash-command-mentions"><MarkdownContent text={preview} /></div>
+                : <span className="user-slash-command-arguments" style={{ color: t.text2 }}>{preview}</span>
             )}
           </div>
         ) : (
-          <MarkdownContent text={user ? promptWithMentionLinks(item.text) : item.text} botProposals={!user && item.role === 'assistant'} />
+          <MarkdownContent text={user ? promptWithMentionLinks(preview) : preview} botProposals={!user && item.role === 'assistant'} preview={!expanded} />
         )}
       </div>
       {collapsible && (
@@ -167,7 +170,7 @@ const NativeNarrationRow = memo(function NativeNarrationRow({
   sessionId: string;
   historyImageSessionId: string;
   item: Extract<RunItem, { type: 'narration' }> & { role: 'user' | 'assistant' };
-  open: boolean;
+  open: boolean | undefined;
   isFirstOfReply: boolean;
   onSetOpen(id: string, next: boolean): void;
 }) {
@@ -312,14 +315,17 @@ import { foldOwners, visibleRows } from './loopFold';
 
 // ─── STAGE (the agent run scrollback) ────────────────────────
 interface StageProps {
-  history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never };
+  history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never; stale?: never };
   onLoadMoreHistory?(): Promise<void>;
+  onPrepareHistory?(): void;
+  onReopenHistory?(): Promise<void>;
   messageTarget?: string | null;
   onMessageLocated?(found: boolean): void;
   onReadingPosition?(position: AssistantReadingPosition): void;
   readingPreview?: boolean;
   readingOwner?: string | null;
   activityView?: boolean;
+  turnFileScope?: import('../../shared/git').GitScope;
   onReviewFiles?(id: string, files: readonly TurnFileChange[], path?: string): void;
   submittedPlans?: readonly SubmittedPlan[];
   onOpenPlan?: (id: string) => void;
@@ -380,14 +386,24 @@ const EMPTY_SUBMITTED_PLANS: readonly SubmittedPlan[] = [];
 const EMPTY_RUN_ITEMS: RunItem[] = [];
 const EMPTY_FOLDED_ITEM_IDS: readonly string[] = [];
 
-export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, messageTarget, onMessageLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
+export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
   const t = useT();
+  const [reopening, setReopening] = useState(false);
+  const [recovery, setRecovery] = useState<{ sessionKey: string; before: typeof history.before; uuid: string }>();
+  const restoring = !requestedTarget && recovery?.sessionKey === sessionKey && recovery.before !== history.before
+    && !history.stale && liveItems.length > 0 ? recovery.uuid : undefined;
+  const messageTarget = requestedTarget || restoring;
+  const onMessageLocated = useCallback((found: boolean) => {
+    if (restoring) setRecovery(undefined);
+    else notifyLocated?.(found);
+  }, [notifyLocated, restoring]);
+  useEffect(() => { setRecovery(undefined); }, [sessionKey, requestedTarget]);
   const [localPlan, setLocalPlan] = useState<SubmittedPlan | null>(null);
   useEffect(() => setLocalPlan(null), [sessionKey]);
   const stageRef = useRef<HTMLDivElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
   const historyTailSpace = useRef<HTMLDivElement>(null);
-  const historyRequest = useRef<{ sessionKey: string; promise: Promise<void> } | null>(null);
+  const historyRequest = useRef<{ sessionKey: string; before: typeof history.before; promise: Promise<void> } | null>(null);
   const explicitReadingLatest = useRef(false);
   const readingLatestIntent = useRef(0);
   const reportReading = useRef<() => void>();
@@ -546,7 +562,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     if (reserved) {
       // A short first page can be at scrollTop 0 while the older page is
       // still in flight. A settled wheel alone cannot release its anchor.
-      if (historyRequest.current?.sessionKey === sessionKey) return;
+      if (historyRequest.current?.sessionKey === sessionKey && historyRequest.current.before === history.before) return;
       // Paging a short transcript preserves the blank area that was already
       // below it. Removing it while parked there would clamp scrollTop and
       // move the message. Release it once it is safely below the viewport.
@@ -554,7 +570,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       space!.style.height = '0px';
     }
     setFollow(node.scrollHeight - node.scrollTop - node.clientHeight <= BOTTOM_SLACK);
-  }, [setFollow, sessionKey]);
+  }, [setFollow, sessionKey, history.before]);
 
   // Synchronize the actual scroll extent before paint, including feed padding.
   // A tail element's scrollIntoView also moves ancestors and excludes that padding.
@@ -597,7 +613,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     const leaf = Array.from(row.querySelectorAll<HTMLElement>('[data-transcript-leaf-id]'))
       .find(leaf => { const bounds = leaf.getBoundingClientRect(); return bounds.bottom > containerTop && bounds.top < node.getBoundingClientRect().bottom; });
     const element = leaf ?? row;
-    const text = readingTextAnchor(element, containerTop);
+    const text = readingTextAnchor(element, containerTop, anchor.current?.node === element ? anchor.current.text : undefined);
     anchor.current = { node: element, text, offset: (text ?? element).getBoundingClientRect().top - containerTop,
       rowOffset: element.getBoundingClientRect().top - containerTop,
       scrollTop: node.scrollTop,
@@ -645,8 +661,37 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     held.scrollTop = node.scrollTop;
   }, []);
 
+  // Give disk IO and rendering a viewport of lead time on long transcripts.
+  function nearHistoryStart(node: HTMLElement) {
+    return node.scrollTop <= Math.max(160, Math.min(node.clientHeight, 1200));
+  }
+
+  // Only a reader moving into history needs a head start on diff-heavy pages.
+  // Never expand the transcript or change the scroll anchor speculatively.
+  useEffect(() => {
+    const node = stageRef.current;
+    if (node && !followTail.current && !messageTarget && history.before && !history.loading && !history.error
+      && node.scrollTop <= 3 * node.clientHeight) onPrepareHistory?.();
+  }, [history.before, history.loading, history.error, messageTarget, onPrepareHistory]);
+
+  const reopenHistory = async () => {
+    if (!onReopenHistory || reopening || running) return;
+    captureAnchor();
+    const uuid = anchor.current?.uuid;
+    setReopening(true);
+    try {
+      await onReopenHistory();
+      if (uuid && sessionRef.current === sessionKey) setRecovery({ sessionKey, before: history.before, uuid });
+    } catch {
+      // The bridge reports restart failures through the existing error surface.
+    } finally {
+      setReopening(false);
+    }
+  };
+
   const requestOlder = useCallback(() => {
-    if (!history.before || history.loading || !onLoadMoreHistory || historyRequest.current?.sessionKey === sessionKey) return;
+    if (!history.before || history.loading || !onLoadMoreHistory || history.stale
+      || (historyRequest.current?.sessionKey === sessionKey && historyRequest.current.before === history.before)) return;
     followTail.current = false;
     setAtTail(false);
     captureAnchor();
@@ -658,8 +703,8 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     const promise = Promise.resolve().then(onLoadMoreHistory).catch(() => undefined).finally(() => {
       if (historyRequest.current?.promise === promise) historyRequest.current = null;
     });
-    historyRequest.current = { sessionKey, promise };
-  }, [history.before, history.loading, onLoadMoreHistory, captureAnchor, sessionKey]);
+    historyRequest.current = { sessionKey, before: history.before, promise };
+  }, [history.before, history.loading, history.stale, onLoadMoreHistory, captureAnchor, sessionKey]);
 
   const armTail = useCallback(() => {
     if (historyTailSpace.current) historyTailSpace.current.style.height = '0px';
@@ -701,12 +746,15 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     armTail();
   }, [newestPromptId, liveItems, armTail]);
 
+  const targetItem = useMemo(() => messageTarget
+    ? liveItems.find(item => transcriptRowUuids(item).includes(messageTarget)) : undefined,
+  [liveItems, messageTarget]);
   useLayoutEffect(() => {
     if (!messageTarget) { locatedMessage.current = null; revealInFlight.current = null; return; }
     const requestKey = `${sessionKey}:${messageTarget}`;
     if (locatedMessage.current === requestKey) { revealInFlight.current = null; return; }
     revealInFlight.current = requestKey;
-    const source = liveItems.find(item => transcriptRowUuids(item).includes(messageTarget));
+    const source = targetItem;
     if (source) {
       followTail.current = false;
       setAtTail(false);
@@ -714,7 +762,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       const owner = foldOwners(liveItems, foldedItemIds).get(source.id);
       if (owner && collapseOpen(visible, sessionKey, owner) !== true) { setOpen(owner, true); return; }
       const rendered = source.type === 'narration' ? source : items.find(item => item.id === source.id);
-      if (rendered?.type === 'narration' && narrationShouldCollapse(rendered) && !(collapseOpen(visible, sessionKey, rendered.id) ?? narrationDefaultOpen(rendered))) { setOpen(rendered.id, true); return; }
+      if (rendered?.type === 'narration' && collapseOpen(visible, sessionKey, rendered.id) !== true) { setOpen(rendered.id, true); return; }
       const row = presentationRows.find(row => row.id === source.id || (row.type === 'tool-group' && toolGroupSourceIds(row).includes(source.id)) || (row.type === 'agents' && row.sourceIds.includes(source.id)));
       if (row) {
         if (windowing.reveal(row.id)) return;
@@ -735,7 +783,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     anchor.current = null;
     target.scrollIntoView({ block: 'center' });
     onMessageLocated?.(true);
-  }, [messageTarget, sessionKey, rows, items, liveItems, foldedItemIds, visible, setOpen, groupIsOpen, onMessageLocated, presentationRows, windowing.reveal, windowing.start, windowing.end, history, onLoadMoreHistory, requestOlder]);
+  }, [messageTarget, targetItem, sessionKey, rows, items, liveItems, foldedItemIds, visible, setOpen, groupIsOpen, onMessageLocated, presentationRows, windowing.reveal, windowing.start, windowing.end, history, onLoadMoreHistory, requestOlder]);
 
   useLayoutEffect(() => {
     // A requested window is not mounted until the next commit. Refreshing from
@@ -791,7 +839,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
   layoutChanged.current = settleLeafLayout;
   const readingLeafId = useCallback(() => (anchor.current?.node as HTMLElement | undefined)?.dataset?.transcriptLeafId, []);
   const targetLeafId = messageTarget && locatedMessage.current !== `${sessionKey}:${messageTarget}`
-    ? liveItems.find(item => transcriptRowUuids(item).includes(messageTarget))?.id : undefined;
+    ? targetItem?.id : undefined;
   const leafTargetPending = useCallback(() => Boolean(messageTarget) && locatedMessage.current !== `${sessionKey}:${messageTarget}`, [messageTarget, sessionKey]);
   const leafScope = useMemo(() => ({ sessionKey, viewport: stageRef, following: followTail,
     targetId: targetLeafId, targetPending: leafTargetPending, readingId: readingLeafId, onLayout: reportLayout }), [sessionKey, targetLeafId, leafTargetPending, readingLeafId, reportLayout]);
@@ -830,6 +878,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         armTail();
       }
     }} onWheel={(event) => {
+      if (restoring) setRecovery(undefined);
       followMutedUntil.current = performance.now() + 150;
       const node = stageRef.current;
       if (event.deltaY > 0 && historyTailSpace.current?.offsetHeight && node
@@ -838,7 +887,10 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         setFollow(false);
         captureAnchor();
       }
-      if (event.deltaY < 0 && (stageRef.current?.scrollTop ?? Infinity) <= 160 && !history.error) requestOlder();
+      if (event.deltaY < 0 && history.before && !history.loading && !history.error) {
+        if (nearHistoryStart(event.currentTarget)) requestOlder();
+        else if (node && node.scrollTop <= 3 * node.clientHeight) onPrepareHistory?.();
+      }
       // The gate has to lift by itself — nothing else runs once the gesture
       // stops, and a silently expired deadline would leave the viewport parked
       // while `atTail` still claimed the reader was at the tail.
@@ -851,7 +903,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         captureAnchor();
         syncTail();
       }, 160);
-    }} onScroll={() => {
+    }} onScroll={(event) => {
       // A layout correction is not a new reading position. Keep its character
       // anchor across successive resize frames instead of choosing another line.
       if (stageRef.current?.scrollTop === compensatedScroll.current) return;
@@ -860,7 +912,10 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       measureFollow();
       windowing.refresh();
       captureAnchor();
-      if (!followTail.current && (stageRef.current?.scrollTop ?? Infinity) <= 160 && !history.error) requestOlder();
+      // A queued native scroll can arrive after the prepend commits a new
+      // cursor. Only a fresh gesture may start another page during that flight.
+      if (!followTail.current && historyRequest.current?.sessionKey !== sessionKey
+        && nearHistoryStart(event.currentTarget) && !history.error) requestOlder();
     }} style={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: 'auto', paddingInlineStart: 'var(--conversation-gutter, 24px)', paddingInlineEnd: 'calc(var(--conversation-gutter, 24px) + var(--runtime-summary-scroll-overhang, 0px))', background: t.transcriptBg, position: 'relative' }}>
       <div
         ref={feedRef}
@@ -872,13 +927,22 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         role={windowing.enabled ? 'list' : undefined}
         style={{
           width: '100%', maxWidth: 'var(--conversation-width, 860px)', margin: '0 auto',
-          padding: '36px 0 20px',
+          padding: history.before || history.loading ? '8px 0 20px' : '36px 0 20px',
           display: 'flex', flexDirection: 'column', gap: 0,
         }}
       >
-        {(history.before || history.loading) && <div className="transcript-history-loader" style={{ minHeight: 40, display: 'flex', justifyContent: 'center', alignItems: 'center', gap: 8, color: t.text3, fontSize: 12 }}>
-          {history.loading ? <span role="status" aria-live="polite">{tr('desktop_history_loading')}</span>
-            : <><button type="button" onClick={requestOlder} style={{ color: 'inherit', background: 'transparent', border: 0, cursor: 'pointer', padding: 8 }}>{tr(history.error ? 'desktop_history_retry' : 'desktop_history_load_more')}</button>
+        {(history.before || history.loading) && <div className="transcript-history-loader" style={{ color: t.text3 }}>
+          {history.loading ? <span role="status" aria-live="polite">
+            <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16">
+              {Array.from({ length: 8 }, (_, i) => <path key={i} d="M8 1.5v3" stroke="currentColor" strokeWidth="1.8"
+                strokeLinecap="round" opacity={(i + 1) / 8} transform={`rotate(${i * 45} 8 8)`} />)}
+            </svg>
+            {tr('desktop_history_loading')}
+          </span>
+            : history.stale && onReopenHistory
+            ? <><span role="alert">{tr('desktop_history_changed')}</span>
+              <button type="button" disabled={running || reopening} aria-busy={reopening} onClick={() => void reopenHistory()}>{tr('desktop_history_reopen')}</button></>
+            : <><button type="button" onClick={requestOlder}>{tr(history.error ? 'desktop_history_retry' : 'desktop_history_load_more')}</button>
               {history.error && <span role="alert">{tr('desktop_history_failed')}</span>}</>}
         </div>}
         {activityView && <div className="activity-view-heading" style={{ color: t.text3, borderBottom: `1px solid ${t.border}`, paddingBottom: 16, marginBottom: 12, fontSize: 13 }} role="status">{running ? tr('chat_working') : tr('desktop_activity')}{agents?.some(agent => agent.agent_id !== 'main' && agent.status === 'running') ? ` · ${tr('desktop_stage_subagents_working')}` : ''}</div>}
@@ -930,7 +994,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
           const item = liveStageRow(row, layoutTail, liveTail);
           const planDocument = item.type === 'narration' ? submittedPlans.find(plan => plan.id === item.id) : undefined;
           const content = (() => {
-          if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
+          if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} scope={turnFileScope} running={running} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
           if (item.type === 'agents') return <TranscriptAgents key={item.id} id={item.id} open={collapseOpen(visible, sessionKey, item.id) ?? false} onSetOpen={setOpen} agents={item.agents} launches={item.launches} onOpenAgent={onOpenAgent} activeAgentId={activeAgentId} />;
           if (item.type === 'skill-instructions') return <div className="transcript-run-item" data-run-type="skill-instructions" key={item.id}>
             <LocalAppInstructions id={item.id} text={item.text} name={item.name}
@@ -941,7 +1005,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
             const user = item.role === 'user';
             const peer = user ? crossSessionMessage(item.text) : null;
             const displayItem = peer ? { ...item, text: peer.text } : item;
-            const narrationOpen = collapseOpen(visible, sessionKey, item.id) ?? narrationDefaultOpen(displayItem);
+            const narrationOpen = collapseOpen(visible, sessionKey, item.id);
             const narration = item.role === 'user' || item.role === 'assistant'
               ? <NativeNarrationRow
                 sessionId={modUiSessionId}
@@ -1032,6 +1096,9 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
             </div>;
           }
           if (item.type === 'command') {
+            if (!item.isError && isCodeReviewReceipt(item.output)) {
+              return <CodeReviewRow key={item.id} agent={item.reviewAgent} onOpenAgent={onOpenAgent} activeAgentId={activeAgentId} />;
+            }
             return (
               <div className="transcript-run-item" data-run-type="command" key={item.id} style={{ display: 'flex', gap: 10, animation: 'transcript-message-appear 0.3s ease' }}>
                 <div style={{ flex: 1, minWidth: 0 }}>

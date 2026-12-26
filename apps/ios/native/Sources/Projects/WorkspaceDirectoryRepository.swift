@@ -1,4 +1,60 @@
+import Darwin
 import Foundation
+
+/// A path can be reused while a confirmation is on screen or between progress callbacks.
+/// Keep the observed object and revision, including the birth time for recycled inodes.
+struct WorkspaceFileVersion: Codable, Equatable, Sendable {
+    let device: dev_t
+    let inode: ino_t
+    let mode: mode_t
+    let size: off_t
+    let birthSeconds, birthNanos, modifiedSeconds, modifiedNanos: Int
+    private var changedSeconds, changedNanos: Int
+
+    init(_ info: stat) {
+        device = info.st_dev
+        inode = info.st_ino
+        mode = info.st_mode
+        size = info.st_size
+        (birthSeconds, birthNanos) = (info.st_birthtimespec.tv_sec, info.st_birthtimespec.tv_nsec)
+        (modifiedSeconds, modifiedNanos) = (info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec)
+        (changedSeconds, changedNanos) = (info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec)
+    }
+
+    func sameObject(_ info: stat) -> Bool {
+        device == info.st_dev && inode == info.st_ino && birthSeconds == info.st_birthtimespec.tv_sec
+            && birthNanos == info.st_birthtimespec.tv_nsec && mode & S_IFMT == info.st_mode & S_IFMT
+    }
+
+    func matchesClaim(_ info: stat) -> Bool {
+        var claimed = Self(info)
+        // rename changes ctime. It must match before the claim, and every
+        // other identity and content field must still match afterwards.
+        claimed.changedSeconds = changedSeconds
+        claimed.changedNanos = changedNanos
+        return claimed == self
+    }
+}
+
+struct WorkspaceTrashEntry: Identifiable, Codable, Sendable {
+    let id: UUID
+    let path: String
+    let date: Date
+    let version: WorkspaceFileVersion
+    var metadata: String { id.uuidString + ".json" }
+    var item: String { id.uuidString + ".item" }
+}
+
+struct WorkspaceFileTarget: Equatable, Sendable {
+    let path: String
+    let version: WorkspaceFileVersion?
+    var children: [String: WorkspaceFileVersion]?
+}
+
+struct WorkspaceEraseConfirmation: Sendable {
+    let entry: WorkspaceTrashEntry
+    fileprivate let target: WorkspaceFileTarget
+}
 
 struct WorkspaceDirectoryEntry: Identifiable, Equatable, Sendable {
     let path: String
@@ -7,6 +63,8 @@ struct WorkspaceDirectoryEntry: Identifiable, Equatable, Sendable {
     let isSymbolicLink: Bool
     let byteCount: Int64
     var modified: Date = .distantPast
+    var version: WorkspaceFileVersion?
+    var deletionTarget: WorkspaceFileTarget { .init(path: path, version: version) }
     var id: String { path }
 }
 
@@ -98,10 +156,12 @@ struct WorkspaceDirectoryPaths: Sendable {
 }
 
 enum WorkspaceDirectoryError: LocalizedError {
-    case outsideHome, invalidName, protectedDirectory, notDirectory, alreadyExists, sessionChanged, unavailable, busy
+    case changed, destinationChanged, outsideHome, invalidName, protectedDirectory, notDirectory, alreadyExists, sessionChanged, unavailable, busy
 
     var errorDescription: String? {
         switch self {
+        case .changed: FilesStrings.text("changed_before_delete")
+        case .destinationChanged: FilesStrings.text("destination_changed")
         case .outsideHome: WorkspaceBrowserStrings.text("outside_home")
         case .invalidName: WorkspaceBrowserStrings.text("invalid_name")
         case .protectedDirectory: WorkspaceBrowserStrings.text("in_use")
@@ -111,6 +171,45 @@ enum WorkspaceDirectoryError: LocalizedError {
         case .unavailable: WorkspaceBrowserStrings.text("unavailable")
         case .busy: WorkspaceBrowserStrings.text("busy")
         }
+    }
+}
+
+/// Keep the selected directory open from the picker through the last commit.
+/// A rename must neither redirect a write nor redirect cleanup to a replacement.
+final class WorkspaceTransferDirectory: Sendable {
+    fileprivate let url: URL
+    fileprivate let descriptor: Int32
+    fileprivate let guestPath: String?
+    private let identity: WorkspaceFileVersion
+    private let scoped: Bool
+    var displayPath: String { guestPath ?? url.lastPathComponent }
+
+    fileprivate init(url: URL, guestPath: String? = nil) throws {
+        let scoped = guestPath == nil && url.startAccessingSecurityScopedResource()
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        var info = stat()
+        guard descriptor >= 0, fstat(descriptor, &info) == 0 else {
+            if descriptor >= 0 { close(descriptor) }
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            throw WorkspaceDirectoryError.unavailable
+        }
+        self.url = url
+        self.guestPath = guestPath
+        self.descriptor = descriptor
+        self.identity = WorkspaceFileVersion(info)
+        self.scoped = scoped
+    }
+
+    fileprivate func validate() throws {
+        var info = stat()
+        guard lstat(url.path, &info) == 0, identity.sameObject(info) else {
+            throw WorkspaceDirectoryError.destinationChanged
+        }
+    }
+
+    deinit {
+        close(descriptor)
+        if scoped { url.stopAccessingSecurityScopedResource() }
     }
 }
 
@@ -128,15 +227,17 @@ actor WorkspaceDirectoryRepository {
 
     private func unsortedEntries(at path: String, includingHidden: Bool) throws -> [WorkspaceDirectoryEntry] {
         let directory = try resolve(path)
-        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey]
-        return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys),
+        return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [],
                                           options: includingHidden ? [] : [.skipsHiddenFiles])
             .map { url in
                 try Task.checkCancellation()
-                let value = try url.resourceValues(forKeys: keys)
+                var info = stat()
+                guard lstat(url.path, &info) == 0 else { throw WorkspaceDirectoryError.unavailable }
+                let modified = TimeInterval(info.st_mtimespec.tv_sec) + TimeInterval(info.st_mtimespec.tv_nsec) / 1e9
                 return WorkspaceDirectoryEntry(path: child(url.lastPathComponent, of: path),
-                    name: url.lastPathComponent, isDirectory: value.isDirectory == true,
-                    isSymbolicLink: value.isSymbolicLink == true, byteCount: Int64(value.fileSize ?? 0), modified: value.contentModificationDate ?? .distantPast)
+                    name: url.lastPathComponent, isDirectory: info.st_mode & S_IFMT == S_IFDIR,
+                    isSymbolicLink: info.st_mode & S_IFMT == S_IFLNK, byteCount: info.st_size,
+                    modified: Date(timeIntervalSince1970: modified), version: WorkspaceFileVersion(info))
             }
     }
 
@@ -153,33 +254,37 @@ actor WorkspaceDirectoryRepository {
 
     @discardableResult
     func saveLocation(path: String, name: String, id: UUID? = nil) throws -> [WorkspaceLocation] {
-        let path = try canonicalDirectory(path)
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else { throw WorkspaceDirectoryError.invalidName }
-        var rows = try locations()
-        if let id {
-            guard !rows.contains(where: { $0.path == path && $0.id != id }) else {
-                throw WorkspaceDirectoryError.alreadyExists
+        return try WorkspaceMutation.perform {
+            let path = try canonicalDirectory(path)
+            var rows = try locations()
+            if let id {
+                guard !rows.contains(where: { $0.path == path && $0.id != id }) else {
+                    throw WorkspaceDirectoryError.alreadyExists
+                }
+                guard let index = rows.firstIndex(where: { $0.id == id }) else {
+                    throw WorkspaceDirectoryError.notDirectory
+                }
+                rows[index].name = label
+                rows[index].path = path
+            } else if rows.contains(where: { $0.path == path }) {
+                return rows
+            } else {
+                rows.append(WorkspaceLocation(id: UUID(), name: label, path: path))
             }
-            guard let index = rows.firstIndex(where: { $0.id == id }) else {
-                throw WorkspaceDirectoryError.notDirectory
-            }
-            rows[index].name = label
-            rows[index].path = path
-        } else if rows.contains(where: { $0.path == path }) {
+            try writeLocations(rows)
             return rows
-        } else {
-            rows.append(WorkspaceLocation(id: UUID(), name: label, path: path))
         }
-        try writeLocations(rows)
-        return rows
     }
 
     @discardableResult
     func removeLocation(id: UUID) throws -> [WorkspaceLocation] {
-        let rows = try locations().filter { $0.id != id }
-        try writeLocations(rows)
-        return rows
+        try WorkspaceMutation.perform {
+            let rows = try locations().filter { $0.id != id }
+            try writeLocations(rows)
+            return rows
+        }
     }
 
     func createDirectory(in parent: String, name: String) throws -> String {
@@ -188,11 +293,13 @@ actor WorkspaceDirectoryRepository {
         let parentURL = try resolve(parent)
         let destination = parentURL.appendingPathComponent(name, isDirectory: true)
         guard !fm.fileExists(atPath: destination.path) else { throw WorkspaceDirectoryError.alreadyExists }
-        try fm.createDirectory(at: destination, withIntermediateDirectories: false)
+        try WorkspaceMutation.perform { try fm.createDirectory(at: destination, withIntermediateDirectories: false) }
         return guestPath(for: destination)
     }
 
-    func renameDirectory(_ path: String, name: String, protectedPaths: [String]) throws -> String {
+    func renameDirectory(_ path: String, name: String, protectedPaths: [String], selected: WorkspaceFileTarget? = nil) throws -> String {
+        let original = try selected ?? deletionTarget(for: path, directoryOnly: false)
+        guard original.path == path else { throw WorkspaceDirectoryError.changed }
         try requireMutable(path, protectedPaths: protectedPaths)
         let source = try resolve(path, directoryOnly: false)
         let path = guestPath(for: source)
@@ -200,34 +307,216 @@ actor WorkspaceDirectoryRepository {
         let destination = source.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true)
         guard !fm.fileExists(atPath: destination.path) else { throw WorkspaceDirectoryError.alreadyExists }
         let nextPath = child(name, of: (path as NSString).deletingLastPathComponent)
-        let rows = try locations().map { row in
-            var row = row
-            if row.path == path || row.path.hasPrefix(path + "/") {
-                row.path = nextPath + row.path.dropFirst(path.count)
-                if row.name == source.lastPathComponent { row.name = name }
+        try verify(original, at: source)
+        try WorkspaceMutation.perform {
+            try moveVerified(original, from: source, to: destination)
+            do { try updateLocations(from: path, to: nextPath, renameLabel: true) }
+            catch {
+                try? fm.moveItem(at: destination, to: source)
+                throw error
             }
-            return row
-        }
-        try fm.moveItem(at: source, to: destination)
-        do { try writeLocations(rows) }
-        catch {
-            try? fm.moveItem(at: destination, to: source)
-            throw error
         }
         return nextPath
     }
 
+    private func readVersion(_ url: URL) throws -> WorkspaceFileVersion {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { throw WorkspaceDirectoryError.changed }
+        return WorkspaceFileVersion(info)
+    }
+
+    // Snapshot only selected trees, never the whole workspace during listing. An edit to a
+    // grandchild need not update any of its grandparents. Never follow links when walking.
+    private func descendants(of root: URL) throws -> [String: WorkspaceFileVersion] {
+        var versions: [String: WorkspaceFileVersion] = [:]
+        var pending = [(root, "")]
+        while let (directory, prefix) = pending.popLast() {
+            try Task.checkCancellation()
+            let before = try readVersion(directory)
+            guard before.mode & S_IFMT == S_IFDIR else { throw WorkspaceDirectoryError.changed }
+            for child in try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: []) {
+                try Task.checkCancellation()
+                let version = try readVersion(child)
+                let relative = prefix + child.lastPathComponent
+                guard versions.updateValue(version, forKey: relative) == nil else { throw WorkspaceDirectoryError.changed }
+                if version.mode & S_IFMT == S_IFDIR { pending.append((child, relative + "/")) }
+            }
+            guard try readVersion(directory) == before else { throw WorkspaceDirectoryError.changed }
+        }
+        return versions
+    }
+
+    func prepare(_ selected: WorkspaceFileTarget) throws -> WorkspaceFileTarget {
+        guard let version = selected.version, !isLink(selected.path) else { throw WorkspaceDirectoryError.changed }
+        let url = try resolve(selected.path, directoryOnly: false)
+        guard try readVersion(url) == version else { throw WorkspaceDirectoryError.changed }
+        if version.mode & S_IFMT != S_IFDIR || selected.children != nil { return selected }
+        let children = try descendants(of: url)
+        guard try readVersion(url) == version else { throw WorkspaceDirectoryError.changed }
+        return .init(path: selected.path, version: version, children: children)
+    }
+
+    private func verify(_ target: WorkspaceFileTarget, at url: URL, moved: Bool = false) throws {
+        try Task.checkCancellation()
+        guard let version = target.version else { throw WorkspaceDirectoryError.changed }
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              moved ? version.matchesClaim(info) : version == WorkspaceFileVersion(info) else {
+            throw WorkspaceDirectoryError.changed
+        }
+        if version.mode & S_IFMT == S_IFDIR {
+            guard let children = target.children, try descendants(of: url) == children,
+                  try readVersion(url) == WorkspaceFileVersion(info) else { throw WorkspaceDirectoryError.changed }
+        }
+    }
+
+    func deletionTarget(for path: String, directoryOnly: Bool = true) throws -> WorkspaceFileTarget {
+        let url = try resolve(path, directoryOnly: directoryOnly)
+        return try prepare(.init(path: path, version: readVersion(url)))
+    }
+
+    private func targets(for paths: [String]) throws -> [WorkspaceFileTarget] {
+        try Self.topLevelPaths(paths).map { path in
+            try Task.checkCancellation()
+            return (try? deletionTarget(for: path, directoryOnly: false)) ?? .init(path: path, version: nil)
+        }
+    }
+
+    // Freeze the entire batch before the first callback. A failed preparation must never
+    // be retried against a new occupant under the same name.
+    private func batch(_ items: [WorkspaceFileTarget]) throws -> [WorkspaceFileTarget] {
+        let map = Dictionary(items.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        return try Self.topLevelPaths(items.map(\.path)).map { path in
+            try Task.checkCancellation()
+            guard let item = map[path], item.version != nil else { return .init(path: path, version: nil) }
+            return (try? prepare(item)) ?? .init(path: path, version: nil)
+        }
+    }
+
     func deleteDirectory(_ path: String, protectedPaths: [String]) throws {
-        try requireMutable(path, protectedPaths: protectedPaths)
-        let directory = try resolve(path, directoryOnly: false)
-        let path = guestPath(for: directory)
-        let previous = try locations()
-        try writeLocations(previous.filter { $0.path != path && !$0.path.hasPrefix(path + "/") })
-        do { try fm.removeItem(at: directory) }
-        catch {
-            try? writeLocations(previous)
+        try deleteConfirmed(deletionTarget(for: path), protectedPaths: protectedPaths)
+    }
+
+    // Store the manifest before claiming the item. If the process stops at any point,
+    // either the original still exists or a new repository can discover its recovery entry.
+    private var trashPath: String { paths.settings + "/workspace-trash" }
+    private var home: URL { paths.home.resolvingSymlinksInPath().standardizedFileURL }
+    private var trash: URL { home.appendingPathComponent(trashPath, isDirectory: true) }
+
+    private func openTrash(create: Bool) throws -> Int32 {
+        try openWorkspaceParent(root: home, path: trashPath + "/item", create: create)
+    }
+
+    func deleteConfirmed(_ target: WorkspaceFileTarget, protectedPaths: [String]) throws {
+        guard let version = target.version else { throw WorkspaceDirectoryError.changed }
+        let url = try resolve(target.path, directoryOnly: false)
+        try requireMutable(target.path, protectedPaths: protectedPaths)
+        try verify(target, at: url)
+        let path = guestPath(for: url)
+        let record = WorkspaceTrashEntry(id: UUID(), path: path, date: Date(), version: version)
+        let bin = try openTrash(create: true)
+        defer { close(bin) }
+        let manifest = trash.appendingPathComponent(record.metadata)
+        try JSONEncoder().encode(record).write(to: manifest, options: .atomic)
+        let parent = try openWorkspaceParent(root: home, path: String(path.dropFirst(paths.guestHome.count)), create: false)
+        defer { close(parent) }
+        let leaf = url.lastPathComponent
+        var claimed = false
+        do {
+            try WorkspaceMutation.perform {
+                try Task.checkCancellation()
+                var info = stat()
+                guard fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      WorkspaceFileVersion(info) == version else { throw WorkspaceDirectoryError.changed }
+                guard renameatx_np(parent, leaf, bin, record.item, UInt32(RENAME_EXCL)) == 0 else {
+                    throw WorkspaceDirectoryError.unavailable
+                }
+                claimed = true
+            }
+            try verify(target, at: trash.appendingPathComponent(record.item), moved: true)
+            try WorkspaceMutation.perform {
+                let previous = try locations()
+                let remaining = previous.filter { $0.path != path && !$0.path.hasPrefix(path + "/") }
+                if remaining != previous { try writeLocations(remaining) }
+            }
+        } catch {
+            if claimed && renameatx_np(bin, record.item, parent, leaf, UInt32(RENAME_EXCL)) != 0 {
+                throw FileBrowserError.message(FilesStrings.text("delete_recovery") + " " + FilesStrings.text("trash"))
+            }
+            unlinkat(bin, record.metadata, 0)
             throw error
         }
+    }
+
+    private func checkTrashEntry(_ entry: WorkspaceTrashEntry, in bin: Int32) throws {
+        var info = stat()
+        guard fstatat(bin, entry.item, &info, AT_SYMLINK_NOFOLLOW) == 0,
+              entry.version.sameObject(info), info.st_mode & S_IFMT != S_IFLNK else {
+            throw WorkspaceDirectoryError.changed
+        }
+    }
+
+    func deletedItems() throws -> [WorkspaceTrashEntry] {
+        guard fm.fileExists(atPath: trash.path) else { return [] }
+        let bin = try openTrash(create: false)
+        defer { close(bin) }
+        var entries: [WorkspaceTrashEntry] = []
+        for file in try fm.contentsOfDirectory(at: trash, includingPropertiesForKeys: []) where file.pathExtension == "json" {
+            try Task.checkCancellation()
+            guard let version = try? readVersion(file), version.mode & S_IFMT == S_IFREG,
+                  let entry = try? JSONDecoder().decode(WorkspaceTrashEntry.self, from: Data(contentsOf: file)),
+                  entry.metadata == file.lastPathComponent, (try? checkTrashEntry(entry, in: bin)) != nil else { continue }
+            entries.append(entry)
+        }
+        return entries.sorted { $0.date > $1.date }
+    }
+
+    func restore(_ entry: WorkspaceTrashEntry, protectedPaths: [String]) throws {
+        let parentPath = (entry.path as NSString).deletingLastPathComponent
+        try requireWritable(parentPath)
+        let name = (entry.path as NSString).lastPathComponent
+        guard !paths.protects(entry.path, additional: protectedPaths),
+              !name.isEmpty, name != ".", name != "..", !name.contains("\0"),
+              child(name, of: parentPath) == entry.path else { throw WorkspaceDirectoryError.protectedDirectory }
+        let parent = try openWorkspaceParent(root: home, path: String(entry.path.dropFirst(paths.guestHome.count)), create: false)
+        defer { close(parent) }
+        let bin = try openTrash(create: false)
+        defer { close(bin) }
+        try WorkspaceMutation.perform {
+            try checkTrashEntry(entry, in: bin)
+            guard renameatx_np(bin, entry.item, parent, name, UInt32(RENAME_EXCL)) == 0 else {
+                throw errno == EEXIST ? WorkspaceDirectoryError.alreadyExists : WorkspaceDirectoryError.unavailable
+            }
+            unlinkat(bin, entry.metadata, 0)
+        }
+    }
+
+    // An editor can keep writing through an open descriptor after the move to Trash.
+    // Capture the current tree when the user requests permanent removal.
+    func prepareErase(_ entry: WorkspaceTrashEntry) throws -> WorkspaceEraseConfirmation {
+        let bin = try openTrash(create: false)
+        defer { close(bin) }
+        try checkTrashEntry(entry, in: bin)
+        let url = trash.appendingPathComponent(entry.item)
+        let version = try readVersion(url)
+        let children = version.mode & S_IFMT == S_IFDIR ? try descendants(of: url) : nil
+        guard try readVersion(url) == version else { throw WorkspaceDirectoryError.changed }
+        return .init(entry: entry, target: .init(path: entry.item, version: version, children: children))
+    }
+
+    // Permanent cleanup is separate and explicit. Never present a partially purged
+    // directory as an intact rollback of a failed workspace operation.
+    func erase(_ confirmation: WorkspaceEraseConfirmation) throws {
+        let entry = confirmation.entry
+        let bin = try openTrash(create: false)
+        defer { close(bin) }
+        try verify(confirmation.target, at: trash.appendingPathComponent(entry.item))
+        try checkTrashEntry(entry, in: bin)
+        let result = entry.version.mode & S_IFMT == S_IFDIR
+            ? removefileat(bin, entry.item, nil, removefile_flags_t(REMOVEFILE_RECURSIVE))
+            : unlinkat(bin, entry.item, 0)
+        guard result == 0 else { throw FileBrowserError.message(FilesStrings.text("erase_incomplete")) }
+        unlinkat(bin, entry.metadata, 0)
     }
 
     private func guestPath(for url: URL) -> String {
@@ -326,12 +615,26 @@ enum WorkspaceFileConflict: Sendable { case keepBoth, skip, cancel }
 enum WorkspaceFileSort: String, CaseIterable, Identifiable { case name, modified, size, type; var id: String { rawValue } }
 struct WorkspaceFileProgress: Sendable { let completed: Int; let total: Int; let name: String }
 struct WorkspaceFileFailure: Sendable { let path: String; let message: String }
-struct WorkspaceFileSnapshot: Identifiable, Sendable {
+/// A preview, decoder and an outstanding document picker may all own the
+/// same snapshot. Drop its files only after the final consumer releases it.
+final class WorkspaceFileSnapshot: Identifiable, Sendable {
     let id = UUID()
     let directory: URL
     let url: URL
     let originalPath: String
+
+    init(directory: URL, url: URL, originalPath: String) {
+        self.directory = directory
+        self.url = url
+        self.originalPath = originalPath
+    }
+
     func remove() { try? FileManager.default.removeItem(at: directory) }
+
+    deinit {
+        let directory = directory
+        Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: directory) }
+    }
 }
 
 extension WorkspaceDirectoryEntry {
@@ -383,15 +686,24 @@ extension WorkspaceDirectoryRepository {
     }
 
     func snapshot(_ path: String) throws -> WorkspaceFileSnapshot {
+        try snapshot(confirmed: deletionTarget(for: path, directoryOnly: false))
+    }
+
+    func snapshot(confirmed item: WorkspaceFileTarget) throws -> WorkspaceFileSnapshot {
+        let path = item.path
         let source = try resolve(path, directoryOnly: false)
         guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
             throw WorkspaceDirectoryError.notDirectory
         }
+        try verify(item, at: source)
         let directory = fm.temporaryDirectory.appendingPathComponent("lingxi-file-" + UUID().uuidString, isDirectory: true)
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         let target = directory.appendingPathComponent(source.lastPathComponent)
-        do { try copyFile(source, to: target); return WorkspaceFileSnapshot(directory: directory, url: target, originalPath: path) }
-        catch { try? fm.removeItem(at: directory); throw error }
+        do {
+            try copyFile(source, to: target)
+            try verify(item, at: source)
+            return WorkspaceFileSnapshot(directory: directory, url: target, originalPath: path)
+        } catch { try? fm.removeItem(at: directory); throw error }
     }
 
     func textPreview(_ snapshot: WorkspaceFileSnapshot) throws -> String {
@@ -407,15 +719,38 @@ extension WorkspaceDirectoryRepository {
 
     func transfer(_ sources: [String], to destination: String, move: Bool, conflict: WorkspaceFileConflict,
                   protectedPaths: [String], progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        try await transfer(confirmed: targets(for: sources), to: destination, move: move, conflict: conflict,
+                           protectedPaths: protectedPaths, progress: progress)
+    }
+
+    // A move can race a guest writer even under the native mutation lock. Only move
+    // within the workspace volume and never replace a destination or rollback occupant.
+    private func moveVerified(_ item: WorkspaceFileTarget, from source: URL, to destination: URL) throws {
+        guard renameatx_np(AT_FDCWD, source.path, AT_FDCWD, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw WorkspaceDirectoryError.unavailable
+        }
+        do { try verify(item, at: destination, moved: true) }
+        catch {
+            guard renameatx_np(AT_FDCWD, destination.path, AT_FDCWD, source.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw FileBrowserError.message(FilesStrings.text("delete_recovery") + " " + guestPath(for: destination))
+            }
+            throw error
+        }
+    }
+
+    func transfer(confirmed sources: [WorkspaceFileTarget], to destination: String, move: Bool, conflict: WorkspaceFileConflict,
+                  protectedPaths: [String], progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
         let parent = try resolve(destination)
         try requireWritable(destination)
         var failures: [WorkspaceFileFailure] = []
         // Parents cover their selected children; do not copy or delete children twice.
-        let selected = sources.filter { child in !sources.contains { child != $0 && child.hasPrefix($0 + "/") } }
-        for (index, path) in selected.enumerated() {
+        let selected = try batch(sources)
+        for (index, item) in selected.enumerated() {
+            let path = item.path
             try Task.checkCancellation()
             do {
                 let source = try resolve(path, directoryOnly: false)
+                try verify(item, at: source)
                 if move { try requireMutable(path, protectedPaths: protectedPaths) }
                 guard parent.path != source.path, !parent.path.hasPrefix(source.path + "/") else {
                     throw FileBrowserError.message(FilesStrings.text("self_move"))
@@ -424,10 +759,12 @@ extension WorkspaceDirectoryRepository {
                 let target = try availableTarget(parent, name: source.lastPathComponent, conflict: conflict)
                 if let target {
                     if move {
-                        try fm.moveItem(at: source, to: target)
-                        do { try updateLocations(from: guestPath(for: source), to: guestPath(for: target)) }
-                        catch { try? fm.moveItem(at: target, to: source); throw error }
-                    } else { try stagedCopy(source, to: target) }
+                        try WorkspaceMutation.perform {
+                            try moveVerified(item, from: source, to: target)
+                            do { try updateLocations(from: guestPath(for: source), to: guestPath(for: target)) }
+                            catch { try? fm.moveItem(at: target, to: source); throw error }
+                        }
+                    } else { try stagedCopy(source, to: target, selected: item) }
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { failures.append(.init(path: path, message: error.localizedDescription)) }
@@ -436,13 +773,37 @@ extension WorkspaceDirectoryRepository {
         return failures
     }
 
+    /// Keep the original order, reducing only duplicates and descendants of selected paths.
+    nonisolated static func topLevelPaths(_ paths: [String]) throws -> [String] {
+        var selected = Set<String>()
+        var unique: [String] = []
+        for path in paths {
+            try Task.checkCancellation()
+            if selected.insert(path).inserted { unique.append(path) }
+        }
+        return try unique.filter { path in
+            try Task.checkCancellation()
+            for slash in path.indices where path[slash] == "/" && slash != path.startIndex {
+                if selected.contains(String(path[..<slash])) { return false }
+            }
+            return true
+        }
+    }
+
     func deleteFiles(_ paths: [String], protectedPaths: [String],
                      progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        let selected = paths.filter { child in !paths.contains { child != $0 && child.hasPrefix($0 + "/") } }
+        try await deleteFiles(confirmed: targets(for: paths), protectedPaths: protectedPaths, progress: progress)
+    }
+
+    func deleteFiles(confirmed targets: [WorkspaceFileTarget], protectedPaths: [String],
+                     progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        let selected = try batch(targets)
         var failures: [WorkspaceFileFailure] = []
-        for (index, path) in selected.enumerated() {
+        for (index, target) in selected.enumerated() {
             try Task.checkCancellation()
-            do { try deleteDirectory(path, protectedPaths: protectedPaths) }
+            let path = target.path
+            do { try deleteConfirmed(target, protectedPaths: protectedPaths) }
+            catch is CancellationError { throw CancellationError() }
             catch { failures.append(.init(path: path, message: error.localizedDescription)) }
             await progress(.init(completed: index + 1, total: selected.count, name: (path as NSString).lastPathComponent))
         }
@@ -472,19 +833,27 @@ extension WorkspaceDirectoryRepository {
 
     func exportItems(_ paths: [String], to destination: URL, conflict: WorkspaceFileConflict,
                      progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        try await exportItems(confirmed: targets(for: paths), to: destination, conflict: conflict, progress: progress)
+    }
+
+    func exportItems(confirmed items: [WorkspaceFileTarget], to destination: URL, conflict: WorkspaceFileConflict,
+                     progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
         let scoped = destination.startAccessingSecurityScopedResource()
         defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
         var failures: [WorkspaceFileFailure] = []
-        for (index, path) in paths.enumerated() {
+        let selected = try batch(items)
+        for (index, item) in selected.enumerated() {
+            let path = item.path
             try Task.checkCancellation()
             do {
                 let source = try resolve(path, directoryOnly: false)
+                try verify(item, at: source)
                 if let target = try availableTarget(destination, name: source.lastPathComponent, conflict: conflict) {
-                    try stagedCopy(source, to: target)
+                    try stagedCopy(source, to: target, selected: item)
                 }
             } catch is CancellationError { throw CancellationError() }
             catch { failures.append(.init(path: path, message: error.localizedDescription)) }
-            await progress(.init(completed: index + 1, total: paths.count, name: (path as NSString).lastPathComponent))
+            await progress(.init(completed: index + 1, total: selected.count, name: (path as NSString).lastPathComponent))
         }
         return failures
     }
@@ -510,24 +879,34 @@ extension WorkspaceDirectoryRepository {
         let suffix = path.dropFirst(paths.guestHome.count).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         return (try? paths.home.appendingPathComponent(suffix).resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
     }
-    private func updateLocations(from old: String, to next: String) throws {
+    // Called inside the same WorkspaceMutation as the rename or move. Repository
+    // actors for different windows share the same saved-locations file.
+    private func updateLocations(from old: String, to next: String, renameLabel: Bool = false) throws {
         let rows = try locations().map { row in
             var row = row
-            if row.path == old || row.path.hasPrefix(old + "/") { row.path = next + row.path.dropFirst(old.count) }
+            if row.path == old || row.path.hasPrefix(old + "/") {
+                row.path = next + row.path.dropFirst(old.count)
+                if renameLabel && row.path == next && row.name == (old as NSString).lastPathComponent {
+                    row.name = (next as NSString).lastPathComponent
+                }
+            }
             return row
         }
         try writeLocations(rows)
     }
-    private func stagedCopy(_ source: URL, to target: URL) throws {
+    private func stagedCopy(_ source: URL, to target: URL, selected: WorkspaceFileTarget? = nil) throws {
         let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
         let targetPath = target.resolvingSymlinksInPath().standardizedFileURL.path
         guard targetPath != sourcePath, !targetPath.hasPrefix(sourcePath + "/") else { throw FileBrowserError.message(FilesStrings.text("self_move")) }
         let staging = target.deletingLastPathComponent().appendingPathComponent(".lingxi-copy-" + UUID().uuidString)
         defer { try? fm.removeItem(at: staging) }
         try copyTree(source, to: staging)
+        if let selected { try verify(selected, at: source) }
         try Task.checkCancellation()
-        guard !fm.fileExists(atPath: target.path) else { throw WorkspaceDirectoryError.alreadyExists }
-        try fm.moveItem(at: staging, to: target)
+        try WorkspaceMutation.perform {
+            guard !fm.fileExists(atPath: target.path) else { throw WorkspaceDirectoryError.alreadyExists }
+            try fm.moveItem(at: staging, to: target)
+        }
     }
     private func copyTree(_ source: URL, to target: URL) throws {
         try Task.checkCancellation()

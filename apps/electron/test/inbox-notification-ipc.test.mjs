@@ -18,6 +18,14 @@ test('the notification database starts before an old window closes and then dele
       stdin: {
         contents: `
           import { browserNotificationStorage } from '../../packages/inbox/notification-storage.ts';
+          window.storage = browserNotificationStorage;
+          window.connections = [];
+          const open = indexedDB.open.bind(indexedDB);
+          indexedDB.open = (...args) => {
+            const request = open(...args);
+            request.addEventListener('success', () => window.connections.push(request.result));
+            return request;
+          };
           window.readNotificationStorage = () => browserNotificationStorage.read('fixture');
           window.patchNotificationStorage = patch => browserNotificationStorage.cache('fixture', patch);
         `,
@@ -78,6 +86,22 @@ test('the notification database starts before an old window closes and then dele
         \`);
         assert.equal(cached.cloudCount, 1);
         assert.deepEqual(cached.rows.map(({ item }) => [item.id, item.seenAt]), [['one', 2], ['two', null]]);
+        const recovery = await newWindow.webContents.executeJavaScript(\`
+          (async () => {
+            await storage.admit('fixture', [{ id: 'a', action: 'notificationSeen', noticeId: 'one' }]);
+            connections[0].close();
+            // The close event can arrive after a new transaction is requested.
+            const [a, b] = await Promise.all([storage.claim('fixture', 'one'), storage.claim('fixture', 'two')]);
+            connections[0].dispatchEvent(new Event('close'));
+            await storage.finish('fixture', a.items ? 'one' : 'two', ['a']);
+            const reopened = connections.length;
+            connections.at(-1).close();
+            connections.at(-1).dispatchEvent(new Event('close'));
+            const saved = await storage.read('fixture');
+            return [reopened, connections.length, (a.items || []).length + (b.items || []).length, saved.queue.length, saved.cache.rows.length];
+          })()
+        \`);
+        assert.deepEqual(recovery, [2, 3, 1, 0, 2]);
         oldWindow.destroy();
         newWindow.destroy();
         app.exit(0);

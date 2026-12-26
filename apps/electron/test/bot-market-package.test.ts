@@ -772,3 +772,29 @@ test('a text-only skill package preview flags local resources and keeps them out
   assert.deepEqual(result.preview.warnings, ['packing']);
   assert.ok(!result.preview.files.some(file => file.path.endsWith('guide.md')));
 });
+
+test('a Bot release uses the reviewed inventory in memory without staging public text on disk', async t => {
+  const { downloadBotRelease, checkedBotRelease } = await import('../src/main/bots/marketRelease.js');
+  const { promises: fs } = await import('node:fs');
+  const { prepared } = await fixture(t);
+  const manifest = prepared.preview.manifest;
+  const reviewed = [...manifest.files.map(file => ({ ...file, executable: false }))];
+  const manifestText = prepared.preview.files.find(file => file.path === 'lingxi-bot.json')!.text;
+  reviewed.push({ path: 'lingxi-bot.json', sizeBytes: Buffer.byteLength(manifestText), sha256: sha256(Buffer.from(manifestText)), executable: false });
+  assert.deepEqual(prepared.inventory, reviewed.sort((a, b) => a.path < b.path ? -1 : 1));
+  const release = {
+    id: 'release1', appId: 'listing1', resourceKind: 'bot', schema: 3, manifest, files: prepared.inventory,
+    dependencies: [], releaseDigest: prepared.preview.digest, sha256: sha256(prepared.archive), sizeBytes: prepared.archive.length,
+    downloadPath: '/api/v3/bots/listing1/versions/release1/download',
+  };
+  const checked = await checkedBotRelease(async <T>() => release as T, 'listing1', 'release1');
+  const api = new MarketApiClient(async () => 'mock', 'https://market.test/api/v3/', async () => new Response(prepared.archive));
+  const reads = t.mock.method(fs, 'readFile');
+  const writes = t.mock.method(fs, 'writeFile');
+  const result = await downloadBotRelease(api, checked);
+  assert.deepEqual(result.content, new Map(prepared.preview.files.filter(f => f.path !== 'lingxi-bot.json').map(f => [f.path, f.text])));
+  assert.equal(result.skills[0]?.name, 'packing');
+  assert.equal(reads.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 0);
+  await assert.rejects(downloadBotRelease(api, { ...checked, manifest: { ...manifest, name: 'modified' } }), /manifest differs/);
+});

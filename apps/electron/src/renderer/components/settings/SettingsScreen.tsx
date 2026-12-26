@@ -67,6 +67,11 @@ const Diagnostics = eagerSettingsPages.Diagnostics ?? bindSettingsPage('Diagnost
 const General = eagerSettingsPages.General ?? bindSettingsPage('General', settingsPageLoaders.General);
 const Hooks = eagerSettingsPages.Hooks ?? bindSettingsPage('Hooks', settingsPageLoaders.Hooks);
 const ImConnections = eagerSettingsPages.ImConnections ?? bindSettingsPage('ImConnections', settingsPageLoaders.ImConnections);
+
+// Connect handles account changes itself. Engine startup must not discard its editor.
+export function settingsPageKey(page: string, owner: string | undefined, layer: string) {
+  return page === 'im-channels' ? page : `${owner ?? 'no-session'}:${layer}`;
+}
 const McpServers = eagerSettingsPages.McpServers ?? bindSettingsPage('McpServers', settingsPageLoaders.McpServers);
 const Permissions = eagerSettingsPages.Permissions ?? bindSettingsPage('Permissions', settingsPageLoaders.Permissions);
 const ComputerUse = eagerSettingsPages.ComputerUse ?? bindSettingsPage('ComputerUse', settingsPageLoaders.ComputerUse);
@@ -681,7 +686,7 @@ export function SettingsScreen({
         // gets a fresh page; ordinary snapshot refreshes keep unsaved input.
         <Suspense fallback={null}>
           <Component
-            key={`${settingsOwner ?? 'no-session'}:${editingLayer}`}
+            key={settingsPageKey(activePage.id, settingsOwner, editingLayer)}
             bridge={bridge}
             snapshot={snapshot}
             editingLayer={editingLayer}

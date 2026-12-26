@@ -927,9 +927,10 @@ struct AIText: View, Equatable {
         func flushText() {
             guard !pendingText.isEmpty else { return }
             // Drop leading/trailing blank lines a fence may have left behind.
-            while pendingText.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { pendingText.removeFirst() }
-            while pendingText.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { pendingText.removeLast() }
-            if !pendingText.isEmpty { blocks.append(.text(pendingText.map(parseLine))) }
+            var body = pendingText[...]
+            while body.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeFirst() }
+            while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
+            if !body.isEmpty { blocks.append(.text(body.map(parseLine))) }
             pendingText = []
         }
 

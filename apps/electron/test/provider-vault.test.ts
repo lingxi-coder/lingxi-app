@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer, type IncomingHttpHeaders } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -187,8 +187,9 @@ function hostHarness(options: { recent?: boolean; uid?: string | null; listFails
     exportKeys: async (...args: unknown[]) => { calls.push({ method: 'exportKeys', args }); return [{ ...provider(), apiKey: 'sk-from-web' }, { ...provider({ id: 'gw', presetId: null, label: 'Gateway', baseUrl: 'https://gw.example.com', models: [{ id: 'm' }], defaultModel: 'm' }), apiKey: 'sk-gw' }]; },
   };
   const uid = options.uid === undefined ? 'u1' : options.uid;
+  const links = new ProviderVaultLinks(root);
   host.attachAccount({ snapshot: () => ({ user: uid ? { uid } : null }), sessionEpoch: () => 0, getIdToken: async () => 't', recentlyAuthenticated: () => options.recent ?? true,
-    execute: async () => ({}), onChanged: () => () => undefined, dispose() {} } as any, vault as any, new ProviderVaultLinks());
+    execute: async () => ({}), onChanged: () => () => undefined, dispose() {} } as any, vault as any, links);
   const settings = { raw: { providers: {} as Record<string, unknown> }, effective: { providers: {} as Record<string, unknown> }, locked: [] };
   const settingWrites: unknown[] = [];
   (host as any).sessionCatalog = { providerSettings: async (patch?: { providers: Record<string, unknown> }, expected?: unknown) => {
@@ -217,7 +218,7 @@ function hostHarness(options: { recent?: boolean; uid?: string | null; listFails
     }
     throw new Error('no sync result');
   };
-  return { host, invoke, calls, accountCommands, settingWrites, applied, settings, synced,
+  return { host, vault, links, root, invoke, calls, accountCommands, settingWrites, applied, settings, synced,
     dispose: () => { host.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -230,12 +231,12 @@ test('an add with cloudSync replies once saved locally, then stores the key in t
     assert.deepEqual(await harness.synced(first), { ok: true });
     assert.equal('cloudSync' in harness.accountCommands[0]!.command, false, 'the local registry never sees the cloud flag');
     const upserts = () => harness.calls.filter(call => call.method === 'upsert').map(call => call.args);
-    assert.deepEqual(upserts()[0], ['u1', { action: 'upsert', id: 'deepseek', presetId: 'deepseek', label: 'DeepSeek', apiKey: 'sk-local' }]);
+    assert.deepEqual(upserts()[0], ['u1', { action: 'upsert', id: 'deepseek', presetId: 'deepseek', label: 'DeepSeek', apiKey: 'sk-local', expectedRevision: 0 }]);
 
     // A second account of the provider gets a record of its own, under its name, instead of replacing the first one's key.
     const second = await harness.invoke(CH_PROVIDER_ACCOUNTS, { action: 'add', expectedRevision: 5, providerId: 'deepseek', executionBindingId: 'deepseek', authKind: 'api_key', displayName: 'DeepSeek (work)', cloudSync: true }, 'sk-work');
     assert.deepEqual(await harness.synced(second), { ok: true });
-    assert.deepEqual(upserts()[1], ['u1', { action: 'upsert', id: 'deepseek.a1', presetId: 'deepseek', label: 'DeepSeek (work)', apiKey: 'sk-work' }]);
+    assert.deepEqual(upserts()[1], ['u1', { action: 'upsert', id: 'deepseek.a1', presetId: 'deepseek', label: 'DeepSeek (work)', apiKey: 'sk-work', expectedRevision: 0 }]);
     // A new key for the first account goes to the first record again.
     const replaced = await harness.invoke(CH_PROVIDER_ACCOUNTS, { action: 'reconnect', expectedRevision: 6, accountId: 'a0', providerId: 'deepseek', executionBindingId: 'deepseek', authKind: 'api_key', displayName: 'DeepSeek', cloudSync: true }, 'sk-new');
     assert.deepEqual(await harness.synced(replaced), { ok: true });
@@ -317,4 +318,69 @@ test('the renderer names vault codes in words and remembers the sync choice on t
   } finally {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous); else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
+});
+
+test('a broken vault index never permits cloud writes or local index replacement, and recovery keeps the account', async () => {
+  const h = hostHarness({ accounts: [{ accountId: 'first', providerId: 'deepseek' }, { accountId: 'second', providerId: 'deepseek', displayName: 'Second' }] });
+  const path = join(h.root, 'provider-vault-links.json');
+  const reconnect = async () => h.synced(await h.invoke(CH_PROVIDER_ACCOUNTS, { action: 'reconnect', accountId: 'second', expectedRevision: 4,
+    providerId: 'deepseek', executionBindingId: 'deepseek', authKind: 'api_key', displayName: 'second', cloudSync: true }, 'local-test'));
+  try {
+    mkdirSync(path);
+    assert.equal((await reconnect()).ok, false);
+    rmSync(path, { recursive: true });
+    for (const invalid of ['{', '{"version":2,"links":{}}', '{"version":1,"links":[]}', '{"version":1,"links":{"u1":{"deepseek":null}}}',
+      '{"version":1,"links":{"u1":{"x":"a","y":"a"}}}', ' '.repeat(262145)]) {
+      writeFileSync(path, invalid);
+      assert.equal((await reconnect()).ok, false);
+      assert.throws(() => h.links.link('u1', 'deepseek', 'second'));
+      assert.equal(readFileSync(path, 'utf8'), invalid);
+    }
+    assert.equal(h.calls.length, 0);
+    assert.ok(h.accountCommands.length > 0);
+    writeFileSync(path, JSON.stringify({ version: 1, links: { u1: { deepseek: 'first', other: 'second' }, u2: { x: 'another' } } }));
+    assert.equal((await reconnect()).ok, true);
+    assert.equal((h.calls[0]!.args[1] as any).id, 'other');
+    assert.equal(h.links.accountFor('u2', 'x'), 'another');
+  } finally { h.dispose(); }
+});
+
+test('a conflicting create never overwrites an existing remote account and may retry only a free alternate ID', async () => {
+  const h = hostHarness();
+  try {
+    const create = async () => h.synced(await h.invoke(CH_PROVIDER_ACCOUNTS, { action: 'add', expectedRevision: 4,
+      providerId: 'deepseek', executionBindingId: 'deepseek', authKind: 'api_key', displayName: 'test', cloudSync: true }, 'local-test'));
+    const ids: string[] = [];
+    h.vault.upsert = async (_uid, value) => {
+      const { id, expectedRevision } = value as any;
+      assert.equal(expectedRevision, 0);
+      ids.push(id);
+      if (ids.length === 2) h.links.link('u1', 'deepseek', 'a0');
+      if (id === 'deepseek') throw new ProviderVaultError('REVISION_CONFLICT', 409);
+      return provider();
+    };
+    assert.deepEqual(await create(), { ok: false, code: 'REVISION_CONFLICT' });
+    assert.equal(h.links.accountFor('u1', 'deepseek'), undefined);
+    assert.equal((await create()).ok, true);
+    assert.deepEqual(ids, ['deepseek', 'deepseek', 'deepseek.a1']);
+    assert.equal(h.links.accountFor('u1', 'deepseek'), 'a0');
+    assert.equal(h.links.accountFor('u1', 'deepseek.a1'), 'a1');
+  } finally { h.dispose(); }
+});
+
+test('an in-flight write cannot replace changed, unreadable or already claimed local links', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'lingxi-vault-commit-'));
+  const file = join(directory, 'provider-vault-links.json');
+  try {
+    const links = new ProviderVaultLinks(directory);
+    const commit = links.forSync('uid', 'a').prepare('deepseek');
+    links.link('uid', 'deepseek', 'b');
+    assert.throws(commit);
+    assert.equal(links.accountFor('uid', 'deepseek'), 'b');
+    assert.throws(() => links.forSync('uid', 'a').prepare('deepseek'));
+    const second = links.forSync('uid', 'a').prepare('deepseek.a');
+    writeFileSync(file, 'broken');
+    assert.throws(second);
+    assert.equal(readFileSync(file, 'utf8'), 'broken');
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });

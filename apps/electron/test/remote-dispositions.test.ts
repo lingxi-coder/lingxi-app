@@ -72,7 +72,7 @@ test('only a short list of slash commands may be run from a viewer', () => {
 
 test('the host decides which slash commands echo as a prompt exactly as the window does', () => {
   const samples = [
-    '/compact', '/compact keep the tests', '/goal ship it', '/fusion a b', '/plan', '/plan open', '/plan share', '/plan add a login page',
+    '/compact', '/compact keep the tests', '/goal ship it', '/fusion a b', '/code-review --fix', '/plan', '/plan open', '/plan share', '/plan add a login page',
     '/model', '/model x', '/effort high', '/help', '/clear', '', '   ', '/PLAN something', '/Compact',
   ];
   for (const raw of samples) assert.equal(slashRequestEchoes(raw), slashCommandEchoesRequest(raw), JSON.stringify(raw));

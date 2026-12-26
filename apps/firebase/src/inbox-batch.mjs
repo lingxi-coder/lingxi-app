@@ -1,5 +1,5 @@
 import { FieldPath } from 'firebase-admin/firestore';
-import { DAY, deny, digest, inboxRecoveryDelayMs, isPrivateChatRow, millis, searchTitle, shard } from './inbox-model.mjs';
+import { DAY, deny, digest, inboxCategory, inboxRecoveryDelayMs, isPrivateChatRow, millis, searchTitle, shard } from './inbox-model.mjs';
 import { pooled } from './async-work.mjs';
 
 const open = state => state === 'queued' || state === 'running';
@@ -78,7 +78,9 @@ export async function runReadBatch(store, uid, id, enqueue) {
   // revisions and cursors even as earlier pages change under new live traffic.
   const page = await store.db.runTransaction(
     async tx => {
-      let q = job.parent.parent.collection('inbox').where('isUnread', '==', true).orderBy(FieldPath.documentId());
+      let q = job.parent.parent.collection('inbox').where('isUnread', '==', true);
+      if (v.scope.category) q = q.where('category', '==', inboxCategory(v.scope.category));
+      q = q.orderBy(FieldPath.documentId());
       if (v.after) q = q.startAfter(v.after);
       return tx.get(q.limit(50));
     },

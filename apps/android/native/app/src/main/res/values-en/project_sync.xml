@@ -1,0 +1,3 @@
+<resources>
+    <string name="project_sync_review_backup">The original file is missing. Review the backup “%1$s” in the external folder. Restore the original or move the backup before exporting again.</string>
+</resources>

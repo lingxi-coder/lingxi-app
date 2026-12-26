@@ -45,6 +45,9 @@ jobs:
           python3 scripts/tests/test_fetch_sdk_rootfs.py
           python3 scripts/tests/test_workspace_layout.py
           python3 scripts/tests/test_gstreamer_sdk.py
+          python3 scripts/tests/test_ci_tool_caches.py
+          python3 scripts/tests/test_client_build_inputs.py
+          python3 scripts/tests/test_product_data_build.py
           python3 scripts/tests/test_mobile_gstreamer_cargo.py
           python3 scripts/tests/test_store_compliance.py
       - name: Validate both pinned runtime sources
@@ -72,6 +75,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Restore locked Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-22.04-static-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/ci/gstreamer-sdk-lock.json', 'scripts/ci/build_gstreamer_linux.py', 'scripts/ci/gstreamer_sdk.py', 'scripts/ci/gstreamer-linux-meson-requirements.txt') }}
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Resolve locked workspace dependencies
         run: cargo metadata --locked --format-version=1 > /dev/null
       - uses: oven-sh/setup-bun@v2
@@ -86,15 +97,18 @@ jobs:
         with:
           path: ${{ runner.temp }}/gstreamer-sdk/linux-static
           key: gstreamer-linux-static-jammy-${{ hashFiles('scripts/ci/gstreamer-sdk-lock.json', 'scripts/ci/build_gstreamer_linux.py', 'scripts/ci/gstreamer_sdk.py', 'scripts/ci/gstreamer-linux-meson-requirements.txt') }}
-      - name: Install GStreamer source-build dependencies
+      - name: Install GStreamer link dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential bison flex libglib2.0-dev libopus-dev libvpx-dev ninja-build pkg-config
+            build-essential libglib2.0-dev libopus-dev libvpx-dev pkg-config
       - name: Install pinned Meson
-        run: python3 -m pip install --no-deps --require-hashes -r scripts/ci/gstreamer-linux-meson-requirements.txt
+        if: steps.gstreamer-sdk-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get install -y bison flex ninja-build
+          python3 -m pip install --no-deps --require-hashes -r scripts/ci/gstreamer-linux-meson-requirements.txt
       - name: Build and validate the pinned GStreamer static SDK
-        run: python3 scripts/ci/build_gstreamer_linux.py --root "$RUNNER_TEMP/gstreamer-sdk/linux-static" --static-plugins
+        run: python3 scripts/ci/build_gstreamer_linux.py --root "$RUNNER_TEMP/gstreamer-sdk/linux-static" --static-plugins ${{ steps.gstreamer-sdk-cache.outputs.cache-hit == 'true' && '--require-cached' || '' }}
       # Save only after SDK validation, before unrelated tests can fail.
       - name: Save validated Linux GStreamer static SDK cache
         if: steps.gstreamer-sdk-cache.outputs.cache-hit != 'true'
@@ -129,6 +143,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: rustfmt, clippy
+      - name: Restore locked Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ubuntu-26.04-system-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/ci/gstreamer-sdk-lock.json', 'scripts/ci/build_gstreamer_linux.py', 'scripts/ci/gstreamer_sdk.py', 'scripts/ci/gstreamer-linux-meson-requirements.txt') }}
+          cache-bin: false
+          cache-workspace-crates: false
+          cache-on-failure: false
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Install GStreamer development libraries and required plugins
         run: |
           sudo apt-get update
@@ -161,14 +183,24 @@ jobs:
         run: python3 scripts/check-curated-audits.py
       # Use the workspace toolchain for both builds and dependency metadata.
       - uses: dtolnay/rust-toolchain@1.95.0
-      - name: Install cargo-deny
-        # >= 0.19 required so the bundled `rustsec` parser understands the
-        # CVSS-4.0 advisory entries now present in the live RUSTSEC DB.
-        run: cargo install cargo-deny --locked --version '^0.19'
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked --version 0.22.2
-      - name: Install cargo-vet
-        run: cargo install cargo-vet --locked --version '^0.10'
+      - name: Identify the audit toolchain
+        id: audit-toolchain
+        run: echo "digest=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Restore pinned audit tools
+        id: audit-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/audit-tools/bin
+          key: audit-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.audit-toolchain.outputs.digest }}-${{ hashFiles('scripts/ci/install_audit_tools.py') }}
+      - name: Install or verify exact audit tool versions
+        run: python3 scripts/ci/install_audit_tools.py ${{ steps.audit-cache.outputs.cache-hit == 'true' && '--require-cached' || '' }}
+      # Share only a validated build from main. Audit databases are always fetched separately.
+      - name: Save validated audit tools
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.audit-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/audit-tools/bin
+          key: ${{ steps.audit-cache.outputs.cache-primary-key }}
       - name: cargo deny check
         working-directory: .
         # Uses deny.toml for license/advisory/duplicate-version

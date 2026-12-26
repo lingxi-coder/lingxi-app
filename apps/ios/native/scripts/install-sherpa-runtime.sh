@@ -28,20 +28,37 @@ IFS=$'\t' read -r RUNTIME_VERSION ARCHIVE_NAME URL SHA256 <<<"${RUNTIME_META}"
 ARCHIVE="${BUILD_DIR}/${ARCHIVE_NAME}"
 EXTRACTED="${BUILD_DIR}/extracted"
 
-mkdir -p "${BUILD_DIR}" "${FRAMEWORKS_DIR}"
-
-if [ ! -f "${ARCHIVE}" ]; then
-  curl --fail --location --retry 3 --output "${ARCHIVE}.partial" "${URL}"
-  mv "${ARCHIVE}.partial" "${ARCHIVE}"
-fi
-
-ACTUAL_SHA="$(shasum -a 256 "${ARCHIVE}" | awk '{print $1}')"
-if [ "${ACTUAL_SHA}" != "${SHA256}" ]; then
-  echo "error: sherpa-onnx iOS runtime checksum mismatch" >&2
-  echo "expected: ${SHA256}" >&2
-  echo "actual:   ${ACTUAL_SHA}" >&2
+[[ "${ARCHIVE_NAME}" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ && "${SHA256}" =~ ^[0-9a-f]{64}$ ]] || {
+  echo "error: invalid iOS archive identity" >&2
   exit 1
+}
+case "${1:-}" in
+  --cache-info)
+    # The cache version must be independent of the runner's checkout directory.
+    printf 'path=%s\nkey=ios-sherpa-%s\n' "${ARCHIVE#"$REPO_ROOT/"}" "${SHA256}"
+    exit 0 ;;
+  ""|--archive-only) ;;
+  *) echo "usage: $0 [--cache-info|--archive-only]" >&2; exit 2 ;;
+esac
+
+valid_archive() {
+  [[ -f "$1" && ! -L "$1" ]] && [[ "$(shasum -a 256 "$1" | awk '{print $1}')" == "${SHA256}" ]]
+}
+
+mkdir -p "${BUILD_DIR}"
+if ! valid_archive "${ARCHIVE}"; then
+  partial="$(mktemp "${BUILD_DIR}/.sherpa-download.XXXXXX")"
+  trap 'rm -f "${partial}"' EXIT
+  curl --fail --location --retry 3 --output "${partial}" "${URL}"
+  if ! valid_archive "${partial}"; then
+    echo "error: sherpa-onnx iOS runtime checksum mismatch" >&2
+    exit 1
+  fi
+  mv -f "${partial}" "${ARCHIVE}"
+  trap - EXIT
 fi
+if [[ "${1:-}" == --archive-only ]]; then exit 0; fi
+mkdir -p "${FRAMEWORKS_DIR}"
 
 rm -rf "${EXTRACTED}"
 mkdir -p "${EXTRACTED}"

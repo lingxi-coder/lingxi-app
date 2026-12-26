@@ -46,12 +46,31 @@ export function resumeArgumentSessionId(query: string, sessions: readonly Sessio
   return resumeArgumentRow(argument, sessions)?.uuid;
 }
 
-export function sessionPickerRows(sessions: readonly SessionCatalogRow[], query: string): SessionCatalogRow[] {
-  const terms = query.trim().toLocaleLowerCase(currentLocale()).split(/\s+/).filter(Boolean);
-  return sessions.filter((session) => {
-    const text = `${session.title}\n${session.resume_title ?? ''}\n${session.uuid}\n${session.path}`.toLocaleLowerCase(currentLocale());
-    return terms.every((term) => text.includes(term));
-  }).sort((left, right) => (Date.parse(right.modified_rfc3339) || 0) - (Date.parse(left.modified_rfc3339) || 0));
+interface SessionSearchIndex {
+  locale: string;
+  rows: { session: SessionCatalogRow; text: string; modified: number }[];
+}
+
+// A catalog refresh replaces the array. Keep only its latest localized index.
+const searchIndexes = new WeakMap<readonly SessionCatalogRow[], SessionSearchIndex>();
+
+export function sessionPickerRows(sessions: readonly SessionCatalogRow[], query: string, locale = currentLocale()): SessionCatalogRow[] {
+  let index = searchIndexes.get(sessions);
+  if (index?.locale !== locale) {
+    const rows = sessions.map(session => ({
+      session,
+      modified: Date.parse(session.modified_rfc3339) || 0,
+      text: `${session.title}\n${session.resume_title ?? ''}\n${session.uuid}\n${session.path}`.toLocaleLowerCase(locale),
+    })).sort((left, right) => right.modified - left.modified);
+    index = { locale, rows };
+    searchIndexes.set(sessions, index);
+  }
+  const terms = query.trim().toLocaleLowerCase(locale).split(/\s+/).filter(Boolean);
+  const matches: SessionCatalogRow[] = [];
+  for (const { session, text } of index.rows) {
+    if (!terms.length || terms.every(term => text.includes(term))) matches.push(session);
+  }
+  return matches;
 }
 
 export function sessionPickerShortcutScope(
@@ -103,7 +122,8 @@ export function SessionPicker({ projectPath, mode, initialQuery = '', activeSess
   const listId = useId();
   const titleId = useId();
   const descriptionId = useId();
-  const rows = useMemo(() => sessionPickerRows(sessions.filter((session) => session.mode === mode), query), [sessions, query, locale, mode]);
+  const modeSessions = useMemo(() => sessions.filter(session => session.mode === mode), [sessions, mode]);
+  const rows = useMemo(() => sessionPickerRows(modeSessions, query, locale), [modeSessions, query, locale]);
   const selectedIndex = useMemo(() => Math.max(0, rows.findIndex((session) => session.path === selectedPath)), [rows, selectedPath]);
   const selected = rows[selectedIndex];
   const selectedOptionId = !loading && selected ? `${listId}-${selectedIndex}` : undefined;

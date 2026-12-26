@@ -2,6 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { observeTranscript, VisibleReadFrontier } from '../../../packages/inbox/visibility';
 
+test('sparse exposures preserve unread gaps across page restores, repeats and a manual reset', () => {
+  const writes: number[][] = [];
+  const frontier = new VisibleReadFrontier(0, 3, (...args) => writes.push(args));
+  const seen = Array.from({ length: 500 }, (_, i) => (i + 1) * 2);
+  frontier.confirm(seen);
+  frontier.restore([[204, 209], [198, 202], [201, 204]]);
+  frontier.confirm(seen);
+  const known = new Set(seen);
+  for (let i = 1; i <= 1002; i++) {
+    assert.equal(frontier.needs(i), !(known.has(i) || (i >= 198 && i <= 209)), String(i));
+  }
+  for (const seq of [0, -1, NaN, 3.5, Number.MAX_SAFE_INTEGER + 1]) assert.equal(frontier.needs(seq), false);
+  assert.equal(writes.length, 0);
+  frontier.advance(196);
+  frontier.confirm([197]);
+  assert.deepEqual(writes, [[210, 3]]);
+  frontier.setSkippable([211, 213, 217]);
+  frontier.close();
+  assert.deepEqual(writes, [[210, 3], [214, 3]], 'an unloaded row still blocks the cursor');
+  assert.equal(frontier.needs(215), false);
+  const reset = new VisibleReadFrontier(0, 4, (...args) => writes.push(args));
+  assert.equal(reset.needs(200), true);
+  reset.close();
+});
+
 test('transcript dwell remeasures 16px on scroll and resize, with exact IDs before the read frontier', context => {
   type Row = { nodeType: 1; dataset: DOMStringMap; pixels: number; matches(): boolean; querySelectorAll(): Row[] };
   let time = 0, nextFrame = 0, inert = false, focused = true, modal = false;

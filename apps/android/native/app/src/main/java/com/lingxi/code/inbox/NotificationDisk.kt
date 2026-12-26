@@ -27,6 +27,7 @@ internal interface NotificationStorage {
     fun localEntries(owner: String, ids: Set<String>, now: Long): List<NotificationEntry>
     fun entries(owner: String, rows: List<LeasedNotification>, removed: Set<String>, local: Boolean = false, reset: Boolean = false, badge: NotificationCountLease? = null)
     fun admit(owner: String, commands: List<NotificationRead>, now: Long): Set<NotificationRead>
+    fun expireObservations(owner: String, now: Long): Set<NotificationRead>
     fun acknowledge(owner: String, commands: List<NotificationRead>, seen: Map<String, Long>, now: Long, badge: NotificationCountLease?)
 }
 
@@ -34,13 +35,14 @@ internal const val NOTIFICATION_HISTORY_MS = 30 * 86_400_000L
 internal const val NOTIFICATION_OBSERVATION_LIMIT = 5_000
 
 internal class NotificationDisk(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "notifications.db").path, null, 3), NotificationStorage {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "notifications.db").path, null, 4), NotificationStorage {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE entries(owner TEXT NOT NULL, id TEXT NOT NULL, local INTEGER NOT NULL, at INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner,id))")
         db.execSQL("CREATE TABLE pending(seq INTEGER PRIMARY KEY, owner TEXT NOT NULL, source TEXT NOT NULL, generation INTEGER NOT NULL, id TEXT NOT NULL, queuedAt INTEGER NOT NULL, UNIQUE(owner,source,generation,id))")
         db.execSQL("CREATE INDEX pending_owner ON pending(owner, seq)")
         createObservationExpiryIndex(db)
+        createOwnerExpiryIndex(db)
         db.execSQL("CREATE TABLE badges(owner TEXT PRIMARY KEY, count INTEGER NOT NULL, at INTEGER NOT NULL)")
         createSeen(db)
         createSeenExpiryIndex(db)
@@ -54,7 +56,11 @@ internal class NotificationDisk(context: Context) :
             createSeen(db)
         }
         if (oldVersion < 3) createSeenExpiryIndex(db)
+        if (oldVersion < 4) createOwnerExpiryIndex(db)
     }
+
+    private fun createOwnerExpiryIndex(db: SQLiteDatabase) =
+        db.execSQL("CREATE INDEX pending_owner_expiry ON pending(owner, queuedAt) WHERE source!=''")
 
     private fun createSeenExpiryIndex(db: SQLiteDatabase) =
         db.execSQL("CREATE INDEX seen_expiry ON seen(expires)")
@@ -114,24 +120,35 @@ internal class NotificationDisk(context: Context) :
         pruneObservations(db, owner, now)
     }
 
-    private fun pruneObservations(db: SQLiteDatabase, owner: String, now: Long, collect: Boolean = true): Set<NotificationRead> {
+    // Load and admission enforce capacity. A drain can only shrink the queue.
+    override fun expireObservations(owner: String, now: Long): Set<NotificationRead> = transaction { db ->
+        pruneObservations(db, owner, now, checkCapacity = false)
+    }
+
+    private fun pruneObservations(
+        db: SQLiteDatabase, owner: String, now: Long, collect: Boolean = true, checkCapacity: Boolean = true,
+    ): Set<NotificationRead> {
         val observed = mutableSetOf<NotificationRead>()
         val cutoff = (now - NOTIFICATION_HISTORY_MS).toString()
         // The first excluded sequence bounds all overflow for this owner.
         // Explicit opens have an empty source and never consume this budget.
-        val through = db.rawQuery(
+        val through = if (!checkCapacity) null else db.rawQuery(
             "SELECT seq FROM pending WHERE owner=? AND source!='' ORDER BY seq DESC LIMIT 1 OFFSET ?",
             arrayOf(owner, NOTIFICATION_OBSERVATION_LIMIT.toString()),
         ).use { rows -> if (rows.moveToFirst()) rows.getLong(0) else null }
-        if (collect) db.rawQuery(
-            "SELECT source,generation,id FROM pending WHERE owner=? AND source!='' AND (queuedAt<=? OR seq<=?)",
-            arrayOf(owner, cutoff, (through ?: 0L).toString()),
-        ).use { rows ->
-            while (rows.moveToNext()) {
-                InboxRef.fromKey(rows.getString(0), rows.getLong(1))?.let { observed.add(NotificationRead(it, rows.getString(2))) }
+        fun collectRemoved(sql: String, bound: String) {
+            if (!collect) return
+            db.rawQuery(sql, arrayOf(owner, bound)).use { rows ->
+                while (rows.moveToNext()) {
+                    InboxRef.fromKey(rows.getString(0), rows.getLong(1))?.let { observed.add(NotificationRead(it, rows.getString(2))) }
+                }
             }
         }
-        if (through != null) db.delete("pending", "owner=? AND source!='' AND seq<=?", arrayOf(owner, through.toString()))
+        if (through != null) {
+            collectRemoved("SELECT source,generation,id FROM pending WHERE owner=? AND source!='' AND seq<=?", through.toString())
+            db.delete("pending", "owner=? AND source!='' AND seq<=?", arrayOf(owner, through.toString()))
+        }
+        collectRemoved("SELECT source,generation,id FROM pending WHERE owner=? AND source!='' AND queuedAt<=?", cutoff)
         db.delete("pending", "source!='' AND queuedAt<=?", arrayOf(cutoff))
         return observed
     }

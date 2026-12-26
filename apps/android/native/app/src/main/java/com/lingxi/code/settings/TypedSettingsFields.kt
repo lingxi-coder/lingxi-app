@@ -38,7 +38,6 @@ internal fun TypedSettingField(key: String, value: String, onChange: (String) ->
             TextButton(enabled = !readOnly, onClick = { onChange("null") }) { Text(settingsLabel("Inherit")) }
             Text(settingsLabel("Defaults to international. Apply saved settings when idle to change the running region."))
         }
-        key == "providers" -> ProviderFields(value, onChange, readOnly)
         key == "routing" -> RoutingFields(value, onChange, readOnly)
         key == "permissions" -> PermissionFields(value, onChange, readOnly)
         else -> OutlinedTextField(value, onChange, label = { Text(settingsLabel("$key JSON")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
@@ -72,24 +71,22 @@ private fun PermissionFields(value: String, onChange: (String) -> Unit, readOnly
     }
 }
 @Composable
-private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: Boolean) {
-    val providers = runCatching { JSONObject(value) }.getOrDefault(JSONObject())
+internal fun ProviderFields(providers: JSONObject, onChange: (String, JSONObject?) -> Unit, readOnly: Boolean) {
     var selected by remember { mutableStateOf("") }
     var newId by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     ReportSettingsDraft("provider-new-profile",newId.isNotBlank())
     val current = providers.optJSONObject(selected)
     fun set(field: String, next: Any) {
-        val provider = JSONObject(current?.toString() ?: "{}")
-        provider.put(field,next)
-        onChange(JSONObject(providers.toString()).put(selected,provider).toString())
+        val provider = current?.shallowCopy() ?: JSONObject()
+        onChange(selected, provider.put(field, next))
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         providers.keys().asSequence().toList().sorted().forEach { id -> TextButton(onClick = { selected = id }) { Text(id) } }
         OutlinedTextField(newId, { newId = it }, label = { Text(settingsLabel("New profile ID")) }, readOnly = readOnly, colors = lingxiOutlinedColors())
         TextButton(enabled = !readOnly && newId.isNotBlank(), onClick = {
             if (!Regex("[a-z0-9][a-z0-9._-]{0,63}").matches(newId) || newId in setOf("builtin","claude","prototype","constructor") || providers.has(newId)) error = "Use a unique lowercase profile ID (1–64 letters, digits, dots, underscores or hyphens)."
-            else { selected = newId; onChange(JSONObject(providers.toString()).put(newId,JSONObject().put("type","openai").put("models",JSONArray())).toString()); newId = "" }
+            else { selected = newId; onChange(newId, JSONObject().put("type","openai").put("models",JSONArray())); newId = "" }
         }) { Text(settingsLabel("Add profile")) }
         error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
         if (current != null) {
@@ -105,24 +102,34 @@ private fun ProviderFields(value: String, onChange: (String) -> Unit, readOnly: 
             for (index in 0 until models.length()) {
                 val model = models.optJSONObject(index) ?: JSONObject().put("id",models.optString(index))
                 OutlinedTextField(model.optString("id"), { id ->
-                    val next = JSONArray(models.toString()); next.put(index,JSONObject(model.toString()).put("id",id)); set("models",next)
+                    set("models", models.replacingModel(index, id))
                 }, label = { Text(settingsLabel("Model ID")) }, readOnly = readOnly, modifier = Modifier.fillMaxWidth(),
                 colors = lingxiOutlinedColors())
             }
-            TextButton(enabled = !readOnly, onClick = { set("models",JSONArray(models.toString()).put(JSONObject().put("id",""))) }) { Text(settingsLabel("Add model")) }
-            TextButton(enabled = !readOnly, onClick = { val next = JSONObject(providers.toString()); next.remove(selected); onChange(next.toString()); selected = "" }) { Text(settingsLabel("Remove profile from this layer")) }
+            TextButton(enabled = !readOnly, onClick = { set("models", models.replacingModel(models.length(), "")) }) { Text(settingsLabel("Add model")) }
+            TextButton(enabled = !readOnly, onClick = { onChange(selected, null); selected = "" }) { Text(settingsLabel("Remove profile from this layer")) }
             var advanced by remember(selected) { mutableStateOf(false) }
-            val advancedDraft = remember(selected) { SettingsValueDraft(current.toString(2)) }
-            LaunchedEffect(current.toString()) { advancedDraft.observe(current.toString(2)) }
-            ReportSettingsDraft("provider-advanced/$selected",advancedDraft.dirty)
-            TextButton(onClick = { advanced = !advanced }) { Text(settingsLabel("Advanced")) }
-            if (advanced) {
+            var editor by remember(selected) { mutableStateOf<SettingsValueDraft?>(null) }
+            val advancedDraft = editor
+            LaunchedEffect(current, advancedDraft) {
+                if (advancedDraft != null) {
+                    if (advanced || advancedDraft.dirty) advancedDraft.observe(current.toString(2))
+                    else editor = null
+                }
+            }
+            ReportSettingsDraft("provider-advanced/$selected", advancedDraft?.dirty == true)
+            TextButton(onClick = {
+                if (!advanced && editor == null) editor = SettingsValueDraft(current.toString(2))
+                advanced = !advanced
+                if (!advanced && editor?.dirty != true) editor = null
+            }) { Text(settingsLabel("Advanced")) }
+            if (advanced && advancedDraft != null) {
                 OutlinedTextField(advancedDraft.value,{advancedDraft.edit(it)},label={Text(settingsLabel("Provider JSON · aliases, pricing, capabilities"))},readOnly=readOnly,modifier=Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
                 TextButton(enabled=!readOnly,onClick={
                     runCatching {
                         val definition=JSONObject(advancedDraft.value)
                         validateProviderDefinitions(JSONObject().put(selected,definition))
-                        onChange(JSONObject(providers.toString()).put(selected,definition).toString())
+                        onChange(selected, definition)
                         advancedDraft.reset(definition.toString(2));error=null
                     }.onFailure { error=it.message }
                 }) {Text(settingsLabel("Use advanced configuration"))}

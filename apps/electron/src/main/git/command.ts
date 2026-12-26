@@ -60,7 +60,7 @@ function terminate(child: ChildProcess, force = false): void {
   }
 }
 export function stopGitCommands(roots: Set<string>): void { for (const [child, cwd] of children) if (roots.has(cwd)) terminate(child, true); }
-export function git(cwd: string, args: string[], input?: string | Buffer, allowFailure = false, maxBytes?: number): Promise<CommandResult> {
+export function git(cwd: string, args: string[], input?: string | Buffer, allowFailure = false, maxBytes?: number, stdoutFd?: number): Promise<CommandResult> {
   const limit = maxBytes ?? 8 * 1024 * 1024;
   return new Promise((resolve, reject) => {
     const env: NodeJS.ProcessEnv = {};
@@ -70,12 +70,12 @@ export function git(cwd: string, args: string[], input?: string | Buffer, allowF
     Object.assign(env, { GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'Never', GIT_EDITOR: 'true', GIT_SEQUENCE_EDITOR: 'true', LC_ALL: 'C.UTF-8' });
     let bin: string;
     try { bin = gitBin(); } catch (error) { reject(error as Error); return; }
-    const child = spawn(bin, ['--literal-pathspecs', ...args], { cwd, detached: process.platform !== 'win32', windowsHide: true, shell: false, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, ['--literal-pathspecs', ...args], { cwd, detached: process.platform !== 'win32', windowsHide: true, shell: false, env, stdio: ['pipe', stdoutFd ?? 'pipe', 'pipe'] });
     children.set(child, cwd);
     const chunks: Buffer[] = []; let size = 0; let stderr = ''; let truncated = false; let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; terminate(child); setTimeout(() => terminate(child, true), 1500).unref(); }, 120000); timer.unref();
-    child.stdout.on('data', (data: Buffer) => { const remaining = limit - size; if (remaining > 0) { chunks.push(data.subarray(0, remaining)); size += Math.min(remaining, data.length); } if (data.length > remaining) { truncated = true; if (maxBytes === undefined) { terminate(child); setTimeout(() => terminate(child, true), 1500).unref(); } } });
-    child.stderr.on('data', data => { stderr = (stderr + data.toString()).slice(-65536); });
+    child.stdout?.on('data', (data: Buffer) => { const remaining = limit - size; if (remaining > 0) { chunks.push(data.subarray(0, remaining)); size += Math.min(remaining, data.length); } if (data.length > remaining) { truncated = true; if (maxBytes === undefined) { terminate(child); setTimeout(() => terminate(child, true), 1500).unref(); } } });
+    child.stderr!.on('data', data => { stderr = (stderr + data.toString()).slice(-65536); });
     child.on('error', error => { children.delete(child); clearTimeout(timer); reject(error); });
     child.on('close', code => {
       children.delete(child); clearTimeout(timer);
@@ -84,6 +84,6 @@ export function git(cwd: string, args: string[], input?: string | Buffer, allowF
       const result = { stdout: Buffer.concat(chunks), stderr, code: code ?? -1, truncated };
       if (code !== 0 && !allowFailure) reject(new Error(`${stderr.trim() || `Git exited with code ${code}`}${/auth|credential|passphrase|signing|terminal prompts/i.test(stderr) ? '\nComplete authentication or signing in the terminal, then retry.' : ''}`)); else resolve(result);
     });
-    child.stdin.on('error', () => {}); child.stdin.end(input);
+    child.stdin!.on('error', () => {}); child.stdin!.end(input);
   });
 }

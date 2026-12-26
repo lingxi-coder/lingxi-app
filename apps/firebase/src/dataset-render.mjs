@@ -200,7 +200,7 @@ export function createDatasetRender({ origin, secret, authorization, pages, db, 
       }
       const result = await fold(frame, target, view, request, user, token);
       await verify(true);
-      return result;
+      return mount ? { ...result, title: view.title } : result;
     } catch (failure) {
       if (mount && target.session) await render('/close', target).catch(() => undefined);
       throw failure;

@@ -7,12 +7,13 @@
  */
 
 import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, realpath, rm, stat, unlink } from 'node:fs/promises';
-import { constants, lstatSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { constants, lstatSync, readFileSync, renameSync, unlinkSync, type Stats } from 'node:fs';
 import { DESKTOP_KEY, SKILL_NAME, desktopInventory, type DesktopImportReader, type ImportInventory, type ImportRequest } from './skillImports.js';
 import { dirname, join, relative, sep } from 'node:path';
 
 import { assignSkillNames, skillNameKey, workspaceSkillNames } from '../../shared/botSkillNames.js';
 import type { BotSkillCatalog, BotMemoryEntryUi, BotSkillAddition, BotSkillCreate, BotSkillInventory, BotSkillUi } from '../../shared/bots.js';
+import { mapLimited } from '../teams/mapLimited.js';
 import { writeFileAtomic } from './files.js';
 import { BotConflictError, personaText, MAX_PERSONA_BYTES, type BotStore, type BotWorkspaceInput } from './store.js';
 
@@ -69,14 +70,21 @@ async function readRegularText(path: string, maxBytes: number, what: string): Pr
 }
 
 /** The first bytes of a regular file, for its front matter; a missing file or a link has none. */
-async function readHead(path: string): Promise<string> {
+async function readHead(path: string): Promise<string>;
+async function readHead(path: string, expected: Stats): Promise<string | undefined>;
+async function readHead(path: string, expected?: Stats): Promise<string | undefined> {
   let handle;
   try { handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)); }
   catch (error) {
-    if (missing(error) || (error as NodeJS.ErrnoException).code === 'ELOOP') return '';
+    if (missing(error) || (error as NodeJS.ErrnoException).code === 'ELOOP') return expected ? undefined : '';
     throw error;
   }
   try {
+    // Platforms without O_NOFOLLOW must check the opened file before reading it.
+    if (expected && !constants.O_NOFOLLOW) {
+      const opened = await handle.stat();
+      if (!opened.isFile() || expected.dev !== opened.dev || expected.ino !== opened.ino) return;
+    }
     const buffer = Buffer.alloc(FRONT_MATTER_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, FRONT_MATTER_BYTES, 0);
     return buffer.subarray(0, bytesRead).toString('utf8');
@@ -171,22 +179,31 @@ export class BotContent {
   async listMemory(botId: string): Promise<BotMemoryEntryUi[]> {
     const directory = await this.memoryDirectory(botId, false);
     if (directory === undefined) return [];
-    const entries: BotMemoryEntryUi[] = [];
+    const files: string[] = [];
     for (const dirent of await readdir(directory, { withFileTypes: true })) {
       if (!dirent.isFile() || !MEMORY_NAME.test(dirent.name) || dirent.name.includes('..')) continue;
-      if (entries.length >= MAX_MEMORY_FILES) break;
-      const path = join(directory, dirent.name);
-      const info = await lstat(path);
-      const fields = frontMatter(await readHead(path));
-      entries.push({
-        name: dirent.name,
+      files.push(dirent.name);
+      if (files.length === MAX_MEMORY_FILES) break;
+    }
+    const entries = await mapLimited(files, 8, async (name): Promise<BotMemoryEntryUi | undefined> => {
+      const path = join(directory, name);
+      let info;
+      try { info = await lstat(path); }
+      catch (error) { if (missing(error)) return; throw error; }
+      if (!info.isFile()) return;
+      const head = await readHead(path, info);
+      if (head === undefined) return;
+      const fields = frontMatter(head);
+      return {
+        name,
         ...(fields['description'] ? { description: fields['description'] } : {}),
         ...(fields['type'] ? { type: fields['type'] } : {}),
         size: info.size,
         modifiedAt: Math.floor(info.mtimeMs),
-      });
-    }
-    return entries.sort((left, right) => left.name.localeCompare(right.name));
+      };
+    });
+    return entries.filter((entry): entry is BotMemoryEntryUi => entry !== undefined)
+      .sort((left, right) => left.name.localeCompare(right.name));
   }
 
   async readMemory(botId: string, name: unknown): Promise<string> {

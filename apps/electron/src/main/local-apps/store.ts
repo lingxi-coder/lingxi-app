@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import type { DesktopLocalApp, DesktopAuthoringRef } from '../../shared/localApps.js';
 import { relativePath } from './manifest.js';
+import { readBoundedFile } from '../boundedFile.js';
 
 /** Runtime-owned preparation artifact names. */
 export const PREPARATION_MARKER = '.lingxi-prepared.json';
@@ -51,6 +52,20 @@ export async function containedFile(root: string, path: string): Promise<string>
   const tail = relative(canonicalRoot, canonical);
   if (tail === '..' || tail.startsWith(`..${sep}`)) throw new Error('Application path leaves its root');
   return canonical;
+}
+export const LOCAL_APP_TEXT_BYTES = 8 * 1024 * 1024;
+export const LOCAL_APP_CHUNK_BYTES = 256 * 1024;
+export async function readAppText(root: string, path: string) {
+  const file = await readBoundedFile(await containedFile(root, path), LOCAL_APP_TEXT_BYTES);
+  if (!file) throw new Error('File exceeds the 8 MiB text limit. Use files.readChunk for larger files.');
+  return file.bytes.toString('utf8');
+}
+export async function readAppChunk(root: string, path: string, offset: unknown) {
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid file offset');
+  const file = await readBoundedFile(await containedFile(root, path), LOCAL_APP_CHUNK_BYTES, offset);
+  if (!file) throw new Error('Cannot read file chunk');
+  const next = offset + file.bytes.length;
+  return { bytes: file.bytes.buffer, nextOffset: next < file.size ? next : null, size: file.size };
 }
 /** Copy a source snapshot, without following links or importing credentials / build environments. */
 export async function copySource(source: string, destination: string): Promise<void> {

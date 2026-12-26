@@ -843,6 +843,27 @@ fn an_older_page_is_prepended_and_a_reload_replaces() {
 }
 
 #[test]
+fn backlog_resync_clears_content_then_replaces_even_with_reused_lengths_and_sequences() {
+    let mut marker = SentMarker::new();
+    let baseline = state_with(SessionStatus::Live, 0, 2, &[1, 2]);
+    assert!(session_update(&mut marker, &baseline).replace);
+    let mut resync = state_with(SessionStatus::Loading, 0, 0, &[]);
+    resync.error = Some(remote_control_client::session::SessionError {
+        code: remote_control_client::session::SESSION_DELIVERY_RESYNC.into(),
+        message: "Reloading".into(),
+    });
+    let gap = session_update(&mut marker, &resync);
+    assert!(gap.replace && gap.messages.is_empty() && gap.records.is_empty());
+    assert!(gap.error.is_some());
+    let mut latest = baseline;
+    latest.messages[0] = message("replacement");
+    let update = session_update(&mut marker, &latest);
+    assert!(update.replace);
+    assert_eq!(update.messages, latest.messages);
+    assert_eq!(update.records.len(), 2);
+}
+
+#[test]
 fn a_state_that_does_not_extend_what_was_sent_replaces() {
     let mut marker = SentMarker::new();
     session_update(
@@ -2386,16 +2407,36 @@ async fn delivery_drops_previous_connections_and_detached_session_callbacks() {
     };
     out.send(Out::Sessions(1, "old-host".into(), vec![]))
         .unwrap();
-    out.send(Out::Session(1, Arc::new(AtomicBool::new(true)), update()))
-        .unwrap();
+    let (stale, stale_ack) = tokio::sync::oneshot::channel();
+    out.send(Out::Session(
+        1,
+        Arc::new(AtomicBool::new(true)),
+        update(),
+        stale,
+    ))
+    .unwrap();
     let detached = Arc::new(AtomicBool::new(true));
-    out.send(Out::Session(2, Arc::clone(&detached), update()))
+    let (removed, removed_ack) = tokio::sync::oneshot::channel();
+    out.send(Out::Session(2, Arc::clone(&detached), update(), removed))
         .unwrap();
     detached.store(false, Ordering::SeqCst);
-    out.send(Out::Session(2, Arc::new(AtomicBool::new(true)), update()))
-        .unwrap();
+    let (current_update, mut current_ack) = tokio::sync::oneshot::channel();
+    out.send(Out::Session(
+        2,
+        Arc::new(AtomicBool::new(true)),
+        update(),
+        current_update,
+    ))
+    .unwrap();
+    assert_eq!(
+        current_ack.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    );
     drop(out);
     deliver(queue, recorder.clone(), current, Arc::default()).await;
+    assert!(stale_ack.await.is_err());
+    assert!(removed_ack.await.is_err());
+    assert!(current_ack.await.is_ok());
     let seen = recorder.all();
     assert_eq!(seen.len(), 1);
     assert!(matches!(seen[0], Seen::Session(_)));

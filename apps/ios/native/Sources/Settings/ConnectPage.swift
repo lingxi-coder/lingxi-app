@@ -4,12 +4,12 @@ struct ConnectPage: View {
     var onPresentation: (UUID, Bool) -> Void = { _, _ in }
 
     var body: some View {
-        let uid = FirebaseAccount.shared.user?.uid
-        let repository = ConnectRepository(storage: SecureStorageImpl(), uid: uid) {
-            FirebaseAccount.shared.user?.uid == uid
+        let owner = FirebaseAccount.shared.connectOwner
+        let repository = ConnectRepository(storage: SecureStorageImpl(), uid: owner.uid) {
+            FirebaseAccount.shared.connectOwner == owner
         }
         ConnectList(repository: repository, onPresentation: onPresentation)
-            .id(uid)
+            .id(owner.generation)
     }
 }
 

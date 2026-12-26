@@ -82,7 +82,7 @@ use ratatui_crossterm::CrosstermBackend;
 use std::io;
 use std::io::Write;
 use std::time::Duration;
-use tokio::sync::mpsc::{Receiver, UnboundedReceiver};
+use tokio::sync::mpsc::Receiver;
 use tokio_util::sync::CancellationToken;
 use tool_api::ask_user_question::AskUserQuestionExchange;
 use tui_core::message::RenderedMessage;
@@ -305,7 +305,7 @@ pub struct RataApp<'cb> {
     chat_widget: ChatWidget,
     /// Streaming turn events from the orchestrator bridge, drained into the
     /// widget at the top of every tick.
-    events_rx: UnboundedReceiver<TurnEvent>,
+    events_rx: tui_core::orchestrator_bridge::TurnReceiver,
     startup_recovery: Option<std::sync::Arc<std::sync::atomic::AtomicU8>>,
     recovery_initial_prompt: Option<Utf16JsonProjection>,
     admitted_rows: Option<std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>>,
@@ -397,7 +397,7 @@ impl<'cb> RataApp<'cb> {
     pub fn new(
         messages: Vec<RenderedMessage>,
         session: SessionInfo,
-        events_rx: UnboundedReceiver<TurnEvent>,
+        events_rx: tui_core::orchestrator_bridge::TurnReceiver,
         permission_rx: Receiver<PermissionExchange>,
         ask_user_question_rx: Receiver<AskUserQuestionExchange>,
         computer_access_rx: Receiver<ComputerAccessExchange>,
@@ -687,9 +687,16 @@ impl<'cb> RataApp<'cb> {
             dirty |= self.drain_mod_ui_render_results();
             dirty |= self.drain_mod_ui_render_generation();
             self.poll_mod_ui_render_generation();
-            while let Ok(event) = self.events_rx.try_recv() {
+            // Leave the session-switch fence's full drain intact. During
+            // ordinary rendering, reserve time for approvals and input.
+            let started = std::time::Instant::now();
+            let mut remaining = 128;
+            while let Some(event) = self.events_rx.try_coalesced(&mut remaining) {
                 self.apply_turn_event(event);
                 dirty = true;
+                if started.elapsed() >= Duration::from_millis(4) {
+                    break;
+                }
             }
             // The widget serializes permission prompts (one owns the
             // keyboard; later arrivals queue), so the drain is unconditional.
@@ -753,7 +760,11 @@ impl<'cb> RataApp<'cb> {
             }
             if self.chat_widget.bottom_pane().poll_input(
                 std::time::Instant::now(),
-                self.redraw_interval,
+                if self.events_rx.is_empty() {
+                    self.redraw_interval
+                } else {
+                    Duration::ZERO
+                },
                 |timeout| event_driver.poll(timeout),
             )? {
                 need_draw = true;
@@ -1064,7 +1075,7 @@ pub fn run_app(
     message_anchor: Option<String>,
     background_handoff: Option<lingxi_core::host::BackgroundingSnapshot>,
     session: SessionInfo,
-    events_rx: UnboundedReceiver<TurnEvent>,
+    events_rx: tui_core::orchestrator_bridge::TurnReceiver,
     permission_rx: Receiver<PermissionExchange>,
     ask_user_question_rx: Receiver<AskUserQuestionExchange>,
     computer_access_rx: Receiver<ComputerAccessExchange>,
@@ -1156,8 +1167,8 @@ pub fn run_app(
     if !detached_pty {
         tui_core::theme_detect::detect_terminal_theme();
     }
-    let startup_theme = tui_core::theme_persist::load_theme_setting()
-        .unwrap_or(tui_core::theme::ThemeSetting::Auto);
+    let startup = tui_core::theme_persist::load_startup_preferences();
+    let startup_theme = startup.theme.unwrap_or(tui_core::theme::ThemeSetting::Auto);
     let fullscreen = message_anchor.is_some()
         || session_screen_enabled(
             detached_pty,
@@ -1229,17 +1240,14 @@ pub fn run_app(
         app.chat_widget.set_hyperlink_cwd_provider(provider);
     }
     app.chat_widget.configure_session_bar(session_bar);
-    app.configure_fullscreen(
-        fullscreen,
-        tui_core::theme_persist::load_copy_on_select().unwrap_or(true),
-    );
+    app.configure_fullscreen(fullscreen, startup.copy_on_select.unwrap_or(true));
     app.chat_widget.set_theme(startup_theme);
     // Persisted UI prefs (`/config verbose=…` / `vim=…`) read back from
     // settings.json, mirroring the `theme` load above.
     app.chat_widget.apply_startup_prefs(
-        tui_core::theme_persist::load_verbose(),
-        tui_core::theme_persist::load_editor_mode_is_vim(),
-        tui_core::theme_persist::load_vim_insert_mode_remaps(),
+        startup.verbose,
+        startup.editor_mode_is_vim,
+        startup.vim_insert_mode_remaps,
     );
     app.chat_widget
         .set_emoji_completion_enabled(emoji_completion_enabled);
@@ -1309,8 +1317,7 @@ pub fn run_app(
     // $H(), …}))` check and installs no handler at all.
     let agent_view_enabled = lingxi_core::host::agent_view::is_enabled();
     app.chat_widget.set_left_arrow_opens_agents(
-        tui_core::theme_persist::load_left_arrow_opens_agents().unwrap_or(true)
-            && agent_view_enabled,
+        startup.left_arrow_opens_agents.unwrap_or(true) && agent_view_enabled,
     );
     app.chat_widget
         .set_attached_background_session(detached_pty);
@@ -1319,8 +1326,7 @@ pub fn run_app(
     // startup — the oracle mounts the fleet view as the whole UI here
     // (`v = y().defaultToAgentsView === !0` … `tengu_fleetview`), empty or not.
     // Runs after the task registry is wired so the snapshot can see it.
-    if tui_core::theme_persist::load_default_to_agents_view().unwrap_or(false) && agent_view_enabled
-    {
+    if startup.default_to_agents_view.unwrap_or(false) && agent_view_enabled {
         app.chat_widget.open_agents_view();
     }
     // A background PTY session can carry an initial prompt even though its

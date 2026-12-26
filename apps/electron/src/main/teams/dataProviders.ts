@@ -1,4 +1,4 @@
-import { windowsPrivateStorage } from '../bots/windowsIsolation.js';
+import { windowsPrivateStorageAsync } from '../bots/windowsIsolation.js';
 import { mapLimited } from './mapLimited.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -433,7 +433,7 @@ async function writeAtomic(path: string, text: string): Promise<void> {
 /** A directory that only this user can use; a symbolic link, another owner or a loose mode is refused. */
 async function privateDirectory(path: string): Promise<void> {
   if (process.platform === 'win32') {
-    try { windowsPrivateStorage(path, 'create'); }
+    try { await windowsPrivateStorageAsync(path, 'create'); }
     catch { throw new DataProviderError('DATA_HOST_UNAVAILABLE'); }
     return;
   }
@@ -485,7 +485,13 @@ interface HostRun {
   startedAt: number;
   exited: boolean;
 }
-interface Session { uid: string; epoch: number; base: string; socket: string; authFile: string; refresh: NodeJS.Timeout }
+interface Session {
+  uid: string; epoch: number; base: string; socket: string; authFile: string; refresh: NodeJS.Timeout;
+  generation: number;
+  tokenFile?: { digest: string; ino: number; ctimeMs: number };
+  syncing?: { digest: string; promise: Promise<void> };
+  writing?: Promise<void>;
+}
 
 const READY_WAIT_MS = 15_000;
 const PICK_TTL_MS = 10 * 60_000;
@@ -496,6 +502,8 @@ export class DataProviders {
   private readonly start: SpawnHost;
   private readonly binary: string | undefined;
   private session?: Session;
+  private generation = 0;
+  private stopping?: Promise<void>;
   private opening?: { uid: string; epoch: number; promise: Promise<Session> };
   private host?: HostRun;
   private starting?: Promise<void>;
@@ -933,6 +941,7 @@ export class DataProviders {
 
   /** The short per-user directory with the socket and the token file, and the token's refresh. */
   private ensureSession(context: TeamAccountContext): Promise<Session> {
+    if (this.closed) throw new DataProviderError('DATA_HOST_UNAVAILABLE');
     this.teams.assertHostContext(context);
     const current = this.session;
     if (current && current.uid === context.uid && current.epoch === context.epoch) return Promise.resolve(current);
@@ -941,19 +950,21 @@ export class DataProviders {
     // An opening for an account that has since moved on fails: this one opens after it has ended.
     if (pending) return pending.promise.then(() => undefined, () => undefined).then(() => this.ensureSession(context));
     const opening = (async () => {
-      await this.stop();
+      const stopped = this.stop();
+      const generation = this.generation;
+      await stopped;
       const root = this.options.runtimeRoot ?? tmpdir();
       const base = join(root, 'ld-' + createHash('sha256').update(`${this.options.userData}\n${context.uid}`).digest('hex').slice(0, 10));
       // The shipped host is macOS-only. Injected hosts use Node's native IPC transport.
       const socket = process.platform === 'win32' ? '\\\\.\\pipe\\lingxi-data-' + randomUUID() : join(base, 'h.sock');
       if (Buffer.byteLength(socket) > 103) throw new DataProviderError('DATA_HOST_UNAVAILABLE');
       await privateDirectory(base);
-      const session: Session = { uid: context.uid, epoch: context.epoch, base, socket, authFile: join(base, 'token'),
+      const session: Session = { uid: context.uid, epoch: context.epoch, generation, base, socket, authFile: join(base, 'token'),
         refresh: setInterval(() => { void this.refreshToken(); }, this.options.tokenRefreshMs ?? 3 * 60_000) };
       session.refresh.unref();
       try {
         await this.writeToken(session, context);
-        this.teams.assertHostContext(context);
+        this.checkTokenSession(session, context);
       } catch (error) {
         clearInterval(session.refresh);
         await rm(base, { recursive: true, force: true }).catch(() => undefined);
@@ -966,10 +977,51 @@ export class DataProviders {
     return opening.finally(() => { if (this.opening?.promise === opening) this.opening = undefined; });
   }
 
-  private async writeToken(session: Session, context: TeamAccountContext): Promise<void> {
-    const token = await this.account.getIdToken();
+  private checkTokenSession(session: Session, context: TeamAccountContext): void {
     this.teams.assertHostContext(context);
-    await writeAtomic(session.authFile, token);
+    if (this.closed || session.generation !== this.generation || session.uid !== context.uid || session.epoch !== context.epoch)
+      throw new Error('INVALID_SESSION');
+  }
+
+  private async writeToken(session: Session, context: TeamAccountContext): Promise<void> {
+    this.checkTokenSession(session, context);
+    // A periodic refresh can still be checking the previous file while the account has rotated.
+    // Each caller obtains its current token. Only identical pending writes can be shared.
+    for (;;) {
+      const previous = session.tokenFile;
+      const token = await this.account.getIdToken();
+      this.checkTokenSession(session, context);
+      const digest = createHash('sha256').update(token).digest('hex');
+      const pending = session.syncing;
+      // A later token request may already have committed while this one was suspended.
+      if (!pending && previous !== session.tokenFile && session.tokenFile?.digest !== digest) continue;
+      if (pending && pending.digest !== digest) {
+        await pending.promise.catch(() => undefined);
+        this.checkTokenSession(session, context);
+        continue;
+      }
+      session.syncing ??= { digest, promise: this.syncToken(session, context, token, digest)
+        .finally(() => { session.syncing = undefined; }) };
+      await session.syncing.promise;
+      this.checkTokenSession(session, context);
+      return;
+    }
+  }
+
+  private async syncToken(session: Session, context: TeamAccountContext, token: string, digest: string): Promise<void> {
+    const saved = session.tokenFile;
+    if (saved?.digest === digest) {
+      const file = await lstat(session.authFile).catch(() => undefined);
+      this.checkTokenSession(session, context);
+      if (file?.isFile() && file.ino === saved.ino && file.ctimeMs === saved.ctimeMs) return;
+    }
+    session.tokenFile = undefined;
+    session.writing = writeAtomic(session.authFile, token);
+    try { await session.writing; }
+    finally { session.writing = undefined; }
+    const file = await lstat(session.authFile);
+    this.checkTokenSession(session, context);
+    session.tokenFile = { digest, ino: file.ino, ctimeMs: file.ctimeMs };
   }
 
   private async refreshToken(): Promise<void> {
@@ -1028,11 +1080,20 @@ export class DataProviders {
   }
 
   /** Stops the host and removes the socket and the token: on sign-out and on quit. */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    this.generation++;
+    // The next login can reuse the account directory. Finish the previous removal first.
+    return this.stopping ??= this.stopSession().finally(() => { this.stopping = undefined; });
+  }
+
+  private async stopSession(): Promise<void> {
     clearTimeout(this.restart);
     const session = this.session, host = this.host;
     this.session = undefined; this.host = undefined; this.starting = undefined;
-    if (session) clearInterval(session.refresh);
+    if (session) {
+      clearInterval(session.refresh);
+      session.tokenFile = undefined;
+    }
     if (host && !host.exited) {
       host.exited = true;
       await new Promise<void>(resolve => {
@@ -1041,7 +1102,11 @@ export class DataProviders {
         if (!host.child.kill('SIGTERM')) { clearTimeout(force); resolve(); }
       });
     }
-    if (session) await rm(session.base, { recursive: true, force: true }).catch(() => undefined);
+    if (session) {
+      // Wait for an atomic rename already in progress, never for a suspended account request.
+      await session.writing?.catch(() => undefined);
+      await rm(session.base, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------------- native dialogs

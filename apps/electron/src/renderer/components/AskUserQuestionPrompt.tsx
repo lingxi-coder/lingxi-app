@@ -11,6 +11,7 @@ import { useT } from '../theme/ThemeContext';
 
 export interface AskUserQuestionPromptProps {
   audio?: QuestionAudio;
+  onAudioSettings?(): void;
   request: AskUserQuestionRequestDto | null;
   onSubmit(requestId: number, answers: Record<string, string>): void;
   onCancel(requestId: number): void;
@@ -41,7 +42,7 @@ function answerText(question: AskQuestionDto, answer: QuestionAnswer): string | 
   return labels.length > 0 ? labels.join(', ') : null;
 }
 
-export function AskUserQuestionPrompt({ audio, request, onSubmit, onCancel }: AskUserQuestionPromptProps) {
+export function AskUserQuestionPrompt({ audio, onAudioSettings, request, onSubmit, onCancel }: AskUserQuestionPromptProps) {
   const { tr } = useI18n();
   const t = useT();
   const [expandedQuestion, setExpandedQuestion] = useState<number | null>(0);
@@ -246,7 +247,11 @@ export function AskUserQuestionPrompt({ audio, request, onSubmit, onCancel }: As
       </div>
 
       <footer className="inline-interaction-footer ask-dialog-footer">
-        {dictation.error && <div role="alert" className="ask-dialog-error">{dictation.error}</div>}
+        {dictation.error && <div role="alert" className="ask-dialog-error">
+          <bdi>{dictation.error}</bdi>
+          {onAudioSettings && <button type="button" onClick={onAudioSettings}>{tr('audio_guide_settings')}</button>}
+          {dictation.retry && <button type="button" onClick={dictation.retry}>{tr('common_retry')}</button>}
+        </div>}
         <div className="ask-dialog-composer">
           {expandedQuestion !== null && <>
             {busy && <DictationWaveform audio={desktopHost()?.audio} height={28} />}

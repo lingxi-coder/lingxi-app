@@ -8,7 +8,9 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.compose.ui.graphics.asImageBitmap
+import com.lingxi.code.bindings.client.ImageRefDto
 import com.lingxi.code.conversation.ComposerAttachment
+import com.lingxi.code.conversation.REMOTE_MAX_PROMPT_IMAGES
 import com.lingxi.code.conversation.REMOTE_MAX_PROMPT_IMAGE_BYTES
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -62,21 +64,34 @@ suspend fun shrinkPickedImage(context: Context, uri: Uri): ComposerAttachment = 
             val h = maxOf(1, Math.round(height * scale).toInt())
             val jpeg = encodeJpeg(decoded, w, h, quality)
             if (jpeg.size <= REMOTE_MAX_PROMPT_IMAGE_BYTES) {
-                val thumb = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, BitmapFactory.Options().apply { inSampleSize = 4 })
-                    ?: throw RemoteImageRejected(RemoteImageRejected.Reason.Decode)
-                return@withContext ComposerAttachment(
-                    thumb = thumb.asImageBitmap(),
-                    width = w,
-                    height = h,
-                    mediaType = "image/jpeg",
-                    base64 = Base64.getEncoder().encodeToString(jpeg),
-                )
+                return@withContext remoteThumbnail(jpeg, w, h, "image/jpeg", Base64.getEncoder().encodeToString(jpeg))
             }
             nextShrinkAttempt(quality, scale).let { quality = it.first; scale = it.second }
         }
         throw RemoteImageRejected(RemoteImageRejected.Reason.Size)
     } finally {
         decoded.recycle()
+    }
+}
+
+private fun remoteThumbnail(bytes: ByteArray, width: Int, height: Int, type: String, base64: String): ComposerAttachment {
+    require(width > 0 && height > 0)
+    var sample = 4
+    while (maxOf(width, height) / sample > REMOTE_MAX_IMAGE_EDGE / 4) sample *= 2
+    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        ?: throw RemoteImageRejected(RemoteImageRejected.Reason.Decode)
+    return ComposerAttachment(thumb.asImageBitmap(), width, height, type, base64)
+}
+
+internal suspend fun restoreRemoteImages(images: List<ImageRefDto>): List<ComposerAttachment> = withContext(Dispatchers.Default) {
+    require(images.size <= REMOTE_MAX_PROMPT_IMAGES)
+    images.map { image ->
+        require(image.base64.length <= ((REMOTE_MAX_PROMPT_IMAGE_BYTES + 2) / 3) * 4)
+        val bytes = Base64.getDecoder().decode(image.base64)
+        require(bytes.size <= REMOTE_MAX_PROMPT_IMAGE_BYTES)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        remoteThumbnail(bytes, bounds.outWidth, bounds.outHeight, image.mediaType, image.base64)
     }
 }
 

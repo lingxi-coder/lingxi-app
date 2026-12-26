@@ -12,7 +12,9 @@ CLASSIFIER = Path(__file__).resolve().parents[1] / "ci" / "classify_client_chang
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "clients.yml"
 
 
-class ClientChangeClassifierTests(unittest.TestCase):
+class GitChangeFixture(unittest.TestCase):
+    classifier = CLASSIFIER
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -58,10 +60,94 @@ class ClientChangeClassifierTests(unittest.TestCase):
         if env:
             run_env.update(env)
         return subprocess.run(
-            [sys.executable, str(CLASSIFIER)], cwd=cwd or self.repo, env=run_env,
+            [sys.executable, str(self.classifier)], cwd=cwd or self.repo, env=run_env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ).returncode == 0
 
+
+class DesktopChangeClassifierTests(GitChangeFixture):
+    classifier = CLASSIFIER.with_name("classify_desktop_changes.py")
+    ios = "apps/ios/native/Sources/Conversation/MessageBubble.swift"
+    android = "apps/android/native/app/src/main/java/com/lingxi/code/settings/SettingsPage.kt"
+
+    def test_main_only_skips_proven_ui_changes(self):
+        self.write(self.ios)
+        ios = self.commit("ios")
+        self.assertTrue(self.classify(self.initial, ios))
+        self.write(self.android)
+        both = self.commit("android")
+        self.assertTrue(self.classify(ios, both))
+        self.assertTrue(self.classify(self.initial, both))
+        for name in ("workflow_dispatch", "merge_group"):
+            self.assertFalse(self.classify(self.initial, both, env={"GITHUB_EVENT_NAME": name}))
+        self.assertFalse(self.classify(self.initial, both, env={"PATH": ""}))
+        self.assertFalse(self.classify(self.initial, both, raw="bad event"))
+        self.assertFalse(self.classify("0" * 40, both))
+        self.assertFalse(self.classify(both, both))
+
+    def test_mixed_and_renamed_paths_require_the_matrix(self):
+        for path in ("Cargo.lock", "apps/ios/native/project.yml", "apps/android/native/app/build.gradle.kts",
+                     "packages/shared/theme.ts", "apps/ios/native/Sources/Bridge/Binding.swift",
+                     "apps/ios/native/Sources/Theme/unsafe\nname.swift", "unknown"):
+            before = self.git("rev-parse", "HEAD")
+            self.write(path)
+            self.write(self.ios, path)
+            after = self.commit("mixed")
+            self.assertFalse(self.classify(before, after))
+        self.git("mv", "Cargo.lock", self.ios.replace("MessageBubble", "Rename"))
+        renamed = self.commit("moved into UI")
+        self.assertFalse(self.classify(after, renamed))
+
+    def test_pr_checks_both_event_parents(self):
+        self.git("checkout", "-q", "-b", "feature")
+        self.write(self.ios)
+        head = self.commit("ios")
+        self.git("checkout", "-q", "main")
+        self.write("other")
+        base = self.commit("unrelated base change")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", head)
+        merge = self.git("rev-parse", "HEAD")
+        event = {"pull_request": {"base": {"sha": base}, "head": {"sha": head}}}
+        env = {"GITHUB_EVENT_NAME": "pull_request"}
+        self.assertTrue(self.classify(base, merge, event=event, env=env))
+        event["pull_request"]["base"]["sha"] = self.initial
+        self.assertFalse(self.classify(base, merge, event=event, env=env))
+
+    def test_desktop_workflow_falls_back_and_preserves_platform_check_names(self):
+        workflow = WORKFLOW.with_name("desktop-packages.yml").read_text()
+        self.assertIn("fetch-depth: 0", workflow)
+        self.assertIn("continue-on-error: true", workflow)
+        self.assertIn("needs.classify.result != 'success' || needs.classify.outputs.mobile_only != 'true'", workflow)
+        self.assertIn("strategy: *desktop-targets", workflow)
+        self.assertEqual(workflow.count("name: ${{ matrix.platform }}-${{ matrix.arch }}"), 2)
+        self.assertEqual(workflow.count("      - 'apps/**'"), 2)
+
+
+class ReleaseWorkflowTests(unittest.TestCase):
+    def test_release_shares_a_verified_host_tool_across_both_musl_builds(self):
+        workflow = WORKFLOW.with_name("lingxi-release.yml").read_text()
+        self.assertEqual(workflow.count("cargo install cross"), 1)
+        self.assertIn('cargo install cross --version "=$CROSS_VERSION" --locked', workflow)
+        self.assertEqual(workflow.count("name: cross-linux-host"), 2)
+        self.assertIn("needs.prepare-cross.outputs.digest", workflow)
+        self.assertLess(workflow.index("sha256sum --check"), workflow.index("cross build --locked"))
+        native, remaining = workflow.split("  build-native:", 1)[1].split("  build-linux:", 1)
+        linux, publish = remaining.split("  package-and-publish:", 1)
+        self.assertNotIn("needs:", native)
+        self.assertNotIn("needs.prepare-cross", native)
+        self.assertEqual(native.count("target: "), 4)
+        self.assertIn("needs: prepare-cross", linux)
+        self.assertEqual(linux.count("target: "), 2)
+        self.assertIn("needs: [build-native, build-linux]", publish)
+        for step in ("install-rust-target", "collect-binary", "upload-binary"):
+            self.assertIn("&" + step, native)
+            self.assertIn("*" + step, linux)
+        self.assertIn('readelf -h "target/$target/release/lingxi-cli"', workflow)
+        for arch in ("aarch64", "x86_64"):
+            self.assertIn(f"target: {arch}-unknown-linux-musl", workflow)
+
+
+class ClientChangeClassifierTests(GitChangeFixture):
     def test_audit_add_modify_and_delete(self):
         self.write("supply-chain/audits.toml")
         self.write("supply-chain/reviews/first.md")

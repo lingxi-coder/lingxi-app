@@ -10,13 +10,14 @@ import java.io.File
 
 /** Local state and pending writes live in no-backup storage, separately from evictable summaries. */
 internal class InboxStorage(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 3) {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE preferences (owner TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, name))")
         db.execSQL("CREATE TABLE pages (owner TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner, cache_key))")
         db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, slot TEXT NOT NULL, admission TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, failure TEXT, preference_base INTEGER, preference_parent TEXT)")
         db.execSQL("CREATE INDEX inbox_outbox_owner ON outbox(owner, id)")
         createNotificationDelivery(db)
+        createPageAccounting(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -28,6 +29,15 @@ internal class InboxStorage(context: Context) :
             db.execSQL("ALTER TABLE outbox ADD COLUMN preference_base INTEGER")
             db.execSQL("ALTER TABLE outbox ADD COLUMN preference_parent TEXT")
         }
+        if (oldVersion < 4) createPageAccounting(db)
+    }
+
+    private fun createPageAccounting(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX pages_oldest ON pages(touched)")
+        db.execSQL("CREATE TABLE page_usage (bytes INTEGER NOT NULL)")
+        db.execSQL("INSERT INTO page_usage SELECT COALESCE(SUM(bytes), 0) FROM pages")
+        db.execSQL("CREATE TRIGGER page_added AFTER INSERT ON pages BEGIN UPDATE page_usage SET bytes = bytes + NEW.bytes; END")
+        db.execSQL("CREATE TRIGGER page_deleted AFTER DELETE ON pages BEGIN UPDATE page_usage SET bytes = bytes - OLD.bytes; END")
     }
 
     private fun createNotificationDelivery(db: SQLiteDatabase) {
@@ -97,17 +107,23 @@ internal class InboxStorage(context: Context) :
         val data = page.toString()
         val bytes = data.toByteArray().size
         if (bytes > CACHE_BYTES) return@write
-        db.replaceOrThrow("pages", null, ContentValues().apply {
+        // REPLACE can suppress the old row's delete trigger. Explicit delete
+        // also preserves the previous tie-break rule of a fresh rowid.
+        db.delete("pages", "owner = ? AND cache_key = ?", arrayOf(owner, cacheKey))
+        db.insertOrThrow("pages", null, ContentValues().apply {
             put("owner", owner); put("cache_key", cacheKey); put("value", data)
             put("bytes", bytes); put("touched", verifiedAt)
         })
-        var excess = db.rawQuery("SELECT COALESCE(SUM(bytes), 0) FROM pages", null).use { it.moveToFirst(); it.getLong(0) } - CACHE_BYTES
-        if (excess > 0) db.rawQuery("SELECT rowid, bytes FROM pages ORDER BY touched, rowid", null).use { entries ->
+        var excess = db.rawQuery("SELECT bytes FROM page_usage", null).use { it.moveToFirst(); it.getLong(0) } - CACHE_BYTES
+        while (excess > 0) {
             val evictions = mutableListOf<String>()
-            while (excess > 0 && entries.moveToNext()) {
-                evictions.add(entries.getLong(0).toString())
-                excess -= entries.getLong(1)
+            db.rawQuery("SELECT rowid, bytes FROM pages ORDER BY touched, rowid LIMIT 64", null).use { entries ->
+                while (excess > 0 && entries.moveToNext()) {
+                    evictions.add(entries.getLong(0).toString())
+                    excess -= entries.getLong(1)
+                }
             }
+            check(evictions.isNotEmpty()) { "Inconsistent inbox page usage" }
             evictions.forEach { db.delete("pages", "rowid = ?", arrayOf(it)) }
         }
     }

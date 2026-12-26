@@ -33,6 +33,7 @@ internal val numericSenderChannels = setOf("telegram", "discord", "zulip")
 private val serverOrigin = Regex("https://(?:[A-Za-z0-9.-]+|\\[[A-Fa-f0-9:.]+])(?::[1-9][0-9]{0,4})?/?")
 private val numericLabel = Regex("(?:[0-9]+|0[xX][0-9A-Fa-f]*)")
 private val graphVersion = Regex("v[0-9]+\\.[0-9]+")
+private val larkAppId = Regex("cli_[0-9a-fA-F]{16}")
 
 // Some URL parsers expand shortened, octal or hexadecimal IPv4 literals.
 // Require the displayed address to match the four decimal octets used on the wire.
@@ -57,6 +58,7 @@ internal fun connectValueValid(field: String, value: String, channel: String = "
         }
         "PAGE_ID", "ACCOUNT_ID", "PHONE_ID" -> text.all { it in '0'..'9' }
         "GRAPH_VERSION" -> graphVersion.matches(text)
+        "APP_ID" -> (channel != "feishu" && channel != "lark") || larkAppId.matches(text)
         "SERVER" -> runCatching {
             val url = URI(text)
             serverOrigin.matches(text) && url.host != null && canonicalHost(url.host) && url.userInfo == null &&

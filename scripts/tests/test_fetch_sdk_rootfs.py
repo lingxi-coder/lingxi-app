@@ -19,7 +19,7 @@ class FetchRootfsTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        self.root = Path(self.temporary.name).resolve()
         self.sdk = self.root / "sdk"
         self.output = self.root / "output"
         pins = self.sdk / "docs/toolchains/runtime-pins.json"
@@ -36,6 +36,25 @@ class FetchRootfsTests(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(module, "resolve_sdk", return_value={"root": str(self.sdk)}).start()
 
+    def test_ios_fetches_and_verifies_only_arm64_even_when_repeated(self):
+        with patch.object(module.urllib.request, "urlopen", return_value=io.BytesIO(self.payload)) as request, \
+                patch.object(module.subprocess, "run") as verify:
+            module.fetch(self.output, ["arm64-v8a", "arm64-v8a"])
+        self.assertEqual(request.call_count, 1)
+        self.assertIn("android-arm64-v3.24.2-user1.tar.gz", request.call_args.args[0])
+        verify.assert_called_once()
+        self.assertTrue(verify.call_args.kwargs["check"])
+        self.assertEqual(verify.call_args.args[0][-1], str(self.output / "arm64-v8a/rootfs.tar.gz"))
+        self.assertFalse((self.output / "x86_64").exists())
+
+    def test_android_default_cold_downloads_verify_both_architectures(self):
+        with patch.object(module.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(self.payload)) as request, \
+                patch.object(module.subprocess, "run") as verify:
+            module.fetch(self.output)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual([call.args[0][-1] for call in verify.call_args_list],
+                         [str(self.output / abi / "rootfs.tar.gz") for abi in ("arm64-v8a", "x86_64")])
+
     def test_same_size_corruption_cannot_replace_previous_archive(self):
         target = self.output / "arm64-v8a/rootfs.tar.gz"
         target.parent.mkdir(parents=True)
@@ -44,7 +63,7 @@ class FetchRootfsTests(unittest.TestCase):
         with patch.object(module.urllib.request, "urlopen", return_value=io.BytesIO(corrupt)), \
                 patch.object(module.subprocess, "run") as verify:
             with self.assertRaisesRegex(ValueError, "differs from locked SDK digest"):
-                module.fetch(self.output)
+                module.fetch(self.output, ["arm64-v8a"])
             verify.assert_not_called()
         self.assertEqual(target.read_bytes(), b"previous invalid cache")
         self.assertFalse(target.with_suffix(".download").exists())

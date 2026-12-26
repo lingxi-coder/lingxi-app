@@ -19,11 +19,33 @@ import '../../src/renderer/components/RuntimeCenter.css';
 
 setLanguagePreference('en');
 
+const snapshot = 'b8b00575-1199-41ae-a48b-63bb944c878d';
+let undone = false;
+window.lingxi = { git: {
+  onChanged: () => () => {},
+  async request(scope, request) {
+    if (request.kind !== 'turnFiles' || scope.sessionId !== 'turn-review-fixture' || request.snapshot !== snapshot || request.ids.join() !== '0,1') throw new Error('Unexpected request');
+    if (location.search.includes('partial') && request.action === 'undo') return { turnAction: 'partial', paths: ['src/recover.ts'] };
+    if (request.action === 'undo') undone = true;
+    if (request.action === 'redo') undone = false;
+    return { turnAction: undone ? 'redo' : 'undo' };
+  },
+} } as typeof window.lingxi;
+
 const files = ['apps/electron/src/renderer/components/Stage.tsx', 'apps/electron/src/renderer/global.css'].map((path, index) => ({
-  path, additions: index ? 2 : 44, removals: index ? 0 : 10,
+  path, snapshot, toolIds: [String(index)], additions: index ? 2 : 44, removals: index ? 0 : 10,
   diffs: [{ file_path: path, additions: index ? 2 : 44, removals: index ? 0 : 10, gutter_width: 2, truncated_rows: 0,
     rows: [{ kind: 'add' as const, line_no: 1, hunk: 0, segments: [{ text: index ? 'Historical stylesheet change' : 'Historical component change', class: 'plain' as const }] }] }],
 }));
+if (location.search.includes('large')) {
+  const sample = files[0]!;
+  const rows = Array.from({ length: 1200 }, (_, row) => ({ kind: 'add' as const, line_no: row + 1, hunk: Math.floor(row / 10),
+    segments: [{ text: 'Review row ' + row + ' ' + '界'.repeat(row < 3 ? 300 : 2), class: 'plain' as const }] }));
+  files.splice(0, files.length, ...Array.from({ length: 75 }, (_, file) => ({
+    ...sample, path: 'example-' + file + '.ts', additions: 1200,
+    diffs: Array.from({ length: 3 }, (_, edit) => ({ ...sample.diffs[0]!, file_path: 'file-' + file + '-edit-' + edit, rows, truncated_rows: 4 })),
+  })));
+}
 function Fixture() {
   const [runtimeCenter, setCenter] = useState(emptyRuntimeCenterState);
   const t = tokens(new URLSearchParams(location.search).has('dark'));
@@ -40,7 +62,7 @@ function Fixture() {
     <main style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
       <BetaTopBar bridge={bridge} runtimeCenterOpen={runtimeCenter.overviewOpen}
         onToggleRuntimeCenter={() => bridge.setRuntimeCenterOverviewOpen(!runtimeCenter.overviewOpen)} />
-      <Stage sessionKey="turn-review-fixture" liveItems={[{ type: 'meta', id: 'turn-1', dur: '', tokens: '', files }]}
+      <Stage turnFileScope={{ projectPath: '/fixture', sessionId: 'turn-review-fixture' }} sessionKey="turn-review-fixture" liveItems={[{ type: 'meta', id: 'turn-1', dur: '', tokens: '', files }]}
         onReviewFiles={(id, changes, path) => bridge.openRuntimeItem({ kind: 'turn-review', id, files: changes, path })} />
     </main>
     <RuntimeCenterInspector bridge={bridge} />

@@ -266,7 +266,12 @@ final class IOSRealtimeAudioService {
                     await self.fail(error.localizedDescription, generation: operation)
                 }
             }
-            let opened = try await startIosRealtimeAudio(engine: engine, providerHost: pinned.host, requestJson: pinned.requestJSON, listener: callback)
+            let opened: IosRealtimeAudioSession
+            do {
+                opened = try await startIosRealtimeAudio(engine: engine, providerHost: pinned.host, requestJson: pinned.requestJSON, listener: callback)
+            } catch let MobileEngineError.Internal(payload) {
+                throw IOSAudioProviderService.realtimeFailure(payload, request: pinned.requestJSON)
+            }
             guard generation == operation, self.engine === engine, !Task.isCancelled else {
                 await opened.abort()
                 throw CancellationError()
@@ -552,7 +557,9 @@ final class IOSRealtimeAudioService {
             update(.thinking)
         case "tool_cancelled", "usage": break
         case "closed": await stop(abort: false)
-        case "error": await fail((event["message"] as? String) ?? ((event["error"] as? [String: Any])?["message"] as? String) ?? "Realtime audio failed.", generation: expectedGeneration)
+        case "error":
+            let issue = AudioAccountIssue.failure(event["error"] as? [String: Any] ?? event, selected: AudioAccountIssue.selectedAccount(in: requestJSON))
+            await fail(issue?.message ?? "Realtime audio failed.", generation: expectedGeneration)
         default: break
         }
     }

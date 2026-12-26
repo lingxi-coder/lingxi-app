@@ -118,18 +118,21 @@ struct StreamingSpeechSegmenter {
 
     private mutating func drainCompletedSegments() -> [String] {
         var segments: [String] = []
-        while let length = nextBoundaryLength() {
-            let boundary = pendingText.index(pendingText.startIndex, offsetBy: length)
-            let raw = String(pendingText[..<boundary])
-            pendingText.removeSubrange(..<boundary)
-            let segment = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var remaining = pendingText[...]
+        while let length = nextBoundaryLength(in: remaining) {
+            let boundary = remaining.index(remaining.startIndex, offsetBy: length)
+            let segment = remaining[..<boundary].trimmingCharacters(in: .whitespacesAndNewlines)
+            remaining = remaining[boundary...]
             if !segment.isEmpty { segments.append(segment) }
         }
+        // Copy just the uncommitted tail, releasing the full provider delta.
+        pendingText = String(remaining)
         return segments
     }
 
-    private func nextBoundaryLength() -> Int? {
-        let characters = Array(pendingText)
+    private func nextBoundaryLength(in remaining: Substring) -> Int? {
+        let window = max(hardBoundaryThreshold, softBoundaryThreshold, minimumSegmentLength)
+        let characters = Array(remaining.prefix(window))
         guard characters.count >= minimumSegmentLength else { return nil }
         let scanLimit = min(characters.count, hardBoundaryThreshold)
 

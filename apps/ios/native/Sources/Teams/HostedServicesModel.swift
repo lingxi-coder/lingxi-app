@@ -29,6 +29,7 @@ final class HostedServicesModel {
     private(set) var busy = false
 
     @ObservationIgnored private var log = HostedServiceLog()
+    @ObservationIgnored private var legacyPolling = false
     @ObservationIgnored private var poll: Task<Void, Never>?
     @ObservationIgnored private var lifecycle = 0
     @ObservationIgnored private var authListener: NSObjectProtocol?
@@ -116,6 +117,7 @@ final class HostedServicesModel {
         authListener = nil
     }
     private func reset(uid: String) {
+        legacyPolling = false
         pause(); lifecycle += 1; self.uid = uid
         entered = []; listed = false; candidate = nil; closeService(); error = ""; busy = false
     }
@@ -303,25 +305,57 @@ final class HostedServicesModel {
     private func read() async {
         guard let open, let generation = open.generation else { return }
         do {
+            var update: HostedSessionUpdate?
             if let session {
                 var next = log
+                let startingCursor = (next.initialized, next.after, next.next)
                 if !next.initialized {
                     try await next.seed(history(serviceID: open.serviceId, generation: generation, session: session),
                                         uid: uid, bot: open.sharedBotId)
                 } else {
-                    _ = try await next.apply(call("/v1/teams/messages", try HostedServiceCommands.sync(serviceId: open.serviceId, generation: generation, sessionId: session, after: next.after)),
-                                              uid: uid, sharedBotId: open.sharedBotId)
+                    if !legacyPolling {
+                        do {
+                            let payload = try HostedServiceCommands.sync(serviceId: open.serviceId, generation: generation,
+                                                                         sessionId: session, after: next.after, combined: true)
+                            update = try await call("/v1/teams/messages", payload)
+                        } catch let failure as TeamMessageFailure where HostedSessionUpdate.unsupported(failure) {
+                            legacyPolling = true
+                        }
+                    }
+                    let page: HostedServiceSync
+                    if let update {
+                        guard case let .service(view) = update.service, view.serviceId == open.serviceId,
+                              view.sharedBotId == open.sharedBotId else { throw TeamMessageFailure(code: "INVALID_DATA") }
+                        page = update.sync
+                    } else {
+                        page = try await call("/v1/teams/messages", try HostedServiceCommands.sync(serviceId: open.serviceId,
+                            generation: generation, sessionId: session, after: next.after))
+                    }
+                    _ = try next.apply(page, uid: uid, sharedBotId: open.sharedBotId)
                 }
-                let listed: HostedServiceTasks = try await call("/v1/teams/messages", try HostedServiceCommands.task(serviceId: open.serviceId, generation: generation, action: "listTasks",
-                                                                                                                  payload: ["conversationId": session]))
+                let listed: HostedServiceTasks
+                if let update {
+                    listed = HostedServiceTasks(tasks: update.tasks)
+                } else {
+                    listed = try await call("/v1/teams/messages", try HostedServiceCommands.task(serviceId: open.serviceId,
+                        generation: generation, action: "listTasks", payload: ["conversationId": session]))
+                }
                 guard self.open?.serviceId == open.serviceId, self.open?.generation == generation,
-                      self.session == session, !Task.isCancelled, !loadingOlder, next.after >= log.after else { return }
+                      self.session == session, !Task.isCancelled, !loadingOlder,
+                      (log.initialized, log.after, log.next) == startingCursor else { return }
                 verifiedSessionAt = InboxPush.now
-                log = next; messages = next.messages; tasks = listed.tasks.sorted { $0.createdAt < $1.createdAt }
+                if !log.initialized || next.after != log.after {
+                    log = next
+                    messages = next.messages
+                    hasOlder = next.next != nil
+                }
+                tasks = listed.tasks.sorted { $0.createdAt < $1.createdAt }
                 if let artifact, !canOpenArtifact(artifact.artifactId) { self.artifact = nil }
-                hasOlder = next.next != nil
             }
-            switch try await call("/v1/services", try HostedServiceCommands.service("getService", serviceId: open.serviceId)) as HostedServiceLookup {
+            let lookup: HostedServiceLookup
+            if let update { lookup = update.service }
+            else { lookup = try await call("/v1/services", try HostedServiceCommands.service("getService", serviceId: open.serviceId)) }
+            switch lookup {
             case let .service(now) where self.open?.serviceId == open.serviceId:
                 guard now.entered, now.generation == nil || now.generation == generation else {
                     closeService(); return
@@ -364,7 +398,8 @@ final class HostedServicesModel {
         guard life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "SIGN_IN_REQUIRED") }
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200...299).contains(status) else {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            throw TeamMessageFailure(code: (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE")
+            throw TeamMessageFailure(code: (object?["error"] as? [String: Any])?["code"] as? String ?? "SERVICE_UNAVAILABLE",
+                                     statusCode: (response as? HTTPURLResponse)?.statusCode)
         }
         return try JSONDecoder().decode(T.self, from: data)
     }

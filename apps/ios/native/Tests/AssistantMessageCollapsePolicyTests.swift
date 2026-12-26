@@ -125,6 +125,14 @@ final class AssistantMessageCollapsePolicyTests: XCTestCase {
         XCTAssertTrue(parsed.runs.contains { $0.link?.absoluteString == "https://example.com" })
     }
 
+    func testMarkdownTrimsLongBlankPrefixesWithoutChangingCodeAndInteriorLines() {
+        let blanks = String(repeating: "  \t\n", count: 12_000)
+        let code = "~~~text\n\ninside\n\n~~~\n"
+        let body = "first\n\nsecond"
+        XCTAssertEqual(AIText.parseBlocks(blanks), [])
+        XCTAssertEqual(AIText.parseBlocks(code + blanks + body + "\n" + blanks), AIText.parseBlocks(code + body))
+    }
+
     func testMarkdownSupportsHeadingsQuotesTasksAndIndentedLists() {
         XCTAssertEqual(AIText.parseBlocks("## Heading\n> Quote\n- [x] Done\n  - nested"), [
             .text([.heading(level: 2, "Heading"), .quote("Quote"), .task(checked: true, "Done"),

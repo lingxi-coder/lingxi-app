@@ -12,7 +12,9 @@
 
 “运行中”只表示适配器启动，“监听中”表示本机回调端口已打开，“已连接”取自平台事件或成功轮询。连接列表显示各渠道的状态。会话列表显示发信人、来源、回复次数和最近时间。暂停期间新消息丢弃，恢复后沿用上下文，重置会解除本次会话绑定。已发出的请求或回复不能撤回。桌面端按账号、渠道和连接分开保存会话绑定、暂停状态、回复次数及更新时间。停止后再次启动或退出桌面应用后再启动渠道，仍能恢复。远端消息的去重集合只驻留在当前进程。更换机器人身份、重新输入密钥或移除配置会解除旧会话绑定，只修改端口或 Meta Graph API 版本不会中断会话续接。重启时重新检查发信人白名单和 Matrix 房间列表。投递失败的提示会保留到下次成功回复，传输层重连期间显示重连状态。历史对话仍由 LingXi 管理。
 
-会话快照位于桌面用户数据目录 im-channels 下的私有目录，文件权限为 0600，内容包括用户与房间 ID 和会话 UUID，不保存正文或渠道凭据。快照损坏时拒绝启动，以免忽略已有的暂停设置。移除并重新添加渠道可清空损坏的绑定。暂停、恢复和重置成功返回前会等待写入确认。
+会话快照位于桌面用户数据目录 im-channels 下的私有目录，文件权限为 0600，内容包括用户与房间 ID 和会话 UUID，不保存正文或渠道凭据。快照损坏时拒绝启动，以免忽略已有的暂停设置。移除并重新添加渠道可清空损坏的绑定。暂停、恢复和重置成功返回前会等待写入确认。暂时移出发信人或房间白名单会隐藏对应记录，重新加入后保留暂停状态。已经发出的回复在暂停后仍按实际投递结果更新。
+
+桌面配置按 Firebase 项目、诊断环境、用户或访客身份区分。默认生产环境首次读取时会迁移该用户的旧配置。旧版 UID 为 local 的目录也可能属于访客，原目录保留，系统不会自动认领其中的密钥。受影响的用户可在相应身份下重新添加连接。
 
 在 apps/electron 运行 `node scripts/smoke-im.mjs` 可重跑隔离的 Electron 窗口测试。它在临时目录按锁文件组装 SDK、使用模拟 CLI 和专用测试 preload，限制窗口只允许操作 Fakechat，结束时清理。该测试不构建或签名整个应用。
 
@@ -49,7 +51,7 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 | imessage | 无 | macOS Messages 的手机号或邮箱 handle，需已有登录、完全磁盘访问及自动化权限。读取 chat.db，AppleScript 回复，默认禁用短信 |
 | [slack](https://docs.slack.dev/apis/events-api/using-socket-mode/) | APP_TOKEN、BOT_TOKEN | 用户 ID。启用 Socket Mode、connections:write、chat:write，按需订阅 message.im（im:history）和 app_mention（app_mentions:read）。提及会在原频道线程公开回复 |
 | [wecom](https://github.com/WecomTeam/aibot-node-sdk) | BOT_ID、SECRET | 企微智能机器人长连接，userid，单聊文本 |
-| [feishu / lark](https://github.com/larksuite/node-sdk) | APP_ID、APP_SECRET | 国内与国际域分别启动，自建应用开通长连接、接收 im.message.receive_v1 与发消息权限，open_id 私聊 |
+| [feishu / lark](https://github.com/larksuite/node-sdk) | APP_ID、APP_SECRET | APP_ID 为 cli_ 加 16 个十六进制字符。国内与国际域分别启动，自建应用开通长连接、接收 im.message.receive_v1 与发消息权限，open_id 私聊。令牌获取与单次回复共享 30 秒时限 |
 | [dingtalk](https://github.com/open-dingtalk/dingtalk-stream-sdk-nodejs) | CLIENT_ID、CLIENT_SECRET | Stream 机器人 senderId，单聊文本，仅接受 oapi.dingtalk.com 的 sendBySession 临时回复地址 |
 | [matrix](https://spec.matrix.org/latest/client-server-api/) | SERVER、USER、ACCESS_TOKEN、ROOMS | HTTPS 主站、机器人完整用户 ID、访问令牌、逗号分隔房间 ID。发信人用完整 MXID。首次同步跳过历史，只处理未加密房间文本，回复对房间可见 |
 | [zulip](https://zulip.com/api/register-queue) | SERVER、EMAIL、API_KEY | HTTPS 主站、机器人邮箱及 API Key，数字用户 ID，双人私信。长轮询，临时断线时沿用原队列和游标，队列失效后重建可能漏消息 |
@@ -65,7 +67,7 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 
 [Claude Code Channels](https://code.claude.com/docs/en/channels) 以 MCP 的 claude/channel 能力、notifications/claude/channel 通知和 reply 工具连接当前会话。LingXi 复用三个官方 IM 服务端和 fakechat，启动时写入临时静态白名单，不读取 Claude 配置。其余渠道用 SDK 或 HTTP。桥只接受文本，忽略远端审批和工具选择，不把附件路径或令牌交给模型。只有附件的消息不会触发模型回复。Connect 中的 Fakechat 仅发送文字说明，附件只在浏览器本地预览，页面保留最近 512 条消息。上游服务端仍可能暂存媒体。回复目标由入站事件绑定。
 
-微信、Matrix 和 Zulip 的单次同步响应上限为解压后 32 MiB。超限时保留当前游标并退避重试。轮询收到 HTTP 401 或 403 会停止，请检查凭据与访问权限。队列已满时，HTTP 回调返回 503，Slack 和钉钉暂不确认该事件。能否再次收到消息取决于平台的重试机制。
+微信、Matrix 和 Zulip 的单次同步响应上限为解压后 32 MiB。超限时保留当前游标并退避重试。Matrix 增量同步发生截断时，每个房间最多回查 10 页，每页 100 条。未能补齐时保留原游标，等待重试。轮询收到 HTTP 401 或 403 会停止，请检查凭据与访问权限。队列已满时，HTTP 回调返回 503，Slack 和钉钉暂不确认该事件。能否再次收到消息取决于平台的重试机制。
 
 CLI 通过 stdin 接收消息，-p --output-format json 取最终文本，--resume 续接同一入口、会话和发信人。--bare、--strict-mcp-config、--tools "" 和 dontAsk 限制工具与自定义扩展。渠道变量不传给模型子进程。消息仍进入 LingXi 会话记录和 CLI 配置的模型服务。无需打开 TUI，不注入正在使用的桌面聊天。桌面设置提供图形管理，不提供后台自启、远程工具审批、主动群发、完整多媒体。单独启动的 CLI 不保存桌面绑定。
 

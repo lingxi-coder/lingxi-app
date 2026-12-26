@@ -78,6 +78,8 @@ export class BrowserIntegration {
   private readonly activeOperations = new Map<string, AbortController>();
   private readonly operationControllers = new Set<AbortController>();
   private heartbeatTimer?: NodeJS.Timeout;
+  private expiryTimer?: NodeJS.Timeout;
+  private announced?: BrowserStatus;
   private nativeEnabled: boolean;
   private browserId: BrowserId | null;
   constructor(private readonly options: BrowserOptions) {
@@ -98,6 +100,7 @@ export class BrowserIntegration {
     return { host: `${this.options.nativeHostPath}${suffix}`, descriptor: `${this.options.descriptorPath}.native${suffix}` };
   }
   private disconnect(): void {
+    clearTimeout(this.expiryTimer);
     this.nativeEnabled = false;
     this.nativeToken = randomBytes(32).toString('hex');
     this.lastHeartbeat = 0;
@@ -118,6 +121,23 @@ export class BrowserIntegration {
     const installed = !!this.manifestPath && existsSync(this.manifestPath);
     return { browserId: this.browserId, connected: this.nativeEnabled && installed && this.lastHeartbeat > 0 && elapsed >= 0 && elapsed < 35_000, installed, extensionDirectory: this.options.extensionDirectory, ...(this.lastError ? { error: this.lastError } : {}) };
   }
+  private announceStatus(): void {
+    const next = this.status();
+    if (this.announced && next.browserId === this.announced.browserId &&
+        next.installed === this.announced.installed && next.connected === this.announced.connected &&
+        next.error === this.announced.error) return;
+    this.announced = next;
+    this.options.onChanged?.();
+  }
+  private heartbeat(): void {
+    const wasConnected = this.status().connected;
+    this.lastHeartbeat = Date.now();
+    if (!wasConnected) this.lastError = undefined;
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = setTimeout(() => this.announceStatus(), 35_000);
+    this.expiryTimer.unref();
+    this.announceStatus();
+  }
   async start(): Promise<{ url: string; token: string }> {
     if (this.endpoint) return { url: this.endpoint, token: this.token };
     const server = createServer((request,response) => { void this.handle(request,response).catch(error => this.reply(response, { error: error instanceof Error ? error.message : 'Browser request failed' }, 400)); });
@@ -128,7 +148,9 @@ export class BrowserIntegration {
     this.endpoint = `http://127.0.0.1:${address.port}`;
     writePrivate(this.options.descriptorPath, { url: this.endpoint, token: this.token });
     if (this.nativeEnabled) writePrivate(this.nativePaths(this.browserId).descriptor, { url: this.endpoint, token: this.nativeToken });
-    this.heartbeatTimer = setInterval(() => this.options.onChanged?.(), 15_000);
+    this.announced = this.status();
+    // Only probe registration drift here. Policy changes have a separate watcher.
+    this.heartbeatTimer = setInterval(() => this.announceStatus(), 15_000);
     this.heartbeatTimer.unref();
     return { url: this.endpoint, token: this.token };
   }
@@ -138,7 +160,7 @@ export class BrowserIntegration {
       await this.dispatch({ action:'ping' },this.options.policy().revision); this.lastError = undefined;
     }
     catch (error) { this.lastError = error instanceof Error ? error.message : 'Browser extension is not connected'; }
-    this.options.onChanged?.(); return this.status();
+    this.announceStatus(); return this.status();
   }
   async install(assertCurrent: () => void = () => {}): Promise<BrowserStatus> {
     assertCurrent();
@@ -160,13 +182,13 @@ export class BrowserIntegration {
     writePrivate(manifest,{ name:NATIVE_HOST, description:'LingXi browser integration', path:host, type:'stdio', allowed_origins:[`chrome-extension://${BROWSER_EXTENSION_ID}/`] });
     this.nativeEnabled = true;
     this.lastError = this.status().connected ? undefined : `Load or reload the LingXi Browser extension in ${browser.name} (${browser.extensionsPage}) to connect.`;
-    this.options.onChanged?.(); return this.status();
+    this.announceStatus(); return this.status();
   }
   async remove(): Promise<BrowserStatus> {
     this.policyChanged();
     this.disconnect();
     this.unregister(this.browserId);
-    this.lastError = undefined; this.options.onChanged?.(); return this.status();
+    this.lastError = undefined; this.announceStatus(); return this.status();
   }
   private readonly previews = new Map<string, () => void>();
 
@@ -226,12 +248,14 @@ export class BrowserIntegration {
         catch { this.lastError = 'The previous browser registration could not be removed. Its connection has been revoked.'; }
       }
     } catch { revision = `unavailable-${randomUUID()}`; }
+    this.announced = this.status();
     this.enqueue({ type:'revoke', revision });
   }
   async close(): Promise<void> {
     this.policyChanged();
     this.nativeEnabled = false; this.lastHeartbeat = 0; this.peerId = undefined;
     clearInterval(this.heartbeatTimer);
+    clearTimeout(this.expiryTimer);
     if (this.poll) { clearTimeout(this.poll.timer); this.reply(this.poll.response,{ type:'disconnect' }); this.poll = undefined; }
     const server = this.server; this.server = undefined; this.endpoint = undefined;
     server?.closeAllConnections();
@@ -273,8 +297,7 @@ export class BrowserIntegration {
       // No approval or conversation grant can cross that identity boundary.
       if (this.peerId && this.peerId !== message.peerId) this.policyChanged();
       this.peerId = message.peerId;
-      const wasConnected = this.status().connected; this.lastHeartbeat = Date.now();
-      if (!wasConnected) { this.lastError = undefined; this.options.onChanged?.(); }
+      this.heartbeat();
       if (message.type === 'hello') this.enqueue({ type:'revoke',revision:this.options.policy().revision });
       if (typeof message.id === 'string') {
         const pending = this.pending.get(message.id);

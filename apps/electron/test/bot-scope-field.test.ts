@@ -158,6 +158,24 @@ test('the datasets are marked with the Bot\'s choices; what the Bot has that the
   ]);
 });
 
+test('dataset grants are indexed once and missing status waits for a complete catalog', () => {
+  const catalog = Array.from({ length: 1000 }, (_, index) => ({ dataset: 'd' + index, access: 'edit' as const }));
+  for (const data of ['ready', 'partial'] as const) {
+    let reads = 0;
+    const datasets = Array.from({ length: 64 }, (_, index) => ({
+      get dataset() { reads++; return 'd' + (938 + index); }, write: index % 2 === 0, reportReview: index % 4 === 0,
+    }));
+    const rows = scopeView(ready({ data, datasets: catalog }), { localApps: [], datasets }).datasets;
+    assert.ok(reads <= 3 * datasets.length, 'ID reads must not depend on the length of the catalog');
+    assert.deepEqual(rows.map(row => row.dataset), Array.from({ length: 1002 }, (_, index) => 'd' + index));
+    assert.equal(rows.filter(row => row.chosen).length, 64);
+    assert.deepEqual(rows.slice(938, 940).map(row => [row.write, row.reportReview]), [[true, true], [false, false]]);
+    assert.deepEqual(rows.slice(-2).map(row => [row.access, row.write, row.gone]), [[undefined, true, data === 'ready'], [undefined, false, data === 'ready']]);
+  }
+  const duplicates = scopeView(ready(), { localApps: [], datasets: [ORDERS, { ...ORDERS, write: true }] });
+  assert.equal(duplicates.datasets[0]?.write, false, 'the first saved grant still wins');
+});
+
 test('while the datasets cannot be read, what the Bot has is shown as it is and none of it is gone', () => {
   for (const data of ['idle', 'loading', 'unavailable'] as const) {
     const unknown = scopeView(ready({ data, datasets: [] }), { localApps: [], datasets: [ORDERS] });

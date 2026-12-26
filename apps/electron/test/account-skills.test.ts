@@ -73,6 +73,36 @@ test('only enabled account prompts enter the engine and automatic sync never wri
   assert.equal((await second.execute({type:'status'})).owner,null);
 });
 
+test('the sync deadline releases a shared token wait and a late token cannot commit the timed-out edit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const methods: string[] = [];
+  const { open, account } = fixture(t, async (_url, init) => {
+    methods.push(init!.method!);
+    return response([skill]);
+  });
+  const service = open();
+  const owner = (await service.execute({ type: 'status' })).owner!;
+  await service.execute({ type: 'configure', owner, enabled: true });
+  const token = Promise.withResolvers<string>();
+  account.getIdToken = () => token.promise;
+  const shared = account.getIdToken();
+  const edit = service.execute({ type: 'remove', name: skill.name, owner, revision });
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(19_999);
+  assert.equal((await service.execute({ type: 'status' })).busy, true);
+  t.mock.timers.tick(1);
+  await new Promise(resolve => setImmediate(resolve));
+  const timedOut = await service.execute({ type: 'status' });
+  assert.equal(timedOut.busy, false);
+  assert.equal(timedOut.error, 'offline');
+  assert.deepEqual(await edit, timedOut);
+  const retry = service.execute({ type: 'refresh', owner });
+  token.resolve('shared');
+  assert.equal(await shared, 'shared');
+  assert.equal((await retry).error, undefined);
+  assert.deepEqual(methods, ['GET', 'GET']);
+});
+
 test('logout or a different account rejects late results, drafts and clears the runtime', async t => {
   let release!: (value:Response)=>void;
   const {open,account,changes} = fixture(t, async () => new Promise<Response>(resolve => {release = resolve;}));

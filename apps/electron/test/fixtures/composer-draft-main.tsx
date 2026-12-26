@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
 
+import { resolveSessionAccount, type SessionModelAccount, type SessionAccountRequest } from '../../src/shared/sessionModelAccount';
+import { SidebarModelButton } from '../../src/renderer/components/SidebarModelButton';
 import { BetaComposer } from '../../src/renderer/components/BetaDesktop';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
@@ -44,6 +46,9 @@ const slashCommands: string[] = [];
 const audioRequests: NativeAudioCommand[] = [];
 const audioOperationTypes: AudioOperationDto['type'][] = [];
 let settlePendingAudioListen: ((result: AudioOperationResultDto) => void) | undefined;
+type TestDictationAccount = { session: string; pinned?: string; generation?: number };
+let heldDictation: typeof settlePendingAudioListen;
+let rejectRelease = false;
 let audioCancelCount = 0;
 let audioFinishCount = 0;
 const audioLeases = new Map<string, string>();
@@ -64,11 +69,14 @@ function supportedAudioSnapshot() {
   return snapshot;
 }
 
+const inputListeners = new Set<(event: import('../../src/shared/nativeAudio').NativeAudioEvent) => void>();
+
 function executeAudioOperation(operation: AudioOperationDto, _revision?: number, _configuration?: unknown, owner?: AudioOwner): Promise<NativeAudioOperationResponse> {
   if (owner && audioLeases.get(owner.sessionId) !== owner.leaseId) throw new Error('Fixture audio execution has no owner');
   if (owner) audioOwnerEvents.push({ action: operation.type, ...owner });
   audioOperationTypes.push(operation.type);
   if (operation.type === 'listen') {
+    for (const listener of inputListeners) listener({ type: 'input_level', owner: { kind: 'ui', id: '7' }, level: 0 });
     return new Promise((resolve) => {
       settlePendingAudioListen = (result) => {
         settlePendingAudioListen = undefined;
@@ -153,7 +161,10 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown } }).lingxi
     },
     execute: executeAudioOperation,
     cancel: cancelAudioOperation,
-    onEvent: () => () => undefined,
+    onEvent: (listener: (event: import('../../src/shared/nativeAudio').NativeAudioEvent) => void) => {
+      inputListeners.add(listener);
+      return () => inputListeners.delete(listener);
+    },
   },
 };
 
@@ -177,6 +188,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
         if (audioLeases.size > 0) throw new Error('Fixture audio is already owned');
         audioLeases.set(owner, lease);
       } else {
+        if (rejectRelease) { rejectRelease = false; throw new Error('Delayed lease failure'); }
         if (audioLeases.get(owner) !== lease) throw new Error('Fixture audio lease does not match');
         audioLeases.delete(owner);
       }
@@ -268,8 +280,34 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
   };
 }
 
+function FixtureAccountRail({ bridge }: { bridge: ReturnType<typeof bridgeFixture> }) {
+  const [model, setModel] = useState('openai-chatgpt/gpt-6.1-sol');
+  const [choice, setChoice] = useState<SessionModelAccount>();
+  const snapshot = fixtureAccountSnapshot(['openai', 'openai-chatgpt', 'openai-chatgpt', 'gemini'],
+    ['openai/gpt-6.1-sol', 'openai-chatgpt/gpt-6.1-sol', 'gemini/gemini-pro']);
+  ['Work', 'OpenAI', 'Team', 'Studio'].forEach((name, i) => { snapshot.accounts[i].displayName = name; });
+  snapshot.modelAvailability![1].eligibleAccountIds.push(snapshot.accounts[2].accountId);
+  const sessionAccount = async (sessionId: string, input?: SessionAccountRequest) => {
+    if (sessionId !== bridge.activeSession?.sessionId) throw new Error('Wrong session');
+    if (!input) return { choice };
+    const result = resolveSessionAccount(model, snapshot, input);
+    setModel(result.model);
+    setChoice(result.choice);
+    return { choice: result.choice };
+  };
+  const displayIdentities = async (_provider: string, _scope: string, _revision: number, mode: string) =>
+    mode === 'saved' ? [{ accountId: snapshot.accounts[1].accountId, identityGeneration: 1, name: 'Ari' }] : [];
+  return <nav className="desktop-nav-rail" style={{ width: 44 }}>
+    <SidebarModelButton bridge={{ ...bridge, desktop: { ...bridge.desktop, currentModel: model },
+      bootstrap: { ...bridge.bootstrap, providerAccountSnapshot: snapshot }, providerAccounts: { sessionAccount, displayIdentities } } as any}
+      onOpenSettings={page => openedSettings.push(page)} />
+    <button className="desktop-rail-settings desktop-rail-button">FT</button>
+  </nav>;
+}
+
 function Fixture() {
   const [voice, setVoice] = useState(audioConfigurationDefaults);
+  const [dictationAccount, setDictationAccount] = useState<TestDictationAccount>();
   const [voiceRevision, setVoiceRevision] = useState(0);
   const [realtimeReady, setRealtimeReady] = useState(true);
   const [sessionId, setSessionId] = useState<string | null>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
@@ -315,6 +353,18 @@ function Fixture() {
       audioCancelCount: () => audioCancelCount,
       audioFinishCount: () => audioFinishCount,
       audioOwnerEvents: () => [...audioOwnerEvents],
+      setDictationAccount,
+      holdDictation: () => {
+        heldDictation = settlePendingAudioListen;
+        settlePendingAudioListen = undefined;
+      },
+      resolveDictation: transcript => {
+        heldDictation?.(transcript ? { type: 'transcript', text: 'stale transcript', language: 'en-US' } :
+          { type: 'failed_without_resource', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } });
+        heldDictation = undefined;
+      },
+      rejectRelease: () => { rejectRelease = true; },
+      failQuota: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } }),
       failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
       savedMode: (mode, ready) => {
         setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
@@ -348,6 +398,25 @@ function Fixture() {
       },
     });
   }
+  if (dictationAccount && sessionId) {
+    const { session, pinned, generation = 1 } = dictationAccount;
+    const config = audioConfigurationDefaults();
+    config.recognition.source = 'provider';
+    config.recognition.cloud = pinned
+      ? { binding: 'explicit_profile', profileId: 'account.' + pinned, modelId: null }
+      : { binding: 'follow_session', profileId: null, modelId: null };
+    Object.assign(bridge.bootstrap.settings, { voice: config });
+    Object.assign(bridge.bootstrap, { providerAccountSnapshot: {
+      storeScope: 'test', configRevision: 1, health: [],
+      accounts: ['A', 'B'].map(accountId => ({ accountId, identityGeneration: generation, displayName: 'Studio ' + accountId,
+        enabled: true, executionBindingId: 'openai', credentialRef: { storeScope: 'test' } })),
+    } });
+    bridge.audioSnapshot.sessionContext = { sessionId, profileId: 'openai',
+      accountScope: JSON.stringify({ account_id: session, identity_generation: generation, store_scope: 'test' }) };
+    bridge.audioSnapshot.capabilities!.supported_operations.push('record');
+    bridge.audioSnapshot.providerCapabilities = [{ kind: 'recognition', profileId: config.recognition.cloud.profileId ?? 'openai',
+      providerId: 'openai', supported: true, readiness: 'ready', defaultModelId: 'm', modelIds: ['m'] }];
+  }
   return (
     <Theme.Provider value={tokens(theme === 'dark')}>
       {/*
@@ -358,6 +427,7 @@ function Fixture() {
         merely hanging off an unclipped body.
       */}
       <div style={{ display: 'flex', width: '100vw', height: '100vh', overflow: 'hidden', background: tokens(theme === 'dark').windowBg }}>
+        {openaiOAuthFixture && <FixtureAccountRail bridge={bridge} />}
         <aside data-testid="fixture-sidebar" style={{ width: sidebarWidth, flexShrink: 0, background: '#101014' }} />
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <BetaComposer
@@ -416,6 +486,11 @@ declare global {
       audioCancelCount(): number;
       audioFinishCount(): number;
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
+      setDictationAccount(account: TestDictationAccount): void;
+      holdDictation(): void;
+      resolveDictation(transcript: boolean): void;
+      rejectRelease(): void;
+      failQuota(): void;
       failSilentListen(): void;
       savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
       holdClose(): void;

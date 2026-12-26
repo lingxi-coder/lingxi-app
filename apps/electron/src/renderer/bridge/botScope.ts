@@ -182,12 +182,21 @@ export function scopeView(choices: BotScopeChoices, scope: BotScopeUi): ScopeVie
   const given = (entry: BotDatasetScopeUi, gone: boolean): ScopeDatasetRow => ({ dataset: entry.dataset, access: undefined, chosen: true, write: entry.write, reportReview: entry.reportReview, gone });
   // Until the datasets are read nothing is called gone: what the Bot has is shown as it is.
   if (choices.data !== 'ready' && choices.data !== 'partial') return { apps, otherApps, datasets: scope.datasets.map((entry) => given(entry, false)) };
+  const granted = new Map<string, BotDatasetScopeUi>();
+  for (const entry of scope.datasets) {
+    const id = entry.dataset;
+    if (!granted.has(id)) granted.set(id, entry);
+  }
+  const catalog = new Set<string>();
   const rows = choices.datasets.map((listed): ScopeDatasetRow => {
-    const entry = scope.datasets.find((candidate) => candidate.dataset === listed.dataset);
+    catalog.add(listed.dataset);
+    const entry = granted.get(listed.dataset);
     return { ...listed, chosen: entry !== undefined, write: entry?.write ?? false, reportReview: entry?.reportReview ?? false, gone: false };
   });
-  const unlisted = scope.datasets.filter((entry) => !rows.some((row) => row.dataset === entry.dataset)).map((entry) => given(entry, choices.data === 'ready'));
-  return { apps, otherApps, datasets: [...rows, ...unlisted] };
+  for (const entry of scope.datasets) {
+    if (!catalog.has(entry.dataset)) rows.push(given(entry, choices.data === 'ready'));
+  }
+  return { apps, otherApps, datasets: rows };
 }
 
 export function withApp(scope: BotScopeUi, appId: string, on: boolean): BotScopeUi {

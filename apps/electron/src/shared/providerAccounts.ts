@@ -95,10 +95,12 @@ export function parseProviderAccountRouting(input: unknown): ProviderAccountRout
     selectedAccountId: row.selectedAccountId as string | null, identityGeneration: row.identityGeneration as number | null, configRevision: row.configRevision as number | null };
 }
 export const CH_USAGE_REPORT = 'lingxi:usage:report';
+export const CH_USAGE_LIMITS = 'lingxi:usage:account-limits';
 export const CH_USAGE_WEEK = 'lingxi:usage:account-week';
 export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
-// Desktop settings only. Not part of the shared account directory or runtime launch.
+// Local Desktop UI only. Never part of a shared directory or runtime launch.
+export type IdentityRead = 'saved' | 'refresh';
 export interface ProviderDisplayIdentity {
   accountId: string;
   identityGeneration: number;
@@ -113,8 +115,16 @@ export function canDisplayProviderIdentity(snapshot: ProviderAccountSnapshot, ac
   return health?.status !== 'storage_unavailable' && health?.reason !== 'credential_missing';
 }
 export const CH_PROVIDER_IDENTITIES = 'lingxi:provider-accounts:display-identities';
+export const CH_PROVIDER_SIGN_IN_PROGRESS = 'lingxi:provider-accounts:sign-in-progress';
+/** Only the initiating window sees these phases. The snapshot contains no grant. */
+export type ProviderSignInProgress =
+  | { phase: 'exchanging' | 'saving' }
+  | { phase: 'saved'; snapshot: ProviderAccountSnapshot };
 export interface ProviderAccountsApi {
-  displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;
+  onSignInProgress?(callback: (event: ProviderSignInProgress & { operationId: number }) => void): () => void;
+  sessionAccount?(sessionId: string, change?: import('./sessionModelAccount.js').SessionAccountRequest): Promise<import('./sessionModelAccount.js').SessionAccountState>;
+  displayIdentities?(providerId: string, scope: string, revision: number, mode?: IdentityRead): Promise<ProviderDisplayIdentity[]>;
+  accountLimits?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountLimitWindows | { status: 'needs_auth' }>;
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   onDailyUsageChanged?(callback: () => void): () => void;
   dailyUsage?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').ProviderDay[]>;

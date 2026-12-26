@@ -407,6 +407,7 @@ fn recover(bot: &platform::Directory) -> Result<bool> {
         return Ok(false);
     };
     let Journal { transaction, edits } = serde_json::from_str(&journal)?;
+    drop(journal);
     checked_edits(&edits)?;
     let progress = read(bot, PROGRESS, 131_072)?
         .map(|value| serde_json::from_str::<Progress>(&value))
@@ -534,6 +535,7 @@ fn apply(bot: &platform::Directory, mut edits: Vec<Edit>) -> Result<()> {
     let wire = serde_json::to_string(&journal)?;
     ensure!(wire.len() <= MAX_JOURNAL, "BOT_UPGRADE_JOURNAL_TOO_LARGE");
     replace(bot, JOURNAL, Some(&wire))?;
+    drop(wire);
     let result = (|| -> Result<()> {
         let mut progress = Progress {
             transaction,
@@ -547,6 +549,8 @@ fn apply(bot: &platform::Directory, mut edits: Vec<Edit>) -> Result<()> {
         replace(bot, PROGRESS, Some(&serde_json::to_string(&progress)?))?;
         Ok(())
     })();
+    // Recovery rereads the durable journal, including every old and new file.
+    drop(journal);
     if recover(bot)? {
         Ok(())
     } else {
@@ -585,6 +589,7 @@ pub fn run() -> Result<()> {
         bot_id,
         action,
     } = serde_json::from_str(&input)?;
+    drop(input);
     let (bot, _lock) = open_bot(&root, &bot_id)?;
     recover(&bot)?;
     match action {

@@ -166,4 +166,175 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertTrue(failures.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("note.txt").path))
     }
+
+    func testBatchDeleteSkipsReplacedFilesAndDirectories() async throws {
+        for folder in [false, true] {
+            let name = folder ? "replacement" : "file"
+            try write("first", "old")
+            try write(name, "old")
+            let second = root.appendingPathComponent(name)
+            let paths = [self.paths.guestHome + "/first", self.paths.guestHome + "/" + name]
+            let failures = try await repo.deleteFiles(paths, protectedPaths: []) { event in
+                guard event.completed == 1 else { return }
+                do {
+                    if folder {
+                        try FileManager.default.removeItem(at: second)
+                        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: false)
+                    }
+                    try Data("fresh".utf8).write(to: folder ? second.appendingPathComponent("new") : second, options: .atomic)
+                } catch { XCTFail("Could not write replacement \(error)") }
+            }
+            XCTAssertEqual(failures.map(\.path), [paths[1]])
+            XCTAssertEqual(try Data(contentsOf: folder ? second.appendingPathComponent("new") : second), Data("fresh".utf8))
+        }
+    }
+
+    func testConfirmedDeleteRejectsInPlaceEditAndKeepsSavedLocation() async throws {
+        let directory = try await repo.createDirectory(in: paths.guestHome, name: "folder")
+        let location = try await repo.saveLocation(path: directory, name: "saved")
+        let original = try await repo.deletionTarget(for: directory)
+        try write("folder/file", "new")
+        let failures = try await repo.deleteFiles(confirmed: [original], protectedPaths: []) { _ in }
+        XCTAssertEqual(failures.count, 1)
+        let retained = try await repo.locations()
+        XCTAssertEqual(retained, location)
+        let file = try await repo.deletionTarget(for: directory + "/file", directoryOnly: false)
+        try write("folder/file", "changed while confirming")
+        let changed = try await repo.deleteFiles(confirmed: [file], protectedPaths: []) { _ in }
+        XCTAssertEqual(changed.count, 1)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("folder/file")), Data("changed while confirming".utf8))
+        try await repo.deleteDirectory(directory, protectedPaths: [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("folder").path))
+    }
+
+    func testTopLevelPathsRespectBoundariesAndOrder() throws {
+        let batch = ["/a/x", "/ab", "/b/c", "/a", "/ab", "/a/x/z", "/b/d"]
+        XCTAssertEqual(try WorkspaceDirectoryRepository.topLevelPaths(batch), ["/ab", "/b/c", "/a", "/b/d"])
+        let peers = (0..<2048).map { "/home/notes-\($0).md" }
+        XCTAssertEqual(try WorkspaceDirectoryRepository.topLevelPaths(peers), peers)
+    }
+
+    func testBatchDeleteRetainsNewDescendantsAndNormalSiblingCanBeRestored() async throws {
+        let folder = try await repo.createDirectory(in: paths.guestHome, name: "report")
+        _ = try await repo.createDirectory(in: folder, name: "deep")
+        try write("report/deep/note", "old")
+        try write("other", "unchanged")
+        let first = paths.guestHome + "/other"
+        let note = root.appendingPathComponent("report/deep/note")
+        let failures = try await repo.deleteFiles([first, folder], protectedPaths: []) { event in
+            guard event.completed == 1 else { return }
+            do { try Data("latest".utf8).write(to: note, options: .atomic) }
+            catch { XCTFail("Unexpected write error \(error)") }
+        }
+        XCTAssertEqual(failures.map(\.path), [folder])
+        XCTAssertEqual(try Data(contentsOf: note), Data("latest".utf8))
+        let reopened = WorkspaceDirectoryRepository(paths: paths)
+        let trash = try await reopened.deletedItems()
+        XCTAssertEqual(trash.map(\.path), [first])
+        try await reopened.restore(XCTUnwrap(trash.first), protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("other")), Data("unchanged".utf8))
+    }
+
+    func testDeletedTreeSurvivesRestartAndRefusesToOverwriteReplacement() async throws {
+        let path = try await repo.createDirectory(in: paths.guestHome, name: "folder")
+        _ = try await repo.createDirectory(in: path, name: "locked")
+        try write("folder/locked/note", "keep")
+        for i in 0..<24 { try write("folder/item-\(i)", "content-\(i)") }
+        let fm = FileManager.default
+        let locked = root.appendingPathComponent("folder/locked")
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+        try await repo.deleteDirectory(path, protectedPaths: [])
+        let reopened = WorkspaceDirectoryRepository(paths: paths)
+        let entries = try await reopened.deletedItems()
+        let item = try XCTUnwrap(entries.first)
+        XCTAssertEqual(item.path, path)
+        try write("folder", "new occupant")
+        do {
+            try await reopened.restore(item, protectedPaths: [])
+            XCTFail("Replaced a new occupant")
+        } catch WorkspaceDirectoryError.alreadyExists {}
+        let newFile = root.appendingPathComponent("folder")
+        XCTAssertEqual(try Data(contentsOf: newFile), Data("new occupant".utf8))
+        try fm.removeItem(at: newFile)
+        try await reopened.restore(item, protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: locked.appendingPathComponent("note")), Data("keep".utf8))
+        for i in 0..<24 {
+            XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("folder/item-\(i)")), Data("content-\(i)".utf8))
+        }
+        let after = try await reopened.deletedItems()
+        XCTAssertTrue(after.isEmpty)
+    }
+
+    func testPermanentDeletionRejectsLateWritesThroughAnOpenFile() async throws {
+        let folder = try await repo.createDirectory(in: paths.guestHome, name: "folder")
+        _ = try await repo.createDirectory(in: folder, name: "deep")
+        try write("folder/deep/note", "old")
+        let note = root.appendingPathComponent("folder/deep/note")
+        let writer = try FileHandle(forWritingTo: note)
+        defer { try? writer.close() }
+        try await repo.deleteDirectory(folder, protectedPaths: [])
+        let entries = try await repo.deletedItems()
+        let item = try XCTUnwrap(entries.first)
+        let confirmation = try await repo.prepareErase(item)
+        try writer.write(contentsOf: Data("latest".utf8))
+        try writer.synchronize()
+        do { try await repo.erase(confirmation); XCTFail("Erased a newer revision") }
+        catch WorkspaceDirectoryError.changed {}
+        try await repo.restore(item, protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: note), Data("latest".utf8))
+    }
+
+    func testExplicitEraseRemovesOnlyOneRecoveryEntry() async throws {
+        try write("a", "a")
+        try write("b", "b")
+        let failed = try await repo.deleteFiles(["a", "b"].map { paths.guestHome + "/" + $0 }, protectedPaths: []) { _ in }
+        XCTAssertTrue(failed.isEmpty)
+        let entries = try await repo.deletedItems()
+        XCTAssertEqual(entries.count, 2)
+        let item = try XCTUnwrap(entries.first)
+        let confirmation = try await repo.prepareErase(item)
+        try await repo.erase(confirmation)
+        let remaining = try await repo.deletedItems()
+        XCTAssertEqual(remaining.map(\.id), entries.dropFirst().map(\.id))
+        do { try await repo.restore(item, protectedPaths: []); XCTFail("Restored an erased entry") }
+        catch WorkspaceDirectoryError.changed {}
+    }
+
+    func testTransferRechecksSelectionsAfterPickerAndDuringBatch() async throws {
+        let dest = try await repo.createDirectory(in: paths.guestHome, name: "dest")
+        let export = root.appendingPathComponent("dest")
+        for mode in ["move", "copy", "export"] {
+            let first = paths.guestHome + "/first-\(mode)"
+            let name = "note-\(mode)"
+            let second = paths.guestHome + "/" + name
+            let original = root.appendingPathComponent(name)
+            try write("first-\(mode)", "a")
+            try write(name, "selected")
+            let selected = try await repo.deletionTarget(for: second, directoryOnly: false)
+            let progress: @Sendable (WorkspaceFileProgress) async -> Void = { value in
+                if value.completed == 1 {
+                    do {
+                        try FileManager.default.removeItem(at: original)
+                        try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
+                        try Data("not selected".utf8).write(to: original.appendingPathComponent("note"))
+                    } catch { XCTFail("Replacement failed \(error)") }
+                }
+            }
+            let failures: [WorkspaceFileFailure]
+            if mode == "export" {
+                failures = try await repo.exportItems([first, second], to: export, conflict: .skip, progress: progress)
+            } else {
+                failures = try await repo.transfer([first, second], to: dest, move: mode == "move",
+                                                    conflict: .skip, protectedPaths: [], progress: progress)
+            }
+            XCTAssertEqual(failures.map(\.path), [second])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: export.appendingPathComponent(name).path))
+            let afterPicker = try await repo.exportItems(confirmed: [selected], to: export, conflict: .skip) { _ in }
+            XCTAssertEqual(afterPicker.map(\.path), [second])
+            let staleMove = try await repo.transfer(confirmed: [selected], to: dest, move: true, conflict: .skip, protectedPaths: []) { _ in }
+            XCTAssertEqual(staleMove.map(\.path), [second])
+            XCTAssertEqual(try Data(contentsOf: original.appendingPathComponent("note")), Data("not selected".utf8))
+        }
+    }
 }

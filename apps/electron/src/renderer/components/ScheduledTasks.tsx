@@ -11,6 +11,7 @@ import {
 } from '../bridge/scheduledTaskDraft';
 import { loadRoutineFolders, routineFolderToSet } from '../bridge/botRoutines';
 import { scheduleLabel, scopeName } from '../bridge/scheduledPresentation';
+import { pollScheduledTasks } from '../bridge/scheduledPolling';
 import { currentLocale, tr } from '../i18n/locale';
 import { useT } from '../theme/ThemeContext';
 import type { ScheduledLinkRequest } from '../deepLinkRoutes';
@@ -84,10 +85,8 @@ export function ScheduledTasks({ bridge, visible, onOpenChat, initialTarget, sid
       Promise.allSettled(scopes.map(async (scope) => (await bridge.manageScheduled(scope.id, { action: 'list' })).map((job) => ({ job, scopeId: scope.id })))),
       loadRoutineFolders(scopes, bridge.scheduledRoutineFolders),
     ]);
-    // A superseded refresh must still clear the spinner it raised: the newer
-    // run owns the data, but this one owns the `loading` it set, and leaving it
-    // true wedges the panel on "Loading scheduled tasks…" with Refresh disabled.
-    if (current !== version.current) { setLoading(false); return; }
+    // A newer explicit read or mutation owns both the data and its spinner.
+    if (current !== version.current) return;
     if (quiet && (dirtyRef.current || mutation.current)) { setLoading(false); return; }
     const loaded = results.flatMap((result) => result.status === 'fulfilled' ? result.value : []);
     setJobs(loaded); setRoutineFolders(folders);
@@ -103,11 +102,15 @@ export function ScheduledTasks({ bridge, visible, onOpenChat, initialTarget, sid
     if (failed.length) setError(failed.join(' · '));
     setLoading(false);
   }, [scopesKey, bridge.manageScheduled, bridge.scheduledRoutineFolders]);
-  useEffect(() => { if (visible) void refresh(); return () => { version.current++; }; }, [visible, refresh]);
+  const polling = useRef<ReturnType<typeof pollScheduledTasks>>();
   useEffect(() => {
     if (!visible) return;
-    const timer = window.setInterval(() => { void refresh(true); }, 15_000);
-    return () => window.clearInterval(timer);
+    polling.current = pollScheduledTasks(refresh);
+    return () => {
+      version.current++;
+      polling.current?.stop();
+      polling.current = undefined;
+    };
   }, [visible, refresh]);
   const choose = (action: () => void) => {
     if (busy) return;
@@ -243,7 +246,7 @@ export function ScheduledTasks({ bridge, visible, onOpenChat, initialTarget, sid
       <button type="button" className="scheduled-create-button" disabled={busy} onClick={() => choose(() => open(null, { title: '', description: '' }))}><Icon name="plus" size={18} />{tr('desktop_scheduled_new_task')}</button>
       <div className="scheduled-tasks-content">
         {(searchOpen || search) && <div className="scheduled-search"><Icon name="search" size={17} /><input autoFocus type="search" aria-label={tr('cron_search_tasks')} placeholder={tr('cron_search_tasks')} value={search} onChange={(event) => setSearch(event.target.value)} /></div>}
-        <div className="scheduled-filter-controls" hidden={!filterOpen}><label className="scheduled-filter"><span className="scheduled-sr-only">{tr('desktop_scheduled_filter_aria')}</span><select value={filter} onChange={event => setFilter(event.target.value)}>{['all', 'active', 'paused', 'completed'].map(status => <option key={status} value={status}>{taskStatusLabel(status)}</option>)}</select></label><button type="button" className="scheduled-icon-button" aria-label={tr('settings_linux_refresh_button')} disabled={loading || busy} onClick={() => void refresh()}><Icon name="refresh" size={16} /></button></div>
+        <div className="scheduled-filter-controls" hidden={!filterOpen}><label className="scheduled-filter"><span className="scheduled-sr-only">{tr('desktop_scheduled_filter_aria')}</span><select value={filter} onChange={event => setFilter(event.target.value)}>{['all', 'active', 'paused', 'completed'].map(status => <option key={status} value={status}>{taskStatusLabel(status)}</option>)}</select></label><button type="button" className="scheduled-icon-button" aria-label={tr('settings_linux_refresh_button')} disabled={loading || busy} onClick={() => void polling.current?.refresh()}><Icon name="refresh" size={16} /></button></div>
         {error && <p role="alert" className="scheduled-empty">{scheduledErrorLabel(error)}</p>}{notice && <p role="status" className="scheduled-empty">{tr(notice)}</p>}
         {loading && <p role="status" className="scheduled-empty">{tr('desktop_scheduled_loading')}</p>}
         {['active', 'paused', 'completed'].map(group => {

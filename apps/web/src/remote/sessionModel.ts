@@ -6,6 +6,7 @@ import {
   appendUserPrompt,
   conversationFromMessages,
   emptyConversation,
+  prependHistory,
   isSupportedImageMediaType,
   reduceEvent,
   type ConversationState,
@@ -48,6 +49,8 @@ export interface ExtraRow {
 
 /** Everything the transcript view needs; replaced (never mutated) on every change. */
 export interface Transcript {
+  /** Stable while only the text of this one narration/reasoning block changes. */
+  stream?: { readonly index: number };
   conversation: ConversationState;
   agents?: readonly SessionAgentSummaryDto[];
   agentAnchors?: AgentAnchors;
@@ -77,6 +80,8 @@ export class TranscriptBuilder {
   private extras: ExtraRow[] = [];
   private truncatedTools = new Set<string>();
   private nextExtra = 1;
+  private stream?: Transcript['stream'];
+  private placementDirty = true;
 
   constructor(baseMessages: readonly MessageDto[] = []) {
     this.conversation = baseMessages.length > 0 ? conversationFromMessages(baseMessages) : emptyConversation();
@@ -114,10 +119,20 @@ export class TranscriptBuilder {
     if (this.conversation.running !== running) this.conversation = { ...this.conversation, running };
   }
 
+  prepend(messages: readonly MessageDto[], firstIndex: number): void {
+    this.conversation = prependHistory(this.conversation, messages, String(firstIndex));
+    this.stream = undefined;
+    this.placementDirty = true;
+  }
+
   snapshot(): Transcript {
-    this.agentAnchors = anchorTranscriptAgents(this.agentAnchors, this.conversation.items, this.agents);
+    if (this.placementDirty) {
+      this.agentAnchors = anchorTranscriptAgents(this.agentAnchors, this.conversation.items, this.agents);
+      this.placementDirty = false;
+    }
     return {
       conversation: this.conversation,
+      ...(this.stream && { stream: this.stream }),
       agents: this.agents,
       agentAnchors: this.agentAnchors,
       promptMeta: this.promptMeta,
@@ -150,7 +165,23 @@ export class TranscriptBuilder {
       this.agents = index < 0 ? [...this.agents, event.agent]
         : this.agents.map((agent, i) => i === index ? event.agent : agent);
     }
-    this.conversation = reduceEvent(this.conversation, event);
+    const before = this.conversation;
+    this.conversation = reduceEvent(before, event);
+    if (this.conversation.items === before.items
+      && event.type !== 'session_agent_list' && event.type !== 'session_agent_updated') return;
+    // The shared reducer updates exactly one existing block in these two
+    // cases. Any structural event, including a tool result batched between
+    // tokens, must invalidate the grouping even if the next token is live.
+    const index = event.type === 'text_delta' ? this.conversation.openAssistantIndex
+      : event.type === 'thinking_delta' ? this.conversation.openThinkingIndex : -1;
+    const item = this.conversation.items[index];
+    const delta = item?.type === 'thinking' || (item?.type === 'narration' && item.role === 'assistant');
+    const sameBlock = delta && this.stream?.index === index && before.items.length === this.conversation.items.length
+      && before.items[index]?.id === item.id && (event.type !== 'text_delta' || before.openThinkingIndex < 0);
+    if (!sameBlock) {
+      this.stream = delta ? { index } : undefined;
+      this.placementDirty = true;
+    }
   }
 
   private applyPrompt(record: Extract<RemoteRecord, { type: 'prompt' }>): void {
@@ -178,6 +209,8 @@ export class TranscriptBuilder {
     const items = next.items.slice(0, -1);
     // Prompts have no clock of their own on the wire, so none is shown.
     items.push({ ...last, sentAt: undefined, ...(images.length > 0 ? { images } : {}) });
+    this.stream = undefined;
+    this.placementDirty = true;
     this.conversation = { ...next, items };
     const meta: PromptMeta = { origin: record.origin, turnId: record.turn_id };
     const deviceName = displayText(record.device_name, 64);
@@ -191,6 +224,7 @@ export class TranscriptBuilder {
     const items = this.conversation.items;
     const row: ExtraRow = { id: `extra:${this.nextExtra++}`, kind, afterItemId: items[items.length - 1]?.id ?? null };
     if (detail) row.detail = detail;
+    this.stream = undefined;
     this.extras = [...this.extras, row];
   }
 }
@@ -205,10 +239,13 @@ export function itemsWithExtras(
   describe: (extra: ExtraRow) => string,
 ): RunItem[] {
   if (extras.length === 0) return items.slice();
+  const itemIds = new Set(items.map(item => item.id));
   const byAnchor = new Map<string | null, ExtraRow[]>();
   for (const extra of extras) {
-    const anchor = extra.afterItemId !== null && !items.some((item) => item.id === extra.afterItemId) ? null : extra.afterItemId;
-    byAnchor.set(anchor, [...(byAnchor.get(anchor) ?? []), extra]);
+    const anchor = extra.afterItemId !== null && itemIds.has(extra.afterItemId) ? extra.afterItemId : null;
+    const bucket = byAnchor.get(anchor);
+    if (bucket) bucket.push(extra);
+    else byAnchor.set(anchor, [extra]);
   }
   const note = (extra: ExtraRow): RunItem => ({ type: 'narration', id: extra.id, text: describe(extra), tone: 'muted' });
   const merged: RunItem[] = (byAnchor.get(null) ?? []).map(note);

@@ -1,6 +1,8 @@
+import { knownVoiceQuotaExhausted, voiceAccountName, voiceAccountOptions, voiceDirectoryKey } from '../../../audio/voiceAccounts';
+import { audioAccountIssue } from '../../../../shared/audioAccountIssue';
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { audioDurationOptions, defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../../../shared/audioDuration';
 import { recordingDestination } from '../../../../shared/realtimeAudio';
 import type { AudioOperationDto } from '@lingxi/bridge-client';
@@ -47,7 +49,7 @@ const PROFILE_LABELS = new Map([
   ['kimi', 'Kimi'], ['openrouter', 'OpenRouter'], ['zai', 'Z.ai'],
 ]);
 
-function profileLabel(id: string) {
+export function profileLabel(id: string) {
   return PROFILE_LABELS.get(id) ?? id;
 }
 
@@ -124,6 +126,18 @@ function permissionLabel(status: NativeAudioSnapshot['permissions']['microphone'
 
 function operationLabel(kind: 'recognition' | 'speech' | 'conversation'): string {
   return tr(kind === 'recognition' ? 'desktop_voice_recognition' : kind === 'speech' ? 'audio_settings_output' : 'audio_conversation_section');
+}
+
+function voiceErrorLabel(error: string | null): string {
+  const issue = audioAccountIssue(error);
+  if (issue) return tr(`desktop_flow_cloud_${issue}`);
+  switch (error) {
+    case 'model': return tr('desktop_voice_model_failed');
+    case 'no_speech': return tr('voice_no_speech_recognized');
+    case 'permission_denied': return tr('voice_needs_permission_setup');
+    case 'busy': return tr('voice_session_busy_retry');
+    default: return tr(error ? 'audio_test_error' : 'desktop_voice_unavailable_hint');
+  }
 }
 
 function systemVoiceOptionId(voice: NativeAudioVoiceOption): string {
@@ -234,6 +248,17 @@ export async function saveVoiceDraftIfUnchanged(
   return currentEditRevision() === editRevisionAtSave;
 }
 
+// Permission, model and playback commands return the host's saved cloud
+// routes. Only a preview of this draft can supply its cloud state.
+export function withVoiceDeviceState(preview: NativeAudioSnapshot, device: NativeAudioSnapshot): NativeAudioSnapshot {
+  return {
+    ...device, sessionContext: preview.sessionContext,
+    providerIssues: preview.providerIssues, quotaScopes: preview.quotaScopes,
+    providerCatalog: preview.providerCatalog, providerCapabilities: preview.providerCapabilities,
+    realtimeReadiness: preview.realtimeReadiness,
+  };
+}
+
 const AUDIO_DEFAULTS = audioConfigurationDefaults();
 
 export function Voice({ bridge }: PageContentProps) {
@@ -251,9 +276,12 @@ export function Voice({ bridge }: PageContentProps) {
   const [transcript, setTranscript] = useState('');
   const activeTrial = useRef<AbortController | null>(null);
   const snapshotFromBridge = bridge.audioSnapshot ?? EMPTY_NATIVE_AUDIO_SNAPSHOT;
+  const directory = bridge.bootstrap?.providerAccountSnapshot;
+  const directoryKey = useMemo(() => voiceDirectoryKey(directory), [directory]);
   const [snapshot, setSnapshot] = useState(snapshotFromBridge);
   const [draft, setDraft] = useState<AudioConfigurationV4>(saved);
   const draftEditRevision = useRef(0);
+  const lastPreviewRate = useRef(draft.rate);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -262,7 +290,27 @@ export function Voice({ bridge }: PageContentProps) {
   const displayDraft = model.displayConfiguration;
   const audioConfigurationError = bridge.bootstrap?.settings?.audioConfigurationError;
 
-  useEffect(() => setSnapshot(snapshotFromBridge), [snapshotFromBridge]);
+  const [deviceRevision, setDeviceRevision] = useState(0);
+  const previewScope = JSON.stringify([directoryKey, bridge.bootstrap?.activeSession?.sessionId,
+    snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId]);
+  const scopeRef = useRef(previewScope);
+  useLayoutEffect(() => {
+    const changed = scopeRef.current !== previewScope;
+    scopeRef.current = previewScope;
+    if (changed) {
+      activeTrial.current?.abort();
+      setOperationError(null);
+      setSnapshot(withVoiceDeviceState({ ...EMPTY_NATIVE_AUDIO_SNAPSHOT,
+        sessionContext: snapshotFromBridge.sessionContext }, snapshotFromBridge));
+    } else {
+      setSnapshot(previous => dirty ? withVoiceDeviceState(previous, snapshotFromBridge) : snapshotFromBridge);
+    }
+  }, [snapshotFromBridge, dirty, previewScope]);
+  const acceptDevice = (next: NativeAudioSnapshot) => {
+    if (scopeRef.current !== previewScope) return;
+    setSnapshot(previous => withVoiceDeviceState(previous, next));
+    setDeviceRevision(n => n + 1);
+  };
   useEffect(() => {
     if (!dirty) {
       baseRevision.current = revision;
@@ -313,27 +361,58 @@ export function Voice({ bridge }: PageContentProps) {
     };
   }, [bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId, revision]);
   useEffect(() => {
+    if (adjustingRate) return;
     let cancelled = false;
     let sequence = 0;
+    let timer: number | undefined;
     const refresh = () => {
+      window.clearTimeout(timer);
+      lastPreviewRate.current = draft.rate;
       const current = ++sequence;
+      const edit = draftEditRevision.current;
       if (typeof bridge.audioRequest !== 'function') return;
-      void bridge.audioRequest({ type: 'get_snapshot', configuration: draft }).then((response) => {
-        if (!cancelled && current === sequence) setSnapshot(response.snapshot);
+      const accept = (next: NativeAudioSnapshot) => {
+        if (!cancelled && current === sequence && edit === draftEditRevision.current && scopeRef.current === previewScope) setSnapshot(next);
+      };
+      void bridge.audioRequest({ type: 'get_snapshot', configuration: draft }, accept).then(response => {
+        if (response.type === 'error' && response.error.code === 'cancelled') return;
+        accept(response.snapshot);
       }).catch((error) => {
-        if (!cancelled && current === sequence) setOperationError(error instanceof Error ? error.message : tr("desktop_voice_read_failed"));
+        if (!cancelled && current === sequence && edit === draftEditRevision.current) setOperationError(error instanceof Error ? error.message : tr("desktop_voice_read_failed"));
       });
     };
-    refresh();
+    if (lastPreviewRate.current !== draft.rate) timer = window.setTimeout(refresh, 180);
+    else refresh();
     window.addEventListener('focus', refresh);
-    return () => { cancelled = true; sequence += 1; window.removeEventListener('focus', refresh); };
-  }, [bridge.audioRequest, bridge.bootstrap?.activeSession?.sessionId, draft]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [bridge.audioRequest, bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId, previewScope, draft, adjustingRate, deviceRevision]);
 
   const updateDraft = (change: (previous: AudioConfigurationV4) => AudioConfigurationV4) => {
     stopTrial();
     draftEditRevision.current += 1;
     setOperationError(null);
     const next = change(draft);
+    // The previous draft's rejection belongs to its old account. A slow
+    // replacement must never inherit that badge while its preview is pending.
+    const switched = (['recognition', 'speech', 'conversation'] as const).filter(kind =>
+      next[kind].cloud.profileId !== draft[kind].cloud.profileId || next[kind].cloud.binding !== draft[kind].cloud.binding
+      || (kind === 'conversation' ? next[kind].mode !== draft[kind].mode : next[kind].source !== draft[kind].source));
+    if (switched.length) setSnapshot(previous => {
+      const issues = { ...previous.providerIssues };
+      const scopes = { ...previous.quotaScopes };
+      for (const kind of switched) {
+        if (kind !== 'conversation') delete issues[kind];
+        delete scopes[kind === 'conversation' ? 'realtime' : kind];
+      }
+      return { ...previous, providerIssues: issues, quotaScopes: scopes,
+        providerCapabilities: previous.providerCapabilities?.filter(entry => !switched.includes(entry.kind)),
+        providerCatalog: previous.providerCatalog?.filter(entry => !switched.includes(entry.kind)),
+        ...(switched.includes('conversation') ? { realtimeReadiness: undefined } : {}) };
+    });
     const linked = (['recognition', 'speech', 'conversation'] as const).some((kind) => {
       const part = next[kind];
       return part !== draft[kind] && ('mode' in part ? part.mode === 'realtime' : part.source === 'provider');
@@ -383,12 +462,14 @@ export function Voice({ bridge }: PageContentProps) {
     try {
       const response = await bridge.audioExecute(operation, undefined, configurationOverride, 'settings');
       if (controller.signal.aborted) return;
-      setSnapshot(response.snapshot);
+      acceptDevice(response.snapshot);
       const result = response.result;
       if (result.type === 'transcript') setTranscript(result.text.trim() || tr('voice_no_speech_recognized'));
-      if (result.type === 'failed' || result.type === 'failed_without_resource') setOperationError(result.error.kind);
-    } catch {
-      if (!controller.signal.aborted) setOperationError('unavailable');
+      if (result.type === 'failed' || result.type === 'failed_without_resource') {
+        setOperationError(audioAccountIssue(result.error.message) ?? result.error.kind);
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setOperationError(audioAccountIssue(error instanceof Error ? error.message : error) ?? 'unavailable');
     } finally {
       window.clearTimeout(timer);
       controller.signal.removeEventListener('abort', cancel);
@@ -407,7 +488,16 @@ export function Voice({ bridge }: PageContentProps) {
     return () => window.clearTimeout(timer);
   }, [trial, capturing, bridge.audioFinishListen]);
 
+  const quotaBlocked = (kind: 'speech' | 'recognition') => {
+    const preference = displayDraft[kind];
+    if (preference.source !== 'provider') return false;
+    const follow = preference.cloud.binding === 'follow_session';
+    return snapshot.providerIssues?.[kind] === 'quota_exhausted' || knownVoiceQuotaExhausted(directory,
+      follow ? snapshot.sessionContext?.profileId ?? null : preference.cloud.profileId,
+      follow ? snapshot.sessionContext?.accountScope : undefined);
+  };
   const previewVoice = () => {
+    if (quotaBlocked('speech')) { setOperationError('quota_exhausted'); return; }
     const request = voicePreviewRequest(displayDraft, snapshot.localeTag);
     void perform(request.operation, request.configuration);
   };
@@ -418,11 +508,15 @@ export function Voice({ bridge }: PageContentProps) {
     if (typeof bridge.audioRequest !== 'function') return;
     setOperationError(null);
     void bridge.audioRequest({ type: 'request_authorization', permissions: [permission] })
-      .then((response) => setSnapshot(response.snapshot))
+      .then(response => {
+        if (response.type !== 'error') acceptDevice(response.snapshot);
+        else if (scopeRef.current === previewScope) setOperationError('permission_denied');
+      })
       .catch(() => setOperationError('permission_denied'));
   };
   const tryInput = () => {
     if (trial === 'listen') { stopTrial(); return; }
+    if (quotaBlocked('recognition')) { setOperationError('quota_exhausted'); return; }
     if (model.microphonePermission === 'prompt') { requestPermissions('microphone'); return; }
     if (model.microphonePermission === 'denied') { void bridge.openSystemSettings('microphone'); return; }
     if (model.recognitionRoute.status === 'permissionRequired' && model.speechPermission === 'not_determined') {
@@ -444,17 +538,30 @@ export function Voice({ bridge }: PageContentProps) {
         : { type: 'install_model', modelId: entry.modelId } as const;
     setOperationError(null);
     void bridge.audioRequest(command).then((response) => {
-      setSnapshot(response.snapshot);
+      acceptDevice(response.snapshot);
       if (response.type === 'error') setOperationError('model');
     }).catch((cause) => setOperationError(cause instanceof Error ? cause.message : tr("desktop_voice_model_failed")));
   };
 
+  const accountOptions = (selected: string | null) => voiceAccountOptions(
+    bridge.bootstrap?.providerAccountSnapshot, snapshot.providerCatalog?.map(row => row.profileId) ?? [], selected,
+    { profile: profileLabel, automatic: tr('composer_context_policy_auto'), unavailable: tr('desktop_flow_cloud_accounts_unavailable') },
+  );
+  const accountLabel = (id: string) => id.startsWith('account.')
+    ? accountOptions(id).find(option => option.value === id)!.label : profileLabel(id);
   const cloudFields = (kind: 'recognition' | 'speech' | 'conversation', cloud: AudioCloudBinding) => {
     const changeCloud = (patch: Partial<AudioCloudBinding>) => updateDraft((current) => ({
       ...current, [kind]: { ...current[kind], cloud: { ...current[kind].cloud, ...patch }, ...(kind !== 'recognition' ? { voice: null } : {}) },
     }));
     const resolvedProfile = cloud.binding === 'follow_session' ? snapshot.sessionContext?.profileId : cloud.profileId;
     const capability = kind === 'conversation' ? snapshot.realtimeReadiness : snapshot.providerCapabilities?.find((entry) => entry.profileId === resolvedProfile && entry.kind === (kind === 'recognition' ? 'recognition' : 'speech'));
+    const reported = kind === 'conversation' ? audioAccountIssue(snapshot.realtimeReadiness?.reason) : snapshot.providerIssues?.[kind];
+    const scope = cloud.binding === 'follow_session' ? snapshot.sessionContext?.accountScope : undefined;
+    const issue = knownVoiceQuotaExhausted(directory, resolvedProfile ?? null, scope)
+      ? 'quota_exhausted' : reported;
+    const blockedName = issue === 'quota_exhausted' && voiceAccountName(directory, resolvedProfile ?? null,
+      cloud.binding === 'explicit_profile' && resolvedProfile?.startsWith('account.') ? undefined
+        : snapshot.quotaScopes?.[kind === 'conversation' ? 'realtime' : kind] ?? scope);
     const capabilityReadiness = capability && 'readiness' in capability ? capability.readiness : snapshot.realtimeReadiness?.ready ? 'ready' : tr("audio_configuration_required");
     const effectiveModel = cloud.modelId ?? capability?.defaultModelId;
     const selectableModels = (capability?.modelIds ?? []).filter((id): id is string => typeof id === 'string');
@@ -475,7 +582,7 @@ export function Voice({ bridge }: PageContentProps) {
       updateDraft((current) => ({ ...current, [kind]: { ...current[kind], voice: id && resolvedProfile ? { source: 'provider', id, profileId: resolvedProfile, modelId: effectiveModel ?? null } : null } }));
     }}><option value="">{tr("desktop_voice_provider_voice")}</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label ?? voice.id}</option>)}{voiceId && !voices.some((voice) => voice.id === voiceId) && <option value={voiceId}>{voiceId}{tr("desktop_voice_check_suffix")}</option>}</VoicePicker>;
     return <>
-      <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? (resolvedProfile ? profileLabel(resolvedProfile) : tr("desktop_voice_no_account")) : tr("desktop_voice_explicit_account_hint")} align="center">
+      <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? (resolvedProfile ? accountLabel(resolvedProfile) : tr("desktop_voice_no_account")) : tr("desktop_voice_explicit_account_hint")} align="center">
         <VoicePicker aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value, workspaceId: undefined })}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></VoicePicker>
       </Row>
       {kind === 'conversation' && effectiveModel?.startsWith('qwen') && <Row title={tr('audio_qwen_workspace')} align="center">
@@ -484,10 +591,11 @@ export function Voice({ bridge }: PageContentProps) {
       {cloud.binding === 'explicit_profile' && <Row title={tr('audio_settings_account')} align="center">
         <VoicePicker aria-label={tr('audio_settings_account')} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: event.target.value || null, modelId: null })}>
           <option value="">{tr('audio_settings_select_account')}</option>
-          {[...new Set([...(bridge.bootstrap?.providerAccountSnapshot?.accounts.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []), ...(snapshot.providerCatalog?.map((entry) => entry.profileId) ?? []), ...(cloud.profileId ? [cloud.profileId] : [])])].map((id) => <option key={id} value={id}>{profileLabel(id)}</option>)}
+          {accountOptions(cloud.profileId).map(option =>
+            <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
         </VoicePicker>
       </Row>}
-      <Row title={tr('audio_model')} desc={capabilityReadiness === 'ready' ? undefined : tr("desktop_voice_check_capability")} align="center">
+      <Row title={tr('audio_model')} desc={issue ? [tr(`desktop_flow_cloud_${issue}`), blockedName].filter(Boolean).join(' · ') : capabilityReadiness === 'ready' ? undefined : tr("desktop_voice_check_capability")} align="center">
         <VoicePicker aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))} value={cloud.modelId ?? ''} onChange={(event) => changeCloud({ modelId: event.target.value || null })}>
           <option value="">{capability?.modelIds?.includes(null) ? tr("desktop_voice_native_model") : tr("desktop_voice_provider_default")}{capability?.defaultModelId ? ` · ${modelLabel(capability.defaultModelId)}` : ''}</option>
           {selectableModels.map((id) => <option key={id} value={id}>{modelLabel(id)}</option>)}
@@ -512,9 +620,27 @@ export function Voice({ bridge }: PageContentProps) {
     ? speechVoiceValue
     : null;
 
-  const languageOptions = [...new Set(['auto', 'zh-CN', 'en-US', 'zh-TW', 'ja-JP', ...snapshot.voices.map((voice) => voice.languageTag), displayDraft.language])].filter(Boolean);
-  const languageName = (value: string) => { try { return new Intl.DisplayNames([locale], { type: 'language' }).of(value) ?? value; } catch { return value; } };
+  const displayNames = useMemo(() => {
+    try { return new Intl.DisplayNames([locale], { type: 'language' }); } catch { return undefined; }
+  }, [locale]);
+  const languageOptions = useMemo(() => [...new Set(['auto', 'zh-CN', 'en-US', 'zh-TW', 'ja-JP', ...snapshot.voices.map(voice => voice.languageTag), displayDraft.language])].filter(Boolean),
+    [snapshot.voices, displayDraft.language]);
+  const languageChoices = useMemo(() => languageOptions.map(value => {
+      let label = value;
+      if (value === 'auto') label = tr('onboarding_voice_language_system');
+      else try { label = displayNames?.of(value) ?? value; } catch { /* Preserve unknown native language tags. */ }
+      return <option key={value} value={value}>{label}</option>;
+    }), [languageOptions, displayNames, locale]);
+  const durationOptions = useMemo(() => {
+    const format = (unit: string) => new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'long' });
+    const second = format('second'), minute = format('minute');
+    return audioDurationOptions.map(seconds => <option key={seconds} value={seconds}>
+      {seconds < 60 ? second.format(seconds) : minute.format(seconds / 60)}
+    </option>);
+  }, [locale]);
   const sourceDescription = (route: AudioRouteResolution) => {
+    const issue = snapshot.providerIssues?.[route === model.recognitionRoute ? 'recognition' : 'speech'];
+    if (issue && ['provider', 'automatic'].includes(route.requested.source)) return tr(`desktop_flow_cloud_${issue}`);
     if (route.status === 'permissionRequired') return tr('voice_waiting_permission');
     if (route.status !== 'ready' || !route.effective) {
       switch (route.reason) {
@@ -533,7 +659,7 @@ export function Voice({ bridge }: PageContentProps) {
     if (source === 'system') return automatic ? tr('audio_source_system') : undefined;
     if (source === 'offline') return model.models.find(entry => entry.modelId === modelId)?.displayName ?? tr('audio_settings_offline_models');
     if (!automatic) return tr('desktop_voice_cloud_source');
-    return [profileId ? profileLabel(profileId) : tr('audio_settings_cloud_source'), modelId].filter(Boolean).join(' · ');
+    return [profileId ? accountLabel(profileId) : tr('audio_settings_cloud_source'), modelId].filter(Boolean).join(' · ');
   };
   const automaticNotice = <div className="voice-notice">{tr('desktop_voice_automatic_hint')}</div>;
 
@@ -548,16 +674,14 @@ export function Voice({ bridge }: PageContentProps) {
       <VoiceSection icon="mic" title={tr('settings_section_voice_input')}>
         <Row title={tr('settings_language_title')} desc={displayDraft.language === 'auto' ? tr("audio_language_hint") : undefined} align="center">
           <VoicePicker aria-label={tr("settings_language_title")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value }))}>
-            {languageOptions.map((value) => <option key={value} value={value}>{value === 'auto' ? tr('onboarding_voice_language_system') : languageName(value)}</option>)}
+            {languageChoices}
           </VoicePicker>
         </Row>
 
         <Row title={tr('desktop_audio_duration')} desc={tr('desktop_voice_duration_hint')} align="center">
           <VoicePicker aria-label={tr('desktop_audio_duration')} value={durationSeconds} disabled={!!trial}
             onChange={event => void bridge.setAudioDurationSeconds(Number(event.currentTarget.value))}>
-            {audioDurationOptions.map(seconds => <option key={seconds} value={seconds}>
-              {new Intl.NumberFormat(locale, { style: 'unit', unit: seconds < 60 ? 'second' : 'minute', unitDisplay: 'long' }).format(seconds < 60 ? seconds : seconds / 60)}
-            </option>)}
+            {durationOptions}
           </VoicePicker>
         </Row>
         <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute)} align="center">
@@ -653,7 +777,7 @@ export function Voice({ bridge }: PageContentProps) {
       </VoiceSection>
 
       {(audioConfigurationError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
-        {audioConfigurationError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
+        {audioConfigurationError || voiceErrorLabel(operationError)}
       </div>}
       <VoiceSection icon="chat" title={tr("audio_conversation_section")}>
         <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">

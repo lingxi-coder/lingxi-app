@@ -21,6 +21,7 @@ import {
   attention,
   unread,
   badge,
+  inboxCategory,
   isPrivateChatRow,
   shard,
   deny,
@@ -313,8 +314,8 @@ async function counts(tx, thread, uid, joinedAt, through, upper) {
     .where('at', '>=', millis(joinedAt));
   const all = base
     .where('actor', '!=', 'user:' + uid)
-    .orderBy('actor')
     .orderBy('seq')
+    .orderBy('actor')
     .orderBy('at');
   const mentions = base.where('mentions', 'array-contains', uid).orderBy('seq').orderBy('at');
   const [unread, mentioned] = await Promise.all([all, mentions].map(query => tx.get(query.limit(100).count())));
@@ -747,9 +748,9 @@ export class InboxStore {
     const ref = splitKey(p.key), account = owner(this.db, uid);
     if (ref.kind === 'assistant') deny(400, 'INVALID_INPUT');
     return runNotificationTransaction(this.db, async tx => {
-      const acl = await access(tx, this.db, uid, ref);
-      match(acl, p.generation);
       const reader = batchDocumentReads(tx);
+      const acl = await access(reader, this.db, uid, ref);
+      match(acl, p.generation);
       const [admission, docs] = await Promise.all([
         channelNotificationAdmission(reader, account, p.key, acl),
         reader.getAll(...[...new Set(p.messageIds)].map(id => acl.thread.collection('messages').doc(id)))
@@ -965,8 +966,7 @@ export class InboxStore {
         if (candidates) q = q.where('seenAt', '==', null).where('lastActivityAt', '>=', this.clock() - 3600_000);
         const prefix = searchTitle(p.searchPrefix ?? '');
         if (!notices) {
-          if (p.category === 'messages') q = q.where('category', '==', 'friend');
-          else if (p.category) q = q.where('category', '==', p.category);
+          if (p.category) q = q.where('category', '==', inboxCategory(p.category));
           if (p.filter === 'unread') q = q.where('isUnread', '==', true);
           if (p.filter === 'attention') q = q.where('needsAttention', '==', true);
           if (p.archived === true || !['unread', 'attention'].includes(p.filter))
@@ -1692,14 +1692,13 @@ export class InboxStore {
   }
   async reconcileOwner(uid, kind, sourceId, after, eventId) {
     const q = owner(this.db, uid).collection('inbox').where('ref.sourceId', '==', sourceId).orderBy('__name__');
-    const page = await (after ? q.startAfter(after) : q).limit(64).get();
-    await pooled(
-      page.docs.filter(d => d.data().ref.kind === kind),
-      async d => {
-        const more = await this.fold(uid, d.data().ref);
-        if (more && this.enqueue) await this.enqueue({ type: 'fold', ref: d.data().ref });
-      }
-    );
+    const page = await (after ? q.startAfter(after) : q).limit(64).select('ref').get();
+    const entries = page.docs.map(d => ({ key: d.id, ref: d.data().ref })).filter(row => row.ref.kind === kind);
+    // Removing multiple conversations can read and then update the same inboxSignals document.
+    // Serialize that shard just as for mark-all-read, keeping other shards concurrent.
+    await forEachRead(entries, async ({ ref }) => {
+      if (await this.fold(uid, ref) && this.enqueue) await this.enqueue({ type: 'fold', ref });
+    });
     // Retry from the durable history even after an earlier attempt removed
     // the last Messages row before retiring its notices.
     if (!after) await this.pruneNotificationScope(uid, kind, sourceId);

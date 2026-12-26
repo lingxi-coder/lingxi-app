@@ -125,6 +125,8 @@ private struct ProjectSessionIndex: Codable {
 private struct VersionedBaseline: Codable {
     var version: Int = 1
     var files: [ProjectSyncFile]
+    var directoryIdentity: String?
+    var workspaceIdentity: String?
 }
 
 final class ProjectRepository: @unchecked Sendable {
@@ -946,6 +948,33 @@ final class ProjectRepository: @unchecked Sendable {
         return load()
     }
 
+    // A backup filename is visible to editors and document providers. Keep
+    // proof of the pending rename outside both user-editable trees.
+    private func claimURL(projectId: String, token: UUID) throws -> URL {
+        try validateProjectID(projectId)
+        return projectDirectory(projectId).appendingPathComponent(".sync-claim-\(token.uuidString).json")
+    }
+
+    func prepareSyncClaim(_ claim: ProjectSyncClaim) throws {
+        let url = try claimURL(projectId: claim.projectId, token: claim.token)
+        try write(claim, to: url, expected: .absent)
+        try synchronizeOwnerCatalog(url, expectedBytes: encoder.encode(claim))
+    }
+
+    func syncClaim(projectId: String, token: UUID) throws -> ProjectSyncClaim? {
+        let url = try claimURL(projectId: projectId, token: token)
+        guard try ownerCatalogFileExists(url) else { return nil }
+        return try decode(ProjectSyncClaim.self, from: url)
+    }
+
+    func finishSyncClaim(_ claim: ProjectSyncClaim) throws {
+        let url = try claimURL(projectId: claim.projectId, token: claim.token)
+        guard try syncClaim(projectId: claim.projectId, token: claim.token) == claim else {
+            throw ProjectRepositoryError.invalidProjectData
+        }
+        try FileManager.default.removeItem(at: url)
+    }
+
     func readBaseline(projectId: String) throws -> ProjectSyncBaseline {
         try validateProjectID(projectId)
         let url = projectDirectory(projectId).appendingPathComponent(projectSyncBaselineFileName)
@@ -958,7 +987,8 @@ final class ProjectRepository: @unchecked Sendable {
             }
             return file
         }
-        return ProjectSyncBaseline(files: Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0) }))
+        return ProjectSyncBaseline(files: Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0) }),
+                                   directoryIdentity: stored.directoryIdentity, workspaceIdentity: stored.workspaceIdentity)
     }
 
     func writeBaseline(projectId: String, baseline: ProjectSyncBaseline) throws {
@@ -970,7 +1000,8 @@ final class ProjectRepository: @unchecked Sendable {
             return file
         }
         try write(
-            VersionedBaseline(files: files),
+            VersionedBaseline(files: files, directoryIdentity: baseline.directoryIdentity,
+                              workspaceIdentity: baseline.workspaceIdentity),
             to: projectDirectory(projectId).appendingPathComponent(projectSyncBaselineFileName)
         )
     }
@@ -1498,6 +1529,43 @@ enum ProjectRepositoryError: LocalizedError {
 /// Catalog rows and persisted claims are equal evidence. A UUID with multiple
 /// owners is ambiguous regardless of which file or claim was read first.
 enum SessionCatalogOwnership {
+    /// Scope-only equivalent of allows(..., mode: nil) for one list projection.
+    /// Include hidden workspaces and archived rows, which still own their IDs.
+    struct ListingIndex {
+        private var owners: [String: ConversationScope]
+        private var conflicts = Set<String>()
+        private var modes = [String: SessionMode]()
+        private var modeConflicts = Set<String>()
+
+        init(projects: [ProjectSnapshot], globalSessions: [ProjectSessionSummary],
+             claims: [String: ConversationScope]) {
+            owners = claims
+            record(globalSessions, in: .global)
+            for project in projects { record(project.sessions, in: .project(project.id)) }
+        }
+
+        private mutating func record(_ rows: [ProjectSessionSummary], in scope: ConversationScope) {
+            for row in rows {
+                let id = canonicalSessionID(row.sessionId)
+                if let mode = modes[id], mode != row.mode { modeConflicts.insert(id) }
+                modes[id] = row.mode
+                if let existing = owners[id], existing != scope {
+                    conflicts.insert(id)
+                } else {
+                    owners[id] = scope
+                }
+            }
+        }
+
+        func allows(_ sessionID: String, in scope: ConversationScope, mode: SessionMode? = nil) -> Bool {
+            let id = canonicalSessionID(sessionID)
+            guard !id.isEmpty, !conflicts.contains(id) else { return false }
+            if let mode, modeConflicts.contains(id) || (modes[id] ?? mode) != mode { return false }
+            // Newly reported live sessions may not have a catalog row yet.
+            return owners[id].map { $0 == scope } ?? true
+        }
+    }
+
     static func scopes(sessionID: String, projects: [ProjectSnapshot],
                        globalSessions: [ProjectSessionSummary]) -> Set<ConversationScope> {
         let id = canonicalSessionID(sessionID)

@@ -1,5 +1,5 @@
 import { isCompactTurnRejection } from './compactRejection';
-import { spawnResultAgentId } from '../components/transcriptAgentPlacement';
+import { isCodeReviewReceipt, spawnResultAgentId } from '../components/transcriptAgentPlacement';
 import { extendComposerGoalState, goalTextDeltaChangesState } from '../components/goalPresentation';
 import { isGoalClearCommand } from '../../shared/clientCommands.js';
 /**
@@ -429,7 +429,7 @@ export function slashCommandEchoesRequest(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   const name = trimmed.split(/\s/, 1)[0]?.toLowerCase() ?? '';
-  return name === '/goal' || name === '/fusion' || isPlanRequest(name, trimmed);
+  return name === '/goal' || name === '/fusion' || name === '/code-review' || isPlanRequest(name, trimmed);
 }
 
 /** Echo task requests that should be visible before the engine starts their turn. */
@@ -1175,19 +1175,23 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
     }
 
     case 'slash_command_result': {
-      // Fusion is a conversation: its launch/setup/error response belongs next
-      // to the user's request, where Markdown links and follow-up remain usable.
-      if (state.pendingSlashName === '/fusion') {
+      // A background receipt can arrive after turn_started cleared the slash claim.
+      const reviewLaunch = !event.is_error && (state.pendingSlashName === '/code-review' || !state.pendingSlashName)
+        && isCodeReviewReceipt(event.display);
+      if (reviewLaunch || state.pendingSlashName === '/code-review' || state.pendingSlashName === '/fusion') {
         const items = state.items.slice();
         closeThinking(items, state.openThinkingIndex);
         const hasOutput = event.display.trim().length > 0;
-        if (hasOutput) items.push({
+        if (reviewLaunch) items.push({
+          type: 'command', id: itemId(state.nextId), name: '/code-review', output: event.display, isError: false,
+        });
+        else if (hasOutput) items.push({
           type: 'narration', id: itemId(state.nextId), role: 'assistant',
           text: event.display, ...(event.is_error ? { tone: 'danger' as const } : {}),
         });
         return {
           ...state, items, commandResult: null,
-          running: state.pendingSlashWasRunning,
+          running: state.pendingSlashName ? state.pendingSlashWasRunning : state.running,
           pendingSlashName: null, pendingSlashPrompt: null,
           openAssistantIndex: -1, openThinkingIndex: -1,
           nextId: state.nextId + Number(hasOutput),
@@ -1543,6 +1547,7 @@ export function conversationFromMessages(
             const merged = { ...previous, ...settled };
             items[idx] = message.transcript_uuid ? attachTranscriptRowUuid(merged, message.transcript_uuid) : merged;
           } else {
+            toolIndex.set(block.id, items.length);
             items.push({
               type: 'tool',
               id: block.id,
@@ -1590,33 +1595,95 @@ export function conversationFromMessages(
   };
 }
 
+// The tail does not move during backscroll. Store distances from that end
+// and transfer the private index to the new immutable array. A branched
+// reducer state or live append gets its own index on the next prepend.
+interface HistoryIndex {
+  rows: Set<string>;
+  offsets: Map<string, number>;
+}
+const historyIndexes = new WeakMap<RunItem[], HistoryIndex>();
+function indexHistory(items: RunItem[]): HistoryIndex {
+  let index = historyIndexes.get(items);
+  if (!index) {
+    index = { rows: new Set(), offsets: new Map() };
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      index.offsets.set(item.id, items.length - i);
+      for (const uuid of transcriptRowUuids(item)) index.rows.add(uuid);
+    }
+    historyIndexes.set(items, index);
+  }
+  return index;
+}
+
+// The live reducer expects absolute tool indices. Materialize those only
+// when a live operation needs them, never just to load the following page.
+function historyState(previous: ConversationState, updates: Partial<ConversationState>, items: RunItem[]): ConversationState {
+  let tools: Record<string, number> | undefined;
+  // Copy descriptors so the previous page's lazy getter is not evaluated.
+  const descriptors = Object.getOwnPropertyDescriptors(previous);
+  return Object.create(Object.prototype, {
+    ...descriptors, ...Object.getOwnPropertyDescriptors(updates),
+    items: { value: items, enumerable: true, configurable: true, writable: true },
+    toolIndex: {
+      enumerable: true, configurable: true,
+      get() {
+        if (!tools) {
+          tools = Object.create(null) as Record<string, number>;
+          for (let i = 0; i < items.length; i++) {
+            const item = items[i]!;
+            if (item.type === 'tool') tools[item.id] = i;
+          }
+        }
+        return tools;
+      },
+    },
+  });
+}
+
 /** Prepending history must preserve live row ids, streaming indices and current state. */
 export function prependHistory(state: ConversationState, messages: readonly MessageDto[], pageId: string): ConversationState {
-  const knownRows = new Set(state.items.flatMap(transcriptRowUuids));
-  const page = conversationFromMessages(messages.filter(message => !message.transcript_uuid || !knownRows.has(message.transcript_uuid)));
+  const index = indexHistory(state.items);
+  const page = conversationFromMessages(messages.filter(message => !message.transcript_uuid || !index.rows.has(message.transcript_uuid)));
   const generated = new Set(page.items.filter(item => item.type !== 'tool' && /^i\d+$/.test(item.id)).map(item => item.id));
   const remap = (id: string) => generated.has(id) ? `history:${pageId}:${id}` : id;
-  const existing = new Map(state.items.map(item => [item.id, item]));
-  const older = page.items.filter(item => !existing.has(item.id) || generated.has(item.id))
-    .map(item => ({ ...item, id: remap(item.id) }));
-  const previousTools = new Map(page.items.filter(item => item.type === 'tool').map(item => [item.id, item]));
-  const currentItems = state.items.map(item => {
-    const previous = previousTools.get(item.id);
-    if (item.type !== 'tool' || previous?.type !== 'tool') return item;
+  const older: RunItem[] = [];
+  const patches = new Map<number, RunItem>();
+  for (const previous of page.items) {
+    const offset = index.offsets.get(previous.id);
+    if (offset === undefined || generated.has(previous.id)) {
+      older.push({ ...previous, id: remap(previous.id) });
+      continue;
+    }
+    const at = state.items.length - offset;
+    const item = state.items[at]!;
+    if (item.type !== 'tool' || previous.type !== 'tool') continue;
     const restored = item.nativeInput === undefined && previous.nativeInput !== undefined
       ? { ...item, tool: item.tool || previous.tool, view: previous.view, nativeInput: previous.nativeInput,
         agentId: item.agentId ?? spawnResultAgentId(previous.tool, JSON.stringify(item.nativeOutput)) } : item;
-    return transcriptRowUuids(previous).reduce((tool, uuid) => attachTranscriptRowUuid(tool, uuid), restored);
-  });
-  if (older.length === 0 && currentItems.every((item, index) => item === state.items[index])) return state;
-  const items = [...older, ...currentItems];
-  const toolIndex = Object.fromEntries(items.flatMap((item, index) => item.type === 'tool' ? [[item.id, index]] : []));
-  return { ...state, items, toolIndex,
+    const merged = transcriptRowUuids(previous).reduce((tool, uuid) => attachTranscriptRowUuid(tool, uuid), restored);
+    if (merged !== item) patches.set(at, merged);
+  }
+  if (!older.length && !patches.size) return state;
+  const items = older.concat(state.items);
+  historyIndexes.delete(state.items);
+  for (let i = 0; i < older.length; i++) {
+    const item = older[i]!;
+    index.offsets.set(item.id, items.length - i);
+    for (const uuid of transcriptRowUuids(item)) index.rows.add(uuid);
+  }
+  for (const [at, item] of patches) {
+    items[older.length + at] = item;
+    for (const uuid of transcriptRowUuids(item)) index.rows.add(uuid);
+  }
+  historyIndexes.set(items, index);
+  return historyState(state, {
     openAssistantIndex: state.openAssistantIndex < 0 ? -1 : state.openAssistantIndex + older.length,
     openThinkingIndex: state.openThinkingIndex < 0 ? -1 : state.openThinkingIndex + older.length,
     foldedItemIds: [...page.foldedItemIds.map(remap), ...state.foldedItemIds],
     summaries: [...page.summaries.map(summary => ({ ...summary, id: remap(summary.id) })), ...state.summaries],
-  };
+  }, items);
 }
 
 function messageImageFromRef(image: ImageRefDto): MessageImageDto {

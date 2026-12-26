@@ -200,8 +200,8 @@ const payloads = {
   putUploadParts: z.object({ uploadId: executionId, index: partIndex, data: z.array(base64Part).min(1).max(attachmentLimits.writeParts) }).strict(),
   finalizeUpload: z.object({ uploadId: executionId }).strict(),
   cancelUpload: z.object({ uploadId: executionId }).strict(),
-  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex, metadataOnly: z.literal(true).optional() })
-    .strict().refine(value => !value.metadataOnly || value.index === 0),
+  readAttachmentParts: z.object({ attachmentId: executionId, index: partIndex, metadataOnly: z.literal(true).optional(), previewOnly: z.literal(true).optional() })
+    .strict().refine(value => !(value.metadataOnly && value.previewOnly) && (!value.metadataOnly && !value.previewOnly || value.index === 0)),
   revokeAttachment: z.object({ attachmentId: executionId, changeId: executionId, channelGeneration: positive.optional() }).strict(),
   publishChannelMessage: z.object({ ...host, ...thread, text, channelMode: z.enum(['chat', 'posts']) }).strict(),
   claimChatSchedule: z.object({ ...host, ...thread, scheduleId: executionId, expectedRevision: positive,
@@ -246,8 +246,12 @@ const payloads = {
   // settles the round; the host starts the task only once the round has said it won.
   bidReply: z.object({ ...host, ...task, tier: z.enum(bidTiers), score: z.number().min(0).max(1).optional(), source: z.enum(triageSources) }).strict(),
   // The maintainer reads that log for one of their Bots, newest verdict first, optionally for one Chat. `cursor` is the `nextCursor` of the page before.
-  listTriage: z.object({ sharedBotId: executionId, conversationId: executionId.optional(), cursor: executionId.optional(),
-    limit: z.number().int().min(1).max(triageLogPage).optional() }).strict(),
+  listTriage: z.union([
+    z.object({ sharedBotId: executionId, conversationId: executionId.optional(), cursor: executionId.optional(),
+      limit: z.number().int().min(1).max(triageLogPage).optional() }).strict(),
+    z.object({ sharedBotId: executionId, conversationId: executionId,
+      taskIds: z.array(executionId).min(1).max(triageLogPage).refine(ids => new Set(ids).size === ids.length) }).strict(),
+  ]),
   // A question for the requester, or (M2 Q05) one exact list write the requester is asked to approve.
   pauseTask: z.discriminatedUnion('kind', [
     z.object({ ...pause, kind: z.literal('human_input'),

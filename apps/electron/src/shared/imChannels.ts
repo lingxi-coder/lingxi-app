@@ -33,11 +33,13 @@ export function validImValue(channel: string, field: string, value: string): boo
     return host.startsWith('[') || new URL(value).hostname === host.toLowerCase();
   }
   if (field === 'GRAPH_VERSION') return /^v\d+\.\d+$/.test(value);
+  if (field === 'APP_ID' && (channel === 'feishu' || channel === 'lark')) return /^cli_[0-9a-fA-F]{16}$/.test(value);
   if (['PAGE_ID', 'PHONE_ID', 'ACCOUNT_ID'].includes(field)) return /^\d+$/.test(value);
   return true;
 }
 export type ImSession = {
   key: string;
+  generation: string;
   sender: string;
   room: string;
   count: number;
@@ -51,11 +53,13 @@ export type ImStatus =
   | 'listening'
   | 'connected'
   | 'retrying'
+  | 'syncGap'
   | 'failed'
   | 'stopping'
   | 'deliveryError';
 export type ImState = {
   id: string;
+  runId?: string;
   // Scoped to this host/account. Config revisions alone miss status and session changes.
   version?: number;
   configError?: 'damaged' | 'unreadable';
@@ -75,5 +79,7 @@ export type ImCommand =
       scope: string;
       values?: Record<string, string>;
       key?: string;
+      runId?: string;
+      generation?: string;
     };
 export type ImApi = (cmd: ImCommand) => Promise<ImState[]>;

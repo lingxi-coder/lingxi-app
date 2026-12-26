@@ -45,6 +45,15 @@ class WorkspaceFilesTest {
                 sortedFiles(repo.files("/home/brand", false, "file2", true), FileSort.Name).map { it.path })
         } finally { outside.deleteRecursively() }
     }
+    @Test fun naturalSortKeepsNumericCaseAndOriginalNameTieBreaksAcrossSorts() {
+        val names = listOf("x0.txt", "x00.txt", "X2.txt", "x02.txt", "x2.txt", "x10.txt",
+            "x" + "9".repeat(100) + ".txt", "x1" + "0".repeat(100) + ".txt")
+        val rows = names.map { WorkspaceFileEntry("/$it", it, false, false, 1, 2) } +
+            WorkspaceFileEntry("/z", "z", true, false, 0, 0)
+        for (sort in FileSort.entries) {
+            assertEquals(listOf("z") + names, sortedFiles(rows.reversed(), sort).map { it.name })
+        }
+    }
     @Test fun equalNamesSortByPathRegardlessOfEnumerationOrder() {
         val rows = listOf("/home/brand/z/same.txt", "/home/brand/a/same.txt", "/home/brand/same.txt")
             .map { WorkspaceFileEntry(it, "same.txt", false, false, 5, 10) }

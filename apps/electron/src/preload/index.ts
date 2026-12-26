@@ -8,9 +8,10 @@ import { CH_DECISION, CH_DECISION_CHANGED, type DecisionApi } from '../shared/de
 import { DESKTOP_BRIDGE_GLOBAL } from '../shared/desktopBridge.js';
 import { CH_SESSION_RECOVERY, type SessionRecoveryDiagnostic } from '../shared/sessionRecovery.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
-import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type SessionHistoryPreview, type SessionImagePayload, type SessionImageSize, type SessionResumePreview, type TranscriptHistoryCursor, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
-import { CH_PROVIDER_IDENTITIES, type ProviderAccountsApi } from '../shared/providerAccounts.js';
-import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, type LocalAppsApi, type LocalAppEditRequest } from '../shared/localApps.js';
+import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type SessionHistoryPreview, type SessionImagePayload, type SessionImageSize, type SessionResumePreview, type TranscriptHistoryCursor, type TranscriptHistoryRead } from '../shared/sessionHistory.js';
+import { CH_SESSION_MODEL_ACCOUNT } from '../shared/sessionModelAccount.js';
+import { CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, type ProviderAccountsApi } from '../shared/providerAccounts.js';
+import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, CH_LOCAL_APP_LOG, type LocalAppsApi, type LocalAppEditRequest } from '../shared/localApps.js';
 import { CH_IMAGE_SAVE, type ImageSaveRequest } from '../shared/imageSave.js';
 import { CH_APPLICATION_ICON, type ApplicationIconApi } from '../shared/applicationIcon.js';
 import { CH_PROJECT_SETTINGS, type ProjectSettingsRequest } from '../shared/projectSettings.js';
@@ -114,6 +115,7 @@ import {
   CH_NATIVE_AUDIO_FINISH_LISTEN,
   CH_NATIVE_AUDIO_FLOW_LEASE,
   CH_NATIVE_AUDIO_OPERATION,
+  CH_NATIVE_AUDIO_PREVIEW,
   CH_NATIVE_AUDIO_REQUEST,
 } from '../shared/nativeAudio.js';
 import type {
@@ -263,7 +265,7 @@ export interface NativeAudioApi {
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   realtime(command: NativeRealtimeAudioCommand): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
-  request(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
+  request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioCommandResult>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
   cancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   finishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
@@ -373,7 +375,8 @@ export interface LingxiApi {
   openSessionWithPreview?(projectPath: string, sessionId: string, selection: SessionOpenSelection | undefined, linkedMode: ConversationSpace | undefined, requestId: string): Promise<BootstrapState>;
   onSessionResumePreview?(callback: (preview: SessionResumePreview) => void): Unsubscribe;
   onStartupRestoreChanged?(callback: () => void): Unsubscribe;
-  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor): Promise<TranscriptHistoryPage>;
+  loadSessionHistory(sessionId: string, before: TranscriptHistoryCursor, requestId?: string): Promise<TranscriptHistoryRead>;
+  cancelSessionHistory(requestId: string): Promise<void>;
   loadSessionImage(sessionId: string, reference: string, size: SessionImageSize, requestId?: string): Promise<SessionImagePayload>;
   cancelSessionImage(requestId: string): Promise<void>;
   prepareSessionMetadata(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<SessionMetadataSelection>;
@@ -539,7 +542,8 @@ const api: LingxiApi = {
     stop: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'stop', id }),
     restart: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restart', id }),
     repair: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'repair', id }),
-    logs: async id => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id })).logs,
+    logs: async (id, after) => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id, after })).logs,
+    onLogChanged: callback => subscribe(CH_LOCAL_APP_LOG, callback),
     versions: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'versions', id }),
     useVersion: (id, revision, expectedCurrentRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'useVersion', id, revision, expectedCurrentRevision }),
     openData: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'openData', id }),
@@ -576,6 +580,8 @@ const api: LingxiApi = {
   },
   terminal: {
     list: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'list', scope }),
+    listTabs: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'listTabs', scope }),
+    snapshot: (scope, terminalId) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'snapshot', scope, terminalId }),
     create: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'create', scope }),
     input: (terminalId, data) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'input', terminalId, data }),
     resize: (terminalId, cols, rows) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'resize', terminalId, cols, rows }),
@@ -778,7 +784,10 @@ const api: LingxiApi = {
   previewWorkspaceFile: (sessionId, path) => ipcRenderer.invoke(CH_WORKSPACE_FILE_PREVIEW, sessionId, path) as Promise<WorkspaceFilePreview>,
   getSessionUsageContext: revision => ipcRenderer.invoke(CH_SESSION_USAGE_CONTEXT, revision),
   providerAccounts: {
-    displayIdentities: (providerId, scope, revision) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision),
+    onSignInProgress: callback => subscribe(CH_PROVIDER_SIGN_IN_PROGRESS, callback),
+    sessionAccount: (sessionId, change) => ipcRenderer.invoke(CH_SESSION_MODEL_ACCOUNT, sessionId, change),
+    displayIdentities: (providerId, scope, revision, mode) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision, mode),
+    accountLimits: key => ipcRenderer.invoke('lingxi:usage:account-limits', key),
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),
     onDailyUsageChanged: callback => subscribe('lingxi:usage:changed', callback),
     dailyUsage: key => ipcRenderer.invoke('lingxi:usage:daily', key),
@@ -822,7 +831,8 @@ const api: LingxiApi = {
   onConversationShown: (callback) => subscribe(CH_CONVERSATION_SHOWN, callback),
   onSessionResumePreview: (callback) => subscribe(CH_SESSION_RESUME_PREVIEW, callback),
   onStartupRestoreChanged: (callback) => subscribe(CH_STARTUP_RESTORE_CHANGED, callback),
-  loadSessionHistory: (sessionId, before) => ipcRenderer.invoke(CH_SESSION_HISTORY, sessionId, before),
+  loadSessionHistory: (sessionId, before, requestId) => ipcRenderer.invoke(CH_SESSION_HISTORY, sessionId, before, requestId),
+  cancelSessionHistory: requestId => ipcRenderer.invoke(CH_SESSION_HISTORY_CANCEL, requestId),
   loadSessionImage: (sessionId, reference, size, requestId) => ipcRenderer.invoke(CH_SESSION_IMAGE, sessionId, reference, size, requestId),
   cancelSessionImage: (requestId) => ipcRenderer.invoke(CH_SESSION_IMAGE_CANCEL, requestId),
   openSession: (projectPath, sessionId, selection, linkedMode, authoringAppId, authoringVersion) => (authoringAppId !== undefined
@@ -901,7 +911,18 @@ const api: LingxiApi = {
     } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
     realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
-    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),    request: (command) => ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command) as Promise<NativeAudioCommandResult>,
+    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),
+    request: async (command, onPreview) => {
+      if (command.type !== 'get_snapshot' || !command.configuration || !onPreview) {
+        return ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command);
+      }
+      const previewId = crypto.randomUUID();
+      const off = subscribe<{ previewId: string; snapshot: NativeAudioResponse['snapshot'] }>(CH_NATIVE_AUDIO_PREVIEW, value => {
+        if (value.previewId === previewId) onPreview(value.snapshot);
+      });
+      try { return await ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command, previewId); }
+      finally { off(); }
+    },
     execute: (operation, configurationRevision, configurationOverride, flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_OPERATION, operation, configurationRevision, configurationOverride, flow) as Promise<NativeAudioOperationResponse>,
     cancel: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_CANCEL, flow) as Promise<void>,
     finishListen: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FINISH_LISTEN, flow) as Promise<void>,

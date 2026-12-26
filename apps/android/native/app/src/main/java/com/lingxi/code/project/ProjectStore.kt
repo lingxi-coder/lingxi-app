@@ -466,7 +466,7 @@ class ProjectStore private constructor(
         }
     }
 
-    fun resolveConflicts(projectId: String, resolution: ConflictResolution) {
+    fun resolveConflicts(projectId: String, resolution: ConflictResolution, reviewed: List<ProjectSyncConflict>) {
         viewModelScope.launch {
             runOperation(
                 ProjectOperationKind.ResolveConflicts,
@@ -474,7 +474,7 @@ class ProjectStore private constructor(
                 com.lingxi.code.theme.LocaleWrapper.getString(appContext, R.string.project_resolving_conflicts_message),
                 scopeChange = true,
             ) {
-                val result = synchronizer.resolve(projectId, resolution)
+                val result = synchronizer.resolve(projectId, resolution, reviewed)
                 loadValidatedRepository().copy(conflicts = result.conflicts)
             }
         }

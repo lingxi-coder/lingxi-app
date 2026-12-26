@@ -76,6 +76,8 @@ export class DeviceRegistry {
   // account uid → device id → device. Maps keep hostile keys such as `__proto__` inert.
   private accounts = new Map<string, Map<string, RegisteredDevice>>();
   private readonly revoked = new Map<string, number>();
+  // Disk failures outlive the temporary pairing rejection window.
+  private readonly unsavedRevocations = new Set<string>();
   private readonly listeners = new Set<(uid: string) => void>();
 
   constructor(options: DeviceRegistryOptions) {
@@ -148,8 +150,15 @@ export class DeviceRegistry {
     else next.delete(uid);
     this.accounts = next;
     this.emit(uid);
+    this.saveChanges();
+  }
+
+  private saveChanges(): void {
+    // A change listener may itself have edited the registry. Always flush the latest whole file.
+    const current = this.accounts;
     try {
-      this.persist(next);
+      this.persist(current);
+      if (current === this.accounts) this.unsavedRevocations.clear();
     } catch (error) {
       this.diagnostics('warn', `devices.json could not be saved (${describeError(error)}); the change holds until restart`);
       throw error;
@@ -183,8 +192,14 @@ export class DeviceRegistry {
    */
   revoke(uid: string, deviceId: string): boolean {
     const known = this.accounts.get(uid)?.has(deviceId) === true;
-    this.revoked.set(`${uid}\0${deviceId}`, this.clock.now() + this.revokedMemoryMs);
-    if (known) this.change(uid, (devices) => void devices.delete(deviceId));
+    const key = `${uid}\0${deviceId}`;
+    this.revoked.set(key, this.clock.now() + this.revokedMemoryMs);
+    if (known) {
+      this.unsavedRevocations.add(key);
+      this.change(uid, (devices) => void devices.delete(deviceId));
+    } else if (this.unsavedRevocations.has(key)) {
+      this.saveChanges();
+    }
     return known;
   }
 

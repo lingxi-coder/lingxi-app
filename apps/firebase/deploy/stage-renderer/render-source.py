@@ -10,8 +10,8 @@ files = {
     "dataset-renderer/worker.mjs": "worker/worker.mjs",
     "dataset-renderer/supervisor.mjs": "supervisor.mjs",
     "firebase/src/stage-workload.mjs": "stage-workload.mjs",
-    "firebase/deploy/dataset-gateway/package.json": "package.json",
-    "firebase/deploy/dataset-gateway/package-lock.json": "package-lock.json",
+    "firebase/deploy/stage-renderer/package.json": "package.json",
+    "firebase/deploy/stage-renderer/package-lock.json": "package-lock.json",
 }
 with tarfile.open("source.tgz", "w:gz") as archive:
     for source, destination in files.items():

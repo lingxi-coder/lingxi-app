@@ -21,6 +21,8 @@ export interface ProviderSettingsProps {
   locale: string;
   client: LlmClient;
   providers: readonly VaultProvider[];
+  status?: 'loading' | 'ready' | 'error';
+  retry?(): void;
   /** The list changed here; the owner reloads or applies it. */
   onChanged(provider?: VaultProvider): void;
   /** Shown as a dialog: the header offers to close, and a working new provider offers to start chatting. */
@@ -28,7 +30,7 @@ export interface ProviderSettingsProps {
 }
 
 /** The model services of this account: the ones saved (from any device), and the presets to connect. Keys go in, never out. */
-export function ProviderSettings({ locale, client, providers, onChanged, onClose }: ProviderSettingsProps) {
+export function ProviderSettings({ locale, client, providers, onChanged, onClose, status = 'ready', retry }: ProviderSettingsProps) {
   const zh = locale === 'zh';
   const t = (en: string, cn: string) => zh ? cn : en;
   const [form, setForm] = useState<Form>();
@@ -41,43 +43,71 @@ export function ProviderSettings({ locale, client, providers, onChanged, onClose
 
   const failure = (error: unknown) => errorText(error instanceof LlmError ? error.code : undefined, zh);
   const showError = (text: string) => setFeedback({ title: t('Model services', '模型服务'), text });
+  const active = useRef<AbortController>();
+  useEffect(() => {
+    setSaving(undefined); setChecking(undefined); setRemoving(false);
+    return () => active.current?.abort();
+  }, [client]);
+  const begin = () => {
+    active.current?.abort();
+    return (active.current = new AbortController()).signal;
+  };
+  const uncertain = () => {
+    setForm(undefined);
+    onChanged();
+    showError(t('The request timed out. Check the refreshed list before trying again.', '请求超时，请核对刷新后的服务列表再重试。'));
+  };
   const save = async (input: Parameters<LlmClient['upsertProvider']>[0]) => {
+    const signal = begin();
+    let written = false;
     setSaving(t('Saving…', '正在保存…'));
     try {
-      const saved = await client.upsertProvider(input);
+      const saved = await client.upsertProvider(input, signal);
+      if (signal.aborted) return;
+      written = true;
       onChanged(saved);
       setForm(current => current && { ...current, existing: saved });
       setSaving(t('Checking…', '正在验证…'));
-      const result = saved.webUsable ? await client.testProvider(saved.id) : { ok: true };
+      const result = saved.webUsable ? await client.testProvider(saved.id, undefined, signal) : { ok: true };
+      if (signal.aborted) return;
       if (result.ok) {
         setForm(undefined);
         setFeedback({ title: saved.label, text: t(`${saved.label} is connected.`, `${saved.label} 已连接。`), ready: true });
       } else {
         showError(`${t('Saved, but the check failed: ', '已保存，但验证未通过：')}${errorText(result.code, zh)}`);
       }
-    } catch (error) { showError(failure(error)); }
-    finally { setSaving(undefined); }
+    } catch (error) {
+      if (signal.aborted) return;
+      if (!written && error instanceof Error && error.name === 'TimeoutError') uncertain();
+      else showError((written ? t('Saved, but the check failed. ', '已保存，但验证失败。') : '') + failure(error));
+    } finally { if (!signal.aborted) setSaving(undefined); }
   };
 
   const test = async (provider: VaultProvider) => {
+    const signal = begin();
     setChecking(provider.id);
     try {
-      const result = await client.testProvider(provider.id);
+      const result = await client.testProvider(provider.id, undefined, signal);
+      if (signal.aborted) return;
       setFeedback({ title: provider.label, text: result.ok ? t('Connection test succeeded.', '连接测试成功。') : errorText(result.code, zh) });
-    } catch (error) { showError(failure(error)); }
-    finally { setChecking(undefined); }
+    } catch (error) { if (!signal.aborted) showError(failure(error)); }
+    finally { if (!signal.aborted) setChecking(undefined); }
   };
   const remove = async (provider: VaultProvider) => {
+    const signal = begin();
     setRemoving(true);
     setConfirming(undefined);
-    try { await client.deleteProvider(provider.id, provider.revision); onChanged(); }
-    catch (error) { showError(failure(error)); }
-    finally { setRemoving(false); }
+    try { await client.deleteProvider(provider.id, provider.revision, signal); if (!signal.aborted) onChanged(); }
+    catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof Error && error.name === 'TimeoutError') uncertain();
+      else showError(failure(error));
+    } finally { if (!signal.aborted) setRemoving(false); }
   };
   const info = t('Keys are kept encrypted with your LingXi account and shared with your desktop app. This page never shows a key again.', '密钥加密保存在你的灵犀账号中，并与桌面端共用。保存后，网页不会再显示密钥。');
   const cancel = t('Cancel', '取消');
   const close = t('Close', '关闭');
-  const busy = Boolean(saving || checking || removing);
+  const busy = status !== 'ready' || Boolean(saving || checking || removing);
 
   return <section className="agent-settings" aria-labelledby="agent-settings-title">
     <header className="agent-settings-head">
@@ -93,6 +123,9 @@ export function ProviderSettings({ locale, client, providers, onChanged, onClose
       {onClose ? <button type="button" className="chat-button chat-button-quiet" onClick={onClose}>{t('Close', '关闭')}</button> : null}
     </header>
 
+    {status === 'loading' && <p role="status">{t('Loading models…', '正在加载模型…')}</p>}
+    {status === 'error' && <p role="alert">{t('Could not load model services.', '无法加载模型服务。')}
+      <button type="button" className="chat-button" onClick={retry}>{t('Try again', '重试')}</button></p>}
     {providers.length ? <ul className="agent-provider-list" aria-label={t('Saved services', '已保存的服务')}>
       {providers.map(provider => {
         return <li key={provider.id} className="agent-provider-row">
@@ -111,7 +144,7 @@ export function ProviderSettings({ locale, client, providers, onChanged, onClose
       })}
     </ul> : null}
 
-    {form ? <ProviderForm key={form.kind === 'preset' ? form.preset.id : 'custom'} form={form} zh={zh} saving={saving} locked={Boolean(checking || removing)} taken={id => byId.has(id)}
+    {form ? <ProviderForm key={form.kind === 'preset' ? form.preset.id : 'custom'} form={form} zh={zh} saving={saving} locked={status !== 'ready' || Boolean(checking || removing)} taken={id => byId.has(id)}
       onCancel={() => setForm(undefined)} onProblem={showError} onSave={input => void save(input)} />
       : <>
         <h3 className="agent-settings-sub">{providers.length ? t('Connect another', '连接更多服务') : t('Connect a model service', '连接一个模型服务')}</h3>

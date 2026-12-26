@@ -1008,3 +1008,30 @@ test('session loss locks delivery and reauthentication resumes the exact team jo
   assert.deepEqual(fake.commands.filter(row => row.action === 'mutate'), before);
   assert.notEqual(workspace.getSnapshot().messaging, original);
 });
+
+test('successful empty drafts are cached, failed reads retry and other workspace writes invalidate', async context => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const data = new Map<string, string>();
+  let reads = 0;
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem(key: string) {
+      if (key.endsWith(':empty-test') && ++reads === 1) throw new Error('storage unavailable');
+      return data.get(key) ?? null;
+    },
+    setItem(key: string, value: string) { data.set(key, value); },
+    removeItem(key: string) { data.delete(key); },
+  } });
+  context.after(() => { if (previous) Object.defineProperty(globalThis, 'localStorage', previous); else Reflect.deleteProperty(globalThis, 'localStorage'); });
+  const a = workspaceFixture(), b = workspaceFixture();
+  context.after(() => { a.workspace.close(); b.workspace.close(); });
+  await until(() => !!a.snapshot().messaging && !!b.snapshot().messaging);
+  for (let i = 0; i < 100; i++) assert.equal(a.workspace.draft('empty-test'), '');
+  assert.equal(reads, 2);
+  b.workspace.setDraft('empty-test', 'other workspace');
+  assert.equal(a.workspace.draft('empty-test'), 'other workspace');
+  b.workspace.setDraft('empty-test', '');
+  assert.equal(a.workspace.draft('empty-test'), '');
+  const before = reads;
+  assert.equal(a.workspace.draft('empty-test'), '');
+  assert.equal(reads, before);
+});

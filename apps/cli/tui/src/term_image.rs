@@ -29,6 +29,11 @@ impl ImageProtocol {
         self != Self::None
     }
 
+    /// Sixel is detectable but has no encoder in this build.
+    pub(crate) fn has_encoder(self) -> bool {
+        matches!(self, Self::Kitty | Self::ITerm2)
+    }
+
     /// A short human label (for a capability note / `/doctor`).
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -152,6 +157,35 @@ pub fn encode_kitty(bytes: &[u8], rows: u16) -> String {
     out
 }
 
+// Leave space for Base64 expansion and protocol framing inside 512 KiB.
+pub(crate) const INLINE_BYTES: u64 = 320 * 1024;
+
+fn read_limited(reader: impl std::io::Read, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+pub(crate) fn read_image(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    let metadata = path.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    read_limited(std::fs::File::open(path).ok()?, limit)
+}
+
+pub(crate) fn encode_inline(bytes: &[u8], protocol: ImageProtocol, rows: u16) -> Option<String> {
+    if bytes.len() as u64 > INLINE_BYTES {
+        return None;
+    }
+    match protocol {
+        ImageProtocol::ITerm2 => Some(encode_iterm2(bytes, rows)),
+        ImageProtocol::Kitty => Some(encode_kitty(bytes, rows)),
+        ImageProtocol::Sixel | ImageProtocol::None => None,
+    }
+}
+
 /// Read the image file at `path` and encode it for `protocol`, scaled to
 /// `rows` terminal rows. Returns `None` when the file can't be read or the
 /// protocol has no byte-stream encoder here (sixel needs pixel rasterization,
@@ -162,12 +196,10 @@ pub fn render_inline_image(
     protocol: ImageProtocol,
     rows: u16,
 ) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    match protocol {
-        ImageProtocol::ITerm2 => Some(encode_iterm2(&bytes, rows)),
-        ImageProtocol::Kitty => Some(encode_kitty(&bytes, rows)),
-        ImageProtocol::Sixel | ImageProtocol::None => None,
+    if !protocol.has_encoder() {
+        return None;
     }
+    encode_inline(&read_image(path, INLINE_BYTES)?, protocol, rows)
 }
 
 #[cfg(test)]
@@ -263,6 +295,19 @@ mod tests {
                                        // A small payload is a single m=0 chunk.
         let small = encode_kitty(b"hi", 8);
         assert!(small.starts_with("\x1b_Ga=T,f=100,r=8,m=0;"));
+    }
+
+    #[test]
+    fn a_growing_file_cannot_escape_the_inline_budget() {
+        let mut input = std::io::Cursor::new(vec![0; 1000]);
+        assert!(read_limited(&mut input, 64).is_none());
+        assert_eq!(input.position(), 65);
+        assert!(!ImageProtocol::Sixel.has_encoder());
+        for protocol in [ImageProtocol::Kitty, ImageProtocol::ITerm2] {
+            let bytes = vec![0; INLINE_BYTES as usize + 1];
+            assert!(encode_inline(&bytes, protocol, 12).is_none());
+            assert!(encode_inline(&bytes[1..], protocol, 12).unwrap().len() < 512 * 1024);
+        }
     }
 
     #[test]

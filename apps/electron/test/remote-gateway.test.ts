@@ -5,7 +5,8 @@ import { RemoteRpcError } from '@lingxi/bridge-client/remote';
 
 import { LIVE_BATCH_MS } from '../src/main/remoteControl/sessionAttachment.js';
 import { LIST_DEBOUNCE_MS, SessionGateway } from '../src/main/remoteControl/sessionGateway.js';
-import { RemoteCommands } from '../src/main/remoteControl/remoteCommands.js';
+import { createImageCodec } from '../src/main/remoteControl/imageCodec.js';
+import { RemoteCommands, fitImage } from '../src/main/remoteControl/remoteCommands.js';
 import { RemotePush } from '../src/main/remoteControl/pushRequests.js';
 import {
   FakeRuntime,
@@ -41,7 +42,7 @@ test('a cold attach can display a saved page while the engine still holds prompt
     runtimes: f.runtimes, policy: f.policy, clock: f.clock,
     commands: new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => undefined, clock: f.clock }),
     previewOf: async ref => ({ session_id: ref.sessionId, session_mode: 'code', messages }),
-    titleOf: async () => undefined, diagnostics: () => undefined,
+    sessionInfo: async () => undefined, diagnostics: () => undefined,
   });
   let engineReady!: () => void;
   const runtime = f.runtimes.add(new FakeRuntime(SESSION_A));
@@ -155,6 +156,33 @@ test('sessions.list shows only the sessions Remote Control is on for, never an a
   assert.equal(sessions.find((item: any) => item.session_id === SESSION_B).title, 'Untitled session');
 });
 
+test('one catalog lookup supplies both fields and only the title is cached', async () => {
+  const f = gatewayFixture();
+  f.enable(SESSION_A);
+  let lookups = 0;
+  const gateway = new SessionGateway({
+    runtimes: f.runtimes, policy: f.policy, clock: f.clock, diagnostics: () => undefined,
+    commands: new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => undefined, clock: f.clock }),
+    sessionInfo: async () => {
+      if (++lookups === 3) throw new Error('lookup failed');
+      return { title: 'Title ' + lookups, activity_json: String(lookups) };
+    },
+  });
+  const list = async () => (await gateway.handle(f.phone, 'sessions.list', {}, f.channel) as any).sessions[0];
+  try {
+    const first = await list();
+    assert.equal(first.title, 'Title 1');
+    assert.deepEqual(await list(), { ...first, activityJson: '2' });
+    f.clock.advance(61_000);
+    const stale = await list();
+    assert.equal(stale.title, 'Title 1');
+    assert.equal(stale.activityJson, undefined);
+    f.clock.advance(61_000);
+    assert.equal((await list()).title, 'Title 4');
+    assert.equal(lookups, 4);
+  } finally { gateway.dispose(); f.gateway.dispose(); }
+});
+
 test('a session unshared while its title loads is absent from the eventual list', async () => {
   const f = gatewayFixture();
   f.enable(SESSION_A);
@@ -163,7 +191,7 @@ test('a session unshared while its title loads is absent from the eventual list'
     runtimes: f.runtimes,
     policy: f.policy,
     commands: new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => undefined, clock: f.clock }),
-    titleOf: () => new Promise<string>((resolve) => { finishTitle = resolve; }),
+    sessionInfo: () => new Promise(resolve => { finishTitle = title => resolve({ title }); }),
     clock: f.clock,
     diagnostics: () => undefined,
   });
@@ -652,8 +680,10 @@ test('image.get shrinks an oversized image with the codec, or says internal when
     return `${SESSION_A}:p:${entry.sequence}:0`;
   };
   const withCodec = await attached({ codec: {
-    size: () => ({ width: 4000, height: 2000 }),
-    scale: (_bytes, width, height, encode) => { assert.equal(width, 1568); assert.equal(height, 784); return encode.type === 'png' ? new Uint8Array(3 * 1024 * 1024) : new Uint8Array(1000); },
+    decode: () => ({ width: 4000, height: 2000, resize: (width, height) => {
+      assert.equal(width, 1568); assert.equal(height, 784);
+      return encode => encode.type === 'png' ? new Uint8Array(3 * 1024 * 1024) : new Uint8Array(1000);
+    } }),
   } });
   const result = await withCodec.f.call('image.get', { ref: prompt(withCodec.f, withCodec.runtime) });
   assert.equal(result.media_type, 'image/jpeg');
@@ -783,4 +813,25 @@ test('an attached phone moved to the background remains eligible for push', asyn
   assert.equal(f.gateway.attachedViewers(SESSION_A), 1, 'backgrounding does not close the connection');
   push.notify('question', SESSION_A);
   assert.deepEqual(exclusions, [[]], 'the background phone must not be excluded');
+});
+
+test('image previews decode once and resize once across all encoding attempts', () => {
+  const input = { media_type: 'image/png', base64: 'AQ==' };
+  for (const success of [1, 2, 5, 0]) {
+    let decoded = 0, resized = 0, encoded = 0;
+    const encode = () => ++encoded === success ? Buffer.from('ok') : Buffer.alloc(0);
+    const codec = createImageCodec(() => {
+      decoded++;
+      return { isEmpty: () => false, getSize: () => ({ width: 4000, height: 2000 }),
+        resize: (target: unknown) => {
+          resized++;
+          assert.deepEqual(target, { width: 320, height: 160, quality: 'best' });
+          return { toPNG: encode, toJPEG: encode };
+        } } as any;
+    });
+    if (!success) assert.throws(() => fitImage(codec, input, 320), /too large/);
+    else assert.deepEqual(fitImage(codec, input, 320), { media_type: success === 1 ? 'image/png' : 'image/jpeg', base64: 'b2s=' });
+    assert.deepEqual([decoded, resized, encoded], [1, 1, success || 5]);
+  }
+  assert.equal(fitImage(createImageCodec(() => ({ isEmpty: () => false, getSize: () => ({ width: 10, height: 5 }) } as any)), input), input);
 });

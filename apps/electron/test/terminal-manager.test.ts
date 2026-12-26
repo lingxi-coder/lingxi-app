@@ -145,3 +145,53 @@ test('dispose releases paused output without waiting for renderer acknowledgemen
   f.send({ kind: 'output', terminalId: a.id, data: 'buffered' }); await tick();
   await f.manager.dispose(); assert.equal(f.manager.get(a.id), undefined);
 });
+
+test('scrollback defers joins until a snapshot and preserves UTF-16 boundaries through repeated eviction', async t => {
+  const f = fixture();
+  t.after(() => f.manager.dispose());
+  const { id } = await f.manager.create(scope);
+  const limit = 1024 * 1024;
+  let reference = '', sequence = 0;
+  const push = (data: string) => {
+    f.send({ kind: 'output', terminalId: id, data });
+    ++sequence;
+    reference += data;
+    if (reference.length > limit) {
+      let start = reference.length - limit;
+      const code = reference.charCodeAt(start);
+      if (code >= 0xdc00 && code <= 0xdfff) ++start;
+      reference = reference.slice(start);
+    }
+  };
+  const verify = async () => {
+    await tick();
+    const snapshot = f.manager.get(id)!;
+    assert.equal(snapshot.sequence, sequence);
+    assert.equal(snapshot.output, reference);
+    assert.equal(f.manager.list(scope)[0]!.output, reference);
+  };
+  push('x'.repeat(16383) + '😀');
+  for (let i = 0; i < 16; i++) push('a'.repeat(65536 - (i === 15 ? 1 : 0)));
+  await verify();
+  assert.equal(reference.length, limit - 1);
+  const first = f.manager.get(id)!;
+  for (let i = 0; i < 48; i++) {
+    push(i % 2 ? 'small' : String(i) + '😀'.repeat(28700));
+    if (i % 8 === 7) await verify();
+  }
+  const output = (f.manager as any).rows.get(id).output;
+  for (let i = 0; i < 300; i++) f.send({ kind: 'output', terminalId: id, data: 'z' });
+  await tick();
+  assert.ok(output.blocks.length <= 65);
+  assert.equal(output.cached, undefined);
+  assert.equal(f.manager.hasScope(scope), true);
+  assert.deepEqual(f.manager.scopeOf(id), scope);
+  await f.manager.input(id, 'ok');
+  await f.manager.resize(id, 100, 30);
+  assert.equal(output.cached, undefined);
+  sequence += 300;
+  reference = (reference + 'z'.repeat(300)).slice(-limit);
+  if (/^[\udc00-\udfff]/u.test(reference)) reference = reference.slice(1);
+  await verify();
+  assert.equal(first.output.length, limit - 1);
+});

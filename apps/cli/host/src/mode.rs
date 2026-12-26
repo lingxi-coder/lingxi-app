@@ -239,7 +239,7 @@ fn tui_prompt_command(
 async fn begin_host_turn<'a>(
     gate: &'a tokio::sync::Mutex<()>,
     queue: &msgqueue::MessageQueueManager,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     cancel: &CancellationToken,
 ) -> tokio::sync::MutexGuard<'a, ()> {
     let guard = gate.lock().await;
@@ -249,7 +249,7 @@ async fn begin_host_turn<'a>(
 
 async fn start_host_turn(
     queue: &msgqueue::MessageQueueManager,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     cancel: &CancellationToken,
 ) {
     queue.register_active_turn(cancel.clone()).await;
@@ -282,7 +282,7 @@ impl TuiSessionEffects {
     fn publish(
         &self,
         generation: u64,
-        tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+        tx: &tui_core::orchestrator_bridge::TurnSender,
         events: impl IntoIterator<Item = tui::TurnEvent>,
     ) -> bool {
         // Keep the check and sends under the same lock as invalidate. An old
@@ -315,7 +315,7 @@ async fn run_tui_bash(
     command: &str,
     effects: &TuiSessionEffects,
     generation: u64,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
 ) -> bool {
     if effects.capture() != generation {
         return false;
@@ -323,14 +323,22 @@ async fn run_tui_bash(
     // The pinned DesktopBashRunner only executes BashTool and returns output;
     // it does not append model history or durable conversation messages.
     let out = runner.run(command).await;
-    effects.publish(
-        generation,
-        tx,
-        [tui::TurnEvent::BashOutput {
+    let Ok(publish) = tx
+        .prepare_output(tui::TurnEvent::BashOutput {
             stdout: out.stdout,
             stderr: out.stderr,
-        }],
-    )
+        })
+        .await
+    else {
+        return false;
+    };
+    // Invalidation and publication must be atomic. Wait for stream capacity
+    // above, then reject a command that crossed a session reset.
+    let current = effects
+        .generation
+        .lock()
+        .expect("TUI session effect generation");
+    *current == generation && publish().is_ok()
 }
 
 pub(crate) async fn clear_tui_backend(
@@ -357,7 +365,7 @@ pub(crate) async fn clear_tui_backend(
 fn slash_model_prompt(
     result: lingxi_core::host::SlashDispatchResult,
     fallback_input: lingxi_core::types::utf16_json::Utf16JsonProjection,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
 ) -> Option<SlashModelTurn> {
     use lingxi_core::host::SlashDispatchResult;
     match result {
@@ -508,7 +516,7 @@ impl SourceBatchRunner for orchestrator::ConversationOrchestrator {
 }
 
 fn resolve_composer_admission(
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     row_token: String,
     admitted: bool,
 ) {
@@ -524,7 +532,7 @@ async fn run_composer_prompt(
     image_paths: &[std::path::PathBuf],
     cancel: CancellationToken,
     row_token: String,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     admitted_rows: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 ) -> Result<orchestrator::conversation::TurnOutcome, orchestrator::OrchestratorError> {
     if cancel.is_cancelled() {
@@ -599,7 +607,7 @@ fn attach_slash_images_to_primary_batch_input(
 }
 
 fn resolve_slash_images(
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     dispatch_id: uuid::Uuid,
     image_paths: Option<Vec<std::path::PathBuf>>,
 ) {
@@ -614,7 +622,7 @@ async fn run_slash_prompt_with_images(
     prompt: &lingxi_core::types::utf16_json::Utf16JsonProjection,
     image_paths: Vec<std::path::PathBuf>,
     cancel: CancellationToken,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     dispatch_id: uuid::Uuid,
 ) -> Result<orchestrator::conversation::TurnOutcome, orchestrator::OrchestratorError> {
     if cancel.is_cancelled() {
@@ -672,7 +680,7 @@ async fn run_slash_prompt_batch_with_images(
     mut inputs: Vec<orchestrator::QueuedPromptInput>,
     image_paths: Vec<std::path::PathBuf>,
     cancel: CancellationToken,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     dispatch_id: uuid::Uuid,
 ) -> Result<orchestrator::conversation::TurnOutcome, orchestrator::OrchestratorError> {
     if cancel.is_cancelled() {
@@ -737,7 +745,7 @@ struct HostSubmissionOrder {
 #[derive(Default)]
 struct HostPromptQueueState {
     shutdown: CancellationToken,
-    recovery_tx: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>>,
+    recovery_tx: std::sync::OnceLock<tui_core::orchestrator_bridge::TurnSender>,
     admitted_rows: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     loop_host: std::sync::OnceLock<Arc<crate::loop_wakeup::CliLoopHost>>,
     mod_dispatcher: std::sync::OnceLock<Arc<dyn lingxi_core::host::SlashCommandDispatcher>>,
@@ -1141,7 +1149,7 @@ async fn drain_teammate_prompts(
     queue: &msgqueue::MessageQueueManager,
     orchestrator: &dyn OrchestratorHandle,
     source_batch_runner: Option<&dyn SourceBatchRunner>,
-    turn_tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    turn_tx: &tui_core::orchestrator_bridge::TurnSender,
     pending_slashes: &HostPromptQueueState,
 ) {
     use lingxi_core::types::utf16_json::Utf16JsonProjection as Ujp;
@@ -1508,7 +1516,7 @@ async fn acquire_ordered_host_turn<'a>(
     queue: &msgqueue::MessageQueueManager,
     orchestrator: &dyn OrchestratorHandle,
     source_batch_runner: Option<&dyn SourceBatchRunner>,
-    tx: &tokio::sync::mpsc::UnboundedSender<tui::TurnEvent>,
+    tx: &tui_core::orchestrator_bridge::TurnSender,
     state: &HostPromptQueueState,
     reservation: PendingSlashReservation,
     cancel: &CancellationToken,
@@ -2401,12 +2409,19 @@ pub(crate) async fn run_ratatui_with_initial_state(
         registration.as_ref(),
         concrete_orchestrator.clone(),
     );
-    let (bridge_rx, permission_rx, ask_user_question_rx, computer_access_rx) = match &registration {
+    let status_writer = registration.as_ref().map(|registration| {
+        let registration = Arc::clone(registration);
+        StatusWriter::start(move |status, reason| registration.update_status(status, reason))
+    });
+    let (bridge_rx, permission_rx, ask_user_question_rx, computer_access_rx) = match status_writer
+        .as_ref()
+        .map(StatusWriter::sender)
+    {
         Some(reg) => (
             spawn_status_bridge_forwarder(tui_build.bridge_rx, reg.clone()),
             spawn_status_permission_forwarder(tui_build.permission_rx, reg.clone()),
             spawn_status_ask_user_question_forwarder(tui_build.ask_user_question_rx, reg.clone()),
-            spawn_status_computer_access_forwarder(tui_build.computer_access_rx, reg.clone()),
+            spawn_status_computer_access_forwarder(tui_build.computer_access_rx, reg),
         ),
         None => (
             tui_build.bridge_rx,
@@ -2603,7 +2618,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
         managed: managed_sandbox,
     });
     // (/tasks) The live background-task registry (already `TaskRegistryHandle`),
-    // cloned as a trait object for the widget's snapshot read; plus a handle +
+    // shared by the background snapshot pump and the widget's actions. A handle +
     // tx clone for the off-loop stop effect (mirrors the sandbox triplet).
     let task_registry_handle: std::sync::Arc<
         dyn lingxi_core::host::task_registry::TaskRegistryHandle,
@@ -3513,6 +3528,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
     let clear_queue = prompt_queue.clone();
     let clear_state = pending_slashes.clone();
     let clear_registration = registration.clone();
+    let clear_status = status_writer.as_ref().map(StatusWriter::sender);
     let clear_home = tui_build.permission_paths.lingxi_home.clone();
     let clear_cwd = tui_build.runtime.session_cwd.clone();
     let on_clear_session = move |title: Option<String>| {
@@ -3524,6 +3540,7 @@ pub(crate) async fn run_ratatui_with_initial_state(
         let queue = clear_queue.clone();
         let state = clear_state.clone();
         let registration = clear_registration.clone();
+        let status = clear_status.clone();
         let home = clear_home.clone();
         let cwd = clear_cwd.clone();
         clear_handle.spawn(async move {
@@ -3536,6 +3553,11 @@ pub(crate) async fn run_ratatui_with_initial_state(
             let old_session_id = orch.current_session_id().await.as_uuid().to_string();
             match clear_tui_backend(orch.as_ref(), title.as_deref()).await {
                 Ok(session_id) => {
+                    // The PID record is about to point at a new session. Flush
+                    // queued idle notifications while it still names the old one.
+                    if let Some(status) = status {
+                        status.flush().await;
+                    }
                     ensure_live_messaging(&session_id, None, registration.as_ref(), orch.clone());
                     let cwd = cwd.cwd();
                     let background_error =
@@ -3594,16 +3616,23 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // off-loop shape as `on_permission_action`. The result lands in the
     // transcript via `TurnEvent::SystemNotice`.
     let task_registry_effect = task_registry_handle.clone();
+    // A rejected stop leaves the registry unchanged. Force the next
+    // authoritative snapshot to undo the picker's optimistic "killed" row.
+    let refresh_tasks = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refresh_after_stop = refresh_tasks.clone();
     let task_message_orchestrator = orchestrator.clone();
     let on_task_action = move |action: tui::bottom_pane::TaskAction| {
         let registry = task_registry_effect.clone();
+        let refresh = refresh_after_stop.clone();
         let task_message_orchestrator = task_message_orchestrator.clone();
         let tx = task_turn_tx.clone();
         task_handle.spawn(async move {
             let (body, is_error) = match action {
                 tui::bottom_pane::TaskAction::Kill { task_id } => {
                     // The picker is a USER gesture, retaining the user-stop reason.
-                    match registry.kill_with_reason(&task_id, "user").await {
+                    let result = registry.kill_with_reason(&task_id, "user").await;
+                    refresh.store(true, std::sync::atomic::Ordering::Release);
+                    match result {
                         Ok(_) => (format!("Stopped task {task_id}"), false),
                         Err(error) => (format!("Could not stop task {task_id}: {error}"), true),
                     }
@@ -3951,17 +3980,16 @@ pub(crate) async fn run_ratatui_with_initial_state(
             // The mounted `/tasks` picker consumes the same authoritative
             // snapshot as the footer; emitting only changed rows keeps its
             // selection stable without adding a second registry poller.
-            let task_rows = records
-                .iter()
-                .filter(|record| tui_core::multiagent::poller::task_visible(record))
-                .map(tui_core::multiagent::task_row_from_record_ref)
-                .collect::<Vec<_>>();
-            if task_rows != previous_tasks {
+            let task_rows = tui_core::multiagent::poller::task_picker_rows(&records);
+            if refresh_tasks.swap(false, std::sync::atomic::Ordering::AcqRel)
+                || task_rows != previous_tasks
+            {
                 previous_tasks.clone_from(&task_rows);
                 if agent_status_turn_tx
-                    .send(tui_core::orchestrator_bridge::TurnEvent::MultiAgent(
+                    .send_output(tui_core::orchestrator_bridge::TurnEvent::MultiAgent(
                         tui_core::multiagent::MultiAgentEvent::TasksRefreshed(task_rows),
                     ))
+                    .await
                     .is_err()
                 {
                     break;
@@ -4127,7 +4155,10 @@ pub(crate) async fn run_ratatui_with_initial_state(
             }
             previous.clone_from(&agents);
             if agent_status_turn_tx
-                .send(tui_core::orchestrator_bridge::TurnEvent::AgentStatusSnapshot { agents })
+                .send_output(
+                    tui_core::orchestrator_bridge::TurnEvent::AgentStatusSnapshot { agents },
+                )
+                .await
                 .is_err()
             {
                 break;
@@ -4483,6 +4514,11 @@ pub(crate) async fn run_ratatui_with_initial_state(
     // (cost/session id) are unaffected by the closed websocket.
     summary_orch.request_exit().await;
     let shutdown = session_lifecycle.shutdown_and_drain().await;
+    // End this mount's status stream before the caller can reuse or deregister
+    // the session. Detached responders only retain weak senders.
+    if let Some(writer) = status_writer {
+        writer.drain().await;
+    }
     for error in shutdown.errors {
         eprintln!("lingxi-cli: session shutdown warning: {error}");
     }
@@ -4868,7 +4904,7 @@ async fn run_plugin_action(
     cwd: &std::path::Path,
     archive_session: &plugin::PluginArchiveSession,
     slot: &std::sync::Arc<std::sync::Mutex<tui::bottom_pane::plugins_view::PluginsSnapshot>>,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
 ) {
     use tui::bottom_pane::PluginAction;
     let result = match &action {
@@ -5206,7 +5242,7 @@ async fn run_reload_plugins(
     plugin_runtime: Option<std::sync::Arc<harness_runtime::desktop::PluginRuntime>>,
     command_registry: std::sync::Arc<tokio::sync::RwLock<command_api::CommandRegistry>>,
     orchestrator: Arc<dyn OrchestratorHandle>,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
 ) {
     use tui_core::orchestrator_bridge::TurnEvent;
 
@@ -5241,7 +5277,7 @@ async fn run_reload_plugins(
 async fn run_sandbox_action(
     action: tui::chat_widget::SandboxAction,
     paths: permission::PermissionPaths,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
 ) {
     use permission::PermissionUpdateDestination;
     use serde_json::{json, Map, Value};
@@ -5453,7 +5489,7 @@ pub(crate) async fn run_permission_action(
     action: tui::bottom_pane::PermissionAction,
     mut paths: permission::PermissionPaths,
     session_allow_rules: std::sync::Arc<tokio::sync::Mutex<Vec<permission::PermissionRule>>>,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
     snapshot: std::sync::Arc<
         std::sync::Mutex<tui::bottom_pane::permissions_editor_view::PermissionsSnapshot>,
     >,
@@ -5798,7 +5834,7 @@ fn load_fusion_setup_snapshot(
 /// captured when the wizard opened fences changes to any sibling strategy.
 fn run_fusion_setup_action(
     action: tui::bottom_pane::FusionSetupAction,
-    turn_tx: &tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: &tui_core::orchestrator_bridge::TurnSender,
     snapshot: &std::sync::Arc<std::sync::Mutex<tui::fusion::setup::FusionSettingsSnapshot>>,
     context: &configuration_admin::settings_bridge::SettingsContext,
 ) {
@@ -5856,7 +5892,7 @@ pub(crate) async fn run_connect_action(
     catalog_registry: harness_runtime::desktop::FusionCatalogRegistry,
     action: tui::bottom_pane::ConnectAction,
     credentials: Arc<secret::CredentialManager>,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
 ) {
     use tui::bottom_pane::ConnectAction;
     use tui_core::orchestrator_bridge::TurnEvent;
@@ -5905,8 +5941,8 @@ pub(crate) async fn run_connect_action(
 /// channel as turn output. The registry is consulted only when a new task/run
 /// first appears, so this is event-triggered seeding rather than periodic
 /// polling.
-fn forward_desktop_workflow_event(
-    turn_tx: &tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+async fn forward_desktop_workflow_event(
+    turn_tx: &tui_core::orchestrator_bridge::TurnSender,
     event: harness_runtime::desktop::DesktopWorkflowEvent,
     status_run_id: Option<String>,
 ) {
@@ -5919,41 +5955,45 @@ fn forward_desktop_workflow_event(
             run_id,
             progress,
         } => {
-            let _ = turn_tx.send(TurnEvent::MultiAgent(MultiAgentEvent::WorkflowProgress(
-                WorkflowProgressEvent {
-                    task_id,
-                    run_id,
-                    kind: progress.kind,
-                    index: progress.index,
-                    title: progress.title,
-                    label: progress.label,
-                    phase_index: progress.phase_index.map(|value| value as usize),
-                    phase_title: progress.phase_title,
-                    state: progress.state,
-                    queued_at_ms: progress.queued_at_ms,
-                    started_at_ms: progress.started_at_ms,
-                    tokens: progress.tokens,
-                    tool_calls: progress.tool_calls,
-                },
-            )));
+            let _ = turn_tx
+                .send_output(TurnEvent::MultiAgent(MultiAgentEvent::WorkflowProgress(
+                    WorkflowProgressEvent {
+                        task_id,
+                        run_id,
+                        kind: progress.kind,
+                        index: progress.index,
+                        title: progress.title,
+                        label: progress.label,
+                        phase_index: progress.phase_index.map(|value| value as usize),
+                        phase_title: progress.phase_title,
+                        state: progress.state,
+                        queued_at_ms: progress.queued_at_ms,
+                        started_at_ms: progress.started_at_ms,
+                        tokens: progress.tokens,
+                        tool_calls: progress.tool_calls,
+                    },
+                )))
+                .await;
         }
         harness_runtime::desktop::DesktopWorkflowEvent::Status { task_id, status } => {
-            let _ = turn_tx.send(TurnEvent::MultiAgent(
-                MultiAgentEvent::WorkflowStatusChanged {
-                    task_id,
-                    run_id: status_run_id,
-                    status: match status {
-                        tasks::TaskStatus::Pending => "pending",
-                        tasks::TaskStatus::Running => "running",
-                        tasks::TaskStatus::Paused => "paused",
-                        tasks::TaskStatus::Completed => "completed",
-                        tasks::TaskStatus::Failed => "failed",
-                        tasks::TaskStatus::Killed => "killed",
-                    }
-                    .to_owned(),
-                    ended_at_ms: None,
-                },
-            ));
+            let _ = turn_tx
+                .send_output(TurnEvent::MultiAgent(
+                    MultiAgentEvent::WorkflowStatusChanged {
+                        task_id,
+                        run_id: status_run_id,
+                        status: match status {
+                            tasks::TaskStatus::Pending => "pending",
+                            tasks::TaskStatus::Running => "running",
+                            tasks::TaskStatus::Paused => "paused",
+                            tasks::TaskStatus::Completed => "completed",
+                            tasks::TaskStatus::Failed => "failed",
+                            tasks::TaskStatus::Killed => "killed",
+                        }
+                        .to_owned(),
+                        ended_at_ms: None,
+                    },
+                ))
+                .await;
         }
     }
 }
@@ -5961,7 +6001,7 @@ fn forward_desktop_workflow_event(
 fn spawn_workflow_event_forwarder(
     mut src: tokio::sync::mpsc::UnboundedReceiver<harness_runtime::desktop::DesktopWorkflowEvent>,
     registry: Arc<dyn lingxi_core::host::task_registry::TaskRegistryHandle>,
-    turn_tx: tokio::sync::mpsc::UnboundedSender<tui_core::orchestrator_bridge::TurnEvent>,
+    turn_tx: tui_core::orchestrator_bridge::TurnSender,
 ) {
     use std::collections::HashMap;
     use tui_core::multiagent::{workflow_row_from_record, MultiAgentEvent};
@@ -5993,9 +6033,13 @@ fn spawn_workflow_event_forwarder(
                                     && row.run_id.as_deref() == Some(run_id.as_str())
                             }) {
                                 known_runs.insert(task_id.clone(), run_id.clone());
-                                let _ = turn_tx.send(TurnEvent::MultiAgent(
-                                    MultiAgentEvent::WorkflowUpsert(workflow_row_from_record(row)),
-                                ));
+                                let _ = turn_tx
+                                    .send_output(TurnEvent::MultiAgent(
+                                        MultiAgentEvent::WorkflowUpsert(workflow_row_from_record(
+                                            row,
+                                        )),
+                                    ))
+                                    .await;
                                 seeded = true;
                             }
                         }
@@ -6009,11 +6053,12 @@ fn spawn_workflow_event_forwarder(
                                     &turn_tx,
                                     event,
                                     known_runs.get(&task_id).cloned(),
-                                );
+                                )
+                                .await;
                             }
                         }
                     }
-                    forward_desktop_workflow_event(&turn_tx, current, None);
+                    forward_desktop_workflow_event(&turn_tx, current, None).await;
                 }
                 harness_runtime::desktop::DesktopWorkflowEvent::Status { task_id, status } => {
                     if known_runs.contains_key(&task_id) {
@@ -6025,7 +6070,8 @@ fn spawn_workflow_event_forwarder(
                                 status,
                             },
                             status_run_id,
-                        );
+                        )
+                        .await;
                         continue;
                     }
                     let current = harness_runtime::desktop::DesktopWorkflowEvent::Status {
@@ -6037,9 +6083,11 @@ fn spawn_workflow_event_forwarder(
                         if let Some(row) = rows.into_iter().find(|row| row.task_id == task_id) {
                             known_runs
                                 .insert(task_id.clone(), row.run_id.clone().unwrap_or_default());
-                            let _ = turn_tx.send(TurnEvent::MultiAgent(
-                                MultiAgentEvent::WorkflowUpsert(workflow_row_from_record(row)),
-                            ));
+                            let _ = turn_tx
+                                .send_output(TurnEvent::MultiAgent(
+                                    MultiAgentEvent::WorkflowUpsert(workflow_row_from_record(row)),
+                                ))
+                                .await;
                             seeded = true;
                         }
                     }
@@ -6053,18 +6101,88 @@ fn spawn_workflow_event_forwarder(
                                 &turn_tx,
                                 event,
                                 known_runs.get(&task_id).cloned(),
-                            );
+                            )
+                            .await;
                         }
                     }
                     forward_desktop_workflow_event(
                         &turn_tx,
                         current,
                         known_runs.get(&task_id).cloned(),
-                    );
+                    )
+                    .await;
                 }
             }
         }
     });
+}
+
+enum StatusChange {
+    Update(&'static str, Option<&'static str>),
+    Flush(tokio::sync::oneshot::Sender<()>),
+}
+
+/// A single owner per mount. A slow registry lock blocks only this thread.
+/// Backpressure on a full queue keeps distinct idle transitions in order.
+struct StatusWriter {
+    tx: tokio::sync::mpsc::Sender<StatusChange>,
+    finished: tokio::sync::oneshot::Receiver<()>,
+}
+
+#[derive(Clone)]
+struct StatusSender(tokio::sync::mpsc::WeakSender<StatusChange>);
+
+impl StatusSender {
+    async fn update_status(&self, status: &'static str, reason: Option<&'static str>) {
+        if let Some(sender) = self.0.upgrade() {
+            let _ = sender.send(StatusChange::Update(status, reason)).await;
+        }
+    }
+
+    async fn flush(&self) {
+        if let Some(sender) = self.0.upgrade() {
+            let (done, finished) = tokio::sync::oneshot::channel();
+            if sender.send(StatusChange::Flush(done)).await.is_ok() {
+                let _ = finished.await;
+            }
+        }
+    }
+}
+
+impl StatusWriter {
+    fn start(mut persist: impl FnMut(&'static str, Option<&'static str>) + Send + 'static) -> Self {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<StatusChange>(128);
+        let (done, finished) = tokio::sync::oneshot::channel();
+        let worker = std::thread::Builder::new()
+            .name("lingxi-session-status".into())
+            .spawn(move || {
+                while let Some(change) = rx.blocking_recv() {
+                    match change {
+                        StatusChange::Update(status, reason) => persist(status, reason),
+                        StatusChange::Flush(reply) => {
+                            let _ = reply.send(());
+                        }
+                    }
+                }
+                drop(persist);
+                let _ = done.send(());
+            });
+        if let Err(error) = worker {
+            // The registry is best-effort. A closed receiver disables updates
+            // without preventing permission exchanges from completing.
+            tracing::warn!(%error, "could not start session status writer");
+        }
+        Self { tx, finished }
+    }
+
+    fn sender(&self) -> StatusSender {
+        StatusSender(self.tx.downgrade())
+    }
+
+    async fn drain(self) {
+        drop(self.tx);
+        let _ = self.finished.await;
+    }
 }
 
 /// (M8 cc2.1.198) Interpose the bridge channel: pass every [`tui::events::
@@ -6076,32 +6194,20 @@ fn spawn_workflow_event_forwarder(
 /// forwarder (which observes the dialog's actual resolution). Detached task;
 /// ends when the source channel closes.
 fn spawn_status_bridge_forwarder(
-    mut src: tokio::sync::mpsc::UnboundedReceiver<tui_core::orchestrator_bridge::TurnEvent>,
-    reg: Arc<crate::agents_registry::SessionRegistration>,
-) -> tokio::sync::mpsc::UnboundedReceiver<tui_core::orchestrator_bridge::TurnEvent> {
+    src: tui_core::orchestrator_bridge::TurnReceiver,
+    reg: StatusSender,
+) -> tui_core::orchestrator_bridge::TurnReceiver {
     use tui_core::orchestrator_bridge::TurnEvent;
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        while let Some(ev) = src.recv().await {
-            match &ev {
-                TurnEvent::TurnStarted | TurnEvent::TurnStartedWithCancel(_) => {
-                    reg.update_status("busy", None)
-                }
-                TurnEvent::TurnEnded(_) => reg.update_status("idle", None),
-                // The bridge-level PermissionRequest variant (reserved M6-05
-                // wiring) also marks waiting when it fires; the live dialog
-                // path goes through the permission forwarder below.
-                TurnEvent::PermissionRequest { .. } => {
-                    reg.update_status("waiting", Some("permission prompt"));
-                }
-                _ => {}
-            }
-            if tx.send(ev).is_err() {
-                break;
-            }
-        }
-    });
-    rx
+    src.forward(move |event| {
+        let (status, reason) = match event {
+            TurnEvent::TurnStarted | TurnEvent::TurnStartedWithCancel(_) => ("busy", None),
+            TurnEvent::TurnEnded(_) => ("idle", None),
+            TurnEvent::PermissionRequest { .. } => ("waiting", Some("permission prompt")),
+            _ => return None,
+        };
+        let reg = reg.clone();
+        Some(async move { reg.update_status(status, reason).await })
+    })
 }
 
 /// (M8 cc2.1.198) Interpose the permission channel: each
@@ -6114,19 +6220,20 @@ fn spawn_status_bridge_forwarder(
 /// drop) to the original gate unchanged.
 fn spawn_status_permission_forwarder(
     mut src: tokio::sync::mpsc::Receiver<tui_core::permission_bridge::PermissionExchange>,
-    reg: Arc<crate::agents_registry::SessionRegistration>,
+    reg: StatusSender,
 ) -> tokio::sync::mpsc::Receiver<tui_core::permission_bridge::PermissionExchange> {
     // Same capacity as the gate's channel (init.rs `channel(16)`).
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(mut exchange) = src.recv().await {
-            reg.update_status("waiting", Some("permission prompt"));
+            reg.update_status("waiting", Some("permission prompt"))
+                .await;
             let (wrapped_tx, wrapped_rx) = tokio::sync::oneshot::channel();
             let original_tx = std::mem::replace(&mut exchange.resp_tx, wrapped_tx);
             let reg = reg.clone();
             tokio::spawn(async move {
                 let resolved = wrapped_rx.await;
-                reg.update_status("busy", None);
+                reg.update_status("busy", None).await;
                 if let Ok(resp) = resolved {
                     let _ = original_tx.send(resp);
                 }
@@ -6143,18 +6250,18 @@ fn spawn_status_permission_forwarder(
 
 fn spawn_status_ask_user_question_forwarder(
     mut src: tokio::sync::mpsc::Receiver<tool_api::ask_user_question::AskUserQuestionExchange>,
-    reg: Arc<crate::agents_registry::SessionRegistration>,
+    reg: StatusSender,
 ) -> tokio::sync::mpsc::Receiver<tool_api::ask_user_question::AskUserQuestionExchange> {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(mut exchange) = src.recv().await {
-            reg.update_status("waiting", Some("question prompt"));
+            reg.update_status("waiting", Some("question prompt")).await;
             let (wrapped_tx, wrapped_rx) = tokio::sync::oneshot::channel();
             let original_tx = std::mem::replace(&mut exchange.resp_tx, wrapped_tx);
             let reg = reg.clone();
             tokio::spawn(async move {
                 let resolved = wrapped_rx.await;
-                reg.update_status("busy", None);
+                reg.update_status("busy", None).await;
                 if let Ok(resp) = resolved {
                     let _ = original_tx.send(resp);
                 }
@@ -6169,18 +6276,19 @@ fn spawn_status_ask_user_question_forwarder(
 
 fn spawn_status_computer_access_forwarder(
     mut src: tokio::sync::mpsc::Receiver<permission::computer_access::ComputerAccessExchange>,
-    reg: Arc<crate::agents_registry::SessionRegistration>,
+    reg: StatusSender,
 ) -> tokio::sync::mpsc::Receiver<permission::computer_access::ComputerAccessExchange> {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         while let Some(mut exchange) = src.recv().await {
-            reg.update_status("waiting", Some("computer access prompt"));
+            reg.update_status("waiting", Some("computer access prompt"))
+                .await;
             let (wrapped_tx, wrapped_rx) = tokio::sync::oneshot::channel();
             let original_tx = std::mem::replace(&mut exchange.resp_tx, wrapped_tx);
             let reg = reg.clone();
             tokio::spawn(async move {
                 let resolved = wrapped_rx.await;
-                reg.update_status("busy", None);
+                reg.update_status("busy", None).await;
                 if let Ok(resp) = resolved {
                     let _ = original_tx.send(resp);
                 }
@@ -6793,6 +6901,78 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn status_writer_keeps_approvals_responsive_and_drains_in_order() {
+        use std::time::Duration;
+
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let mut entered = Some(entered);
+        let (release, blocked) = std::sync::mpsc::channel();
+        let (saved, records) = std::sync::mpsc::channel();
+        let writer = StatusWriter::start(move |status, reason| {
+            if let Some(entered) = entered.take() {
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            saved.send((status, reason)).unwrap();
+        });
+        let tx = writer.sender();
+        tx.update_status("busy", None).await;
+        started.await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            use permission::gate::{PermissionRequest, PermissionResponse, PromptDefault};
+            let (source, requests) = tokio::sync::mpsc::channel(1);
+            let mut forwarded = spawn_status_permission_forwarder(requests, tx.clone());
+            let (resp_tx, response) = tokio::sync::oneshot::channel();
+            source
+                .send(tui_core::permission_bridge::PermissionExchange {
+                    request: PermissionRequest::ToolUseConfirm {
+                        tool_name: "Bash".into(),
+                        tool_input: lingxi_core::types::utf16_json::Utf16JsonProjection::parse(
+                            "{}",
+                        )
+                        .unwrap(),
+                        default_decision: PromptDefault::DenyByDefault,
+                        suppress_always_allow_rule: false,
+                    },
+                    resp_tx,
+                    worker: None,
+                    suppress_always_allow_rule: false,
+                    permission_persistence: None,
+                    auto_mode_prompt: None,
+                    background_owned: false,
+                })
+                .await
+                .unwrap();
+            forwarded
+                .recv()
+                .await
+                .unwrap()
+                .resp_tx
+                .send(PermissionResponse::Deny)
+                .unwrap();
+            assert!(matches!(response.await, Ok(PermissionResponse::Deny)));
+            tx.update_status("idle", None).await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        })
+        .await
+        .expect("a blocked registry write must not block the runtime");
+        assert!(records.try_recv().is_err());
+        release.send(()).unwrap();
+        tx.flush().await;
+        assert_eq!(records.try_recv().unwrap(), ("busy", None));
+        writer.drain().await;
+        tx.update_status("busy", None).await;
+        assert_eq!(
+            records.into_iter().collect::<Vec<_>>(),
+            [
+                ("waiting", Some("permission prompt")),
+                ("busy", None),
+                ("idle", None),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn startup_recovery_waits_for_real_permission_and_cancels_on_exit() {
         use permission::gate::{PermissionDecision, PermissionGate, PermissionResponse};
         use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -7195,7 +7375,7 @@ mod tests {
             release: tokio::sync::Mutex::new(release_rx),
         };
         let effects = Arc::new(TuiSessionEffects::default());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let reservation = PendingLocalOperation::try_new(&state).unwrap();
         let task = tokio::spawn(async move {
             let _reservation = reservation;
@@ -7249,7 +7429,7 @@ mod tests {
     #[tokio::test]
     async fn old_bash_completion_cannot_cross_clear_ack() {
         let effects = Arc::new(TuiSessionEffects::default());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let (started, started_rx) = tokio::sync::oneshot::channel();
         let (release, release_rx) = tokio::sync::oneshot::channel();
         let runner = Arc::new(DelayedBashRunner {
@@ -7624,7 +7804,7 @@ mod tests {
         // A session.start hook can await its queued command while its parent
         // slash still has a reservation. The consumer must make progress.
         let _reservation = PendingSlashReservation::new(&state);
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         tokio::time::timeout(
             std::time::Duration::from_secs(2),
             drain_teammate_prompts(&queue, &RecordingHostTurns::default(), None, &tx, &state),
@@ -7677,7 +7857,7 @@ mod tests {
         assert_eq!(queued.priority, msgqueue::QueuePriority::Later);
         assert_eq!(queued.source, msgqueue::QueueSource::Plugin);
         assert!(!queued.is_meta);
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         let turns = RecordingHostTurns::default();
         drain_teammate_prompts(&queue, &turns, None, &tx, &state).await;
         assert_eq!(
@@ -7716,7 +7896,7 @@ mod tests {
             std::sync::Mutex::new(Vec::new()),
             Some((started.clone(), release.clone())),
         ));
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         let drain = tokio::spawn({
             let orchestrator = orchestrator.clone();
             let queue = queue.clone();
@@ -7908,7 +8088,7 @@ mod tests {
         queue.enqueue(command).await;
         drop(publication);
         let orch = RecordingHostTurns::default();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         drain_teammate_prompts(&queue, &orch, None, &tx, &state).await;
         assert_eq!(*orch.0.lock().unwrap(), ["B"]);
     }
@@ -7984,7 +8164,7 @@ mod tests {
         use orchestrator::prompt::mid_turn_input::MidTurnInputSource;
         let state = Arc::new(HostPromptQueueState::default());
         let queue = Arc::new(msgqueue::MessageQueueManager::new());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         state.recovery_tx.set(tx).unwrap();
         let owner = CancellationToken::new();
         let command = tui_prompt_command("draft".into());
@@ -8022,7 +8202,7 @@ mod tests {
         let queue = msgqueue::MessageQueueManager::new();
         let gate = tokio::sync::Mutex::new(());
         let orch = RecordingHostTurns::default();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         let cancel = CancellationToken::new();
         let first = PendingSlashReservation::new(&state);
         let command = tui_prompt_command("A".into());
@@ -8062,7 +8242,7 @@ mod tests {
         let queue = msgqueue::MessageQueueManager::new();
         let gate = tokio::sync::Mutex::new(());
         let orch = RecordingHostTurns::default();
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         let cancel = CancellationToken::new();
         let local = PendingSlashReservation::new(&state);
         let command = tui_prompt_command("A".into());
@@ -8195,7 +8375,7 @@ mod tests {
         let gate = tokio::sync::Mutex::new(());
         let held = gate.lock().await;
         let queue = msgqueue::MessageQueueManager::new();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let cancel = CancellationToken::new();
         let wait = unless_cancelled(&cancel, begin_host_turn(&gate, &queue, &tx, &cancel));
         tokio::pin!(wait);
@@ -8283,7 +8463,7 @@ mod tests {
     }
 
     fn assert_slash_image_resolution(
-        rx: &mut tokio::sync::mpsc::UnboundedReceiver<tui::TurnEvent>,
+        rx: &mut tui_core::orchestrator_bridge::TurnReceiver,
         dispatch_id: uuid::Uuid,
         expected_paths: Option<Vec<std::path::PathBuf>>,
     ) {
@@ -8306,7 +8486,7 @@ mod tests {
         std::fs::write(&image_path, b"\x89PNG\r\n\x1a\n").unwrap();
         let streaming = slash_image_stream();
         let orch = slash_image_test_orchestrator(dir.path(), streaming.clone());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let dispatch_id = uuid::Uuid::new_v4();
         let Some(SlashModelTurn::Prompt(prompt)) = slash_model_prompt(
             lingxi_core::host::SlashDispatchResult::RunAsTurn {
@@ -8339,7 +8519,7 @@ mod tests {
         std::fs::write(&image_path, b"\x89PNG\r\n\x1a\n").unwrap();
         let streaming = slash_image_stream();
         let orch = slash_image_test_orchestrator(dir.path(), streaming.clone());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let dispatch_id = uuid::Uuid::new_v4();
         let Some(SlashModelTurn::Batch(inputs)) = slash_model_prompt(
             lingxi_core::host::SlashDispatchResult::RunSkillAsTurn {
@@ -8388,7 +8568,7 @@ mod tests {
         let missing = dir.path().join("missing.png");
         let streaming = slash_image_stream();
         let orch = slash_image_test_orchestrator(dir.path(), streaming.clone());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let failed_dispatch_id = uuid::Uuid::new_v4();
         let inputs = orchestrator::skill_prompt_inputs(
             "<command-name>/demo</command-name>".into(),
@@ -8446,7 +8626,7 @@ mod tests {
         let missing = dir.path().join("missing.png");
         let streaming = slash_image_stream();
         let orch = slash_image_test_orchestrator(dir.path(), streaming.clone());
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let dispatch_id = uuid::Uuid::new_v4();
         let error = run_slash_prompt_with_images(
             orch.as_ref(),
@@ -8606,7 +8786,7 @@ mod tests {
             reached: reached.clone(),
             release: release.clone(),
         };
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, _rx) = tui_core::orchestrator_bridge::turn_channel();
         let handle = tokio::spawn({
             let admitted = admitted.clone();
             async move {
@@ -8669,7 +8849,7 @@ mod tests {
         let image = root.path().join("input.png");
         std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         for (admit, fail) in [(false, false), (true, true)] {
             let runner = AdmissionCallbackBatchRunner {
                 admit,
@@ -8769,7 +8949,7 @@ mod tests {
             }),
         );
         let observed_images = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
 
         let before_admission = uuid::Uuid::new_v4();
         let result = run_slash_prompt_batch_with_images(
@@ -8824,7 +9004,7 @@ mod tests {
 
     #[test]
     fn local_slash_result_does_not_end_the_active_model_turn() {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         assert_eq!(
             local_slash_image_resolution(&lingxi_core::host::SlashDispatchResult::Handled {
                 display: "already executed".into(),
@@ -8958,7 +9138,7 @@ mod tests {
         let gate = tokio::sync::Mutex::new(());
         let previous_turn = gate.lock().await;
         let queue = msgqueue::MessageQueueManager::new();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
         let cancel = CancellationToken::new();
         let next = begin_host_turn(&gate, &queue, &tx, &cancel);
         tokio::pin!(next);
@@ -9322,7 +9502,7 @@ mod tests {
         let local_path = paths
             .destination_path(PermissionUpdateDestination::LocalSettings)
             .unwrap();
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, mut rx) = tui_core::orchestrator_bridge::turn_channel();
 
         for invalid in [
             r#"{"sandbox":false}"#,

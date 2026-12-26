@@ -27,6 +27,12 @@ if [[ "${1:-}" == "--variant" ]]; then
   VARIANT="${2:-}"
   shift 2
 fi
+JNI_ONLY=false
+if [[ "${1:-}" == --jni-only && "${VARIANT}" == direct ]]; then
+  JNI_ONLY=true
+  shift
+fi
+[[ $# == 0 ]] || { echo "Unexpected JNI build argument: $1" >&2; exit 2; }
 case "${VARIANT}" in
   play|direct) ;;
   *) echo "ERROR: --variant must be play or direct" >&2; exit 2 ;;
@@ -247,7 +253,9 @@ SHERPA_AAR="${ANDROID_DIR}/app/libs/${SHERPA_AAR_NAME}"
 # A failed transfer/checksum must never become the next invocation's cache.
 # The subshell owns its temporary download and cleanup independently from the
 # later JNI/bindings promotion transaction.
-(
+# The Direct CI job publishes only JNI and bindings. Its consumer obtains the
+# verified AAR from the Store job. Standalone builds still prepare the AAR.
+if [[ "${JNI_ONLY}" == false ]]; then (
   SHERPA_AAR_TEMP=""
   trap '[[ -z "${SHERPA_AAR_TEMP}" ]] || rm -f "${SHERPA_AAR_TEMP}"' EXIT
   trap 'exit 129' HUP
@@ -278,6 +286,7 @@ SHERPA_AAR="${ANDROID_DIR}/app/libs/${SHERPA_AAR_NAME}"
   SHERPA_AAR_TEMP=""
   log "  $(du -h "${SHERPA_AAR}" | awk '{print $1}')"
 )
+fi
 
 # ---------------------------------------------------------------------------
 # 1. cargo-ndk cross-compile each ABI against its matching static GStreamer SDK
@@ -343,7 +352,6 @@ if [[ -n "${LINGXI_BINDGEN_PATH:-}" ]]; then
   BINDGEN_COMMAND=("${LINGXI_BINDGEN_PATH}")
 else
   log "Building standalone native bindings generator…"
-  cargo build --locked --manifest-path "${CARGO_DIR}/Cargo.toml" -p native-bindgen --bin uniffi-bindgen
   BINDGEN_COMMAND=(cargo run --locked --manifest-path "${CARGO_DIR}/Cargo.toml" -p native-bindgen --bin uniffi-bindgen --)
 fi
 

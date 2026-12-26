@@ -1,6 +1,7 @@
 import SwiftUI
 import Nuke
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Shared by transcript images, composer attachments and session resources.
@@ -12,6 +13,8 @@ struct NativeImagePreview: View {
     var fallbackImage: UIImage? = nil
     var closeIdentifier = "image-preview.close"
     var originalRequest: Nuke.ImageRequest? = nil
+    var snapshot: WorkspaceFileSnapshot? = nil
+    @State private var fileExport: PreviewImageFile?
     @State private var asset: PreviewImageAsset?
     @State private var failed = false
     @State private var exporting = false
@@ -24,7 +27,10 @@ struct NativeImagePreview: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Spacer()
-                Button { exporting = true } label: { Image(systemName: "arrow.down.to.line") }
+                Button {
+                    if let file = asset?.file { fileExport = file }
+                    else { exporting = true }
+                } label: { Image(systemName: "arrow.down.to.line") }
                     .disabled(asset == nil)
                     .accessibilityLabel(String(localized: "image_preview_save"))
                     .accessibilityIdentifier("image-preview.save")
@@ -86,11 +92,14 @@ struct NativeImagePreview: View {
             asset = nil
             failed = false
             do {
-                let loaded = try await PreviewImageAsset.load(source: source, mediaType: mediaType, fallbackImage: fallbackImage, originalRequest: originalRequest)
+                let loaded = try await PreviewImageAsset.load(source: source, mediaType: mediaType, fallbackImage: fallbackImage, originalRequest: originalRequest, snapshot: snapshot)
                 try Task.checkCancellation()
                 asset = loaded
             } catch is CancellationError { }
             catch { if !Task.isCancelled { failed = true } }
+        }
+        .sheet(item: $fileExport) { file in
+            PreviewImageFileExporter(file: file)
         }
         .fileExporter(isPresented: $exporting, document: PreviewImageDocument(data: asset?.data ?? Data()),
                       contentType: asset?.contentType ?? .image, defaultFilename: "image") { result in
@@ -122,12 +131,42 @@ private struct PreviewCircleButtonStyle: ButtonStyle {
     }
 }
 
+struct PreviewImageFile: Identifiable, Sendable {
+    let url: URL
+    let snapshot: WorkspaceFileSnapshot?
+    var id: URL { url }
+
+    func thumbnail(maxPixels: Int = 4096) throws -> UIImage {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceShouldCacheImmediately: true
+              ] as CFDictionary) else { throw CocoaError(.fileReadCorruptFile) }
+        return UIImage(cgImage: image)
+    }
+}
+
+/// Give Files the original URL for a byte-preserving copy. The coordinator
+/// retains the underlying snapshot for the lifetime of this export.
+private struct PreviewImageFileExporter: UIViewControllerRepresentable {
+    let file: PreviewImageFile
+    func makeCoordinator() -> PreviewImageFile { file }
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        UIDocumentPickerViewController(forExporting: [context.coordinator.url], asCopy: true)
+    }
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+}
+
 private struct PreviewImageAsset {
     let image: UIImage
-    let data: Data
+    let data: Data?
     let contentType: UTType
+    let file: PreviewImageFile?
 
-    static func load(source: String, mediaType: String, fallbackImage: UIImage?, originalRequest: Nuke.ImageRequest?) async throws -> PreviewImageAsset {
+    static func load(source: String, mediaType: String, fallbackImage: UIImage?, originalRequest: Nuke.ImageRequest?,
+                     snapshot: WorkspaceFileSnapshot?) async throws -> PreviewImageAsset {
         let data: Data
         var type = UTType(mimeType: mediaType) ?? .image
         if let originalRequest {
@@ -143,8 +182,10 @@ private struct PreviewImageAsset {
             }.value
             if encoded.isEmpty { type = .png }
         } else if let url = URL(string: source), url.isFileURL {
-            data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-            type = UTType(filenameExtension: url.pathExtension) ?? type
+            let file = PreviewImageFile(url: url, snapshot: snapshot)
+            let image = try await Task.detached(priority: .userInitiated) { try file.thumbnail() }.value
+            return PreviewImageAsset(image: image, data: nil,
+                                     contentType: UTType(filenameExtension: url.pathExtension) ?? type, file: file)
         } else if let url = URL(string: source), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             let (bytes, response) = try await URLSession.shared.data(from: url)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw URLError(.badServerResponse) }
@@ -153,7 +194,7 @@ private struct PreviewImageAsset {
         } else { throw CocoaError(.fileReadUnsupportedScheme) }
         return try await Task.detached(priority: .userInitiated) {
             guard let image = fallbackImage ?? UIImage(data: data) else { throw CocoaError(.fileReadCorruptFile) }
-            return PreviewImageAsset(image: image, data: data, contentType: type)
+            return PreviewImageAsset(image: image, data: data, contentType: type, file: nil)
         }.value
     }
 }

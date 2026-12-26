@@ -670,6 +670,7 @@ export function App() {
   }, [appWorkspace.groups, sessionNavigationBlocked, setLocalAppNavigationError]);
   const botDeleteRequests = useRef(0);
   const botSandboxRequests = useRef(0);
+  const botVoiceRequests = useRef(0);
   const { available: botsAvailable, view: botsView, setView: setBotsView, guard: botsGuard } = bots;
   /** Replace the Bots view once its unsaved edits are given up. The New Bot form asks inside the Bots page, so a hidden one brings that page forward to show its question. */
   const replaceBotsView = useCallback((go: () => void) => {
@@ -679,10 +680,11 @@ export function App() {
   /**
    * Open the settings dialog from the sidebar or chat, optionally showing deletion or sandbox settings.
    */
-  const openBot = useCallback((botId: string, intent?: 'delete' | 'sandbox' | 'devices') => {
+  const openBot = useCallback((botId: string, intent?: 'delete' | 'sandbox' | 'devices' | 'voice') => {
     if (sessionNavigationBlocked() || !botsAvailable) return;
     const go = () => {
-      setBotsView({ kind: 'detail', botId, devices: intent === 'devices', ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}) });
+      setBotsView({ kind: 'detail', botId, devices: intent === 'devices', ...(intent === 'delete' ? { deleteRequest: ++botDeleteRequests.current } : {}), ...(intent === 'sandbox' ? { sandboxRequest: ++botSandboxRequests.current } : {}),
+        ...(intent === 'voice' ? { voiceRequest: ++botVoiceRequests.current } : {}) });
     };
     if (botsView.kind === 'detail' && botsView.botId === botId) go(); else replaceBotsView(go);
   }, [botsAvailable, botsView, replaceBotsView, sessionNavigationBlocked, setBotsView]);
@@ -1082,7 +1084,7 @@ export function App() {
             onOpenChat={() => {
               openPage('chat');
             }}
-            onOpenSettings={pageId => openSettings({ pageId })}
+            onOpenSettings={(pageId, providerId) => openSettings({ pageId, providerId })}
             topbar={<>
               {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot" />}
               {page === 'scheduled' && <ScheduledTasksTopBar />}
@@ -1169,6 +1171,8 @@ export function App() {
                 {bridge.sessionLoading && bridge.sessionResumePreview && <p role="status" style={{ margin: 0, padding: '6px 16px', color: palette.text3, fontSize: 12 }}>{tr('desktop_shell_loading_session')}</p>}
                 <BotProposalAction.Provider value={botsAvailable && !bridge.sessionLoading ? reviewBotProposal : undefined}><Stage
                   history={bridge.sessionLoading ? undefined : bridge.history}
+                  onReopenHistory={() => bridge.restartBridge(bridge.activeSession?.sessionId)}
+                  onPrepareHistory={bridge.prepareHistory}
                   onLoadMoreHistory={bridge.sessionLoading ? undefined : bridge.loadMoreHistory}
                   messageTarget={messageTarget}
                   readingPreview={assistantPreview}
@@ -1176,6 +1180,7 @@ export function App() {
                   onReadingPosition={bridge.sessionLoading ? undefined : inboxReading.onReadingPosition}
                   onMessageLocated={onMessageLocated}
                   activityView={activityView && !pickerPreview}
+                  turnFileScope={bridge.sessionLoading || botChat ? undefined : settledSession}
                   onReviewFiles={bridge.sessionLoading ? undefined : (id, files, path) => bridge.openRuntimeItem({ kind: 'turn-review', id, files, path })}
                   submittedPlans={bridge.sessionLoading ? [] : planCalls}
                   onOpenPlan={bridge.sessionLoading ? undefined : (id) => bridge.openRuntimeItem({ kind: 'plan-document', id })}
@@ -1219,6 +1224,7 @@ export function App() {
                   engineFallback={({ responseProps }) => <AskUserQuestionPrompt
                     key={settledSession?.sessionId}
                     audio={bridge}
+                    onAudioSettings={() => openSettings({ pageId: 'voice' })}
                     request={askUserQuestionWithResponseProps(askQuestion, responseProps)}
                     onSubmit={(requestId, answers) => { void bridge.answerAskUserQuestion(requestId, answers).catch(() => undefined); }}
                     onCancel={(requestId) => { void bridge.cancelAskUserQuestion(requestId).catch(() => undefined); }}
@@ -1227,6 +1233,7 @@ export function App() {
                   <AskUserQuestionPrompt
                     key={settledSession?.sessionId}
                     audio={bridge}
+                    onAudioSettings={() => openSettings({ pageId: 'voice' })}
                     request={askQuestion}
                     onSubmit={(requestId, answers) => { void bridge.answerAskUserQuestion(requestId, answers).catch(() => undefined); }}
                     onCancel={(requestId) => { void bridge.cancelAskUserQuestion(requestId).catch(() => undefined); }}
@@ -1244,6 +1251,7 @@ export function App() {
                   devices={() => openBot(activeBot.botId, 'devices')} ready={ready && !bridge.conversation.running} settings={() => openSettings({ pageId: 'computer-use' })} />}
                 <BetaComposer
                   bot={activeBot}
+                  onOpenBotVoice={id => openBot(id, 'voice')}
                   localAppDraft={localAppDraft}
                   onLocalAppDraftConsumed={consumeLocalAppDraft}
                   bridge={bridge}

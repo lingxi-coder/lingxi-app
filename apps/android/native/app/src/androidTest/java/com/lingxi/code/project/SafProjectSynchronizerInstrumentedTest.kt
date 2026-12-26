@@ -64,6 +64,7 @@ class SafProjectSynchronizerInstrumentedTest {
                 backend = backend,
                 parentUri = parent,
                 targetUri = target,
+                expectedTargetSha256 = sha256("original".encodeToByteArray()),
                 displayName = "notes.txt",
                 mimeType = "application/octet-stream",
                 expectedSha256 = sha256("replacement".encodeToByteArray()),
@@ -87,6 +88,7 @@ class SafProjectSynchronizerInstrumentedTest {
             backend = backend,
             parentUri = parent,
             targetUri = target,
+            expectedTargetSha256 = sha256("original".encodeToByteArray()),
             displayName = "notes.txt",
             mimeType = "application/octet-stream",
             expectedSha256 = sha256(replacement),
@@ -109,6 +111,7 @@ class SafProjectSynchronizerInstrumentedTest {
                 backend = backend,
                 parentUri = parent,
                 targetUri = target,
+                expectedTargetSha256 = sha256("original".encodeToByteArray()),
                 displayName = "notes.txt",
                 mimeType = "application/octet-stream",
                 expectedSha256 = sha256(replacement),
@@ -175,7 +178,7 @@ class SafProjectSynchronizerInstrumentedTest {
     private class FakeSafDocumentBackend(
         private val failWritesAfterBytes: Int? = null,
         private var failRenameToOnce: String? = null,
-    ) : SafDocumentBackend {
+    ) : SafDocumentBackend<Uri> {
         private data class Document(
             val parent: Uri,
             var name: String,
@@ -193,6 +196,9 @@ class SafProjectSynchronizerInstrumentedTest {
             documents.values.firstOrNull { it.name == name }?.bytes
 
         fun names(): List<String> = documents.values.map { it.name }
+
+        override fun findDocument(parentUri: Uri, displayName: String): Uri? =
+            documents.entries.singleOrNull { it.value.parent == parentUri && it.value.name == displayName }?.key
 
         override fun createDocument(parentUri: Uri, mimeType: String, displayName: String): Uri =
             seed(parentUri, displayName, ByteArray(0))

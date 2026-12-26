@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 
 /**
  * A small Markdown renderer for assistant text. It builds React elements and
@@ -336,6 +336,6 @@ function renderBlocks(blocks: Block[]): ReactNode[] {
   });
 }
 
-export function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div className="rc-md">{renderBlocks(parseMarkdown(text))}</div>;
-}
+});

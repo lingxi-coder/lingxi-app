@@ -65,6 +65,8 @@ targets:
         excludes:
           - ConversationWidget/**
           - LinuxRuntimeNative/**
+      # Shared with the macOS audio helper.
+      - path: ../../electron/native/audio-helper/OfflineModelCache.swift
       # Generated UniFFI Swift bindings (reproduce via scripts/build-xcframework.sh).
       # Gitignored; compiled directly into this app target. They import the
       # per-namespace C/FFI clang modules from LingxiCodeFFI.xcframework below.

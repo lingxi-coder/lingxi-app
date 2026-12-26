@@ -54,12 +54,17 @@ export function requireNotificationCompositeIndexes(indexes, deployed) {
   const describe = index => `${index.collectionGroup} ${index.queryScope} ${index.fields.map(field => field.fieldPath).join(', ')}`;
   const configured = new Set(indexes.map(signature));
   const recoveryQueries = [
+    ['tasks', 'requester.uid', 'state'],
     ['inboxNotices', 'key', 'taskId'],
     ['inboxJobs', 'state', 'recoveryAt'], ['inboxReadBatches', 'state', 'recoveryAt'],
     ['replyRounds', 'state', 'deadlineAt'], ['replyRounds', 'state', 'startBy']
   ].map(([collectionGroup, ...paths]) => ({ collectionGroup, queryScope: 'COLLECTION_GROUP',
     fields: paths.map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) }));
   const exact = [membershipBaselineIndex, ...invitationSweepIndexes, ...recoveryQueries,
+    { collectionGroup: 'inbox', queryScope: 'COLLECTION',
+      fields: ['category', 'isUnread'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) },
+    { collectionGroup: 'inboxCountEvents', queryScope: 'COLLECTION',
+      fields: ['seq', 'actor', 'at'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) },
     { collectionGroup: 'inboxNotices', queryScope: 'COLLECTION',
       fields: ['key', 'generation', 'seenAt'].map(fieldPath => ({ fieldPath, order: 'ASCENDING' })) },
     // Summary pages order by document ID directly after each OR branch's equality fields.

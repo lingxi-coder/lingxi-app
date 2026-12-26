@@ -102,8 +102,26 @@ struct ProjectScopedPreferences {
         defaults.string(forKey: draftAccount.key(key("draft", scope: scope, mode: mode))) ?? ""
     }
 
+    private func storeDraft(_ value: String, at key: String) {
+        // Both the text binding and lifecycle observer save the current owner.
+        // Canonically equivalent glyphs may carry different UTF-16 offsets.
+        if let old = defaults.string(forKey: key), old.utf16.elementsEqual(value.utf16) { return }
+        defaults.set(value, forKey: key)
+    }
+
     func setDraft(_ value: String, scope: ConversationScope, mode: SessionMode) {
-        defaults.set(value, forKey: draftAccount.key(key("draft", scope: scope, mode: mode)))
+        storeDraft(value, at: draftAccount.key(key("draft", scope: scope, mode: mode)))
+    }
+
+    /// Read the previous dictionary once per owner. An explicitly saved empty
+    /// string shadows its legacy entry, whereas a missing key is still absent.
+    private func sessionDraft(_ owner: String, scope: ConversationScope) -> String? {
+        let legacy = draftAccount.key(key("session-drafts", scope: scope))
+        let slot = legacy + ".owner." + owner
+        if let value = defaults.string(forKey: slot) { return value }
+        guard let value = defaults.dictionary(forKey: legacy)?[owner] as? String else { return nil }
+        defaults.set(value, forKey: slot)
+        return value
     }
 
     /// A session UUID owns one draft. The mode-scoped slot is used before a
@@ -111,15 +129,13 @@ struct ProjectScopedPreferences {
     func draft(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> String {
         let owner = canonicalSessionID(ownerSessionID)
         guard !owner.isEmpty else { return draft(scope: scope, mode: mode) }
-        return (defaults.dictionary(forKey: draftAccount.key(key("session-drafts", scope: scope))) as? [String: String])?[owner] ?? ""
+        return sessionDraft(owner, scope: scope) ?? ""
     }
 
-    /// Distinguish a deliberately cleared draft from a draft that has never
-    /// been saved for this owner.
     func hasDraft(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> Bool {
         let owner = canonicalSessionID(ownerSessionID)
         if owner.isEmpty { return defaults.object(forKey: draftAccount.key(key("draft", scope: scope, mode: mode))) != nil }
-        return (defaults.dictionary(forKey: draftAccount.key(key("session-drafts", scope: scope))) as? [String: String])?[owner] != nil
+        return sessionDraft(owner, scope: scope) != nil
     }
 
     func setDraft(_ value: String, scope: ConversationScope, mode: SessionMode, ownerSessionID: String) {
@@ -128,37 +144,37 @@ struct ProjectScopedPreferences {
             setDraft(value, scope: scope, mode: mode)
             return
         }
-        let draftsKey = draftAccount.key(key("session-drafts", scope: scope))
-        var drafts = defaults.dictionary(forKey: draftsKey) as? [String: String] ?? [:]
-        drafts[owner] = value
-        defaults.set(drafts, forKey: draftsKey)
+        storeDraft(value, at: draftAccount.key(key("session-drafts", scope: scope)) + ".owner." + owner)
     }
 
     /// Store the original UTF-16 alongside its display draft so a restored
     /// handoff or suggestion does not normalize otherwise unrepresentable units.
     func draftSourceCodeUnits(scope: ConversationScope, mode: SessionMode, ownerSessionID: String) -> [UInt16]? {
-        let storageKey = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
+        let legacy = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
         let owner = canonicalSessionID(ownerSessionID)
-        guard let values = defaults.dictionary(forKey: storageKey) as? [String: Data],
-              let data = values[owner],
-              let units = try? JSONDecoder().decode([UInt16].self, from: data),
-              Array(String(decoding: units, as: UTF16.self).utf16)
-                == Array(draft(scope: scope, mode: mode, ownerSessionID: ownerSessionID).utf16)
+        let slot = legacy + ".owner." + owner
+        let data: Data
+        if let saved = defaults.data(forKey: slot) {
+            data = saved
+        } else if let saved = defaults.dictionary(forKey: legacy)?[owner] as? Data {
+            data = saved
+            defaults.set(saved, forKey: slot)
+        } else { return nil }
+        guard !data.isEmpty, let units = try? JSONDecoder().decode([UInt16].self, from: data),
+              String(decoding: units, as: UTF16.self).utf16.elementsEqual(
+                draft(scope: scope, mode: mode, ownerSessionID: ownerSessionID).utf16)
         else { return nil }
         return units
     }
 
     func setDraftSourceCodeUnits(_ units: [UInt16]?, scope: ConversationScope,
                                  mode: SessionMode, ownerSessionID: String) {
-        let storageKey = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
-        let owner = canonicalSessionID(ownerSessionID)
-        var values = defaults.dictionary(forKey: storageKey) as? [String: Data] ?? [:]
-        if let units, let data = try? JSONEncoder().encode(units) {
-            values[owner] = data
-        } else {
-            values.removeValue(forKey: owner)
-        }
-        defaults.set(values, forKey: storageKey)
+        let legacy = draftAccount.key(key("draft-source-units", scope: scope, mode: mode))
+        let slot = legacy + ".owner." + canonicalSessionID(ownerSessionID)
+        // Empty data is an explicit clear, distinct from an encoded empty array.
+        let data = units.flatMap { try? JSONEncoder().encode($0) } ?? Data()
+        guard defaults.data(forKey: slot) != data else { return }
+        defaults.set(data, forKey: slot)
     }
 
     /// Save the outgoing owner before restoring the prior selection.

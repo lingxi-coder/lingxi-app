@@ -1152,9 +1152,9 @@ final class EngineConversationSource: ConversationSource {
             model.messages[streamingIndex] = stableMessage
             if let itemIndex = streamingItemIndex,
                model.items.indices.contains(itemIndex) {
-                model.items[itemIndex] = .message(stableMessage)
+                model.replaceStreamingItem(at: itemIndex, with: stableMessage)
             } else if let itemIndex = model.indexOfMessageItem(id: oldMessage.id) {
-                model.items[itemIndex] = .message(stableMessage)
+                model.replaceStreamingItem(at: itemIndex, with: stableMessage)
                 streamingItemIndex = itemIndex
             }
         }
@@ -2029,6 +2029,7 @@ final class EngineConversationSource: ConversationSource {
         let info = try await createIosSideChat(
             engine: sharedHandle, requestId: requestID, initialInput: nil, listener: listener, permissions: sink)
         child.sideID = info.sideId
+        listener.finishBootstrap()
         await listener.waitUntilIdle()
         try? await child.submitCommand(.listModels)
         try? await child.submitCommand(.getConversationControls)
@@ -2599,12 +2600,18 @@ final class EngineConversationSource: ConversationSource {
             "cloud": ["binding": "explicit_profile", "profileId": target.profile, "modelId": target.model, "workspaceId": target.workspaceId as Any? ?? NSNull()],
             "session": ["sessionId": binding.sessionId, "profileId": target.profile, "accountScope": "unbound"]
         ]
+        if let scope = target.accountScope { request["expectedAccountScope"] = scope }
         if let question = target.question { request["question"] = question }
         if let voice = target.voice { request["voice"] = voice }
         let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
         let listener = IOSRealtimeAudioListenerAdapter()
         let host = buildIosSessionAudioProviderHost(engine: handle)
-        let socket = try await startIosRealtimeAudio(engine: handle, providerHost: host, requestJson: json, listener: listener)
+        let socket: IosRealtimeAudioSession
+        do {
+            socket = try await startIosRealtimeAudio(engine: handle, providerHost: host, requestJson: json, listener: listener)
+        } catch let MobileEngineError.Internal(payload) {
+            throw IOSAudioProviderService.realtimeFailure(payload, request: json)
+        }
         let timeout = Task {
             do { try await Task.sleep(for: .seconds(120)) } catch { return }
             listener.finish()
@@ -3284,6 +3291,12 @@ final class EngineConversationSource: ConversationSource {
         }
     }
 
+    func readAccountLimits(scope: String, account: ProviderAccount) async throws -> String {
+        let engine = try await ensureHandle()
+        return try await providerAccountLimits(engine: engine, storeScope: scope,
+            accountId: account.accountId, identityGeneration: account.identityGeneration)
+    }
+
     func providerAccountsSnapshot() async throws -> String {
         try await (try await ensureHandle()).providerAccountsSnapshot()
     }
@@ -3525,6 +3538,7 @@ final class EngineConversationSource: ConversationSource {
                 VisualizationWebHost.shared.attach(builtHandle.visualizationHost(origin: VisualizationWebHost.origin))
                 self.listener = listener
                 self.permissionSink = permissionSink
+                listener.finishBootstrap()
                 handleBuildTask = nil
                 return builtHandle
             } catch {
@@ -4178,117 +4192,15 @@ final class EngineConversationSource: ConversationSource {
                 default: return false
                 }
             }
-        var seenIndices = Set<UInt64>()
+        var index = ConversationAgentTranscriptIndex(transcript)
         for pendingMessage in pending {
-            if let index = pendingMessage.index {
-                guard index >= watermark, seenIndices.insert(index).inserted else { continue }
+            if let position = pendingMessage.index {
+                guard position >= watermark, !index.wireIndices.contains(position) else { continue }
             }
-            let one = Self.restoredTranscript(
-                from: [pendingMessage.message],
-                sessionID: sessionID,
-                identityPrefix: "\(sessionID)|agent|\(agentId)",
-                occurrenceOffsets: Self.signatureCounts(transcript.wireSignatures),
-                wireIndices: [pendingMessage.index],
-                finalizeOrphans: false
-            )
-            transcript = appendTranscript(one, to: transcript)
-            if let index = pendingMessage.index {
-                transcript.nextMessageIndex = max(transcript.nextMessageIndex, index + 1)
-            }
+            _ = appendAgentRow(pendingMessage.message, position: pendingMessage.index, sessionID: sessionID,
+                               agentID: agentId, transcript: &transcript, index: &index)
         }
-        model.setAgentTranscript(
-            agentId,
-            transcript: transcript,
-            sessionID: sessionID
-        )
-    }
-
-    /// A transcript reply and the live tail reader share one event stream,
-    /// but a reply can still overtake a message that was emitted just before
-    /// it. Merge the two projections instead of replacing the live cache.
-    /// Message ids are deterministic hashes of the canonical wire message
-    /// plus its occurrence, so repeated identical messages remain distinct;
-    /// render item ids and details then retain structured tool rows without
-    /// duplicating them.
-    private func mergeAgentTranscript(
-        _ restored: EngineConversationSource.RestoredTranscript,
-        with current: ConversationAgentTranscript?,
-        loaded: Bool
-    ) -> ConversationAgentTranscript {
-        guard let current, !current.messages.isEmpty || !current.items.isEmpty else {
-            return ConversationAgentTranscript(
-                messages: restored.messages,
-                items: restored.items,
-                details: restored.details,
-                wireSignatures: restored.wireSignatures,
-                wireIndices: restored.wireIndices,
-                nextMessageIndex: restored.wireIndices.compactMap { $0 }.max().map { $0 + 1 }
-                    ?? UInt64(restored.wireSignatures.count),
-                revision: 0,
-                loaded: loaded
-            )
-        }
-
-        var restoredIDs = Set(restored.messages.map(\.id))
-        var messages = restored.messages
-        for message in current.messages {
-            if restoredIDs.insert(message.id).inserted {
-                messages.append(message)
-            }
-        }
-
-        var itemIDs = Set(restored.items.map(\.id))
-        var messageItemIDs = Set(
-            restored.items.compactMap { item -> UUID? in
-                guard case let .message(message) = item else { return nil }
-                return message.id
-            }
-        )
-        var items = restored.items
-        for item in current.items {
-            if case let .message(message) = item {
-                guard messageItemIDs.insert(message.id).inserted else { continue }
-            } else if case let .run(currentRun) = item,
-                      let restoredIndex = items.firstIndex(where: { item in
-                          guard case let .run(restoredRun) = item else { return false }
-                          return restoredRun.tools.contains { restoredTool in
-                              currentRun.tools.contains { $0.id == restoredTool.id }
-                          }
-                      }),
-                      case let .run(restoredRun) = items[restoredIndex] {
-                var merged = restoredRun
-                merged.tools = mergeToolTraces(restoredRun.tools, currentRun.tools)
-                merged.reasoning = currentRun.reasoning.isEmpty ? restoredRun.reasoning : currentRun.reasoning
-                merged.activities = mergeActivities(restoredRun.activities, currentRun.activities)
-                merged.status = merged.tools.contains(where: { $0.status == .running })
-                    ? currentRun.status
-                    : .restored
-                items[restoredIndex] = .run(merged)
-                continue
-            } else {
-                guard itemIDs.insert(item.id).inserted else { continue }
-            }
-            items.append(item)
-        }
-        var details = restored.details
-        details.merge(current.details) { _, new in new }
-        return ConversationAgentTranscript(
-            messages: messages,
-            items: items,
-            details: details,
-            wireSignatures: mergeWireSignatures(
-                restored.wireSignatures,
-                current.wireSignatures
-            ),
-            wireIndices: restored.wireIndices + current.wireIndices,
-            nextMessageIndex: max(
-                restored.wireIndices.compactMap { $0 }.max().map { $0 + 1 }
-                    ?? UInt64(restored.wireSignatures.count),
-                current.nextMessageIndex
-            ),
-            revision: current.revision,
-            loaded: loaded || current.loaded
-        )
+        model.setAgentTranscript(agentId, transcript: transcript, index: index, sessionID: sessionID)
     }
 
     private func mergeToolTraces(
@@ -4325,76 +4237,46 @@ final class EngineConversationSource: ConversationSource {
         return result
     }
 
-    private func appendTranscript(
-        _ incoming: EngineConversationSource.RestoredTranscript,
-        to current: ConversationAgentTranscript
-    ) -> ConversationAgentTranscript {
-        var messages = current.messages
-        var messageIDs = Set(messages.map(\.id))
-        for message in incoming.messages where messageIDs.insert(message.id).inserted {
-            messages.append(message)
+    /// Both a live row and a replayed row are new occurrences, even
+    /// when their signatures match. Snapshot overlap is fenced by wire index.
+    private func appendAgentRow(
+        _ message: MessageDto, position: UInt64?, sessionID: String, agentID: String,
+        transcript: inout ConversationAgentTranscript, index: inout ConversationAgentTranscriptIndex
+    ) -> String? {
+        let incoming = Self.restoredTranscript(
+            from: [message], sessionID: sessionID, identityPrefix: "\(sessionID)|agent|\(agentID)",
+            occurrenceOffsets: index.occurrences, wireIndices: [position], finalizeOrphans: false
+        )
+        for message in incoming.messages where index.messageIDs.insert(message.id).inserted {
+            transcript.messages.append(message)
         }
-
-        var items = current.items
-        var itemIDs = Set(items.map(\.id))
         for item in incoming.items {
             if case let .run(incomingRun) = item,
-               let index = items.firstIndex(where: { item in
-                   guard case let .run(existingRun) = item else { return false }
-                   return existingRun.tools.contains { existingTool in
-                       incomingRun.tools.contains { $0.id == existingTool.id }
-                   }
-               }),
-               case let .run(existingRun) = items[index] {
+               let offset = incomingRun.tools.compactMap({ index.firstRunByTool[$0.id] }).min(),
+               case let .run(existingRun) = transcript.items[offset] {
                 var merged = existingRun
                 merged.tools = mergeToolTraces(existingRun.tools, incomingRun.tools)
                 merged.reasoning = incomingRun.reasoning.isEmpty ? existingRun.reasoning : incomingRun.reasoning
                 merged.activities = mergeActivities(existingRun.activities, incomingRun.activities)
                 merged.status = incomingRun.status
-                items[index] = .run(merged)
-            } else if itemIDs.insert(item.id).inserted {
-                items.append(item)
+                transcript.items[offset] = .run(merged)
+                index.indexTools(incomingRun.tools, at: offset)
+            } else if index.itemIDs.insert(item.id).inserted {
+                if case let .run(run) = item { index.indexTools(run.tools, at: transcript.items.count) }
+                transcript.items.append(item)
             }
         }
-        var details = current.details
-        details.merge(incoming.details) { _, new in new }
-        return ConversationAgentTranscript(
-            messages: messages,
-            items: items,
-            details: details,
-            wireSignatures: mergeWireSignatures(
-                current.wireSignatures,
-                incoming.wireSignatures
-            ),
-            wireIndices: current.wireIndices + incoming.wireIndices,
-            nextMessageIndex: max(
-                current.nextMessageIndex,
-                incoming.wireIndices.compactMap { $0 }.max().map { $0 + 1 }
-                    ?? current.nextMessageIndex
-            ),
-            revision: current.revision,
-            loaded: current.loaded
-        )
-    }
-
-    private func mergeWireSignatures(
-        _ first: [String],
-        _ second: [String]
-    ) -> [String] {
-        let firstCounts = Self.signatureCounts(first)
-        let secondCounts = Self.signatureCounts(second)
-        var result = first
-        var consumed = firstCounts
-        for signature in second {
-            let target = max(
-                firstCounts[signature, default: 0],
-                secondCounts[signature, default: 0]
-            )
-            guard consumed[signature, default: 0] < target else { continue }
-            result.append(signature)
-            consumed[signature, default: 0] += 1
+        transcript.details.merge(incoming.details) { _, new in new }
+        for signature in incoming.wireSignatures {
+            index.occurrences[signature, default: 0] += 1
+            transcript.wireSignatures.append(signature)
         }
-        return result
+        transcript.wireIndices.append(position)
+        if let position {
+            index.wireIndices.insert(position)
+            transcript.nextMessageIndex = max(transcript.nextMessageIndex, position + 1)
+        }
+        return incoming.messages.last?.text
     }
 
     private func appendAgentMessage(
@@ -4410,30 +4292,18 @@ final class EngineConversationSource: ConversationSource {
             sessionID: sessionID,
             index: messageIndex
         ) else { return }
-        let previous = model.agentTranscripts[agentId]
         _ = model.enqueuePendingAgentMessage(
             message,
             index: messageIndex,
             agentID: agentId,
             sessionID: sessionID
         )
-        let one = Self.restoredTranscript(
-            from: [message],
-            sessionID: sessionID,
-            identityPrefix: "\(sessionID)|agent|\(agentId)",
-            occurrenceOffsets: Self.signatureCounts(previous?.wireSignatures ?? []),
-            wireIndices: [messageIndex],
-            finalizeOrphans: false
-        )
-        var current = previous ?? ConversationAgentTranscript()
-        // Keep repeated content distinct. Persisted UUIDs identify durable
-        // rows; occurrence identities cover events that have not persisted yet.
-        current = appendTranscript(one, to: current)
-        if let messageIndex {
-            current.nextMessageIndex = max(current.nextMessageIndex, messageIndex + 1)
+        var latestText: String?
+        model.updateAgentTranscript(agentId) { transcript, index in
+            latestText = appendAgentRow(message, position: messageIndex, sessionID: sessionID,
+                                        agentID: agentId, transcript: &transcript, index: &index)
         }
-        model.setAgentTranscript(agentId, transcript: current, sessionID: sessionID)
-        let activity = one.messages.last?.text
+        let activity = latestText?
             .split(whereSeparator: { $0 == "\n" || $0 == "\r" })
             .first
             .map(String.init)
@@ -5818,13 +5688,15 @@ final class EngineConversationSource: ConversationSource {
             // to the UI model (uuid/title/count + RFC 3339 → relative time).
             // Drives the drawer off REAL history; an empty list lets the
             // drawer fall back to the mock lists.
+            let times = RelativeTime.Batch(locale: LocalizationManager.shared.effectiveLocale())
             model.engineSessions = sessions.map {
-                EngineSession(id: $0.uuid,
+                let date = RelativeTime.parse($0.modifiedRfc3339)
+                return EngineSession(id: $0.uuid,
                               title: $0.title,
                               mode: SessionMode(dto: $0.mode),
                               messageCount: Int($0.messageCount),
-                              modifiedAt: RelativeTime.parse($0.modifiedRfc3339),
-                              relativeTime: RelativeTime.format($0.modifiedRfc3339, locale: LocalizationManager.shared.effectiveLocale()),
+                              modifiedAt: date,
+                              relativeTime: times.label(for: date, fallback: $0.modifiedRfc3339),
                               transcriptPath: $0.path, workspaceDirectory: $0.workspacePath)
             }
             // Publish the authoritative rows before flipping the loaded
@@ -6815,14 +6687,6 @@ final class EngineConversationSource: ConversationSource {
         return "role|\(field(dto.role))|blocks|\(field(blocks))|images|\(field(images))" + wakeup
     }
 
-    fileprivate static func signatureCounts(_ signatures: [String]) -> [String: Int] {
-        var counts: [String: Int] = [:]
-        for signature in signatures {
-            counts[signature, default: 0] += 1
-        }
-        return counts
-    }
-
     /// Stable UUID for a message occurrence. FNV-1a with two independent
     /// lanes is sufficient here: the result is only a UI identity, not a
     /// security token, and remains deterministic across process launches.
@@ -6880,7 +6744,7 @@ final class EngineConversationSource: ConversationSource {
     ) -> RestoredTranscript {
         var out = RestoredTranscript()
         let identityPrefix = identityPrefix ?? sessionID
-        var occurrenceCounts = occurrenceOffsets
+        var occurrenceCounts: [String: Int] = [:]
         var pendingRun: ConversationExecutionRun?
         var pendingRunAnchorMessageID: UUID?
         var restoredRunSequence = 0
@@ -6941,7 +6805,7 @@ final class EngineConversationSource: ConversationSource {
 
         for (dtoIndex, dto) in dtos.enumerated() {
             let wireSignature = messageSignature(dto)
-            let occurrence = occurrenceCounts[wireSignature, default: 0]
+            let occurrence = occurrenceCounts[wireSignature] ?? occurrenceOffsets[wireSignature] ?? 0
             occurrenceCounts[wireSignature] = occurrence + 1
             out.wireSignatures.append(wireSignature)
             let wireIndex = wireIndices.indices.contains(dtoIndex) ? wireIndices[dtoIndex] : nil

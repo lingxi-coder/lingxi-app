@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { batchDocumentReads } from './firestore-document-reads.mjs';
 import { DAY, deliveryTime, alertEnabled, digest, emptyRow, millis, splitKey } from './inbox-model.mjs';
 import { taskAllowed, taskFailureVersion } from './inbox-tasks.mjs';
 import { buildPushMessage } from './push.mjs';
@@ -175,7 +176,7 @@ export class InboxDelivery {
     if (!event) return;
     const permitted =
       millis(event.deliverUntil) > now &&
-      (await this.db.runTransaction(tx => inspectNotice(tx, this.db, uid, event, now), { readOnly: true }));
+      (await this.db.runTransaction(tx => inspectNotice(batchDocumentReads(tx), this.db, uid, event, now), { readOnly: true }));
     if (permitted) {
       const devices = await this.pushStore.active(uid);
       await pooled(devices, async device => {
@@ -238,7 +239,7 @@ export class InboxDelivery {
       }
       if (previous && previous.state !== 'retry' && !(previous.state === 'claimed' && previous.claimId))
         return null;
-      if (!(await inspectNotice(tx, this.db, uid, e.data(), now))) return null;
+      if (!(await inspectNotice(batchDocumentReads(tx), this.db, uid, e.data(), now))) return null;
       const v = e.data();
       const due = Math.max(deliveryTime(v, deviceId), foregroundDeliveryTime(v, presence.data(), now),
         previous?.state === 'claimed' ? previous.leaseUntil : 0);
@@ -271,7 +272,7 @@ export class InboxDelivery {
         if (claim?.claimId !== claimId || claim.state !== 'claimed') return null;
         if (claim.leaseUntil <= time) throw new Error('DELIVERY_LEASE_EXPIRED');
         if (!eligibleDevice(device, uid, revision, event.kind, time) ||
-            !(await inspectNotice(tx, this.db, uid, latest, time))) {
+            !(await inspectNotice(batchDocumentReads(tx), this.db, uid, latest, time))) {
           tx.update(attempt, { state: 'skipped' });
           return null;
         }

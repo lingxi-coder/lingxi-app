@@ -220,6 +220,31 @@ final class TeamTaskUsageTests: XCTestCase {
         XCTAssertFalse(before === read())
     }
 
+    func testStreamWindowReusesRowsUntilContentWindowReaderOrLocalDayChanges() throws {
+        let cache = TeamDiscussionCache()
+        let rows = try (1...200).map { try message("m_\($0)", person, #","createdAt":"2026-12-01T02:00:00.000Z""#) }
+        let index = TeamTranscriptIndex(rows)
+        let discussion = cache.resolve(.init(draftKey: "one", channelAdmission: nil, windowFirst: nil,
+            postID: nil, source: rows, root: nil, replies: []), original: index)
+        let now = try XCTUnwrap(TeamsStreamLogic.parseInstant("2026-12-01T12:00:00.000Z"))
+        let utc = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let west = try XCTUnwrap(TimeZone(secondsFromGMT: -8 * 3600))
+        let initial = discussion.streamWindow(startId: nil, anchor: 1, uid: "asker", nowMs: now, zone: utc)
+        XCTAssertEqual(initial.start, 100)
+        XCTAssertTrue(initial === discussion.streamWindow(startId: nil, anchor: 1, uid: "asker", nowMs: now + 1, zone: utc))
+        let nextDay = discussion.streamWindow(startId: nil, anchor: 1, uid: "asker", nowMs: now + 86_400_000, zone: utc)
+        XCTAssertNotEqual(initial.rows.first, nextDay.rows.first)
+        let moved = discussion.streamWindow(startId: nil, anchor: 1, uid: "asker", nowMs: now + 86_400_000, zone: west)
+        XCTAssertNotEqual(nextDay.rows.first, moved.rows.first)
+        let expanded = discussion.streamWindow(startId: "m_16", anchor: 1, uid: "asker", nowMs: now, zone: utc)
+        XCTAssertEqual(expanded.start, 15)
+        let reader = discussion.streamWindow(startId: "m_16", anchor: 1, uid: "other", nowMs: now, zone: utc)
+        XCTAssertFalse(reader === expanded)
+        let unread = discussion.streamWindow(startId: "m_16", anchor: 0, uid: "other", nowMs: now, zone: utc)
+        XCTAssertEqual(unread.start, 0)
+        XCTAssertTrue(unread.rows.contains(.unread))
+    }
+
     func testTranscriptIndexPreservesTheFirstValidDecisionAndAnUnloadedWait() throws {
         let stray = try message("bot", bot, #","decision":"deny""#)
         let approved = try message("reply", person, #","decision":"approve""#)

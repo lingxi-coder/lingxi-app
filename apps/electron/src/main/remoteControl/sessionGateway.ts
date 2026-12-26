@@ -78,9 +78,8 @@ export interface SessionGatewayDeps {
   botFolders?: () => RemoteBotFolderSource | null | undefined;
   commands: RemoteCommands;
   files?: RemoteFileStore;
-  /** The session's title, from the persisted transcript. */
-  titleOf(ref: SessionRef): Promise<string | undefined>;
-  activityOf?(ref: SessionRef): Promise<string | undefined>;
+  /** A single persisted catalog row supplies both fields. */
+  sessionInfo(ref: SessionRef): Promise<{ title?: string; activity_json?: string | null } | undefined>;
   activityPage?(ref: SessionRef, after: number): Promise<import('../../shared/inbox.js').AssistantActivityPage>;
   activityPreview?(ref: SessionRef, through: number): Promise<import('../../shared/inbox.js').AssistantActivityPreview>;
   previewOf?(ref: SessionRef): Promise<SessionPreviewParams | undefined>;
@@ -142,6 +141,8 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
   private readonly bots: RemoteBots;
   private listTimer: unknown;
   private botsTimer: unknown;
+  private publishingBots = false;
+  private botsDirty = false;
   private disposed = false;
 
   constructor(private readonly deps: SessionGatewayDeps) {
@@ -389,9 +390,16 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
     };
     authorize();
     if (method === 'file.list') {
-      const listed = await store.list(owner, session);
+      const after = params['after'], limit = params['limit'];
+      if (after !== undefined && (typeof after !== 'string' || !/^[0-9a-f]{32}$/.test(after))
+        || limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 256)) {
+        throw new RemoteRpcError('invalid_params', 'invalid file page');
+      }
+      const listed = after !== undefined || limit !== undefined
+        ? await store.listPage(owner, session, after, limit ?? 64)
+        : { files: await store.list(owner, session) };
       authorize();
-      return { files: listed };
+      return listed;
     }
     const files = state.channel.files;
     if (!files) throw new RemoteRpcError('invalid_params', 'files require an open WebRTC connection');
@@ -445,12 +453,13 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
           const { offer, source, close } = await store.source(owner, session, id);
           try {
             authorizeTransfer();
-            return await files.send(offer, { size: source.size, read: async (at, size) => {
+            const read = async (at: number, size: number) => {
               authorizeTransfer();
               const bytes = await source.read(at, size);
               authorizeTransfer();
               return bytes;
-            } }, {
+            };
+            return await files.send(offer, { size: source.size, read, readWindow: read, authorizeFrame: authorizeTransfer }, {
               offer: async () => ({ offset }), commit: async () => { authorizeTransfer(); return offer; }, cancel: async () => undefined,
             }, undefined, controller.signal);
           } finally { await close(); }
@@ -892,29 +901,23 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
   // ───────────────────────────────────────────────────────────────────────────
 
   private async summaries(): Promise<RemoteSessionSummary[]> {
-    const entries = await Promise.all(this.deps.policy.enabledSessions().map(async (ref) => ({
-      ref,
-      title: await this.titleFor(ref),
-      activityJson: await this.deps.activityOf?.(ref).catch(() => undefined),
-    })));
+    const entries = await Promise.all(this.deps.policy.enabledSessions().map(async ref => {
+      const cached = this.titles.get(ref.sessionId);
+      const now = this.deps.clock.now();
+      const row = await this.deps.sessionInfo(ref).catch(() => undefined);
+      let title = cached?.title ?? UNTITLED;
+      if (!cached || now - cached.at >= TITLE_TTL_MS) {
+        title = row?.title || title;
+        this.titles.set(ref.sessionId, { title, at: now });
+      }
+      return { ref, title, activityJson: row?.activity_json };
+    }));
     // Title I/O may outlive sharing withdrawal. Recheck all references after
     // every title has settled, before exposing the list to a viewer.
     return entries.flatMap(({ ref, title, activityJson }) => {
       const current = this.deps.policy.find(ref.sessionId);
       return current === undefined ? [] : [{ ...this.summary(current, title), ...(activityJson ? { activityJson } : {}) }];
     });
-  }
-
-  private async titleFor(ref: SessionRef): Promise<string> {
-    const cached = this.titles.get(ref.sessionId);
-    const now = this.deps.clock.now();
-    if (cached !== undefined && now - cached.at < TITLE_TTL_MS) return cached.title;
-    let title = cached?.title ?? UNTITLED;
-    try {
-      title = (await this.deps.titleOf(ref)) || title;
-    } catch { /* Keep the last known title. */ }
-    this.titles.set(ref.sessionId, { title, at: now });
-    return title;
   }
 
   private summary(ref: SessionRef, title: string): RemoteSessionSummary {
@@ -1051,9 +1054,14 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
   private scheduleBots(): void {
     if (this.botsTimer !== undefined || this.disposed) return;
     if (![...this.viewers.values()].some((state) => state.watchingBots)) return;
+    if (this.publishingBots) { this.botsDirty = true; return; }
     this.botsTimer = this.deps.clock.setTimeout(() => {
       this.botsTimer = undefined;
-      void this.publishBots();
+      this.publishingBots = true;
+      void this.publishBots().finally(() => {
+        this.publishingBots = false;
+        if (this.botsDirty) { this.botsDirty = false; this.scheduleBots(); }
+      });
     }, LIST_DEBOUNCE_MS);
   }
 

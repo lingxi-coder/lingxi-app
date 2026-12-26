@@ -38,6 +38,11 @@ internal class SideChatSource(
     var onEnded: (() -> Unit)? = null
     lateinit var sideId: String
         private set
+    private val planControls = PlanControlsRefresh(scope, {
+        if (!ended && ::sideId.isInitialized &&
+            currentParentSessionId()?.let(::canonicalSessionId) == canonicalSessionId(parentSessionId)
+        ) sideId else null
+    }, ::submitClientCommand)
     override val modelState = models.asStateFlow()
     override val pendingPermission = permissions.asStateFlow()
     override val clientEvents: Flow<ClientEvent> = relay.events
@@ -67,6 +72,7 @@ internal class SideChatSource(
         }
         if (ended) return
         models.value = reduceModelEvent(models.value, event)
+        planControls.onEvent(event)
         if (event is ClientEvent.ConversationControlsChanged) controls.value = event.controls
         if (event is ClientEvent.PermissionRequestResolved) ingress.resolve(event.requestId)
         relay.offer(event)

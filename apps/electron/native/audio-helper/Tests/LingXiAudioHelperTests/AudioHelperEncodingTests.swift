@@ -1156,7 +1156,7 @@ struct AudioHelperEncodingTests {
             let envelope = try #require(responses[id])
             let response = try #require(envelope["result"] as? [String: Any])
             let result = try #require(response["result"] as? [String: Any])
-            #expect(result["type"] as? String == "owner_ended")
+            #expect(result["type"] as? String == "owner_ended", "\(id) returned \(result)")
         }
         let snapshot = await state.snapshot(message: nil)
         #expect(snapshot.activeOperationCount == 0)

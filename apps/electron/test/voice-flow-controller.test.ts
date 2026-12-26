@@ -543,6 +543,34 @@ test('cleanup uncertainty is retryable without asking for audio configuration', 
   controller.dispose();
 });
 
+test('an API error during interruption pauses an empty replacement but allows a new question', async () => {
+  for (const replacement of [null, '', 'new question']) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const speech = deferred<AudioOperationResultDto>(), listen = deferred<AudioOperationResultDto>();
+    audio.queue({ type: 'transcript', text: 'first' }, speech.promise, listen.promise);
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'message', text: 'Initial reply.' });
+    const interrupt = controller.orb();
+    await flush();
+    bridge.emit(token, { type: 'completion', terminal: 'quota_exhausted', text: '' });
+    assert.equal(controller.getState().phase, 'interrupting');
+    listen.resolve(replacement === null
+      ? { type: 'failed', error: { kind: 'no_speech', message: 'silence' } }
+      : { type: 'transcript', text: replacement });
+    await interrupt;
+    speech.resolve({ type: 'playback_completed', duration_ms: 200 });
+    timers.advance(5000);
+    await flush();
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen', 'speak', 'listen']);
+    assert.deepEqual(bridge.sent.map(row => row.text), replacement ? ['first', replacement] : ['first']);
+    assert.equal(controller.getState().phase, replacement ? 'thinking' : 'paused');
+    if (!replacement) assert.match(controller.getState().detail, /credits/i);
+    controller.dispose();
+  }
+});
+
 test('old reply completion does not start another listen during interruption', async () => {
   const audio = new FakeAudio();
   const bridge = new FakeBridge();

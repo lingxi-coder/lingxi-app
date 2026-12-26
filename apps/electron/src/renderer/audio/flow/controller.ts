@@ -119,6 +119,7 @@ export interface VoiceFlowControllerOptions {
 
 interface InterruptContext {
   pausedSegments: string[];
+  modelError?: 'api_error' | 'quota_exhausted';
   streamOwner?: VoiceFlowTurnToken;
   turnId?: number;
   previousPreferences: VoiceFlowPreferences | null;
@@ -307,6 +308,11 @@ export class VoiceFlowController {
     if (!this.isCurrent(generation)) return;
     this.listeningActive = false;
     this.listeningFinalizeRequested = false;
+    if (this.interruptContext?.modelError && (result.type === 'failed' || result.type === 'failed_without_resource')
+        && result.error.kind === 'no_speech') {
+      this.resumeAfterEmptyInterrupt();
+      return;
+    }
     const detail = errorDetail(result);
     if (detail) {
       this.handleFailure(result, detail);
@@ -581,6 +587,7 @@ export class VoiceFlowController {
   private resumeAfterEmptyInterrupt(): void {
     const paused = this.interruptContext;
     this.interruptContext = null;
+    if (this.pauseForModelError(paused?.modelError)) return;
     if (paused) this.turnPreferences = paused.previousPreferences;
     if (paused && (paused.pausedSegments.length > 0 || this.speechQueue.length > 0)) {
       this.speechQueue = [...paused.pausedSegments, ...this.speechQueue];
@@ -612,8 +619,12 @@ export class VoiceFlowController {
 
   private pauseForModelError(terminal?: TrackedSpeechTerminal): boolean {
     if (terminal !== 'api_error' && terminal !== 'quota_exhausted') return false;
-    // A terminal for the previous question must not stop a replacement listen.
-    if (this.interruptContext) return true;
+    // Keep listening for a replacement. An empty interruption still belongs
+    // to the failed question, so it must not resume playback or the mic.
+    if (this.interruptContext) {
+      this.interruptContext.modelError = terminal;
+      return true;
+    }
     if (this.playback || this.listeningActive) void this.options.audio.cancel().catch(() => undefined);
     this.bumpGeneration();
     this.clearTimers();

@@ -121,8 +121,9 @@ private func closeTestWait(_ output: CloseTestOutput, id: String) async throws -
     continuation.finish(); await dispatcher.value
 }
 
-@Test(arguments: ["speak", "play"], [false, true])
-func interruptedPlaybackNeedsTheOriginalSessionAndCloseContext(operation: String, admitted: Bool) async throws {
+@Test(arguments: ["speak", "play"], ["interrupted", "completed", "missing-session"])
+func playbackNeedsTheOriginalSessionAndCloseContext(operation: String, outcome: String) async throws {
+    let admitted = outcome != "missing-session"
     let output = CloseTestOutput()
     let started = AsyncStream<Void>.makeStream()
     let hold = CloseTestHold()
@@ -130,6 +131,7 @@ func interruptedPlaybackNeedsTheOriginalSessionAndCloseContext(operation: String
     let state = HelperStateStore(storageRoot: root, writer: LineWriter(emit: { output.append($0) })) { _, _ in
         started.continuation.yield(())
         await hold.wait()
+        if outcome == "completed" { return .playbackCompleted(durationMs: 100) }
         throw HelperError.cancelled("speech playback was interrupted")
     }
     let snapshot = await state.snapshot(message: nil)
@@ -159,6 +161,12 @@ func interruptedPlaybackNeedsTheOriginalSessionAndCloseContext(operation: String
     other["owner"] = ["type": "ui", "instance_id": "8"]
     await state.beginVerifiedCancellation(other)
     #expect(await state.verifiedCancellationReceipt(other)?.disposition == "unknown")
+    var stale = command
+    var staleContext = try #require(stale["closeContext"] as? [String: String])
+    staleContext["flight_id"] = UUID().uuidString.lowercased()
+    stale["closeContext"] = staleContext
+    await state.beginVerifiedCancellation(stale)
+    #expect(await state.verifiedCancellationReceipt(stale)?.disposition == "unknown")
     await state.beginVerifiedCancellation(command)
     #expect(await state.verifiedCancellationReceipt(command)?.disposition == (admitted ? "closed" : "unknown"))
     if admitted {

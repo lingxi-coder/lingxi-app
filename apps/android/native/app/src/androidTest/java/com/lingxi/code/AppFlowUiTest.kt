@@ -127,6 +127,8 @@ class AppFlowUiTest {
         chooseSection("teams")
         rule.onNodeWithTag("navigation.teams.home").assertIsDisplayed().performClick()
         awaitPage("teams.root")
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        awaitPage("inbox.root")
         val pages = listOf("projects" to UiTags.PROJECTS_PAGE, "friends" to "friends.root", "bots" to "bots.root",
             "cron" to "cron.page", "notifications" to "notifications.root", "settings" to SettingsTags.TOP_BAR,
             "chats" to "inbox.root")
@@ -135,11 +137,9 @@ class AppFlowUiTest {
             awaitPage(page)
             rule.onNodeWithTag(page).assertIsDisplayed()
         }
-        rule.onNodeWithTag("inbox.teams").performClick()
-        rule.waitUntil(10_000) { rule.onAllNodesWithTag("teams.root").fetchSemanticsNodes().isNotEmpty() }
-        rule.waitForIdle()
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.onNodeWithTag("inbox.root").assertIsDisplayed()
+        rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_options)).assertIsDisplayed()
+        rule.onNodeWithTag("inbox.teams").assertDoesNotExist()
+        rule.onNodeWithContentDescription(rule.activity.getString(R.string.inbox_search)).assertDoesNotExist()
     }
 
     private fun projectStore() = androidx.lifecycle.ViewModelProvider(rule.activity,

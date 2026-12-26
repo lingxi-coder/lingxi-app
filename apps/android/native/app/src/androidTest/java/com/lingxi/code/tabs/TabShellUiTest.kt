@@ -127,7 +127,6 @@ class TabShellUiTest {
                             chats = {
                                 Column {
                                     MainDrawerTitle(stringResource(shell.selected.titleRes))
-                                    Button(onClick = { shell.select(AppTab.Teams) }, modifier = Modifier.testTag("inbox.teams")) { Text("Teams") }
                                     com.lingxi.code.inbox.NotificationsSettingsButton {
                                         shell.openSettings(SettingsRoutes.MAIN, AppTab.Chats)
                                     }

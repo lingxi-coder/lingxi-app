@@ -945,8 +945,7 @@ struct RootView: View {
         @Bindable var navigation = navigation
         return NavigationStack(path: $navigation.path) {
             UnifiedInboxView(open: openInboxRow, openWorkspace: { navigation.path.append(.workspace) },
-                newConversation: { requestScopeNavigation(to: .global, mode: activeMode, startNew: true) },
-                openTeams: { navigation.openTeamsHome(fromMessages: true) })
+                newConversation: { requestScopeNavigation(to: .global, mode: activeMode, startNew: true) })
                 .mainDrawerToolbar(.chats)
                 .navigationDestination(for: AppRoute.self) { destination($0) }
         }

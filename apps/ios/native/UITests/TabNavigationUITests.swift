@@ -72,7 +72,7 @@ final class TabNavigationUITests: XCTestCase {
         app.isolateSimulatorServices()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
-        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 20), app.debugDescription)
     }
 
     func testTabletRotationPreservesTheSelectedDestination() throws {
@@ -165,7 +165,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 10))
         assertTitle("设置")
         app.selectTab(.chats)
-        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 10))
     }
 
     func testCompactDrawerUsesTheEdgeAndDismissesFromTheBackdrop() throws {
@@ -175,20 +175,22 @@ final class TabNavigationUITests: XCTestCase {
         let projects = app.buttons["tab.projects"].firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 5))
         XCTAssertFalse(projects.isHittable)
     }
 
     func testTeamsAndWorkspaceReturnToMessages() {
-        app.buttons["inbox.teams"].tap()
-        let back = app.buttons["teams.back.messages"].firstMatch
-        XCTAssertTrue(back.waitForExistence(timeout: 12))
-        back.tap()
-        app.buttons["inbox.options"].tap()
+        app.selectTab(.teams)
+        app.buttons["navigation.teams.home"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 12))
+        app.selectTab(.chats)
+        let options = app.buttons["inbox.options"]
+        XCTAssertTrue(options.waitForExistence(timeout: 12))
+        options.tap()
         app.buttons["inbox.workspace"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["drawer.search"].firstMatch.waitForExistence(timeout: 12))
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 12))
+        XCTAssertTrue(options.waitForExistence(timeout: 12))
     }
 
     func testNewConversationWorksFromTheEmptyInboxAndKeepsItsDraft() {

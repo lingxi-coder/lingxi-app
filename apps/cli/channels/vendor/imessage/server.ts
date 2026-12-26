@@ -710,8 +710,8 @@ function handleInbound(r: Row): void {
 
   // style 45 = DM, 43 = group. Drop unknowns rather than risk routing a
   // group message through the DM gate and leaking a pairing code.
-  if (r.chat_style == null) {
-    process.stderr.write(`imessage channel: undefined chat.style (chat: ${r.chat_guid}) — dropping\n`)
+  if (r.chat_style !== 45 && r.chat_style !== 43) {
+    process.stderr.write('imessage channel: unknown chat.style — dropping\n')
     return
   }
   const isGroup = r.chat_style === 43
@@ -775,7 +775,8 @@ function handleInbound(r: Row): void {
   imagePaths.forEach((p, i) => {
     imageMeta[i === 0 ? 'image_path' : `image_path_${i + 1}`] = p
   })
-  const content = text || (imagePaths.length ? '(image)' : '')
+  if (!text.trim()) return
+  const content = text
 
   void mcp.notification({
     method: 'notifications/claude/channel',

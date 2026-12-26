@@ -816,7 +816,7 @@ export function SettingsScreen({
                 '--tools-segment': t.dark ? t.surfaceActive : t.surface,
                 '--tools-active': t.accent2, '--tools-selection': t.accentBg,
               } as CSSProperties : undefined}>
-              {page !== 'computer-use' && page !== 'provider-credentials' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
+              {page !== 'computer-use' && page !== 'provider-credentials' && page !== 'im-channels' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
                 <div>
                   {toolsPage ? <h1 className="settings-page-title">{pageTitle}</h1>
                     : <div className="settings-page-title" style={{ fontSize: 20, fontWeight: 550, letterSpacing: '-0.025em' }}>{pageTitle}</div>}

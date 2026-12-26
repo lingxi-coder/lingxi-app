@@ -1,3 +1,4 @@
+import { channels } from '../../../shared/imChannels';
 import { FUSION_AVAILABLE } from '../../../shared/fusionAvailability';
 import { currentLocale, tr } from '../../i18n/locale';
 import { usageCopy } from '../../../../../../packages/usage/strings';
@@ -33,7 +34,7 @@ const settingsPages: NavPage[] = [
   { id: 'voice', label: '语音', group: '个人', icon: 'mic', needsEngine: false, layered: false, searchKeys: ['voice', '语音', 'tts', 'stt', 'rate'], implemented: true },
   { id: 'archived-chats', label: '已归档会话', group: '个人', icon: 'archive', needsEngine: false, layered: false, searchKeys: ['archived', 'chats', '归档', '会话', 'restore', '恢复'], implemented: true },
   { id: 'projects', label: '项目与信任', group: '个人', icon: 'folder', needsEngine: false, layered: false, searchKeys: ['project', '项目', 'trust', '信任', 'pinned'], implemented: true },
-  { id: 'im-channels', label: 'IM 连接', group: '个人', icon: 'plug', needsEngine: false, layered: false, searchKeys: ['im','微信','weixin','telegram','discord','slack','imessage','飞书','feishu','企业微信','wecom','钉钉','dingtalk','whatsapp','messenger','instagram','line','viber','matrix','zulip','lark','fakechat'], implemented: true },
+  { id: 'im-channels', label: '连接', group: '个人', icon: 'plug', needsEngine: false, layered: false, searchKeys: ['connect', 'im connections', 'IM 连接', 'channels', '渠道', ...channels.flatMap(c => [c.id, c.label])], implemented: true },
   { id: 'remote-control', label: '远程控制', group: '个人', icon: 'share', needsEngine: false, layered: false, searchKeys: ['remote', 'remote-control', 'rc', '远程', '远程控制', '设备', 'device', '手机', 'phone', '配对', 'pairing'], implemented: true },
 
   // Account credentials are managed by the current Host independently of a session.
@@ -81,13 +82,12 @@ export function searchNav(query: string): NavPage[] {
 const NAV_LABEL_KEYS: Record<string, string> = {
   general: 'settings_group_general', account: 'settings_title_account', appearance: 'settings_appearance',
   notifications: 'settings_notifications', voice: 'settings_group_voice',
-  'archived-chats': 'settings_parity_archived', projects: 'desktop_project_trust', 'remote-control': 'remote_title',
+  'archived-chats': 'settings_parity_archived', projects: 'desktop_project_trust', 'im-channels': 'settings_group_connect', 'remote-control': 'remote_title',
   'provider-credentials': 'model_detail_provider', 'custom-providers': 'desktop_custom_providers', fusion: 'desktop_fusion',
   'computer-use': 'settings_title_computer_use', permissions: 'settings_parity_permissions', 'tools-agent': 'desktop_tools_agent',
   skills: 'settings_title_skills', mcp: 'settings_mcp_servers', plugins: 'desktop_plugins', diagnostics: 'desktop_diagnostics', about: 'settings_group_about',
 };
 export function navPageLabel(page: NavPage): string {
-  if (page.id === 'im-channels') return currentLocale().startsWith('zh') ? 'IM 连接' : 'IM connections';
   if (page.id === 'usage') return usageCopy(currentLocale()).title;
   return NAV_LABEL_KEYS[page.id] ? tr(NAV_LABEL_KEYS[page.id]!) : page.label;
 }

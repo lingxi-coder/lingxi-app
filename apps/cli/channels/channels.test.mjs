@@ -1,8 +1,10 @@
 import { test, expect } from 'bun:test'
 import { createHmac } from 'node:crypto'
-import { bridge, turn } from './bridge.mjs'
+import { bridge, turn, channelEvents } from './bridge.mjs'
+import { EventEmitter } from 'node:events'
+import { pollTelegram } from './vendor/telegram/polling.mjs'
 import { channel, startMcp } from './mcp.mjs'
-import { slack, lark, ding, wecom } from './sockets.mjs'
+import { slack, lark, ding, wecom, startWecom } from './sockets.mjs'
 import { weixin, matrix, zulip } from './polling.mjs'
 import { webhook } from './webhooks.mjs'
 
@@ -35,6 +37,51 @@ test('deny by default, deduplicate, isolate and resume in sequence', async () =>
     ['a', undefined],
   ])
 })
+test('stop cancels queued work and invalidates replies already awaiting the model', async () => {
+  const calls = [], replies = []
+  let release
+  const receive = bridge(['u'], (text) => {
+    calls.push(text)
+    return new Promise(resolve => { release = resolve })
+  })
+  const push = text => receive({ room: 'r', sender: 'u', id: text, text, reply: t => replies.push(t) })
+  const first = push('first'), second = push('second')
+  await Promise.resolve()
+  receive.close()
+  release({ text: 'late' })
+  await Promise.all([first, second])
+  expect(push('after')).toBe(false)
+  expect(receive.control('pause', '["r","u"]')).toBe(false)
+  expect(calls).toEqual(['first'])
+  expect(replies).toEqual([])
+})
+
+test('a healthy transport cannot clear a failed delivery until a reply succeeds', async () => {
+  let last
+  const events = channelEvents(value => { last = value })
+  const receive = bridge(['u'], async text => ({ text }), events.deliveryError, events.sessions)
+  const event = { room: 'r', sender: 'u', text: 'hi' }
+  events.transport('connected')
+  await receive({ ...event, id: 'failed', reply: async () => { throw Error('offline') } })
+  events.transport('connected')
+  expect(last.status).toBe('deliveryError')
+  events.transport('retrying')
+  expect(last.status).toBe('retrying')
+  events.transport('connected')
+  expect(last.status).toBe('deliveryError')
+  await receive({ ...event, id: 'sent', reply: async () => {} })
+  expect(last.status).toBe('connected')
+  expect(last.sessions[0].count).toBe(1)
+})
+
+test('Matrix reload and receive enforce the current room list as well as the sender list', () => {
+  let current
+  const rows = ['removed', 'allowed'].map(room => ({ sender: 'u', room, key: room, paused: true }))
+  const receive = bridge(['u'], undefined, undefined, r => { current = r }, { load: () => rows }, ['allowed'])
+  expect(current.map(s => s.room)).toEqual(['allowed'])
+  expect(receive({ sender: 'u', room: 'removed', id: '1', text: 'hi' })).toBe(false)
+})
+
 test('a failed model turn cannot poison the next turn or send an error', async () => {
   let errors = 0,
     sent = []
@@ -88,6 +135,15 @@ test('iLink cursor, sender, context, bot and group filtering', async () => {
     item_list: [{ type: 1, text_item: { text: 'answer hi' } }],
   })
 })
+test('self-hosted channels require an HTTPS origin with a usable port', () => {
+  for (const host of ['https://host:0', 'https://host:65536', 'https://user@host', 'https://host/a', 'http://host',
+    'https://010.1.2.3:443/', 'https://0x7f000001', 'https://127.1', 'https://2130706433']) {
+    expect(() => matrix(host, 'test', 'user', [])).toThrow()
+    expect(() => zulip(host, 'test', 'key')).toThrow()
+  }
+  expect(() => matrix('https://Example.org:443/', 'test', 'me', [])).not.toThrow()
+})
+
 test('Matrix skips historical sync and own messages', async () => {
   let sent = []
   const e = {
@@ -132,6 +188,111 @@ test('Slack ACK, ignore bot, preserve thread', async () => {
   expect(sent).toHaveLength(1)
   expect(sent[0]).toMatchObject({ channel: 'c', thread_ts: '123', text: 'answer hi' })
 })
+test('WeCom reports transient disconnects and ends the worker on a terminal event', () => {
+  const states = []
+  let client, stopped = 0
+  class MockClient extends EventEmitter {
+    constructor(options) { super(); this.options = options; client = this }
+    connect() { this.emit('authenticated') }
+    disconnect() {}
+  }
+  const close = startWecom(MockClient, () => 'test', mock(), s => states.push(s), () => stopped++)
+  expect(client.options.logger.debug('private message')).toBeUndefined()
+  client.emit('disconnected')
+  expect(stopped).toBe(0)
+  expect(states).toEqual(['running', 'connected', 'retrying'])
+  client.emit('event.disconnected_event')
+  client.emit('error', { code: 'WS_AUTH_FAILURE_EXHAUSTED' })
+  client.emit('error', { code: 'WS_RECONNECT_EXHAUSTED' })
+  expect(stopped).toBe(3)
+  close()
+})
+
+test('Telegram backs off consecutive conflicts and resets only after successful getUpdates', async () => {
+  const states = [], delays = []
+  let transform, starts = 0
+  const conflict = Object.assign(Error('conflict'), { error_code: 409 })
+  const bot = {
+    api: { config: { use: fn => { transform = fn } }, getWebhookInfo: async () => ({ url: '' }) },
+    async start({ onStart }) {
+      starts++
+      await transform(() => { throw Error('must not delete webhook') }, 'deleteWebhook')
+      onStart()
+      if (starts === 3) await transform(async () => ({ ok: true, result: [] }), 'getUpdates')
+      await transform(async () => ({ ok: false, error_code: 409 }), 'getUpdates')
+      throw conflict
+    },
+  }
+  await expect(pollTelegram(bot, () => {}, s => states.push(s), () => false,
+    async delay => { delays.push(delay) })).rejects.toThrow('conflict')
+  expect(starts).toBe(10)
+  expect(delays).toEqual([1000, 2000, 1000, 2000, 3000, 4000, 5000, 6000, 7000])
+  expect(states).toEqual(['retrying', 'connected', 'retrying'])
+  bot.api.getWebhookInfo = async () => ({ url: 'https://example.invalid' })
+  await expect(pollTelegram(bot, null, null, () => false)).rejects.toThrow('webhook')
+  expect(starts).toBe(10)
+})
+
+test('Telegram does not count network failures as conflicts and ends forbidden polls', async () => {
+  let transform, preflights = 0, forbidden = 0
+  const bot = {
+    api: {
+      config: { use: fn => { transform = fn } },
+      async getWebhookInfo() {
+        if (++preflights < 8) throw Error('offline')
+        return { url: '' }
+      },
+    },
+    async start() {
+      if (preflights === 8) throw Object.assign(Error('conflict'), { error_code: 409 })
+      await transform(async () => ({ ok: false, error_code: 403 }), 'getUpdates')
+    },
+  }
+  await pollTelegram(bot, () => {}, () => {}, () => false, async () => {}, () => forbidden++)
+  expect(preflights).toBe(9)
+  expect(forbidden).toBe(1)
+})
+
+test.skipIf(process.env.LOCAL_MCP_TEST !== '1')('pinned grammY handles repeated conflicts without touching Telegram', async () => {
+  const { Bot } = await import('grammy')
+  const bot = new Bot('1:test', { botInfo: { id: 1, username: 'test', is_bot: true } })
+  const calls = [], delays = []
+  bot.api.config.use(async (_next, method) => {
+    calls.push(method)
+    if (method === 'getWebhookInfo') return { ok: true, result: { url: '' } }
+    return { ok: false, error_code: 409, description: 'conflict' }
+  })
+  await expect(pollTelegram(bot, () => {}, () => {}, () => false,
+    async ms => { delays.push(ms) })).rejects.toThrow('conflict')
+  expect(calls).toEqual(Array(8).fill(['getWebhookInfo', 'getUpdates']).flat())
+  expect(delays).toEqual([1000, 2000, 3000, 4000, 5000, 6000, 7000])
+})
+
+test.skipIf(process.env.LOCAL_MCP_TEST !== '1')('pinned WeCom SDK cannot log private frames and reports a kick', async () => {
+  const { WSClient } = await import('@wecom/aibot-node-sdk')
+  const logged = [], messages = []
+  let stopped = false
+  class OfflineClient extends WSClient {
+    connect() {
+      this.wsManager.handleFrame({ cmd: 'aibot_msg_callback', body: {
+        msgtype: 'text', msgid: 'one', chattype: 'single', from: { userid: 'u' }, text: { content: 'private-frame' },
+      } })
+      this.wsManager.handleFrame({ cmd: 'aibot_event_callback', body: {
+        msgtype: 'event', event: { eventtype: 'disconnected_event' },
+      } })
+    }
+  }
+  const debug = console.debug
+  try {
+    console.debug = (...args) => logged.push(args)
+    const close = startWecom(OfflineClient, () => 'local', e => messages.push(e.text), () => {}, () => { stopped = true })
+    close()
+  } finally { console.debug = debug }
+  expect(messages).toEqual(['private-frame'])
+  expect(logged).toEqual([])
+  expect(stopped).toBe(true)
+})
+
 test('WeCom stream reply uses original frame', async () => {
   let sent
   const frame = {
@@ -280,6 +441,40 @@ test('CLI subprocess stdin, flags and resume', async () => {
   const answer = await turn('/hello', undefined, import.meta.dir + '/mock-cli.sh')
   expect((await turn('next', answer.session, import.meta.dir + '/mock-cli.sh')).text).toBe('ok')
 })
+
+test.skipIf(process.platform === 'win32')('SIGTERM during a poll stops the in-flight CLI subprocess', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'connect-stop-'))
+  const worker = join(dir, 'worker.mjs'), cli = join(dir, 'cli'), marker = join(dir, 'pid')
+  // Replace fetch before loading the actual polling worker. No provider or IM network is used.
+  writeFileSync(worker, `
+    globalThis.fetch = async () => Response.json({ msgs: [{
+      message_id: 'local', message_type: 1, from_user_id: 'u', context_token: 'test',
+      item_list: [{ type: 1, text_item: { text: 'hello' } }],
+    }] })
+    await import(${JSON.stringify(new URL('./main.mjs', import.meta.url).href)})
+  `)
+  writeFileSync(cli, '#!/bin/sh\necho $$ > pid\nexec sleep 15\n', { mode: 0o700 })
+  const child = Bun.spawn([process.execPath, '--no-install', '--no-env-file', worker, 'weixin'], {
+    cwd: dir, stdin: 'ignore', stdout: 'ignore', stderr: 'ignore',
+    env: { PATH: process.env.PATH, LINGXI_IM_CLI: cli, LINGXI_IM_STATE: dir, WEIXIN_ALLOW: 'u', WEIXIN_BOT_TOKEN: 'test' },
+  })
+  try {
+    for (let i = 0; i < 100 && !existsSync(marker); i++) await Bun.sleep(50)
+    const pid = Number(readFileSync(marker, 'utf8'))
+    expect(pid).toBeGreaterThan(1)
+    child.kill('SIGTERM')
+    expect(await child.exited).toBe(0)
+    for (let i = 0; i < 50; i++) {
+      try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') return; throw error }
+      await Bun.sleep(40)
+    }
+    throw Error('CLI subprocess still alive after polling shutdown')
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 12000)
+
 test.skipIf(process.env.LOCAL_MCP_TEST !== '1')(
   'real fakechat stdio and loopback WebSocket with mock model',
   async () => {
@@ -375,7 +570,7 @@ test('desktop pause and reset invalidate pending replies without leaking session
 })
 
 import { sessionStore } from './sessions.mjs'
-import { mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, statSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 test('reload durable binding with real CLI process contract, pause, reset and no transcript in state', async () => {

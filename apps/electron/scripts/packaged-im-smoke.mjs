@@ -9,6 +9,28 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { APP_NAME, artifactPaths, packageRoot, readJson, repoRoot } from './package-support.mjs';
 
 const WebSocket = createRequire(join(repoRoot, 'packages/bridge-client/package.json'))('ws');
+
+// Only failure cleanup. A successful signed smoke still requires the clean
+// exit checked by waitForPackagedAppExit. Never replace the original assertion.
+export async function cleanupImSmokeChild(child, graceMs = 1500) {
+  const running = () => child.exitCode === null && child.signalCode === null;
+  let timer;
+  try {
+    if (!running()) return;
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(graceMs + 2000) });
+    timer = setTimeout(() => {
+      if (running()) child.kill('SIGKILL');
+    }, graceMs);
+    child.kill('SIGTERM');
+    await exited;
+  } catch (error) {
+    console.warn('Could not confirm IM smoke cleanup', error.message);
+  } finally {
+    clearTimeout(timer);
+    child.stderr?.destroy();
+  }
+}
+
 export async function runPackagedImSmoke({
   connectToDebugger,
   evaluate,
@@ -58,7 +80,7 @@ export async function runPackagedImSmoke({
       const until = (expression, label) => waitFor(() => js(expression), { label, timeoutMs: 15000 });
       const click = async (pattern) => {
         const button =
-          'Array.from(document.querySelectorAll("button")).find(b=>!b.disabled&&/' +
+          'Array.from((document.querySelector(".im-modal[open]") || document).querySelectorAll("button")).find(b=>!b.disabled&&/' +
           pattern +
           '/.test(b.textContent))';
         await until('!!(' + button + ')', pattern);
@@ -67,8 +89,16 @@ export async function runPackagedImSmoke({
       const state = '(await window.lingxi.imChannels({action:"list"})).find(c=>c.id==="fakechat")';
       const check = (predicate, label) =>
         until('(async()=>{const r=' + state + ';return ' + predicate + '})()', label);
-      await until('document.querySelectorAll("option").length===17', '17 channel settings');
+      await until('!!document.querySelector(".im-add")', 'Connect list');
+      // The test profile is isolated. Keep button lookups independent of the host language.
+      await js(`localStorage.setItem('lingxi.desktop.language', 'en');
+        window.dispatchEvent(new StorageEvent('storage', { key: 'lingxi.desktop.language' }));`);
+      await until('document.documentElement.lang==="en"', 'English channel controls');
       if (phase === 1) {
+        await click('Add connection');
+        await until('document.querySelectorAll(".im-picker [data-channel]").length===17', '17 channel settings');
+        await js('document.querySelector(".im-picker [data-channel=fakechat]").click()');
+        await until('!!document.querySelector(".im-editor input[name=PORT]")', 'new Fakechat');
         await js(
           'var input=document.querySelector("input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,"' +
             port +
@@ -76,6 +106,9 @@ export async function runPackagedImSmoke({
         );
         await click('保存|Save');
       }
+      await until('!document.querySelector("dialog[open]") && !!document.querySelector("[data-channel=fakechat]")', 'saved Fakechat');
+      await js('document.querySelector("[data-channel=fakechat]").click()');
+      await until('!!document.querySelector(".im-editor")', 'Fakechat details');
       const start = async () => {
         await click('启动|Start');
         await check('r.status==="running" && r.values.PORT==="' + port + '"', 'fakechat running');
@@ -133,7 +166,7 @@ export async function runPackagedImSmoke({
       ws.close();
       await waitForPackagedAppExit(child, async () => {
         try {
-          await browser.send('Browser.close');
+          await browser.send('Browser.close', {}, 2000);
         } catch {}
       });
     } catch (error) {
@@ -141,12 +174,7 @@ export async function runPackagedImSmoke({
       throw error;
     } finally {
       ws?.terminate();
-      await page?.close();
-      await browser?.close();
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill('SIGTERM');
-        await once(child, 'exit', { signal: AbortSignal.timeout(8000) });
-      }
+      await Promise.allSettled([page?.close(), browser?.close(), cleanupImSmokeChild(child)]);
     }
   }
   try {

@@ -1,5 +1,12 @@
 import { post } from './polling.mjs'
 
+// These clients can log raw inbound frames before sender authorization, and
+// failed HTTP requests may contain credentials. Only emit our own diagnostics.
+const silentLogger = {
+  debug() {}, info() {}, warn() {}, error() {}, trace() {}, fatal() {},
+  setLevel() {}, setName() {}, getLevel() { return 'error' },
+}
+
 export function slack({ body, ack, type }, receive, token, send = post) {
   void ack().catch(() => console.error('Slack ACK failed'))
   const e = body?.event
@@ -97,10 +104,25 @@ export function ding(frame, receive, client, send = post) {
   })
 }
 
+export function startWecom(WSClient, get, receive, status, terminal = () => process.exit(1)) {
+  const client = new WSClient({ botId: get('BOT_ID'), secret: get('SECRET'), logger: silentLogger })
+  client.on('authenticated', () => status('connected'))
+  client.on('disconnected', () => status('retrying'))
+  client.on('event.disconnected_event', () => terminal())
+  client.on('error', (error) => {
+    if (['WS_AUTH_FAILURE_EXHAUSTED', 'WS_RECONNECT_EXHAUSTED'].includes(error?.code)) terminal()
+    else console.error('WeCom connection error')
+  })
+  client.on('message.text', (frame) => { wecom(frame, receive, client) })
+  status('running')
+  client.connect()
+  return () => client.disconnect()
+}
+
 export async function socket(name, get, receive, status = () => {}) {
   if (name === 'slack') {
     const { SocketModeClient } = await import('@slack/socket-mode')
-    const client = new SocketModeClient({ appToken: get('APP_TOKEN') })
+    const client = new SocketModeClient({ appToken: get('APP_TOKEN'), logger: silentLogger })
     const token = get('BOT_TOKEN')
     client.on('connected', () => status('connected'))
     client.on('reconnecting', () => status('retrying'))
@@ -113,16 +135,7 @@ export async function socket(name, get, receive, status = () => {}) {
   }
   if (name === 'wecom') {
     const { WSClient } = await import('@wecom/aibot-node-sdk')
-    const client = new WSClient({ botId: get('BOT_ID'), secret: get('SECRET') })
-    client.on('authenticated', () => status('connected'))
-    client.on('disconnected', () => status('retrying'))
-    status('running')
-    client.on('message.text', (e) => {
-      wecom(e, receive, client)
-    })
-    client.on('error', () => console.error('WeCom connection error'))
-    client.connect()
-    return () => client.disconnect()
+    return startWecom(WSClient, get, receive, status)
   }
   if (name === 'dingtalk') {
     const { DWClient, TOPIC_ROBOT } = await import('dingtalk-stream')
@@ -141,6 +154,7 @@ export async function socket(name, get, receive, status = () => {}) {
   }
   const sdk = await import('@larksuiteoapi/node-sdk')
   const options = {
+    logger: silentLogger,
     appId: get('APP_ID'),
     appSecret: get('APP_SECRET'),
     domain: name === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
@@ -154,7 +168,7 @@ export async function socket(name, get, receive, status = () => {}) {
     onError: () => process.exit(1),
   })
   await ws.start({
-    eventDispatcher: new sdk.EventDispatcher({}).register({
+    eventDispatcher: new sdk.EventDispatcher({ logger: silentLogger }).register({
       'im.message.receive_v1': async (e) => {
         lark(e, receive, client)
       },

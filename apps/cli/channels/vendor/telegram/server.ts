@@ -16,7 +16,8 @@ import {
   ListToolsRequestSchema,
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
-import { Bot, GrammyError, InputFile, type Context } from 'grammy'
+import { Bot, InputFile, type Context } from 'grammy'
+import { pollTelegram } from './polling.mjs'
 import type { ReactionTypeEmoji } from 'grammy/types'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync, chmodSync } from 'fs'
@@ -670,47 +671,13 @@ bot.catch(err => {
   process.stderr.write(`telegram channel: handler error (polling continues): ${err.error}\n`)
 })
 
-// Retry polling with backoff on any error. Previously only 409 was retried —
-// a single ETIMEDOUT/ECONNRESET/DNS failure rejected bot.start(), the catch
-// returned, and polling stopped permanently while the process stayed alive
-// (MCP stdin keeps it running). Outbound tools kept working but the bot was
-// deaf to inbound messages until a full restart.
-void (async () => {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      if ((await bot.api.getWebhookInfo()).url) {
-        process.stderr.write('Refusing to replace an existing webhook.\n')
-        process.exit(1)
-      }
-      await bot.start({
-        onStart: info => {
-          attempt = 0
-          botUsername = info.username
-          void mcp.notification({method:'notifications/lingxi/im_status',params:{state:'connected'}})
-          process.stderr.write(`telegram channel: polling as @${info.username}\n`)
-        },
-      })
-      return // bot.stop() was called — clean exit from the loop
-    } catch (err) {
-      if (shuttingDown) return
-      // bot.stop() mid-setup rejects with grammy's "Aborted delay" — expected, not an error.
-      if (err instanceof Error && err.message === 'Aborted delay') return
-      void mcp.notification({method:'notifications/lingxi/im_status',params:{state:'retrying'}})
-      if (err instanceof GrammyError && [401,403].includes(err.error_code)) process.exit(1)
-      const is409 = err instanceof GrammyError && err.error_code === 409
-      if (is409 && attempt >= 8) {
-        process.stderr.write(
-          `telegram channel: 409 Conflict persists after ${attempt} attempts — ` +
-          `another poller is holding the bot token (stray 'bun server.ts' process or a second session). Exiting.\n`,
-        )
-        process.exit(1)
-      }
-      const delay = Math.min(1000 * attempt, 15000)
-      const detail = is409
-        ? `409 Conflict${attempt === 1 ? ' — another instance is polling (zombie session, or a second Claude Code running?)' : ''}`
-        : `polling error: ${err}`
-      process.stderr.write(`telegram channel: ${detail}, retrying in ${delay / 1000}s\n`)
-      await new Promise(r => setTimeout(r, delay))
-    }
-  }
-})()
+void pollTelegram(
+  bot,
+  (info: { username: string }) => { botUsername = info.username },
+  (state: string) => void mcp.notification({method: 'notifications/lingxi/im_status', params: { state }}),
+  () => shuttingDown,
+  (delay: number) => Bun.sleep(delay),
+).catch(() => {
+  process.stderr.write('Telegram polling stopped. Check credentials, webhook and other pollers.\n')
+  process.exit(1)
+})

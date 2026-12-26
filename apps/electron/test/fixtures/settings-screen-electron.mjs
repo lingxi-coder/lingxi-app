@@ -1,8 +1,8 @@
 import { configureFixtureWindow } from './electron-test-environment.mjs';
-import { SETTINGS_QUIT } from './settings-screen-process.mjs';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow } from 'electron';
 import fusionEnabled from '../../../../config/fusion-enabled.json' with { type: 'json' };
-import { mkdirSync, writeFileSync, writeSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://') || argument.startsWith('https://'));
@@ -12,10 +12,6 @@ const testUserData = process.env.LINGXI_TEST_USER_DATA;
 if (testUserData) app.setPath('userData', testUserData);
 app.commandLine.appendSwitch('disable-gpu');
 app.commandLine.appendSwitch('disable-software-rasterizer');
-// The driver owns shutdown. Flush the result after window cleanup and mark the
-// actual quit event synchronously before Electron stops dispatching JS.
-app.on('window-all-closed', () => {});
-app.once('quit', (_event, code) => writeSync(1, `${SETTINGS_QUIT}${code}\n`));
 
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 async function waitFor(webContents, expression, timeout = 8000) {
@@ -1932,8 +1928,4 @@ async function main() {
   }
 }
 
-main().then(result => {
-  process.stdout.write(`${JSON.stringify(result)}\n`, () => app.quit());
-}).catch(error => {
-  process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`, () => app.exit(1));
-});
+runSettingsFixture(app, main);

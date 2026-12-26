@@ -19,6 +19,7 @@ const files = [
   'NOTICE.md',
   'README.md',
   'vendor/WEIXIN-LICENSE',
+  'vendor/telegram/polling.mjs',
   ...['telegram', 'discord', 'imessage', 'fakechat'].flatMap((n) => [
     'vendor/' + n + '/LICENSE',
     'vendor/' + n + '/server.ts',

@@ -11,6 +11,38 @@ function run(source, timeoutMs = 5000) {
 
 const success = `console.log(JSON.stringify({ pid: process.pid })); console.log('${SETTINGS_QUIT}0');`;
 
+const driver = `
+  import { EventEmitter } from 'node:events';
+  import { runSettingsFixture } from '${new URL('./fixtures/settings-screen-process.mjs', import.meta.url).href}';
+  const app = new EventEmitter();
+  app.quit = () => app.emit('quit', {}, 0);
+  app.exit = code => { process.exitCode = code; app.emit('quit', {}, code); };
+`;
+
+test('the driver finishes asynchronous cleanup before reporting success and quitting', async () => {
+  const result = await run(`${driver}
+    const result = { cleaned: false };
+    await runSettingsFixture(app, async () => {
+      try { return result; }
+      finally {
+        if (!app.emit('window-all-closed')) throw Error('premature quit');
+        await new Promise(resolve => setImmediate(resolve));
+        result.cleaned = true;
+      }
+    });
+  `);
+  assert.deepEqual(result, { cleaned: true });
+});
+
+test('the driver rejects a failed cleanup even after the scenario completes', async () => {
+  await assert.rejects(run(`${driver}
+    await runSettingsFixture(app, async () => {
+      try { return { passed: true }; }
+      finally { throw Error('cleanup failed'); }
+    });
+  `), /fixture exited 1 .*quit status: 1[\s\S]*cleanup failed/);
+});
+
 test('reads the complete UTF-8 result across pipe writes before a clean exit', async () => {
   const result = await run(`
     console.log('startup');

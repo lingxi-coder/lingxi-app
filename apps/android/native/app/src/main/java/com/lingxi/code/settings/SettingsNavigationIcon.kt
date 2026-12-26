@@ -12,6 +12,7 @@ internal fun SettingsNavigationIcon(route: String) {
         SettingsRoutes.GENERAL -> Icons.Outlined.Settings
         SettingsRoutes.APPEARANCE -> Icons.Outlined.Palette
         SettingsRoutes.VOICE -> Icons.Outlined.Mic
+        SettingsRoutes.CONNECT -> Icons.Outlined.Power
         SettingsRoutes.PROJECTS -> Icons.Outlined.Folder
         SettingsRoutes.CUSTOM_PROVIDERS -> Icons.Outlined.Route
         SettingsRoutes.FUSION, SettingsRoutes.ENGINE_SKILLS -> Icons.Outlined.AutoAwesome

@@ -133,13 +133,18 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 
 
 
+function validMessage(id: string, text: string): boolean {
+  return typeof id === 'string' && !!id.trim() && id.length <= 2048 &&
+    typeof text === 'string' && !!text.trim() && text.length <= 16000
+}
+
 function deliver(id: string, text: string, file?: { path: string; name: string }): void {
   // file_path goes in meta only — an in-content "[attached — Read: PATH]"
   // annotation is forgeable by typing that string into the UI.
   void mcp.notification({
     method: 'notifications/claude/channel',
     params: {
-      content: text || `(${file?.name ?? 'attachment'})`,
+      content: text,
       meta: {
         chat_id: 'web', message_id: id, user: 'web', ts: new Date().toISOString(),
         ...(file ? { file_path: file.path } : {}),
@@ -182,7 +187,7 @@ Bun.serve({
         const id = String(form.get('id') ?? '')
         const text = String(form.get('text') ?? '')
         const f = form.get('file')
-        if (!id) return new Response('missing id', { status: 400 })
+        if (!validMessage(id, text)) return new Response('Invalid message', { status: 400 })
         let file: { path: string; name: string } | undefined
         if (f instanceof File && f.size > 0) {
           mkdirSync(INBOX_DIR, { recursive: true })
@@ -212,7 +217,7 @@ Bun.serve({
     message: (_, raw) => {
       try {
         const { id, text } = JSON.parse(String(raw)) as { id: string; text: string }
-        if (id && text?.trim()) deliver(id, text.trim())
+        if (validMessage(id, text)) deliver(id, text.trim())
       } catch {}
     },
   },
@@ -235,11 +240,12 @@ form { position: fixed; bottom: 0; left: 0; right: 0; padding: 1em; background: 
 <h3>fakechat</h3>
 <pre id=log></pre>
 <form id=form>
+  <div id=status role=status>Connecting…</div>
   <textarea id=text rows=2 autocomplete=off autofocus></textarea>
   <div id=row>
     <button type=button onclick="file.click()">attach</button><input type=file id=file>
     <span id=chip></span>
-    <button type=submit>send</button>
+    <button type=submit disabled>send</button>
   </div>
 </form>
 
@@ -253,6 +259,13 @@ const chip = document.getElementById('chip')
 const msgs = Object.create(null)
 
 const ws = new WebSocket('ws://' + location.host + '/ws')
+const statusText = document.getElementById('status')
+const send = form.querySelector('button[type=submit]')
+ws.onopen = () => { send.disabled = false; statusText.textContent = '' }
+ws.onclose = ws.onerror = () => {
+  send.disabled = true
+  statusText.textContent = 'Disconnected. Copy your draft before reloading.'
+}
 ws.onmessage = e => {
   const m = JSON.parse(e.data)
   if (m.type === 'msg') add(m)
@@ -260,19 +273,33 @@ ws.onmessage = e => {
 }
 
 let uid = 0
-form.onsubmit = e => {
+form.onsubmit = async e => {
   e.preventDefault()
+  if (send.disabled || ws.readyState !== WebSocket.OPEN) return
   const text = input.value.trim()
   const file = fileIn.files[0]
-  if (!text && !file) return
-  input.value = ''; fileIn.value = ''; chip.textContent = ''
+  if (!text || text.length > 16000) {
+    statusText.textContent = 'Enter 1–16,000 characters. Attachments require a caption.'
+    return
+  }
   const id = 'u' + Date.now() + '-' + (++uid)
-  add({ id, from: 'user', text, file: file ? { url: URL.createObjectURL(file), name: file.name } : undefined })
-  if (file) {
-    const fd = new FormData(); fd.set('id', id); fd.set('text', text); fd.set('file', file)
-    fetch('/upload', { method: 'POST', body: fd })
-  } else {
-    ws.send(JSON.stringify({ id, text }))
+  send.disabled = input.readOnly = fileIn.disabled = true
+  statusText.textContent = ''
+  try {
+    if (file) {
+      const fd = new FormData(); fd.set('id', id); fd.set('text', text); fd.set('file', file)
+      const res = await fetch('/upload', { method: 'POST', body: fd })
+      if (!res.ok) throw Error('upload')
+    } else {
+      ws.send(JSON.stringify({ id, text }))
+    }
+    add({ id, from: 'user', text, file: file ? { url: URL.createObjectURL(file), name: file.name } : undefined })
+    input.value = ''; fileIn.value = ''; chip.textContent = ''
+  } catch {
+    statusText.textContent = 'Could not send. Check the connection and attachment size.'
+  } finally {
+    input.readOnly = fileIn.disabled = false
+    send.disabled = ws.readyState !== WebSocket.OPEN
   }
 }
 

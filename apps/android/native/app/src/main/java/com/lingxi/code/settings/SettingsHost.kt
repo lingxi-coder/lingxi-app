@@ -101,6 +101,7 @@ fun SettingsHost(
     origin: AppTab? = null,
     onOriginBack: (AppTab) -> Unit = {},
     onDepthChanged: (Int) -> Unit = {},
+    onConnectSheetChanged: (Boolean) -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
     onReconnectEngine: () -> Boolean = { false },
     onOpenTerminal: (LinuxRuntimeTerminalLaunchRequest) -> Unit = {},
@@ -276,6 +277,7 @@ fun SettingsHost(
                     page(SettingsRoutes.FUSION) { Text(stringResource(R.string.settings_parity_fusion_unavailable)) }
                 }
                 page(SettingsRoutes.GENERAL) { GeneralSettingsPage(onNavigate = { navController.navigate(it) }, onReplayOnboarding = onReplayOnboarding) }
+                page(SettingsRoutes.CONNECT) { ConnectPage(onSheetChanged = onConnectSheetChanged) }
                 page(SettingsRoutes.ACCOUNT, modifier = Modifier.imePadding()) {
                     NativeAccountPage(state, onCredentials = { navController.navigate(SettingsRoutes.PROVIDER_ACCOUNTS) })
                 }

@@ -257,6 +257,8 @@ android {
         getByName("test").resources.srcDir(rootProject.file("../../../packages/bridge-client/fixtures"))
         getByName("androidTest").assets.srcDir("build/generated/localAppTestAssets")
         getByName("main").assets.srcDir(rootProject.file("../../../resources/extensions"))
+        getByName("main").assets.srcDir(rootProject.file("../../../resources/connect"))
+        getByName("test").resources.srcDir(rootProject.file("../../../resources/connect"))
         getByName("test").resources.srcDir(rootProject.file("../../../resources/extensions"))
         getByName("main").res.srcDir(rootProject.file("../../../resources/extension-artwork"))
         getByName("main").assets.srcDir(rootProject.file("../../../resources/mermaid"))

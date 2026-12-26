@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { ImChannels } from '../src/main/imChannels';
 import type { ImCommand, ImStatus } from '../src/shared/imChannels';
@@ -47,10 +48,11 @@ async function fixture(fakeWorker = false) {
    })
  `,
     );
+  let owner = 'mock';
   const service = new ImChannels({
     root,
     entry,
-    account: () => 'mock',
+    account: () => owner,
     bun: 'bun',
     cli: join(root, 'never-call'),
     vault: { isEncryptionAvailable: () => false, encryptString: unavailable, decryptString: unavailable },
@@ -90,6 +92,8 @@ async function fixture(fakeWorker = false) {
     wait,
     opened,
     release,
+    configPath: join(root, createHash('sha256').update(owner).digest('hex'), 'fakechat.json'),
+    switchAccount: () => { owner = 'another-owner'; service.accountChanged(); },
     drop: async (replace = false) => {
       const work = root;
       writeFileSync(join(work, 'close-listener'), '');
@@ -107,6 +111,34 @@ async function fixture(fakeWorker = false) {
     },
   };
 }
+
+test('a running channel is still visible and stoppable after its file is damaged', async t => {
+  const f = await fixture(true);
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.wait('running');
+  writeFileSync(f.configPath, '{');
+  assert.equal((await f.list()).status, 'running');
+  await f.act('stop');
+  assert.equal((await f.list()).configError, 'damaged');
+});
+
+test('account changes invalidate pending commands and hide previous workers immediately', async t => {
+  const f = await fixture(true);
+  t.after(f.cleanup);
+  await f.release();
+  await f.act('start');
+  await f.wait('running');
+  const listing = assert.rejects(f.list(), /stale account/);
+  const stopping = assert.rejects(f.act('stop'), /stale account/);
+  f.switchAccount();
+  const row = await f.list();
+  assert.equal(row.status, 'stopped');
+  assert.equal(row.revision, '');
+  assert.deepEqual(row.sessions, []);
+  await Promise.all([listing, stopping]);
+});
 
 test('a worker still reporting running after its listener closes cannot advertise or open the page', async (t) => {
   const f = await fixture(true);

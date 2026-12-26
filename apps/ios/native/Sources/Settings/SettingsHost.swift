@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: - Settings page identity (the prototype's `stack` of `{id, ...}`)
 enum SettingsPage: Hashable {
-    case main, account
+    case main, account, connect
     case group(SettingsGroup)
     case general, customProviders, fusion, permissions, toolsAgent, hooks, plugins, diagnostics, about, archivedChats, projectsTrust
     case providerList(ProviderKindBox)
@@ -29,7 +29,7 @@ extension SettingsPage {
     /// ScrollView-and-padding wrapper would collapse them to zero height.
     var ownsScrolling: Bool {
         switch self {
-        case .main, .account, .voice, .group: true
+        case .main, .account, .voice, .connect, .group: true
         case .providerList(let box), .providerEdit(let box, _): box.kind == .llm
         default: false
         }
@@ -415,6 +415,7 @@ struct SettingsHost: View {
             }
             return store.providers(b.kind).first(where: { $0.id == id })?.name ?? String(localized: "settings_title_edit")
         case .voice: return String(localized: "settings_group_voice")
+        case .connect: return String(localized: "settings_group_connect")
         case .linuxRuntime: return String(localized: "settings_linux_runtime")
         case .browser: return String(localized: "settings_browser_title")
         case .knowledge: return String(localized: "settings_knowledge")

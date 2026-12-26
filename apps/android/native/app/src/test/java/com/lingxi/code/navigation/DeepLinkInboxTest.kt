@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeepLinkInboxTest {
+    @Test fun `a settings link stays queued while a Connect sheet is open`() {
+        val inbox = DeepLinkInbox(SavedStateHandle())
+        val link = "lingxi://settings/im-channels"
+        assertTrue(inbox.enqueue(link))
+        val ready = DeepLinkReadiness(true, true, true, false, false)
+        assertNull(inbox.next(ready.copy(blockingSurfaceOpen = true)))
+        assertEquals(link, inbox.next(ready))
+    }
+
     @Test fun `Bot handoff opens without a model or local engine but retains foreground and editing gates`() {
         val inbox = DeepLinkInbox(SavedStateHandle())
         val raw = "lingxi://market/bot/travel-helper?versionId=release1"

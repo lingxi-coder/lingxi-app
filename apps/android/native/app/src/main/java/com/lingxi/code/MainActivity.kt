@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
             val account by viewModel<AccountViewModel>().state.collectAsStateWithLifecycle()
             val canonicalLinks by linkInbox.links.collectAsState()
             val activityLifecycle by lifecycle.currentStateFlow.collectAsState()
-            val requestedConversationLaunch by pendingConversationLaunch.collectAsState()
+            val pendingLaunch by pendingConversationLaunch.collectAsState()
             val scope = rememberCoroutineScope()
             val prefs by store.prefs.collectAsState(initial = AppearancePrefs())
             val darkTheme = when (prefs.themeMode) {
@@ -295,6 +295,7 @@ class MainActivity : ComponentActivity() {
             // other. Links and shortcuts drive it; the terminal, onboarding and the import preview
             // stay overlays above it.
             val tabState = rememberTabShellState()
+            val requestedConversationLaunch = pendingLaunch.takeUnless { tabState.connectSheetOpen }
             var inboxOpen by rememberSaveable { mutableStateOf(true) }
             var workspaceRequest by rememberSaveable { mutableIntStateOf(0) }
             var conversationOrigin by rememberSaveable { mutableStateOf<String?>(null) }
@@ -363,7 +364,8 @@ class MainActivity : ComponentActivity() {
             val desktopProjectStore: com.lingxi.code.project.ProjectStore = viewModel(key = "projects", factory = com.lingxi.code.project.ProjectStore.factory(applicationContext))
             var activeConversationBusy by remember { mutableStateOf(false) }
             var activeConversationSource by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
-            LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid) {
+            LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid, tabState.connectSheetOpen) {
+                if (tabState.connectSheetOpen) return@LaunchedEffect
                 val launch = requestedInboxLaunch ?: return@LaunchedEffect
                 if (!prefs.setupDone) return@LaunchedEffect
                 if (inboxAccount.uid == null && com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null)
@@ -460,14 +462,14 @@ class MainActivity : ComponentActivity() {
             var botMarketHandoffRaw by rememberSaveable { mutableStateOf<String?>(null) }
             val botMarketHandoff = com.lingxi.code.navigation.DeepLink.parse(botMarketHandoffRaw)
             val pendingImport = com.lingxi.code.navigation.DeepLink.parse(pendingImportRaw)
-            LaunchedEffect(canonicalLinks, terminalOpen, requestedFeatureLink, pendingImport, botMarketHandoffRaw, prefs.setupDone, activeConversationSource, activeConversationBusy, activityLifecycle, deepLinkBlocked) {
+            LaunchedEffect(canonicalLinks, terminalOpen, requestedFeatureLink, pendingImport, botMarketHandoffRaw, prefs.setupDone, activeConversationSource, activeConversationBusy, activityLifecycle, deepLinkBlocked, tabState.connectSheetOpen) {
                 val raw = linkInbox.next(com.lingxi.code.navigation.DeepLinkReadiness(
                     foreground = activityLifecycle.isAtLeast(Lifecycle.State.RESUMED),
                     onboardingComplete = prefs.setupDone,
                     sourceBound = activeConversationSource != null,
                     engineBusy = activeConversationBusy,
                     // Settings is a tab now, not a blocking surface (an unsaved edit is still guarded by its own page).
-                    blockingSurfaceOpen = terminalOpen || requestedFeatureLink != null || pendingImport != null || botMarketHandoff != null || deepLinkBlocked,
+                    blockingSurfaceOpen = tabState.connectSheetOpen || terminalOpen || requestedFeatureLink != null || pendingImport != null || botMarketHandoff != null || deepLinkBlocked,
                 ))
                 val link = com.lingxi.code.navigation.DeepLink.parse(raw)
                 if (link != null) {
@@ -520,8 +522,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         parts.first() == "settings" -> {
-                            val pages = mapOf("general" to SettingsRoutes.GENERAL, "account" to SettingsRoutes.ACCOUNT, "appearance" to SettingsRoutes.APPEARANCE, "notifications" to SettingsRoutes.NOTIFICATIONS, "voice" to SettingsRoutes.VOICE, "custom-providers" to SettingsRoutes.CUSTOM_PROVIDERS, "fusion" to SettingsRoutes.FUSION, "permissions" to SettingsRoutes.ENGINE_PERMISSIONS, "tools-agent" to SettingsRoutes.TOOLS_AGENT, "skills" to SettingsRoutes.ENGINE_SKILLS, "mcp" to SettingsRoutes.ENGINE_MCP, "hooks" to SettingsRoutes.HOOKS, "plugins" to SettingsRoutes.PLUGINS, "diagnostics" to SettingsRoutes.DIAGNOSTICS, "about" to SettingsRoutes.ABOUT, "projects" to SettingsRoutes.PROJECTS, "archived-chats" to SettingsRoutes.ARCHIVED, "language" to SettingsRoutes.LANGUAGE, "input" to SettingsRoutes.INPUT, "privacy" to SettingsRoutes.PRIVACY, "permission-mode" to SettingsRoutes.PERMISSION_MODE, "open-source" to SettingsRoutes.OPEN_SOURCE, "linux-runtime" to SettingsRoutes.LINUX_RUNTIME, "typescript-lsp" to SettingsRoutes.TYPESCRIPT_LSP, "computer-use" to SettingsRoutes.COMPUTER_USE, "dream" to SettingsRoutes.DREAM, "provider-credentials" to SettingsRoutes.PROVIDER_ACCOUNTS)
-                            pages[id]?.takeIf { it != SettingsRoutes.FUSION || BuildConfig.FUSION_AVAILABLE }
+                            SettingsRoutes.fromDeepLink(id)?.takeIf { it != SettingsRoutes.FUSION || BuildConfig.FUSION_AVAILABLE }
                                 ?.let { tabState.openSettings(it) } ?: run { handled = false }
                         }
                         parts.first() == "provider" -> tabState.openSettings(SettingsRoutes.providerEdit(ProviderKind.Llm.name, android.net.Uri.encode(id)))

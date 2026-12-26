@@ -46,6 +46,7 @@ internal fun SettingsTab(
         modifier = modifier,
         store = store,
         jump = state.settingsJump,
+        onConnectSheetChanged = { state.connectSheetOpen = it },
         onJumpHandled = state::onSettingsJumpHandled,
         origin = state.settingsNav.origin,
         onOriginBack = { state.closeSettings() },

@@ -686,7 +686,16 @@ fn cli_tool_permission_rules(
                             .chars()
                             .all(|c| c.is_ascii_alphanumeric() || "_-.*".contains(c))
                 });
-                if !read && !mcp && parsed.tool_name != "Agent" && name != "SendMessage" {
+                // A denied shell cannot replace dedicated search. Never turn
+                // search opt-in or a command pattern into a whole-tool grant.
+                let denied_search = behavior == PermissionBehavior::Deny
+                    && matches!(name, "Bash" | "Glob" | "Grep");
+                if !read
+                    && !mcp
+                    && !denied_search
+                    && parsed.tool_name != "Agent"
+                    && name != "SendMessage"
+                {
                     continue;
                 }
                 rules.push(PermissionRule {
@@ -698,6 +707,20 @@ fn cli_tool_permission_rules(
         }
     }
     rules
+}
+
+#[test]
+fn search_cli_rules_only_forward_explicit_whole_tool_denials() {
+    let rules = cli_tool_permission_rules(
+        Some(&["Bash,Glob,Grep".into()]),
+        Some(&["Bash(echo a,Glob,b),Bash,Grep,Glob".into()]),
+    );
+    assert_eq!(rules.len(), 3);
+    for (rule, name) in rules.iter().zip(["Bash", "Grep", "Glob"]) {
+        assert_eq!(rule.value.tool_name, name);
+        assert!(rule.value.rule_content.is_none());
+        assert_eq!(rule.behavior, permission::PermissionBehavior::Deny);
+    }
 }
 
 #[test]

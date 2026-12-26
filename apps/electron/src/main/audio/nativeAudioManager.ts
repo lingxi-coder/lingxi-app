@@ -666,6 +666,10 @@ export class NativeAudioManager {
     const hosted = { controller, owner: request.owner, request, done, finish: () => finishHosted(), captureExactClose: false, onExactClose, uiParent };
     this.hostedOperations.set(key, hosted);
     controller.signal.addEventListener('abort', () => this.uncertainAudioRequests.set(key, request), { once: true });
+    const startedAt = performance.now();
+    let stage: 'admission' | 'capture' | 'transcribe' | 'synthesize' | 'play' = 'admission';
+    let accountPrefix: string | undefined;
+    const onAccountPrefix = (prefix: string) => { accountPrefix = prefix; };
     const frozen = structuredClone(configuration);
     // UI operations use a window owner for device cleanup. Their provider
     // session is captured separately at admission, before navigation can
@@ -696,11 +700,11 @@ export class NativeAudioManager {
         // Account loading can wait on a credential prompt. Bound the check
         // separately from recording and never open the mic on a late result.
         const deadline = new AbortController();
-        const checkTimer = ui?.listen?.agentFlow ? setTimeout(() => deadline.abort(), AUDIO_ACCOUNT_CHECK_MS) : undefined;
+        const checkTimer = setTimeout(() => deadline.abort(), AUDIO_ACCOUNT_CHECK_MS);
         const signal = AbortSignal.any([controller.signal, deadline.signal]);
         let probe;
         try {
-          probe = await this.opts.providerAudio.probeOperation('recognition', frozen, session, signal);
+          probe = await this.opts.providerAudio.probeOperation('recognition', frozen, session, signal, revision);
         } catch (cause) {
           const issue = audioAccountIssue(cause instanceof Error ? cause.message : undefined);
           if (controller.signal.aborted) return failedAudio('cancelled', 'audio operation cancelled');
@@ -717,6 +721,7 @@ export class NativeAudioManager {
       }
       if (shouldContinue && !shouldContinue()) return failedAudio('unavailable', 'previous audio cleanup for this owner remains unconfirmed');
       if (operation.type === 'capture' || operation.type === 'listen') {
+        stage = 'capture';
         const started = await device({ type: 'start_recording', sample_rate_hz: operation.type === 'capture' ? operation.sample_rate_hz : 16_000, format: operation.type === 'capture' ? operation.format : 'wav' });
         if (started.type !== 'recording_started') {
           if (operation.type === 'capture' && controller.signal.aborted && started.type === 'failed_without_resource') hosted.captureExactClose = true;
@@ -762,18 +767,36 @@ export class NativeAudioManager {
         if (noSpeech) return failedAudio('no_speech', 'no speech was detected within the listening time limit');
         if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
         if (controller.signal.aborted) return failedAudio('cancelled', 'the audio operation was cancelled');
-        return await this.opts.providerAudio.execute('recognition', frozen, { onDispatch, audioBase64: recording.audio_base64, mimeType: recording.mime_type, language: operation.language, onResolvedRoute: resolvedRoute('recognition'), onUsage: reportedUsage('recognition'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
+        stage = 'transcribe';
+        return await this.opts.providerAudio.execute('recognition', frozen, { onAccountPrefix, onDispatch, audioBase64: recording.audio_base64, mimeType: recording.mime_type, language: operation.language, onResolvedRoute: resolvedRoute('recognition'), onUsage: reportedUsage('recognition'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       }
       if (operation.type !== 'synthesize' && operation.type !== 'speak') return failedAudio('unsupported', 'Unsupported provider audio operation');
       if (!this.opts.providerAudio) return failedAudio('unavailable', 'Provider audio host is unavailable');
-      const synthesized = await this.opts.providerAudio.execute('speech', frozen, { onDispatch, text: operation.text, language: operation.language, rate: operation.rate, voice: operation.voice, onResolvedRoute: resolvedRoute('speech'), onUsage: reportedUsage('speech'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
+      stage = 'synthesize';
+      const synthesized = await this.opts.providerAudio.execute('speech', frozen, { onAccountPrefix, onDispatch, text: operation.text, language: operation.language, rate: operation.rate, voice: operation.voice, onResolvedRoute: resolvedRoute('speech'), onUsage: reportedUsage('speech'), maxPayloadBytes: request.max_payload_bytes, timeoutMs: request.timeout_budget_ms }, session, controller.signal);
       if (operation.type === 'synthesize' || synthesized.type !== 'synthesized') return synthesized;
       if (uiParent && !controller.signal.aborted) uiParent.providerPending = false;
+      stage = 'play';
       return await device({ type: 'play', pcm_base64: synthesized.pcm_base64, sample_rate_hz: synthesized.sample_rate_hz });
     };
     try {
       const result = await execute();
+      // Only record bounded protocol fields. Provider bodies, prompts,
+      // transcripts, full account identifiers and audio never enter diagnostics.
+      if (uiParent) {
+        const failure = result.type === 'failed' || result.type === 'failed_without_resource' ? result.error : undefined;
+        const status = failure && /^audio provider returned HTTP ([1-5]\d{2})$/.exec(failure.message)?.[1];
+        this.opts.diagnostics.add(failure ? 'warn' : 'info', 'host', JSON.stringify({
+          event: 'hosted_audio', stage, ...(accountPrefix ? { accountPrefix } : {}),
+          outcome: timedOut ? 'timeout' : failure?.kind ?? result.type,
+          durationMs: Math.round(performance.now() - startedAt), ...(status ? { httpStatus: Number(status) } : {}),
+        }));
+      }
       if (controller.signal.aborted || (result.type === 'failed' && result.error.kind === 'cancelled')) {
+        if (request.operation.type === 'speak' && uiParent && !uiParent.providerPending
+          && ![...uiParent.identities].some(child => child !== key && this.hasOutstandingAudioIdentity(child))) {
+          return failedAudio(timedOut ? 'timeout' : 'cancelled', timedOut ? 'audio playback timed out' : 'audio playback was interrupted');
+        }
         this.uncertainAudioRequests.set(key, request);
         return failedAudio('unavailable', 'hosted audio cancellation was requested; cleanup remains unconfirmed');
       }
@@ -1451,6 +1474,7 @@ export class NativeAudioManager {
     if (remainingBudget() === 0) return timeoutResult();
 
     const key = identityKey;
+    const uiPlayback = !!ui && (request.operation.type === 'speak' || request.operation.type === 'play');
     let resolveCancellation!: () => void;
     let inFlight!: InFlightAudioRequest;
     let closeReceiptVerified = false;
@@ -1637,7 +1661,8 @@ export class NativeAudioManager {
           && (response.result.type === 'recording' || response.result.type === 'status') && !closeReceiptVerified) {
           return failedAudio('unavailable', 'the audio capture stop remains unconfirmed');
         }
-        if (response.result.type === 'failed' && response.result.error.kind === 'cancelled') return unconfirmedCancellation();
+        if (response.result.type === 'failed' && response.result.error.kind === 'cancelled'
+          && !uiPlayback && !(ui && request.operation.type === 'listen')) return unconfirmedCancellation();
         if (response.result.type === 'failed' && response.result.error.kind === 'timeout') {
           inFlight.timedOut = true;
           cancelAdmittedOperationForTimeout('native engine timeout cancellation');
@@ -1687,10 +1712,11 @@ export class NativeAudioManager {
       if (result.type === 'failed' && inFlight.helperId && !inFlight.closeVerified
         && ['start_recording', 'stop_recording', 'listen', 'play', 'speak', 'synthesize', 'end_owner'].includes(request.operation.type)) {
         this.uncertainAudioRequests.set(key, request);
-        if (!inFlight.cancelled && !inFlight.timedOut && request.operation.type === 'listen' && result.error.kind === 'no_speech') {
-          // A silent listen still opened the microphone. Do not offer Retry
-          // until the exact captured operation and its callbacks have closed.
-          try { await this.submitNativeClose(key, 'native listen cleanup'); }
+        if (!inFlight.cancelled && !inFlight.timedOut && (uiPlayback
+          || (request.operation.type === 'listen' && (result.error.kind === 'no_speech' || result.error.kind === 'cancelled')))) {
+          // A helper-side interruption can precede the host's cancel. Keep
+          // the same owner fenced until its exact close receipt arrives.
+          try { await this.submitNativeClose(key, 'native audio cleanup'); }
           catch { return failedAudio('unavailable', 'previous audio cleanup for this owner remains unconfirmed'); }
         } else if (!inFlight.cancelled && (request.operation.type === 'start_recording' || request.operation.type === 'stop_recording' || request.operation.type === 'play')) {
           void this.submitNativeClose(key, 'native failed audio cleanup').catch(() => undefined);
@@ -2640,7 +2666,7 @@ export class NativeAudioManager {
         lineBytes += part.length;
         if (lineBytes > MAX_BRIDGE_FRAME_BYTES) {
           parts.length = 0;
-          this.failHelper(child, 'native audio helper response exceeded the JSONL size limit');
+          this.failHelper(child, 'native audio helper stdout frame exceeded the JSONL size limit');
           return;
         }
         if (part.length) parts.push(part);

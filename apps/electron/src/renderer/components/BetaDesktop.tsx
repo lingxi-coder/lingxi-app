@@ -1979,7 +1979,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const botAudio = audio?.botVoice;
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const audioSnapshot = bridge.audioSnapshot ?? defaultNativeAudioSnapshot();
-  const voice = composerVoice(voicePrefs, audioSnapshot, bridge.bootstrap?.providerAccountSnapshot, activeSessionId);
+  const lastAudioOperation = useRef<FlowOperation['kind']>('recognition');
+  const voice = composerVoice(voicePrefs, audioSnapshot, bridge.bootstrap?.providerAccountSnapshot, activeSessionId, lastAudioOperation.current);
   const { dictation, conversation: conversationAudioGate, selectionKeys, inputBlock, flowBlock } = voice;
   const { checked: gateSnapshot, gate: inputAudioGate } = dictation;
   const dictationKey = JSON.stringify([activeSessionId, bridge.bootstrap?.settings.voiceRevision, dictation.selectionKey]);
@@ -2577,6 +2578,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   }, [audio, bridge.audioCancel]);
 
   const startStandardListening = async () => {
+    lastAudioOperation.current = 'recognition';
     if (!canDictate) {
       showBlockedAudio(inputAudioGate);
       return;
@@ -2721,6 +2723,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     flowOwnerMode.current = realtime ? 'realtime' : 'standard';
     flowDuplex.current = !recording && realtime && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible';
     standardFlow.current = realtime ? null : lease;
+    lastAudioOperation.current = 'recognition';
     realtimeSelection.current = realtime && !recording ? voicePrefsRef.current.selectionKeys.realtime : undefined;
     setRecordedTurn(!!recording);
     setFlowMode(true);
@@ -2797,6 +2800,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
           const kind = operation.type === 'listen' ? 'recognition' : 'speech';
           const run: FlowOperation = { kind, selectionKey: voicePrefsRef.current.selectionKeys[kind] };
           lease.operation = run;
+          lastAudioOperation.current = kind;
           const flowStreamID = observe ? crypto.randomUUID() : undefined;
           let receivedInput = false;
           const off = operation.type === 'listen' ? audio.onEvent((event) => {
@@ -2884,9 +2888,11 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const overlayQuota = !recordedTurn && conversationAudioGate.quotaOperation;
   const overlayState = isRealtime
     ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState;
+  const failedQuota = overlayState.phase === 'failed' && !audioGuidance?.gateKey && audioGuidance?.quotaOperation;
+  const quotaDetail = overlayQuota || failedQuota;
   const flowView = flowMode && activeSessionId === flowOwnerSessionId.current && (!selectionChanged || overlayQuota)
     ? JSON.stringify(voiceOverlayView({
-      state: overlayQuota ? { phase: 'failed', generation: overlayState.generation, detail: voice.quotaDetail(overlayQuota) }
+      state: quotaDetail ? { phase: 'failed', generation: overlayState.generation, detail: voice.quotaDetail(quotaDetail) }
         : overlayState,
       duplex: flowDuplex.current,
       realtimeTurnBased: isRealtime,

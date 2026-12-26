@@ -1202,3 +1202,11 @@ test('a closed tool does not parse its JSON detail', () => {
     assert.ok(calls > 0);
   } finally { JSON.parse = parse; }
 });
+
+test('oversized history is explained once with no retry or reopen loop', () => {
+  const html = render(React.createElement(Stage, { liveItems: [READ], sessionKey: 'session',
+    history: { before: { uuid: 'cursor' }, loading: false, error: 'tooLarge', tooLarge: true },
+    onReopenHistory: async () => {}, onLoadMoreHistory: async () => {} }));
+  assert.match(html, /too large to load/);
+  assert.doesNotMatch(html, /Retry loading|Reopen chat/);
+});

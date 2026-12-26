@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { VoicePreviewRequests, watchVoiceQuotaDeadlines } from '../src/renderer/audio/voiceQuotaRefresh';
 import { dictationGate } from '../src/renderer/audio/audioFeatureGate';
+import type { ProviderAccountHealth } from '../src/shared/providerAccounts';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { voiceAccountName, voiceAccountOptions, voiceQuotaDeadlines, withKnownVoiceQuota } from '../src/renderer/audio/voiceAccounts';
 import { audioConfigurationDefaults, normalizeAudioConfiguration } from '../src/shared/generatedAudioConfiguration';
@@ -203,7 +204,7 @@ test('Flow binds each operation separately and revokes stale success and failure
   const voice = audioConfigurationDefaults();
   voice.recognition.source = 'provider';
   voice.speech.source = 'provider';
-  const directory = { storeScope: 's', configRevision: 1, health: [] as any[],
+  const directory = { storeScope: 's', configRevision: 1, health: [] as ProviderAccountHealth[],
     accounts: ['A', 'B'].map(accountId => ({
       accountId, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key' as const,
       displayName: 'Studio ' + accountId, userPriority: 0, configRevision: 1, identityGeneration: 1, enabled: true,
@@ -226,6 +227,11 @@ test('Flow binds each operation separately and revokes stale success and failure
   assert.equal(current('A').conversation.quotaOperation, undefined);
   assert.equal(current('B').conversation.quotaOperation, 'speech');
   assert.match(current('B').quotaDetail('speech'), /Studio B/);
+  const shared = composerVoice(voice, { ...defaultNativeAudioSnapshot(), providerIssues: {
+    recognition: 'quota_exhausted', speech: 'quota_exhausted',
+  } }, directory, 'chat', 'speech');
+  assert.equal(shared.conversation.quotaOperation, 'speech');
+  assert.equal(shared.dictation.gate.quotaOperation, 'recognition');
   directory.accounts[0]!.identityGeneration++;
   assert.equal(current('B').matches(recording), false);
   voice.speech.source = 'automatic';

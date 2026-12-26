@@ -47,6 +47,7 @@ function run() {
   for (const [files, concurrency] of [[groups.parallel, workers], [groups.serial, 1]]) {
     if (!files.length) continue;
     const result = spawnSync(process.execPath, [
+      '--no-experimental-webstorage',
       '--import', '../../packages/bridge-client/node_modules/tsx/dist/loader.mjs',
       '--import', './test/register-css-test-loader.mjs',
       '--test', '--test-reporter=tap', '--test-concurrency=' + concurrency,

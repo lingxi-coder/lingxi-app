@@ -1,7 +1,7 @@
 import type { AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration';
 import type { NativeAudioSnapshot } from '../../shared/nativeAudio';
 import type { ProviderAccountSnapshot } from '../../shared/providerAccounts';
-import { audioConversationGate, dictationGate, quotaGuidance, type AudioSetupGuidance } from './audioFeatureGate';
+import { audioConversationGate, audioFeatureGate, dictationGate, quotaGuidance, type AudioSetupGuidance } from './audioFeatureGate';
 import { voiceAccountName, voiceSelection } from './voiceAccounts';
 import { tr } from '../i18n/locale';
 
@@ -14,10 +14,16 @@ export type ComposerGuidance = AudioSetupGuidance & {
 
 /** Resolve a single snapshot for admission, active operations and the two UI surfaces. */
 export function composerVoice(voice: AudioConfigurationV4, snapshot: NativeAudioSnapshot,
-  directory: ProviderAccountSnapshot | undefined, sessionId: string | null) {
+  directory: ProviderAccountSnapshot | undefined, sessionId: string | null, lastOperation?: FlowOperation['kind']) {
   const dictation = dictationGate(voice, snapshot, directory);
   const { checked } = dictation;
-  const conversation = audioConversationGate(voice, checked);
+  let conversation = audioConversationGate(voice, checked);
+  // A shared account can exhaust both routes at once. Attribute the alert
+  // to the operation in progress and retain that label through teardown.
+  if (lastOperation === 'speech' && conversation.quotaOperation === 'recognition' && checked.providerIssues?.speech === 'quota_exhausted') {
+    const output = audioFeatureGate(voice, checked, 'speak');
+    if (output.quotaOperation) conversation = output;
+  }
   const speech = voiceSelection(voice.speech, checked, directory);
   const realtime = voiceSelection(voice.conversation, checked, directory);
   const selectionKeys = { recognition: dictation.selectionKey, speech: speech.key, realtime: realtime.key };

@@ -1933,3 +1933,43 @@ test('connection loss terminates only its realtime operation immediately and fen
     } finally { finish(); await ui.close(); await f.close(); }
   }
 });
+
+test('diagnostics export yields to another IPC, writes privately and propagates storage errors', async t => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  const output = join(tmpdir(), 'simulated-diagnostics.json');
+  let cancelled = true, finished = false, fail = false;
+  const gate = Promise.withResolvers<void>();
+  const host = ui.host as any;
+  host.showSaveDialog = async () => ({ canceled: cancelled, filePath: output });
+  const save = () => ui.handlers.get(CH_DIAGNOSTICS_EXPORT)!(ui.event);
+  const writer = t.mock.method(fsPromises, 'writeFile', async (file, body, options) => {
+    assert.equal(file, output);
+    assert.equal(JSON.parse(body).schemaVersion, 1);
+    assert.deepEqual(options, { encoding: 'utf8', mode: 0o600 });
+    if (fail) throw new Error('test disk full');
+    await gate.promise;
+    finished = true;
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await save(), null);
+    assert.equal(writer.mock.callCount(), 0);
+    cancelled = false;
+    const pending = save();
+    await tick();
+    assert.equal(writer.mock.callCount(), 1);
+    await ui.handlers.get(CH_MICROPHONE_ACCESS_GET)!(ui.event);
+    assert.equal(finished, false);
+    gate.resolve();
+    assert.equal(await pending, output);
+    assert.equal(finished, true);
+    fail = true;
+    await assert.rejects(save(), /test disk full/);
+  } finally {
+    gate.resolve();
+    writer.mock.restore();
+    syncBuiltinESMExports();
+    await ui.close();
+    await f.close();
+  }
+});

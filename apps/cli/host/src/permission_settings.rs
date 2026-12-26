@@ -56,12 +56,8 @@ pub(crate) async fn enforce_permission_mode_safety(
 /// gate is deferred — see [`permission::auto_gate`]).
 /// Is `auto` an available Shift+Tab cycle target for this launch?
 ///
-/// `I1(e)` in claude-code 2.1.270 (`src_178976794.js`) is
-/// `!!e.isAutoModeAvailable && aC()`, and `sKe`'s `plan` / `bypassPermissions`
-/// arms consult it before falling through to `default`. This is the `aC()`
-/// half, evaluated from the same inputs [`resolve_permission_mode`] feeds the
-/// boot downgrade; the circuit breaker is fresh at boot and the provider is
-/// `"firstParty"` at this CLI surface, exactly as there.
+/// Resolve availability with the same settings and model as the initial
+/// permission selection.
 pub(crate) fn auto_mode_cycle_available(argv: &Argv) -> bool {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     auto_mode_cycle_available_at(argv, &cwd)
@@ -158,7 +154,7 @@ fn should_surface_auto_mode_gate_notice(
 ) -> bool {
     argv.permission_mode
         .as_deref()
-        .is_some_and(|raw| permission::permission_mode_from_cli_string(raw) == permission::PermissionMode::Auto)
+        .and_then(permission::PermissionMode::from_chat_wire) == Some(permission::PermissionMode::Auto)
         || settings.auto_default_from_trusted
         // The selected agent's frontmatter mode is resolved later by the
         // composition root. Preserve the notice conservatively until that
@@ -347,7 +343,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let origin = root.path().join("origin");
         let resumed = root.path().join("resumed");
-        for (workspace, mode) in [(&origin, "acceptEdits"), (&resumed, "plan")] {
+        for (workspace, mode) in [(&origin, "acceptEdits"), (&resumed, "dontAsk")] {
             let settings_dir = workspace.join(branding::DOT_DIR);
             std::fs::create_dir_all(&settings_dir).unwrap();
             std::fs::write(
@@ -366,7 +362,7 @@ mod tests {
         );
         assert_eq!(
             resolve_permission_mode_at(&argv, &resumed).0,
-            permission::PermissionMode::Plan
+            permission::PermissionMode::DontAsk
         );
         let explicit = Argv {
             permission_mode: Some("default".into()),

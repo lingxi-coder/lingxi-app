@@ -12,6 +12,17 @@ use clap::Parser;
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 use std::path::PathBuf;
 
+pub(crate) fn permission_mode_parser() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new([
+        clap::builder::PossibleValue::new("acceptEdits"),
+        clap::builder::PossibleValue::new("auto"),
+        clap::builder::PossibleValue::new("bypassPermissions"),
+        clap::builder::PossibleValue::new("manual"),
+        clap::builder::PossibleValue::new("default").hide(true),
+        clap::builder::PossibleValue::new("dontAsk"),
+    ])
+}
+
 fn parse_prompt_source(value: &str) -> Result<Utf16JsonProjection, String> {
     Ok(value.into())
 }
@@ -776,15 +787,7 @@ pub struct Argv {
         // lowercase placeholder so the help line and the commander-style
         // invalid-value error read `--permission-mode <mode>` (not `<MODE>`).
         value_name = "mode",
-        value_parser = clap::builder::PossibleValuesParser::new([
-            clap::builder::PossibleValue::new("acceptEdits"),
-            clap::builder::PossibleValue::new("auto"),
-            clap::builder::PossibleValue::new("bypassPermissions"),
-            clap::builder::PossibleValue::new("manual"),
-            clap::builder::PossibleValue::new("default").hide(true),
-            clap::builder::PossibleValue::new("dontAsk"),
-            clap::builder::PossibleValue::new("plan"),
-        ])
+        value_parser = permission_mode_parser()
     )]
     pub permission_mode: Option<String>,
 

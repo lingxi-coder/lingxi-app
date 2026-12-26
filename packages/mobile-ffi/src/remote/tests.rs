@@ -1655,7 +1655,7 @@ async fn pairing_attach_prompt_and_commands_over_the_tunnel() {
         .await
         .unwrap();
     client
-        .set_permission_mode("s1".into(), RemotePermissionModeFfi::Plan)
+        .set_permission_mode("s1".into(), RemotePermissionModeFfi::Auto)
         .await
         .unwrap();
     client
@@ -1685,7 +1685,7 @@ async fn pairing_attach_prompt_and_commands_over_the_tunnel() {
     );
     assert_eq!(
         requests_of(&rig.host, "controls.set_permission_mode")[0]["mode"],
-        "plan"
+        "auto"
     );
     let models = client.list_models().await.unwrap();
     assert_eq!((models.models.len(), models.current.as_str()), (2, "a"));

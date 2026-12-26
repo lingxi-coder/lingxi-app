@@ -1262,8 +1262,6 @@
     <string name="settings_permission_mode_dont_ask_detail">확인 메시지를 표시하지 않고 명시적으로 허용되지 않은 작업은 거부합니다.</string>
     <string name="settings_permission_mode_effective_fmt">현재 적용 중인 모드: %1$s</string>
     <string name="settings_permission_mode_footer">자동 모드는 현재 모델과 정책에 따라 안전한 모드로 전환됩니다. auto-model은 유효한 모드가 아닙니다.</string>
-    <string name="settings_permission_mode_plan">계획 모드</string>
-    <string name="settings_permission_mode_plan_detail">분석과 읽기는 허용하고 변경 작업은 확인합니다.</string>
     <string name="settings_permission_mode_sub">도구 사용 시 확인이 필요한 조건 설정</string>
     <string name="settings_permission_mode_title">권한 모드</string>
     <string name="settings_platform_note_1">iOS 공개 API를 사용하며, 동작은 시스템이 표시하고 승인합니다.</string>

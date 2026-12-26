@@ -912,7 +912,7 @@ export interface PermissionRequest {
   auto_mode_prompt?: AutoModePromptDto;
 }
 
-export type AutoModePromptDto = 'workflow_bash' | 'exit_plan_mode';
+export type AutoModePromptDto = 'workflow_bash';
 
 /** Immutable owner scope for a parked permission request. */
 export interface PermissionOwnerDto {
@@ -932,7 +932,6 @@ export type PermissionResponseDto =
 export type PermissionModeId =
   | 'default'
   | 'acceptEdits'
-  | 'plan'
   | 'auto'
   | 'dontAsk'
   | 'bypassPermissions';

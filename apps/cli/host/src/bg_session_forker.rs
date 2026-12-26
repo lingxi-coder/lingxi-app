@@ -328,15 +328,9 @@ impl CliBgSessionForker {
             let mode = runtime.permission_mode().ok_or_else(|| {
                 BgForkError::Dispatch("foreground permission mode is unavailable".into())
             })?;
-            let mode = match mode.as_str() {
-                "default" | "manual" | "plan" | "acceptEdits" | "bypassPermissions" | "dontAsk"
-                | "auto" => permission::permission_mode_from_cli_string(&mode),
-                _ => {
-                    return Err(BgForkError::Dispatch(
-                        "foreground permission mode is not recognized".into(),
-                    ))
-                }
-            };
+            let mode = permission::PermissionMode::from_chat_wire(&mode).ok_or_else(|| {
+                BgForkError::Dispatch("foreground permission mode is not recognized".into())
+            })?;
             Ok((cwd.cwd(), mode))
         }));
     }
@@ -754,7 +748,7 @@ mod tests {
             let cwd = directory.path().to_path_buf();
             move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok((cwd.clone(), permission::PermissionMode::Plan))
+                Ok((cwd.clone(), permission::PermissionMode::AcceptEdits))
             }
         }));
         assert!(forker.launch_identity().is_ok());
@@ -787,10 +781,13 @@ mod tests {
             PathBuf::from("/tmp/config"),
             PathBuf::from("/tmp/runtime"),
             crate::background_launch::BackgroundLaunchOptions::default(),
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
         *forker.live_context.write().unwrap() = Some(Arc::new(|| {
-            Ok((PathBuf::from("/tmp"), permission::PermissionMode::Plan))
+            Ok((
+                PathBuf::from("/tmp"),
+                permission::PermissionMode::AcceptEdits,
+            ))
         }));
         let claim = forker.lifecycle.claim().unwrap();
         forker.lifecycle.close();
@@ -888,7 +885,7 @@ mod tests {
             let cwd = directory.path().to_path_buf();
             move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok((cwd.clone(), permission::PermissionMode::Plan))
+                Ok((cwd.clone(), permission::PermissionMode::AcceptEdits))
             }
         }));
         assert!(forker.launch_identity().is_ok());
@@ -947,10 +944,10 @@ mod tests {
                 mcp_config: Some(vec!["mcp.json".to_string()]),
                 ..crate::background_launch::BackgroundLaunchOptions::default()
             },
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
 
-        let context = forker.launch_context(permission::PermissionMode::Plan);
+        let context = forker.launch_context(permission::PermissionMode::AcceptEdits);
         let options = context.options.unwrap();
         assert_eq!(options.model.as_deref(), Some("captured-model"));
         assert_eq!(options.agent.as_deref(), Some("reviewer"));
@@ -964,7 +961,7 @@ mod tests {
         );
         assert_eq!(
             context.resolved_permission_mode,
-            Some(permission::PermissionMode::Plan)
+            Some(permission::PermissionMode::AcceptEdits)
         );
     }
 
@@ -1145,16 +1142,16 @@ mod tests {
             disallowed_tools: Some(vec!["Write".into()]),
             tools: Some(vec!["Read".into()]),
             add_dir: Some(vec![root.path().join("authorized")]),
-            permission_mode: Some("plan".into()),
+            permission_mode: Some("acceptEdits".into()),
             ..Default::default()
         };
         let forker = CliBgSessionForker::new(
             config_home.clone(),
             root.path().join("runtime"),
             options,
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
-        let before = forker.launch_context(permission::PermissionMode::Plan);
+        let before = forker.launch_context(permission::PermissionMode::AcceptEdits);
 
         // Exercise both transition directions. The epoch is carried even when
         // no foreground pending selection belongs to this independent copy.
@@ -1277,7 +1274,7 @@ mod tests {
                     &captured.messages,
                     &captured.entries,
                     false,
-                    permission::PermissionMode::Plan,
+                    permission::PermissionMode::AcceptEdits,
                     mode,
                     source,
                 )
@@ -1342,7 +1339,7 @@ mod tests {
             assert!(shutdown.complete, "{:?}", shutdown.errors);
         }
 
-        let after = forker.launch_context(permission::PermissionMode::Plan);
+        let after = forker.launch_context(permission::PermissionMode::AcceptEdits);
         assert_eq!(after.options, before.options);
         assert_eq!(
             after.resolved_permission_mode,

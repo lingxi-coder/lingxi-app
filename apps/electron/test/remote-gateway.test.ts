@@ -701,7 +701,7 @@ test('turn.cancel, controls and models.list reach the runtime; models are refere
   await f.call('turn.cancel', { session_id: SESSION_A, turn_id: 5 });
   assert.deepEqual(runtime.callsOf('cancelTurn'), [[5]]);
   await f.call('controls.set_model', { session_id: SESSION_A, model: 'model-two' });
-  await f.call('controls.set_permission_mode', { session_id: SESSION_A, mode: 'plan' });
+  await f.call('controls.set_permission_mode', { session_id: SESSION_A, mode: 'auto' });
   await f.call('controls.set_reasoning', { session_id: SESSION_A, selection: { type: 'effort', level: 'high' } });
   assert.deepEqual(runtime.callsOf('dispatchCommand').map(([command]) => (command as any).type), ['set_model', 'set_permission_mode', 'set_reasoning_selection']);
   assert.equal(await rpcCode(f.call('controls.set_model', { session_id: SESSION_A, model: '' })), 'invalid_params');

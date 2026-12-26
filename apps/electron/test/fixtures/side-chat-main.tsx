@@ -11,6 +11,7 @@ const connectionCallbacks = new Set<(envelope: any) => void>();
 const shownCallbacks = new Set<(snapshot: unknown) => void>();
 let foregroundActive = false;
 const records = new Map<string, string[]>();
+const planning = new Set<string>();
 const restoredId = new URLSearchParams(location.search).get('restored');
 if (restoredId) records.set(restoredId, [
   JSON.stringify({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: 'Recovered child prompt' }] } }),
@@ -122,7 +123,13 @@ const snapshot = {
           controls.controls.permission = { requested: input.mode, effective: input.mode, options: [] };
           inner(command.side_id, { type: 'permission_mode_changed', mode: input.mode });
         }
-        if (input.type === 'get_conversation_controls' || input.type === 'set_model') inner(command.side_id, controls);
+        if (input.type === 'set_plan_mode') {
+          if (input.enabled) planning.add(command.side_id);
+          else planning.delete(command.side_id);
+        }
+        if (['get_conversation_controls', 'set_model', 'set_plan_mode'].includes(input.type)) {
+          inner(command.side_id, { ...controls, controls: { ...controls.controls, plan_active: planning.has(command.side_id) } });
+        }
         if (input.type === 'refresh_listings') inner(command.side_id, { type: 'slash_command_catalog', commands: [{ name: 'review-doc', source: 'project', description: 'Review' }, { name: 'help', source: 'builtin', description: 'Help' }] });
         if (input.type === 'cancel') inner(command.side_id, { type: 'turn_ended', turn_id: 1, outcome: { type: 'completed' } });
         if (input.type === 'send_prompt') {

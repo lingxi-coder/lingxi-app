@@ -27,9 +27,9 @@ class PermissionModeSelectionTest {
             runCurrent()
             assertEquals("acceptEdits", store.state.value.permissionMode)
             assertNull(store.state.value.permissionModeError)
-            store.setEffectivePermissionMode("plan")
+            store.setEffectivePermissionMode("default")
             assertEquals("acceptEdits", store.state.value.permissionMode)
-            assertEquals("plan", store.state.value.effectivePermissionMode)
+            assertEquals("default", store.state.value.effectivePermissionMode)
         } finally {
             Dispatchers.resetMain()
         }
@@ -40,11 +40,11 @@ class PermissionModeSelectionTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {
             val store = SettingsStore()
-            store.setPermissionMode("plan") {}
+            store.setPermissionMode("default") {}
             runCurrent()
             store.setPermissionMode("bypassPermissions") { error("bypass is unavailable") }
             runCurrent()
-            assertEquals("plan", store.state.value.permissionMode)
+            assertEquals("default", store.state.value.permissionMode)
             assertEquals("bypass is unavailable", store.state.value.permissionModeError)
         } finally {
             Dispatchers.resetMain()
@@ -58,14 +58,14 @@ class PermissionModeSelectionTest {
             val store = SettingsStore()
             val first = CompletableDeferred<Unit>()
             val calls = mutableListOf<String>()
-            store.setPermissionMode("plan") { calls += it; first.await() }
+            store.setPermissionMode("default") { calls += it; first.await() }
             store.setPermissionMode("dontAsk") { calls += it; error("rejected") }
             runCurrent()
-            assertEquals(listOf("plan"), calls)
+            assertEquals(listOf("default"), calls)
             first.complete(Unit)
             runCurrent()
-            assertEquals(listOf("plan", "dontAsk"), calls)
-            assertEquals("plan", store.state.value.permissionMode)
+            assertEquals(listOf("default", "dontAsk"), calls)
+            assertEquals("default", store.state.value.permissionMode)
         } finally {
             Dispatchers.resetMain()
         }

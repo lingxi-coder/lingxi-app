@@ -1741,7 +1741,6 @@
   "desktop_interaction_requested_action": "请求的操作",
   "desktop_interaction_allow_matching": "允许匹配操作",
   "desktop_interaction_switch_auto": "是，并切换到自动模式",
-  "desktop_interaction_use_auto": "是，并使用自动模式",
   "desktop_interaction_answer_all": "请回答每个问题后再发送。",
   "desktop_interaction_single_question": "1 个问题",
   "desktop_interaction_question_count": "%1$d 个问题",

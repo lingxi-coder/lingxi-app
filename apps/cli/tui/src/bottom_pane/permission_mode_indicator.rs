@@ -1,11 +1,5 @@
-//! The permission-mode indicator rendered BELOW the composer — claude-code's
-//! bottom-of-input mode line (`⏵⏵ accept edits on (shift+tab to cycle)`).
-//!
-//! Claude-code keys a `{label, symbol, color}` config off the active permission
-//! mode (`tyl`/the mode-indicator array): `default` shows nothing (empty
-//! symbol), the other modes show a colored `symbol label` followed by a dim
-//! `(shift+tab to cycle)` hint. `default` mode renders no line at all, matching
-//! claude-code (where the row is empty in manual mode).
+//! The composer shows planning alongside the selected tool permission.
+//! The Shift+Tab hint applies only to the permission.
 
 use permission::PermissionMode;
 use ratatui::style::{Color, Style};
@@ -18,10 +12,7 @@ const INDENT_COLS: usize = 2;
 const CYCLE_HINT: &str = " (shift+tab to cycle)";
 
 /// Claude-code per-mode indicator config: `(symbol, label, accent color)`.
-/// Returns `None` for modes that render no indicator (`Default`/`DontAsk`/
-/// internal). Symbols: `⏵⏵` (U+23F5 ×2) for accept-edits/bypass/auto, `⏸`
-/// (U+23F8) for plan. The theme color is resolved to a ratatui `Color` here so
-/// callers never name the crate-private `StyleColor`.
+/// Default and internal modes do not need a permission badge.
 fn indicator_config(
     mode: PermissionMode,
     theme: &tui_core::theme::Theme,
@@ -29,8 +20,6 @@ fn indicator_config(
     let (symbol, label, color) = match mode {
         // `{label:"accept edits on",symbol:"⏵⏵",color:"autoAccept"}` → success (green).
         PermissionMode::AcceptEdits => ("\u{23F5}\u{23F5}", "accept edits on", theme.success),
-        // `{label:"plan mode on",symbol:"⏸",color:"planMode"}`.
-        PermissionMode::Plan => ("\u{23F8}", "plan mode on", theme.plan_mode),
         // Bypass renders in red (`error`) — claude-code's danger accent for the
         // `⏵⏵ bypass permissions on` line.
         PermissionMode::BypassPermissions => {
@@ -44,28 +33,43 @@ fn indicator_config(
     Some((symbol, label, crate::style_adapter::to_ratatui(color)))
 }
 
-/// Rows the indicator occupies at `mode`: 1 for a mode with a config, else 0
-/// (`Default` shows nothing, so the pane reclaims the row).
+/// Display the active workflow and tool permission together on one row.
 #[must_use]
-pub(crate) fn indicator_height(mode: PermissionMode, theme: &tui_core::theme::Theme) -> u16 {
-    u16::from(indicator_config(mode, theme).is_some())
+pub(crate) fn indicator_height(
+    mode: PermissionMode,
+    plan_mode: bool,
+    theme: &tui_core::theme::Theme,
+) -> u16 {
+    u16::from(plan_mode || indicator_config(mode, theme).is_some())
 }
 
-/// The indicator line for `mode`, or `None` when the mode renders nothing.
-/// Layout: `<indent><symbol> <label>` in the mode color, then `(shift+tab to
-/// cycle)` in dim — matching claude-code's colored-label + dim-hint split.
 #[must_use]
 pub(crate) fn indicator_line(
     mode: PermissionMode,
+    plan_mode: bool,
     theme: &tui_core::theme::Theme,
 ) -> Option<Line<'static>> {
-    let (symbol, label, accent) = indicator_config(mode, theme)?;
+    let permission = indicator_config(mode, theme);
+    if !plan_mode && permission.is_none() {
+        return None;
+    }
     let dim = crate::style_adapter::to_ratatui(theme.dim);
-    Some(Line::from(vec![
-        Span::raw(" ".repeat(INDENT_COLS)),
-        Span::styled(format!("{symbol} {label}"), Style::default().fg(accent)),
-        Span::styled(CYCLE_HINT, Style::default().fg(dim)),
-    ]))
+    let mut spans = vec![Span::raw(" ".repeat(INDENT_COLS))];
+    if plan_mode {
+        let accent = crate::style_adapter::to_ratatui(theme.plan_mode);
+        spans.push(Span::styled("⏸ plan mode on", Style::default().fg(accent)));
+    }
+    if let Some((symbol, label, accent)) = permission {
+        if plan_mode {
+            spans.push(Span::styled(" · ", Style::default().fg(dim)));
+        }
+        spans.push(Span::styled(
+            format!("{symbol} {label}"),
+            Style::default().fg(accent),
+        ));
+        spans.push(Span::styled(CYCLE_HINT, Style::default().fg(dim)));
+    }
+    Some(Line::from(spans))
 }
 
 #[cfg(test)]
@@ -79,37 +83,45 @@ mod tests {
     #[test]
     fn default_mode_renders_nothing() {
         let theme = tui_core::theme::Theme::dark();
-        assert!(indicator_line(PermissionMode::Default, &theme).is_none());
-        assert_eq!(indicator_height(PermissionMode::Default, &theme), 0);
+        assert!(indicator_line(PermissionMode::Default, false, &theme).is_none());
+        assert_eq!(indicator_height(PermissionMode::Default, false, &theme), 0);
+    }
+
+    #[test]
+    fn plan_is_visible_alongside_the_active_permission() {
+        let theme = tui_core::theme::Theme::dark();
+        assert_eq!(indicator_height(PermissionMode::Default, true, &theme), 1);
+        let line = indicator_line(PermissionMode::BypassPermissions, true, &theme).unwrap();
+        assert_eq!(
+            text_of(&line),
+            "  ⏸ plan mode on · ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        );
     }
 
     #[test]
     fn bypass_matches_claude_copy() {
         let theme = tui_core::theme::Theme::dark();
-        let line = indicator_line(PermissionMode::BypassPermissions, &theme).expect("indicator");
+        let line =
+            indicator_line(PermissionMode::BypassPermissions, false, &theme).expect("indicator");
         assert_eq!(
             text_of(&line),
             "  \u{23F5}\u{23F5} bypass permissions on (shift+tab to cycle)"
         );
         assert_eq!(
-            indicator_height(PermissionMode::BypassPermissions, &theme),
+            indicator_height(PermissionMode::BypassPermissions, false, &theme),
             1
         );
     }
 
     #[test]
-    fn accept_edits_plan_auto_labels_and_symbols() {
+    fn accept_edits_auto_labels_and_symbols() {
         let theme = tui_core::theme::Theme::dark();
         assert_eq!(
-            text_of(&indicator_line(PermissionMode::AcceptEdits, &theme).unwrap()),
+            text_of(&indicator_line(PermissionMode::AcceptEdits, false, &theme).unwrap()),
             "  \u{23F5}\u{23F5} accept edits on (shift+tab to cycle)"
         );
         assert_eq!(
-            text_of(&indicator_line(PermissionMode::Plan, &theme).unwrap()),
-            "  \u{23F8} plan mode on (shift+tab to cycle)"
-        );
-        assert_eq!(
-            text_of(&indicator_line(PermissionMode::Auto, &theme).unwrap()),
+            text_of(&indicator_line(PermissionMode::Auto, false, &theme).unwrap()),
             "  \u{23F5}\u{23F5} auto mode on (shift+tab to cycle)"
         );
     }

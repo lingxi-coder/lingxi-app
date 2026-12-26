@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import com.lingxi.code.conversation.ConversationSource
+import com.lingxi.code.conversation.RemoteConversationSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -111,6 +112,7 @@ fun SettingsHost(
     // 进程的 cwd 决定，换 cwd 就要重建会话源，那套状态机住在 RootScreen 里。
     // null 表示本宿主不提供切换能力，此时层选择器下不画切换入口。
     onSwitchProject: ((String) -> Unit)? = null,
+    conversationBusy: Boolean = false,
 ) {
     val navController = rememberNavController()
     val catalogScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -132,7 +134,7 @@ fun SettingsHost(
     val state by resolvedStore.state.collectAsStateWithLifecycle()
     val modelStates by VoiceModelDownloader.states.collectAsStateWithLifecycle()
     val audioRoutingSession = engineSource?.activeSessionState?.collectAsStateWithLifecycle()?.value
-    val audioRoutingModel = engineSource?.modelState?.collectAsStateWithLifecycle()?.value
+    val activeModelState = engineSource?.modelState?.collectAsStateWithLifecycle()?.value
     val runtimeMcpServers = engineSource?.mcpServers?.collectAsStateWithLifecycle()?.value.orEmpty()
     var audioResume by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -142,7 +144,7 @@ fun SettingsHost(
         initialValue = state.voiceCapability,
         key1 = context.applicationContext,
         key2 = state.voice,
-        key3 = listOf(modelStates, state.llmProviders, audioRoutingSession, audioRoutingModel, audioResume),
+        key3 = listOf(modelStates, state.llmProviders, audioRoutingSession, activeModelState, audioResume),
     ) {
         value = probeVoiceCapabilitySnapshot(
             context = context.applicationContext,
@@ -374,14 +376,21 @@ fun SettingsHost(
                 // Security and runtime preferences
                 page(SettingsRoutes.PRIVACY) { NativeSystemSettingsPage(input = false) }
                 page(SettingsRoutes.PERMISSION_MODE) {
-                    PermissionModePage(
-                        selected = state.permissionMode,
-                        effective = state.effectivePermissionMode,
-                        error = state.permissionModeError,
-                        onSelect = { mode ->
-                            resolvedStore.setPermissionMode(mode, onPermissionModeChanged)
-                        },
-                    )
+                    Column {
+                        if (engineSource != null && engineSource !is RemoteConversationSource) {
+                            activeModelState?.planActive?.let { active ->
+                                SessionPlanControl(engineSource, active, enabled = !conversationBusy && engineSource.turnAdmissionReady)
+                            }
+                        }
+                        PermissionModePage(
+                            selected = state.permissionMode,
+                            effective = state.effectivePermissionMode,
+                            error = state.permissionModeError,
+                            onSelect = { mode ->
+                                resolvedStore.setPermissionMode(mode, onPermissionModeChanged)
+                            },
+                        )
+                    }
                 }
                 page(SettingsRoutes.TYPESCRIPT_LSP) {
                     TypeScriptLspModePage(

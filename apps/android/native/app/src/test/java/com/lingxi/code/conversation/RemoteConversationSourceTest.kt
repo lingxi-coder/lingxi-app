@@ -425,7 +425,7 @@ class RemoteConversationSourceTest {
             { source.submitClientCommand(ClientCommand.CancelAskUserQuestion(1uL)) },
             { source.setModel("model") },
             { source.setReasoningSelection("auto") },
-            { source.setPermissionMode("plan") },
+            { source.setPermissionMode("auto") },
             { source.loadOlder() },
             { source.providerAccountsSnapshot() },
             { source.providerAccountCommand("{}", null) },
@@ -765,8 +765,8 @@ class RemoteConversationSourceTest {
             source.setPermissionMode("bypassPermissions")
             fail("bypass")
         } catch (_: IllegalArgumentException) {}
-        source.setPermissionMode("plan")
-        assertEquals(listOf("mode:PLAN"), port.calls)
+        source.setPermissionMode("auto")
+        assertEquals(listOf("mode:AUTO"), port.calls)
     }
 
     @Test fun cancelModelAndPagingGoToThePort() = runTest {

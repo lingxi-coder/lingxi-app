@@ -621,6 +621,8 @@ data class EngineModelState(
     val details: Map<String, CatalogModelDetails> = emptyMap(),
     /** The active model's effort control; null until the engine reports it. */
     val reasoning: ReasoningControl? = null,
+    /** Session workflow reported by the engine, unknown before the first controls snapshot. */
+    val planActive: Boolean? = null,
 ) {
     val hasCatalog: Boolean get() = available.isNotEmpty()
 }

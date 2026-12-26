@@ -79,9 +79,9 @@ test('each limit the main process enforces is reported before anything is sent',
 test('a new Bot sends the displayed approval mode and the trimmed fields the owner filled in', () => {
   assert.deepEqual(botCreateRequest({ ...emptyBotDraft(), name: '  Scribe  ' }), { name: 'Scribe', permissionMode: 'default' });
   assert.deepEqual(botCreateRequest({
-    name: 'Scribe', description: ' notes ', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'plan',
+    name: 'Scribe', description: ' notes ', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'auto',
     workspaces: [{ path: '/work/a', mode: 'write' }], acceptFrom: [], remote: false, sandbox: { enabled: true, allowedDomains: [] }, scope: { localApps: [], datasets: [] }, autoReply: emptyBotDraft().autoReply,
-  }), { name: 'Scribe', description: 'notes', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'plan', workspaces: [{ path: '/work/a', mode: 'write' }] });
+  }), { name: 'Scribe', description: 'notes', persona: '# Scribe\n', model: 'builtin/small', permissionMode: 'auto', workspaces: [{ path: '/work/a', mode: 'write' }] });
 });
 
 test('a new Bot is made out of reach of remote devices: its draft has the switch off and the request never carries it', () => {
@@ -121,13 +121,12 @@ test('explicit approval stays distinct from an unset mode when a Bot is shown or
   assert.equal(draft.permissionMode, 'default');
   assert.deepEqual(botChanges(asking, 'persona', draft).patch, {});
   assert.equal(draftFromBot(bot(), '').permissionMode, '');
-  assert.equal(draftFromBot(bot({ permissionMode: 'plan' }), '').permissionMode, 'plan');
   assert.deepEqual(botChanges(bot(), '', { ...draftFromBot(bot(), ''), permissionMode: 'default' }).patch, { permissionMode: 'default' });
   assert.deepEqual(botChanges(asking, 'persona', { ...draft, permissionMode: '' }).patch, { permissionMode: null });
 });
 
 test('only what the owner changed is sent, and clearing a choice sends null', () => {
-  const current = bot({ model: 'builtin/small', permissionMode: 'plan', workspaces: [{ path: '/work/a', mode: 'read' }] });
+  const current = bot({ model: 'builtin/small', permissionMode: 'auto', workspaces: [{ path: '/work/a', mode: 'read' }] });
   const draft = draftFromBot(current, 'old');
   assert.deepEqual(botChanges(current, 'old', draft), { patch: {}, personaChanged: false });
   assert.deepEqual(botChanges(current, 'old', { ...draft, name: ' Renamed ', description: 'new' }).patch, { name: 'Renamed', description: 'new' });

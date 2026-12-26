@@ -150,8 +150,9 @@ export function PermissionPrompt({ request, onApprove, onDeny, allowPersistentRu
   const description = describe(request);
   const { title, summary, detail } = description;
   const worker = request.worker;
-  const showPersistentRule = allowPersistentRules && !request.suppress_always_allow_rule && !request.auto_mode_prompt;
-  const showAutoMode = Boolean(request.auto_mode_prompt && !request.suppress_always_allow_rule);
+  const canChangePolicy = request.kind.type !== 'exit_plan_mode' && !request.suppress_always_allow_rule;
+  const showPersistentRule = canChangePolicy && allowPersistentRules && !request.auto_mode_prompt;
+  const showAutoMode = canChangePolicy && request.auto_mode_prompt === 'workflow_bash';
   const elevatedRisk = request.kind.type === 'bypass_permissions_mode';
   const riskCopy = elevatedRisk
     ? tr('desktop_interaction_bypass_risk')
@@ -220,15 +221,13 @@ export function PermissionPrompt({ request, onApprove, onDeny, allowPersistentRu
         <DesktopDialogActions>
           <DesktopDialogButton variant="cancel" onClick={() => onDeny(request.request_id)}>
             {tr('permission_deny')}</DesktopDialogButton>
-          {allowPersistentRules && showPersistentRule && (
+          {showPersistentRule && (
             <DesktopDialogButton variant="secondary" onClick={() => onApprove(request.request_id, { type: 'allow_always' })}>
               {tr('desktop_interaction_allow_matching')}</DesktopDialogButton>
           )}
           {showAutoMode && (
             <DesktopDialogButton variant="secondary" onClick={() => onApprove(request.request_id, { type: 'allow_auto' })}>
-              {request.auto_mode_prompt === 'workflow_bash'
-                ? tr('desktop_interaction_switch_auto')
-                : tr('desktop_interaction_use_auto')}
+              {tr('desktop_interaction_switch_auto')}
             </DesktopDialogButton>
           )}
           <DesktopDialogButton variant="primary" onClick={() => onApprove(request.request_id, { type: 'allow_once' })}>

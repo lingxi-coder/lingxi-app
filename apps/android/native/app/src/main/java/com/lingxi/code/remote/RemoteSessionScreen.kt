@@ -579,15 +579,14 @@ private fun RemotePermissionModeDialog(
     )
 }
 
-/** Mode ids a remote device may select, in a stable order; an empty [available] means the default five. */
+/** Mode ids a remote device may select, in a stable order; an empty [available] means all four. */
 internal fun remoteSelectablePermissionModes(available: List<String>): List<String> {
-    val all = listOf("default", "acceptEdits", "plan", "auto", "dontAsk")
+    val all = listOf("default", "acceptEdits", "auto", "dontAsk")
     return all.filter { available.isEmpty() || it in available }
 }
 
 internal fun permissionModeLabel(mode: String): Int = when (mode) {
     "acceptEdits" -> R.string.settings_permission_mode_accept_edits
-    "plan" -> R.string.settings_permission_mode_plan
     "auto" -> R.string.settings_permission_mode_auto
     "dontAsk" -> R.string.settings_permission_mode_dont_ask
     else -> R.string.settings_permission_mode_default

@@ -1075,7 +1075,7 @@ mod tests {
             options: BackgroundLaunchOptions {
                 model: Some("test-model".to_string()),
                 allowed_tools: Some(vec!["Read".to_string()]),
-                permission_mode: Some("plan".to_string()),
+                permission_mode: Some("acceptEdits".to_string()),
                 tmux: Some("classic".to_string()),
                 ..BackgroundLaunchOptions::default()
             },

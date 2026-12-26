@@ -660,7 +660,7 @@ mod tests {
         let section = serde_json::json!({
             "allow": ["a", "b"],
             "soft_deny": ["c"],
-            "useAutoModeDuringPlan": true,
+            "enabled": true,
         });
         let mut lines = describe_auto_mode_entries(&section);
         lines.sort();
@@ -668,8 +668,8 @@ mod tests {
             lines,
             vec![
                 "allow (2 entries)".to_string(),
+                "enabled".to_string(),
                 "soft_deny (1 entry)".to_string(),
-                "useAutoModeDuringPlan".to_string(),
             ]
         );
         assert_eq!(

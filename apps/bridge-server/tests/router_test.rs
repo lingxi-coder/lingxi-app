@@ -723,7 +723,8 @@ fn seed_plan_replay_session(root: &std::path::Path) -> String {
         "cwd": cwd,
         "version": "0.12.0",
         "isSidechain": false,
-        "permissionMode": "plan",
+        "permissionMode": "acceptEdits",
+        "planActive": true,
         "message": {"role": "user", "content": "keep planning"}
     });
     std::fs::write(
@@ -2809,6 +2810,42 @@ async fn resume_session_adopts_history_and_keeps_older_rows_available_by_cursor(
         page["messages"][1]["blocks"][0]["text"],
         "pre-compaction answer"
     );
+}
+
+#[tokio::test]
+async fn toggling_plan_leaves_the_live_permission_selection_alone() {
+    let handle = Arc::new(ResumingHandle::new());
+    handle
+        .set_current_permission_mode("bypassPermissions")
+        .await;
+    let router = EngineCommandRouter::new(
+        handle.clone() as Arc<dyn lingxi_core::host::OrchestratorHandle>,
+        Arc::new(MockTaskRegistry { rows: vec![] }) as Arc<dyn TaskRegistryHandle>,
+        None,
+        None,
+    );
+    let sink = CapturingSink::arc();
+    router
+        .route(ClientCommand::SetPlanMode { enabled: true }, sink.clone())
+        .await;
+    assert!(handle.current_plan_mode().await);
+    router
+        .route(ClientCommand::SetPlanMode { enabled: false }, sink.clone())
+        .await;
+    assert!(!handle.current_plan_mode().await);
+    assert_eq!(
+        handle.current_permission_mode().await.as_deref(),
+        Some("bypassPermissions")
+    );
+    assert_eq!(
+        handle.operation_log().await,
+        ["set_plan_mode:true", "set_plan_mode:false"]
+    );
+    assert!(!sink
+        .events()
+        .await
+        .iter()
+        .any(|event| matches!(event, ClientEvent::PermissionModeChanged { .. })));
 }
 
 #[tokio::test]

@@ -271,6 +271,9 @@ export function applyManagedSettings(
   if (next.autoMemoryDirectory !== undefined) settings['autoMemoryDirectory'] = next.autoMemoryDirectory;
   else if (previous?.autoMemoryDirectory !== undefined && settings['autoMemoryDirectory'] === previous.autoMemoryDirectory) delete settings['autoMemoryDirectory'];
   const permissions = objectField(settings, 'permissions', 'permissions');
+  if (permissions['defaultMode'] !== undefined && !isPermissionModeId(permissions['defaultMode'])) {
+    throw new Error('settings.json: invalid permissions.defaultMode. Choose a valid permission mode before starting the Bot.');
+  }
   if (next.defaultMode !== undefined) permissions['defaultMode'] = next.defaultMode;
   else if (previous?.defaultMode !== undefined && permissions['defaultMode'] === previous.defaultMode) delete permissions['defaultMode'];
   mergeList(permissions, 'additionalDirectories', 'permissions.additionalDirectories', previous?.additionalDirectories, next.additionalDirectories);

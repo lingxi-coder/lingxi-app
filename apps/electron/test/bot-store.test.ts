@@ -354,7 +354,7 @@ test('the same folder cannot be bound twice, not even through a link, and the li
 
 // The permission mode a Bot's sessions start in
 
-const MODES = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'] as const;
+const MODES = ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'] as const;
 
 test('a Bot can start in any of the permission modes the Desktop offers, and in no other', (t) => {
   const f = botFixture(t);
@@ -364,7 +364,7 @@ test('a Bot can start in any of the permission modes the Desktop offers, and in 
     assert.equal(JSON.parse(recordText(f.store, bot.bot_id)).permission_mode, mode);
     assert.equal(f.store.get(bot.bot_id).permission_mode, mode);
   }
-  for (const bad of ['', 'Default', 'yolo', 'bypass', 5, null, {}, ['plan']]) {
+  for (const bad of ['', 'Default', 'yolo', 'bypass', 5, null, {}, ['default']]) {
     assert.throws(() => f.store.create({ name: 'Bad', permissionMode: bad as any }), /invalid permission mode/, JSON.stringify(bad));
   }
   assert.equal(f.store.list().length, MODES.length, 'a refused creation leaves no Bot behind');
@@ -375,11 +375,11 @@ test('a Bot can start in any of the permission modes the Desktop offers, and in 
 test('the mode is changed and removed by an update, which is checked first', (t) => {
   const f = botFixture(t);
   const bot = f.store.create({ name: 'Moody' });
-  const planned = f.store.update(bot.bot_id, 1, { permissionMode: 'plan' });
-  assert.equal(planned.permission_mode, 'plan');
-  assert.equal(planned.revision, 2);
-  assert.equal(f.store.update(bot.bot_id, 2, { permissionMode: 'plan' }).revision, 2, 'the same mode again changes nothing');
-  assert.equal(f.store.update(bot.bot_id, 2, { name: 'Moody too' }).permission_mode, 'plan', 'what the patch does not mention stays');
+  const changed = f.store.update(bot.bot_id, 1, { permissionMode: 'auto' });
+  assert.equal(changed.permission_mode, 'auto');
+  assert.equal(changed.revision, 2);
+  assert.equal(f.store.update(bot.bot_id, 2, { permissionMode: 'auto' }).revision, 2, 'the same mode again changes nothing');
+  assert.equal(f.store.update(bot.bot_id, 2, { name: 'Moody too' }).permission_mode, 'auto', 'what the patch does not mention stays');
   const before = recordText(f.store, bot.bot_id);
   for (const bad of ['', 'yolo', 5, {}]) assert.throws(() => f.store.update(bot.bot_id, 3, { permissionMode: bad as any }), /invalid permission mode/);
   assert.equal(recordText(f.store, bot.bot_id), before, 'a refused mode changes nothing');
@@ -394,7 +394,7 @@ test('the record is read strictly where the mode is concerned', (t) => {
   const bot = f.store.create({ name: 'Strict mode', permissionMode: 'acceptEdits' });
   const good = JSON.parse(recordText(f.store, bot.bot_id));
   assert.deepEqual(parseRecord(JSON.stringify(good), bot.bot_id), bot);
-  for (const bad of ['', 'yolo', 5, null]) {
+  for (const bad of ['', 'plan', 'yolo', 5, null]) {
     assert.throws(() => parseRecord(JSON.stringify({ ...good, permission_mode: bad }), bot.bot_id), /invalid permission mode/, JSON.stringify(bad));
   }
 });

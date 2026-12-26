@@ -90,13 +90,6 @@ export const interactionCatalog: Record<string, Record<string, string>> = {
     "ja": "はい、自動モードに切り替える",
     "ko": "예, 자동 모드로 전환"
   },
-  "desktop_interaction_use_auto": {
-    "zh-Hans": "是，并使用自动模式",
-    "zh-Hant": "是，並使用自動模式",
-    "en": "Yes, and use auto mode",
-    "ja": "はい、自動モードを使う",
-    "ko": "예, 자동 모드 사용"
-  },
   "desktop_interaction_answer_all": {
     "zh-Hans": "请回答每个问题后再发送。",
     "zh-Hant": "請回答每個問題後再傳送。",

@@ -767,7 +767,7 @@ mod tests {
 
     #[test]
     fn setting_xaa_preserves_unrelated_keys() {
-        let before = r#"{"model":"opus","permissions":{"defaultMode":"plan"}}"#;
+        let before = r#"{"model":"opus","permissions":{"defaultMode":"acceptEdits"}}"#;
         let after = apply_xaa_to_settings(
             Some(before),
             Some(serde_json::json!({"issuer":"https://i.example","clientId":"c"})),
@@ -775,7 +775,7 @@ mod tests {
         .expect("write");
         let v: serde_json::Value = serde_json::from_str(&after).unwrap();
         assert_eq!(v["model"], "opus");
-        assert_eq!(v["permissions"]["defaultMode"], "plan");
+        assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
         assert_eq!(v["xaaIdp"]["issuer"], "https://i.example");
     }
 

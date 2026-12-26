@@ -109,6 +109,23 @@ class ModelStateTest {
     }
 
     @Test
+    fun planControlFollowsTheSessionSnapshotIndependentlyOfTheModelPicker() {
+        val initial = EngineModelState(active = "a/opus")
+        assertEquals(null, initial.planActive)
+        val planning = reduceModelEvent(initial, controlsChanged("a/opus", planActive = true))
+        assertEquals(true, planning.planActive)
+        val refreshed = reduceModelEvent(
+            planning,
+            ClientEvent.ModelList(currentModelSource = null, models = listOf("a/opus"), current = "a/opus", details = emptyList()),
+        )
+        assertEquals(true, refreshed.planActive)
+        assertSame(refreshed, reduceModelEvent(refreshed, controlsChanged("a/other")))
+        val closed = reduceModelEvent(refreshed, controlsChanged("a/opus", planActive = false))
+        assertEquals(false, closed.planActive)
+        assertEquals(planning.reasoning, closed.reasoning)
+    }
+
+    @Test
     fun controlsChanged_forAnotherModel_isIgnored() {
         val prev = EngineModelState(available = listOf("a/opus", "a/haiku"), active = "a/opus")
         val next = reduceModelEvent(prev, controlsChanged("a/haiku"))
@@ -636,8 +653,10 @@ class ModelStateTest {
         effective: ReasoningSelectionDto = ReasoningSelectionDto.Automatic,
         editable: Boolean = true,
         disabledReason: ControlDisabledReasonDto? = null,
+        planActive: Boolean = false,
     ) = ClientEvent.ConversationControlsChanged(
         controls = ConversationControlsDto(proactivity = null,
+            planActive = planActive,
             qualifiedModel = model,
             permission = PermissionControlStateDto(requested = "auto", effective = "auto", options = emptyList()),
             reasoning = ReasoningControlStateDto(

@@ -56,7 +56,6 @@ impl BottomPane {
             && matches!(
                 self.permission_mode,
                 permission::PermissionMode::Default
-                    | permission::PermissionMode::Plan
                     | permission::PermissionMode::Auto
                     | permission::PermissionMode::AcceptEdits
                     | permission::PermissionMode::BypassPermissions
@@ -69,7 +68,11 @@ impl BottomPane {
         } else {
             (
                 0,
-                permission_mode_indicator::indicator_height(self.permission_mode, &self.theme),
+                permission_mode_indicator::indicator_height(
+                    self.permission_mode,
+                    self.plan_mode,
+                    &self.theme,
+                ),
             )
         }
     }
@@ -132,10 +135,12 @@ impl BottomPane {
             };
             Paragraph::new(text).style(dim).render(zones[0], buf);
         }
-        let mut line = permission_mode_indicator::indicator_line(self.permission_mode, &self.theme)
-            .unwrap_or_else(|| {
-                Line::from(Span::styled("  ⏸ manual mode on · ? for shortcuts", dim))
-            });
+        let mut line = permission_mode_indicator::indicator_line(
+            self.permission_mode,
+            self.plan_mode,
+            &self.theme,
+        )
+        .unwrap_or_else(|| Line::from(Span::styled("  ⏸ manual mode on · ? for shortcuts", dim)));
         line.spans.push(Span::styled(" · ← for agents", dim));
         Paragraph::new(line).render(zones[8], buf);
         true

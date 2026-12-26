@@ -219,6 +219,9 @@ final class EngineConversationSource: ConversationSource {
         didSet { deliverFailedSideSubmission() }
     }
     var isSideChat: Bool { durableTurns == nil }
+    var supportsPlanMode: Bool {
+        !isRemoteProjection && !sideEnded && !sideClosing && (!isSideChat || sideID != nil)
+    }
     var hasActiveRealtimeAudio: Bool {
         IOSRealtimeAudioService.shared.isActive(ownerID: audioContextOwnerID)
     }
@@ -967,6 +970,8 @@ final class EngineConversationSource: ConversationSource {
             }
         }
         sessionEpoch &+= 1
+        model.planActive = false
+        model.planModePending = false
         pendingGoalClears.removeAll()
         streamingIndex = nil
         streamingItemIndex = nil
@@ -4701,6 +4706,9 @@ final class EngineConversationSource: ConversationSource {
     }
 
     private func applyControlsSnapshot(_ dto: ConversationControlsDto) {
+        // Planning belongs to the conversation, even while the model changes.
+        model.planActive = dto.planActive
+        model.planModePending = false
         guard model.activeModelId.isEmpty || model.activeModelId == dto.qualifiedModel else {
             return
         }
@@ -5133,6 +5141,12 @@ final class EngineConversationSource: ConversationSource {
                 "tool result id=\(id, privacy: .public) name=\(tool, privacy: .public) is_error=\(isError, privacy: .public) turn=\(self.currentTurnId ?? 0, privacy: .public) accepted=\(accepted, privacy: .public)"
             )
             guard accepted else { return }
+            if supportsPlanMode, !isError, tool == "EnterPlanMode" || tool == "ExitPlanMode" {
+                let epoch = sessionEpoch
+                Task { [weak self] in
+                    try? await self?.submitCommand(.getConversationControls, expectedSessionEpoch: epoch)
+                }
+            }
             // The current protocol requires the engine-derived result block.
             let derivedDisplay = Self.resultDisplay(from: display)
             let wasCancelled = ConversationExecutionParsing.isCancellationResult(resultJson)
@@ -7292,6 +7306,26 @@ final class EngineConversationSource: ConversationSource {
                 try await self.submitCommand(.setModel(model: id.clientTextDto))
             } catch {
                 self.model.controlsError = String(localized: "chat_switch_model_failed \(error)")
+            }
+        }
+    }
+
+    func setPlanMode(_ enabled: Bool) {
+        guard supportsPlanMode, enabled != model.planActive, !model.planModePending, !model.controlsPending,
+              !model.streaming, !model.slashCommandPending, !model.sessionTransitionPending,
+              !hasActiveRealtimeAudio, isAvailableForPrompts else { return }
+        let epoch = sessionEpoch
+        model.planModePending = true
+        model.controlsError = nil
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                // Only the engine's controls snapshot confirms a transition.
+                try await self.submitCommand(.setPlanMode(enabled: enabled), expectedSessionEpoch: epoch)
+            } catch {
+                guard self.sessionEpoch == epoch else { return }
+                self.model.planModePending = false
+                self.model.controlsError = error.localizedDescription
             }
         }
     }

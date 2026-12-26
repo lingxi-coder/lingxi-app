@@ -22,7 +22,6 @@ struct CliHeadlessServices {
     auto_connect_ide: bool,
     live: Arc<std::sync::OnceLock<Arc<crate::agents_registry::SessionRegistration>>>,
     name: Option<String>,
-    bypass_available: bool,
 }
 
 #[async_trait::async_trait]
@@ -87,7 +86,6 @@ impl HeadlessHostServices for CliHeadlessServices {
             let mode = runtime.orchestrator.permission_mode();
             lingxi_core::host::live_sessions::set_process_permission_mode(
                 mode.as_deref().unwrap_or("default"),
-                self.bypass_available,
             );
             crate::mode::ensure_live_messaging(
                 &id,
@@ -317,9 +315,6 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         auto_connect_ide: argv.ide,
         live: live.clone(),
         name: argv.name.clone(),
-        bypass_available: !argv.restricted_enabled()
-            && (argv.allow_dangerously_skip_permissions
-                || permission_mode == permission::PermissionMode::BypassPermissions),
     });
     #[cfg(unix)]
     let io = match crate::headless_process_io::open() {

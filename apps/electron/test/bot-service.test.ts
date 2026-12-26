@@ -189,6 +189,19 @@ test('the Bot home wins over a settings file that names another configuration ho
   assert.equal(launch.environment['KEPT'], '1');
 });
 
+test('launch refuses an invalid permission in settings before applying the Bot default', async (t) => {
+  const s = setup(t);
+  const bot = s.service.create({ name: 'Guarded', permissionMode: 'auto' });
+  const settingsFile = join(s.store.homeDir(bot.bot_id), 'settings.json');
+  const settings = s.settingsOf(bot.bot_id);
+  settings.permissions.defaultMode = 'plan';
+  const saved = JSON.stringify(settings);
+  writeFileSync(settingsFile, saved);
+  await assert.rejects(s.service.launchSettings(s.store.workspaceDir(bot.bot_id)), /invalid permissions\.defaultMode/);
+  assert.equal(readFileSync(settingsFile, 'utf8'), saved);
+  assert.deepEqual(s.asked('workspaceSettings'), []);
+});
+
 test('the settings are made current at every launch, so the isolation is that of now', async (t) => {
   const s = setup(t);
   const bot = s.service.create({ name: 'Relaunched' });

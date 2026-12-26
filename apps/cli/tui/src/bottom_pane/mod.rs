@@ -280,6 +280,7 @@ pub struct BottomPane {
     /// cycled by Shift+Tab. Seeded from the boot mode via
     /// [`Self::set_permission_mode`]; `Default` renders no indicator row.
     permission_mode: permission::PermissionMode,
+    plan_mode: bool,
     /// Whether `BypassPermissions` is an available cycle target (the session was
     /// launched with `--dangerously-skip-permissions` /
     /// `--allow-dangerously-skip-permissions`). Gates the Shift+Tab cycle into
@@ -420,6 +421,7 @@ impl BottomPane {
             completion: None,
             emoji_completion_enabled: true,
             permission_mode: permission::PermissionMode::Default,
+            plan_mode: false,
             bypass_available: false,
             auto_available: false,
             vim: None,
@@ -592,9 +594,13 @@ impl BottomPane {
 
     /// Set the active permission mode shown by the below-composer indicator.
     /// Seeded from the boot mode and refreshed when the engine reports a mode
-    /// change; `Default` hides the indicator row.
+    /// change. Planning remains visible across permission changes.
     pub fn set_permission_mode(&mut self, mode: permission::PermissionMode) {
         self.permission_mode = mode;
+    }
+
+    pub(crate) fn set_plan_mode(&mut self, active: bool) {
+        self.plan_mode = active;
     }
 
     /// The active permission mode (for the owner to read when reporting a cycle).
@@ -670,18 +676,7 @@ impl BottomPane {
                 }
             }
         }
-        // Shift+Tab (BackTab) cycles the session permission mode — claude-code
-        // `sKe` (2.1.270 `src_178976794.js`):
-        // `default → acceptEdits → plan → (bypass? | auto? | default)`, and
-        // `bypassPermissions → (auto? | default)`. Handled after any active
-        // view / completion popup consumed the key, so it only fires at the
-        // bare composer.
-        //
-        // `auto_available` is `I1(e)`. It used to be hardcoded `false` on the
-        // grounds that "its classifier is an unwired stub" — that is no longer
-        // true (the two-stage classifier decides every tool in Auto mode), and
-        // while it held, Shift+Tab could never reach a mode the desktop picker
-        // offers.
+        // After views and completion have handled the key, cycle only permissions.
         if key.code == KeyCode::BackTab && self.completion.is_none() {
             let next = permission::next_permission_mode(
                 self.permission_mode,
@@ -2631,11 +2626,11 @@ impl Renderable for BottomPane {
         if self.paint_session_bar(&zones, buf) {
             return;
         }
-        // Permission-mode indicator (below the composer, above the footer);
-        // empty for `Default` mode (zero-height zone → nothing drawn).
-        if let Some(line) =
-            permission_mode_indicator::indicator_line(self.permission_mode, &self.theme)
-        {
+        if let Some(line) = permission_mode_indicator::indicator_line(
+            self.permission_mode,
+            self.plan_mode,
+            &self.theme,
+        ) {
             Paragraph::new(line).render(zones[7], buf);
         }
         let below = zones[8];
@@ -3375,10 +3370,9 @@ mod tests {
             other => panic!("expected CyclePermissionMode, got {other:?}"),
         }
         assert_eq!(pane.permission_mode(), PermissionMode::Default);
-        // default → acceptEdits → plan → bypass (available) → default.
+        pane.set_plan_mode(true);
         for expected in [
             PermissionMode::AcceptEdits,
-            PermissionMode::Plan,
             PermissionMode::BypassPermissions,
             PermissionMode::Default,
         ] {
@@ -3386,82 +3380,28 @@ mod tests {
                 BottomPaneOutcome::CyclePermissionMode(m) => assert_eq!(m, expected),
                 other => panic!("expected {expected:?}, got {other:?}"),
             }
+            assert!(pane.plan_mode);
         }
     }
 
-    /// `sKe`'s `auto` arms: `plan` falls through to `auto` when bypass is NOT
-    /// available but `I1(e)` is, and `bypassPermissions` goes straight to
-    /// `auto`. This pane used to pass `false` for that gate unconditionally, so
-    /// Shift+Tab could never reach a mode the desktop picker offers.
     #[test]
-    fn shift_tab_reaches_auto_when_the_gate_is_open() {
-        use permission::PermissionMode;
+    fn shift_tab_honors_bypass_and_auto_availability() {
+        use permission::PermissionMode::{AcceptEdits, Auto, BypassPermissions, Default};
         let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE);
-
-        // plan → auto (no bypass, auto available).
-        let mut from_plan = pane();
-        from_plan.set_permission_mode(PermissionMode::Plan);
-        from_plan.set_auto_available(true);
-        match from_plan.handle_key(back_tab) {
-            BottomPaneOutcome::CyclePermissionMode(m) => assert_eq!(m, PermissionMode::Auto),
-            other => panic!("expected Auto, got {other:?}"),
-        }
-        // auto → default closes the cycle.
-        match from_plan.handle_key(back_tab) {
-            BottomPaneOutcome::CyclePermissionMode(m) => assert_eq!(m, PermissionMode::Default),
-            other => panic!("expected Default, got {other:?}"),
-        }
-
-        // bypass → auto, and bypass still WINS over auto from `plan`.
-        let mut from_bypass = pane();
-        from_bypass.set_permission_mode(PermissionMode::BypassPermissions);
-        from_bypass.set_bypass_available(true);
-        from_bypass.set_auto_available(true);
-        match from_bypass.handle_key(back_tab) {
-            BottomPaneOutcome::CyclePermissionMode(m) => assert_eq!(m, PermissionMode::Auto),
-            other => panic!("expected Auto, got {other:?}"),
-        }
-        let mut both = pane();
-        both.set_permission_mode(PermissionMode::Plan);
-        both.set_bypass_available(true);
-        both.set_auto_available(true);
-        match both.handle_key(back_tab) {
-            BottomPaneOutcome::CyclePermissionMode(m) => {
-                assert_eq!(m, PermissionMode::BypassPermissions);
+        for (bypass, auto, expected) in [
+            (false, false, vec![Default]),
+            (false, true, vec![Auto, Default]),
+            (true, false, vec![BypassPermissions, Default]),
+            (true, true, vec![BypassPermissions, Auto, Default]),
+        ] {
+            let mut pane = pane();
+            pane.set_permission_mode(AcceptEdits);
+            pane.set_bypass_available(bypass);
+            pane.set_auto_available(auto);
+            for next in expected {
+                assert!(matches!(pane.handle_key(back_tab),
+                    BottomPaneOutcome::CyclePermissionMode(mode) if mode == next));
             }
-            other => panic!("bypass is checked before auto in `sKe`, got {other:?}"),
-        }
-    }
-
-    /// Premise for the test above: with the gate CLOSED the same keystrokes
-    /// land on `default`, so that test is about `auto_available` and not about
-    /// the cycle having changed shape.
-    #[test]
-    fn shift_tab_skips_auto_when_the_gate_is_closed() {
-        use permission::PermissionMode;
-        let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE);
-        for from in [PermissionMode::Plan, PermissionMode::BypassPermissions] {
-            let mut closed = pane();
-            closed.set_permission_mode(from);
-            match closed.handle_key(back_tab) {
-                BottomPaneOutcome::CyclePermissionMode(m) => {
-                    assert_eq!(m, PermissionMode::Default, "from {from:?}");
-                }
-                other => panic!("expected Default, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn shift_tab_without_bypass_skips_bypass_mode() {
-        use permission::PermissionMode;
-        let mut pane = pane();
-        // No bypass available: plan cycles straight back to default.
-        pane.set_permission_mode(PermissionMode::Plan);
-        let back_tab = KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE);
-        match pane.handle_key(back_tab) {
-            BottomPaneOutcome::CyclePermissionMode(m) => assert_eq!(m, PermissionMode::Default),
-            other => panic!("expected Default (bypass unavailable), got {other:?}"),
         }
     }
 

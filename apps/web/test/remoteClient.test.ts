@@ -22,7 +22,7 @@ const controls: ConversationControlsDto = {
     options: [
       { mode: 'default', available: true },
       { mode: 'acceptEdits', available: true },
-      { mode: 'plan', available: false },
+      { mode: 'auto', available: false },
       { mode: 'bypassPermissions', available: true },
     ],
   },

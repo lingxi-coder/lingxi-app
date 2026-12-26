@@ -3227,13 +3227,10 @@ impl CommandRouter for EngineCommandRouter {
                 self.emit_controls_snapshot(&*sink).await;
             }
             ClientCommand::SetPermissionMode { mode } => {
-                match self.handle.set_chat_permission_mode(&mode).await {
+                match self.handle.set_permission_mode(&mode).await {
                     Ok(()) => {
-                        let active = self.handle.chat_permission_mode().await.unwrap_or(mode);
-                        lingxi_core::host::live_sessions::set_process_permission_mode(
-                            &active,
-                            active == "bypassPermissions",
-                        );
+                        let active = self.handle.permission_mode().await.unwrap_or(mode);
+                        lingxi_core::host::live_sessions::set_process_permission_mode(&active);
                         sink.emit(ClientEvent::PermissionModeChanged { mode: active })
                             .await;
                     }
@@ -3275,7 +3272,6 @@ impl CommandRouter for EngineCommandRouter {
                 Ok(response) => {
                     lingxi_core::host::live_sessions::set_process_permission_mode(
                         &response.permission_mode,
-                        response.permission_mode == "bypassPermissions",
                     );
                     sink.emit(ClientEvent::PermissionModeChanged {
                         mode: response.permission_mode,

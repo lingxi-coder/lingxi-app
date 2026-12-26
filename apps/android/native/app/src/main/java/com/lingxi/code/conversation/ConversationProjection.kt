@@ -30,7 +30,7 @@ import com.lingxi.code.model.toUi
  *                     `current` as the active id.
  *  - `ModelChanged` → keep the catalog, swap the active id to the new model;
  *                     a different model drops the old effort control.
- *  - `ConversationControlsChanged` → the active model's effort control. The
+ *  - `ConversationControlsChanged` → the model's effort and session's Plan state. The
  *                     engine sends it right after `ModelChanged`; a snapshot
  *                     for another model is stale and ignored.
  *  - anything else  → unchanged (`#[non_exhaustive]`, so an `else` is required).
@@ -45,6 +45,7 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
                 detail.reference to com.lingxi.code.model.CatalogModelDetails.fromDto(detail)
             },
             reasoning = prev.reasoning.takeIf { event.current == prev.active },
+            planActive = prev.planActive,
         )
         is ClientEvent.ModelChanged -> prev.copy(
             active = event.model,
@@ -53,7 +54,10 @@ fun reduceModelEvent(prev: EngineModelState, event: ClientEvent): EngineModelSta
         )
         is ClientEvent.ConversationControlsChanged ->
             if (prev.active.isEmpty() || prev.active == event.controls.qualifiedModel) {
-                prev.copy(reasoning = ReasoningControl.from(event.controls))
+                prev.copy(
+                    reasoning = ReasoningControl.from(event.controls),
+                    planActive = event.controls.planActive,
+                )
             } else {
                 prev
             }

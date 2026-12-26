@@ -39,6 +39,36 @@ class DesktopSettingsUiTest {
     @get:Rule val rule = createComposeRule()
     private fun label(id: Int) = InstrumentationRegistry.getInstrumentation().targetContext.getString(id)
 
+    @Test fun sessionPlanToggleSendsOnlyPlanCommandsAndWaitsForConfirmation() {
+        val active = mutableStateOf(false)
+        val enabled = mutableStateOf(true)
+        val commands = mutableListOf<ClientCommand>()
+        val source = object : ConversationSource {
+            override suspend fun submitClientCommand(command: ClientCommand) {
+                commands.add(command)
+            }
+        }
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                SessionPlanControl(source, active.value, enabled.value)
+            }
+        }
+        val toggle = rule.onNodeWithTag("chat.plan")
+        toggle.assertIsOff().performClick()
+        toggle.assertIsOff()
+        rule.runOnIdle {
+            assertEquals(listOf(ClientCommand.SetPlanMode(enabled = true)), commands)
+            active.value = true
+            enabled.value = false
+        }
+        toggle.assertIsOn().assertIsNotEnabled()
+        rule.runOnIdle { enabled.value = true }
+        toggle.assertIsEnabled().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(ClientCommand.SetPlanMode(enabled = true), ClientCommand.SetPlanMode(enabled = false)), commands)
+        }
+    }
+
     @Test fun pendingChangesRequireSavedDraftsBeforeReconnect() {
         val registry = SettingsDraftRegistry()
         var reconnects = 0

@@ -1700,10 +1700,7 @@ fn initialize_live_session(
     }
 
     let permission_mode = cfg.permission_mode.wire_str().to_string();
-    lingxi_core::host::live_sessions::set_process_permission_mode(
-        &permission_mode,
-        cfg.allow_dangerously_skip_permissions,
-    );
+    lingxi_core::host::live_sessions::set_process_permission_mode(&permission_mode);
 
     let socket = lingxi_core::host::uds_inbox::default_socket_path(pid);
     let inbox = match receive_gate {

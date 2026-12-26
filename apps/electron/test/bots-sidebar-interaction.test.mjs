@@ -15,6 +15,7 @@ test('the Bots mode of the sidebar works in the whole window: rail, chats, menus
   const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-bots-sidebar-vite-'));
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-bots-sidebar-electron-'));
   const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
+    define: { __LINGXI_INTERNAL_BUILD__: 'true' },
     server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
     optimizeDeps: { entries: ['bots-sidebar-fixture.html'] },
     resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] } });

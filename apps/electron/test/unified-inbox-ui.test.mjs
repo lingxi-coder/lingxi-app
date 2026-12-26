@@ -20,6 +20,7 @@ async function runFixture(args = []) {
   let deadline;
   try {
     vite = await createServer({
+      define: { __LINGXI_INTERNAL_BUILD__: 'true' },
       root: fixtureRoot,
       cacheDir: join(temporary, 'vite'),
       configFile: false,

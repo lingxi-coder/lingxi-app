@@ -18,6 +18,7 @@ async function runCreationFixture(args = []) {
   const viteCacheDir = mkdtempSync(join(tmpdir(), 'lingxi-project-creation-vite-'));
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-project-creation-electron-'));
   const vite = await createServer({
+    define: { __LINGXI_INTERNAL_BUILD__: 'true' },
     root: fixtureRoot,
     cacheDir: viteCacheDir,
     configFile: false,

@@ -15,6 +15,7 @@ test('changes navigation works without a session and preserves chat state', asyn
   const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-changes-vite-'));
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-changes-electron-'));
   const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
+    define: { __LINGXI_INTERNAL_BUILD__: 'true' },
     server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
     optimizeDeps: { entries: ['changes-navigation-fixture.html'] },
     resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom'] } });

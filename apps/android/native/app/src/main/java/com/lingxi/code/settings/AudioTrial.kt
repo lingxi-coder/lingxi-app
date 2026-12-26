@@ -5,7 +5,16 @@ import android.content.Context
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.lingxi.code.components.LXIcon
+import com.lingxi.code.components.LXIconName
+import com.lingxi.code.theme.LingXiTheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
@@ -127,20 +136,32 @@ internal fun AudioTrialRow(trial: AudioTrial, input: Boolean, source: AudioSourc
         source == AudioSource.OFFLINE -> R.string.audio_test_local
         else -> R.string.audio_system_notice
     }
-    SettingsRow(
-        label = stringResource(label), chevron = false,
-        sub = notice?.let { stringResource(it) },
-        value = trial.result?.takeIf { it.first == input }?.second,
-        onTap = when {
-            running -> trial::stop
-            blocked || trial.active != null -> null
-            else -> ({
-                if (input && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        notice?.let {
+            Text(stringResource(it), style = MaterialTheme.typography.bodySmall, color = LingXiTheme.palette.text2,
+                modifier = Modifier.padding(top = 6.dp))
+        }
+        TextButton(
+            enabled = running || (!blocked && trial.active == null),
+            onClick = {
+                if (running) trial.stop()
+                else if (input && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     context.getSharedPreferences("voice_permission", Context.MODE_PRIVATE).edit()
                         .putBoolean("requested", true).apply()
                     permission.launch(Manifest.permission.RECORD_AUDIO)
                 } else trial.start(input)
-            })
-        },
-    )
+            },
+            contentPadding = PaddingValues(vertical = 8.dp),
+            modifier = Modifier.heightIn(min = 48.dp),
+        ) {
+            LXIcon(if (running) LXIconName.X else if (input) LXIconName.Mic else LXIconName.Play,
+                size = 18.dp, color = androidx.compose.material3.LocalContentColor.current)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(label))
+        }
+        trial.result?.takeIf { it.first == input }?.let {
+            Text(it.second, style = MaterialTheme.typography.bodyMedium, color = LingXiTheme.palette.text,
+                modifier = Modifier.padding(bottom = 8.dp))
+        }
+    }
 }

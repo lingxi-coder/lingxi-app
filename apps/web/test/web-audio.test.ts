@@ -99,3 +99,40 @@ test('provider dictation caps GLM capture at the sample boundary and cancels whe
   assert.equal(Buffer.from(wav, 'base64').length, 44 + 30 * 32_000);
   assert.deepEqual(drafts, ['hello']);
 });
+
+test('voice settings show the automatic service, update a long selection and flag a missing provider', async t => {
+  const { create, act } = createRequire(import.meta.url)('react-test-renderer');
+  const label = 'Project account with a long name';
+  const model = 'speech-model-with-a-long-version-suffix';
+  const provider = { ...providers[0], label, audio: { speech: model } };
+  const client = createLlmClient(async () => 'test', 'https://example.test', async () => assert.fail('unexpected audio request'));
+  function Controls({ connected }: { connected: boolean }) {
+    const audio = useWebAudio({ locale: 'en', uid: 'voice-labels', scope: 'settings', active: provider.id, client,
+      providers: connected ? [provider] : [], insert: () => assert.fail('unexpected transcription') });
+    return createElement(Fragment, null, audio.notice, audio.controls);
+  }
+  const originalAudio = Object.getOwnPropertyDescriptor(globalThis, 'Audio');
+  Object.defineProperty(globalThis, 'Audio', { configurable: true, value: class {} });
+  t.after(() => {
+    if (originalAudio) Object.defineProperty(globalThis, 'Audio', originalAudio);
+    else Reflect.deleteProperty(globalThis, 'Audio');
+  });
+  let tree: any;
+  await act(async () => { tree = create(createElement(Controls, { connected: true })); });
+  t.after(() => { act(() => tree.unmount()); });
+  await act(async () => { tree.root.findByProps({ 'aria-label': 'Realtime voice and settings' }).props.onClick(); });
+  const output = () => tree.root.findAllByType('select').find((item: any) => item.props['aria-label'] === 'Read aloud');
+  const description = () => tree.root.findByProps({ id: output().props['aria-describedby'] }).children.join('');
+  assert.equal(output().props.value, 'automatic');
+  assert.equal(description(), label + ' · ' + model);
+  const choice = 'provider:' + provider.id;
+  await act(async () => { output().props.onChange({ currentTarget: { value: choice } }); });
+  assert.equal(output().parent.children[0].children.join(''), label + ' · ' + model);
+  assert.equal(output().props['aria-describedby'], undefined);
+  await act(async () => { tree.update(createElement(Controls, { connected: false })); });
+  assert.equal(output().props.value, choice);
+  assert.equal(description(), 'Unavailable');
+  assert.equal(output().findAllByType('option').find((item: any) => item.props.value === choice).props.disabled, true);
+  await act(async () => { output().props.onChange({ currentTarget: { value: 'automatic' } }); });
+  assert.equal(output().props.value, 'automatic');
+});

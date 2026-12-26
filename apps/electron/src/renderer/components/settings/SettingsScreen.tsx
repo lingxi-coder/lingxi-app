@@ -809,17 +809,24 @@ export function SettingsScreen({
         <div className="settings-content-viewport">
           <div ref={contentScrollRef} className="settings-content-scroll settings-scroll-area"
             style={page === 'mcp' ? { scrollbarGutter: 'stable' } : undefined}>
-            <div className={toolsPage ? 'settings-content-inner tools-content' : page === 'computer-use' ? 'settings-content-inner settings-computer-use-content' : 'settings-content-inner'}>
+            <div className={toolsPage ? 'settings-content-inner tools-content' : page === 'computer-use' ? 'settings-content-inner settings-computer-use-content' : 'settings-content-inner'}
+              style={toolsPage ? {
+                '--tools-muted': t.text3, '--tools-secondary': t.text2, '--tools-divider': t.border,
+                '--tools-surface': t.surface, '--tools-well': t.sidebarBg, '--tools-hover': t.surfaceHover,
+                '--tools-segment': t.dark ? t.surfaceActive : t.surface,
+                '--tools-active': t.accent2, '--tools-selection': t.accentBg,
+              } as CSSProperties : undefined}>
               {page !== 'computer-use' && page !== 'provider-credentials' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
                 <div>
-                  <div className="settings-page-title" style={{ fontSize: 20, fontWeight: 550, letterSpacing: '-0.025em' }}>{pageTitle}</div>
+                  {toolsPage ? <h1 className="settings-page-title">{pageTitle}</h1>
+                    : <div className="settings-page-title" style={{ fontSize: 20, fontWeight: 550, letterSpacing: '-0.025em' }}>{pageTitle}</div>}
                 </div>
                 {!toolsPage && layerSwitcher}
               </div>}
               {toolsPage && <PendingMessages bridge={liveBridge} />}
               {toolsPage && showLayerSwitcher ? (
                 <div className="tools-scope">
-                  <div style={{ flex: '1 1 16rem', minWidth: 0 }}>
+                  <div className="tools-scope-copy">
                     <h2 className="tools-heading">{tr('desktop_shell_storage_scope')}</h2>
                     {layerContext}
                   </div>

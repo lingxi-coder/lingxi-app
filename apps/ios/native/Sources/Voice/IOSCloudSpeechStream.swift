@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class IOSCloudSpeechStream: VoiceSpeechStreamingSession {
     private let cloud: IOSAudioProviderService.PinnedOperation
+    private let provider: IOSAudioProviderService
     private let maximumBytes: UInt64
     private let playback: any IOSPcmPlaybackDriving
     private let onTerminal: () -> Void
@@ -15,9 +16,11 @@ final class IOSCloudSpeechStream: VoiceSpeechStreamingSession {
     private var stopped = false
     private var paused = false
     private var finished = false
+    private var finishing = false
 
-    init(cloud: IOSAudioProviderService.PinnedOperation, maximumBytes: UInt64, playback: any IOSPcmPlaybackDriving, onTerminal: @escaping () -> Void) {
+    init(cloud: IOSAudioProviderService.PinnedOperation, provider: IOSAudioProviderService, maximumBytes: UInt64, playback: any IOSPcmPlaybackDriving, onTerminal: @escaping () -> Void) {
         self.cloud = cloud
+        self.provider = provider
         self.maximumBytes = maximumBytes
         self.playback = playback
         self.onTerminal = onTerminal
@@ -37,26 +40,22 @@ final class IOSCloudSpeechStream: VoiceSpeechStreamingSession {
 
     func finish() async throws -> VoiceSpeechPlaybackOutcome {
         guard !finished else { return stopped ? .interrupted : .completed }
+        guard !finishing else { throw AudioServiceFailure.busy }
+        finishing = true
         defer { terminate() }
-        for text in segments {
+        var selected: IOSAudioSessionContext?
+        for (index, text) in segments.enumerated() {
             guard !stopped else { return .interrupted }
             try Task.checkCancellation()
             if overflow { throw AudioServiceFailure.mediaTooLarge }
             while paused, !stopped { try await Task.sleep(for: .milliseconds(40)) }
             guard !stopped else { return .interrupted }
-            let id = UUID().uuidString.lowercased()
-            guard var request = try JSONSerialization.jsonObject(with: Data(cloud.requestJSON.utf8)) as? [String: Any] else {
-                throw AudioServiceFailure.invalidRequest
-            }
-            request["operationId"] = id
-            let operation = IOSAudioProviderService.PinnedOperation(
-                id: id, host: cloud.host,
-                requestJSON: String(decoding: try JSONSerialization.data(withJSONObject: request, options: .sortedKeys), as: UTF8.self),
-                profileID: cloud.profileID, modelID: cloud.modelID
-            )
+            let operation = try provider.speechSegment(cloud, previous: selected, first: index == 0)
             activeOperation = operation
-            let output = try await IOSAudioProviderService.shared.synthesize(operation, text: text, maximumBytes: maximumBytes)
+            let (output, account) = try await provider.synthesizeSegment(operation, text: text, maximumBytes: maximumBytes)
             activeOperation = nil
+            if index == 0 { selected = account }
+            if let selected, provider.sessionContext(for: operation.owner) != selected { return .interrupted }
             guard !stopped else { return .interrupted }
             while paused, !stopped { try await Task.sleep(for: .milliseconds(40)) }
             guard !stopped else { return .interrupted }

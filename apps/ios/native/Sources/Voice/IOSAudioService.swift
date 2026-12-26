@@ -1185,7 +1185,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             activePlaybackOwner = owner
             activeCloudOperations[owner] = cloud
             return IOSCloudSpeechStream(
-                cloud: cloud,
+                cloud: cloud, provider: providerService,
                 maximumBytes: configuration.maxPayloadBytes ?? maximumPayloadBytes ?? maxAudioPayloadBytes(),
                 playback: pcmPlayback
             ) { [weak self] in

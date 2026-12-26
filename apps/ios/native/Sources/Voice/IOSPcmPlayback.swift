@@ -27,14 +27,18 @@ final class IOSPcmPlayback: NSObject, AVAudioPlayerDelegate, IOSPcmPlaybackDrivi
     var isPlaying: Bool { player != nil }
     var positionMs: UInt64 { UInt64(max(0, (player?.currentTime ?? 0) * 1_000)) }
 
-    static func wave(pcm: Data, sampleRateHz: UInt32, maximumBytes: UInt64) throws -> Data {
+    static func validatePCM(pcm: Data, sampleRateHz: UInt32, maximumBytes: UInt64) throws {
         guard !pcm.isEmpty, pcm.count.isMultiple(of: 2),
               [8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000].contains(sampleRateHz)
         else { throw AudioServiceFailure.invalidRequest }
         guard UInt64(pcm.count) <= maximumBytes, pcm.count <= Int(UInt32.max) - 36 else {
             throw AudioServiceFailure.mediaTooLarge
         }
-        var wav = Data()
+    }
+
+    static func wave(pcm: Data, sampleRateHz: UInt32, maximumBytes: UInt64) throws -> Data {
+        try validatePCM(pcm: pcm, sampleRateHz: sampleRateHz, maximumBytes: maximumBytes)
+        var wav = Data(capacity: pcm.count + 44)
         func uint16(_ value: UInt16) { var value = value.littleEndian; withUnsafeBytes(of: &value) { wav.append(contentsOf: $0) } }
         func uint32(_ value: UInt32) { var value = value.littleEndian; withUnsafeBytes(of: &value) { wav.append(contentsOf: $0) } }
         wav.append(Data("RIFF".utf8)); uint32(UInt32(pcm.count) + 36)

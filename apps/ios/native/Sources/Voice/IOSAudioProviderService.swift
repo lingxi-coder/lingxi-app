@@ -59,7 +59,8 @@ struct IOSAudioAttachmentSessionRoutes {
         guard case let .attached(attachment, .session(sessionID))? = owner,
               var entry = entries[attachment], let context = entry.context,
               context.sessionId == sessionID,
-              context.profileId == expectedProfileID || entry.requestedProfileID == expectedProfileID else { return }
+              context.accountScope == "unbound", context.profileId == expectedProfileID,
+              !profileID.isEmpty, !accountScope.isEmpty, accountScope != "unbound" else { return }
         entry.context = IOSAudioSessionContext(sessionId: sessionID, profileId: profileID,
             accountScope: accountScope, engineAttachmentIdentity: attachment)
         entries[attachment] = entry
@@ -172,10 +173,10 @@ final class IOSAudioProviderService {
     typealias HostBuilder = (String, String) throws -> any IOSAudioProviderHostDriving
 
     struct PinnedOperation {
-        let id: String
+        var id: String
         let host: any IOSAudioProviderHostDriving
-        let requestJSON: String
-        let profileID: String
+        var requestJSON: String
+        var profileID: String
         let modelID: String?
         var maxDurationSeconds: UInt32? = nil
         var owner: IOSAudioOwner? = nil
@@ -206,7 +207,8 @@ final class IOSAudioProviderService {
     private var selectedSessionAttachmentIdentity: IOSMediaAttachmentIdentity?
     private var contextRegion: String?
     private var refreshEpoch: UInt64 = 0
-    private var latestConfigurationRevision: UInt64?
+    private var latestConfiguration: AudioConfigurationSnapshot?
+    private var latestConfigurationRevision: UInt64? { latestConfiguration?.revision }
     private var generation: UInt64 = 0
     private(set) var usageRecords: [IOSAudioUsageRecord] = []
     private(set) var sessionContext: IOSAudioSessionContext?
@@ -428,7 +430,7 @@ final class IOSAudioProviderService {
             capabilityErrors.removeAll()
             realtimeCapability = nil
         }
-        latestConfigurationRevision = snapshot.revision
+        latestConfiguration = snapshot
         refreshEpoch &+= 1
         let epoch = refreshEpoch
         let version = generation
@@ -484,8 +486,9 @@ final class IOSAudioProviderService {
         let transport = try obtainHost(binding: binding, owner: routeOwner)
         guard let adapter = transport as? IOSAudioProviderHost else { throw AudioServiceFailure.unsupported }
         let request = try requestJSON(binding: binding, kind: "realtime", operationID: UUID().uuidString.lowercased(), snapshot: snapshot, voice: snapshot.configuration.conversation.voice?.id, sessionContext: capturedContext)
-        var object = try Self.object(try await transport.capabilities(requestJson: request), request: request)
+        let response = try await transport.capabilities(requestJson: request)
         guard sessionRoutes.context(for: routeOwner) == capturedContext else { throw CancellationError() }
+        var object = try Self.object(response, request: request)
         let capability = Self.parseRealtimeCapability(object)
         let modelID = binding.modelId ?? capability.modelID
         if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
@@ -554,12 +557,15 @@ final class IOSAudioProviderService {
             throw AudioServiceFailure.nativeFailure("Choose a provider profile or open a session before using cloud audio.")
         }
         let id = operationID ?? UUID().uuidString.lowercased()
+        let capturedContext = binding.binding == "follow_session" ? sessionRoutes.context(for: owner) : nil
         let request = try requestJSON(
             binding: binding, kind: kind.rawValue, operationID: id, snapshot: snapshot,
             voice: voice, maximumBytes: maximumBytes, timeoutBudgetMs: timeoutBudgetMs,
-            sessionContext: sessionRoutes.context(for: owner)
+            sessionContext: capturedContext
         )
-        let capability = try Self.parseCapability(try await host.capabilities(requestJson: request), kind: kind, profileID: profile, request: request)
+        let response = try await host.capabilities(requestJson: request)
+        if let capturedContext, sessionRoutes.context(for: owner) != capturedContext { throw CancellationError() }
+        let capability = try Self.parseCapability(response, kind: kind, profileID: profile, request: request)
         guard capability.route.supported, capability.route.profileId == profile else { throw AudioServiceFailure.unsupported }
         if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
         guard capability.route.readiness == "ready" else {
@@ -622,8 +628,40 @@ final class IOSAudioProviderService {
         cancellationManagedExternally: Bool = false
     ) async throws -> AudioPcmOutput {
         if cancellationManagedExternally {
-            return try await synthesizeBody(operation, text: text, maximumBytes: maximumBytes)
+            return try await synthesizeBody(operation, text: text, maximumBytes: maximumBytes).audio
         }
+        return try await synthesizeSegment(operation, text: text, maximumBytes: maximumBytes).audio
+    }
+
+    /// Keep the admitted host, owner, voice and policy. Once the first response
+    /// resolves a pool, later segments must match that exact account generation.
+    func speechSegment(_ cloud: PinnedOperation, previous: IOSAudioSessionContext?, first: Bool) throws -> PinnedOperation {
+        var operation = cloud
+        var request = try Self.object(cloud.requestJSON)
+        if (request["cloud"] as? [String: Any])?["binding"] as? String == "follow_session" {
+            guard var session = request["session"] as? [String: Any],
+                  let current = sessionRoutes.context(for: cloud.owner),
+                  current.sessionId == session["sessionId"] as? String,
+                  let scope = current.accountScope, !scope.isEmpty else { throw CancellationError() }
+            if first {
+                guard current.profileId == session["profileId"] as? String,
+                      scope == session["accountScope"] as? String else { throw CancellationError() }
+            } else {
+                guard current == previous, scope != "unbound" else { throw CancellationError() }
+                session["profileId"] = current.profileId
+                session["accountScope"] = scope
+                request["session"] = session
+                operation.profileID = current.profileId
+            }
+        }
+        operation.id = UUID().uuidString.lowercased()
+        request["operationId"] = operation.id
+        operation.requestJSON = String(decoding: try JSONSerialization.data(withJSONObject: request, options: .sortedKeys), as: UTF8.self)
+        return operation
+    }
+
+    func synthesizeSegment(_ operation: PinnedOperation, text: String, maximumBytes: UInt64) async throws
+        -> (audio: AudioPcmOutput, selected: IOSAudioSessionContext?) {
         return try await withTaskCancellationHandler {
             try await synthesizeBody(operation, text: text, maximumBytes: maximumBytes)
         } onCancel: {
@@ -635,10 +673,10 @@ final class IOSAudioProviderService {
         _ operation: PinnedOperation,
         text: String,
         maximumBytes: UInt64
-    ) async throws -> AudioPcmOutput {
+    ) async throws -> (audio: AudioPcmOutput, selected: IOSAudioSessionContext?) {
         let response = try await operation.host.synthesize(requestJson: operation.requestJSON, text: text)
         let object = try Self.object(response, request: operation.requestJSON)
-        recordUsage(object, operation: operation)
+        let selected = recordUsage(object, operation: operation)
         try Task.checkCancellation()
         guard let base64 = object["pcmBase64"] as? String,
               UInt64(base64.utf8.count) <= (maximumBytes + 2) / 3 * 4,
@@ -646,8 +684,8 @@ final class IOSAudioProviderService {
               let rate = object["sampleRateHz"] as? NSNumber else {
             throw AudioServiceFailure.nativeFailure("The provider returned an invalid audio payload.")
         }
-        _ = try IOSPcmPlayback.wave(pcm: pcm, sampleRateHz: rate.uint32Value, maximumBytes: maximumBytes)
-        return AudioPcmOutput(pcm: pcm, sampleRateHz: rate.uint32Value)
+        try IOSPcmPlayback.validatePCM(pcm: pcm, sampleRateHz: rate.uint32Value, maximumBytes: maximumBytes)
+        return (AudioPcmOutput(pcm: pcm, sampleRateHz: rate.uint32Value), selected)
     }
 
     func validateOwner(_ owner: IOSAudioOwner?, binding: AudioCloudBinding) throws {
@@ -704,26 +742,57 @@ final class IOSAudioProviderService {
         return ownerAttachment == engineAttachmentIdentity && context.sessionId == sessionID
     }
 
-    func bindSelectedAccount(_ response: [String: Any], owner: IOSAudioOwner?, requestJSON: String) {
-        guard let context = response["usageContext"] as? [String: Any],
+    /// Realtime reports selection at the top level. One-shot operations report
+    /// it alongside usage, even when there is no token count to record.
+    @discardableResult
+    func bindSelectedAccount(_ response: [String: Any], owner: IOSAudioOwner?, requestJSON: String) -> IOSAudioSessionContext? {
+        let ready = response["type"] as? String == "session_ready"
+        guard let context = ready ? response : response["usageContext"] as? [String: Any],
               let profile = context["profileId"] as? String, !profile.isEmpty,
               let scope = context["accountScope"] as? String, !scope.isEmpty, scope != "unbound",
               let request = try? Self.object(requestJSON),
-              let expectedProfile = (request["session"] as? [String: Any])?["profileId"] as? String else { return }
-        sessionRoutes.bindSelected(owner: owner, expectedProfileID: expectedProfile, profileID: profile, accountScope: scope)
-        if let selectedSessionAttachmentIdentity {
-            sessionContext = sessionRoutes.context(for: selectedSessionAttachmentIdentity)
+              (request["cloud"] as? [String: Any])?["binding"] as? String == "follow_session",
+              let session = request["session"] as? [String: Any],
+              let expectedProfile = session["profileId"] as? String,
+              let expectedScope = session["accountScope"] as? String,
+              let current = sessionRoutes.context(for: owner),
+              session["sessionId"] as? String == current.sessionId,
+              current.profileId == expectedProfile, current.accountScope == expectedScope else { return nil }
+        if let supplied = response["sessionId"] as? String, supplied != current.sessionId { return nil }
+        if expectedScope != "unbound" {
+            return current.profileId == profile && current.accountScope == scope ? current : nil
         }
+        if let requested = response["requestedProfileId"] as? String, requested != expectedProfile { return nil }
+        sessionRoutes.bindSelected(owner: owner, expectedProfileID: expectedProfile, profileID: profile, accountScope: scope)
+        guard let selected = sessionRoutes.context(for: owner),
+              selected.profileId == profile, selected.accountScope == scope else { return nil }
+        if selectedSessionAttachmentIdentity == selected.engineAttachmentIdentity {
+            sessionContext = selected
+            // Invalidate the pool's outstanding previews immediately. Recheck
+            // only the active selection, never a background engine's route.
+            let snapshot = latestConfiguration
+            invalidateCapabilities()
+            let version = generation
+            if let snapshot {
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == version, self.latestConfiguration == nil else { return }
+                    await self.refresh(snapshot: snapshot)
+                }
+            }
+        }
+        return selected
     }
 
-    private func recordUsage(_ response: [String: Any], operation: PinnedOperation) {
-        bindSelectedAccount(response, owner: operation.owner, requestJSON: operation.requestJSON)
+    @discardableResult
+    private func recordUsage(_ response: [String: Any], operation: PinnedOperation) -> IOSAudioSessionContext? {
+        let selected = bindSelectedAccount(response, owner: operation.owner, requestJSON: operation.requestJSON)
         guard let raw = response["usage"] as? [String: Any],
               let context = response["usageContext"] as? [String: Any],
               let profile = context["profileId"] as? String, !profile.isEmpty,
-              let scope = context["accountScope"] as? String, !scope.isEmpty, scope != "unbound" else { return }
+              let scope = context["accountScope"] as? String, !scope.isEmpty, scope != "unbound" else { return selected }
         appendUsage(raw, operationID: operation.id, profileID: profile, accountScope: scope,
             modelID: (context["modelId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+        return selected
     }
 
     func recordRealtimeUsage(_ json: String) {
@@ -797,7 +866,7 @@ final class IOSAudioProviderService {
     private func invalidateCapabilities() {
         generation &+= 1
         refreshEpoch &+= 1
-        latestConfigurationRevision = nil
+        latestConfiguration = nil
         capabilities.removeAll()
         capabilityErrors.removeAll()
         realtimeCapability = nil

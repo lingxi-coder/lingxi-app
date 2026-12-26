@@ -117269,7 +117269,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准"
+            "value": "核准"
           }
         },
         "en": {
@@ -117303,7 +117303,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "批准後，此 Bot 可在本對話中依授權繼續使用這張表。"
+            "value": "核准後，此 Bot 可在本對話中依授權繼續使用這張資料表。"
           }
         },
         "en": {
@@ -118051,7 +118051,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "停止共享"
+            "value": "停止共享資料表"
           }
         },
         "en": {
@@ -118085,7 +118085,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "停止共享"
+            "value": "停止共享資料表"
           }
         },
         "en": {

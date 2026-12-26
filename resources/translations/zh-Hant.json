@@ -4973,8 +4973,8 @@
   "remote_decision_separate_key": "使用獨立 API Key",
   "remote_decision_service": "服務",
   "local_app_disabled": "此版本不支援本機應用程式。",
-  "teams_data_approve": "批准",
-  "teams_data_bot_scope": "批准後，此 Bot 可在本對話中依授權繼續使用這張表。",
+  "teams_data_approve": "核准",
+  "teams_data_bot_scope": "核准後，此 Bot 可在本對話中依授權繼續使用這張資料表。",
   "teams_data_bot_use": "核准後，%1$s 可在此對話中繼續使用這張表。",
   "teams_data_create": "建立資料表",
   "teams_data_current": "目前值",
@@ -4995,7 +4995,7 @@
   "teams_data_requester": "申請人",
   "teams_data_requires_app": "此卡片的編輯需要本機應用程式，目前版本僅供檢視。",
   "teams_data_retry_save": "儲存結果未確認。再次儲存會核對同一次提交。",
-  "teams_data_revoke": "停止共享",
-  "teams_data_stop": "停止共享",
+  "teams_data_revoke": "停止共享資料表",
+  "teams_data_stop": "停止共享資料表",
   "teams_data_view": "僅檢視"
 }

@@ -1082,6 +1082,49 @@ async function runCustomizeScenario(window, webContents) {
   return { baseline, shell, publicCatalog, twoColumns, inlineDetail, beforeConfirm, afterConfirm, installedPreview, expanded, sourceFilter, emptySearch, renderedMarkdown, modalCentered, trappedFocus, dirtyGuard, retainedDraft, skillNavigationGuard, skillNavigationRetainedDraft, tools, mcpNavigationGuard, mcpNavigationRetainedDraft, mcpNormalNavigationGuard, normalNavigation, personalCatalogDetail, pluginNormalNavigationGuard, pluginNavigationRetainedDraft, pluginDraftGuard, narrow, narrowPlugins };
 }
 
+async function runToolsLayout(window, webContents) {
+  const run = expression => webContents.executeJavaScript(expression);
+  await configureFixtureWindow(window);
+  await run(`localStorage.setItem('lingxi.desktop.language', 'en');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'lingxi.desktop.language' }));
+    window.__settingsScreenTest.setHasProject(true);`);
+  await waitFor(webContents, 'document.documentElement.lang === "en"');
+  await run('window.__settingsScreenTest.selectPage("tools-agent")');
+  await waitFor(webContents, 'document.querySelectorAll(".tools-settings [role=switch]").length === 8');
+  const directory = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+  const layouts = [];
+  const deviceScaleFactor = await run('devicePixelRatio');
+  for (const width of [1320, 760]) {
+    // A small host display can clamp the native window below the wide breakpoint.
+    window.setContentSize(width, 860);
+    await webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor, mobile: false });
+    await waitFor(webContents, `innerWidth === ${width} && innerHeight === 860`);
+    layouts.push(await run(`(() => {
+      const scroll = document.querySelector('.settings-content-scroll');
+      const [behavior, tools] = [...scroll.querySelectorAll('.tools-group')].map(el => el.getBoundingClientRect());
+      const fields = [...scroll.querySelectorAll('.tools-editor input')];
+      return {
+        paired: behavior.right <= tools.left && behavior.top === tools.top,
+        stacked: behavior.bottom <= tools.top && behavior.left === tools.left,
+        fits: scroll.scrollWidth <= scroll.clientWidth && fields.length === 2 && fields.every(el => el.clientWidth > 100),
+        fieldsVisible: fields.every(el => el.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().bottom),
+      };
+    })()`));
+    if (directory) {
+      mkdirSync(directory, { recursive: true });
+      window.showInactive();
+      await delay(120);
+      writeFileSync(join(directory, `tools-${new URL(url).searchParams.get('theme')}-${width}.png`), (await window.capturePage()).toPNG());
+    }
+  }
+  const promptSwitch = `document.querySelector('.tools-settings [role=switch][aria-label="Prompt suggestions"]')`;
+  await waitFor(webContents, `${promptSwitch}?.getAttribute("aria-checked") === "true"`);
+  await run(`${promptSwitch}.labels[0].click()`);
+  await waitFor(webContents, `${promptSwitch}.getAttribute("aria-checked") === "false"
+    && Boolean(window.__settingsScreenTest.state().lastEngineSettingsPatch)`);
+  return { layouts, write: await run('window.__settingsScreenTest.state().lastEngineSettingsPatch') };
+}
+
 async function runMacosAudit(window, webContents) {
   const run = (expression) => webContents.executeJavaScript(expression);
   const pages = await run('[...document.querySelectorAll("[data-nav-page]")].map(el => el.dataset.navPage)');
@@ -1123,10 +1166,6 @@ async function runMacosAudit(window, webContents) {
 
 async function runMacosControls(window, webContents) {
   const run = expression => webContents.executeJavaScript(expression);
-  const click = async selector => {
-    await run(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    await delay(40);
-  };
   await run('document.querySelector(\'[aria-label="返回应用"]\').focus()');
   await webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
   await webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
@@ -1135,12 +1174,14 @@ async function runMacosControls(window, webContents) {
   await run(`document.activeElement.blur()`);
   const searchFocus = await run(`getComputedStyle(document.querySelector('.settings-search')).backgroundColor`) !== focusedSearch;
   await run('window.__settingsScreenTest.selectPage("tools-agent")');
-  await delay(50);
+  const artifactSwitch = `document.querySelector('[role="switch"][aria-label="禁用 Artifact 工具"]')`;
+  await waitFor(webContents, `${artifactSwitch}?.disabled === false`);
   await run('window.__settingsScreenTest.holdSettingsWrite()');
-  await click('[role="switch"][aria-label="禁用 Artifact 工具"]');
-  const savingDisabled = await run('document.querySelector(\'[aria-label="禁用 Artifact 工具"]\').disabled');
+  await run(`${artifactSwitch}.click()`);
+  await waitFor(webContents, `${artifactSwitch}.disabled`);
+  const savingDisabled = await run(`${artifactSwitch}.disabled`);
   await run('window.__settingsScreenTest.releaseSettingsWrite()');
-  await waitFor(webContents, '!document.querySelector(\'[aria-label="禁用 Artifact 工具"]\').disabled');
+  await waitFor(webContents, `!${artifactSwitch}.disabled`);
   const selectedScope = await run('document.querySelector(\'[data-layer="user"]\').getAttribute("aria-pressed") === "true"');
   const scheme = await run('getComputedStyle(document.querySelector(".settings-screen")).colorScheme');
   webContents.debugger.attach('1.3');
@@ -1161,7 +1202,7 @@ async function runMacosControls(window, webContents) {
       };
     })()`);
     await run('window.__settingsScreenTest.selectPage("mcp")');
-    await delay(60);
+    await waitFor(webContents, 'Boolean(document.querySelector(".extension-hub-primary"))');
     const primaryContrast = await run(`(() => {
       const button = document.querySelector('.extension-hub-primary');
       const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
@@ -1829,7 +1870,7 @@ async function runRecommendationCatalogSafetyScenario(window, webContents) {
 async function main() {
   await app.whenReady();
   const scenario = process.env.LINGXI_SETTINGS_SCREEN_SCENARIO ?? 'layer-switcher';
-  const withNativeTitlebar = ['window-chrome', 'extension-recommendations', 'extension-project-tabs', 'back-click'].includes(scenario);
+  const withNativeTitlebar = ['window-chrome', 'tools-layout', 'extension-recommendations', 'extension-project-tabs', 'back-click'].includes(scenario);
   const window = new BrowserWindow({
     show: false, useContentSize: true, width: 1000, height: 720, webPreferences: { sandbox: true },
     ...(withNativeTitlebar && process.platform === 'darwin' && {
@@ -1855,6 +1896,7 @@ async function main() {
       : scenario === 'localization' ? await runLocalizationScenario(window, webContents)
       : scenario === 'macos-editors' ? await runMacosEditors(window, webContents)
       : scenario === 'macos-controls' ? await runMacosControls(window, webContents)
+      : scenario === 'tools-layout' ? await runToolsLayout(window, webContents)
       : scenario === 'macos-audit' ? await runMacosAudit(window, webContents)
       : scenario === 'usage' ? await runUsageScenario(window, webContents)
       : scenario === 'provider-region' ? await runProviderRegionScenario(window, webContents)

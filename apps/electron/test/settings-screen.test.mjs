@@ -92,6 +92,15 @@ test('usage shows account limits and switches local per-key charts in both appea
   for (const theme of ['light', 'dark']) assert.deepEqual(await runScenario('usage', theme), { limits: [68, 31], fits: true });
 });
 
+test('tools settings pair related groups on desktop, stack in narrow windows and toggle from labels', async () => {
+  for (const theme of ['light', 'dark']) {
+    const { layouts: [wide, narrow], write } = await runScenario('tools-layout', theme);
+    assert.ok(wide.paired && wide.fits && wide.fieldsVisible, theme);
+    assert.ok(narrow.stacked && narrow.fits, theme);
+    assert.deepEqual(write, { destination: 'user', patch: { promptSuggestionEnabled: false } });
+  }
+});
+
 test('all settings pages fit macOS windows and name their switches', async () => {
   for (const theme of ['light', 'dark']) {
     const states = await runScenario('macos-audit', theme);

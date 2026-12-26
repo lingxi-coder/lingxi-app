@@ -1,7 +1,7 @@
 import { useI18n } from '../../../i18n/useI18n';
 import { tr } from '../../../i18n/locale';
-import { useEffect, useRef, useState } from 'react';
-import { Card, FieldProvenanceNotice, Row } from '../rows';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { FieldProvenanceNotice, Row } from '../rows';
 import { useT } from '../../../theme/ThemeContext';
 import { Toggle } from '../primitives';
 import type { PageContentProps } from '../SettingsScreen';
@@ -19,13 +19,27 @@ export function parseToolList(text: string): string[] {
 // pages had grown their own copy of this exact gate).
 export { boolFromLayer, stringArrayFromLayer, stringFromLayer, stringMapFromLayer };
 
+function ToolsGroup({ title, wide, children }: { title: string; wide?: boolean; children: ReactNode }) {
+  return (
+    <section className={wide ? 'tools-group tools-wide' : 'tools-group'}>
+      <h2 className="tools-heading">{title}</h2>
+      <div className="settings-card">{children}</div>
+    </section>
+  );
+}
+
 function BoolRow({
   title, desc, value, saving, onChange,
 }: { title: string; desc?: string; value: boolean; saving: boolean; onChange(next: boolean): void }) {
+  const descriptionId = useId();
   return (
-    <Row title={title} desc={desc} align="center">
-      <Toggle value={value} onChange={onChange} label={title} disabled={saving} />
-    </Row>
+    <label className="tools-switch-row">
+      <span>
+        {title}
+        {desc && <span className="tools-switch-description" id={descriptionId}>{desc}</span>}
+      </span>
+      <Toggle value={value} onChange={onChange} label={title} describedBy={desc ? descriptionId : undefined} disabled={saving} />
+    </label>
   );
 }
 
@@ -57,6 +71,7 @@ function BoolRow({
 export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: PageContentProps) {
   useI18n();
   const t = useT();
+  const fieldStyle = { ...inputStyle(t), background: t.windowBg };
   const enabledTools = stringArrayFromLayer(snapshot, editingLayer, 'enabledTools');
   const outputStyle = stringFromLayer(snapshot, editingLayer, 'outputStyle');
   const modelOverrides = stringMapFromLayer(snapshot, editingLayer, 'modelOverrides');
@@ -97,22 +112,22 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
 
   return (
     <div className="tools-settings">
-      <Card title={tr('desktop_settings_064a31e9f1')}>
+      <ToolsGroup title={tr('desktop_settings_064a31e9f1')}>
         <FieldProvenanceNotice snapshot={snapshot} fieldKey="promptSuggestionEnabled" editingLayer={editingLayer} onJumpToLayer={onJumpToLayer} />
         <BoolRow title={tr('desktop_settings_prompt_suggestions')} desc={tr('desktop_settings_9eab68f6d4')} value={snapshot?.layers[editingLayer]?.promptSuggestionEnabled !== false} saving={saving === 'promptSuggestionEnabled'} onChange={(v) => write({ promptSuggestionEnabled: v }, 'promptSuggestionEnabled')} />
         <BoolRow title={tr('desktop_settings_6e694a1522')} value={alwaysThinkingEnabled} saving={saving === 'alwaysThinkingEnabled'} onChange={(v) => write({ alwaysThinkingEnabled: v }, 'alwaysThinkingEnabled')} />
         <BoolRow title={tr('desktop_settings_d8c4cb8eb1')} value={showThinkingSummaries} saving={saving === 'showThinkingSummaries'} onChange={(v) => write({ showThinkingSummaries: v }, 'showThinkingSummaries')} />
         <BoolRow title={tr('desktop_settings_da3c948583')} value={visionDelegationEnabled} saving={saving === 'visionDelegationEnabled'} onChange={(v) => write({ visionDelegationEnabled: v }, 'visionDelegationEnabled')} />
-      </Card>
+      </ToolsGroup>
 
-      <Card title={tr('desktop_settings_d08bf2421b')}>
+      <ToolsGroup title={tr('desktop_settings_d08bf2421b')}>
         <BoolRow title={tr('desktop_settings_7ef868c639')} value={disableArtifact} saving={saving === 'disableArtifact'} onChange={(v) => write({ disableArtifact: v }, 'disableArtifact')} />
         <BoolRow title={tr('desktop_settings_c4142ed999')} value={disableAgentView} saving={saving === 'disableAgentView'} onChange={(v) => write({ disableAgentView: v }, 'disableAgentView')} />
         <BoolRow title={tr('desktop_settings_cc32c17384')} value={disableAllHooks} saving={saving === 'disableAllHooks'} onChange={(v) => write({ disableAllHooks: v }, 'disableAllHooks')} />
         <BoolRow title={tr('desktop_settings_4272f3edbc')} value={skipWebFetchPreflight} saving={saving === 'skipWebFetchPreflight'} onChange={(v) => write({ skipWebFetchPreflight: v }, 'skipWebFetchPreflight')} />
-      </Card>
+      </ToolsGroup>
 
-      <Card title={tr('desktop_settings_6fac5943aa')}>
+      <ToolsGroup title={tr('desktop_settings_6fac5943aa')}>
         <FieldProvenanceNotice snapshot={snapshot} fieldKey="enabledTools" editingLayer={editingLayer} onJumpToLayer={onJumpToLayer} />
         <div className="tools-editor">
           <div className="settings-inline-fields">
@@ -121,7 +136,7 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
               onChange={(e) => setToolsText(e.target.value)}
               placeholder="Bash, Read, Edit, …"
               aria-describedby="hint-enabledTools" aria-label="enabledTools"
-              style={inputStyle(t)}
+              style={fieldStyle}
             />
             <button
               type="button"
@@ -134,23 +149,20 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
           </div>
           <p id="hint-enabledTools">{tr('desktop_settings_34d18f886d')}</p>
         </div>
-      </Card>
+      </ToolsGroup>
 
-      <Card title={tr('desktop_settings_8704130f07')}>
+      <ToolsGroup title={tr('desktop_settings_8704130f07')}>
         <div className="tools-editor">
           <div className="settings-inline-fields">
-            <input value={outputStyleText} onChange={(e) => setOutputStyleText(e.target.value)} placeholder="Explanatory" aria-describedby="hint-outputStyle" aria-label="outputStyle" style={inputStyle(t)} />
+            <input value={outputStyleText} onChange={(e) => setOutputStyleText(e.target.value)} placeholder="Explanatory" aria-describedby="hint-outputStyle" aria-label="outputStyle" style={fieldStyle} />
             <button type="button" disabled={!snapshot || saving === 'outputStyle'} onClick={() => write({ outputStyle: outputStyleText.trim() || null }, 'outputStyle')} style={ghostButtonStyle(t, saving === 'outputStyle')}>{tr('settings_save')}</button>
           </div>
           <p id="hint-outputStyle">{tr('desktop_settings_5bf55e39c3')}</p>
         </div>
-      </Card>
+      </ToolsGroup>
 
-      <Card title={tr('desktop_settings_f496376d26')}>
+      <ToolsGroup wide title={tr('desktop_settings_f496376d26')}>
         <FieldProvenanceNotice snapshot={snapshot} fieldKey="modelOverrides" editingLayer={editingLayer} onJumpToLayer={onJumpToLayer} />
-        {Object.keys(modelOverrides).length === 0 && (
-          <div className="tools-empty">{tr('desktop_settings_9863316cf9')}</div>
-        )}
         {Object.entries(modelOverrides).map(([from, to]) => (
           <Row key={from} align="center" title={<span className="mono" style={{ fontSize: 12.5 }}>{from} → {to}</span>}>
             <button
@@ -167,10 +179,11 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
             </button>
           </Row>
         ))}
-        <Row title={tr('desktop_settings_90b3bfb6be')} align="center">
+        <Row title={tr('desktop_settings_90b3bfb6be')} align="center"
+          desc={Object.keys(modelOverrides).length === 0 ? tr('desktop_settings_9863316cf9') : undefined}>
           <div className="settings-inline-fields">
-            <input value={overrideFrom} onChange={(e) => setOverrideFrom(e.target.value)} placeholder={tr('desktop_settings_7106752325')} aria-label={tr('desktop_settings_7106752325')} style={inputStyle(t)} />
-            <input value={overrideTo} onChange={(e) => setOverrideTo(e.target.value)} placeholder={tr('desktop_settings_7d37f05964')} aria-label={tr('desktop_settings_7d37f05964')} style={inputStyle(t)} />
+            <input value={overrideFrom} onChange={(e) => setOverrideFrom(e.target.value)} placeholder={tr('desktop_settings_7106752325')} aria-label={tr('desktop_settings_7106752325')} style={fieldStyle} />
+            <input value={overrideTo} onChange={(e) => setOverrideTo(e.target.value)} placeholder={tr('desktop_settings_7d37f05964')} aria-label={tr('desktop_settings_7d37f05964')} style={fieldStyle} />
             <button
               type="button"
               disabled={saving === 'modelOverrides' || !overrideFrom.trim() || !overrideTo.trim()}
@@ -185,9 +198,9 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
             </button>
           </div>
         </Row>
-      </Card>
+      </ToolsGroup>
 
-      {!bridge.settingsOnly && <Card title={tr('desktop_settings_459132b9d0')}>
+      {!bridge.settingsOnly && <ToolsGroup wide title={tr('desktop_settings_459132b9d0')}>
         <Row title={tr('desktop_settings_945680cc85')} desc={tr('desktop_settings_3e7e38b36d')} align="center">
           <button type="button" onClick={() => void bridge.refreshAgents()} style={ghostButtonStyle(t)}>{tr('settings_linux_refresh_button')}</button>
         </Row>
@@ -204,9 +217,9 @@ export function ToolsAgent({ bridge, snapshot, editingLayer, onJumpToLayer }: Pa
             {null}
           </Row>
         ))}
-      </Card>}
+      </ToolsGroup>}
 
-      {saveError && <div role="alert" style={{ color: t.danger, fontSize: 12.5 }}>{saveError}</div>}
+      {saveError && <div className="tools-wide" role="alert" style={{ color: t.danger, fontSize: 12.5 }}>{saveError}</div>}
     </div>
   );
 }

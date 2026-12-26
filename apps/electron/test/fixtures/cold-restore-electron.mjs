@@ -19,7 +19,9 @@ async function main() {
   app.dock?.hide();
   const window = new BrowserWindow({ show: false, width: 900, height: 600, webPreferences: { sandbox: true } });
   fixtureWindow = window;
-  window.webContents.on('console-message', (_event, level, message) => { if (level >= 2) console.error(message); });
+  window.webContents.on('console-message', ({ level, message }) => {
+    if (level === 'warning' || level === 'error') console.error(message);
+  });
   const run = script => window.webContents.executeJavaScript(script);
   const evidence = [];
   try {

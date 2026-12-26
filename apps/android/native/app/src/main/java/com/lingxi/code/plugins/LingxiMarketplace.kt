@@ -65,6 +65,7 @@ class LingxiMarketplaceSeeder(private val context: Context) {
     private val store = context.applicationContext.lingxiMarketplaceDataStore
 
     suspend fun ensure(source: ConversationSource) = withContext(Dispatchers.IO) {
+        if (!com.lingxi.code.distribution.localApps) return@withContext
         try {
             if (store.data.first()[SEEN] == true) return@withContext
             PluginAdminSession(source).open { session ->

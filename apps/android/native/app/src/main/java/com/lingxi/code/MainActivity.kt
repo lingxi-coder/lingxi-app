@@ -52,6 +52,7 @@ import com.lingxi.code.onboarding.SetupWizardOverlay
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.settings.SettingsStore
 import com.lingxi.code.tabs.AppTab
+import com.lingxi.code.navigation.DeepLinkInbox
 import com.lingxi.code.tabs.DeepLinkImportOverlay
 import com.lingxi.code.tabs.MainTabShell
 import com.lingxi.code.tabs.SettingsTab
@@ -93,7 +94,7 @@ class MainActivity : ComponentActivity() {
     private val cameraResultKey = java.util.UUID.randomUUID().toString()
     private val locationResultKey = java.util.UUID.randomUUID().toString()
     private lateinit var deviceReadPermissions: DeviceReadPermissionController
-    private val linkInbox: com.lingxi.code.navigation.DeepLinkInbox by viewModels()
+    private val linkInbox: DeepLinkInbox by viewModels()
     private val pendingInboxLaunch = kotlinx.coroutines.flow.MutableStateFlow<NotificationLaunch.Request?>(null)
     private fun enqueueCanonicalLink(intent: Intent, restoringActivity: Boolean = false) {
         if (intent.action == NotificationLaunch.action) {
@@ -110,12 +111,12 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        val raw = intent.dataString
-        if (raw == null) return
-        val notice = when {
-            com.lingxi.code.navigation.DeepLink.parse(raw) == null -> getString(R.string.deep_link_invalid)
-            !linkInbox.deliver(raw, restoringActivity) -> getString(R.string.deep_link_queue_full)
-            else -> null
+        val raw = intent.dataString ?: return
+        val notice = when (linkInbox.deliver(raw, restoringActivity)) {
+            DeepLinkInbox.Delivery.INVALID -> getString(R.string.deep_link_invalid)
+            DeepLinkInbox.Delivery.UNAVAILABLE -> getString(R.string.deep_link_unable_open)
+            DeepLinkInbox.Delivery.FULL -> getString(R.string.deep_link_queue_full)
+            DeepLinkInbox.Delivery.ACCEPTED -> null
         }
         notice?.let { android.widget.Toast.makeText(this, it, android.widget.Toast.LENGTH_LONG).show() }
     }
@@ -145,7 +146,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Register process-owned app visibility before this Activity starts;
         // the first Compose composition can occur after onStart/onResume.
-        com.lingxi.code.apps.UnifiedLocalApps.get(applicationContext)
+        if (distribution.localApps) com.lingxi.code.apps.UnifiedLocalApps.get(applicationContext)
         // Register the camera/picker launchers before the Activity is STARTED and
         // hand them to the process-global CameraController, which the UniFFI
         // AndroidCamera adapter drives across the FFI seam (the device-vision
@@ -482,6 +483,7 @@ class MainActivity : ComponentActivity() {
                     // own handler then runs inside that tab.
                     val landingTab = TabLogic.tabForLink(link.route).tab
                     when {
+                        !distribution.allowsRoute(link.route) -> handled = false
                         link.route.startsWith("market/bot/") -> { botMarketHandoffRaw = raw; com.lingxi.code.apps.BotMarketHandoff(parts[2], link.params["versionId"], link.params["intentId"]).save(applicationContext) }
                         link.route in setOf("team/join", "team/inbox") -> tabState.requestTeams(link.params["code"])
                         link.route == "team/join-channel" -> tabState.requestChannelInvite(com.lingxi.code.teams.ChannelInviteIntent(

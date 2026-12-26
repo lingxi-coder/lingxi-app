@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
@@ -8,6 +9,9 @@ import { readLockfileAsync } from '@lingxi/bridge-client';
 import type { BridgeManagerOptions, SessionRef } from './bridgeTypes.js';
 import { isSessionId } from './sessionIdentity.js';
 import { validateBridgeLockfile } from './validation.js';
+
+// Keep public and internal sessions separate so a public client cannot adopt an internal bridge.
+export const bridgeLaunchPrefix = desktopFeatures.localApps ? 'launch-' : 'launch-release-';
 
 const SERVER_BIN_NAME = process.platform === 'win32' ? 'bridge-server.exe' : 'bridge-server';
 const execFileAsync = promisify(execFile);
@@ -163,7 +167,7 @@ export async function discoverReusableBridge(
     return undefined;
   }
   for (const entry of entries) {
-    if (!entry.startsWith('launch-')) continue;
+    if (!entry.startsWith(bridgeLaunchPrefix)) continue;
     const launchDir = join(bridgeRoot, entry);
     if (!await isPrivateBridgeDirectory(launchDir)) continue;
     for (const name of await lockfiles(launchDir)) {
@@ -234,7 +238,8 @@ export async function discoverSessionBridge(
   // Keep the external process-list override independent of private PID inspection.
   const readCommand = options.readProcessCommand ?? (options.listProcessCommands ? readProcessCommand : readCapturedCommand);
   const local = await discoverReusableBridge(bridgeRoot, ref, readCommand);
-  return local ?? discoverExternalReusableBridge(ref, await getProcesses());
+  if (local || !desktopFeatures.localApps) return local;
+  return discoverExternalReusableBridge(ref, await getProcesses());
 }
 
 export function processIsAlive(pid: number): boolean {

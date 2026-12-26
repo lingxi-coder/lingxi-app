@@ -1,3 +1,4 @@
+import { DataPermissions } from './ConversationData.js';
 import { useBotNames, useMemberPresence } from './MemberPresence';
 import { PanelTabs } from './SettingsLayout';
 import { channelAdmins, ChannelPanelContent } from './ChannelManagement';
@@ -163,10 +164,14 @@ export function TeamDetailsDrawer({ snapshot, width: controlledWidth, defaultWid
       active={scope} onSelect={next => controller?.setScope(next)} /> : null}
     <div className="tw-drawer-body">
       {conversationOnly && conversation?.description ? <p className="tw-profile-description">{conversation.description}</p> : null}
-      {toolsFor && (link || onOpenSettings) ? <div className="tw-channel-tools">
+      {toolsFor && (link || onOpenSettings || workspace?.api.datasets) ? <div className="tw-channel-tools">
         {onOpenSettings ? <button type="button" aria-haspopup="dialog" onClick={event => onOpenSettings(event.currentTarget)}>
           {t(channel ? 'tw_channel_settings' : 'tw_conversation_settings')}
         </button> : null}
+        {workspace?.api.datasets && team && !snapshot.offline && <DataPermissions
+          key={JSON.stringify([uid, team.id, team.generation, toolsFor.id, toolsFor.channelMemberGenerations?.['user:' + uid]])}
+          scope={{ teamId: team.id, generation: team.generation, conversationId: toolsFor.id }}
+          title={channel ? team.name + ' · ' + label : label} api={workspace.api} locale={locale} />}
         {link ? <ShareLinkButton showLabel key={link} link={link} title={label} locale={locale} /> : null}
       </div> : null}
       {embedded && workspace && team && controller ? <div hidden={scope !== 'team'} {...(conversation ? { role: 'tabpanel', id: id + '-body-team', 'aria-labelledby': id + '-team' } : {})}>

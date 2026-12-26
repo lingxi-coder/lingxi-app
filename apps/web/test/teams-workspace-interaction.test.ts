@@ -272,6 +272,10 @@ scenario('a task report is opened by its immutable release and paged within its 
       resourceGrant: 'grant',
     })]);
     fake.api.datasets = async <T>(request: Record<string, unknown>): Promise<T> => {
+      if (request.action === 'conversationData') {
+        assert.deepEqual(request.request, { action: 'list', pendingOnly: true });
+        return { grants: [], proposals: [] } as T;
+      }
       calls.push(request);
       if (request.action === 'teamVisualization') return { audience: { alice: 1, bob: 1 }, audienceDigest: 'fixture-audience' } as T;
       const command = request.command as { action: string; after?: string };

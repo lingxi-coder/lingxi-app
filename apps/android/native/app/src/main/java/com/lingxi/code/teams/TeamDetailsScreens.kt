@@ -379,6 +379,7 @@ internal fun ConversationDetailsSheet(
     onAutoReply: (targets: List<String>, maxReplies: Int?, humanMentions: String?) -> Unit = { _, _, _ -> }, busy: Boolean = false,
     /** Opens what the Bots of this Chat may use here; null where the Chat has no such control (a friend chat). */
     onBotScope: (() -> Unit)? = null,
+    onDataPermissions: (() -> Unit)? = null,
     /** The Bots of this Chat whose auto-reply log this person reads here (the ones they maintain that answer on their own in it), and what opens one of them; null where the Chat has none. */
     triageBots: List<TeamBotCard> = emptyList(), onTriageLog: ((TeamBotCard) -> Unit)? = null,
     visualization: (suspend (JSONObject) -> JSONObject)? = null,
@@ -473,6 +474,10 @@ internal fun ConversationDetailsSheet(
                 Text(stringResource(R.string.teams_auto_reply_human_mentions_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (onDataPermissions != null) TextButton(onClick = onDataPermissions,
+            modifier = Modifier.fillMaxWidth().testTag("teams.conversation.details.data")) {
+            Text(stringResource(R.string.teams_data_permissions))
+        }
         // Next to the auto-reply control: what the Bots this person maintains decided about this Chat's messages, and why. A maintainer need not be in the Chat for it.
         if (onTriageLog != null) triageBots.forEach { card ->
             val named = triageBots.size > 1
@@ -484,7 +489,7 @@ internal fun ConversationDetailsSheet(
             }
         }
         // Next to the auto-reply control: what the Bots of this Chat may use of their maintainers' computers, here. Only for a Bot that shares something.
-        if (onBotScope != null && TeamBotScopeRules.limitable(conversation, bots, uid).isNotEmpty()) {
+        if (onBotScope != null && visibleBotScopes(conversation, bots, uid).isNotEmpty()) {
             OutlinedButton(onClick = onBotScope, Modifier.fillMaxWidth().testTag("teams.conversation.details.botscope")) { Text(stringResource(R.string.teams_bot_scope_title)) }
         }
 

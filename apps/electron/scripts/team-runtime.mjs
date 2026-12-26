@@ -9,6 +9,7 @@ import { assertArm64Executable, sha256File } from './package-support.mjs';
 
 const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 export const TEAM_BINARIES = ['harness-team-host', 'harness-team-worker'];
+
 const output = () => resolve(productRoot, process.env.CARGO_TARGET_DIR || 'target');
 export const runtimeDirectory = fast => fast ? join(productRoot, 'target', FAST_PROFILE) : join(output(), 'release');
 const provenancePath = fast => join(fast ? runtimeDirectory(true) : output(), 'team-runtime-provenance.json');
@@ -44,7 +45,7 @@ export function resolvePackagedTeamBinaries({ fast = false } = {}) {
   for (const [index, binary] of binaries.entries()) if (!existsSync(binary) || provenance.sha256[TEAM_BINARIES[index]] !== sha256File(binary)) throw new Error('Team binary changed after its pinned build');
   return binaries;
 }
-export function buildTeamRuntime({ includeCli = false, fast = false } = {}) {
+export function buildTeamRuntime({ includeCli = false, fast = false, internal = fast } = {}) {
   if (fast && (process.env.LINGXI_BRIDGE_SERVER_BIN || process.env.LINGXI_TEAM_RUNTIME_REUSE === '1'
     || process.env.LINGXI_TEAM_RUNTIME_VALIDATION === '1')) {
     throw new Error('Fast builds require a fresh Cargo check of all pinned runtime targets');
@@ -61,6 +62,7 @@ export function buildTeamRuntime({ includeCli = false, fast = false } = {}) {
   // optimized once. Keep the standalone Team build unchanged on other platforms.
   const profile = fast ? ['--profile', FAST_PROFILE] : ['--release'];
   const args = ['build', '--locked', ...profile, '-p', 'bridge-server', ...binaries.flatMap(name => ['--bin', name])];
+  if (internal) args.push('--features', 'bridge-server/internal-desktop');
   if (includeCli || fast) args.push('-p', 'cli', '--bin', 'lingxi-cli');
   buildCargoBinaries(args, {
     cwd: productRoot, directory: runtimeDirectory(fast),

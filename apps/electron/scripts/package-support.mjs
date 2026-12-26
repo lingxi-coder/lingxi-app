@@ -280,6 +280,20 @@ export function runtimePackageJson(source) {
   return runtime;
 }
 
+// Uploaded overrides and reused artifacts must have the same build-time
+// policy as the shell. Probe the staged, signed binary with its actual dylibs.
+export function assertBridgeEdition(path, internal = false) {
+  const env = { ...process.env };
+  const runtime = join(dirname(path), '..', 'gstreamer');
+  if (process.platform === 'linux') env.LD_LIBRARY_PATH = join(runtime, 'lib');
+  if (process.platform === 'win32') env.PATH = [join(runtime, 'bin'), env.PATH].filter(Boolean).join(';');
+  const edition = execFileSync(path, ['--desktop-edition'], {
+    env, encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const required = internal ? 'internal' : 'release';
+  if (edition !== required) throw new Error(`Expected a ${required} bridge-server build`);
+}
+
 export function assertArm64Architecture(architectures, label) {
   const values = Array.isArray(architectures)
     ? architectures

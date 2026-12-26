@@ -45,7 +45,7 @@ data class PluginCatalog(
                         dependencies = row.optJSONArray("dependencies").strings(),
                         configSchemaJson = row.textOrNull("config_schema_json") ?: "null",
                     )
-                }.filter { it.id.isNotBlank() },
+                }.filter { it.id.isNotBlank() && com.lingxi.code.distribution.allowsExtension(it.id) },
                 available = root.optJSONArray("available").objects().map { row ->
                     AvailablePlugin(
                         id = row.optString("id"),
@@ -56,7 +56,7 @@ data class PluginCatalog(
                         installed = row.optBoolean("installed"),
                         upgradeAvailable = row.optBoolean("upgrade_available"),
                     )
-                }.filter { it.id.isNotBlank() },
+                }.filter { it.id.isNotBlank() && com.lingxi.code.distribution.allowsExtension(it.id) },
                 marketplaces = root.optJSONArray("marketplaces").objects().map { row ->
                     PluginMarketplace(
                         name = row.optString("name"),
@@ -64,7 +64,7 @@ data class PluginCatalog(
                         installLocation = row.textOrNull("install_location"),
                         lastUpdated = row.textOrNull("last_updated"),
                     )
-                }.filter { it.name.isNotBlank() },
+                }.filter { it.name.isNotBlank() && com.lingxi.code.distribution.allowsExtension(it.sourceLocation) },
                 enabled = enabled.keys().asSequence()
                     .mapNotNull { key -> (enabled.opt(key) as? Boolean)?.let { key to it } }
                     .toMap(),

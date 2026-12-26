@@ -865,7 +865,7 @@ const temporaryIdentityErrors = new Set([
   'app/network-error', 'app/network-timeout', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN',
 ]);
 
-export function createTeamsHandler({ presenceOnly = false, store, friends, inbox, botData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
+export function createTeamsHandler({ presenceOnly = false, store, friends, inbox, botData, conversationData, datasets, datasetCommand, datasetRuns, datasetPages, datasetRender, visualizations, verifyToken, createCustomToken, origins = [] }) {
   // The legacy text caps exclude a leading UTF-8 BOM, which the decoder skips.
   const utf8BomBytes = 3;
   // Bound repeated requests before touching Firestore, including malformed requests.
@@ -943,6 +943,13 @@ export function createTeamsHandler({ presenceOnly = false, store, friends, inbox
         if ((body?.action === 'botDataOffers' || body?.action === 'botDataOperation') && botData) {
           return reply(await botData[body.action === 'botDataOffers' ? 'offers' : 'operate']((await identity()).uid, bearer[1], body));
         }
+        if (body?.action === 'conversationData' || body?.action === 'botDataset') {
+          if (!conversationData) fail(503, 'DATA_UNAVAILABLE');
+          const run = body.action === 'botDataset' ? conversationData.worker : conversationData.client;
+          return reply(await run(await identity(), bearer[1], body));
+        }
+        // These commands are internal to their authenticated product-side handlers.
+        if (body?.command?.action === 'botRead' || body?.command?.action === 'visualization') fail(403, 'DATA_ACCESS_REQUIRED');
         if (datasetCommand && body?.action !== 'share') return reply(await datasetCommand(bearer[1], body));
         return reply(await datasets(store.db, await identity(), bearer[1], body));
       }

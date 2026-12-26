@@ -1,3 +1,5 @@
+import { DATA_PROTOCOL_VERSION } from '../../../../../packages/teams/dataset-resource.js';
+import type { DataProviderTeams } from './dataProviders.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { DataQuery, ProviderCatalog, QueryPage, TableDescription } from '../../../../../packages/teams/data-providers.js';
@@ -5,12 +7,20 @@ import type { DataQuery, ProviderCatalog, QueryPage, TableDescription } from '..
 /**
  * One call of a Desktop session's data tools (DataCatalog, DataQuery, DataWrite), as the runtime's `tool-data` crate sends it in a
  * `data_request` event. The runtime has already checked it against `packages/teams/agent-tools.json`; this parse admits only the owner's
- * requests, so a Bot request (reports and review cases go through the Team host) never reaches the account's Data API from here.
+ * requests. Shared Bots go through the Team host. Personal Bot mutations require a separate native approval.
  */
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u);
 const label = (max: number) => z.string().min(1).max(max).refine(value => !/[\u0000-\u001f\u007f]/u.test(value));
 const record = { dataset: id, record: id, expectedRevision: z.number().int().min(0), schemaVersion: z.number().int().min(1), partition: id };
+const datasetLabel = label(120).refine(value => !!value.trim() && !/[\u202a-\u202e\u2066-\u2069]/u.test(value));
+const fieldId = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/u)
+  .refine(value => !['__proto__', 'prototype', 'constructor', '_revision', '_record', '_partition', '_schemaVersion', '_archived'].includes(value));
 const request = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('dataset_create'), title: datasetLabel,
+    fields: z.array(z.object({ id: fieldId, label: datasetLabel, type: z.enum(['string', 'integer', 'number', 'boolean']) }).strict())
+      .min(1).max(32).refine(fields => new Set(fields.map(field => field.id)).size === fields.length),
+  }).strict(),
   z.object({ action: z.literal('providers') }).strict(),
   z.object({ action: z.literal('tables'), provider: id, namespace: label(128).optional() }).strict(),
   z.object({ action: z.literal('describeTable'), provider: id, namespace: label(128), table: label(128) }).strict(),
@@ -43,8 +53,11 @@ export function parseAgentCall(json: string): AgentDataCall {
 }
 
 /** What the account's Data API and this computer's provider host offer the owner. `DataProviders` supplies it. */
-export interface AgentDataPlane {
+interface AgentGateway {
   gateway<T>(body: { dataset?: string; operation?: string; agent?: AgentDataCall['agent']; command: Record<string, unknown> }): Promise<T>;
+}
+
+export interface AgentDataPlane extends AgentGateway {
   /** Whether this computer holds the provider. */
   holds(provider: string): Promise<boolean>;
   discover(provider: string): Promise<ProviderCatalog>;
@@ -60,7 +73,7 @@ export function operationId(callId: string): string {
 
 interface Described { mode?: string; backing?: { kind?: string; provider?: string } }
 
-async function plane(data: AgentDataPlane, provider: string): Promise<'cloud' | 'desktop'> {
+async function plane(data: AgentGateway, provider: string): Promise<'cloud' | 'desktop'> {
   const { providers } = await data.gateway<{ providers: Array<{ provider?: unknown; plane?: unknown }> }>({ command: { action: 'listProviders' } });
   const entry = providers.find(item => item.provider === provider);
   if (!entry) throw new AgentDataError('PROVIDER_NOT_FOUND');
@@ -68,22 +81,27 @@ async function plane(data: AgentDataPlane, provider: string): Promise<'cloud' | 
 }
 
 /** Runs one owner call as the contract's `commands` maps it. Every Agent query and write carries its label for the dataset's audit. */
-export async function runAgentCall(data: AgentDataPlane, { request, agent, callId }: AgentDataCall): Promise<unknown> {
+export async function runAgentCall(data: AgentDataPlane | AgentGateway, { request, agent, callId }: AgentDataCall): Promise<unknown> {
   switch (request.action) {
-    case 'providers': return data.gateway({ command: { action: 'listProviders' } });
+    // Only a verified, foreground Bot session may use the native confirmation path.
+    case 'dataset_create': throw new AgentDataError('DATA_ACCESS_REQUIRED');
+    case 'providers': {
+      const result = await data.gateway<{ providers: Array<{ plane?: unknown }> }>({ command: { action: 'listProviders' } });
+      return 'holds' in data ? result : { ...result, providers: result.providers.filter(row => row.plane === 'cloud') };
+    }
     case 'tables': {
       const { provider, namespace } = request;
       if (await plane(data, provider) === 'cloud') {
         return data.gateway({ command: { action: 'discoverProvider', provider, ...(namespace ? { namespace } : {}) } });
       }
-      if (!await data.holds(provider)) throw new AgentDataError('PROVIDER_ELSEWHERE');
+      if (!('holds' in data) || !await data.holds(provider)) throw new AgentDataError('PROVIDER_ELSEWHERE');
       const catalog = await data.discover(provider);
       return namespace ? { namespaces: catalog.namespaces.filter(entry => entry.name === namespace) } : catalog;
     }
     case 'describeTable': {
       const { provider, namespace, table } = request;
       if (await plane(data, provider) === 'cloud') return data.gateway({ command: { action: 'describeTable', provider, namespace, table } });
-      if (!await data.holds(provider)) throw new AgentDataError('PROVIDER_ELSEWHERE');
+      if (!('holds' in data) || !await data.holds(provider)) throw new AgentDataError('PROVIDER_ELSEWHERE');
       return data.describeTable(provider, namespace, table);
     }
     case 'datasets':
@@ -96,6 +114,7 @@ export async function runAgentCall(data: AgentDataPlane, { request, agent, callI
       const provider = described.backing?.provider;
       if (typeof provider !== 'string') throw new AgentDataError('NOT_LIVE_DATASET');
       if (await plane(data, provider) === 'cloud') return data.gateway({ dataset, agent, command: { action: 'queryLive', query } });
+      if (!('hostQuery' in data)) throw new AgentDataError('PROVIDER_ELSEWHERE');
       // Core never sees a query a desktop host answers, so this computer records it in the dataset's Agent activity.
       const { authorizedDigest, ...page } = await data.hostQuery(dataset, query as DataQuery) as QueryPage & { authorizedDigest: string };
       if (typeof authorizedDigest !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(authorizedDigest)) throw new AgentDataError('DATA_UNAVAILABLE');
@@ -107,4 +126,22 @@ export async function runAgentCall(data: AgentDataPlane, { request, agent, callI
       return data.gateway({ dataset, operation: operationId(callId), agent, command: { action, ...fields } });
     }
   }
+}
+
+/** The cloud agent never constructs a provider host, reads local configuration or opens a socket. */
+export function cloudAgentData(teams: DataProviderTeams) {
+  return {
+    async agent(call: AgentDataCall): Promise<unknown> {
+      const context = teams.hostContext();
+      if (!context) throw new AgentDataError('DATA_SIGNED_OUT');
+      return runAgentCall({
+        async gateway<T>(body: Parameters<AgentGateway['gateway']>[0]): Promise<T> {
+          teams.assertHostContext(context);
+          const result = await teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body });
+          teams.assertHostContext(context);
+          return result;
+        },
+      }, call);
+    },
+  };
 }

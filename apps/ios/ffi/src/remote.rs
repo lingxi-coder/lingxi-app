@@ -208,11 +208,21 @@ impl IosRemoteControlClient {
 
     /// List Local Apps shared by the connected computer.
     pub async fn list_apps(&self) -> Result<Vec<RemoteLocalAppFfi>, RemoteFfiError> {
+        if !super::distribution::local_apps_enabled() {
+            return Err(RemoteFfiError::InvalidArgument {
+                message: "Remote apps are disabled in this build.".into(),
+            });
+        }
         self.inner.list_apps().await
     }
 
     /// Obtain a short-lived browser bootstrap from the connected computer.
     pub async fn open_app(&self, app_id: String) -> Result<RemoteLocalAppOpenFfi, RemoteFfiError> {
+        if !super::distribution::local_apps_enabled() {
+            return Err(RemoteFfiError::InvalidArgument {
+                message: "Remote apps are disabled in this build.".into(),
+            });
+        }
         self.inner.open_app(app_id).await
     }
 

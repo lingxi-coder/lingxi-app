@@ -37,6 +37,8 @@ export interface TeamHostBootstrap {
    * With `approval: 'requester'` the Bot can only propose a change and the task waits for the requester's decision; this needs `askRequester`. */
   sharedList?: { title: string; description: string; approval?: 'requester' };
   sharedData?: TeamDatasetOffer[];
+  /** Conversation reads and human-reviewed proposals, independent of shared report offers. */
+  teamDataset?: true;
   /** The Local Apps of this Desktop the run may use (`run` and `continue`), by id: at most `LOCAL_APPS_OFFERED`, and left out when there are none.
    * Their tools are asked for and called through the `local_app_tools` and `local_app_call` operations, and for no other app. */
   localApps?: Array<{ id: string; name: string; description?: string }>;
@@ -89,6 +91,7 @@ export type TeamOperation = { tool: 'list_read' }
   | { tool: 'chat_schedule'; logicalStepId?: never; arguments: ScheduleListArguments }
   | { tool: 'chat_schedule'; logicalStepId: string; arguments: ScheduleChangeArguments }
   | { tool: 'list_write'; logicalStepId: string; approvalRef?: string; arguments: Record<string, unknown> }
+  | { tool: 'team_dataset'; arguments: Record<string, unknown>; logicalStepId?: string }
   | { tool: 'data_read'; offer: TeamDatasetOffer; arguments: Record<string, unknown> }
   | { tool: 'data_write'; offer: TeamDatasetOffer; logicalStepId: string; arguments: Record<string, unknown> }
   /** The tools of one offered Local App, as its MCP server lists them now. */
@@ -184,6 +187,76 @@ const object = (v: unknown): v is Record<string, unknown> => typeof v === 'objec
 function exact(v: Record<string, unknown>, required: string[], optional: string[] = []): void {
   if (required.some(k => !(k in v)) || Object.keys(v).some(k => !required.includes(k) && !optional.includes(k))) throw new Error('TEAM_HOST_PROTOCOL');
 }
+const datasetId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/u.test(value);
+const fieldId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_]{0,63}$/u.test(value)
+  && !['__proto__', 'prototype', 'constructor', '_record', '_revision', '_schemaVersion', '_partition', '_archived'].includes(value);
+const datasetLabel = (value: unknown): boolean => typeof value === 'string' && !!value.trim()
+  && value.length <= 120 && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(value);
+
+function datasetRow(value: unknown, fields?: Map<string, string>): void {
+  if (!object(value) || !Object.keys(value).length || Object.keys(value).length > 32 || Buffer.byteLength(JSON.stringify(value)) > 8192)
+    throw new Error('TEAM_HOST_PROTOCOL');
+  if (fields && fields.size !== Object.keys(value).length) throw new Error('TEAM_HOST_PROTOCOL');
+  for (const [id, item] of Object.entries(value)) {
+    const type = fields?.get(id);
+    if (!fieldId(id) || !['string', 'number', 'boolean'].includes(typeof item)
+      || typeof item === 'number' && !Number.isFinite(item)
+      || fields && !(type === 'integer' ? Number.isSafeInteger(item) : type === typeof item))
+      throw new Error('TEAM_HOST_PROTOCOL');
+  }
+}
+
+/** Validate only conversation inputs. The service derives the principal, conversation and approval recipient. */
+function teamDatasetOperation(args: Record<string, unknown>, step?: string): TeamOperation {
+  if (Buffer.byteLength(JSON.stringify(args)) > OPERATION_BYTES) throw new Error('TEAM_HOST_PROTOCOL');
+  switch (args.action) {
+    case 'list':
+      exact(args, ['action']);
+      if (step !== undefined) throw new Error('TEAM_HOST_PROTOCOL');
+      break;
+    case 'query': {
+      exact(args, ['action', 'dataset', 'query']);
+      const q = args.query;
+      if (step !== undefined || !datasetId(args.dataset) || !object(q)) throw new Error('TEAM_HOST_PROTOCOL');
+      exact(q, [], ['select', 'where', 'orderBy', 'groupBy', 'aggregates', 'limit', 'after']);
+      if ('limit' in q && (!Number.isSafeInteger(q.limit) || Number(q.limit) < 1 || Number(q.limit) > 50)
+        || 'select' in q && (!Array.isArray(q.select) || q.select.length > 64 || !q.select.every(fieldId))
+        || 'groupBy' in q && (!Array.isArray(q.groupBy) || !q.groupBy.every(fieldId))
+        || 'orderBy' in q && !Array.isArray(q.orderBy) || 'aggregates' in q && !Array.isArray(q.aggregates)
+        || Buffer.byteLength(JSON.stringify(q)) > 8192
+        || 'after' in q && !Array.isArray(q.after)) throw new Error('TEAM_HOST_PROTOCOL');
+      break;
+    }
+    case 'create': {
+      exact(args, ['action', 'title', 'fields'], ['value']);
+      if (!step || !datasetLabel(args.title) || !Array.isArray(args.fields) || !args.fields.length || args.fields.length > 32)
+        throw new Error('TEAM_HOST_PROTOCOL');
+      const fields = new Map<string, string>();
+      for (const f of args.fields) {
+        if (!object(f)) throw new Error('TEAM_HOST_PROTOCOL');
+        exact(f, ['id', 'label', 'type']);
+        if (!fieldId(f.id) || fields.has(f.id) || !datasetLabel(f.label)
+          || typeof f.type !== 'string' || !['string', 'number', 'integer', 'boolean'].includes(f.type)) throw new Error('TEAM_HOST_PROTOCOL');
+        fields.set(f.id, f.type);
+      }
+      if ('value' in args) datasetRow(args.value, fields);
+      break;
+    }
+    case 'insert':
+      exact(args, ['action', 'dataset', 'value']);
+      if (!step || !datasetId(args.dataset)) throw new Error('TEAM_HOST_PROTOCOL');
+      datasetRow(args.value);
+      break;
+    case 'patch':
+      exact(args, ['action', 'dataset', 'record', 'changes']);
+      if (!step || !datasetId(args.dataset) || !datasetId(args.record)) throw new Error('TEAM_HOST_PROTOCOL');
+      datasetRow(args.changes);
+      break;
+    default: throw new Error('TEAM_HOST_PROTOCOL');
+  }
+  return { tool: 'team_dataset', arguments: args, ...(step ? { logicalStepId: step } : {}) };
+}
+
 function cursor(value: unknown): value is BotChatCursor {
   if (!object(value)) return false;
   exact(value, ['scope', 'sessionRevision', 'lastMessageSeq', 'lastChangeSeq', 'bootstrapFromSeq']);
@@ -280,6 +353,12 @@ export async function runTeamHost(options: TeamHostProcessOptions): Promise<Team
                 if (!stableStep) throw new Error('TEAM_HOST_PROTOCOL');
                 operation = { tool, logicalStepId: stableStep, arguments: arguments_ };
               }
+            } else if (tool === 'team_dataset') {
+              if (!options.authorize || options.bootstrap.teamDataset !== true || options.bootstrap.scheduledOccurrence
+                || options.bootstrap.mayDecline && !options.bootstrap.addressed || approval !== undefined
+                || !['run', 'continue'].includes(options.bootstrap.type) || step !== undefined && !stableStep)
+                throw new Error('TEAM_HOST_PROTOCOL');
+              operation = teamDatasetOperation(args, stableStep);
             } else if (tool === 'data_read' || tool === 'data_write') {
               // teamsApi's Bot data operations: data_read reads a shared report, data_write opens a review case on one.
               const offer = sharedData?.find(entry => entry.dataset === args.dataset);

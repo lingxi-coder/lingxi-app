@@ -17,7 +17,11 @@ struct LocalAppCard: View {
     let app: PublishedLocalApp
 
     var body: some View {
-        LocalAppCardContent(app: app, library: LocalApps.library)
+        if DistributionFeatures.localApps {
+            LocalAppCardContent(app: app, library: LocalApps.library)
+        } else {
+            Text(verbatim: app.name).font(.subheadline).foregroundStyle(.secondary)
+        }
     }
 }
 

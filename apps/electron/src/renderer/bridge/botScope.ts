@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 /**
  * The Scope tab of a Bot without the screen. A Bot's scope is the most of the owner's Local Apps and
  * datasets it can be given. What the owner can choose among is what they have on this computer and
@@ -42,6 +43,7 @@ export function desktopScopeSources(host: Pick<LingxiApi, 'localApps' | 'teams'>
   const teams = host?.teams;
   return {
     localApps: async () => {
+      if (!desktopFeatures.localApps) return [];
       if (!host?.localApps) throw new Error('The Local App host is unavailable.');
       return (await host.localApps.list()).map(({ id, name }) => ({ id, name }));
     },

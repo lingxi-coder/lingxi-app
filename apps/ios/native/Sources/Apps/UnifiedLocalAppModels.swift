@@ -8,6 +8,7 @@ enum LocalAppRequestPurpose: Sendable {
 
 enum LocalAppDevelopmentAdmission {
     static func requireCode(_ mode: SessionMode?) throws {
+        try DistributionFeatures.requireLocalApps()
         guard mode == .code else {
             throw LocalAppServiceFailure("requiresCode", String(localized: "local_app_development_requires_code"))
         }

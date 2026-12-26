@@ -1,4 +1,5 @@
 import { getStorage } from 'firebase-admin/storage';
+import { createConversationData } from './conversation-data.mjs';
 import { createBotReportData } from './bot-report-data.mjs';
 import { createDatasetBrowserHttp } from './dataset-browser-bridge.mjs';
 import { createPrivateDatasetFetch } from './dataset-cloud-run.mjs';
@@ -17,6 +18,7 @@ export function createTeamDatasetRuntime({ app, db, renderOrigin, renderSecret }
   const visualizations = createTeamVisualizations({
     db, bucket, core: gateway?.command, channels: process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS,
     botEditChannels: process.env.TEAM_BOT_VISUALIZATION_EDIT_CHANNELS,
+    enableAppActions: process.env.FUNCTIONS_EMULATOR === 'true' || process.env.LINGXI_INTERNAL_BUILD === '1',
     appActionPolicies: process.env.TEAM_VISUALIZATION_APP_ACTIONS
   });
   const browser = createDatasetBrowserHttp({ origin: process.env.LINGXI_DATASET_BROWSER_ORIGIN, call: gateway?.browser });
@@ -29,6 +31,7 @@ export function createTeamDatasetRuntime({ app, db, renderOrigin, renderSecret }
       datasetRender: renderOrigin && renderSecret && pages ? (...args) => (render ??= createDatasetRender({
         origin: renderOrigin, secret: renderSecret(), pages, db
       }))(...args) : undefined,
+      conversationData: gateway && bucket ? createConversationData({ db, core: gateway.command, visualizations }) : undefined,
       botData: gateway ? createBotReportData({ db, core: gateway.command }) : undefined
     }
   };

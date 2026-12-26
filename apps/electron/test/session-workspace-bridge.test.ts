@@ -231,6 +231,7 @@ test('a newer session open supersedes a pending load and ignores its late succes
 test('page navigation stays available during session loading and respects an open project dialog', () => {
   const calls: unknown[] = [];
   const context: any = {
+    desktopFeatures: { localApps: true, datasetManagement: true }, setLocalAppNavigationError: assert.fail,
     useCallback: (fn: unknown) => fn, localAppBridge: { current: { sessionLoading: true, projectCreationOpen: false } },
     clearInboxPreview: () => {}, cancelLocalAppNavigation: () => calls.push('cancel-local'), setPage: (page: string) => calls.push(['page', page]),
   };

@@ -45,6 +45,7 @@ actor LocalAppAgentModelHost {
     }
 
     func ensure() async throws {
+        try DistributionFeatures.requireLocalApps()
         if let pending = building {
             try await complete(pending)
             return try await ensure()

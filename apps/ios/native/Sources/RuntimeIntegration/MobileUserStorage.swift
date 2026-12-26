@@ -157,7 +157,7 @@ enum MobileUserStorage {
             }
 
             let isLocalAppSource = guestPath.hasPrefix(appsGuest + "/")
-            if isLocalAppSource && guestPath != authorizedLocalAppSource {
+            if isLocalAppSource && (!DistributionFeatures.localApps || guestPath != authorizedLocalAppSource) {
                 throw ProjectRepositoryError.escapedWorkspace
             }
             if guestPath == appsGuest || appsGuest.hasPrefix(guestPath + "/") {

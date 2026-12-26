@@ -1,3 +1,4 @@
+import { allowDatasetRequest } from './release';
 import { channelNotification } from '../../../../packages/teams/inbox-preferences';
 import { botMarketLink } from './market-link';
 import * as firestore from './firestore-reads.js';
@@ -107,7 +108,8 @@ export function webTeamsApi(user: User, db: Firestore, currentUid: () => string 
       return () => { if (stops.delete(key)) stop(); };
     },
     execute: (command: TeamCommand) => checked<TeamResult>(teamCommandPath(command), command),
-    datasets: <T>(request: Record<string, unknown>, signal?: AbortSignal) => request.action === 'page' ? checked<T>('/dataset-pages', request.request, signal)
+    datasets: <T>(request: Record<string, unknown>, signal?: AbortSignal) => !allowDatasetRequest(request) ? Promise.reject(new Error('DATA_ACCESS_REQUIRED'))
+      : request.action === 'page' ? checked<T>('/dataset-pages', request.request, signal)
       : request.action === 'teamVisualization' ? checked<T>(teamVisualizationPath(request.request), request.request, signal) : checked<T>('/datasets', request, signal),
     messages: <T>(command: MessageCommand, signal?: AbortSignal) => checked<T>('/messages', command, signal),
     async historyPage(scope,conversationId,beforeSeq) {

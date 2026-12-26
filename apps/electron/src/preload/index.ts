@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { CH_BOT_DESKTOP, CH_BOT_DESKTOP_CHANGED, type DesktopView } from '../shared/botDesktop.js';
 import { createPresenceRouter } from './presenceRouter.js';
 import type { ChatRecording } from '../shared/realtimeAudio';
@@ -304,8 +305,8 @@ export interface LingxiApi {
   projectSettings: ProjectSettingsRequest;
   pluginInstallCounts(): Promise<PluginInstallCounts>;
   desktopUpdates: DesktopUpdatesApi;
-  localApps: LocalAppsApi;
-  onLocalAppEdit(listener: (app: LocalAppEditRequest) => void): () => void;
+  localApps?: LocalAppsApi;
+  onLocalAppEdit?(listener: (app: LocalAppEditRequest) => void): () => void;
   scheduled: ScheduledApi;
   remoteControl: RemoteControlApi;
   bots: BotsApi;
@@ -340,7 +341,7 @@ export interface LingxiApi {
   }): Promise<PublicSettings>;
   pickWorkspace(): Promise<WorkspaceMetadata | null>;
   pickProjectFolder(purpose?: ProjectCreationPurpose, appendTo?: string): Promise<ProjectFolderSelection | null>;
-  defaultAppProjectFolder(): Promise<ProjectFolderSelection | null>;
+  defaultAppProjectFolder?(): Promise<ProjectFolderSelection | null>;
   createProject(selectionId: string, directoryName?: string, additionalSelectionIds?: readonly string[]): Promise<WorkspaceMetadata>;
   setWorkspace(path: string): Promise<WorkspaceMetadata>;
   openProject(path: string): Promise<BootstrapState>;
@@ -534,48 +535,50 @@ const api: LingxiApi = {
     remindLater: () => ipcRenderer.invoke(CH_DESKTOP_UPDATES, 'later'),
     onChanged: listener => subscribe(CH_DESKTOP_UPDATES_CHANGED, listener),
   },
-  localApps: {
-    list: async () => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'list' })).apps,
-    dataBinding: (id, revision, alias) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'data-binding', id, revision, alias }),
-    setDataBinding: (id, revision, alias, binding) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'set-data-binding', id, revision, alias, binding }),
-    remoteSettings: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-settings' }),
-    remoteConfiguration: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-configuration' }),
-    setRemoteAccess: (id, enabled) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-access', id, enabled }),
-    open: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'open', id }),
-    stop: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'stop', id }),
-    restart: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restart', id }),
-    repair: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'repair', id }),
-    logs: async id => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id })).logs,
-    versions: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'versions', id }),
-    useVersion: (id, revision, expectedCurrentRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'useVersion', id, revision, expectedCurrentRevision }),
-    openData: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'openData', id }),
-    remove: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remove', id }),
-    setBackground: (id, enabled) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'background', id, enabled }),
-    revoke: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'revoke', id }),
-    edit: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'edit', id }),
-    bindAuthoring: (id, session, setCurrent, sourceRequestId) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'bindAuthoring', id, session, setCurrent, sourceRequestId }),
-    prepareAuthoring: session => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'prepareAuthoring', session }),
-    pendingPublications: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingPublications' }),
-    resumePublication: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumePublication', requestId }),
-    pendingSourceCopies: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingSourceCopies' }),
-    resumeSourceCopy: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumeSourceCopy', requestId }),
-    pendingAuthoringSessions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingAuthoringSessions' }),
-    authoringSessions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'authoringSessions' }),
-    resumeAuthoringSession: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumeAuthoringSession', requestId }),
-    marketBrowse: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketBrowse' }),
-    marketInstallLink: remoteId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketInstallLink', remoteId }),
-    marketInstall: (remoteId, id, expectedRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketInstall', remoteId, id, expectedRevision }),
-    marketPublish: (id, metadata, expectedRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketPublish', id, metadata, expectedRevision }),
-    marketManage: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketManage' }),
-    restoreSource: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restoreSource', id }),
-    remix: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remix', id }),
-    agentCatalog: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-catalog', id }),
-    setAgentSettings: (id, settings) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-settings', id, settings }),
-    agentQuestions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-questions' }),
-    answerAgentQuestion: (id, answers) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-answer', questionId: id, answers }),
-    onChanged: callback => subscribe(CH_LOCAL_APPS_CHANGED, callback),
-  },
-  onLocalAppEdit: callback => subscribe('lingxi:local-app:edit', callback),
+  ...(desktopFeatures.localApps ? {
+    localApps: {
+      list: async () => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'list' })).apps,
+      dataBinding: (id, revision, alias) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'data-binding', id, revision, alias }),
+      setDataBinding: (id, revision, alias, binding) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'set-data-binding', id, revision, alias, binding }),
+      remoteSettings: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-settings' }),
+      remoteConfiguration: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-configuration' }),
+      setRemoteAccess: (id, enabled) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remote-access', id, enabled }),
+      open: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'open', id }),
+      stop: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'stop', id }),
+      restart: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restart', id }),
+      repair: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'repair', id }),
+      logs: async id => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id })).logs,
+      versions: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'versions', id }),
+      useVersion: (id, revision, expectedCurrentRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'useVersion', id, revision, expectedCurrentRevision }),
+      openData: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'openData', id }),
+      remove: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remove', id }),
+      setBackground: (id, enabled) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'background', id, enabled }),
+      revoke: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'revoke', id }),
+      edit: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'edit', id }),
+      bindAuthoring: (id, session, setCurrent, sourceRequestId) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'bindAuthoring', id, session, setCurrent, sourceRequestId }),
+      prepareAuthoring: session => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'prepareAuthoring', session }),
+      pendingPublications: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingPublications' }),
+      resumePublication: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumePublication', requestId }),
+      pendingSourceCopies: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingSourceCopies' }),
+      resumeSourceCopy: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumeSourceCopy', requestId }),
+      pendingAuthoringSessions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'pendingAuthoringSessions' }),
+      authoringSessions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'authoringSessions' }),
+      resumeAuthoringSession: requestId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'resumeAuthoringSession', requestId }),
+      marketBrowse: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketBrowse' }),
+      marketInstallLink: remoteId => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketInstallLink', remoteId }),
+      marketInstall: (remoteId, id, expectedRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketInstall', remoteId, id, expectedRevision }),
+      marketPublish: (id, metadata, expectedRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketPublish', id, metadata, expectedRevision }),
+      marketManage: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'marketManage' }),
+      restoreSource: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restoreSource', id }),
+      remix: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'remix', id }),
+      agentCatalog: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-catalog', id }),
+      setAgentSettings: (id, settings) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-settings', id, settings }),
+      agentQuestions: () => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-questions' }),
+      answerAgentQuestion: (id, answers) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'agent-answer', questionId: id, answers }),
+      onChanged: callback => subscribe(CH_LOCAL_APPS_CHANGED, callback),
+    },
+    onLocalAppEdit: callback => subscribe('lingxi:local-app:edit', callback),
+  } : {}),
   git: {
     request: (scope, request) => ipcRenderer.invoke(CH_GIT_REQUEST, scope, request),
     onChanged: (callback) => subscribe(CH_GIT_EVENT, callback),
@@ -649,7 +652,7 @@ const api: LingxiApi = {
     approveDatasetTask: (uid, draft) => teamsRequest({ type: 'approveDatasetTask', uid, draft }),
     revokeScheduledDatasetTask: (uid, task) => teamsRequest({ type: 'revokeScheduledDatasetTask', uid, task }),
     revokeBotDatasetTask: (uid, scope) => teamsRequest({ type: 'revokeBotDatasetTask', uid, scope }),
-    dataProviders: (uid, request) => teamsRequest({ type: 'dataProviders', uid, request }),
+    ...(desktopFeatures.localProviders ? { dataProviders: (uid, request) => teamsRequest({ type: 'dataProviders', uid, request }) } : {}),
     messages: (uid, command, readId) => teamsRequest({ type: 'messages', uid, command, readId }),
     cancelBotRead: (uid, readId) => teamsRequest({ type: 'cancelBotRead', uid, readId }),
     services: (uid, command) => teamsRequest({ type: 'services', uid, command }),
@@ -764,7 +767,7 @@ const api: LingxiApi = {
       openSettings: () => ipcRenderer.invoke(CH_BOTS_LOGIN_ITEMS_OPEN),
     },
     reach: {
-      localApp: appId => ipcRenderer.invoke(CH_BOTS_REACH_LOCAL_APP, appId),
+      ...(desktopFeatures.localApps ? { localApp: appId => ipcRenderer.invoke(CH_BOTS_REACH_LOCAL_APP, appId) } : {}),
       dataset: (dataset) => ipcRenderer.invoke(CH_BOTS_REACH_DATASET, dataset),
     },
   } satisfies BotsApi,
@@ -774,7 +777,7 @@ const api: LingxiApi = {
   updateSettings: (patch) => ipcRenderer.invoke(CH_SETTINGS_UPDATE, patch) as Promise<PublicSettings>,
   pickWorkspace: () => ipcRenderer.invoke(CH_WORKSPACE_PICK) as Promise<WorkspaceMetadata | null>,
   pickProjectFolder: (purpose, appendTo) => ipcRenderer.invoke(CH_PROJECT_FOLDER_PICK, purpose, appendTo) as Promise<ProjectFolderSelection | null>,
-  defaultAppProjectFolder: () => ipcRenderer.invoke(CH_PROJECT_APPS_DEFAULT) as Promise<ProjectFolderSelection | null>,
+  ...(desktopFeatures.localApps ? { defaultAppProjectFolder: () => ipcRenderer.invoke(CH_PROJECT_APPS_DEFAULT) as Promise<ProjectFolderSelection | null> } : {}),
   createProject: (selectionId, directoryName, additionalSelectionIds) => ipcRenderer.invoke(CH_PROJECT_CREATE, selectionId, directoryName, additionalSelectionIds) as Promise<WorkspaceMetadata>,
   setWorkspace: (path) => ipcRenderer.invoke(CH_WORKSPACE_SET, path) as Promise<WorkspaceMetadata>,
   openProject: (path) => ipcRenderer.invoke(CH_PROJECT_OPEN, path) as Promise<BootstrapState>,

@@ -39,6 +39,7 @@ struct Drawer: View {
     /// The independent app library remains available without a chat engine.
     let appLibrary: UnifiedLocalApps?
     let openApps: () -> Void
+    let resumeBot: (BotMarketHandoff) -> Void
     let openApp: (String) -> Void
 
     @ObservedObject private var convo: ConversationModel
@@ -70,6 +71,7 @@ struct Drawer: View {
         appLibrary: UnifiedLocalApps? = nil,
         appInfo: InstalledAppInfoStore,
         openApps: @escaping () -> Void = {},
+        resumeBot: @escaping (BotMarketHandoff) -> Void = { _ in },
         openApp: @escaping (String) -> Void = { _ in }
     ) {
         self.projectStore = projectStore
@@ -94,6 +96,7 @@ struct Drawer: View {
         self.appLibrary = appLibrary
         self.appInfo = appInfo
         self.openApps = openApps
+        self.resumeBot = resumeBot
         self.openApp = openApp
         convo = source.model
     }
@@ -170,7 +173,8 @@ struct Drawer: View {
     }
 
     private var installedApps: [MyApp] {
-        AppsModel.myApps(appLibrary?.records ?? [], info: appInfo.apps)
+        guard DistributionFeatures.localApps else { return [] }
+        return AppsModel.myApps(appLibrary?.records ?? [], info: appInfo.apps)
     }
 
     private var matchingCrons: [CronScopedTask] {
@@ -322,7 +326,21 @@ struct Drawer: View {
 
     private var entries: some View {
         VStack(spacing: 2) {
-            appsEntry
+            if DistributionFeatures.localApps {
+                appsEntry
+            } else {
+                if let url = LocalApps.market.botBrowseURL {
+                    Link(destination: url) {
+                        Label("bot_market_title", systemImage: "sparkles")
+                            .font(.subheadline.weight(.medium)).foregroundColor(t.text)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 11)
+                    }.accessibilityIdentifier("drawer.entry.bot-market")
+                }
+                if let pending = BotMarketHandoff.pending() {
+                    entryRow(icon: .sparkles, title: String(localized: "bot_market_resume_download"),
+                             detail: nil, highlighted: false, identifier: "drawer.entry.bot-resume") { resumeBot(pending) }
+                }
+            }
             entryRow(
                 icon: .clock,
                 title: String(localized: "settings_title_cron"),

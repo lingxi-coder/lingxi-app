@@ -1650,6 +1650,13 @@ export class SharedBotsStore {
         && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId) ? { visualizations: true } : {}),
       ...(action === 'prepareTask' && team.parent.id === 'teams' && !task.delegation && !task.scheduledOccurrence
         && ['channel', 'bot_dm'].includes(conversation.data().kind)
+        && (!task.optional || conversation.data().kind === 'bot_dm' && task.addressed)
+        && process.env.LINGXI_DATASET_ORIGIN && process.env.LINGXI_DATASET_PAGES_BUCKET
+        && process.env.LINGXI_CONVERSATION_DATA !== '0'
+        && visualizationChannelEnabled(process.env.LINGXI_TEAM_VISUALIZATION_CHANNELS, team.id, task.conversationId)
+        ? { teamDataset: true } : {}),
+      ...(action === 'prepareTask' && team.parent.id === 'teams' && !task.delegation && !task.scheduledOccurrence
+        && ['channel', 'bot_dm'].includes(conversation.data().kind)
         ? { voiceInput: task.voiceMessage ? 'voice_message' : 'text' } : {}),
       inputs: bot.grants, deployment, sourceLastChangeSeq: conversation.data().lastChangeSeq, conversationKind: conversation.data().kind,
       physicalDispatchesSpent: task.physicalDispatchesSpent, ...this.listOffer(bot, deployment), ...(delegates.length ? { delegates } : {}),

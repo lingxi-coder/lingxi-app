@@ -61,6 +61,11 @@ struct CanonicalDeepLink: Codable, Equatable, Sendable, Identifiable {
             }
         } else if scheme != (teamInvite ? teamScheme : "lingxi") { return nil }
         let simple: Set<String> = ["session", "project", "settings", "provider", "terminal", "apps", "market"]
+        if !DistributionFeatures.localApps {
+            if parts.first == "apps" || (parts.first == "market" && parts.count == 2) { return nil }
+            if parts.first == "extensions", let name = parts.last?.split(separator: "@").first,
+               ["local-app", "local-app-builder"].contains(String(name)) { return nil }
+        }
         let friendRoute = parts.count == 2 && parts[0] == "friend" && ["add", "requests", "chat"].contains(parts[1])
         let valid = (parts.count == 3 && parts[0] == "market" && parts[1] == "bot") || parts == ["new"] || parts == ["team", "join"] || parts == ["team", "join-channel"] || parts == ["team", "inbox"] || parts == ["team", "chat"] || parts == ["team", "bot"] || friendRoute || (parts.count == 2 && simple.contains(parts[0]))
             || (parts.count == 3 && parts[0] == "extensions" && ["mcp", "skill", "plugin"].contains(parts[1]))

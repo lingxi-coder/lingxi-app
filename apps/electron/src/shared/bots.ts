@@ -538,7 +538,7 @@ export interface BotsApi {
   };
   /** Which Bots may reach one of the owner's things, for the page of that thing. Answered from the Bots' records on this computer. */
   reach: {
-    localApp(appId: string): Promise<BotReachUi[]>;
+    localApp?(appId: string): Promise<BotReachUi[]>;
     dataset(dataset: string): Promise<BotReachUi[]>;
   };
 }

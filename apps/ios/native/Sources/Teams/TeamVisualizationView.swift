@@ -5,6 +5,7 @@ struct TeamVisualizationReference: Decodable, Equatable, Sendable {
     struct Binding: Decodable, Equatable, Sendable {
         let alias: String
         let mode: String
+        var reference: DatasetResourceRef? = nil
     }
 
     let reference: DatasetResourceRef
@@ -75,6 +76,7 @@ struct TeamVisualizationView: View {
     @State private var height: CGFloat = 44
     @State private var expanded = false
     @State private var forward = false
+    @State private var permissions = false
     @State private var error: String?
     @State private var attempt = 0
     @State private var mountID = UUID()
@@ -87,10 +89,9 @@ struct TeamVisualizationView: View {
     private struct Edit: Identifiable {
         let id = UUID()
         let alias: String
-        let record: String
-        let before: [String: Any]
+        let target: VisualizationWriteTarget
         let changes: [String: Any]
-        let confirmed: (Bool) -> Void
+        let confirmed: ([String: Any]?) -> Void
         let conflict: Bool
     }
 
@@ -101,6 +102,13 @@ struct TeamVisualizationView: View {
             HStack {
                 Text(reference.title).font(.subheadline.weight(.semibold))
                 Spacer()
+                if !reference.bindings.isEmpty {
+                    Menu {
+                        Button("teams_data_permissions") { permissions = true }
+                    } label: { Image(systemName: "ellipsis") }
+                    .accessibilityLabel("teams_conversation_menu")
+                    .accessibilityIdentifier("teams.visualization.more")
+                }
                 if payload != nil {
                     if !destinations.isEmpty {
                         Button("teams_visualization_forward") { forward = true }.font(.footnote)
@@ -123,18 +131,31 @@ struct TeamVisualizationView: View {
         }
         .visualizationPanel()
         .accessibilityIdentifier("teams.visualization." + (reference.page?.id ?? "unavailable"))
-        .task(id: TaskKey(reference: reference, cacheKey: cacheKey, offline: model.offline, attempt: attempt,
+        .task(id: TaskKey(reference: reference, cacheKey: cacheKey, offline: model.offline, attempt: attempt, access: model.conversationDataRevision,
                           foreground: scenePhase == .active)) { await mount() }
         .onChange(of: expanded) { _, value in ship?(["type": "layout", "value": ["expanded": value]]) }
         .onChange(of: colorScheme) { _, _ in ship?(["type": "layout", "value": ["theme": theme]]) }
         .onDisappear { retire() }
-        .inboxReadCovered(forward || edit != nil)
+        .inboxReadCovered(forward || edit != nil || permissions)
+        .sheet(isPresented: $permissions) {
+            NavigationStack {
+                TeamDataPermissions(model: model, conversation: conversation, person: person, messageID: reference.page?.id)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("common_done") { permissions = false } } }
+            }
+        }
         .sheet(isPresented: $forward) {
             if let source = payload?["bundle"] as? [String: Any] {
                 TeamVisualizationComposer(conversation: conversation, model: model, person: person, source: source, destinations: destinations)
             }
         }
-        .sheet(item: $edit) { proposal in editSheet(proposal).interactiveDismissDisabled() }
+        .sheet(item: $edit) { proposal in
+            TeamVisualizationForm(table: tableName(proposal.alias), target: proposal.target, proposed: proposal.changes,
+                                  conflict: proposal.conflict) { values in
+                guard edit?.id == proposal.id else { return }
+                edit = nil
+                proposal.confirmed(values)
+            }.interactiveDismissDisabled()
+        }
     }
 
     private struct TaskKey: Equatable {
@@ -142,6 +163,7 @@ struct TeamVisualizationView: View {
         let cacheKey: TeamVisualizationTransfer.CacheKey
         let offline: Bool
         let attempt: Int
+        let access: Int
         let foreground: Bool
     }
 
@@ -187,7 +209,7 @@ struct TeamVisualizationView: View {
     }
 
     private func cancelEdit() {
-        edit?.confirmed(false)
+        edit?.confirmed(nil)
         edit = nil
     }
 
@@ -331,9 +353,11 @@ struct TeamVisualizationView: View {
                 } else {
                     pageChanged = !values.isEqual(previous["data"])
                 }
-                if pageChanged || fresh["access"] as? String != previous["access"] as? String
+                if fresh["access"] as? String != "edit", edit?.alias == alias { cancelEdit() }
+                if pageChanged || fresh["canInsert"] as? Bool != previous["canInsert"] as? Bool
+                    || fresh["access"] as? String != previous["access"] as? String
                     || fresh["schemaVersion"] as? Int != previous["schemaVersion"] as? Int {
-                    ship?(["type": "data", "value": ["alias": alias, "subscription": subscription.guestID, "value": values]])
+                    ship?(["type": "data", "value": ["alias": alias, "subscription": subscription.guestID, "value": try VisualizationDraft.page(fresh)]])
                 }
                 retryMs = 250
                 waitBeforeRead = true
@@ -419,9 +443,9 @@ struct TeamVisualizationView: View {
                 guard mountID == mounted, watchSubscriptions[alias] === subscription else {
                     throw TeamMessageFailure(code: "DATA_CANCELLED")
                 }
-                guard let value = subscription.snapshot?["data"] else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
+                guard let snapshot = subscription.snapshot else { throw TeamMessageFailure(code: "DATA_UNAVAILABLE") }
                 subscription.bootstrap = nil
-                return value
+                return try VisualizationDraft.page(snapshot)
             } catch {
                 guard watchSubscriptions[alias] === subscription else { throw TeamMessageFailure(code: "DATA_CANCELLED") }
                 watchSubscriptions.removeValue(forKey: alias)?.cancel()
@@ -430,80 +454,71 @@ struct TeamVisualizationView: View {
         }
         if action == "read" {
             let fields = packet.filter { ["after", "block"].contains($0.key) && !($0.value is NSNull) }
-            return try await data(alias, "read", fields: fields)["data"] ?? NSNull()
+            return try VisualizationDraft.page(await data(alias, "read", fields: fields))
         }
-        if action == "patch", reference.bindings.contains(where: { $0.alias == alias && $0.mode == "edit" }),
-           let patch = packet["changes"] as? [String: Any], let record = patch["record"] as? String,
-           let updates = patch["changes"] as? [String: Any], !updates.isEmpty {
-            let mount = mountID
-            try edits.begin(mount)
-            defer { edits.finish(mount) }
-            return try await confirmPatch(alias: alias, record: record, updates: updates)
+        guard action == "patch" || action == "insert" || action == "form",
+              reference.bindings.contains(where: { $0.alias == alias && $0.mode == "edit" }),
+              let input = packet["changes"] as? [String: Any] else {
+            throw TeamMessageFailure(code: "INVALID_DATA_REQUEST")
         }
-        throw TeamMessageFailure(code: "INVALID_DATA_REQUEST")
+        let draft = try VisualizationDraft(action: action, input: input)
+        let mount = mountID
+        try edits.begin(mount)
+        defer { edits.finish(mount) }
+        return try await editRecord(alias: alias, draft: draft, receiver: mount)
     }
 
-    private func confirmPatch(alias: String, record: String, updates: [String: Any]) async throws -> [String: Any] {
-        let receiver = mountID
-        for attempt in 0..<2 {
-            guard mountID == receiver else { throw CancellationError() }
+    private func tableName(_ alias: String) -> String {
+        if case let .dataset(dataset)? = reference.bindings.first(where: { $0.alias == alias })?.reference {
+            return reference.title + " · " + dataset
+        }
+        return reference.title + " · " + alias
+    }
+
+    private func editRecord(alias: String, draft: VisualizationDraft, receiver: UUID) async throws -> [String: Any] {
+        var updates = draft.updates
+        var conflict = false
+        while mountID == receiver {
             let read = Task { @MainActor in
                 try Task.checkCancellation()
-                return try await data(alias, "read", fields: ["record": record])
+                return try await data(alias, "read", fields: draft.record.map { ["record": $0] } ?? [:])
             }
             edits.startRead(read)
             let snapshot = try await read.value
-            guard mountID == receiver, payload != nil, snapshot["access"] as? String == "edit",
-                  let records = (snapshot["data"] as? [String: Any])?["records"] as? [[String: Any]],
-                  let recordData = records.first, recordData["archived"] as? Bool != true,
-                  let revision = (recordData["reference"] as? [String: Any])?["revision"],
-                  let schema = snapshot["schemaVersion"], let partition = recordData["partition"],
-                  let value = recordData["value"] as? [String: Any] else {
-                throw TeamMessageFailure(code: "DATA_ACCESS_REQUIRED")
+            guard mountID == receiver, payload != nil else { throw CancellationError() }
+            let target = try draft.prepare(snapshot)
+            if let form = target.form, !Set(updates.keys).isSubset(of: Set(form.map(\.id))) {
+                throw TeamMessageFailure(code: "DATA_CONFLICT")
             }
-            let accepted = await withCheckedContinuation { continuation in
-                edit = Edit(alias: alias, record: record, before: value, changes: updates,
-                            confirmed: { continuation.resume(returning: $0) }, conflict: attempt != 0)
+            if let revision = draft.expectedRevision, revision != target.fields["expectedRevision"] as? Int { conflict = true }
+            let accepted: [String: Any]? = await withCheckedContinuation { continuation in
+                edit = Edit(alias: alias, target: target, changes: updates,
+                            confirmed: { continuation.resume(returning: $0) }, conflict: conflict)
             }
-            guard accepted, mountID == receiver, payload != nil else { throw TeamMessageFailure(code: "DATA_CANCELLED") }
+            guard let accepted, mountID == receiver, payload != nil, scenePhase == .active else {
+                throw TeamMessageFailure(code: "DATA_CANCELLED")
+            }
             edits.confirm()
+            updates = accepted
+            let fields = target.request(accepted)
+            let submission = try VisualizationSubmission(card: cacheKey, alias: alias, request: fields)
+            let action = draft.record == nil ? "insert" : "patch"
             do {
-                let result = try await data(alias, "patch", fields: ["record": record, "changes": updates,
-                    "expectedRevision": revision, "schemaVersion": schema, "partition": partition], operation: UUID().uuidString)
+                let result: [String: Any]
+                do {
+                    result = try await data(alias, action, fields: fields, operation: submission.operation)
+                } catch where TeamVisualizationTransfer.transientNetworkFailure(error) && mountID == receiver {
+                    // Repeat the exact intent. The service reconciles the original operation first.
+                    result = try await data(alias, action, fields: fields, operation: submission.operation)
+                }
+                submission.finish()
                 return result
-            } catch let failure as TeamMessageFailure where failure.code == "DATA_CONFLICT" && attempt == 0 {
-                continue
+            } catch let failure as TeamMessageFailure where failure.code == "DATA_CONFLICT" && draft.record != nil {
+                submission.finish()
+                conflict = true
             }
         }
-        throw TeamMessageFailure(code: "DATA_CONFLICT")
-    }
-
-    private func editSheet(_ proposal: Edit) -> some View {
-        NavigationStack {
-            List {
-                if proposal.conflict { Text("teams_visualization_conflict") }
-                Text(proposal.alias + " · " + proposal.record)
-                ForEach(proposal.changes.keys.sorted(), id: \.self) { field in
-                    LabeledContent(field, value: display(proposal.before[field]) + " → " + display(proposal.changes[field]))
-                }
-            }
-            .navigationTitle("teams_visualization_confirm")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("common_cancel") { cancelEdit() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("teams_visualization_apply") {
-                        edit = nil
-                        proposal.confirmed(true)
-                    }
-                }
-            }
-        }
-    }
-
-    private func display(_ value: Any?) -> String {
-        guard let value, let encoded = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
-              let text = String(data: encoded, encoding: .utf8) else { return "—" }
-        return text
+        throw CancellationError()
     }
 }
 

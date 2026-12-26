@@ -10,6 +10,7 @@ import {
   TARGET_ARCH,
   artifactPaths,
   assertArm64Executable,
+  assertBridgeEdition,
   commandAvailable,
   copyElectronApp,
   copyProductionDependencies,
@@ -170,7 +171,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   sealModBun(join(contents, 'Resources'));
   signBinary(packagedSidecar, identity, identifiers.bridgeServerIdentifier);
   for (const name of [...TEAM_BINARIES, 'lingxi-cli']) signBinary(join(contents, 'Resources', 'bin', name), identity, `${identifiers.desktopBundleId}.${name}`);
-  signBinary(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), identity, `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`);
+  if (channel === 'development') signBinary(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), identity, `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`);
   signBinary(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identity, identifiers.clientIdentifier);
   signAppBundle(audioHelperAppPath, identity, audioEntitlementsPath);
   signAppBundle(join(brokerResourceRoot, 'LingXiCredentialBroker.app'), identity, brokerEntitlementsPath);
@@ -178,7 +179,7 @@ function signApplication(appPath, contents, appContainer, packagedSidecar, broke
   signAppBundle(appPath, identity, appEntitlementsPath);
   verifyIdentifier(packagedSidecar, identifiers.bridgeServerIdentifier, teamId);
   for (const name of [...TEAM_BINARIES, 'lingxi-cli']) verifyIdentifier(join(contents, 'Resources', 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
-  verifyIdentifier(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
+  if (channel === 'development') verifyIdentifier(join(contents, 'Resources', 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
   verifyIdentifier(modCompilerPath, `${identifiers.desktopBundleId}.mod-compiler`, teamId);
   verifyIdentifier(join(brokerResourceRoot, 'bin', 'lingxi-credential-client'), identifiers.clientIdentifier, teamId);
   verifyIdentifier(audioHelperAppPath, audioIdentifiers.bundleId, teamId);
@@ -203,6 +204,7 @@ async function main() {
 
   const metadata = readJson(join(packageRoot, 'package.json'));
   const brokerChannel = process.env['LINGXI_CREDENTIAL_BROKER_CHANNEL']?.trim() || 'production';
+  const internal = brokerChannel === 'development';
   const fast = process.argv.includes('--fast');
   const buildRuntime = process.argv.includes('--build-runtime');
   if (fast && (!buildRuntime || brokerChannel !== 'development' || !process.env.LINGXI_PACKAGE_OUTPUT_ROOT
@@ -233,20 +235,22 @@ async function main() {
   console.time('[package:mac] Rust runtime and IM');
   // Keep the production CLI's original dependency features separate.
   const combinedCli = buildRuntime && !reuseTeam && brokerChannel === 'development';
-  if (buildRuntime) buildTeamRuntime({ includeCli: combinedCli, fast });
+  if (buildRuntime) buildTeamRuntime({ includeCli: combinedCli, fast, internal });
   if (buildBridge) checkBridge();
   // Team provenance covers only host and worker. A reused Team still needs a fresh CLI.
   if (!combinedCli) prepareIm();
   assertArm64Executable(join(runtimeRoot, 'lingxi-cli'), 'IM CLI');
   console.timeEnd('[package:mac] Rust runtime and IM');
   console.time('[package:mac] pinned Data host');
-  const dataHost = buildRuntime ? buildDataHost() : resolvePackagedDataHost();
+  const dataHost = internal ? (buildRuntime ? buildDataHost() : resolvePackagedDataHost()) : undefined;
   console.timeEnd('[package:mac] pinned Data host');
   console.time('[package:mac] validate inputs and build UI');
   const teamBinaries = resolvePackagedTeamBinaries({ fast });
   for (const path of teamBinaries) { assertArm64Executable(path, 'Team runtime sidecar'); scanTreeForForbiddenContent(path); }
-  assertArm64Executable(dataHost, 'LingXi Data host');
-  scanTreeForForbiddenContent(dataHost);
+  if (dataHost) {
+    assertArm64Executable(dataHost, 'LingXi Data host');
+    scanTreeForForbiddenContent(dataHost);
+  }
   const modCompiler = await prepareModBun({ platform: 'darwin', arch: TARGET_ARCH });
   assertArm64Executable(modCompiler.executable, 'Mod Bun compiler');
   try {
@@ -260,7 +264,7 @@ async function main() {
   }
 
   run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
-  run('npm', ['run', 'build'], packageRoot);
+  run('npm', ['run', 'build', '--', '--mode', internal ? 'internal' : 'production'], packageRoot);
 
   console.timeEnd('[package:mac] validate inputs and build UI');
   console.time('[package:mac] stage app and helpers');
@@ -306,10 +310,12 @@ async function main() {
     const target = join(binDir, TEAM_BINARIES[index]);
     copyFileSync(path, target); chmodSync(target, 0o755);
   }
-  const packagedDataHost = join(binDir, DATA_HOST_BINARY);
-  copyFileSync(dataHost, packagedDataHost);
-  chmodSync(packagedDataHost, 0o755);
-  assertArm64Executable(packagedDataHost, 'packaged LingXi Data host');
+  if (dataHost) {
+    const packagedDataHost = join(binDir, DATA_HOST_BINARY);
+    copyFileSync(dataHost, packagedDataHost);
+    chmodSync(packagedDataHost, 0o755);
+    assertArm64Executable(packagedDataHost, 'packaged LingXi Data host');
+  }
   prepareMacGStreamerRuntime(packagedSidecar, join(contents, 'Frameworks'), 'arm64');
   stageModBun(resources, modCompiler);
   const brokerResourceRoot = join(resources, BROKER_RESOURCE_DIRNAME);
@@ -360,6 +366,7 @@ async function main() {
     brokerChannel,
   );
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), packagedSidecar);
+  assertBridgeEdition(packagedSidecar, internal);
 
   console.timeEnd('[package:mac] sign and verify');
   console.time('[package:mac] ZIP and SHA-256');

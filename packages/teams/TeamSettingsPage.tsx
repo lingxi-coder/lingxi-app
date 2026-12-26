@@ -1,3 +1,4 @@
+import { teamsFeatures } from './releaseFeatures.js';
 import { MemberStatus, useMemberPresence } from './MemberPresence';
 import { TeamDataSettings } from './TeamDataSettings';
 import { dataText } from './data-text';
@@ -76,7 +77,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
     ...(onOpenChannel ? [{ id: 'channels' as const, text: t('teams_settings_channel_directory'), icon: 'panel' as const }] : []),
     ...(canInvite ? [{ id: 'invites' as const, text: t('teams_invites'), icon: 'link' as const }] : []),
     ...(canAssign ? [{ id: 'channelAdmins' as const, text: t('teams_settings_duty_assign_channel'), icon: 'lock' as const }] : []),
-    ...(team?.role === 'owner' && detail?.team.role === 'owner' && detail.team.id === team.id && detail.team.generation === team.generation && workspace.api.datasets ? [
+    ...(teamsFeatures.datasetManagement && team?.role === 'owner' && detail?.team.role === 'owner' && detail.team.id === team.id && detail.team.generation === team.generation && workspace.api.datasets ? [
       { id: 'providers' as const, text: dataText(locale)('providers_title'), icon: 'dataset' as const },
       { id: 'data' as const, text: t('tw_team_data_settings'), icon: 'sliders' as const },
     ] : []),
@@ -147,7 +148,7 @@ export function TeamSettingsPage({ workspace, snapshot, locale, initialSection, 
         <Icon name="plus" />{t('tw_team_invite_member')}
       </button> : null}>
       {error && !confirmation ? <p role="alert" className="tw-error">{teamsErrorText(error, locale)}</p> : null}
-      {visible && (active.id === 'providers' || active.id === 'data') && <TeamDataSettings
+      {teamsFeatures.datasetManagement && visible && (active.id === 'providers' || active.id === 'data') && <TeamDataSettings
         key={JSON.stringify([uid, team.id, team.generation, active.id])} api={workspace.api} team={team.id} page={active.id} locale={locale} />}
       <div className="tw-team-general" hidden={active.id !== 'general'}>
         {active.id === 'general' && !detail ? loading : null}

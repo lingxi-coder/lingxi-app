@@ -1,3 +1,4 @@
+import { allowOpenRoute } from '../teams/release';
 import { useLayoutEffect, useState } from 'react';
 import { buildDeepLink, isTeamInviteRoute, parseDeepLink, productWebOrigin, teamInviteOrigin } from '../../../../packages/deep-links';
 import { webFirebaseConfig } from '../app/firebaseConfig';
@@ -15,6 +16,7 @@ export function OpenLinkPage({ locale }: { locale: Locale }) {
     const projectId = webFirebaseConfig.projectId;
     const origin = isTeamInviteRoute(location.pathname.slice('/open/'.length)) ? teamInviteOrigin(projectId) : productWebOrigin;
     const target = parseDeepLink(`${origin}${location.pathname}${location.search}${location.hash}`, projectId);
+    if (!allowOpenRoute(target.route)) throw new Error('UNAVAILABLE');
     scheme = buildDeepLink(target, 'scheme');
     canonical = buildDeepLink(target, 'https', projectId);
     const place = linkInBrowser(target);

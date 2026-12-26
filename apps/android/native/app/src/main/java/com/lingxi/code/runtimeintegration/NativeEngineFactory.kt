@@ -117,6 +117,7 @@ internal object NativeEngineFactory {
         val appContext = context.applicationContext
         val appMediaHost = mediaHost ?: AndroidNativeMediaHostProvider.get(appContext)
         val policy = nativeEngineLaunchPolicy(scenario)
+        if (policy.appAgentHost) com.lingxi.code.distribution.requireLocalApps()
         val share = AndroidShareAdapter()
         val notifications = AndroidNotificationAdapter()
         val clipboard = AndroidClipboardAdapter()

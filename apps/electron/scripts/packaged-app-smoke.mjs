@@ -740,7 +740,7 @@ export async function assertPackagedIpcHandlers({ child, output }, phase) {
 }
 
 
-async function assertRendererContract(page, leakPatterns) {
+async function assertRendererContract(page, leakPatterns, internal) {
   let lastDetails;
   const details = await waitFor(
     () => evaluate(page, `(() => ({
@@ -784,7 +784,12 @@ async function assertRendererContract(page, leakPatterns) {
   assert.equal(details.hasPrompt, true, 'desktop prompt composer must render');
   assert.match(details.bodyText, /LingXi/);
   assert.equal(await evaluate(page, `document.querySelectorAll('.desktop-nav-rail .desktop-rail-chats').length === 1 && document.querySelectorAll('.desktop-nav-rail .desktop-rail-projects').length === 1 && !document.querySelector('.desktop-nav-rail button[title=Home]')`), true, 'Messages and Projects each have one navigation entry');
-  assert.equal(details.appsNavigationCount, 1, 'Apps must have one main navigation entry');
+  assert.equal(details.appsNavigationCount, internal ? 1 : 0, 'Apps navigation must match the signed edition');
+  assert.equal(await evaluate(page, 'Boolean(window.lingxi.localApps)'), internal);
+  if (!internal) {
+    assert.equal(await evaluate(page, `Boolean(document.querySelector('.local-app-library, .desktop-nav-rail button[aria-label="Datasets"]'))`), false);
+    assert.equal(await evaluate(page, 'typeof window.lingxi.teams.datasets'), 'function');
+  }
   assert.equal(details.scheduledNavigationCount, 1, 'Scheduled tasks must have one main navigation entry');
   assert.equal(details.duplicateSidebarEntries, 0, 'the chat sidebar must not duplicate Apps or Scheduled');
   await evaluate(page, `document.querySelector('.desktop-rail-projects').click()`);
@@ -2155,7 +2160,7 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
 
     await checkAnonymousAccount(page, 'initial-launch');
     log('checking renderer bootstrap');
-    await assertRendererContract(page, leakPatterns);
+    await assertRendererContract(page, leakPatterns, brokerManifest.channel === 'development');
     log('checking renderer security');
     await assertSecurityBehavior(page);
     log('checking bundled sidecar');
@@ -2218,7 +2223,13 @@ export async function runPackagedAppSmoke(root = packageRoot, outputRoot = proce
     });
     const customSession = await prepareCustomProvider(page, customProbe, true);
     await assertCustomProviderRequest(page, customProbe, customSession);
-    await assertPackagedLocalApps(page, customProbe, customSession, cdpPort, join(tempHome, '.lingxi'));
+    if (brokerManifest.channel === 'development') {
+      await assertPackagedLocalApps(page, customProbe, customSession, cdpPort, join(tempHome, '.lingxi'));
+    } else {
+      assert.equal(await evaluate(page, 'window.lingxi.localApps === undefined && window.lingxi.defaultAppProjectFolder === undefined'), true);
+      assert.ok(!customProbe.requests.some(request => JSON.parse(request.body).tools?.some(tool => tool.function?.name === 'LocalApp')),
+        'The release runtime must not offer LocalApp to the model');
+    }
     await removeCustomProviderAccount(page, customProbe);
     await checkAnonymousAccount(page, 'completed');
     assertNoRendererErrors();

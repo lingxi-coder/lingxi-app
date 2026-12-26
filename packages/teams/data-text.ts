@@ -7,6 +7,22 @@ import { fillText, teamsLocale, type TeamsLocale } from './i18n.js';
  * is positional (`%1$s`), as in the shared catalog.
  */
 const ROWS = {
+  // ---- conversation grants, proposals and inline record forms
+  shared_bot_host: ['This Desktop runs the Bot and pays its model costs. Each request has five minutes. The Bot can use shared lists and authorized cloud data.', '此桌面端运行 Bot 并承担模型费用。每次请求限时五分钟。Bot 可使用共享列表及已授权的云端数据。', '此電腦執行 Bot 並負擔模型費用。每次要求限時五分鐘。Bot 可使用共享清單和已授權的雲端資料。', 'このパソコンで Bot を実行し、モデル料金を負担します。リクエストの制限時間は 5 分です。Bot は共有リストと許可されたクラウドデータを利用できます。', '이 컴퓨터에서 Bot을 실행하고 모델 비용을 부담합니다. 요청별 제한 시간은 5분입니다. Bot은 공유 목록과 승인된 클라우드 데이터를 사용할 수 있습니다.'],
+  permissions: ['Data permissions', '数据权限', '資料權限', 'データ権限', '데이터 권한'],
+  renew_channel: ['Reauthorize for current channel participants', '为当前频道成员重新授权', '為目前頻道成員重新授權', '現在のチャンネル参加者に再承認する', '현재 채널 참여자에게 다시 권한 부여'],
+  view_only: ['View only', '仅查看', '僅檢視', '閲覧のみ', '보기 전용'],
+  share_stop: ['Stop sharing', '停止共享', '停止共享', '共有を停止', '공유 중지'],
+  share_effect: ['Only this grant and its dependent shares change. Records and separate grants stay intact.', '只影响此授权和依赖它的共享。原始记录和其他独立授权不变。', '只影響此授權和依賴它的共享。原始記錄與其他獨立授權不變。', 'この権限と関連する共有だけが変更されます。元のレコードと独立した権限は残ります。', '이 권한과 이를 사용하는 공유만 변경됩니다. 원본 기록과 별도 권한은 유지됩니다.'],
+  share_empty: ['No active data permissions here.', '当前会话没有有效的数据授权。', '此對話沒有有效的資料授權。', '有効なデータ権限はありません。', '현재 대화에 유효한 데이터 권한이 없습니다.'],
+  grant_fmt: ['Grant %1$s', '授权 %1$s', '授權 %1$s', '権限 %1$s', '권한 %1$s'],
+  grant_updated: ['Permissions updated.', '数据权限已更新。', '資料權限已更新。', 'データ権限を更新しました。', '데이터 권한을 업데이트했습니다.'],
+  check_result: ['The result is unconfirmed. Retry the same request to check it.', '结果尚未确认。请重试同一请求以核对结果。', '結果尚未確認。請重試相同要求以核對結果。', '結果は未確認です。同じリクエストを再試行してください。', '결과가 확인되지 않았습니다. 같은 요청을 다시 시도하세요.'],
+  local_action_disabled: ['This action needs a local app, unavailable in this version.', '此操作依赖本地应用，当前版本暂不可用。', '此操作需要本機應用程式，目前版本暫不支援。', 'この操作に必要なローカルアプリは、このバージョンでは使用できません。', '이 작업에 필요한 로컬 앱은 현재 버전에서 사용할 수 없습니다.'],
+  requested_fmt: ['Requested by %1$s', '申请人 %1$s', '申請人 %1$s', '申請者 %1$s', '요청자 %1$s'],
+  personal_table: ['Personal table', '个人数据表', '個人資料表', '個人用テーブル', '개인 테이블'],
+  team_table: ['Team table', '团队数据表', '團隊資料表', 'チームのテーブル', '팀 테이블'],
+  bot_access_fmt: ['%1$s can use this table in future messages in this chat. Each write needs approval.', '此后 %1$s 可在本会话中使用这张表，每次写入都需确认。', '之後 %1$s 可在此對話中使用這張表，每次寫入都需確認。', '%1$s は今後このチャットでこのテーブルを利用できます。書き込みごとに承認が必要です。', '%1$s은(는) 앞으로 이 대화에서 이 테이블을 사용할 수 있습니다. 쓰기마다 승인이 필요합니다.'],
   // ---- the sidebar
   providers_title: ['Data providers', '数据源', '資料來源', 'データプロバイダ', '데이터 제공자'],
   add_provider: ['Add provider', '添加数据源', '新增資料來源', 'プロバイダを追加', '제공자 추가'],

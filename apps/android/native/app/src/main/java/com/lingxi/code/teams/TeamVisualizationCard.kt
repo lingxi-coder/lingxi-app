@@ -8,7 +8,15 @@ import android.webkit.WebViewClient
 import android.webkit.WebResourceRequest
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onVisibilityChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -47,7 +56,6 @@ import androidx.webkit.WebViewFeature
 import com.lingxi.code.R
 import java.nio.ByteBuffer
 import java.util.Locale
-import java.util.UUID
 import kotlin.random.Random
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
@@ -286,10 +294,12 @@ private fun send(reply: JavaScriptReplyProxy, packet: JSONObject) {
     runCatching { reply.postMessage(packet.toString()) }
 }
 
-private data class PatchProposal(val alias: String, val record: String, val previous: JSONObject, val updates: JSONObject,
-    val conflict: Boolean, val answer: CompletableDeferred<Boolean>)
+private data class PendingCardSave(val dataset: String, val edit: CardEdit, val save: CardSave, val reply: CompletableDeferred<JSONObject>,
+    val conflict: Boolean = false)
 private fun pageChanged(previous: JSONObject, fresh: JSONObject, value: Any): Boolean {
     if (previous.optString("access") != fresh.optString("access")
+        || previous.optBoolean("canInsert") != fresh.optBoolean("canInsert")
+        || previous.opt("partitions")?.toString() != fresh.opt("partitions")?.toString()
         || previous.optLong("schemaVersion") != fresh.optLong("schemaVersion")) return true
     val oldVersion = previous.stringOrNull("pageVersion")
     val newVersion = fresh.stringOrNull("pageVersion")
@@ -371,13 +381,21 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
     var forwardAudience by remember(reference) { mutableStateOf<JSONObject?>(null) }
     var forwardFailed by remember(reference) { mutableStateOf(false) }
     var emit by remember(reference) { mutableStateOf<((JSONObject) -> Unit)?>(null) }
-    var proposal by remember(reference) { mutableStateOf<PatchProposal?>(null) }
+    var proposal by remember(identity) { mutableStateOf<PendingCardSave?>(null) }
+    var saving by remember(identity) { mutableStateOf(false) }
+    var saveFailed by remember(identity) { mutableStateOf(false) }
+    val accessRevision by model.dataPermissionsRevision.collectAsState()
+    var requiresApp by remember(identity) { mutableStateOf(false) }
+    var readOnly by remember(identity) { mutableStateOf(false) }
+    var menu by remember(identity) { mutableStateOf(false) }
+    var permissions by remember(identity) { mutableStateOf(false) }
     val edits = remember(reference) { VisualizationEditGate() }
     val subscriptions = remember(reference) { mutableMapOf<String, VisualizationWatchSubscription>() }
 
-    fun approve(value: Boolean) {
-        proposal?.answer?.complete(value)
+    fun discard(code: String = "DATA_CANCELLED") {
+        proposal?.reply?.completeExceptionally(TeamMessageFailure(code))
         proposal = null
+        saveFailed = false
     }
     fun retire() {
         monitor?.cancel()
@@ -388,10 +406,14 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         subscriptions.values.forEach(VisualizationWatchSubscription::cancel)
         subscriptions.clear()
         edits.retire()
-        approve(false)
+        // A transient disconnect unmounts the guest. Keep the native draft and
+        // operation scoped to this exact user, membership, message and version.
     }
     fun fail(code: String? = null) {
-        if (terminalVisualizationFailure(code)) VisualizationBundleCache.shared.clear(identity)
+        if (terminalVisualizationFailure(code)) {
+            discard()
+            VisualizationBundleCache.shared.clear(identity)
+        }
         retire()
         failed = true
     }
@@ -400,6 +422,11 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         model.visualization(conversation, fields.put("action", action).put("message", reference.page).put("version", reference.version))
     suspend fun data(alias: String, action: String, fields: JSONObject = JSONObject(), operation: String? = null): JSONObject =
         request("data", objectOf("alias" to alias, "request" to fields.put("action", action), "operation" to operation))
+
+    fun page(response: JSONObject): Any {
+        if (!com.lingxi.code.distribution.localApps && response.optBoolean("requiresLocalApp")) requiresApp = true
+        return response.visualizationPage(com.lingxi.code.distribution.localApps)
+    }
 
     suspend fun poll(alias: String, viewer: JSONObject, subscription: VisualizationWatchSubscription) {
         var retryMs = 250L
@@ -434,7 +461,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                     continue
                 }
                 val fresh = response ?: data(alias, "read", objectOf("watch" to true))
-                val value = fresh.get("data")
+                val value = page(fresh)
                 currentCoroutineContext().ensureActive()
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 subscription.snapshot = fresh
@@ -459,32 +486,71 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         }
     }
 
-    suspend fun approvePatch(alias: String, raw: JSONObject): JSONObject {
-        val viewer = opened ?: throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
-        val record = raw.getString("record")
-        val changes = raw.getJSONObject("changes")
-        if (reference.bindings[alias] != "edit" || changes.length() == 0) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
-        return edits.edit {
-            repeat(2) { retry ->
-                if (opened !== viewer) throw TeamMessageFailure("DATA_CANCELLED")
-                val now = data(alias, "read", objectOf("record" to record))
-                currentCoroutineContext().ensureActive()
-                val row = now.getJSONObject("data").getJSONArray("records").getJSONObject(0)
-                if (opened !== viewer || now.optString("access") != "edit" || row.optBoolean("archived")) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
-                val answer = CompletableDeferred<Boolean>()
-                proposal = PatchProposal(alias, record, row.getJSONObject("value"), changes, retry != 0, answer)
-                if (!answer.await() || opened !== viewer) throw TeamMessageFailure("DATA_CANCELLED")
-                try {
-                    return@edit confirmed {
-                        data(alias, "patch", objectOf("record" to record, "changes" to changes,
-                            "schemaVersion" to now.getLong("schemaVersion"), "expectedRevision" to row.getJSONObject("reference").getLong("revision"),
-                            "partition" to row.getString("partition")), UUID.randomUUID().toString())
-                    }
-                } catch (error: TeamMessageFailure) {
-                    if (error.code != "DATA_CONFLICT" || retry != 0) throw error
+    suspend fun prepare(edit: CardEdit): CardSave {
+        val response = data(edit.alias, "read", objectOf("record" to edit.record))
+        return edit.prepare(response, com.lingxi.code.distribution.localApps)
+    }
+
+    // No guest message can reach submit(). The guest awaits an independent
+    // native Save event, including after a failed transport or a conflict.
+    suspend fun propose(action: String, alias: String, raw: JSONObject): JSONObject = edits.edit {
+        val viewer = opened ?: throw TeamMessageFailure("DATA_CANCELLED")
+        if (proposal != null || saving) throw TeamMessageFailure("DATA_BUSY")
+        val dataset = viewer.editableDataset(alias) ?: throw TeamMessageFailure("DATA_READ_ONLY")
+        val edit = CardEdit.parse(action, alias, reference.bindings[alias], raw)
+        val save = prepare(edit)
+        currentCoroutineContext().ensureActive()
+        if (opened !== viewer) throw TeamMessageFailure("DATA_CANCELLED")
+        val pending = PendingCardSave(dataset, edit, save, CompletableDeferred(),
+            conflict = edit.expectedRevision != null && edit.expectedRevision != save.revision)
+        readOnly = false
+        saveFailed = false
+        proposal = pending
+        pending.reply.await()
+    }
+
+    fun submit(pending: PendingCardSave) {
+        if (saving || pending !== proposal || !pending.save.canSave || opened == null || !online || !foreground) return
+        if (opened?.editableDataset(pending.save.alias) != pending.dataset) {
+            discard("DATA_READ_ONLY")
+            readOnly = true
+            return
+        }
+        saving = true
+        saveFailed = false
+        coroutines.launch {
+            val save = pending.save
+            try {
+                val result = edits.confirmed { data(save.alias, save.action, save.request(), save.operation) }
+                if (proposal === pending) {
+                    proposal = null
+                    pending.reply.complete(result)
                 }
-            }
-            throw TeamMessageFailure("DATA_CONFLICT")
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (error: Exception) {
+                if (proposal !== pending) return@launch
+                val code = (error as? TeamMessageFailure)?.code
+                when {
+                    terminalVisualizationFailure(code) -> fail(code)
+                    code == "DATA_CONFLICT" && save.record != null -> {
+                        try {
+                            val refreshed = prepare(pending.edit).rebase(save)
+                            if (proposal === pending) proposal = PendingCardSave(pending.dataset, pending.edit, refreshed, pending.reply, conflict = true)
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (failure: Exception) {
+                            val reason = (failure as? TeamMessageFailure)?.code
+                            if (terminalVisualizationFailure(reason)) fail(reason)
+                            else if (reason == "DATA_READ_ONLY") { discard(reason); readOnly = true }
+                            else saveFailed = true
+                        }
+                    }
+                    code == "DATA_READ_ONLY" || code == "INVALID_DATA_REQUEST" || code == "DATA_SHARE_CHANGED" -> {
+                        discard(code)
+                        readOnly = true
+                    }
+                    else -> saveFailed = true
+                }
+            } finally { saving = false }
         }
     }
 
@@ -497,8 +563,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         val alias = packet.getString("alias")
         if (alias !in reference.bindings) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
         return when (action) {
-            "read" -> data(alias, "read", objectOf("after" to packet.stringOrNull("after"),
-                "block" to packet.opt("block")?.takeUnless { it == JSONObject.NULL })).get("data")
+            "read" -> page(data(alias, "read", objectOf("after" to packet.stringOrNull("after"),
+                "block" to packet.opt("block")?.takeUnless { it == JSONObject.NULL })))
             "watch" -> {
                 val guestId = packet.getLong("subscription")
                 val existing = subscriptions[alias]
@@ -509,7 +575,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                         it.task = coroutines.launch { poll(alias, viewer, it) }
                     }
                 }
-                subscription.current { opened === viewer && subscriptions[alias] === subscription }.get("data")
+                page(subscription.current { opened === viewer && subscriptions[alias] === subscription })
             }
             "unwatch" -> {
                 if (subscriptions[alias]?.guestId == packet.getLong("subscription")) {
@@ -517,7 +583,7 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                 }
                 JSONObject.NULL
             }
-            "patch" -> approvePatch(alias, packet.getJSONObject("changes"))
+            "patch", "insert", "form" -> propose(action, alias, packet.getJSONObject("changes"))
             else -> throw TeamMessageFailure("INVALID_DATA_REQUEST")
         }
     }
@@ -525,7 +591,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
     // Lazy list prefetch may compose cards outside the viewport. Cancel only pending
     // downloads when scrolling away, keeping mounted heights and explicit retry state.
     val needed = visible || opened != null || failed
-    LaunchedEffect(reference, identity, model, online, foreground, attempt, needed) {
+    LaunchedEffect(accessRevision) { discard() }
+    LaunchedEffect(reference, identity, model, online, foreground, attempt, needed, accessRevision) {
         retire()
         failed = false
         if (!online || !foreground || !visible) return@LaunchedEffect
@@ -576,6 +643,15 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                 if (opened != null) TextButton(onClick = { expanded = !expanded }) {
                     Text(stringResource(if (expanded) R.string.teams_visualization_collapse else R.string.teams_visualization_expand))
                 }
+                if (reference.bindings.isNotEmpty()) Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.testTag("teams.visualization.more")) {
+                        Icon(Icons.Outlined.MoreVert, stringResource(R.string.teams_list_item_options_fmt, reference.title))
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.teams_data_permissions)) },
+                            onClick = { menu = false; permissions = true })
+                    }
+                }
             }
             if (failed) {
                 Text(stringResource(R.string.teams_data_unavailable))
@@ -587,7 +663,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                 TeamVisualizationSurface(load, height.coerceIn(32, if (expanded) 880 else 520), { if (opened === value) emit = it }) { packet ->
                     if (opened !== value) return@TeamVisualizationSurface
                     when (packet.optString("type")) {
-                        "height" -> height = packet.optInt("height", 44)
+                        // A guest may not reposition the native Save control while a draft is visible.
+                        "height" -> if (proposal == null) height = packet.optInt("height", 44)
                         "error" -> fail()
                         "request" -> {
                             val id = packet.optLong("id", -1)
@@ -597,6 +674,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                                 catch (cancel: CancellationException) { throw cancel }
                                 catch (error: Exception) {
                                     val code = (error as? TeamMessageFailure)?.code ?: "DATA_UNAVAILABLE"
+                                    if (code == "DATA_READ_ONLY") readOnly = true
+                                    if (code == "LOCAL_APP_REQUIRED") requiresApp = true
                                     // A guest read or patch of a missing record is the guest's error, not lost access.
                                     val guestMiss = code == "DATA_NOT_FOUND" && packet.optString("action") != "watch"
                                     if (opened === value && !guestMiss && terminalVisualizationFailure(code)) {
@@ -610,8 +689,57 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                     }
                 }
             }
+            if (requiresApp) Text(stringResource(R.string.teams_data_requires_app), style = MaterialTheme.typography.bodySmall)
+            else if (readOnly) Text(stringResource(R.string.teams_data_unavailable), style = MaterialTheme.typography.bodySmall)
+            if (foreground && value != null) proposal?.let { pending ->
+                val save = pending.save
+                val form = save.form
+                if (form != null) {
+                    TeamsSheet(
+                        stringResource(if (save.record == null) R.string.teams_data_insert else R.string.teams_dataset_edit_record),
+                        onDismiss = { if (!saving && proposal?.reply === pending.reply) discard() },
+                    ) {
+                        Text(listOfNotNull(reference.title, pending.dataset, save.alias, save.record, save.partition)
+                            .distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                        if (pending.conflict) Text(stringResource(R.string.teams_visualization_conflict))
+                        CardFormInputs(form, enabled = !saving && !saveFailed,
+                            current = save.previous.takeIf { pending.conflict }) { id, input ->
+                            val active = proposal
+                            if (!saving && !saveFailed && active != null && active.reply === pending.reply) {
+                                proposal = active.copy(save = active.save.update(id, input))
+                            }
+                        }
+                        if (saveFailed) Text(stringResource(R.string.teams_data_retry_save), style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { submit(pending) }, enabled = online && !saving && save.canSave,
+                            modifier = Modifier.fillMaxWidth().testTag("teams.visualization.save")) {
+                            Text(stringResource(if (saving) R.string.teams_doc_saving else R.string.common_save))
+                        }
+                    }
+                    return@let
+                }
+                val fields = remember(save) { save.fields() }
+                Text(stringResource(if (save.record == null) R.string.teams_data_insert else R.string.teams_dataset_edit_record),
+                    style = MaterialTheme.typography.titleSmall)
+                Text(listOfNotNull(reference.title, pending.dataset, save.alias, save.record, save.partition).distinct().joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall)
+                if (pending.conflict) Text(stringResource(R.string.teams_visualization_conflict))
+                Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                    DataChanges(fields, save.previous)
+                }
+                if (saveFailed) Text(stringResource(R.string.teams_data_retry_save), style = MaterialTheme.typography.bodySmall)
+                Row {
+                    TextButton(onClick = { submit(pending) }, enabled = online && !saving,
+                        modifier = Modifier.testTag("teams.visualization.save")) {
+                        Text(stringResource(if (saving) R.string.teams_doc_saving else R.string.common_save))
+                    }
+                    TextButton(onClick = { if (!saving && proposal === pending) discard() }, enabled = !saving) {
+                        Text(stringResource(android.R.string.cancel))
+                    }
+                }
+            }
         }
     }
+    if (permissions) DataPermissionsSheet(model, conversation, reference.title, reference.page, online) { permissions = false }
     val bundle = opened?.optJSONObject("bundle")
     if (forwarding && bundle != null) {
         val selected = forwardTarget
@@ -638,22 +766,5 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                 catch (_: Exception) { forwardFailed = true; forwardTarget = null }
             }
         }
-    }
-    proposal?.let { edit ->
-        AlertDialog(
-            onDismissRequest = { approve(false) },
-            title = { Text(stringResource(R.string.teams_visualization_confirm)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    if (edit.conflict) Text(stringResource(R.string.teams_visualization_conflict))
-                    Text(edit.alias + " · " + edit.record)
-                    edit.updates.keys().forEach { field ->
-                        Text(field + "  " + (edit.previous.opt(field) ?: "—") + " → " + edit.updates.get(field))
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { approve(true) }) { Text(stringResource(R.string.teams_visualization_apply)) } },
-            dismissButton = { TextButton(onClick = { approve(false) }) { Text(stringResource(android.R.string.cancel)) } },
-        )
     }
 }

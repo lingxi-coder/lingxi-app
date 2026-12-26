@@ -174,7 +174,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
         finally { if (discoveryId == request) discovering = false }
     }
 
-    LaunchedEffect(location, conversation) { discover() }
+    if (com.lingxi.code.distribution.datasetManagement) LaunchedEffect(location, conversation) { discover() }
 
     fun add() {
         val item = selected ?: return
@@ -260,7 +260,7 @@ internal fun TeamVisualizationComposer(conversation: String, model: TeamMessagin
                 }
                 val locations = mapOf("mine" to stringResource(R.string.teams_visualization_personal),
                     "team" to stringResource(R.string.teams_visualization_team), "shared" to stringResource(R.string.teams_visualization_shared))
-                PickerButton(locations.getValue(location), locations.toList()) { location = it }
+                if (com.lingxi.code.distribution.datasetManagement) PickerButton(locations.getValue(location), locations.toList()) { location = it }
                 if (choices.isNotEmpty()) PickerButton(selected?.getJSONObject("reference")?.optString("dataset")
                     ?: stringResource(R.string.teams_dataset_title), choices.mapIndexed { index, entry ->
                     index to entry.getJSONObject("reference").getString("dataset")

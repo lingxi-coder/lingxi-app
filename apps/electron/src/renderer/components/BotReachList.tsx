@@ -18,8 +18,8 @@ export function BotReachList({ target }: { target: BotReachTarget }) {
     const reach = desktopHost()?.bots?.reach;
     if (!reach) return;
     let current = true;
-    const asked = target.kind === 'localApp' ? reach.localApp(target.appId) : reach.dataset(target.dataset);
-    asked.then((bots) => { if (current) setFound({ key, bots }); }, () => { if (current) setFound(undefined); });
+    const asked = target.kind === 'localApp' ? reach.localApp?.(target.appId) : reach.dataset(target.dataset);
+    asked?.then((bots) => { if (current) setFound({ key, bots }); }, () => { if (current) setFound(undefined); });
     return () => { current = false; };
     // `key` is the whole of `target`.
   }, [key]);

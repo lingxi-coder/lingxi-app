@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { useEffect, useState } from 'react';
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
@@ -59,12 +60,12 @@ export function BotScopeField({ draft, problems, choices, disabled = false, onCh
   const setScope = (scope: BotDraft['scope']) => onChange({ scope });
   return <div className="bots-fields bots-scope">
     <div className="bots-scope-summary">
-      <p className="bots-hint">{tr('bots_scope_intro')}</p>
+      {desktopFeatures.localApps && <p className="bots-hint">{tr('bots_scope_intro')}</p>}
       {onRefresh ? <button type="button" data-variant="quiet" disabled={disabled} onClick={onRefresh}>{tr('bots_triage_refresh')}</button> : null}
     </div>
     {channels ? <ChannelDirectory channels={channels} signedOut={signedOut} /> : null}
     <BotScopeData view={view} choices={choices} draft={draft} signedOut={signedOut} disabled={disabled} setScope={setScope} />
-    <BotScopeApps view={view} choices={choices} draft={draft} disabled={disabled} setScope={setScope} />
+    {desktopFeatures.localApps && <BotScopeApps view={view} choices={choices} draft={draft} disabled={disabled} setScope={setScope} />}
     {problems.scope ? <p className="bots-problem" role="alert">{problemText(problems.scope)}</p> : null}
   </div>;
 }

@@ -163,12 +163,13 @@ internal fun TeamConversationScreen(
     var showDetails by remember(uid, team.id, team.generation, conversationId, admission) { mutableStateOf(false) }
     var manageChannel by remember(conversation?.id, team.generation) { mutableStateOf(false) }
     var recalling by remember(conversationId) { mutableStateOf<TeamMessage?>(null) }
+    var showDataPermissions by remember(uid, team.id, team.generation, conversationId, admission) { mutableStateOf(false) }
     var showBotScope by remember(uid, team.id, team.generation, conversationId, admission) { mutableStateOf(false) }
     var triageBot by remember(conversationId, team.generation) { mutableStateOf<TeamBotCard?>(null) }
     val online = !messaging.offline
     val scheduleDestination = conversation?.chatScheduleScope(uid)?.takeUnless { messaging.revoked }
     var scheduleLink by remember(uid, team.id, team.generation, scheduleDestination) { mutableStateOf<String?>(null) }
-    val visible = com.lingxi.code.inbox.inboxSurfaceVisible(covered || showDetails || manageChannel || showBotScope || triageBot != null ||
+    val visible = com.lingxi.code.inbox.inboxSurfaceVisible(covered || showDetails || showDataPermissions || manageChannel || showBotScope || triageBot != null ||
         recalling != null || messaging.artifact != null || scheduleLink != null)
     com.lingxi.code.inbox.InboxPresence(workspace.inbox, inboxRef.takeIf { visible && conversation != null && !messaging.revoked })
     LaunchedEffect(inboxRef, conversation?.kind) {
@@ -229,6 +230,14 @@ internal fun TeamConversationScreen(
         }
 
         com.lingxi.code.inbox.InboxInlineAlert(workspace.inbox, inboxRef, visible && conversation != null)
+        if (conversation != null && conversation.kind in setOf("channel", "bot_dm") && !messaging.revoked &&
+            messaging.selected == conversation.id && "user:$uid" in conversation.participants) {
+            androidx.compose.runtime.key(uid, inboxRef, admission) {
+                ConversationDataApproval(workspace.messagingModel, conversation, label, team.name, online && visible) { id ->
+                    members.firstOrNull { it.uid == id }?.displayName?.ifBlank { id } ?: id
+                }
+            }
+        }
         when {
             conversation == null && creation != null -> PendingConversation(creation, onDiscard = { workspace.messagingModel.discardCreation(); onBack() }, modifier = Modifier.weight(1f))
             conversation == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) }
@@ -260,6 +269,11 @@ internal fun TeamConversationScreen(
     val channelManager = conversation?.kind == "channel" && (grant?.duties?.isNotEmpty() == true || grant?.delegate == true ||
         teamAuthority.hasDuty("assignChannelDuties") || bots.any { it.maintainer.uid == uid && it.maintainer.generation == team.generation &&
             "shared_bot:${it.sharedBotId}" in conversation.participants })
+    if (showDataPermissions && conversation != null && !messaging.revoked) {
+        androidx.compose.runtime.key(uid, inboxRef, admission) {
+            DataPermissionsSheet(workspace.messagingModel, conversation.id, label, online = online) { showDataPermissions = false }
+        }
+    }
     if (showDetails && conversation != null) ConversationDetailsSheet(
         conversation = conversation, label = label, members = members, bots = bots, uid = uid, strings = strings,
         hasUnread = hasUnread, online = online,
@@ -268,6 +282,8 @@ internal fun TeamConversationScreen(
             workspace.messagingModel.setConversationAutoReply(conversation, revision, targets, maxReplies, humanMentions, onFailed = { autoReplySent = null }) },
         busy = autoReplySent != null && autoReplySent == (conversation.autoReply?.revision ?: 0),
         // Not in a friend chat, which has no Bots of its own to limit. The details give way to the editor.
+        onDataPermissions = if (!messaging.revoked && conversation.kind in setOf("channel", "bot_dm", "dm"))
+            ({ showDetails = false; showDataPermissions = true }) else null,
         onBotScope = if (friend == null) ({ showDetails = false; showBotScope = true }) else null,
         triageBots = logBots, onTriageLog = if (logBots.isEmpty()) null else ({ card -> showDetails = false; triageBot = card }),
         visualization = { workspace.messagingModel.visualization(conversation.id, it) },
@@ -780,7 +796,7 @@ private fun ConversationBody(
             showVisualization = false
         }
     }
-    if (canAddResources && showDataset) {
+    if (com.lingxi.code.distribution.datasetManagement && canAddResources && showDataset) {
         TeamDatasetShareDialog(conversation, messagingModel, ::personName) { showDataset = false }
     }
     if (canAddResources && showVisualization) visualizationAudience?.let { audience ->
@@ -953,7 +969,7 @@ private fun ConversationBody(
             voiceTarget = "$fileKey:${draft.answer?.waitId.orEmpty()}", answerAvailable = answerAvailable,
             readDraft = { workspace.draft(conversationId) },
             modifier = Modifier.widthIn(max = ConversationContentWidth),
-            onAddData = if (canAddResources) ({ showDataset = true }) else null,
+            onAddData = if (com.lingxi.code.distribution.datasetManagement && canAddResources) ({ showDataset = true }) else null,
             onAddVisualization = if (canAddResources && visualizationAudience != null) ({ showVisualization = true }) else null,
             focusRequest = composerFocusRequest,
             onSend = send@{ text, targets, mentions, formats, done ->
@@ -1182,7 +1198,7 @@ private fun MessageCell(
                             }
                         }
                     }
-                    if (!message.recalled) (message.resourceRef as? DatasetResourceRef.PageVersion)?.let { reference ->
+                    if (com.lingxi.code.distribution.datasetManagement && !message.recalled) (message.resourceRef as? DatasetResourceRef.PageVersion)?.let { reference ->
                         val context = androidx.compose.ui.platform.LocalContext.current
                         val url = TeamShareLinks.datasetPage(com.lingxi.code.apps.LocalAppDatasetAccess.origin, reference)
                         if (url == null) Text(stringResource(R.string.teams_data_unavailable))
@@ -1191,7 +1207,7 @@ private fun MessageCell(
                         }
                     }
                     // A page opens in the browser, and a provider is not something a message opens: mobile never reads one.
-                    if (!message.recalled && message.resourceRef !is DatasetResourceRef.PageVersion && message.resourceRef !is DatasetResourceRef.Provider) {
+                    if (com.lingxi.code.distribution.datasetManagement && !message.recalled && message.resourceRef !is DatasetResourceRef.PageVersion && message.resourceRef !is DatasetResourceRef.Provider) {
                         val reference = message.resourceRef
                         val grant = message.resourceGrant
                         if (reference != null && grant != null) TeamDatasetButton(reference, grant, conversation.id, workspace.messagingModel)

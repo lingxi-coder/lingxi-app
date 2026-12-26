@@ -173,8 +173,9 @@ targets:
         StoreDebug:
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code
           FIREBASE_REVERSED_CLIENT_ID: com.googleusercontent.apps.55470483519-lpv35qh1vufvtpi63eg024osucdofeml
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE LINGXI_INTERNAL_FEATURES"
         StoreRelease:
+          INFOPLIST_FILE: "$(DERIVED_FILE_DIR)/LingxiPublicInfo.plist"
           CRASHLYTICS_COLLECTION_ENABLED: "YES"
           APS_ENVIRONMENT: production
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code
@@ -183,8 +184,9 @@ targets:
         FullDebug:
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.full
           FIREBASE_REVERSED_CLIENT_ID: com.googleusercontent.apps.55470483519-qtq162qv2bl6f5ft5pb2538ra9mmrf22
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_FULL"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_FULL LINGXI_INTERNAL_FEATURES"
         FullRelease:
+          INFOPLIST_FILE: "$(DERIVED_FILE_DIR)/LingxiPublicInfo.plist"
           CRASHLYTICS_COLLECTION_ENABLED: "YES"
           APS_ENVIRONMENT: production
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.full
@@ -196,15 +198,31 @@ targets:
           FIREBASE_REVERSED_CLIENT_ID: com.lingxi.code.datasetqa.firebase
           LINGXI_DEEP_LINK_SCHEME: lingxi-datasetqa
           LINGXI_DATASET_BROWSER_ORIGIN: https://lx-release-qa-47a8573.web.app
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE LINGXI_INTERNAL_FEATURES"
         DatasetRelease:
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.datasetqa.release
           CODE_SIGN_ENTITLEMENTS: ""
           FIREBASE_REVERSED_CLIENT_ID: com.lingxi.code.datasetqa.release.firebase
           LINGXI_DEEP_LINK_SCHEME: lingxi-datasetqa-release
           LINGXI_TEAMS_API_ORIGIN: https://lxi-data-https-stg-261119-e3d7.web.app
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE LINGXI_INTERNAL_FEATURES"
     preBuildScripts:
+      - name: Prepare public background task permissions
+        inputFiles:
+          - $(SRCROOT)/Info.plist
+        outputFiles:
+          - $(DERIVED_FILE_DIR)/LingxiPublicInfo.plist
+        script: |
+          set -eu
+          python3 - "${SCRIPT_INPUT_FILE_0}" "${SCRIPT_OUTPUT_FILE_0}" <<'PYTHON'
+          import plistlib, sys
+          from pathlib import Path
+          source, target = map(Path, sys.argv[1:])
+          info = plistlib.loads(source.read_bytes())
+          key = "BGTaskSchedulerPermittedIdentifiers"
+          info[key] = [name for name in info[key] if ".local-app." not in name]
+          target.write_bytes(plistlib.dumps(info, sort_keys=False))
+          PYTHON
       - name: Select Firebase application
         basedOnDependencyAnalysis: false
         script: |

@@ -1,3 +1,4 @@
+import { requireLocalApps } from '../../shared/releaseFeatures.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -72,6 +73,7 @@ export class DatasetTaskHost implements DatasetTaskHooks {
 
   /** Called after the trusted user interface confirms this program and its complete Data plan. */
   async approve(program: DatasetTaskProgram, dataset: string, plan: Record<string, unknown>, operation: string, expectedUid: string): Promise<{ permit: string; planDigest: string }> {
+    if (program.executor === 'localAppAgent') requireLocalApps();
     const uid = this.account.snapshot().user?.uid;
     if (!uid || uid !== expectedUid) throw new Error('STALE_ACCOUNT');
     return this.serialize(this.key(uid, program), async () => {
@@ -94,6 +96,7 @@ export class DatasetTaskHost implements DatasetTaskHooks {
 
   async open(program: DatasetTaskProgram, logicalRun: string, signal?: AbortSignal,
     checkDataset?: (dataset: string, approvalId: string) => void): Promise<DatasetRunSession | undefined> {
+    if (program.executor === 'localAppAgent') requireLocalApps();
     const uid = this.account.snapshot().user?.uid;
     if (!uid) return undefined;
     const key = this.key(uid, program);

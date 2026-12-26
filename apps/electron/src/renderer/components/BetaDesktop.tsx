@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { SendFailureNotice } from '../../../../../packages/chat-ui/SendFailureNotice';
 import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
 import { PermissionMenuChoice } from '../../../../../packages/chat-ui/PermissionMenuChoice';
@@ -1062,8 +1063,8 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
           <Icon name="user" size={21} stroke={1.7} />
           {friendsBadge && <span className="desktop-rail-count" data-kind="unread" aria-hidden="true">{friendsBadge}</span>}
         </button>
-        <button type="button" className="desktop-rail-button" data-active={appsMarked || undefined} aria-current={appsMarked ? 'page' : undefined} aria-label={tr('apps_title')} title={tr('apps_title')} onClick={() => onSelectSidebarMode ? selectMode('apps') : onOpenApps?.()}><DesktopIcon name="apps" size={20}/></button>
-        {onOpenDatasets && <button type="button" className="desktop-rail-button" data-active={datasets || undefined} aria-current={datasets ? 'page' : undefined} aria-label={tr('apps_datasets')} title={tr('apps_datasets')} onClick={onOpenDatasets}><DatasetGlyph /></button>}
+        {desktopFeatures.localApps && <button type="button" className="desktop-rail-button" data-active={appsMarked || undefined} aria-current={appsMarked ? 'page' : undefined} aria-label={tr('apps_title')} title={tr('apps_title')} onClick={() => onSelectSidebarMode ? selectMode('apps') : onOpenApps?.()}><DesktopIcon name="apps" size={20}/></button>}
+        {desktopFeatures.datasetManagement && onOpenDatasets && <button type="button" className="desktop-rail-button" data-active={datasets || undefined} aria-current={datasets ? 'page' : undefined} aria-label={tr('apps_datasets')} title={tr('apps_datasets')} onClick={onOpenDatasets}><DatasetGlyph /></button>}
         <span className="desktop-rail-divider" aria-hidden="true" />
         <button type="button" className="desktop-rail-button" data-active={scheduled || undefined} aria-current={scheduled ? 'page' : undefined} aria-label={tr('desktop_chat_scheduled_tasks')} title={tr('desktop_chat_scheduled_tasks')} onClick={onOpenScheduled}><DesktopIcon name="clock" size={20} /></button>
         <GitChangesButton active={changes} />

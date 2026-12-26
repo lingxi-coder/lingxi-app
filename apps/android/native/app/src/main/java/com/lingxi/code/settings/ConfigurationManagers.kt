@@ -306,6 +306,7 @@ internal fun PluginManager(bridge: SettingsEngineBridge, layer: String, onReconn
         if (proposal != null || marketplace.isNotBlank()) TextButton(onClick={proposal=null;marketplace=""}) {Text(settingsLabel("Discard draft and reload"))}
         TextButton(onClick = { coroutine.launch { runCatching { bridge.admin("plugins", "get_catalog") } } }) { Text(settingsLabel("Refresh catalog")) }
         catalog.optJSONArray("installed")?.records().orEmpty().forEach { plugin ->
+            if (!com.lingxi.code.distribution.allowsExtension(plugin.optString("id"))) return@forEach
             val id = plugin.optString("id")
             SettingsSection(label = id) {
                 Text(plugin.optString("description"))
@@ -318,6 +319,7 @@ internal fun PluginManager(bridge: SettingsEngineBridge, layer: String, onReconn
             }
         }
         catalog.optJSONArray("available")?.records().orEmpty().forEach { plugin ->
+            if (!com.lingxi.code.distribution.allowsExtension(plugin.optString("id"))) return@forEach
             TextButton(enabled = writable, onClick = { preview(JSONObject().put("action",if (plugin.optBoolean("installed")) "update" else "install").put("plugin",plugin.optString("id"))) }) {
                 Text("${plugin.optString("name")} · ${plugin.optString("marketplace")} · ${stringResource(R.string.settings_plugins_preview_install_update)}")
             }

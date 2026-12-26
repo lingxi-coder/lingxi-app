@@ -93,12 +93,16 @@ Core reads the file once at start. It refuses a symbolic link, a file over 8 KiB
 | `LINGXI_DATASET_PAGES_BUCKET` | dataset pages and Team visualizations |
 | `LINGXI_DATASET_BROWSER_ORIGIN` | the dataset browser bridge; unset keeps it off |
 | `LINGXI_DATASET_RENDER_ORIGIN` and secret `LINGXI_DATASET_RENDER_KEY` | page rendering; the secret is declared only when the origin is set, so create it first |
-| `LINGXI_TEAM_VISUALIZATION_CHANNELS` | visualization channel allow-list |
-| `LINGXI_DATASET_WEB_AGENT=1` (`llmApi`) | the Web chat dataset agent; also uses `provider-vault-key` |
+| `LINGXI_TEAM_VISUALIZATION_CHANNELS` | Comma-separated approved `teamId/conversationId` pairs, including Bot DMs. Use `*` only for an intentional rollout to all conversations. |
+| `LINGXI_CONVERSATION_DATA` | Shared Bot data proposals and queries require an origin, a pages bucket and an approved conversation. Set to `0` to stop new calls and approvals. Revocation remains available. |
+| `LINGXI_DATASET_WEB_AGENT` (`llmApi`) | Enabled with the Data API origin. Set to `0` to disable the personal Web chat agent. Uses `provider-vault-key`. |
+| `LINGXI_INTERNAL_BUILD` | Keep unset for public releases. Local App visualization actions require an internal deployment or emulator and a matching pinned policy. |
 
 `LINGXI_DATA_PRODUCT_ORIGIN` and `LINGXI_DATA_PRODUCT_PRIVATE_RUN` are no longer read: remove them. `POST /v1/teams/data` no longer exists.
 
 ## Firestore
+
+- The [conversation data release checklist](../../../docs/CONVERSATION_DATA_RELEASE.md) covers the deployment order. Configure TTL on `expiresAt` for the `datasetV2BotReads`, `datasetBotProposals` and `datasetAccessChanges` collection groups. The API validates deadlines itself. Only completed access changes receive an expiry. Conversation bindings remain until revoked.
 
 - TTL on the collection-group field `datasetV2LiveSessions.expiresAt` (a session lasts 300 s). The existing TTL on `datasetV2Operations.expiresAt` also reclaims provider receipts.
 - TTL on the collection-group field `dataProviderAudit.expiresAt`: every register, credential replacement, connection change, check and remove of a cloud provider writes `dataProviders/{p}/dataProviderAudit/{id}` for 90 days. Create it before the new image serves, with `gcloud firestore fields ttls update expiresAt --collection-group=dataProviderAudit --enable-ttl --project "$project"`, and wait for it to be `ACTIVE`.

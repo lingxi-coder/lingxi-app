@@ -31,6 +31,7 @@ import {
   formatError,
   normalizeTimestamps,
   npmBuildCommand,
+  assertBridgeEdition,
   packageRoot,
   parseDesktopTargetArgs,
   readJson,
@@ -275,6 +276,8 @@ async function main() {
   if (target.platform === 'darwin') await assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler);
   else await assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, portableGStreamerPlan);
 
+  const resources = paths.platform === 'darwin' ? join(paths.payloadRoot, 'Contents', 'Resources') : join(paths.payloadRoot, 'resources');
+  assertBridgeEdition(join(resources, 'bin', sidecarName));
   scanTreeForForbiddenContent(paths.payloadRoot);
   normalizeTimestamps(paths.payloadRoot);
   createArchive(paths);

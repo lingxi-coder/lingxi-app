@@ -175,6 +175,11 @@ class SettingsEngineBridge {
                       revision: String? = null, payload: String? = null): ULong? {
         val requestSource = source ?: error("Connect an engine to manage these settings")
         val requestGeneration = generation
+        if (domain in setOf("plugins", "skills", "mcp") && !com.lingxi.code.distribution.localApps) {
+            val fields = payload?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val names = listOfNotNull(target, fields?.optString("plugin"), fields?.optString("source"), fields?.optString("name"))
+            check(names.all(com.lingxi.code.distribution::allowsExtension)) { "Local Apps are disabled in this build" }
+        }
         val id = if (action.startsWith("get_")) null else ++serial
         if (id != null) {
             check(mutable.value.pending == null) { "Wait for the current configuration operation" }

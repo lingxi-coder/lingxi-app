@@ -13,9 +13,9 @@ import { createServer } from 'vite';
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 test('real Electron Local Apps: tool transport, library, independent windows, backends, permissions and durable updates', { timeout: 120000 }, async () => {
   const temp = await mkdtemp(join(tmpdir(), 'lingxi-local-app-electron-'));
-  const bundle = (entry, name) => build({ entryPoints: [join(root, entry)], outfile: join(temp, name), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] });
+  const bundle = (entry, name) => build({ entryPoints: [join(root, entry)], outfile: join(temp, name), bundle: true, define: { __LINGXI_INTERNAL_BUILD__: 'true' }, platform: 'node', format: 'cjs', external: ['electron'] });
   await Promise.all([bundle('test/fixtures/local-apps-electron.ts', 'main.cjs'), bundle('src/preload/localApp.ts', 'localApp.cjs'), bundle('src/preload/index.ts', 'preload.cjs')]);
-  const vite = await createServer({ root: join(root, 'test/fixtures'), cacheDir: join(temp, 'vite'), configFile: false, logLevel: 'error', optimizeDeps: { entries: ['local-apps-fixture.html'] }, plugins: [react()], resolve: { dedupe: ['react', 'react-dom'] }, server: { host: '127.0.0.1', port: 0, hmr: false } });
+  const vite = await createServer({ define: { __LINGXI_INTERNAL_BUILD__: 'true' }, root: join(root, 'test/fixtures'), cacheDir: join(temp, 'vite'), configFile: false, logLevel: 'error', optimizeDeps: { entries: ['local-apps-fixture.html'] }, plugins: [react()], resolve: { dedupe: ['react', 'react-dom'] }, server: { host: '127.0.0.1', port: 0, hmr: false } });
   let child;
   try {
     await vite.listen();

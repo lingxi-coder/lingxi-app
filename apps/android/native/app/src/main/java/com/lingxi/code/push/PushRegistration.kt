@@ -59,6 +59,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        com.lingxi.code.bindings.android.configureAndroidLocalApps(com.lingxi.code.distribution.localApps)
         com.lingxi.code.inbox.NotificationLaunch.cleanLegacyData(this)
         com.lingxi.code.diagnostics.CrashReporting.initialize()
         val firestore = com.google.firebase.firestore.FirebaseFirestore.getInstance()

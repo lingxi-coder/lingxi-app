@@ -147,3 +147,34 @@ class TeamLiveDataTest {
         assertEquals(LiveFailure.entries.size, LiveFailure.entries.map { it.message }.toSet().size)
     }
 }
+
+class TeamDatasetWriteTargetTest {
+    @Test fun `current schema is used without rewriting historical reference or revision`() {
+        val historical = DatasetResourceRef.Record("orders", "one", 7, 1)
+        val target = TeamDatasetWriteTarget(historical, TeamDatasetWriteTarget.activeVersion(2), "north")
+        val value = JSONObject("""{"qty":9,"tag":"pending"}""")
+        val command = target.command(value)
+        assertEquals(historical, target.reference)
+        assertEquals(1L, target.reference.schemaVersion)
+        assertEquals("put", command.getString("action"))
+        assertEquals("one", command.getString("record"))
+        assertEquals("north", command.getString("partition"))
+        assertEquals(7L, command.getLong("expectedRevision"))
+        assertEquals(2L, command.getLong("schemaVersion"))
+        assertTrue(value.similar(command.getJSONObject("value")))
+        assertTrue(command.similar(target.command(value)))
+        assertEquals(1L, TeamDatasetWriteTarget(historical, 1, "north").command(value).getLong("schemaVersion"))
+    }
+
+    @Test fun `malformed active schema and row newer than describe fail closed`() {
+        for (invalid in listOf(null, JSONObject.NULL, true, "2", 2.5, 0, -1, 9_007_199_254_740_992L)) {
+            assertEquals("INVALID_DATA", assertThrows(TeamMessageFailure::class.java) {
+                TeamDatasetWriteTarget.activeVersion(invalid)
+            }.code)
+        }
+        val newer = DatasetResourceRef.Record("orders", "one", 8, 3)
+        assertEquals("DATA_CONFLICT", assertThrows(TeamMessageFailure::class.java) {
+            TeamDatasetWriteTarget(newer, 2, "north")
+        }.code)
+    }
+}

@@ -1,5 +1,43 @@
 import SwiftUI
 
+/// The listed reference is immutable history. Writes use the active schema
+/// from describe, through which Core has projected the current row value.
+struct TeamDatasetWriteTarget {
+    let reference: DatasetResourceRef
+    let dataset: String
+    let id: String
+    let revision: Int64
+    let activeSchemaVersion: Int64
+    let partition: String
+
+    init(reference: DatasetResourceRef, activeSchemaVersion: Int64, partition: String) throws {
+        guard case let .record(dataset, id, revision, storedSchema) = reference,
+              (1...9_007_199_254_740_991).contains(activeSchemaVersion), storedSchema <= activeSchemaVersion else {
+            throw TeamMessageFailure(code: "DATA_CONFLICT")
+        }
+        self.reference = reference
+        self.dataset = dataset
+        self.id = id
+        self.revision = revision
+        self.activeSchemaVersion = activeSchemaVersion
+        self.partition = partition
+    }
+
+    static func activeVersion(_ value: Any?) throws -> Int64 {
+        guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+              let version = try? JSONDecoder().decode(Int64.self, from: data),
+              (1...9_007_199_254_740_991).contains(version) else {
+            throw TeamMessageFailure(code: "INVALID_DATA")
+        }
+        return version
+    }
+
+    func command(_ value: [String: Any]) -> [String: Any] {
+        ["action": "put", "record": id, "partition": partition, "expectedRevision": revision,
+         "schemaVersion": activeSchemaVersion, "value": value]
+    }
+}
+
 struct TeamDatasetSheet: View {
     private enum Cursor: Equatable {
         case start, after(String), block(Int)
@@ -29,12 +67,9 @@ struct TeamDatasetSheet: View {
     }
 
     private struct EditableRow: Identifiable {
-        let dataset: String
-        let id: String
-        let revision: Int64
-        let schema: Int64
-        let partition: String
+        let target: TeamDatasetWriteTarget
         let value: String
+        var id: String { target.id }
     }
 
     private struct Edit {
@@ -147,7 +182,7 @@ struct TeamDatasetSheet: View {
         edit = nil
         do {
             let (dataset, command) = try request()
-            var editable = false
+            var activeEditSchema: Int64? = nil
             if case .dataset = reference {
                 let description = try await send(dataset: dataset, command: ["action": "describe"])
                 if description["mode"] as? String == "live" {
@@ -163,10 +198,12 @@ struct TeamDatasetSheet: View {
                     page = result
                     return
                 }
-                editable = description["access"] as? String == "edit"
+                if description["access"] as? String == "edit" {
+                    activeEditSchema = try TeamDatasetWriteTarget.activeVersion(description["schemaVersion"])
+                }
             }
             let json = try await send(dataset: dataset, command: command)
-            let result = try decodePage(json, dataset: dataset, editable: editable)
+            let result = try decodePage(json, dataset: dataset, activeEditSchema: activeEditSchema)
             try Task.checkCancellation()
             page = result
         } catch is CancellationError {
@@ -208,11 +245,8 @@ struct TeamDatasetSheet: View {
         defer { saving = false }
         do {
             guard let value = try JSONSerialization.jsonObject(with: Data(change.value.utf8)) as? [String: Any] else { throw invalid }
-            let row = change.row
-            _ = try await send(dataset: row.dataset, command: [
-                "action": "put", "record": row.id, "partition": row.partition, "expectedRevision": row.revision,
-                "schemaVersion": row.schema, "value": value,
-            ], operation: change.operation)
+            let target = change.row.target
+            _ = try await send(dataset: target.dataset, command: target.command(value), operation: change.operation)
             attempt += 1
         } catch {
             let code = (error as? TeamMessageFailure)?.code
@@ -248,7 +282,7 @@ struct TeamDatasetSheet: View {
         }
     }
 
-    private func decodePage(_ json: [String: Any], dataset: String, editable: Bool) throws -> Page {
+    private func decodePage(_ json: [String: Any], dataset: String, activeEditSchema: Int64?) throws -> Page {
         let after = (json["cursor"] as? String).map(Cursor.after)
         switch reference {
         case let .record(_, record, _, _):
@@ -273,11 +307,12 @@ struct TeamDatasetSheet: View {
                 guard let wire = row["reference"] as? [String: Any], let key = wire["record"] as? String,
                       let value = row["value"] as? [String: Any] else { throw invalid }
                 let display = try displayJSON(value)
-                if editable && row["archived"] as? Bool != true {
+                if let activeEditSchema, row["archived"] as? Bool != true {
                     let record = try JSONDecoder().decode(DatasetResourceRef.self, from: JSONSerialization.data(withJSONObject: wire))
-                    guard case let .record(actual, _, revision, schema) = record, actual == dataset,
+                    guard case let .record(actual, _, _, _) = record, actual == dataset,
                           let partition = row["partition"] as? String else { throw invalid }
-                    changes.append(EditableRow(dataset: dataset, id: key, revision: revision, schema: schema, partition: partition, value: display))
+                    let target = try TeamDatasetWriteTarget(reference: record, activeSchemaVersion: activeEditSchema, partition: partition)
+                    changes.append(EditableRow(target: target, value: display))
                 }
                 return key + "\n" + display
             }.joined(separator: "\n\n")

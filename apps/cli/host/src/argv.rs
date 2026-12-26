@@ -791,6 +791,10 @@ pub struct Argv {
     )]
     pub permission_mode: Option<String>,
 
+    /// Set only from a validated private worker launch, never from command-line flags.
+    #[arg(skip)]
+    pub(crate) background_agent_policy: Option<crate::background_launch::BackgroundAgentPolicy>,
+
     // ── v2.1.191 parity: previously-missing public top-level flags ───────────
     // These are accepted by clap so `lingxi-cli` no longer HARD-ERRORS on a
     // visible `claude --help` flag. Behavioral wiring for the not-yet-ported

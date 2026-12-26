@@ -814,7 +814,20 @@ pub(super) async fn mount_resumed_tui_inner(
     }
     // Build derives inherited effort from the writer-claimed captured source,
     // after validating the selected path and before provider assembly.
-    let resumed_argv = argv.clone();
+    let mut resumed_argv = argv.clone();
+    // The outgoing gate can be a read-only agent even if that agent is no
+    // longer in the catalog. Bind its restriction before the new gate starts.
+    if carried_state
+        .as_ref()
+        .and_then(|state| state.permission_mode.as_deref())
+        == Some(permission::PermissionMode::Plan.wire_str())
+    {
+        resumed_argv.background_agent_policy =
+            Some(crate::background_launch::BackgroundAgentPolicy::ReadOnly);
+        resumed_argv.permission_mode = None;
+        resumed_argv.dangerously_skip_permissions = false;
+        resumed_argv.allow_dangerously_skip_permissions = false;
+    }
     // Build with the RESUMED session id as the JSONL writer's file name, so new
     // turns append to `<session_id>.jsonl` (the loaded file) instead of forking a
     // fresh-uuid file — the fix for resume splitting a conversation across files.
@@ -912,17 +925,12 @@ pub(super) async fn mount_resumed_tui_inner(
     // seeds the same `lastCost` figure into the WAL exactly once per session,
     // before the tracker is published. Reading it a second time here would add
     // the prior total on top of a projection that already contains it.
-    // LIVE-STATE carry (parity with claude-code's in-place `/rewind`, a React
-    // setState that never rebuilds and so keeps model + fast-mode + plan-mode):
-    // apply the state the OUTGOING runtime had, carried IN MEMORY through the
-    // `RunOutcome`, so the rebuilt runtime keeps the user's mid-session toggles
-    // rather than the boot/config defaults. `None` on a cold `--resume`. All are
-    // pure session-state writes, run BEFORE `run_ratatui` — model drives the
-    // `session.models` the freshly-read status snapshot builds (display follows);
-    // fast/plan are read live by the turn loop, no cached display to seed.
+    // Preserve interactive controls on remount. The planning workflow belongs
+    // to an individual session, including when the user selects another UUID.
     let mut boot_notice = None;
     let mut draft_store = None;
     if let Some(state) = carried_state {
+        let carried_plan = state.plan_mode_for(session_id);
         draft_store = Some(state.draft_store.clone());
         let orch = &tui_build.runtime.orchestrator;
         if let Some((model, profile)) = state.model {
@@ -946,8 +954,10 @@ pub(super) async fn mount_resumed_tui_inner(
         // composer badge). Without this the re-mount reset the mode to the
         // CLI/config default even though the process never restarted.
         if let Some(wire) = state.permission_mode {
-            if let Err(error) = orch.set_permission_mode(&wire).await {
-                tracing::warn!(%error, "could not restore the live permission mode");
+            if orch.permission_mode().as_deref() != Some(wire.as_str()) {
+                if let Err(error) = orch.set_permission_mode(&wire).await {
+                    tracing::warn!(%error, "could not restore the live permission mode");
+                }
             }
             if let Some(mode) = orch
                 .permission_mode()
@@ -957,7 +967,11 @@ pub(super) async fn mount_resumed_tui_inner(
                 tui_build.initial_permission_mode = mode;
             }
         }
-        let _ = orch.set_plan_mode(state.plan_mode).await;
+        if let Some(active) = carried_plan {
+            if let Err(error) = orch.set_plan_mode(active).await {
+                tracing::warn!(%error, "could not restore the live planning workflow");
+            }
+        }
         boot_notice = state.notice;
     }
     if let Some(launch) = shell_launch {

@@ -1111,18 +1111,12 @@ impl EngineCommandRouter {
         if let Some(workspace) = &self.workspace_commands {
             workspace.discard_cold_resume();
         }
-        let resume_plan_mode = replayed.state.plan_mode;
         let previous_session_id = self.handle.current_session_id().await;
-        let previous_plan_mode = self.handle.plan_mode().await;
+        // Plan belongs to the target snapshot. A manual toggle here would
+        // persist the target's state to the session we are leaving.
         let mut runtime_snapshot = replayed.handle_runtime_snapshot();
         runtime_snapshot.transcript_source = Some(source);
         let restored_usage = runtime_snapshot.current_usage;
-        if resume_plan_mode != previous_plan_mode {
-            self.handle
-                .set_plan_mode(resume_plan_mode)
-                .await
-                .map_err(|error| format!("resume plan mode failed: {error}"))?;
-        }
         let resume_result = self
             .handle
             .resume_session(
@@ -1142,12 +1136,7 @@ impl EngineCommandRouter {
             Err(error @ lingxi_core::host::HandleError::ResumeCommitted { .. }) => Some(format!(
                 "Session restored, but follow-up restoration failed: {error}"
             )),
-            Err(error) => {
-                if resume_plan_mode != previous_plan_mode {
-                    let _ = self.handle.set_plan_mode(previous_plan_mode).await;
-                }
-                return Err(format!("resume_session failed: {error}"));
-            }
+            Err(error) => return Err(format!("resume_session failed: {error}")),
         };
         if let Some(expected) = pinned_fork_source {
             let mut pending = self

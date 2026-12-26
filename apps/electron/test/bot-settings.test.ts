@@ -442,6 +442,8 @@ test('a file that is not what the engine needs is reported and left as it was', 
     ['[]', /must be an object/],
     ['"text"', /must be an object/],
     ['{"permissions":[]}', /permissions must be an object/],
+    ['{"permissions":{"defaultMode":"plan"}}', /invalid permissions\.defaultMode/],
+    ['{"permissions":{"defaultMode":"unknown"}}', /invalid permissions\.defaultMode/],
     ['{"permissions":{"deny":"Read(//x)"}}', /permissions\.deny must be a list of strings/],
     ['{"permissions":{"allow":[1]}}', /permissions\.allow must be a list of strings/],
     ['{"sandbox":{"filesystem":{"denyRead":{}}}}', /sandbox\.filesystem\.denyRead must be a list of strings/],
@@ -552,6 +554,24 @@ test('without a mode of its own a Bot starts in the engine default, not in the m
   assert.ok(!('defaultMode' in settingsOf(f, bare).permissions));
 });
 
+test('a manual alias in settings.json stays user-owned when the Bot releases its default', (t) => {
+  const f = botFixture(t);
+  const bot = makeBot(f, { name: 'Manual approval', permissionMode: 'default' });
+  const edited = settingsOf(f, bot);
+  edited.permissions.defaultMode = 'manual';
+  writeFileSync(settingsPath(f, bot), JSON.stringify(edited));
+
+  const cleared = f.store.update(bot.bot_id, 1, { permissionMode: null });
+  writeBotSettings(f.store, cleared);
+  writeBotSettings(f.store, cleared);
+  assert.equal(settingsOf(f, bot).permissions.defaultMode, 'manual');
+  const managedPath = join(f.store.homeDir(bot.bot_id), MANAGED_FILE);
+  assert.ok(!('defaultMode' in JSON.parse(readFileSync(managedPath, 'utf8'))));
+
+  writeBotSettings(f.store, f.store.update(bot.bot_id, 2, { permissionMode: 'auto' }));
+  assert.equal(settingsOf(f, bot).permissions.defaultMode, 'auto');
+});
+
 test('changing or clearing the mode removes what the Bot put in, and a mode someone else set stays', (t) => {
   const f = botFixture(t);
   const bot = makeBot(f, { name: 'Changing mode', permissionMode: 'acceptEdits' });
@@ -592,7 +612,7 @@ test('regenerating with a mode twice changes nothing, and the list of what was w
   assert.equal(readFileSync(settingsPath(f, bot), 'utf8'), before);
   assert.equal(readFileSync(managedPath, 'utf8'), managedBefore);
   const managed = JSON.parse(managedBefore);
-  for (const bad of ['plan', 'yolo', 5, null]) {
+  for (const bad of ['plan', 'manual', 'yolo', 5, null]) {
     writeFileSync(managedPath, JSON.stringify({ ...managed, defaultMode: bad }));
     assert.throws(() => writeBotSettings(f.store, bot), /is unreadable/);
     assert.equal(readFileSync(settingsPath(f, bot), 'utf8'), before);

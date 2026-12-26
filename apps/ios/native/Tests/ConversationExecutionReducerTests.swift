@@ -527,6 +527,9 @@ import Combine
                 guard case .setPlanMode(enabled: true)? = submitted.first else {
                     return XCTFail("expected a Plan transition")
                 }
+                source.applyForTesting(planSnapshot(false, mode: "bypassPermissions"))
+                XCTAssertFalse(source.model.planActive)
+                XCTAssertTrue(source.model.planModePending, "a stale bootstrap snapshot cannot confirm entry")
                 source.applyForTesting(planSnapshot(true, mode: "bypassPermissions"))
                 XCTAssertTrue(source.model.planActive)
                 XCTAssertFalse(source.model.planModePending)
@@ -539,12 +542,64 @@ import Combine
                 guard case .setPlanMode(enabled: false)? = submitted.last else {
                     return XCTFail("expected only a Plan exit")
                 }
+                source.applyForTesting(planSnapshot(true, mode: "acceptEdits"))
+                XCTAssertTrue(source.model.planActive)
+                XCTAssertTrue(source.model.planModePending, "the previous value cannot confirm exit")
                 source.applyForTesting(planSnapshot(false, mode: "acceptEdits"))
                 XCTAssertFalse(source.model.planActive)
+                XCTAssertFalse(source.model.planModePending)
                 XCTAssertEqual(source.model.effectivePermissionMode, "acceptEdits")
             }
         }
         #endif
+
+        func testPlanWaitsForTheActiveModelAndResetsOnSessionSwitch() async {
+            let source = makeSource()
+            source.applyForTesting(.modelChanged(model: "other-model", modelSource: nil))
+            var submitted: [ClientCommand] = []
+            source.setCommandSubmitterForTesting { submitted.append($0) }
+            source.setPlanMode(true)
+            await waitForSubmittedCommands(1, commands: submitted)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            XCTAssertFalse(source.model.planActive)
+            XCTAssertTrue(source.model.planModePending)
+
+            source.applyForTesting(.modelChanged(model: "test-model", modelSource: nil))
+            source.applyForTesting(planSnapshot(false, mode: "default"))
+            XCTAssertTrue(source.model.planModePending)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            XCTAssertTrue(source.model.planActive)
+            XCTAssertFalse(source.model.planModePending)
+
+            source.setPlanMode(false)
+            XCTAssertTrue(source.model.planModePending)
+            source.expectSessionResumeForTesting("another-session")
+            source.applyForTesting(.sessionResumed(sessionId: "another-session", mode: .code, messages: []))
+            XCTAssertFalse(source.model.planModePending)
+            XCTAssertFalse(source.model.planActive)
+        }
+
+        func testLatePlanFailureCannotUnlockANewerRequest() async {
+            let source = makeSource()
+            var releaseFirst: CheckedContinuation<Void, Never>?
+            source.setCommandSubmitterForTesting { command in
+                guard case .setPlanMode(enabled: true) = command else { return }
+                await withCheckedContinuation { releaseFirst = $0 }
+                throw NSError(domain: "Late Plan error", code: 1)
+            }
+            source.setPlanMode(true)
+            for _ in 0..<50 where releaseFirst == nil { await Task.yield() }
+            XCTAssertNotNil(releaseFirst)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            source.setPlanMode(false)
+            releaseFirst?.resume()
+            await flushTasks()
+            XCTAssertTrue(source.model.planModePending)
+            XCTAssertNil(source.model.controlsError)
+            source.applyForTesting(planSnapshot(false, mode: "default"))
+            XCTAssertFalse(source.model.planModePending)
+            XCTAssertFalse(source.model.planActive)
+        }
 
         func testPlanControlsAreLocalAndCannotChangeDuringATurn() async {
             let remote = makeSource(remoteProjection: true)

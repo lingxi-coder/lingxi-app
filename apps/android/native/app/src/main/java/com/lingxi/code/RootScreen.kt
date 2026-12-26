@@ -1,6 +1,7 @@
 package com.lingxi.code
 
 import com.lingxi.code.conversation.blocksEngineReconnect
+import com.lingxi.code.conversation.canChangePlan
 import com.lingxi.code.apps.LocalAppAuthoringPrompt
 
 import android.util.Base64
@@ -176,6 +177,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -315,6 +317,7 @@ internal fun RootScreen(
     settingsStore: SettingsStore? = null,
     onConversationSourceChanged: (ConversationSource) -> Unit = {},
     onConversationBusyChanged: (Boolean) -> Unit = {},
+    onPlanControlOwnerChanged: (ConversationSource?) -> Unit = {},
     viewModel: ChatViewModel? = null,
     requestedDeepLink: com.lingxi.code.navigation.DeepLink? = null,
     onDeepLinkHandled: (com.lingxi.code.navigation.DeepLink) -> Unit = {},
@@ -621,6 +624,13 @@ internal fun RootScreen(
     val hostBusy by sessionHost.busy.collectAsState()
     val hasActiveEngineWork = if (viewModel == null) hostBusy else state.blocksEngineReconnect(hasPendingPermission = pendingPermission != null)
     LaunchedEffect(hasActiveEngineWork) { onConversationBusyChanged(hasActiveEngineWork) }
+    // Reconnect protects every retained owner. Only the selected source may
+    // enable its own Plan switch while settings stays open.
+    LaunchedEffect(chatViewModel) {
+        combine(chatViewModel.engineSource, chatViewModel.state, chatViewModel.pendingPermission) { source, chat, pending ->
+            source.takeIf { chat.canChangePlan(hasPendingPermission = pending != null) }
+        }.distinctUntilChanged().collect { onPlanControlOwnerChanged(it) }
+    }
     val drawerUi = rememberDrawerUiState()
     var workspaceOpen by rememberSaveable { mutableStateOf(false) }
     var workspaceFromInbox by rememberSaveable { mutableStateOf(false) }

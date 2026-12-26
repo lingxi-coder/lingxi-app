@@ -117,6 +117,7 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
   turn_redo: ['重做', '重做', 'Redo', 'やり直す', '다시 실행'],
   turn_unavailable: ['缺少完整的编辑记录，无法撤销', '缺少完整的編輯記錄，無法復原', 'Complete edit history unavailable', '編集履歴が不足しています', '전체 편집 기록이 없습니다'],
   turn_partial: ['仅恢复了部分文件。请检查以下路径，再继续编辑。', '僅復原了部分檔案。請檢查以下路徑，再繼續編輯。', 'Only some files were restored. Check these paths before editing further.', '一部のファイルのみ復元されました。編集を続ける前に次のパスを確認してください。', '일부 파일만 복원되었습니다. 편집을 계속하기 전에 다음 경로를 확인하세요.'],
+  turn_waiting: ['等待确认…', '等待確認…', 'Waiting…', '確認中…', '확인 중…'],
   turn_failed: ['无法安全恢复，请检查文件是否已更改或正在使用。', '無法安全復原，請檢查檔案是否已變更或正在使用。', 'Couldn’t restore files safely. Check for later edits or active tasks.', '安全に復元できません。追加の編集や実行中のタスクを確認してください。', '안전하게 복원할 수 없습니다. 이후 편집이나 실행 중인 작업을 확인하세요.'],
   review_changes: ['查看更改 ↗', '檢視變更 ↗', 'Review changes ↗', '変更を確認 ↗', '변경 사항 검토 ↗'],
   review: ['查看更改', '檢視變更', 'View changes', '変更を確認', '검토'],

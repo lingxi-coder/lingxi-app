@@ -34,7 +34,7 @@ import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
-import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest } from '../shared/git.js';
+import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest, type TurnFileStatesRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
 import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
@@ -69,7 +69,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { AskUserQuestionRequestDto, CronJobDto, SessionRowDto } from '@lingxi/bridge-client';
-import { isSessionUsageRevision } from '@lingxi/bridge-client/protocol';
+import { isSessionUsageRevision, validTurnFileKeys } from '@lingxi/bridge-client/protocol';
 import type {
   BridgeRuntimeVersions,
   ConnectionState,
@@ -1111,12 +1111,17 @@ export class HostController {
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
-      if ((request as TurnFileRequest).kind === 'turnFiles') {
-        const operation = request as TurnFileRequest;
-        const { snapshot, action, ids } = operation;
+      const operation = request as TurnFileRequest | TurnFileStatesRequest;
+      if (operation.kind === 'turnFileStates') {
+        if (!validTurnFileKeys(operation.entries)) throw new Error('Invalid snapshot keys');
         const runtime = this.bridge.get(scope.sessionId);
-        if (!runtime || typeof snapshot !== 'string' || !/^[0-9a-f-]{36}$/.test(snapshot)
-          || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return { turnAction: 'unavailable' };
+        return { turnStates: runtime ? await runtime.turnFileStates(operation.entries)
+          : operation.entries.map(() => ({ turnAction: 'unavailable' })) };
+      }
+      if (operation.kind === 'turnFiles') {
+        const { action } = operation;
+        const runtime = this.bridge.get(scope.sessionId);
+        if (!runtime || !validTurnFileKeys([operation])) return { turnAction: 'unavailable' };
         if (action === 'state') return runtime.turnFiles(operation);
         if (action !== 'undo' && action !== 'redo') throw new Error('Invalid turn file action');
         const workspace = runtime.engineWorkspacePath || scope.projectPath;
@@ -1125,7 +1130,7 @@ export class HostController {
           const active = this.settings.getPublic().activeSession;
           if (active?.sessionId !== scope.sessionId || active.projectPath !== scope.projectPath ||
               this.isProjectClosing(scope.projectPath) || this.bridge.get(scope.sessionId) !== runtime ||
-              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents) throw new Error('Session changed or busy');
+              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents || runtime.hasWorkspaceActivity) throw new Error('Session changed or busy');
           return runtime.turnFiles(operation);
         });
       }

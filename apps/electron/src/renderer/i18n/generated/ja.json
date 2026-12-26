@@ -2895,6 +2895,7 @@
   "desktop_ui_turn_redo": "やり直す",
   "desktop_ui_turn_unavailable": "編集履歴が不足しています",
   "desktop_ui_turn_partial": "一部のファイルのみ復元されました。編集を続ける前に次のパスを確認してください。",
+  "desktop_ui_turn_waiting": "確認中…",
   "desktop_ui_turn_failed": "安全に復元できません。追加の編集や実行中のタスクを確認してください。",
   "desktop_ui_review_changes": "変更を確認 ↗",
   "desktop_ui_review": "変更を確認",

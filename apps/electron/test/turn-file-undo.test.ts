@@ -1,11 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GitService } from '../src/main/git';
 import { collectTurnFileChanges } from '../src/renderer/model/turnFileChanges';
 import type { ToolRunItem } from '../src/renderer/model/runItem';
+
+function gate() {
+  let signal!: () => void;
+  const promise = new Promise<void>(resolve => { signal = resolve; });
+  return { promise, signal };
+}
 
 function edit(path: string, snapshot: string): ToolRunItem {
   return {
@@ -37,15 +43,73 @@ test('non-Git workspace aliases use the same busy guard and mutation queue', asy
   const scope = { projectPath: root, sessionId: 'session' };
   await assert.rejects(git.changeTurnFiles(scope, async () => assert.fail('busy workspace')), /busy/);
   active = undefined;
-  let inFlight = 0;
-  const run = async () => {
-    assert.equal(++inFlight, 1);
-    await new Promise(resolve => setTimeout(resolve, 25));
-    inFlight--;
+  const entered = gate(), release = gate(), queued = gate();
+  const first = git.changeTurnFiles(scope, async () => {
+    entered.signal();
+    await release.promise;
     return 'redo';
-  };
-  assert.deepEqual(await Promise.all([git.changeTurnFiles(scope, run),
-    git.changeTurnFiles({ projectPath: alias, sessionId: 'other' }, run)]), ['redo', 'redo']);
+  });
+  await entered.promise;
+  assert.throws(() => git.assertTurnStartAllowed(alias), /restoring/);
+  const queue = git as unknown as { serialize(key: string, run: () => Promise<string>): Promise<string> };
+  const serialize = queue.serialize.bind(queue);
+  let started = false;
+  t.mock.method(queue, 'serialize', (key: string, run: () => Promise<string>) => {
+    const pending = serialize(key, run);
+    assert.equal(key, root);
+    queued.signal();
+    return pending;
+  });
+  const second = git.changeTurnFiles({ projectPath: alias, sessionId: 'other' }, async () => {
+    started = true;
+    return 'redo';
+  });
+  await queued.promise;
+  assert.equal(started, false);
+  release.signal();
+  assert.deepEqual(await Promise.all([first, second]), ['redo', 'redo']);
+  git.assertTurnStartAllowed(root);
+});
+
+test('active aliases need no Git subprocess, and a changing active set or uncertain path blocks restore', async t => {
+  const base = await realpath(await mkdtemp(join(tmpdir(), 'turn-active-')));
+  const root = join(base, 'target'), other = join(base, 'other'), alias = join(base, 'alias');
+  await mkdir(root);
+  await mkdir(other);
+  await symlink(other, alias, 'junction');
+  let paths = Array(100).fill(alias).concat([other, join(base, 'deleted')]);
+  let onScan: (() => void) | undefined;
+  const git = new GitService({ activeWorkspaces: () => {
+    const snapshot = paths;
+    onScan?.();
+    return snapshot;
+  } });
+  t.after(async () => { git.dispose(); await rm(base, { recursive: true, force: true }); });
+  const calls = t.mock.method(git as unknown as { git: Function }, 'git');
+  const scope = { projectPath: root, sessionId: 'session' };
+  await git.changeTurnFiles(scope, async () => {
+    git.assertTurnStartAllowed(alias);
+    assert.throws(() => git.assertTurnStartAllowed(root), /restoring/);
+  });
+  assert.equal(calls.mock.callCount(), 1, 'only the target requires Git discovery');
+  const mustNotRun = async () => assert.fail('unsafe admission');
+  onScan = () => { paths = [root]; };
+  await assert.rejects(git.changeTurnFiles(scope, mustNotRun), /busy/);
+  onScan = undefined;
+  paths = ['invalid\0path'];
+  await assert.rejects(git.changeTurnFiles(scope, mustNotRun), /busy/);
+  git.assertTurnStartAllowed(root);
+});
+
+test('repeated edits keep ordered detached diffs and never reinstate a mismatched snapshot', () => {
+  const items = Array.from({ length: 2000 }, (_, i) => ({ ...edit('same', i === 100 ? 'other' : 'token'), id: String(i) }));
+  const ids = items.map(item => item.id);
+  const [change] = collectTurnFileChanges(items, ids);
+  assert.equal(change.snapshot, undefined);
+  assert.deepEqual(change.toolIds, ids);
+  assert.equal(change.additions, 2000);
+  assert.equal(change.diffs.length, 2000);
+  assert.notEqual(change.diffs[0], items[0].result?.diff);
 });
 
 test('a new zero-byte file stays in the complete turn even without diff rows', () => {
@@ -102,4 +166,9 @@ test('host checks current session again after waiting for the workspace queue', 
   runtime.hasActiveAgents = false;
   assert.deepEqual(await request(), { turnAction: 'redo' });
   assert.equal(calls, 1);
+  op.ids = ['中'.repeat(171)];
+  assert.deepEqual(await request(), { turnAction: 'unavailable' });
+  assert.equal(calls, 1);
+  const batch = { kind: 'turnFileStates', entries: [op] };
+  await assert.rejects(handlers.get(CH_GIT_REQUEST)({ sender, senderFrame: frame }, scope, batch), /Invalid snapshot keys/);
 });

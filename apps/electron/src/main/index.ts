@@ -725,6 +725,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     host?.sendToWindows('lingxi:usage:changed', undefined));
   dailyUsageStore = dailyUsage;
   bridge = new SessionRuntimeManager({
+    assertTurnStartAllowed: workspace => git?.assertTurnStartAllowed(workspace),
     getPendingMessagePriority: (sessionId, flow) => host ? host.pendingMessagePriority(sessionId, flow) : settings.getPublic().pendingMessagePriority,
     onRendererVisibility: (sender, hiddenAndFocused) => visibilityObservers.get(sender)?.(hiddenAndFocused),
     onDailyUsage: (scope, session, rows, baseline) => {
@@ -1268,17 +1269,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   host.attachNotifier(notifier);
   terminals = new TerminalManager({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
   host.attachTerminals(terminals);
-  git = new GitService({ isBusy: async (root) => {
+  git = new GitService({ activeWorkspaces: () => {
+    const paths: string[] = [];
     for (const summary of bridge?.runtimeSummaries ?? []) {
-      if (!summary.turnActive && !summary.pendingInteractions && !bridge?.get(summary.sessionId)?.hasActiveAgents) continue;
-      // A session whose project directory was deleted or renamed makes
-      // `workspaceRoot` throw, and this callback runs at the head of EVERY git
-      // request — an unrelated, healthy repository would stop working.
-      try {
-        if (await git?.workspaceRoot(bridge?.get(summary.sessionId)?.engineWorkspacePath || summary.projectPath) === root) return true;
-      } catch { /* A stale runtime cannot make a live repository busy. */ }
+      const runtime = bridge?.get(summary.sessionId);
+      if (summary.turnActive || summary.pendingInteractions || runtime?.hasWorkspaceActivity)
+        paths.push(runtime?.engineWorkspacePath || summary.projectPath);
     }
-    return false;
+    return paths;
   } });
   const channels = makeImChannels(userData, () => account.snapshot().user?.uid ?? 'local');
   imChannels = channels;

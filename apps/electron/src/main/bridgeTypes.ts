@@ -106,6 +106,8 @@ export interface BridgeRuntimeVersions {
 }
 
 export interface BridgeManagerOptions {
+  /** Checked synchronously at admission, after any asynchronous preparation. */
+  assertTurnStartAllowed?(workspace: string): void;
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;
   onDailyUsage?: (scope: string, session: string, rows: readonly import('@lingxi/bridge-client').AccountUsageRowDto[], baseline: boolean | 'seed') => void;
   onProviderAccountRouting?: (event: ProviderAccountRouting) => void;

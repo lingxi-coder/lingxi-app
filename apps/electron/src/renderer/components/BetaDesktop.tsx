@@ -12,6 +12,7 @@ import type { useProjectAssistantReads } from '../bridge/useDesktopInbox';
 import type { InboxItem } from '../../../../../packages/inbox/contracts';
 import { AgentAvatar } from './AgentAvatar';
 import { SidebarAccountMenu } from './SidebarAccountMenu';
+import { SidebarModelButton } from './SidebarModelButton';
 import { DesktopIcon } from './DesktopIcon';
 import { DatasetGlyph } from './LocalAppsSidebar';
 import './HomeViews.css';
@@ -103,7 +104,7 @@ import { slashArgumentHint } from '../bridge/slashArgumentHint';
 import {
   filterModelGroups,
   filterVisibleModelReferences,
-  groupModelReferences,
+  conversationModelGroups,
   modelBillingGroups,
   modelDisplayLabel,
   modelReference,
@@ -492,7 +493,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
 
 export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenScheduled, apps = false, onOpenApps, datasets = false, onOpenDatasets, changes = false, botsAvailable = false, teamsUnread = 0, friendsUnread = 0, sidebarMode = 'home', localAppProjects = [], onSelectSidebarMode, modePanel, homePanel, homeView = 'chats', onHomeViewChange, inboxBadge = 0, projectReads, notifications, sidebarCollapsed: collapsedByParent, onSidebarCollapsedChange, onOpenChat, children, topbar, pageSidebarRef }: {
   bridge: UseBridge;
-  onOpenSettings(pageId?: string): void;
+  onOpenSettings(pageId?: string, providerId?: string): void;
   scheduled?: boolean;
   onOpenScheduled?(): void;
   apps?: boolean;
@@ -1067,6 +1068,9 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
         <span className="desktop-rail-divider" aria-hidden="true" />
         <button type="button" className="desktop-rail-button" data-active={scheduled || undefined} aria-current={scheduled ? 'page' : undefined} aria-label={tr('desktop_chat_scheduled_tasks')} title={tr('desktop_chat_scheduled_tasks')} onClick={onOpenScheduled}><DesktopIcon name="clock" size={20} /></button>
         <GitChangesButton active={changes} />
+        {bridge.desktop?.currentModel && !bridge.sessionLoading && (
+          <SidebarModelButton key={bridge.activeSession?.sessionId} bridge={bridge} onOpenSettings={onOpenSettings} />
+        )}
         <SidebarAccountMenu onOpenSettings={onOpenSettings} />
         <DesktopUpdateReminder />
       </nav>
@@ -4452,8 +4456,8 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
     [bridge.desktop.models, bridge.desktop.providerModelCatalog, modelPickerVisibility, bridge.bootstrap?.providerAccountSnapshot],
   );
   const modelGroups = useMemo(
-    () => groupModelReferences(visibleModelReferences),
-    [visibleModelReferences, bridge.bootstrap?.providerAccountSnapshot],
+    () => conversationModelGroups(visibleModelReferences, bridge.desktop.currentModel, bridge.bootstrap?.providerAccountSnapshot),
+    [visibleModelReferences, bridge.desktop.currentModel, bridge.bootstrap?.providerAccountSnapshot],
   );
   const filteredModelGroups = useMemo(
     () => filterModelGroups(modelGroups, modelQuery, bridge.desktop.modelDetails),
@@ -4730,11 +4734,14 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
                     <div id={providerHeadingId} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', padding: '7px 10px 5px', color: t.text3, fontSize: 10.5, fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>
                       {group.providerLabel}
                     </div>
-                    {modelBillingGroups(group, bridge.desktop.modelDetails, modelAvailability).map((billingGroup, billingIndex) => (
+                    {(group.providerId === 'openai' ? [{ label: null, models: group.models }]
+                      : modelBillingGroups(group, bridge.desktop.modelDetails, modelAvailability)).map((billingGroup, billingIndex) => (
                       <div key={billingGroup.label ?? 'all'} style={billingIndex === 0 ? undefined : { marginTop: 4, paddingTop: 4, borderTop: `0.5px solid ${t.border}` }}>
                         {billingGroup.label && <div style={{ padding: '5px 10px 3px', color: t.text4, fontSize: 9.5, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase' }}>{billingGroup.label === 'subscription' ? tr('provider_accounts_subscription') : billingGroup.label === 'api_key' ? tr('provider_accounts_key') : billingGroup.label}</div>}
                         {billingGroup.models.map((entry) => {
-                          const active = entry.reference === bridge.desktop.currentModel;
+                          const active = entry.reference === bridge.desktop.currentModel || (group.providerId === 'openai'
+                            && ['openai', 'openai-chatgpt'].includes(currentModelProvider ?? '')
+                            && entry.requestModel === modelReference(bridge.desktop.currentModel ?? '').requestModel);
                           const entryDetail = modelDetailsByReference.get(entry.reference);
                           const entrySupportsFastMode = entry.providerId === 'anthropic'
                             && modelSupportsFastMode(entryDetail);
@@ -4748,7 +4755,8 @@ export function ComposerPickers({ bridge, ready, modelControlReady, menus, onOpe
                               setModelOpen(false);
                               setModelSubmenu(null);
                               if (selection.kind === 'connect') onOpenProviderSettings(selection.providerId, entry.reference, () => modelTrigger.current?.focus());
-                              else invoke(() => bridge.setModel(entry.reference));
+                              else if (entry.providerId !== 'openai' || currentModelProvider === 'openai'
+                                  || window.confirm(tr('session_account_confirm_body'))) invoke(() => bridge.setModel(entry.reference));
                             }} style={{ display: 'flex', alignItems: 'center', gap: 9, width: '100%', minHeight: 40, padding: '7px 10px', border: 0, borderRadius: 7, background: active ? t.surfaceActive : 'transparent', color: unavailable ? t.text4 : requiresConnection ? t.text2 : t.text, textAlign: 'left', cursor: unavailable ? 'wait' : 'pointer', font: 'inherit', fontSize: 12.5, opacity: unavailable ? .68 : 1 }} onMouseEnter={(event) => { if (!active && !unavailable) event.currentTarget.style.background = t.surfaceHover; }} onMouseLeave={(event) => { if (!active && !unavailable) event.currentTarget.style.background = 'transparent'; }}>
                               {unavailable ? <span className="beta-spinner" aria-hidden="true" style={{ width: 11, height: 11, borderWidth: 1.5, color: t.text4 }} /> : requiresConnection ? <Icon name="lock" size={14} color={t.warn} /> : entrySupportsFastMode && <Icon name="bolt" size={14} color={active ? t.text : t.text3} />}
                               <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: active ? 650 : 500 }}>{modelDisplayLabel(entry, bridge.desktop.modelDetails)}</span>

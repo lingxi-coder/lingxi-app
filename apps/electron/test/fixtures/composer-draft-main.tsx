@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
 
+import { resolveSessionAccount, type SessionModelAccount, type SessionAccountRequest } from '../../src/shared/sessionModelAccount';
+import { SidebarModelButton } from '../../src/renderer/components/SidebarModelButton';
 import { BetaComposer } from '../../src/renderer/components/BetaDesktop';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
@@ -308,6 +310,31 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
   };
 }
 
+function FixtureAccountRail({ bridge }: { bridge: ReturnType<typeof bridgeFixture> }) {
+  const [model, setModel] = useState('openai-chatgpt/gpt-6.1-sol');
+  const [choice, setChoice] = useState<SessionModelAccount>();
+  const snapshot = fixtureAccountSnapshot(['openai', 'openai-chatgpt', 'openai-chatgpt', 'gemini'],
+    ['openai/gpt-6.1-sol', 'openai-chatgpt/gpt-6.1-sol', 'gemini/gemini-pro']);
+  ['Work', 'OpenAI', 'Team', 'Studio'].forEach((name, i) => { snapshot.accounts[i].displayName = name; });
+  snapshot.modelAvailability![1].eligibleAccountIds.push(snapshot.accounts[2].accountId);
+  const sessionAccount = async (sessionId: string, input?: SessionAccountRequest) => {
+    if (sessionId !== bridge.activeSession?.sessionId) throw new Error('Wrong session');
+    if (!input) return { choice };
+    const result = resolveSessionAccount(model, snapshot, input);
+    setModel(result.model);
+    setChoice(result.choice);
+    return { choice: result.choice };
+  };
+  const displayIdentities = async (_provider: string, _scope: string, _revision: number, mode: string) =>
+    mode === 'saved' ? [{ accountId: snapshot.accounts[1].accountId, identityGeneration: 1, name: 'Ari' }] : [];
+  return <nav className="desktop-nav-rail" style={{ width: 44 }}>
+    <SidebarModelButton bridge={{ ...bridge, desktop: { ...bridge.desktop, currentModel: model },
+      bootstrap: { ...bridge.bootstrap, providerAccountSnapshot: snapshot }, providerAccounts: { sessionAccount, displayIdentities } } as any}
+      onOpenSettings={page => openedSettings.push(page)} />
+    <button className="desktop-rail-settings desktop-rail-button">FT</button>
+  </nav>;
+}
+
 function Fixture() {
   const [voice, setVoice] = useState(audioConfigurationDefaults);
   const [voiceRevision, setVoiceRevision] = useState(0);
@@ -398,6 +425,7 @@ function Fixture() {
         merely hanging off an unclipped body.
       */}
       <div style={{ display: 'flex', width: '100vw', height: '100vh', overflow: 'hidden', background: tokens(theme === 'dark').windowBg }}>
+        {openaiOAuthFixture && <FixtureAccountRail bridge={bridge} />}
         <aside data-testid="fixture-sidebar" style={{ width: sidebarWidth, flexShrink: 0, background: '#101014' }} />
         <div style={{ position: 'relative', flex: 1, minWidth: 0, minHeight: 0, overflow: 'hidden', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end' }}>
           <BetaComposer

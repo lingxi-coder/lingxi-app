@@ -15,15 +15,18 @@ import type { PageContentProps } from '../SettingsScreen';
 import { PROVIDERS, providerById, providersFromCatalog } from '../../../../shared/providers';
 import { modelCapabilitySummary, modelReference, selectedModelIdsForPickerSettings, waitForModelSelection } from '../../../bridge/modelCatalog';
 
-export function initialProviderSelection(initialProviderId?: string): string {
-  return providerById(logicalProviderId(initialProviderId ?? ''))?.id ?? 'anthropic';
+export function initialProviderSelection(initialProviderId?: string, catalog: readonly { id: string }[] = []): string {
+  const id = logicalProviderId(initialProviderId ?? '');
+  return catalog.find(provider => provider.id === id)?.id ?? providerById(id)?.id ?? 'anthropic';
 }
 
 export function ProviderCredentials({ bridge, onLayerLockChange, initialProviderId, pendingModelReference: requestedModelReference, onClose }: PageContentProps) {
   useI18n();
   const t = useT();
   const snapshot = bridge.bootstrap;
-  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(() => initialProviderId ? initialProviderSelection(initialProviderId) : null);
+  const catalogProviders = providersFromCatalog(bridge.desktop.providerModelCatalog ?? []);
+  const [selectedProviderId, setSelectedProviderId] = useState<string | null>(() =>
+    initialProviderId ? initialProviderSelection(initialProviderId, catalogProviders) : null);
   const [pendingModelReference, setPendingModelReference] = useState(requestedModelReference);
   const [applyError, setApplyError] = useState<string>();
   const [settingsRetryError, setSettingsRetryError] = useState<string>();
@@ -80,7 +83,6 @@ export function ProviderCredentials({ bridge, onLayerLockChange, initialProvider
   const abort = useRef<AbortController>();
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => { void bridge.refreshModelPicker().catch(() => undefined); }, [bridge.refreshModelPicker]);
-  const catalogProviders = providersFromCatalog(bridge.desktop.providerModelCatalog ?? []);
   // Presets make credential management reachable without an engine. They do
   // not assert that any account or model is available for inference.
   const usingPresets = catalogProviders.length === 0;

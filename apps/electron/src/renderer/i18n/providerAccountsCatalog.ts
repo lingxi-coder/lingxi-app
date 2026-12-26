@@ -168,6 +168,104 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ja": "%@ を下へ",
     "ko": "%@ 아래로 이동"
   },
+  "session_account_title": {
+    "en": "Model providers",
+    "zh-Hans": "模型服务商",
+    "zh-Hant": "模型服務商",
+    "ja": "モデルプロバイダー",
+    "ko": "모델 제공업체"
+  },
+  "session_account_auto": {
+    "en": "Automatic",
+    "zh-Hans": "自动选择",
+    "zh-Hant": "自動選擇",
+    "ja": "自動選択",
+    "ko": "자동 선택"
+  },
+  "session_account_prefer": {
+    "en": "Subscription first",
+    "zh-Hans": "订阅优先",
+    "zh-Hant": "優先使用訂閱",
+    "ja": "サブスクリプションを優先",
+    "ko": "구독 우선"
+  },
+  "session_account_fallback": {
+    "en": "Subscription first, then pay as you go",
+    "zh-Hans": "订阅优先，不可用时按量付费",
+    "zh-Hant": "優先使用訂閱，無法使用時按用量付費",
+    "ja": "サブスクリプション優先、利用できない場合は従量課金",
+    "ko": "구독 우선, 사용 불가 시 사용량에 따라 과금"
+  },
+  "session_account_metered": {
+    "en": "Pay as you go",
+    "zh-Hans": "按量付费",
+    "zh-Hant": "按用量付費",
+    "ja": "従量課金",
+    "ko": "사용량에 따라 과금"
+  },
+  "session_account_confirm_title": {
+    "en": "Switch to %@?",
+    "zh-Hans": "切换到 %@？",
+    "zh-Hant": "切換至 %@？",
+    "ja": "%@ に切り替えますか？",
+    "ko": "%@ 계정으로 전환할까요?"
+  },
+  "session_account_confirm_body": {
+    "en": "Future requests in this chat will use this API key. Usage charges may apply.",
+    "zh-Hans": "此对话的后续请求将使用该 API Key，可能按量计费。",
+    "zh-Hant": "此對話後續的請求將使用此 API Key，可能按用量計費。",
+    "ja": "このチャットでは今後この API キーを使用します。利用量に応じて課金される場合があります。",
+    "ko": "이 채팅의 이후 요청에는 이 API 키가 사용됩니다. 사용량에 따라 요금이 부과될 수 있습니다."
+  },
+  "session_account_confirm": {
+    "en": "Switch account",
+    "zh-Hans": "确认切换",
+    "zh-Hant": "確認切換",
+    "ja": "切り替える",
+    "ko": "전환"
+  },
+  "session_account_unavailable": {
+    "en": "No available models",
+    "zh-Hans": "暂无可用模型",
+    "zh-Hant": "沒有可用模型",
+    "ja": "利用可能なモデルなし",
+    "ko": "사용 가능한 모델 없음"
+  },
+  "session_account_stale": {
+    "en": "The selected account is unavailable. Choose another account.",
+    "zh-Hans": "所选账号不可用，请重新选择。",
+    "zh-Hant": "所選帳號無法使用，請重新選擇。",
+    "ja": "選択したアカウントは利用できません。別のアカウントを選択してください。",
+    "ko": "선택한 계정을 사용할 수 없습니다. 다른 계정을 선택하세요."
+  },
+  "session_account_failed": {
+    "en": "Couldn’t switch accounts. Reopen the menu and try again.",
+    "zh-Hans": "切换失败，请重新打开菜单再试。",
+    "zh-Hant": "切換失敗，請重新開啟選單再試。",
+    "ja": "切り替えられませんでした。メニューを開き直して再試行してください。",
+    "ko": "전환할 수 없습니다. 메뉴를 다시 열고 시도하세요."
+  },
+  "session_account_busy": {
+    "en": "You can switch accounts after this reply.",
+    "zh-Hans": "本次回复结束后可切换账号。",
+    "zh-Hant": "本次回覆結束後即可切換帳號。",
+    "ja": "返信が完了すると切り替えられます。",
+    "ko": "답변이 끝나면 계정을 전환할 수 있습니다."
+  },
+  "session_account_last": {
+    "en": "Last used · %@",
+    "zh-Hans": "上次使用 · %@",
+    "zh-Hant": "上次使用 · %@",
+    "ja": "前回使用 · %@",
+    "ko": "최근 사용 · %@"
+  },
+  "session_account_manage": {
+    "en": "Manage accounts…",
+    "zh-Hans": "管理账号…",
+    "zh-Hant": "管理帳號…",
+    "ja": "アカウントを管理…",
+    "ko": "계정 관리…"
+  },
   "provider_accounts_subscription": {
     "en": "ChatGPT subscription",
     "zh-Hans": "ChatGPT 订阅",

@@ -1,6 +1,6 @@
 import type { ProviderDisplayIdentity } from '../shared/providerAccounts.js';
 
-type Profile = Omit<ProviderDisplayIdentity, 'accountId' | 'identityGeneration'>;
+export type Profile = Omit<ProviderDisplayIdentity, 'accountId' | 'identityGeneration'>;
 
 function safeField(value: unknown, privateValues: readonly unknown[], limit: number): string | undefined {
   if (typeof value !== 'string' || value.length > limit || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return;
@@ -19,6 +19,15 @@ export function displayProfile(name: unknown, email: unknown, privateValues: rea
     ...(label && /\p{L}/u.test(label) && !/^(?:[\w-]{24,}|\S+\.\S+\.\S+|\S+@\S+)$/u.test(label) && { name: label }),
     ...(address && /^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$/u.test(address) && { email: address }),
   };
+}
+
+/** Re-allowlist even locally cached fields before sending them to Desktop. */
+export function savedKeyProfile(provider: string, key: string, value?: Profile | null): Profile {
+  const github = provider === 'github-copilot';
+  const profile = displayProfile(value?.name, github ? undefined : value?.email, [key]);
+  const login = github ? safeField(value?.login, [key], 101) : undefined;
+  if (login && /^@[a-z\d][a-z\d_-]*$/i.test(login)) profile.login = login;
+  return profile;
 }
 
 // Only the Desktop host can select an endpoint. Never append a path to a

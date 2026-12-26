@@ -111,6 +111,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot>();
   const [identities, setIdentities] = useState<{ key: string; rows: ProviderDisplayIdentity[] }>();
   const [identityRefresh, setIdentityRefresh] = useState(0);
+  const refreshedIdentity = useRef(0);
   const [editingAlias, setEditingAlias] = useState<string>();
   const [name, setName] = useState('');
   const [key, setKey] = useState('');
@@ -171,11 +172,13 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     if (identities?.key === identityKey || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
       (identityProvider !== 'openai' && identityProvider !== 'github-copilot')) return;
     let cancelled = false;
-    void api.displayIdentities(identityProvider, scope, revision).then(rows => {
+    const force = refreshedIdentity.current !== identityRefresh;
+    refreshedIdentity.current = identityRefresh;
+    void api.displayIdentities(identityProvider, scope, revision, force ? 'refresh' : undefined).then(rows => {
       if (!cancelled) setIdentities({ key: identityKey, rows });
     }).catch(() => { if (!cancelled) setIdentities(undefined); });
     return () => { cancelled = true; };
-  }, [api, identityProvider, scope, revision, identityKey, identities?.key, accounts.length]);
+  }, [api, identityProvider, scope, revision, identityKey, identityRefresh, identities?.key, accounts.length]);
   function identityFor(account: ProviderAccountMetadata) {
     if (identities?.key !== identityKey || account.providerId !== identityProvider ||
         !snapshot || !canDisplayProviderIdentity(snapshot, account)) return;

@@ -198,6 +198,29 @@ export function filterModelGroups(
   });
 }
 
+/** The conversation rail owns account selection. Bots still select exact
+ * bindings because they do not have a per-conversation account menu. */
+export function conversationModelGroups(references: readonly string[], current: string | null, snapshot?: ProviderAccountSnapshot) {
+  const active = modelReference(current ?? '').providerId;
+  const rank = (model: ModelReference) => {
+    const row = accountModelAvailability(model.reference, snapshot?.modelAvailability);
+    const direct = row?.eligibleAccountIds.some(id => snapshot?.accounts.some(account =>
+      account.enabled && account.accountId === id && account.executionBindingId === model.providerId));
+    // A fallback API key on the subscription route is not a subscription.
+    return Number(!!direct) * 8 + Number(!!row?.eligibleAccountIds.length) * 4 +
+      Number(model.providerId === active) * 2 + Number(model.providerId === 'openai-chatgpt');
+  };
+  return groupModelReferences(references).map(group => {
+    if (group.providerId !== 'openai') return group;
+    const models = new Map<string, ModelReference>();
+    for (const model of group.models) {
+      const previous = models.get(model.requestModel);
+      if (!previous || rank(model) > rank(previous)) models.set(model.requestModel, model);
+    }
+    return { ...group, models: [...models.values()] };
+  });
+}
+
 export function modelBillingGroups(
   group: ModelProviderGroup,
   details: readonly ModelCatalogDetail[] = [],

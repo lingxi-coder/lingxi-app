@@ -1942,9 +1942,10 @@ export class HostController {
       if (report.accountsUnavailable) throw new Error('Account directory unavailable.');
       await this.providerVault.syncUsage(expectedUid, { accounts: report.accounts, observedAt: report.observedAt });
     });
-    this.ipc.handle(CH_PROVIDER_IDENTITIES, (event: IpcMainInvokeEvent, providerId: string, scope: string, revision: number) => {
+    this.ipc.handle(CH_PROVIDER_IDENTITIES, (event: IpcMainInvokeEvent, providerId: string, scope: string, revision: number, mode?: unknown) => {
       this.assertSender(event);
-      return this.providerAccounts?.displayIdentities(providerId, scope, revision) ?? [];
+      if (mode !== undefined && mode !== 'saved' && mode !== 'refresh') throw new Error('Invalid profile read.');
+      return this.providerAccounts?.displayIdentities(providerId, scope, revision, mode) ?? [];
     });
     this.ipc.handle(CH_PROVIDER_ACCOUNTS, async (event: IpcMainInvokeEvent, request?: unknown, credential?: unknown) => {
       this.assertSender(event);

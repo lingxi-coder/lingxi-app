@@ -1,3 +1,4 @@
+import { CH_SESSION_MODEL_ACCOUNT } from '../shared/sessionModelAccount.js';
 import { isRecordedTurn } from '../shared/realtimeAudio.js';
 import { assertSessionRef, isSessionId } from './sessionIdentity.js';
 import type { ClientEvent, PermissionModeId } from '@lingxi/bridge-client';
@@ -1111,6 +1112,21 @@ export class SessionRuntimeManager {
       this.assertSender(event);
       return this.requireById(sessionId).dispatchModUiOperation(operation);
     });
+    ipcMain.handle(CH_SESSION_MODEL_ACCOUNT, async (event: IpcMainInvokeEvent, sessionId: unknown, change?: unknown) => {
+      this.assertSender(event);
+      const runtime = this.requireById(sessionId);
+      const authorize = () => {
+        this.assertSender(event);
+        if (this.activeSessionId !== sessionId || this.requireById(sessionId) !== runtime) throw new Error('Session changed.');
+      };
+      authorize();
+      if (change !== undefined) {
+        await this.waitForRuntimeReadiness(runtime, event, sessionId);
+        authorize();
+        await runtime.changeSessionAccount(change, authorize);
+      }
+      return runtime.sessionAccountState();
+    });
     ipcMain.handle(CH_CONNECTION_STATE, (event: IpcMainInvokeEvent, sessionId: unknown) => {
       this.assertSender(event);
       return this.requireById(sessionId).connectionState;
@@ -1313,7 +1329,7 @@ export class SessionRuntimeManager {
     for (const channel of [
       CH_EVENT_REPLAY,
       CH_SEND_PROMPT, CH_WITHDRAW_PROMPT, CH_APPROVE, CH_DENY, CH_APPROVE_COMPUTER_ACCESS, CH_DENY_COMPUTER_ACCESS,
-      CH_ANSWER_ASK_USER_QUESTION, CH_CANCEL_ASK_USER_QUESTION, CH_CANCEL, CH_COMMAND, CH_CONNECTION_STATE,
+      CH_ANSWER_ASK_USER_QUESTION, CH_CANCEL_ASK_USER_QUESTION, CH_CANCEL, CH_COMMAND, CH_CONNECTION_STATE, CH_SESSION_MODEL_ACCOUNT,
       CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION,
       CH_VISUALIZATION_MOUNT, CH_VISUALIZATION_SOURCE, CH_VISUALIZATION_WRITE_STATE, CH_VISUALIZATION_UNMOUNT,
     ]) ipcMain.removeHandler(channel);

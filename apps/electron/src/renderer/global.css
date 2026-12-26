@@ -190,7 +190,19 @@ body {
 @media (forced-colors: active) {
   .desktop-rail-button:is([data-active='true'], [aria-current='page']) { outline: 1px solid Highlight; }
 }
-.desktop-rail-settings { margin-top: auto; }
+.desktop-rail-settings, .desktop-rail-model { margin-top: auto; }
+.desktop-rail-model ~ .desktop-rail-settings { margin-top: 0; }
+.desktop-rail-model-brand, .desktop-rail-model-brand .provider-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 21px;
+  height: 21px;
+  object-fit: contain;
+}
+.desktop-rail-model-brand .provider-brand-mask {
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
 .desktop-rail-button:disabled { opacity: .45; cursor: default; }
 .desktop-rail-changes,
 .desktop-rail-chats,

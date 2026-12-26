@@ -8,7 +8,8 @@ import { replayCheckpointState, RuntimeEventReplay } from './runtimeEventReplay.
 import { canResume } from './remoteControl/snapshot.js';
 import { historyOverview, initialDisplayPage, initialHistory, recentTranscript } from '../shared/sessionHistory.js';
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
-import { parseProviderAccountRouting } from '../shared/providerAccounts.js';
+import { parseProviderAccountRouting, type ProviderAccountSnapshot } from '../shared/providerAccounts.js';
+import { resolveSessionAccount, sameAccount, type SessionAccountState, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import type { ProviderAccountConfiguration } from './session-catalog.js';
 import type { DesktopTelemetry } from './telemetry.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
@@ -1519,7 +1520,7 @@ export class SessionRuntime {
   }
 
   get turnActive(): boolean {
-    return this.foregroundTurnActive || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
+    return this.changingSessionAccount || this.foregroundTurnActive || this.pendingPromptHydrations.size > 0 || this.pendingModelSwitch !== undefined;
   }
 
   /** Local preparation can keep a session busy without an engine turn. */
@@ -2775,6 +2776,8 @@ export class SessionRuntime {
     this.configuredCustomProviderIds = [];
     this.credentialRoutingSettings = undefined;
     this.selectedModelReference = undefined;
+    this.accountSnapshot = undefined;
+    this.appliedAccount = undefined;
     this.pendingCredentialSettings?.reject(new Error('Provider settings loading was interrupted.'));
     this.pendingCredentialSettings = undefined;
     let generation = ++this.generation;
@@ -4317,6 +4320,7 @@ export class SessionRuntime {
     if (this.accountDeliveryPending) this.refreshAccountSkills();
     const id = validateOptionalTurnId(turnId);
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
+    if (this.changingSessionAccount) throw new Error('Session account change in progress.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another prompt.');
     if (this.draftModeRestorationRequired) throw new Error('Wait for the conversation mode to be ready before sending a prompt.');
@@ -4352,7 +4356,7 @@ export class SessionRuntime {
           if (this.pendingModelSwitch) await this.pendingModelSwitch.promise;
           if (this.opts.resolveProviderAccounts) {
             if (this.credentialRoutingSettings === undefined) await this.ensureCredentialSettings();
-            if (this.selectedModelReference) await this.ensureModelProviderCredential(this.selectedModelReference);
+            if (this.selectedModelReference || this.sessionAccountState().choice) await this.refreshProviderAccounts();
           }
           if (this.archiving || !this.pendingPromptHydrations.has(token) || generation !== this.generation || client !== this.client) throw new Error('Prompt credential loading was interrupted.');
           await this.sendPreparedPrompt(prompt, validatedImages, id, context, source, admission, token);
@@ -4786,6 +4790,7 @@ export class SessionRuntime {
    */
   async dispatchCommand(command: unknown, source?: PromptSource, authorize?: () => void): Promise<void> {
     if (this.changingWorkspace) throw new Error('This chat’s directory is being changed.');
+    if (this.changingSessionAccount) throw new Error('Session account change in progress.');
     if (this.resumeOperationInProgress) throw new Error('This chat is being resumed.');
     if (this.ownedSessionResumeRequired) throw new Error('Resume this chat before sending another command.');
     if (this.archiving) throw new Error('This chat is being archived.');
@@ -5055,6 +5060,85 @@ export class SessionRuntime {
     if (this.opts.resolveProviderAccounts) await this.refreshProviderAccounts();
   }
 
+  private changingSessionAccount = false;
+  private accountSnapshot?: ProviderAccountSnapshot;
+  private appliedAccount?: { client: BridgeClient; selection: string };
+
+  sessionAccountState(): SessionAccountState {
+    const choice = this.opts.sessionAccounts?.get({ projectPath: this.projectPath, sessionId: this.sessionId });
+    const route = this.usageRoute;
+    const latest = route?.generation === this.generation && route.sessionId === this.sessionId ? route.selection : undefined;
+    const model = this.remoteModel;
+    const lastUsed = latest?.selectedAccountId && latest.identityGeneration !== null && model &&
+      (latest.model === model || latest.model === model.slice(model.indexOf('/') + 1))
+      ? { accountId: latest.selectedAccountId, identityGeneration: latest.identityGeneration } : undefined;
+    return { choice, lastUsed };
+  }
+
+  async changeSessionAccount(input: unknown, authorize: () => void): Promise<void> {
+    const preferences = this.opts.sessionAccounts;
+    const model = this.remoteModel;
+    if (!model || !preferences || !this.opts.resolveProviderAccounts || this.state.status !== 'connected'
+        || this.turnActive || this.pendingCompaction || this.archiving || this.resumeOperationInProgress) {
+      throw new Error('Session is not ready to change accounts.');
+    }
+    const client = this.requireClient();
+    const generation = this.generation;
+    const assertCurrent = () => {
+      authorize();
+      if (generation !== this.generation || client !== this.client || this.disposed || this.archiving)
+        throw new Error('Session account change interrupted.');
+    };
+    this.changingSessionAccount = true;
+    this.notifyActivityChanged();
+    try {
+      await this.refreshProviderAccounts(true);
+      assertCurrent();
+      const snapshot = this.accountSnapshot;
+      if (!snapshot || this.remoteModel !== model) throw new Error('Model or account directory changed.');
+      const next = resolveSessionAccount(model, snapshot, input);
+      const previous = this.sessionAccountState().choice;
+      try {
+        await this.applySessionAccount(client, generation, snapshot, next.choice);
+        assertCurrent();
+        if (this.remoteModel !== model) throw new Error('Session model changed.');
+        if (model !== next.model) {
+          await this.switchModel(next.model, { persist: false, hydrateCredentials: false, authorize: assertCurrent });
+          assertCurrent();
+        }
+        preferences.save({ sessionId: this.sessionId, projectPath: this.projectPath }, next.model, next.choice);
+        this.usageRoute = undefined;
+      } catch (error) {
+        if (client === this.client && generation === this.generation && !this.disposed && !this.archiving) {
+          if (this.remoteModel === next.model && model !== next.model)
+            await this.switchModel(model, { persist: false, hydrateCredentials: false });
+          await this.applySessionAccount(client, generation, snapshot, previous);
+        }
+        throw error;
+      }
+    } finally {
+      this.changingSessionAccount = false;
+      this.notifyActivityChanged();
+    }
+  }
+
+  private async applySessionAccount(client: BridgeClient, generation: number, snapshot: ProviderAccountSnapshot,
+    choice?: SessionModelAccount): Promise<void> {
+    // Only identities travel over the private command channel. The registry,
+    // credential slots and global provider order are never edited here.
+    const order = choice?.order.filter(item => snapshot.accounts.some(account =>
+      account.enabled && sameAccount(account, item) && account.executionBindingId === choice.executionBindingId)) ?? [];
+    const selection = choice && (choice.pinned || order.length) ? { ...choice, order } : null;
+    const key = JSON.stringify(selection);
+    const known = this.appliedAccount?.client === client ? this.appliedAccount.selection : 'null';
+    if (known === key) return;
+    this.appliedAccount = { client, selection: 'unknown' };
+    await this.sendProviderAccountUpdate(client, generation, {
+      action: 'set_session_account', request_json: JSON.stringify({ action: 'set_session_account', expectedRevision: snapshot.configRevision, selection }),
+    });
+    this.appliedAccount = { client, selection: key };
+  }
+
   private nextProviderAccountsOperation = Date.now();
   private usageStoreScope?: string;
   private usageBaseline = false;
@@ -5083,30 +5167,40 @@ export class SessionRuntime {
 
   private async loadProviderAccounts(client: BridgeClient, generation: number): Promise<void> {
     const launch = await this.opts.resolveProviderAccounts?.();
-    if (!launch) return;
+    if (!launch) {
+      if (this.changingSessionAccount || this.sessionAccountState().choice?.pinned) throw new Error('Account directory unavailable.');
+      return;
+    }
     if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Account update interrupted.');
     void this.decisionToolBridge?.refreshConfiguration(launch.providerAccounts);
     for (const account of launch.providerAccounts.accounts) this.accountBindings.add(account.executionBindingId);
+    await this.sendProviderAccountUpdate(client, generation, { action: 'inject_credentials',
+      request_json: JSON.stringify(launch.providerAccounts), credential: JSON.stringify(launch.providerAccountCredentials) });
+    const nextScope = launch.providerAccounts.storeScope;
+    // The engine retains cumulative costs across credential store changes.
+    if (this.usageStoreScope && this.usageStoreScope !== nextScope && this.lastKnownCost?.by_account) {
+      this.opts.onDailyUsage?.(nextScope, this.sessionId, this.lastKnownCost.by_account, 'seed');
+    }
+    this.usageStoreScope = nextScope;
+    this.accountSnapshot = launch.providerAccounts;
+    if (!this.changingSessionAccount) {
+      await this.applySessionAccount(client, generation, launch.providerAccounts, this.sessionAccountState().choice);
+    }
+  }
+
+  private async sendProviderAccountUpdate(client: BridgeClient, generation: number,
+    command: Pick<Extract<ClientCommand, { type: 'provider_accounts' }>, 'action' | 'request_json' | 'credential'>): Promise<void> {
     const operationId = ++this.nextProviderAccountsOperation;
     await new Promise<void>((resolve, reject) => {
       const finish = (error?: Error) => { clearTimeout(timer); client.off('event', onEvent); error ? reject(error) : resolve(); };
       const onEvent = (event: ClientEvent) => {
         if (event.type !== 'provider_accounts_updated' || event.operation_id !== operationId) return;
         if (generation !== this.generation || client !== this.client) { finish(new Error('Account update interrupted.')); return; }
-        if (!event.error) {
-          const nextScope = launch.providerAccounts.storeScope;
-          // The engine retains cumulative costs across credential store changes.
-          if (this.usageStoreScope && this.usageStoreScope !== nextScope && this.lastKnownCost?.by_account) {
-            this.opts.onDailyUsage?.(nextScope, this.sessionId, this.lastKnownCost.by_account, 'seed');
-          }
-          this.usageStoreScope = nextScope;
-        }
         finish(event.error ? new Error('Provider account runtime update failed.') : undefined);
       };
       const timer = setTimeout(() => finish(new Error('Provider account runtime update timed out.')), 30_000);
       client.on('event', onEvent);
-      try { client.sendCommand({ type: 'provider_accounts', operation_id: operationId, action: 'inject_credentials',
-        request_json: JSON.stringify(launch.providerAccounts), credential: JSON.stringify(launch.providerAccountCredentials) }); }
+      try { client.sendCommand({ type: 'provider_accounts', operation_id: operationId, ...command }); }
       catch { finish(new Error('Provider account runtime update failed.')); }
     });
   }

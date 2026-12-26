@@ -8,6 +8,7 @@
 
 import type { PermissionModeId } from '@lingxi/bridge-client';
 import type { PromptSource, SessionRef } from '../bridgeTypes.js';
+import type { SessionModelAccount } from '../../shared/sessionModelAccount.js';
 import type { SettingsStore } from '../settings.js';
 
 /** What of the settings store these hooks use. */
@@ -28,10 +29,15 @@ export function ownerPreferenceHooks(preferences: OwnerPreferences, isBotSession
 }
 
 export function modelPreferenceHooks(
-  settings: Pick<SettingsStore, 'getSessionModel' | 'setSessionModel'>,
+  settings: Pick<SettingsStore, 'getSessionModel' | 'setSessionModel' | 'getSessionAccount'>,
   isBotSession: (ref: SessionRef) => boolean,
 ) {
   return {
+    sessionAccounts: {
+      get: (ref: SessionRef) => settings.getSessionAccount(ref),
+      save: (ref: SessionRef, model: string, account: SessionModelAccount) =>
+        settings.setSessionModel(ref, model, { updateDefault: false, account }),
+    },
     getSavedModel: (ref: SessionRef): string | undefined => settings.getSessionModel(ref),
     onModelSelected: (ref: SessionRef, model: string, source?: PromptSource): void => {
       settings.setSessionModel(ref, model, {

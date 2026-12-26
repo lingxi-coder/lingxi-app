@@ -1,11 +1,11 @@
-import { readKeyProfile } from './provider-identity.js';
+import { readKeyProfile, savedKeyProfile, type Profile } from './provider-identity.js';
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
 import type { ProviderHistory, ReportQuery, UsageAccountKey, UsageReport } from '../../../../packages/usage/model.js';
 import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply } from './provider-usage.js';
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
+import type { IdentityRead, ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity } from '../shared/providerAccounts.js';
 import { builtinAccountGroup, canDisplayProviderIdentity, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
@@ -38,6 +38,8 @@ function selectedQuotaAccount(snapshot: ProviderAccountSnapshot | undefined, key
 }
 
 export interface ProviderAccountCredential {
+  /** Saved with the private key slot only. OAuth stores the profile in its grant. */
+  profile?: Profile | null;
   credential_revision: number;
   identity_generation: number;
   kind: { kind: 'api_key'; key: string } | ({ kind: 'oauth'; issuer: string; scopes: string[]; subject?: string } & CodexOAuthSession);
@@ -314,23 +316,33 @@ export class DesktopProviderAccounts {
     return this.disposePromise;
   }
 
-  // Settings-only projection. Never take a broker slot or URL from IPC, and
-  // never put identity metadata in bootstrap, remote or runtime snapshots.
-  async displayIdentities(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]> {
+  private async officialProfileEndpoint(providerId: string): Promise<boolean> {
+    if ((providerId !== 'openai' && providerId !== 'github-copilot') || !this.options.customProfiles) return false;
+    const builtin = providerById(providerId);
+    const definition = this.options.providerDefinition?.(providerId) ?? builtin;
+    if (!builtin || definition?.defaultApiBase.replace(/\/$/, '') !== builtin.defaultApiBase) return false;
+    const profiles = await this.options.customProfiles();
+    return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
+  }
+
+  private async profileForNewKey(providerId: string, key: string): Promise<Profile | null> {
+    try {
+      if (this.options.identityFetch && await this.officialProfileEndpoint(providerId)) {
+        const profile = await readKeyProfile(providerId, key, this.options.identityFetch);
+        if (profile.name || profile.email || profile.login) return profile;
+      }
+    } catch { /* A restricted profile or transient failure must not block saving a key. */ }
+    return null;
+  }
+
+  // The rail reads saved data only. Settings can explicitly refresh the profile.
+  async displayIdentities(providerId: string, scope: string, revision: number, mode?: IdentityRead): Promise<ProviderDisplayIdentity[]> {
     const directory = this.latestSnapshot;
     if (this.closing || !directory || directory.storeScope !== scope || directory.configRevision !== revision
       || (providerId !== 'openai' && providerId !== 'github-copilot')) return [];
     const candidates = directory.accounts.filter(a => a.providerId === providerId
       && canDisplayProviderIdentity(directory, a));
     const fetcher = this.options.identityFetch;
-    const canQuery = async () => {
-      if (!fetcher || !this.options.customProfiles) return false;
-      const builtin = providerById(providerId);
-      const definition = this.options.providerDefinition?.(providerId) ?? builtin;
-      if (!builtin || definition?.defaultApiBase.replace(/\/$/, '') !== builtin.defaultApiBase) return false;
-      const profiles = await this.options.customProfiles();
-      return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
-    };
     const isCurrent = (account: ProviderAccountMetadata) => {
       const latest = this.latestSnapshot;
       return !this.closing && latest?.storeScope === scope && latest.configRevision === revision
@@ -343,7 +355,7 @@ export class DesktopProviderAccounts {
       try {
         if (authKind === 'oauth') {
           if (providerId !== 'openai' || executionBindingId !== CODEX_PROVIDER_ID) return [];
-        } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= canQuery()))) {
+        } else if (!account.enabled || executionBindingId !== providerId || !(await (official ??= this.officialProfileEndpoint(providerId)))) {
           return [];
         }
         // Check the marker after reading the slot. A replacement may have started
@@ -356,8 +368,20 @@ export class DesktopProviderAccounts {
           const { name, email } = parseCodexSession(record.kind);
           return name || email ? [{ accountId, identityGeneration, ...(name && { name }), ...(email && { email }) }] : [];
         }
-        if (!fetcher) return [];
-        const profile = await readKeyProfile(providerId, record.kind.key, fetcher);
+        let profile = savedKeyProfile(providerId, record.kind.key, record.profile);
+        if (fetcher && (mode === 'refresh' || (mode !== 'saved' && record.profile === undefined))) {
+          const updated = await readKeyProfile(providerId, record.kind.key, fetcher).catch(() => ({} as Profile));
+          if (updated.name || updated.email || updated.login) {
+            profile = updated;
+            const persist = async () => {
+              if (!isCurrent(account) || await this.options.broker.resolve(ref) !== value
+                || await this.options.broker.resolve(ref + '.mutation') || !isCurrent(account)) return;
+              await this.options.broker.set(ref, JSON.stringify({ ...record, profile }));
+            };
+            // A profile refresh cannot overwrite a reconnected or deleted key.
+            if (this.options.withAccountMutationLock) await this.options.withAccountMutationLock(ref, persist);
+          }
+        }
         return profile.name || profile.email || profile.login ? [{ accountId, identityGeneration, ...profile }] : [];
       } catch {
         // A locked slot or restricted key must never fail another row or echo a response.
@@ -508,11 +532,14 @@ export class DesktopProviderAccounts {
           } finally { signal?.removeEventListener('abort', cancel); if (this.flows.get(accountId)?.abort === abort) this.flows.delete(accountId); }
         } else {
           if (!credential?.trim() || credential.length > 12_000 || credential.includes('\0')) throw new Error('Enter a valid API key.');
+          const profile = !configuredKeyBinding && binding === providerId
+            ? await this.profileForNewKey(providerId, credential.trim()) : null;
+          if (this.closing || signal?.aborted) throw new Error('Account operation cancelled.');
           await this.options.broker.set(mutationRef, JSON.stringify({ operation: randomUUID(), expectedRevision: before.configRevision, identityGeneration: (account?.identityGeneration ?? 0) + 1 }));
           mutationStarted = true;
           const nextGeneration = account ? account.identityGeneration + 1 : 1;
           await this.options.broker.set(secretRef, JSON.stringify({ credential_revision: (previousRecord?.credential_revision ?? 0) + 1,
-            identity_generation: nextGeneration, kind: { kind: 'api_key', key: credential.trim() } } satisfies ProviderAccountCredential));
+            identity_generation: nextGeneration, profile, kind: { kind: 'api_key', key: credential.trim() } } satisfies ProviderAccountCredential));
           if (account) metadataCommitted = await this.options.registry({ action: 'set_credential', expectedRevision: before.configRevision, accountId });
         }
         const snapshot: ProviderAccountSnapshot = metadataCommitted ?? await this.options.registry({ ...request, action: request.action === 'reconnect' ? 'update' : 'add', accountId, providerId,

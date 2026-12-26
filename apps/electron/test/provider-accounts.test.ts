@@ -857,7 +857,7 @@ test('team readiness shares scoped credential reads only within an active sessio
   assert.equal(await check(),false);
 });
 
-test('only local settings receive the correct display identity for each of five OpenAI accounts', async t => {
+test('adding five OpenAI accounts saves available identities privately for Desktop without repeat lookups', async t => {
   const requests: string[] = [];
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
@@ -884,8 +884,12 @@ test('only local settings receive the correct display identity for each of five 
   assert.deepEqual(await f.service.displayIdentities('openai', 'another', configRevision), []);
   assert.deepEqual(await f.service.displayIdentities('openai', storeScope, 0), []);
   assert.deepEqual(await f.service.displayIdentities('custom', storeScope, configRevision), []);
-  assert.equal(requests.length, 0);
-  const identities = await f.service.displayIdentities('openai', storeScope, configRevision);
+  assert.equal(requests.length, 3, 'look up key profiles during add');
+  const cached = JSON.parse(f.storage.values.get(accounts[2].credentialRef.secretRef)!);
+  assert.deepEqual(cached.profile, { name: 'Ari', email: 'ari@example.org' });
+  assert.doesNotMatch(JSON.stringify(runtimeAccountCredential(cached)), /Ari|ari@example|profile/);
+  const identities = await f.service.displayIdentities('openai', storeScope, configRevision, 'saved');
+  assert.deepEqual(await f.service.displayIdentities('openai', storeScope, configRevision), identities);
   assert.deepEqual(identities, [
     { accountId: accounts[0].accountId, identityGeneration: 1, name: '林云', email: 'lin@example.org' },
     { accountId: accounts[1].accountId, identityGeneration: 1, email: 'sun@example.org' },
@@ -895,6 +899,40 @@ test('only local settings receive the correct display identity for each of five 
   assert.doesNotMatch(JSON.stringify(directory), /@example|林云|Ari|sk-example/);
   assert.doesNotMatch(JSON.stringify(identities), /person-|workspace-|sk-|access-a|refresh-a|credential|secretRef/);
   assert.doesNotMatch(JSON.stringify(runtimeAccountCredential(JSON.parse(f.storage.values.get(accounts[0].credentialRef.secretRef)!))), /@example|林云/);
+});
+
+test('saved key profiles can be refreshed and reconnect never reuses a previous name', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'provider-names-'));
+  let name = 'First';
+  let reads = 0;
+  const f = fixture(directory, undefined, {
+    customProfiles: async () => ({}),
+    identityFetch: async () => {
+      reads++;
+      return name ? Response.json({ object: 'user', name }) : new Response(null, { status: 403 });
+    },
+  });
+  t.after(async () => { await f.service.dispose(); await rm(directory, { recursive: true, force: true }); });
+  const initial = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'My alias' }, 'sk-synthetic');
+  const account = initial.accounts[0];
+  const saved = (revision: number) => f.service.displayIdentities('openai', initial.storeScope, revision, 'saved');
+  assert.equal((await saved(1))[0].name, 'First');
+  assert.equal(reads, 1);
+  assert.equal(account.displayName, 'My alias');
+  name = 'Second';
+  await f.service.displayIdentities('openai', initial.storeScope, 1, 'refresh');
+  assert.equal((await saved(1))[0].name, 'Second');
+  assert.equal(reads, 2);
+  const raw = JSON.parse(f.storage.values.get(account.credentialRef.secretRef)!);
+  assert.equal(raw.profile.name, 'Second');
+  assert.equal(raw.credential_revision, 1);
+  assert.doesNotMatch(JSON.stringify(await f.service.launch()), /First|Second/);
+  name = '';
+  await f.service.command({ action: 'reconnect', expectedRevision: 1, accountId: account.accountId }, 'sk-different');
+  assert.deepEqual(await saved(2), []);
+  assert.equal(reads, 3);
+  assert.doesNotMatch(f.storage.values.get(account.credentialRef.secretRef)!, /First|Second/);
 });
 
 test('identity lookup never sends overridden, disabled, mismatched or pending credentials', async t => {
@@ -922,9 +960,11 @@ test('identity lookup never sends overridden, disabled, mismatched or pending cr
 });
 
 test('late profile replies are discarded after a credential replacement and error bodies stay private', async t => {
+  let refreshing = false;
   const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
   const f = fixture(undefined, undefined, { customProfiles: async () => undefined,
     identityFetch: async (_url, init) => {
+      if (!refreshing) return new Response(null, { status: 403 });
       if (new Headers(init?.headers).get('authorization') === 'Bearer sk-old') {
         started.resolve();
         await release.promise;
@@ -935,7 +975,8 @@ test('late profile replies are discarded after a credential replacement and erro
   t.after(() => f.service.dispose());
   const initial = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-old');
-  const reading = f.service.displayIdentities('openai', initial.storeScope, 1);
+  refreshing = true;
+  const reading = f.service.displayIdentities('openai', initial.storeScope, 1, 'refresh');
   await started.promise;
   const updated = await f.service.command({ action: 'reconnect', expectedRevision: 1, accountId: initial.accounts[0].accountId }, 'sk-new');
   release.resolve();
@@ -945,9 +986,11 @@ test('late profile replies are discarded after a credential replacement and erro
 
 test('identity reads fence a pending credential change even when the revision is unchanged', async t => {
   let calls = 0;
+  let refreshing = false;
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
     identityFetch: async () => {
+      if (!refreshing) return new Response(null, { status: 403 });
       calls++;
       f.storage.values.set(ref + '.mutation', 'replacing');
       return Response.json({ object: 'user', name: 'Previous owner' });
@@ -957,7 +1000,8 @@ test('identity reads fence a pending credential change even when the revision is
   const snapshot = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-synthetic');
   const ref = snapshot.accounts[0].credentialRef.secretRef;
-  const read = () => f.service.displayIdentities('openai', snapshot.storeScope, snapshot.configRevision);
+  refreshing = true;
+  const read = () => f.service.displayIdentities('openai', snapshot.storeScope, snapshot.configRevision, 'refresh');
   const resolve = f.storage.resolve;
   const readSlot = t.mock.method(f.storage, 'resolve', async (id: string) => {
     if (id === ref) f.storage.values.set(ref + '.mutation', 'replacing');
@@ -979,9 +1023,11 @@ test('identity reads fence a pending credential change even when the revision is
 });
 
 test('a slow profile cannot expose another row replaced while waiting for the batch', async t => {
+  let refreshing = false;
   const f = fixture(undefined, undefined, {
     customProfiles: async () => ({}),
     identityFetch: async () => {
+      if (!refreshing) return new Response(null, { status: 403 });
       // Let the local OAuth row finish first. No directory revision has been published yet.
       await new Promise(resolve => setImmediate(resolve));
       f.storage.values.set(first.credentialRef.secretRef + '.mutation', 'replacing');
@@ -994,7 +1040,8 @@ test('a slow profile cannot expose another row replaced while waiting for the ba
     providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth', displayName: 'First' });
   const next = await f.service.command({ action: 'add', expectedRevision: 1, providerId: 'openai',
     executionBindingId: 'openai', authKind: 'api_key', displayName: 'Second' }, 'sk-example');
-  assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision), [
+  refreshing = true;
+  assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision, 'refresh'), [
     { accountId: next.accounts[1].accountId, identityGeneration: 1, name: 'Second' },
   ]);
 });

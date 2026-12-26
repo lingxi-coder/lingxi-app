@@ -140,6 +140,8 @@ test('custom provider visibility uses the draft+catalog union and defaults draft
 
 test('the deep link selects the requested provider when it exists, else falls back to anthropic', () => {
   assert.equal(initialProviderSelection('deepseek'), 'deepseek');
+  assert.equal(initialProviderSelection('catalog-vendor', [{ id: 'catalog-vendor' }]), 'catalog-vendor');
+  assert.equal(initialProviderSelection('openai-chatgpt'), 'openai');
   assert.equal(initialProviderSelection('not-a-real-provider'), 'anthropic');
   assert.equal(initialProviderSelection(undefined), 'anthropic');
 });

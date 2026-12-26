@@ -263,6 +263,31 @@ test('sidebar renders global pins before projects and limits each project sessio
   assert.match(markup, /disabled/); // project actions remain independently guarded by project activity
 });
 
+test('the rail shows the selected model and its sign-in method just above the account button', () => {
+  const rail = (currentModel: string | null, currentModelSource?: string, sessionLoading = false) => {
+    const bridge = bridgeFixture();
+    const markup = renderToStaticMarkup(React.createElement(
+      Theme.Provider,
+      { value: tokens(false) },
+      React.createElement(BetaSidebar, {
+        bridge: { ...bridge, sessionLoading, desktop: { ...bridge.desktop, currentModel, currentModelSource } } as any,
+        onOpenSettings() {},
+      }),
+    ));
+    return markup.slice(markup.indexOf('aria-label="Main navigation"'), markup.indexOf('</nav>'));
+  };
+  const subscription = rail('openai-chatgpt/gpt-6.3-astra');
+  assert.match(subscription, /title="GPT 6.3 Astra · ChatGPT subscription"/);
+  assert.match(subscription, /desktop-rail-model-brand[^]*?openai\.svg/);
+  assert.ok(subscription.indexOf('desktop-rail-model') < subscription.indexOf('desktop-rail-settings'));
+  assert.match(rail('openai/gpt-6.3-astra'), /title="GPT 6.3 Astra · API key"/);
+  assert.match(rail('gemini/gemini-pro', 'openai/latest'), /title="Latest · Google Gemini"[^]*?gemini-color\.svg/);
+  assert.match(rail('builtin/claude-sonnet'), /claude-color\.svg/);
+  assert.match(rail('custom/my-model'), /title="My Model"/);
+  assert.doesNotMatch(rail(null), /desktop-rail-model/);
+  assert.doesNotMatch(rail('openai/gpt-6.3-astra', undefined, true), /desktop-rail-model/);
+});
+
 test('Datasets has its own sidebar and sits directly below Apps in the rail', () => {
   const markup = renderToStaticMarkup(React.createElement(
     Theme.Provider,

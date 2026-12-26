@@ -1,3 +1,4 @@
+import { readSessionModelAccount, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import { isAudioDuration } from '../shared/audioDuration.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import type { BotSkillProfile } from '../shared/bots.js';
@@ -127,7 +128,7 @@ export interface PersistedSettings {
   audioDurationSeconds?: number;
   model?: string;
   /** Explicit model selections are scoped to their owning session. */
-  sessionModels?: Array<SessionRef & { model: string }>;
+  sessionModels?: Array<SessionRef & { model: string; account?: SessionModelAccount }>;
   sessionTranscriptSelections?: SessionTranscriptSelection[];
   /** Last user-selected permission mode on this device. */
   lastPermissionMode?: PermissionModeId;
@@ -248,7 +249,7 @@ export function parseSettings(value: unknown): PersistedSettings {
       const sessionId = boundedString(entry['sessionId'], 128);
       const model = boundedString(entry['model'], 256);
       return projectPath && sessionId && SESSION_ID_PATTERN.test(sessionId) && model
-        ? [{ projectPath, sessionId, model }] : [];
+        ? [{ projectPath, sessionId, model, account: readSessionModelAccount(entry['account']) }] : [];
     });
   }
   if (isPermissionModeId(value['lastPermissionMode'])) {

@@ -48,6 +48,19 @@ async function main(): Promise<unknown> {
   });
   const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
   const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
+  const showOwner = async () => {
+    // A newly uncovered window can still be hidden to Chromium. Confirm the
+    // visible state before changing how the overlay schedules its owner.
+    owner.show();
+    await until('visible owner', async () => owner.isVisible() && !owner.isMinimized()
+      && !hidden && await run(owner, '!document.hidden'));
+  };
+  const checkVisibilityCycle = async (phase: string) => {
+    await showOwner();
+    owner.hide();
+    await until(`${phase} hidden`, () => !owner.isVisible() && hidden);
+    await showOwner();
+  };
   const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
   const find = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/page.html'));
 
@@ -56,6 +69,7 @@ async function main(): Promise<unknown> {
   await delay(150);
   assert.equal(find(), undefined, 'only a main window opens the overlay');
   stranger.destroy();
+  await showOwner();
 
   await update(owner, view('listening', 'Say something, I am listening'));
   await until('overlay shown', () => overlay.visible());
@@ -83,9 +97,10 @@ async function main(): Promise<unknown> {
     away();
     await delay(700);
     assert.equal(overlay.covers(owner), true);
+    assert.equal(owner.webContents.getBackgroundThrottling(), false, 'the overlay keeps its owner scheduled');
     assert.equal(await run(owner, 'document.hidden'), false, 'the owner page keeps running');
     back();
-    await delay(300);
+    await until('owner restored', () => owner.isVisible() && !owner.isMinimized());
   }
 
   const painted = () => run(window, `(() => { const c = document.getElementById('canvas');
@@ -138,10 +153,7 @@ async function main(): Promise<unknown> {
   assert.equal(released, 0, 'a confirmed Stop needs no forced release');
   await delay(900);
   assert.equal(owner.webContents.getBackgroundThrottling(), true, 'Stop restores normal scheduling for the visible owner');
-  owner.hide();
-  await until('normal visibility rules are back', () => hidden);
-  owner.show();
-  await until('owner back', () => !hidden);
+  await checkVisibilityCycle('after Stop');
 
   // The same when the conversation ends while its window is minimized.
   await update(owner, view('listening', ''));
@@ -155,10 +167,7 @@ async function main(): Promise<unknown> {
   await delay(1500);
   assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
   assert.equal(owner.webContents.getBackgroundThrottling(), true, 'restoring the minimized owner restores normal scheduling');
-  owner.hide();
-  await until('hidden after a restore', () => hidden);
-  owner.show();
-  await until('owner back again', () => !hidden);
+  await checkVisibilityCycle('after restore');
 
   // Without its overlay a conversation ends.
   await update(owner, view('listening', ''));

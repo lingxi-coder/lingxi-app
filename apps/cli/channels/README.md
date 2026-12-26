@@ -52,7 +52,7 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 | [feishu / lark](https://github.com/larksuite/node-sdk) | APP_ID、APP_SECRET | 国内与国际域分别启动，自建应用开通长连接、接收 im.message.receive_v1 与发消息权限，open_id 私聊 |
 | [dingtalk](https://github.com/open-dingtalk/dingtalk-stream-sdk-nodejs) | CLIENT_ID、CLIENT_SECRET | Stream 机器人 senderId，单聊文本，仅接受 oapi.dingtalk.com 的 sendBySession 临时回复地址 |
 | [matrix](https://spec.matrix.org/latest/client-server-api/) | SERVER、USER、ACCESS_TOKEN、ROOMS | HTTPS 主站、机器人完整用户 ID、访问令牌、逗号分隔房间 ID。发信人用完整 MXID。首次同步跳过历史，只处理未加密房间文本，回复对房间可见 |
-| [zulip](https://zulip.com/api/register-queue) | SERVER、EMAIL、API_KEY | HTTPS 主站、机器人邮箱及 API Key，数字用户 ID，双人私信。短轮询，队列重建可能漏消息 |
+| [zulip](https://zulip.com/api/register-queue) | SERVER、EMAIL、API_KEY | HTTPS 主站、机器人邮箱及 API Key，数字用户 ID，双人私信。长轮询，临时断线时沿用原队列和游标，队列失效后重建可能漏消息 |
 | [line](https://developers.line.biz/en/docs/messaging-api/verify-webhook-signature/) | CHANNEL_SECRET、ACCESS_TOKEN、DESTINATION | 官方账号 userId 为 DESTINATION，白名单填发信人 userId，单聊，replyToken 有时限 |
 | [whatsapp](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview/) | APP_SECRET、VERIFY_TOKEN、ACCESS_TOKEN、GRAPH_VERSION、PHONE_ID | Cloud API 商业号码 ID，白名单填 messages.from，仅服务窗口内文本 |
 | [messenger](https://developers.facebook.com/docs/messenger-platform/) | 同上，改用 PAGE_ID 替代 PHONE_ID | Facebook Page，发信人 PSID |
@@ -63,7 +63,9 @@ bun --no-install --no-env-file main.mjs fakechat --simulate
 
 ## 设计和交付边界
 
-[Claude Code Channels](https://code.claude.com/docs/en/channels) 以 MCP 的 claude/channel 能力、notifications/claude/channel 通知和 reply 工具连接当前会话。LingXi 复用三个官方 IM 服务端和 fakechat，启动时写入临时静态白名单，不读取 Claude 配置。其余渠道用 SDK 或 HTTP。桥只接受文本，忽略远端审批和工具选择，不把附件路径或令牌交给模型。只有附件的消息不会触发模型回复，Fakechat 上传附件时须填写说明。上游服务端仍可能暂存媒体。回复目标由入站事件绑定。
+[Claude Code Channels](https://code.claude.com/docs/en/channels) 以 MCP 的 claude/channel 能力、notifications/claude/channel 通知和 reply 工具连接当前会话。LingXi 复用三个官方 IM 服务端和 fakechat，启动时写入临时静态白名单，不读取 Claude 配置。其余渠道用 SDK 或 HTTP。桥只接受文本，忽略远端审批和工具选择，不把附件路径或令牌交给模型。只有附件的消息不会触发模型回复。Connect 中的 Fakechat 仅发送文字说明，附件只在浏览器本地预览，页面保留最近 512 条消息。上游服务端仍可能暂存媒体。回复目标由入站事件绑定。
+
+微信、Matrix 和 Zulip 的单次同步响应上限为解压后 32 MiB。超限时保留当前游标并退避重试。轮询收到 HTTP 401 或 403 会停止，请检查凭据与访问权限。队列已满时，HTTP 回调返回 503，Slack 和钉钉暂不确认该事件。能否再次收到消息取决于平台的重试机制。
 
 CLI 通过 stdin 接收消息，-p --output-format json 取最终文本，--resume 续接同一入口、会话和发信人。--bare、--strict-mcp-config、--tools "" 和 dontAsk 限制工具与自定义扩展。渠道变量不传给模型子进程。消息仍进入 LingXi 会话记录和 CLI 配置的模型服务。无需打开 TUI，不注入正在使用的桌面聊天。桌面设置提供图形管理，不提供后台自启、远程工具审批、主动群发、完整多媒体。单独启动的 CLI 不保存桌面绑定。
 

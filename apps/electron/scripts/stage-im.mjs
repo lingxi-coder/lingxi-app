@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, chmodSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { buildCargoBinaries } from './cargo-binaries.mjs';
 import { repoRoot, readJson, scanTreeForForbiddenContent, walkTree } from './package-support.mjs';
 
@@ -20,6 +20,7 @@ const files = [
   'README.md',
   'vendor/WEIXIN-LICENSE',
   'vendor/telegram/polling.mjs',
+  'vendor/imessage/queries.ts',
   ...['telegram', 'discord', 'imessage', 'fakechat'].flatMap((n) => [
     'vendor/' + n + '/LICENSE',
     'vendor/' + n + '/server.ts',
@@ -30,6 +31,30 @@ export function prepareIm() {
     cwd: repoRoot, directory: resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release'),
   });
 }
+
+// The pinned Lark SDK ships two complete bundles. Only omit the unused one
+// when this exact Bun resolves both kinds of import to the other bundle.
+function unusedLarkBundle(bun, cwd) {
+  const pkg = '@larksuiteoapi/node-sdk';
+  const root = join(cwd, 'node_modules', pkg);
+  if (readJson(join(root, 'package.json')).version !== '1.78.0') return;
+  const entry = execFileSync(bun, ['--no-install', '--no-env-file', '-e', `
+    import { createRequire } from 'node:module'
+    import { fileURLToPath } from 'node:url'
+    const name = '@larksuiteoapi/node-sdk'
+    const entry = fileURLToPath(import.meta.resolve(name))
+    if (entry === createRequire(import.meta.url).resolve(name)) console.log(entry)
+  `], { cwd, encoding: 'utf8' }).trim();
+  if (entry === join(root, 'lib/index.js')) return join(root, 'es/index.js');
+}
+
+export function isImBuildInput(name) {
+  return /\.(?:d\.[cm]?ts|map)$/.test(name) ||
+    /^zod\/src\/.*\/tests\/.*\.ts$/.test(name) ||
+    /^@modelcontextprotocol\/sdk\/dist\/(cjs|esm)\/examples\/.*\.js$/.test(name) ||
+    /^undici\/docs\/.*\.md$/.test(name);
+}
+
 export function stageIm(
   resources,
   cli = resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release', executable),
@@ -51,9 +76,10 @@ export function stageIm(
     cwd: dest,
     stdio: 'inherit',
   });
-  // Type declarations and source maps are build inputs, not runtime assets.
-  for (const path of walkTree(join(dest, 'node_modules'))) {
-    if (/\.(?:d\.[cm]?ts|map)$/.test(path)) unlinkSync(path);
+  const modules = join(dest, 'node_modules');
+  const unused = unusedLarkBundle(bun, dest);
+  for (const path of walkTree(modules)) {
+    if (path === unused || isImBuildInput(relative(modules, path).split(sep).join('/'))) unlinkSync(path);
   }
   scanTreeForForbiddenContent(dest);
   execFileSync(

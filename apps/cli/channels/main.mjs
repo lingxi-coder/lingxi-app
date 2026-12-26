@@ -98,9 +98,10 @@ async function start() {
         })
       : undefined,
     desktop ? events.deliveryError : undefined,
-    events.sessions,
+    desktop ? events.sessions : undefined,
     store,
     rooms,
+    desktop ? events.update : undefined,
   )
   const rawPort = fields?.PORT ?? process.env.LINGXI_IM_PORT ?? '8787'
   const port = Number(rawPort)

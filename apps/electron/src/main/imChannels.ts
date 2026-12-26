@@ -3,6 +3,7 @@ import { FakechatListener } from './fakechatListener.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
@@ -34,6 +35,8 @@ interface Options {
 type Running = {
   scope: string;
   config: Config;
+  view: ConfigView;
+  deliveryFailed?: boolean;
   local?: FakechatListener;
   pending: Map<string, (ok: boolean) => void>;
   child: ChildProcess;
@@ -48,6 +51,22 @@ type Config = {
   configError?: ImState['configError'];
 };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+type ConfigView = Pick<ImState, 'revision' | 'configError' | 'values' | 'saved'>;
+const missing: ConfigView = { revision: '', values: {}, saved: [] };
+const unreadable: ConfigView = { ...missing, revision: 'unreadable', configError: 'unreadable' };
+const noSessions: ImSession[] = [];
+
+function configView(c: Channel, { values, revision, configError }: Config): ConfigView {
+  return {
+    revision,
+    ...(configError && { configError }),
+    values: Object.fromEntries(
+      c.fields.filter(k => !secretField(k) && values[k]).map(k => [k, values[k]]),
+    ),
+    saved: c.fields.filter(k => secretField(k) && values[k]),
+  };
+}
 
 function parseConfig(c: Channel, text: string): Config {
   try {
@@ -68,6 +87,10 @@ function parseConfig(c: Channel, text: string): Config {
 export class ImChannels {
   private runs = new Map<string, Running>();
   private failures = new Set<string>();
+  private files = new Map<string, { stamp: string; view: ConfigView }>();
+  private scanning?: Promise<Map<string, ConfigView>>;
+  private listed = new Map<string, ImState>();
+  private version = 0;
   private owner = '';
   private scope = randomUUID();
   private closed = false;
@@ -88,23 +111,65 @@ export class ImChannels {
       return { revision: 'unreadable', values: {}, configError: 'unreadable' };
     }
   }
-  private snapshot(c: Channel): ImState {
+  // List polls read only changed files, off the main thread. Mutations still
+  // read the current file and compare its revision before touching credentials.
+  private async scan(root: string, files: typeof this.files) {
+    const names = await readdir(root).then(entries => new Set(entries), (e: NodeJS.ErrnoException) =>
+      e.code === 'ENOENT' ? new Set<string>() : undefined);
+    const views = new Map<string, ConfigView>();
+    await Promise.all(channels.map(async c => {
+      const name = c.id + '.json';
+      if (names && !names.has(name)) {
+        files.delete(c.id);
+        return;
+      }
+      const path = join(root, name);
+      try {
+        const info = await stat(path, { bigint: true });
+        if (!info.isFile()) throw Error('not a configuration file');
+        const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+        let item = files.get(c.id);
+        if (item?.stamp !== stamp) {
+          const view = configView(c, parseConfig(c, await readFile(path, 'utf8')));
+          item = { stamp, view };
+          files.set(c.id, item);
+        }
+        views.set(c.id, item.view);
+      } catch (error) {
+        files.delete(c.id);
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') views.set(c.id, unreadable);
+      }
+    }));
+    return views;
+  }
+  private invalidate(id?: string) {
+    // Detach any in-flight scan so it cannot repopulate a newer account or write.
+    this.scanning = undefined;
+    this.files = id ? new Map(this.files) : new Map();
+    if (id) this.files.delete(id);
+    else this.listed.clear();
+  }
+  private snapshot(c: Channel, disk: ConfigView): ImState {
     const entry = this.runs.get(c.id);
     const run = entry?.scope === this.scope ? entry : undefined;
     // Keep a running channel stoppable even if its file disappears or is damaged.
-    const { values, revision, configError } = run?.config ?? this.read(c);
-    return {
+    const view = run?.view ?? disk;
+    const status = run?.deliveryFailed && run.status === 'running' ? 'deliveryError'
+      : run?.status ?? (view.configError || this.failures.has(c.id) ? 'failed' : 'stopped');
+    const sessions = run?.sessions ?? noSessions;
+    const prior = this.listed.get(c.id);
+    if (prior && prior.values === view.values && prior.revision === view.revision &&
+        prior.status === status && prior.sessions === sessions) return prior;
+    const row: ImState = {
+      ...view,
       id: c.id,
       scope: this.scope,
-      revision,
-      ...(configError && { configError }),
-      status: run?.status ?? (configError || this.failures.has(c.id) ? 'failed' : 'stopped'),
-      values: Object.fromEntries(
-        c.fields.filter((k) => !secretField(k) && values[k]).map((k) => [k, values[k]]),
-      ),
-      saved: c.fields.filter((k) => secretField(k) && values[k]),
-      sessions: run?.sessions ?? [],
+      version: ++this.version,
+      status,
+      sessions,
     };
+    this.listed.set(c.id, row);
+    return row;
   }
   private save(c: Channel, old: Config, input: Record<string, string>) {
     const values: Record<string, string> = {};
@@ -143,6 +208,7 @@ export class ImChannels {
     try {
       writeFileSync(tmp, JSON.stringify({ values, revision, binding }), { mode: 0o600, flag: 'wx' });
       renameSync(tmp, file);
+      this.invalidate(c.id);
     } catch (error) {
       rmSync(tmp, { force: true });
       throw error;
@@ -217,6 +283,7 @@ export class ImChannels {
     const run: Running = {
       scope: this.scope,
       config,
+      view: configView(c, config),
       local,
       child,
       status: 'starting',
@@ -247,10 +314,20 @@ export class ImChannels {
         if (typeof msg.ack === 'string') run.pending.get(msg.ack)?.(msg.ok === true);
         if (run.status === 'stopping') return;
         if (local) {
-          if (msg.status === 'running') local.handshake();
+          if (msg.status === 'running') {
+            run.deliveryFailed = false;
+            local.handshake();
+          } else if (msg.status === 'deliveryError') run.deliveryFailed = true;
         } else if (['connected', 'running', 'listening', 'retrying', 'deliveryError'].includes(msg.status))
           run.status = msg.status;
         if (Array.isArray(msg.sessions)) run.sessions = msg.sessions.slice(0, 512);
+        else if (typeof msg.updatedSession?.key === 'string') {
+          const index = run.sessions.findIndex(s => s.key === msg.updatedSession.key);
+          if (index >= 0) {
+            run.sessions = run.sessions.slice();
+            run.sessions[index] = msg.updatedSession;
+          }
+        }
       } catch {
         /* Ignore unrelated SDK output. */
       }
@@ -283,11 +360,13 @@ export class ImChannels {
       void this.stop(run);
     }
     this.failures.clear();
+    this.invalidate();
     this.owner = owner;
     this.scope = randomUUID();
   }
   async dispose() {
     this.closed = true;
+    this.invalidate();
     await Promise.all([...this.runs.values()].map((run) => this.stop(run)));
   }
   async execute(cmd: ImCommand) {
@@ -341,17 +420,27 @@ export class ImChannels {
       } else if (cmd.action === 'save') this.save(c, config, cmd.values!);
       else if (cmd.action === 'remove') {
         rmSync(this.file(c.id), { force: true });
+        this.invalidate(c.id);
         if (config.revision && !config.configError) this.forget(c.id, config.binding ?? config.revision);
         this.failures.delete(c.id);
       } else if (cmd.action === 'start') this.launch(c, config);
       else throw Error('invalid action');
     }
-    if (cmd.action === 'list') {
-      const fake = this.runs.get('fakechat');
-      if (fake?.status === 'running') await fake.local?.check();
+    const fake = cmd.action === 'list' && this.runs.get('fakechat');
+    const check = fake && fake.status === 'running' ? fake.local?.check() : undefined;
+    for (;;) {
+      this.accountChanged();
+      if (this.closed || this.scope !== requestScope) throw Error('stale account');
+      const files = this.files;
+      const scan = this.scanning ??= this.scan(this.root(), files);
+      const [views] = await Promise.all([scan, check]);
+      if (this.scanning === scan) this.scanning = undefined;
+      this.accountChanged();
+      if (this.closed || this.scope !== requestScope) throw Error('stale account');
+      if (files !== this.files) continue;
+      const rows = channels.map(c => this.snapshot(c, views.get(c.id) ?? missing));
+      const known = cmd.action === 'list' && cmd.scope === this.scope && cmd.known;
+      return known ? rows.filter(row => known[row.id] !== row.version) : rows;
     }
-    this.accountChanged();
-    if (this.closed || this.scope !== requestScope) throw Error('stale account');
-    return channels.map((c) => this.snapshot(c));
   }
 }

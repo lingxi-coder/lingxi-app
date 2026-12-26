@@ -1,11 +1,13 @@
 import { test, expect } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { chatAccess, pageSize, pollSQL } from './vendor/imessage/queries.ts'
 import { createHmac } from 'node:crypto'
 import { bridge, turn, channelEvents } from './bridge.mjs'
 import { EventEmitter } from 'node:events'
 import { pollTelegram } from './vendor/telegram/polling.mjs'
 import { channel, startMcp } from './mcp.mjs'
 import { slack, lark, ding, wecom, startWecom } from './sockets.mjs'
-import { weixin, matrix, zulip } from './polling.mjs'
+import { weixin, matrix, zulip, request, poll } from './polling.mjs'
 import { webhook } from './webhooks.mjs'
 
 const mock = () =>
@@ -700,14 +702,190 @@ test('a new room cannot evict an accepted turn or a paused binding at capacity',
     room: String(i), sender: 'u', key: JSON.stringify([String(i), 'u']),
     paused: i !== 0, version: 0, count: 0, updated: 0,
   }))
-  const replies = []
+  const replies = [], warnings = []
   const receive = bridge(['u'], async text => ({ text, session: crypto.randomUUID() }),
-    error => { throw error }, () => {}, { load: () => rows, save: () => {} })
+    error => warnings.push(error.message), () => {}, { load: () => rows, save: () => {} })
   const message = room => ({ room, sender: 'u', id: 'one', text: room, reply: text => replies.push(text) })
   const first = receive(message('0'))
   expect(receive(message('new'))).toBe(false)
   await first
   await receive(message('new'))
   expect(replies).toEqual(['0', 'new'])
+  expect(warnings).toEqual(['No free IM session'])
   expect(receive.control('resume', rows[1].key)).toBe(true)
+})
+
+test('resumed deliveries write once and publish a redacted delta, changed bindings checkpoint first', async () => {
+  const messages = [], saves = []
+  const events = channelEvents(msg => messages.push(msg))
+  const store = { load: () => [], save: rows => saves.push(structuredClone([...rows.values()])) }
+  let session = crypto.randomUUID()
+  const receive = bridge(['u'], async text => ({ text, session }), events.deliveryError, events.sessions,
+    store, undefined, events.update)
+  const push = (id, reply = () => {}) => receive({ id, room: 'r', sender: 'u', text: 'secret', reply })
+  events.transport('connected')
+  events.transport('connected')
+  expect(messages.length).toBe(2)
+  await push('one')
+  expect(saves.map(rows => rows[0].count)).toEqual([0, 1])
+  expect(messages.at(-2).sessions[0].count).toBe(0)
+  expect(messages.at(-1).updatedSession.count).toBe(1)
+  messages.length = 0
+  await push('two')
+  expect(saves.map(rows => rows[0].count)).toEqual([0, 1, 2])
+  expect(messages).toHaveLength(1)
+  expect(messages[0].updatedSession.count).toBe(2)
+  expect(JSON.stringify(messages)).not.toContain(session)
+  expect(JSON.stringify(messages)).not.toContain('secret')
+  session = crypto.randomUUID()
+  await push('three', () => { throw Error('offline') })
+  expect(saves).toHaveLength(4)
+  expect(saves.at(-1)[0]).toMatchObject({ session, count: 2 })
+  expect(messages.at(-1).status).toBe('deliveryError')
+  await push('four')
+  expect(messages.at(-1).status).toBe('connected')
+  expect(messages.at(-1).updatedSession.count).toBe(3)
+})
+
+test('admission during delivery forces a full membership snapshot before the next delta', async () => {
+  const messages = []
+  const events = channelEvents(msg => messages.push(msg))
+  const receive = bridge(['u'], async text => ({ text, session: crypto.randomUUID() }),
+    e => { throw e }, events.sessions, { load: () => [], save() {} }, undefined, events.update)
+  let queued
+  const event = { id: '1', text: 'hello', sender: 'u' }
+  await receive({ ...event, room: 'a', reply() {
+    queued = receive({ ...event, room: 'b', reply() {} })
+  } })
+  await queued
+  expect(messages.at(-2).sessions.map(r => [r.room, r.count])).toEqual([['a', 1], ['b', 0]])
+  expect(messages.at(-1).updatedSession.room).toBe('b')
+})
+
+test('overload leaves Slack and DingTalk unacknowledged and a signed webhook batch retryable', async () => {
+  const replies = [], accepted = []
+  const receive = bridge(['u'], async text => ({ text }), () => {})
+  for (let i = 0; i < 31; i++)
+    accepted.push(receive({ sender: 'u', room: 'r', id: String(i), text: 'a', reply() {} }))
+  const handle = webhook('line', () => '123', receive, async (_, data) => replies.push(data.replyToken))
+  const original = samples.line.events[0]
+  const body = JSON.stringify({ ...samples.line, events: [original,
+    { ...original, replyToken: 'second', message: { ...original.message, id: 'second' } }] })
+  const headers = { 'x-line-signature': createHmac('sha256', '123').update(body).digest('base64') }
+  const attempt = () => handle(new Request('http://localhost/events', { method: 'POST', headers, body }))
+  expect((await attempt()).status).toBe(503)
+  let ack = 0
+  slack({ type: 'events_api', body: { event_id: 'busy', event: {
+    type: 'app_mention', channel: 'c', user: 'u', ts: '1', text: 'hi',
+  } }, ack: async () => ack++ }, receive)
+  ding({ headers: { messageId: 'test' }, data: JSON.stringify({
+    msgtype: 'text', conversationType: '1', sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?x',
+    senderId: 'u', conversationId: 'r', msgId: 'test', text: { content: 'hi' },
+  }) }, receive, { socketCallBackResponse: () => ack++ })
+  expect(ack).toBe(0)
+  await Promise.all(accepted)
+  expect((await attempt()).status).toBe(200)
+  await receive({ sender: 'u', room: 'r', id: 'end', text: 'a', reply() {} })
+  expect(replies).toEqual(['fixture', 'second'])
+})
+
+test('Matrix filters requested rooms and checks no state for own messages, edits or non-text events', async () => {
+  const calls = []
+  const self = { type: 'm.room.message', sender: 'me', content: { msgtype: 'm.text', body: 'self' } }
+  const events = [self, { ...self, sender: 'other', content: { msgtype: 'm.image' } },
+    { ...self, sender: 'other', content: { msgtype: 'm.text', body: 'edit', 'm.relates_to': { rel_type: 'm.replace' } } }]
+  const next = matrix('https://matrix.invalid', 'fixture', 'me', ['room'], async url => {
+    calls.push(url)
+    return { next_batch: 'ok', rooms: { join: { room: { timeline: { events } } } } }
+  })
+  expect(await next('a', () => { throw Error('unexpected message') })).toBe('ok')
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(new URL(calls[0]).searchParams.get('filter')).room.rooms).toEqual(['room'])
+})
+
+test('Zulip long polls retain the queue and cursor on transient errors and replace an expired queue', async () => {
+  let registrations = 0, fetched = 0
+  const calls = []
+  const next = zulip('https://example.invalid', 'bot', 'test', async (url, options) => {
+    if (url.endsWith('/register')) return { queue_id: 'q' + ++registrations, last_event_id: 1 }
+    calls.push(new URL(url).searchParams)
+    expect(options.signal).toBeDefined()
+    fetched++
+    if (fetched === 2) throw Error('transient')
+    if (fetched === 3) throw Object.assign(Error('expired'), { code: 'BAD_EVENT_QUEUE_ID' })
+    return { events: [{ id: 9, type: 'heartbeat' }] }
+  })
+  const states = []
+  await next('', () => {}, state => states.push(state))
+  expect(states).toEqual(['connected'])
+  await expect(next()).rejects.toThrow('transient')
+  await expect(next()).rejects.toThrow('expired')
+  await next()
+  expect(registrations).toBe(2)
+  expect(calls.map(p => [p.get('queue_id'), p.get('last_event_id')])).toEqual([
+    ['q1', '1'], ['q1', '9'], ['q1', '9'], ['q2', '1'],
+  ])
+  expect(calls.every(p => !p.has('dont_block'))).toBe(true)
+})
+
+test('HTTP adapter preserves numeric iLink IDs, bounds streamed responses and reports sanitized errors', async () => {
+  const original = globalThis.fetch
+  try {
+    globalThis.fetch = async () => new Response('{"message_id":9223372036854775807}')
+    expect((await request('local', {}, true)).message_id).toBe('9223372036854775807')
+    globalThis.fetch = async () => Response.json({ code: 'BAD_EVENT_QUEUE_ID', msg: 'private' }, { status: 400 })
+    await expect(request('local')).rejects.toMatchObject({ message: 'HTTP failure', code: 'BAD_EVENT_QUEUE_ID' })
+    globalThis.fetch = async () => new Response('private', { status: 429, headers: { 'retry-after': '8' } })
+    await expect(request('local')).rejects.toMatchObject({ status: 429, retryAfter: 8000 })
+    globalThis.fetch = async () => new Response('private', { status: 401 })
+    await expect(poll(() => request('local'), () => {})).rejects.toMatchObject({ status: 401 })
+    let cancelled = false
+    const chunk = new Uint8Array(1024 * 1024)
+    globalThis.fetch = async () => new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(chunk) },
+      cancel() { cancelled = true },
+    }))
+    await expect(request('local')).rejects.toThrow('too large')
+    expect(cancelled).toBe(true)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('iMessage checks current DM membership and pages whole message IDs across multiple joins', () => {
+  const db = new Database(':memory:')
+  try {
+    db.exec(`
+      CREATE TABLE chat(guid TEXT, style INTEGER);
+      CREATE TABLE handle(id TEXT);
+      CREATE TABLE chat_handle_join(chat_id INTEGER, handle_id INTEGER);
+      CREATE TABLE chat_message_join(chat_id INTEGER, message_id INTEGER);
+      CREATE INDEX joined_message ON chat_message_join(message_id);
+      CREATE TABLE message(guid TEXT, text TEXT, attributedBody BLOB, date INTEGER, is_from_me INTEGER,
+        cache_has_attachments INTEGER, service TEXT, handle_id INTEGER);
+      INSERT INTO chat VALUES ('dm',45),('group',43),('self',45),('unknown',99);
+      INSERT INTO handle VALUES ('Friend'),('Me'),('other');
+      INSERT INTO chat_handle_join VALUES (1,1),(2,1),(3,2),(4,1);
+    `)
+    const access = chatAccess(db), handles = new Set(['friend', 'me'])
+    expect(access.all({}, handles).sort()).toEqual(['dm', 'self'])
+    expect(access.allows('dm', {}, handles)).toBe(true)
+    expect(access.allows('unknown', {}, handles)).toBe(false)
+    expect(access.allows('group', {}, handles)).toBe(false)
+    expect(access.allows('group', { group: {} }, handles)).toBe(true)
+    db.run('UPDATE chat_handle_join SET handle_id = 3 WHERE chat_id = 1')
+    expect(access.allows('dm', {}, handles)).toBe(false)
+    for (let id = 1; id <= pageSize + 2; id++) {
+      db.run('INSERT INTO message(guid) VALUES (?)', [String(id)])
+      db.run('INSERT INTO chat_message_join VALUES (1,?)', [id])
+    }
+    db.run('INSERT INTO chat_message_join VALUES (2,?)', [pageSize])
+    const query = db.query(pollSQL)
+    const first = query.all(0)
+    expect(first).toHaveLength(pageSize + 1)
+    expect(first.slice(-2).map(r => r.chat_guid).sort()).toEqual(['dm', 'group'])
+    expect(query.all(first.at(-1).rowid).map(r => r.rowid)).toEqual([pageSize + 1, pageSize + 2])
+    db.run('DELETE FROM message WHERE rowid <= ?', [pageSize])
+    expect(query.all(0).map(r => r.rowid)).toEqual([pageSize + 1, pageSize + 2])
+  } finally { db.close() }
 })

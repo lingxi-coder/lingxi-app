@@ -92,9 +92,22 @@ private struct ConnectList: View {
     private func reload() async {
         failed = false
         do {
-            channels = try ConnectChannel.catalog()
+            channels = try await ConnectCatalog.shared.load()
             saved = try await repository.list()
         } catch { failed = true }
+    }
+}
+
+// Cache only the immutable bundle resource. The Keychain stays account-scoped.
+private actor ConnectCatalog {
+    static let shared = ConnectCatalog()
+    private var cached: [ConnectChannel]?
+
+    func load() throws -> [ConnectChannel] {
+        if let cached { return cached }
+        let result = try ConnectChannel.catalog()
+        cached = result
+        return result
     }
 }
 
@@ -114,12 +127,18 @@ private struct ConnectSheet: View {
 
     private var channel: ConnectChannel? { existing ?? selected }
     private var dirty: Bool { initial?.hasChanges(draft) == true }
+    private var invalidFields: Set<String> {
+        guard let channel, let initial else { return [] }
+        return Set(channel.fields.filter { !valid($0, initial) })
+    }
 
     var body: some View {
+        let invalid = invalidFields
+        let changed = dirty
         NavigationStack {
             Group {
                 if let channel {
-                    editor(channel)
+                    editor(channel, invalid: invalid)
                 } else {
                     List(available) { item in
                         Button { selected = item } label: {
@@ -143,17 +162,16 @@ private struct ConnectSheet: View {
                         if dirty { discard = true } else { dismiss() }
                     }.disabled(busy)
                 }
-                if let channel, let initial {
+                if let channel, initial != nil {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("common_save") { submit(channel, remove: false) }
-                            .disabled(busy || (existing != nil && !dirty) ||
-                                !channel.fields.allSatisfy { valid($0, initial) })
+                            .disabled(busy || (existing != nil && !changed) || !invalid.isEmpty)
                             .accessibilityIdentifier("connect.save")
                     }
                 }
             }
         }
-        .interactiveDismissDisabled(dirty || busy)
+        .interactiveDismissDisabled(changed || busy)
         .task(id: channel?.id) {
             if let channel { await load(channel) }
         }
@@ -186,13 +204,13 @@ private struct ConnectSheet: View {
         } catch { failed = true }
     }
 
-    private func editor(_ channel: ConnectChannel) -> some View {
+    private func editor(_ channel: ConnectChannel, invalid: Set<String>) -> some View {
         Form {
             if failed { Text("connect_storage_error").foregroundStyle(.red) }
             if let initial {
                 Section {
                     ForEach(channel.fields, id: \.self) { key in
-                        field(key, channel, initial)
+                        field(key, channel, initial, invalid: invalid.contains(key))
                     }
                 } footer: {
                     Text("connect_config_only")
@@ -216,7 +234,7 @@ private struct ConnectSheet: View {
         return ConnectChannel.valid(key, value, channel: channel?.id ?? "")
     }
 
-    private func field(_ key: String, _ channel: ConnectChannel, _ record: ConnectRecord) -> some View {
+    private func field(_ key: String, _ channel: ConnectChannel, _ record: ConnectRecord, invalid: Bool) -> some View {
         let name = String(localized: String.LocalizationValue(stringLiteral: "connect_\(key.lowercased())"))
         let value = Binding(get: { draft[key] ?? "" }, set: { draft[key] = $0; failed = false })
         let secret = ConnectChannel.secret(key)
@@ -236,8 +254,8 @@ private struct ConnectSheet: View {
             .accessibilityIdentifier("connect.field." + key)
             if key == "ALLOW" && ConnectChannel.numericSenderChannels.contains(channel.id) {
                 Text("connect_numeric_ids").font(.footnote)
-                    .foregroundStyle(!value.wrappedValue.isEmpty && !valid(key, record) ? Color.red : Color.secondary)
-            } else if !valid(key, record) && (key == "PORT" || !value.wrappedValue.isEmpty) {
+                    .foregroundStyle(!value.wrappedValue.isEmpty && invalid ? Color.red : Color.secondary)
+            } else if invalid && (key == "PORT" || !value.wrappedValue.isEmpty) {
                 Text(key == "PORT" ? "connect_port_range" : "connect_invalid").font(.footnote).foregroundStyle(.red)
             } else if record.saved.contains(key) && value.wrappedValue.isEmpty {
                 Text(record.canKeep(key, draft: draft) ? "connect_saved" : "connect_new_server")

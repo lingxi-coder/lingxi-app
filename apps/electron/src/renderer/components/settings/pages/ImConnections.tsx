@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   channels,
   numericSenderChannels,
@@ -19,6 +19,8 @@ import { Icon } from '../../Icon';
 import { Card } from '../rows';
 import { SettingsDiscardDialog } from '../useSettingsDraftGuard';
 import './ImConnections.css';
+
+const channelById = new Map(channels.map(channel => [channel.id, channel]));
 
 const statusKeys: Record<ImStatus, string> = {
   stopped: 'desktop_connect_stopped',
@@ -110,7 +112,8 @@ function ChannelPicker({ available, onSelect, onClose }: {
   available: Channel[]; onSelect: (id: string) => void; onClose: () => void;
 }) {
   const [query, setQuery] = useState('');
-  const results = available.filter(channel => (channel.id + ' ' + channel.label).toLowerCase().includes(query.trim().toLowerCase()));
+  const search = query.trim().toLowerCase();
+  const results = available.filter(channel => (channel.id + ' ' + channel.label).toLowerCase().includes(search));
   return (
     <ConnectionDialog title={tr('connect_choose')} onClose={onClose} picker>
       <label className="im-search">
@@ -213,7 +216,15 @@ function Sessions({ row, disabled, onAction }: {
   row: ImState; disabled: boolean; onAction: (action: Action, key: string) => void;
 }) {
   const emptyHint = row.id !== 'fakechat' ? 'desktop_connect_empty_remote'
-    : row.status === 'running' ? 'desktop_connect_empty_open' : 'desktop_connect_empty_start';
+    : row.status === 'running' || row.status === 'deliveryError' ? 'desktop_connect_empty_open' : 'desktop_connect_empty_start';
+  const sessions = useMemo(() => {
+    if (!row.sessions.length) return [];
+    const clock = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    return [...row.sessions].sort((a, b) => b.updated - a.updated).map(session => {
+      const date = new Date(session.updated);
+      return { session, time: Number.isFinite(date.getTime()) ? clock.format(date) : '' };
+    });
+  }, [row.sessions]);
 
   return (
     <section aria-labelledby="im-sessions-title" className="im-sessions">
@@ -233,14 +244,14 @@ function Sessions({ row, disabled, onAction }: {
       ) : (
         <>
           <Card>
-            {[...row.sessions].sort((a, b) => b.updated - a.updated).map(session => (
+            {sessions.map(({ session, time }) => (
               <div className="im-row" key={session.key} role="group" aria-label={session.sender}>
                 <div className="im-session">
                   <strong>{session.sender}</strong> · {session.room}
                   <p>
                     {session.paused && <span>{tr('desktop_connect_paused')} · </span>}
                     {session.count === 1 ? tr('desktop_connect_reply') : tr('desktop_connect_replies', session.count)}
-                    {' · '}{new Date(session.updated).toLocaleTimeString()}
+                    {time && ' · ' + time}
                   </p>
                 </div>
                 <div className="im-actions">
@@ -283,7 +294,7 @@ function ConnectionEditor({ row, channel, busy, disconnected, error, clearError,
   const hasPort = channel.fields.includes('PORT');
   const invalidPort = hasPort && !validImPort(port);
   const local = channel.id === 'fakechat';
-  const canOpen = local && row.status === 'running' && !disconnected;
+  const canOpen = local && (row.status === 'running' || row.status === 'deliveryError') && !disconnected;
   const editing = dirty || (!active && !row.revision);
   const disabled = busy || disconnected;
   const webhook = channel.kind === 'hook';
@@ -426,21 +437,32 @@ function AccountConnections() {
   const [disconnected, setDisconnected] = useState(false);
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
+  const pending = useRef(false);
+  const [retry, setRetry] = useState(0);
+  const since = useRef<Extract<ImCommand, { action: 'list' }>>({ action: 'list' });
+  useLayoutEffect(() => {
+    const known: Record<string, number> = {};
+    for (const row of rows) if (row.version !== undefined) known[row.id] = row.version;
+    since.current = { action: 'list', scope: rows[0]?.scope, known };
+  }, [rows]);
   const api = desktopHost()?.imChannels;
   const row = rows.find(item => item.id === selected);
-  const channel = channels.find(item => item.id === selected);
+  const channel = selected && channelById.get(selected);
   useEffect(() => {
     if (!api) return;
     let active = true;
     let refreshing = false;
     async function refresh() {
-      if (!api || busy || refreshing) return;
+      if (!api || pending.current || refreshing) return;
       refreshing = true;
       const n = ++generation.current;
       try {
-        const data = await api({ action: 'list' });
+        const data = await api(since.current);
         if (active && generation.current === n) {
-          setRows(data);
+          if (data.length) {
+            const changed = new Map(data.map(item => [item.id, item]));
+            setRows(old => old[0]?.scope !== data[0].scope ? data : old.map(item => changed.get(item.id) ?? item));
+          }
           setDisconnected(false);
         }
       } catch {
@@ -449,15 +471,26 @@ function AccountConnections() {
         refreshing = false;
       }
     }
-    void refresh();
+    let timer: ReturnType<typeof setInterval>;
+    function resume() {
+      clearInterval(timer);
+      void refresh();
+      timer = setInterval(refresh, 1200);
+    }
+    function visibilityChanged() {
+      if (document.hidden) clearInterval(timer);
+      else resume();
+    }
+    resume();
     window.addEventListener('focus', refresh);
-    const timer = setInterval(refresh, 1200);
+    document.addEventListener('visibilitychange', visibilityChanged);
     return () => {
       active = false;
       window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', visibilityChanged);
       clearInterval(timer);
     };
-  }, [api, busy]);
+  }, [api, retry]);
 
   const scope = rows[0]?.scope;
   useLayoutEffect(() => { select(undefined); setError(false); }, [scope]);
@@ -468,7 +501,8 @@ function AccountConnections() {
   };
 
   const act: RunAction = async (action, options) => {
-    if (!api || !row || busy || disconnected) return;
+    if (!api || !row || pending.current || disconnected) return;
+    pending.current = true;
     generation.current++;
     setBusy(true);
     setError(false);
@@ -478,13 +512,21 @@ function AccountConnections() {
       if (action === 'save' || action === 'remove') show();
     } catch {
       setError(true);
+      setRetry(value => value + 1);
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   };
 
-  const saved = rows.filter(item => item.revision);
-  const available = channels.filter(c => rows.some(item => item.id === c.id && !item.revision));
+  const { saved, available } = useMemo(() => {
+    const saved: ImState[] = [], available: Channel[] = [];
+    for (const item of rows) {
+      if (item.revision) saved.push(item);
+      else available.push(channelById.get(item.id)!);
+    }
+    return { saved, available };
+  }, [rows]);
   const add = (
     <button type="button" className="im-primary im-add" disabled={disconnected} onClick={() => show('add')}>
       <Icon name="plus" size={16} stroke={1.9} />{tr('connect_add')}
@@ -514,7 +556,7 @@ function AccountConnections() {
       ) : (
         <Card>
           {saved.map(item => {
-            const c = channels.find(candidate => candidate.id === item.id)!;
+            const c = channelById.get(item.id)!;
             return (
               <button key={c.id} type="button" data-channel={c.id} className="im-item" onClick={() => show(c.id)}>
                 <ChannelIcon channel={c} />

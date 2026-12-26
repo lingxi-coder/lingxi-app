@@ -25,7 +25,21 @@ import com.lingxi.code.theme.ConfirmDialog
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.lingxiOutlinedColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// Only the packaged channel definitions are shared. Saved IDs and drafts
+// must always be loaded for the current account.
+private object ConnectCatalog {
+    private var cached: List<ConnectChannel>? = null
+
+    @Synchronized
+    fun read(assets: android.content.res.AssetManager): List<ConnectChannel> =
+        cached ?: assets.open("channels.json").bufferedReader().use {
+            connectChannels(it.readText())
+        }.also { cached = it }
+}
 
 @Composable
 internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: (Boolean) -> Unit = {}) {
@@ -48,14 +62,13 @@ internal fun ConnectPage(model: AccountViewModel = viewModel(), onSheetChanged: 
         LaunchedEffect(refresh) {
             failed = false
             try {
-                channels = context.assets.open("channels.json").bufferedReader().use { connectChannels(it.readText()) }
+                channels = withContext(Dispatchers.IO) { ConnectCatalog.read(context.assets) }
                 configured = repository.list()
             } catch (error: CancellationException) { throw error }
             catch (_: Exception) { failed = true }
         }
         val ids = configured.orEmpty()
-        val added = channels.filter { it.id in ids }
-        val available = channels.filterNot { it.id in ids }
+        val (added, available) = remember(channels, ids) { channels.partition { it.id in ids } }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (failed) {
                 Text(stringResource(R.string.connect_storage_error), color = LingXiTheme.palette.danger)

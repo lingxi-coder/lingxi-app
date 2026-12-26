@@ -113,7 +113,13 @@ export function canDisplayProviderIdentity(snapshot: ProviderAccountSnapshot, ac
   return health?.status !== 'storage_unavailable' && health?.reason !== 'credential_missing';
 }
 export const CH_PROVIDER_IDENTITIES = 'lingxi:provider-accounts:display-identities';
+export const CH_PROVIDER_SIGN_IN_PROGRESS = 'lingxi:provider-accounts:sign-in-progress';
+/** Only the initiating window sees these phases. The snapshot contains no grant. */
+export type ProviderSignInProgress =
+  | { phase: 'exchanging' | 'saving' }
+  | { phase: 'saved'; snapshot: ProviderAccountSnapshot };
 export interface ProviderAccountsApi {
+  onSignInProgress?(callback: (event: ProviderSignInProgress & { operationId: number }) => void): () => void;
   displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   onDailyUsageChanged?(callback: () => void): () => void;

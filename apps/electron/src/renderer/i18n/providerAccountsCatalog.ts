@@ -428,11 +428,39 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ko": "기본 브라우저에서 로그인 페이지가 열립니다."
   },
   "provider_accounts_browser_wait": {
-    "en": "Complete sign-in in your browser…",
-    "zh-Hans": "请在浏览器中完成登录…",
-    "zh-Hant": "請在瀏覽器中完成登入…",
-    "ja": "ブラウザーでログインを完了してください…",
-    "ko": "브라우저에서 로그인을 완료하세요…"
+    "en": "Continue in your browser",
+    "zh-Hans": "请在浏览器中完成登录",
+    "zh-Hant": "請在瀏覽器中完成登入",
+    "ja": "ブラウザーでログインしてください",
+    "ko": "브라우저에서 로그인을 완료하세요"
+  },
+  "provider_accounts_auto_close": {
+    "en": "This window closes once your account is saved.",
+    "zh-Hans": "账号保存后，此窗口会自动关闭。",
+    "zh-Hant": "儲存帳號後，此視窗會自動關閉。",
+    "ja": "アカウントが保存されると、このウィンドウは自動で閉じます。",
+    "ko": "계정이 저장되면 이 창이 자동으로 닫힙니다."
+  },
+  "provider_accounts_verifying": {
+    "en": "Verifying your account…",
+    "zh-Hans": "正在验证账号…",
+    "zh-Hant": "正在驗證帳號…",
+    "ja": "アカウントを確認中…",
+    "ko": "계정 확인 중…"
+  },
+  "provider_accounts_close_tab": {
+    "en": "You can close the sign-in tab in your browser.",
+    "zh-Hans": "现在可以关闭浏览器中的登录页了。",
+    "zh-Hant": "現在可以關閉瀏覽器中的登入分頁。",
+    "ja": "ブラウザーのログインタブを閉じてもかまいません。",
+    "ko": "이제 브라우저의 로그인 탭을 닫아도 됩니다."
+  },
+  "provider_accounts_refresh_failed": {
+    "en": "Account saved. Some sessions couldn’t refresh. Reopen the affected session to use this account.",
+    "zh-Hans": "账号已保存。部分会话刷新失败，重新打开对应会话即可使用此账号。",
+    "zh-Hant": "帳號已儲存。部分對話無法重新整理，請重新開啟相關對話以使用此帳號。",
+    "ja": "アカウントを保存しました。一部のセッションを更新できませんでした。対象のセッションを開き直してください。",
+    "ko": "계정이 저장되었지만 일부 세션을 새로 고치지 못했습니다. 해당 세션을 다시 열어 주세요."
   },
   "provider_accounts_saving": {
     "en": "Saving account…",

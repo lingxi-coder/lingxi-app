@@ -4,7 +4,7 @@ import type { DecisionHost } from './decision.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
 import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, historyCursor, isHistoryImageReference, type SessionHistoryPreview, type SessionResumePreview, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
 import type { UsageAccountKey, UsageReport, ReportQuery } from '../../../../packages/usage/model.js';
-import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand } from '../shared/providerAccounts.js';
+import { CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_QUERY, CH_USAGE_SYNC, type ProviderAccountCommand, type ProviderSignInProgress } from '../shared/providerAccounts.js';
 import type { DesktopProviderAccounts } from './provider-accounts.js';
 import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstallPlan, vaultUpsertFor } from './provider-vault.js';
 import { ProviderVaultLinks } from './provider-vault-links.js';
@@ -770,6 +770,7 @@ export class HostController {
     return { accounts: [], providers: [], ...accounts, accountsUnavailable: !accounts, providersUnavailable: !accounts || accounts.providersUnavailable, observedAt };
   }
   private providerAccounts?: DesktopProviderAccounts;
+  private readonly providerSignIns = new WeakMap<WebContents, Map<number, AbortController>>();
   private usageService?: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>;
   attachUsageService(service: Pick<DesktopProviderAccounts, 'usageAccounts' | 'queryUsage'> & Partial<Pick<DesktopProviderAccounts, 'accountWeek'>>): void { this.usageService = service; }
   attachProviderAccounts(service: DesktopProviderAccounts): void { this.providerAccounts = service; this.attachUsageService(service); }
@@ -1993,11 +1994,30 @@ export class HostController {
       }
       const abort = new AbortController();
       const cancel = () => abort.abort();
+      const operationId = (command.action === 'add' && command.authKind === 'oauth') || command.action === 'reconnect'
+        ? command.operationId : undefined;
+      const progress = (update: ProviderSignInProgress) => {
+        try {
+          this.assertSender(event);
+          event.senderFrame?.send(CH_PROVIDER_SIGN_IN_PROGRESS, { operationId, ...update });
+        } catch { /* A closed or navigated window must not interrupt a credential commit. */ }
+      };
+      if (operationId !== undefined) {
+        const signIns = this.providerSignIns.get(event.sender) ?? new Map<number, AbortController>();
+        if (signIns.has(operationId)) throw new Error('Sign-in already in progress.');
+        signIns.set(operationId, abort);
+        this.providerSignIns.set(event.sender, signIns);
+      }
       event.sender.once('destroyed', cancel);
-      const before = cloudSync && command.action === 'add' ? new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId)) : undefined;
+      let before: Set<string> | undefined;
       let result: ProviderAccountSnapshot;
-      try { result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal); }
-      finally { event.sender.removeListener('destroyed', cancel); }
+      try {
+        if (cloudSync && command.action === 'add') before = new Set((await this.providerAccounts.snapshot()).accounts.map(account => account.accountId));
+        result = await this.providerAccounts.command(command, credential as string | undefined, abort.signal, operationId === undefined ? undefined : progress);
+      } finally {
+        event.sender.removeListener('destroyed', cancel);
+        if (operationId !== undefined) this.providerSignIns.get(event.sender)?.delete(operationId);
+      }
       // The key is saved on this Mac first and the reply goes now; the cloud sync runs behind it, reports through
       // CH_PROVIDER_VAULT_SYNCED, and a vault that cannot take the key never undoes the local save.
       if (!cloudSync || typeof credential !== 'string' || !credential.trim()) return result;
@@ -2016,7 +2036,7 @@ export class HostController {
     this.ipc.handle(CH_PROVIDER_ACCOUNTS_CANCEL, (event: IpcMainInvokeEvent, operationId?: unknown) => {
       this.assertSender(event);
       if (typeof operationId !== 'number' || !Number.isSafeInteger(operationId) || operationId < 0) throw new Error('Invalid account operation.');
-      this.providerAccounts?.cancel(operationId as number | undefined);
+      this.providerSignIns.get(event.sender)?.get(operationId)?.abort();
     });
     this.ipc.handle(CH_PLUGIN_SECRET_GET, async (
       event: IpcMainInvokeEvent,

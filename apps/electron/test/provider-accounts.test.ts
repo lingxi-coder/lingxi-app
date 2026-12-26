@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { DesktopProviderAccounts, providerAccountRenewFailureCode, providerAccountSessionStore, runtimeAccountCredential, withFileRefreshIntents, withProviderAccountLock } from '../src/main/provider-accounts.ts';
 import { CodexTokenManager } from '../src/main/codex-tokens.ts';
 import type { ProviderCredentialBroker } from '../src/main/credential-broker.ts';
-import type { ProviderAccountCommand, ProviderAccountSnapshot } from '../src/shared/providerAccounts.ts';
+import type { ProviderAccountCommand, ProviderAccountSnapshot, ProviderSignInProgress } from '../src/shared/providerAccounts.ts';
 
 const NOW = 1_000_000_000_000;
 const A = 'acct.11111111-1111-4111-8111-111111111111';
@@ -37,7 +37,7 @@ function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick
   const tokens = new CodexTokenManager({ store: providerAccountSessionStore(accountStorage, undefined, version => publishHook([version])), now: () => NOW, ...(fetch ? { fetch } : {}) });
   let data: ProviderAccountSnapshot = { storeScope: 'mock-broker', configRevision: 0, accounts: [], health: [] };
   let session = fresh;
-  let loginHook: (signal: AbortSignal) => Promise<typeof fresh> = async () => session;
+  let loginHook: (signal: AbortSignal, onAuthorized: () => void) => Promise<typeof fresh> = async (_signal, onAuthorized) => { onAuthorized(); return session; };
   let changedHook: (snapshot: ProviderAccountSnapshot) => Promise<void> = async () => {};
   const registry = async (request: ProviderAccountCommand) => {
     if (request.action === 'list') return structuredClone(data);
@@ -52,7 +52,7 @@ function fixture(lockRoot?: string, fetch?: typeof globalThis.fetch, usage: Pick
     else if (request.action === 'update' && request.displayName) data.accounts.find(a => a.accountId === request.accountId)!.displayName = request.displayName;
     return structuredClone(data);
   };
-  const service = new DesktopProviderAccounts({ ...usage, withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: signal => loginHook(signal), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
+  const service = new DesktopProviderAccounts({ ...usage, withAccountMutationLock: lockRoot ? (id, operation) => withProviderAccountLock(lockRoot, id, operation) : undefined, registry, broker: accountStorage, tokens, login: (signal, onAuthorized) => loginHook(signal, onAuthorized), changed: snapshot => changedHook(snapshot), publishVersions: versions => publishHook(versions), probe: async () => {} });
   return { service, storage, tokens, registry, set publish(value: typeof publishHook) { publishHook = value; }, set login(value: typeof loginHook) { loginHook = value; }, set changed(value: typeof changedHook) { changedHook = value; }, set session(value: typeof fresh) { session = value; }, mutateRevision() { data.configRevision++; } };
 }
 
@@ -567,6 +567,46 @@ test('OAuth cancellation is correlated to its operation and a stale cancel canno
   const next = await f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth', operationId: 22 });
   assert.equal(next.accounts.length, 1);
   f.tokens.dispose();
+});
+
+test('OAuth add and reconnect report a committed snapshot before slow runtime delivery', async t => {
+  const f = fixture();
+  t.after(() => f.service.dispose());
+  const phases: ProviderSignInProgress[] = [];
+  const sources: string[] = [];
+  f.tokens.subscribe((_session, _id, source) => sources.push(source));
+  for (const action of ['add', 'reconnect'] as const) {
+    const before = await f.service.snapshot();
+    let release!: () => void;
+    const delivery = new Promise<void>(resolve => { release = resolve; });
+    let started!: () => void;
+    const delivering = new Promise<void>(resolve => { started = resolve; });
+    f.changed = () => { started(); return delivery; };
+    phases.length = 0;
+    const command = f.service.command({ action, accountId: before.accounts[0]?.accountId, expectedRevision: before.configRevision,
+      providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' }, undefined, undefined, event => phases.push(event));
+    await delivering;
+    try {
+      assert.deepEqual(phases.map(event => event.phase), ['exchanging', 'saving', 'saved']);
+      const saved = phases.at(-1);
+      assert.ok(saved?.phase === 'saved');
+      assert.equal(saved.snapshot.accounts[0].identityGeneration, action === 'add' ? 1 : 2);
+      assert.equal(saved.snapshot.health[0].status, 'ready');
+      assert.doesNotMatch(JSON.stringify(phases), /access-a|refresh-a|upstream-a|user-a/);
+    } finally { release(); }
+    await command;
+  }
+  assert.deepEqual(sources, ['sign-in', 'sign-in']);
+});
+
+test('OAuth never reports saved when publishing the credential version fails', async t => {
+  const f = fixture();
+  t.after(() => f.service.dispose());
+  const phases: string[] = [];
+  f.publish = async () => { throw new Error('ledger unavailable'); };
+  await assert.rejects(f.service.command({ action: 'add', expectedRevision: 0, providerId: 'openai',
+    executionBindingId: 'openai-chatgpt', authKind: 'oauth' }, undefined, undefined, event => phases.push(event.phase)), /ledger unavailable/);
+  assert.deepEqual(phases, ['exchanging', 'saving']);
 });
 
 test('runtime delivery failure cannot delete an account and secret after metadata commit', async () => {

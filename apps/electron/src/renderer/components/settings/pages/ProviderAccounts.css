@@ -60,7 +60,6 @@ button.pa-rank:active:enabled{cursor:grabbing}
 .pa-dialog::backdrop{background:#0004;backdrop-filter:blur(3px)}
 .pa-dialog header{text-align:center;margin-bottom:22px}.pa-dialog-icon{width:48px;height:48px;border-radius:13px;margin:0 auto 12px}.pa-dialog h3, .pa-dialog header p { overflow-wrap:anywhere; }
 .pa-dialog h3{font-size:18px;line-height:1.3;letter-spacing:-.025em;font-weight:650;margin:0 0 5px}.pa-dialog header p{font-size:12px;color:var(--pa-secondary);margin:0}
-.pa-segment{display:flex;gap:3px;background:color-mix(in srgb,var(--pa-text) 6%,var(--pa-bg));padding:3px;border-radius:8px;margin-bottom:20px}.pa-segment button{flex:1;font:inherit;font-size:12px;line-height:1.4;padding:7px;border:0;border-radius:5px;background:transparent;color:var(--pa-secondary);cursor:pointer}.pa-segment button[aria-pressed=true]{color:var(--pa-text);background:var(--pa-bg);box-shadow:0 1px 4px #0002}
 .pa-field{display:flex;flex-direction:column;gap:7px;font-size:12px;font-weight:550;margin-bottom:15px}.pa-field input{box-sizing:border-box;min-width:0;width:100%;padding:9px 11px;border:1px solid var(--pa-border);border-radius:8px;background:color-mix(in srgb,var(--pa-text) 2%,var(--pa-bg));color:var(--pa-text);font:inherit;font-weight:400;font-size:13px}.pa-field input:disabled{opacity:.6}
 .pa-key-link{font-size:12px;line-height:1.5;margin:-5px 0 15px}.pa-key-link a{color:var(--pa-accent);text-underline-offset:3px}.pa-key-link a:hover{text-decoration-thickness:2px}.pa-key-link a:focus-visible { outline: none; border-radius:2px; }
 .pa-dialog-note{font-size:11px;line-height:1.65;color:var(--pa-secondary);margin:14px 0}.pa-dialog footer{display:flex;justify-content:flex-end;gap:8px;margin-top:24px}.pa-dialog footer .pa-button{min-width:76px}.pa-danger-button{background:var(--pa-danger);color:white;border-color:transparent}
@@ -409,7 +408,6 @@ button.pa-rank:active:enabled{cursor:grabbing}
   .provider-settings-disclosure { border-color: var(--pa-secondary); }
 }
 
-.pa-account-dialog .pa-field input{min-height:40px}
 .pa-check{display:flex;gap:9px;align-items:flex-start;margin:0 0 14px;font-size:13px;line-height:1.45;color:var(--pa-text);cursor:pointer}.pa-check input{margin:2px 0 0;flex:none;accent-color:var(--pa-accent)}.pa-check span{display:grid;gap:2px}.pa-check small{font-size:12px;color:var(--pa-secondary)}
 .cloud-providers{margin-top:22px}.cloud-providers .pa-account{flex-wrap:wrap}.cloud-providers .pa-account>.pa-caption{flex-basis:100%;margin:0}
 .pa-reauth-oauth{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 12px}
@@ -502,36 +500,105 @@ button.pa-rank:active:enabled{cursor:grabbing}
 .pa-account-model-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
 .pa-account-model-toggle .pa-switch input:focus-visible + span { background: color-mix(in srgb, var(--pa-accent) 64%, var(--pa-text)); }
 
-.pa-account-dialog { padding: 22px; width: min(404px, calc(100vw - 32px)); }
+.pa-account-dialog {
+  --pa-control: color-mix(in srgb, var(--pa-text) 7%, var(--pa-bg));
+  padding: clamp(1rem, 5vw, 1.375rem);
+  width: min(25.25rem, calc(100vw - 2rem));
+  border-radius: 1rem;
+  box-shadow: 0 1.25rem 4rem #0003, 0 2px 10px #0001;
+  overflow-wrap: anywhere;
+}
 .pa-account-dialog header {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: .75rem;
   text-align: start;
-  margin-bottom: 18px;
+  margin-bottom: 1.125rem;
 }
 .pa-account-dialog header > div { min-width: 0; }
 .pa-account-dialog .pa-dialog-icon {
-  width: 42px;
-  height: 42px;
+  width: 2.625rem;
+  height: 2.625rem;
   margin: 0;
-  border-radius: 11px;
-  background: color-mix(in srgb, var(--pa-text) 6%, var(--pa-bg));
+  border-radius: .75rem;
+  background: var(--pa-control);
 }
-.pa-account-dialog h3 { font-size: 1.0625rem; margin: 0 0 2px; letter-spacing: -.015em; }
-.pa-account-dialog .pa-segment { margin-bottom: 14px; }
-.pa-segment button[aria-pressed=true] { font-weight: 600; }
+.pa-account-dialog h3 { font-size: 1.0625rem; margin: 0 0 .125rem; letter-spacing: -.02em; }
+.pa-account-dialog header p { font-size: .8125rem; line-height: 1.4; }
+.pa-segment {
+  display: flex;
+  gap: .125rem;
+  padding: .1875rem;
+  margin-bottom: 1rem;
+  border-radius: .625rem;
+  background: var(--pa-control);
+}
+.pa-segment button {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  border-radius: .4375rem;
+  min-height: 1.8125rem;
+  padding: .3125rem;
+  font: inherit;
+  font-size: .8125rem;
+  line-height: 1.4;
+  font-weight: 500;
+  color: var(--pa-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color .12s, color .12s;
+}
+.pa-segment button[aria-pressed=true] {
+  font-weight: 600;
+  background: var(--pa-bg);
+  color: var(--pa-text);
+  box-shadow: 0 1px 3px #0002;
+}
+.pa-account-dialog[data-dark=true] .pa-segment button[aria-pressed=true] {
+  background: color-mix(in srgb, var(--pa-text) 20%, var(--pa-bg));
+}
+.pa-segment button[aria-pressed=false]:enabled:hover { color: var(--pa-text); }
+.pa-segment button:enabled:active { background: color-mix(in srgb, var(--pa-text) 10%, var(--pa-bg)); transition: none; }
 .pa-segment button:disabled { cursor: default; }
 .pa-account-dialog :is(.pa-progress, .pa-dialog-note) {
-  margin: 0 0 8px;
+  margin: 0 0 .375rem;
   font-size: .8125rem;
   line-height: 1.5;
 }
+.pa-account-dialog .pa-sign-in {
+  gap: .75rem;
+  align-items: flex-start;
+  padding: 1rem;
+  margin: 0;
+  border-radius: .75rem;
+  background: color-mix(in srgb, var(--pa-text) 4%, var(--pa-bg));
+  color: var(--pa-text);
+}
+.pa-sign-in-indicator {
+  display: flex;
+  margin-top: .125rem;
+  color: var(--pa-accent);
+}
+.pa-sign-in-indicator svg { display: none; }
+.pa-sign-in .pa-spinner {
+  width: 1rem;
+  height: 1rem;
+  border-width: 2px;
+}
+.pa-sign-in strong { font-weight: 600; }
+.pa-sign-in p { font-size: .78125rem; margin-top: .1875rem; color: var(--pa-secondary); }
+.pa-account-dialog .pa-field { font-size: .8125rem; margin-bottom: .875rem; }
+.pa-account-dialog .pa-field input { min-height: 2.375rem; font-size: .8125rem; }
+.pa-key-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .25rem .75rem; flex-wrap: wrap; }
+.pa-key-heading .pa-key-link { margin: 0; font-weight: 400; font-size: .75rem; }
+.pa-key-heading a { color: var(--pa-link); text-decoration: none; }
+.pa-key-heading a:hover { text-decoration: underline; }
 .pa-form-options summary {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  min-height: 28px;
+  min-height: 1.875rem;
   font-size: .8125rem;
   font-weight: 500;
   cursor: pointer;
@@ -548,15 +615,33 @@ button.pa-rank:active:enabled{cursor:grabbing}
   transition: transform .14s ease-out;
 }
 .pa-form-options[open] summary::before { transform: rotate(135deg); }
-.pa-form-options .pa-field { margin: 8px 0 0; }
+.pa-form-options .pa-field { margin: .375rem 0 0; }
 .pa-account-dialog .pa-feedback { margin: 10px 0 0; padding: 9px 11px; }
-.pa-account-dialog footer { margin-top: 18px; flex-wrap: wrap; }
-.pa-account-dialog footer button { font-size: .8125rem; max-width: 100%; }
-.pa-account-dialog :is(summary:hover, summary:focus-visible, .pa-segment button:focus-visible, .pa-segment button:enabled:active) { color: var(--pa-accent); }
+.pa-account-dialog footer { margin-top: 1.125rem; flex-wrap: wrap; }
+.pa-account-dialog footer .pa-button {
+  min-height: 2.125rem;
+  padding: .5rem .9375rem;
+  border: none;
+  border-radius: .5625rem;
+  font-size: .8125rem;
+  max-width: 100%;
+}
+.pa-account-dialog footer .pa-button:not(.pa-primary) { background: var(--pa-control); }
+.pa-account-dialog footer .pa-button:not(.pa-primary):enabled:hover { background: color-mix(in srgb, var(--pa-text) 11%, var(--pa-bg)); }
+.pa-account-dialog .pa-primary { font-weight: 600; background: color-mix(in srgb, var(--pa-accent) 90%, black); }
+.pa-account-dialog .pa-primary:enabled:hover { background: color-mix(in srgb, var(--pa-accent) 82%, black); }
+.pa-account-dialog .pa-primary:disabled { color: var(--pa-secondary); background: var(--pa-control); opacity: .75; box-shadow: none; }
+.pa-account-dialog :is(summary:hover, summary:focus-visible, .pa-segment button:focus-visible, .pa-segment button:enabled:active) { color: var(--pa-link); }
 .pa-account-dialog :is(input:focus-visible, .pa-button:not(.pa-primary):focus-visible, a:focus-visible) {
   background: color-mix(in srgb, var(--pa-accent) 10%, var(--pa-bg));
 }
-.pa-account-dialog .pa-primary:focus-visible { background: color-mix(in srgb, var(--pa-accent) 88%, black); }
+.pa-account-dialog .pa-primary:focus-visible { background: color-mix(in srgb, var(--pa-accent) 78%, black); }
+@media (prefers-reduced-motion: reduce) {
+  .pa-form-options summary::before { transition: none; }
+  .pa-sign-in-indicator .pa-spinner { display: none; }
+  .pa-sign-in-indicator svg { display: block; }
+}
 @media (prefers-contrast: more) {
-  .pa-account-dialog :is(.pa-dialog-note, summary, header p) { color: var(--pa-text); }
+  .pa-account-dialog :is(.pa-dialog-note, summary, header p, .pa-sign-in p) { color: var(--pa-text); }
+  .pa-account-dialog :is(.pa-segment button[aria-pressed=true], footer .pa-button, .pa-field input) { border: 1px solid currentColor; }
 }

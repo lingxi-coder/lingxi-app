@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 app.commandLine.appendSwitch('disable-gpu');
 async function main() {
@@ -11,8 +12,7 @@ async function main() {
       if (Date.now() > deadline) throw new Error('Catalog fixture did not initialize');
       await new Promise(resolve => setTimeout(resolve, 20));
     }
-    const result = await window.webContents.executeJavaScript('window.catalogFixture.run()');
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return await window.webContents.executeJavaScript('window.catalogFixture.run()');
   } finally { window.destroy(); }
 }
-main().then(() => app.quit(), error => { process.stderr.write(`${error.stack}\n`); app.exit(1); });
+runSettingsFixture(app, main);

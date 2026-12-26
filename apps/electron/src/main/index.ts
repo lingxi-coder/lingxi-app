@@ -631,7 +631,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       const accountId = /^[a-f0-9-]{36}$/.test(event.accountId) ? event.accountId : 'invalid';
       diagnostics.add(event.outcome === 'failed' ? 'warn' : 'info', 'host', diagnosticEvent('provider_account_launch_credential', { ...event, accountId }));
     },
-    login: signal => loginCodex({ openExternal: url => shell.openExternal(url), signal }),
+    login: (signal, onAuthorized) => loginCodex({ openExternal: url => shell.openExternal(url), signal, onAuthorized }),
     changed: async () => {
       decisionHost.providerSettingsChanged();
       if (bridge) await bridge.refreshProviderAccounts();
@@ -648,7 +648,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   };
   disposeProviderAccounts = () => providerAccounts?.dispose() ?? codexTokens?.dispose() ?? Promise.resolve();
   codexTokens?.start();
-  codexTokens?.subscribe(() => { void bridge?.refreshProviderAccounts().catch(() => {}); });
+  codexTokens?.subscribe((_session, _accountId, source) => {
+    // Explicit sign-in already delivers the directory via changed() after releasing
+    // the account lock. Only independent token changes need a separate refresh.
+    if (source !== 'sign-in') void bridge?.refreshProviderAccounts().catch(() => {});
+  });
   app.on('browser-window-focus', () => bridge?.refreshProviderCatalog('foreground'));
   app.on('browser-window-blur', () => {
     setImmediate(() => {

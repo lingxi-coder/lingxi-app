@@ -73,6 +73,46 @@ test('cancel aborts a pending login without exchanging credentials', async () =>
   }), /取消/);
 });
 
+test('a valid browser callback starts exchange even while the OS opener is pending', { timeout: 3000 }, async () => {
+  const events: string[] = [];
+  let callbackRequest!: Promise<Response>;
+  const result = await loginCodex({
+    signal: new AbortController().signal, port: 0, timeoutMs: 1500,
+    openExternal: value => {
+      const authorize = new URL(value);
+      const callback = new URL(authorize.searchParams.get('redirect_uri')!);
+      callback.hostname = '127.0.0.1';
+      callback.search = new URLSearchParams({ state: authorize.searchParams.get('state')!, code: 'private-code' }).toString();
+      callbackRequest = fetch(callback);
+      return new Promise(() => {});
+    },
+    onAuthorized: () => events.push('authorized'),
+    fetch: async () => {
+      events.push('exchange');
+      assert.equal((await callbackRequest).status, 200);
+      return Response.json({ access_token: 'private-token' });
+    },
+  });
+  assert.equal(result.access_token, 'private-token');
+  assert.deepEqual(events, ['authorized', 'exchange']);
+});
+
+test('the token exchange has a deadline independent of the browser wait', { timeout: 3000 }, async () => {
+  await assert.rejects(loginCodex({
+    signal: new AbortController().signal, port: 0, exchangeTimeoutMs: 50,
+    openExternal: async value => {
+      const authorize = new URL(value);
+      const callback = new URL(authorize.searchParams.get('redirect_uri')!);
+      callback.hostname = '127.0.0.1';
+      callback.search = new URLSearchParams({ state: authorize.searchParams.get('state')!, code: 'private-code' }).toString();
+      await fetch(callback);
+    },
+    fetch: async (_url, init) => new Promise<Response>((_resolve, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true });
+    }),
+  }), /登录超时/);
+});
+
 test('token endpoint failure does not expose response secrets', async () => {
   await assert.rejects(loginCodex({ signal: new AbortController().signal, port: 0,
     openExternal: async (value) => {

@@ -15,6 +15,10 @@ pub(crate) struct LocalMessagesStub {
 
 impl LocalMessagesStub {
     pub(crate) fn start() -> Self {
+        Self::start_with_timeout(Duration::from_secs(30))
+    }
+
+    pub(crate) fn start_with_timeout(timeout: Duration) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
@@ -42,7 +46,7 @@ impl LocalMessagesStub {
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         if stop_deadline.is_some_and(|deadline| Instant::now() >= deadline)
-                            || started.elapsed() >= Duration::from_secs(30)
+                            || started.elapsed() >= timeout
                         {
                             break;
                         }
@@ -111,7 +115,7 @@ impl Drop for LocalMessagesStub {
     }
 }
 
-pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) {
+pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) -> Value {
     assert_eq!(
         requests.len(),
         1,
@@ -150,6 +154,7 @@ pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) {
         prompt.starts_with('/'),
         "only an unknown slash prompt carries the fallback reminder: {user_texts:?}"
     );
+    body
 }
 
 fn response_for_request(request: &[u8]) -> (&'static str, &'static [u8]) {

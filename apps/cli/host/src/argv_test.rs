@@ -757,8 +757,15 @@ mod tests {
     }
 
     #[test]
-    fn chrome_flags_are_mutually_exclusive() {
-        assert!(Argv::from_iter(["lingxi-cli", "--chrome", "--no-chrome", "hi"]).is_err());
+    fn last_chrome_flag_wins_including_repetitions() {
+        for first in ["--chrome", "--no-chrome"] {
+            for last in ["--chrome", "--no-chrome"] {
+                let argv = Argv::from_iter(["lingxi-cli", "-p", first, last, "hi"]).unwrap();
+                assert_eq!(argv.chrome, last == "--chrome");
+                assert_eq!(argv.no_chrome, last == "--no-chrome");
+                assert_eq!(argv.prompt.as_deref(), Some("hi"));
+            }
+        }
     }
 
     #[test]

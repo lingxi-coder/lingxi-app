@@ -4,10 +4,11 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { BridgeClient, BridgeEventValidationError, SessionMetadataUnconfirmedError } from '@lingxi/bridge-client';
+import { BridgeClient, BridgeEventValidationError, SessionMetadataUnconfirmedError, TurnFileUnconfirmedError } from '@lingxi/bridge-client';
 import type { ClientEvent, SetWorkingDirectoryRequest } from '@lingxi/bridge-client';
 
 import { SessionRuntime } from '../src/main/bridge';
+import { GitService } from '../src/main/git';
 import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
 import { isRuntimeRemovedState } from '../src/renderer/bridge/bridgeRuntimeState';
 import type { WorkspaceLaunchSettings } from '../src/main/bridgeTypes';
@@ -1339,6 +1340,100 @@ test('a replaced runtime releases a metadata receipt returned by its old capture
   captured.resolve({ apply: async () => {}, release: async () => { if (++releases < 3) throw new Error('lost acknowledgement'); } });
   await assert.rejects(opening, /capture owner changed/);
   assert.equal(releases, 3, 'a lost release acknowledgement is retried on the captured owner');
+});
+
+test('file restores keep the workspace lease until a reconnect proves the original writer drained', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  const started = deferred<void>(), reconnect = deferred<void>();
+  let writes = 0;
+  internal.adoptedPid = process.pid;
+  Object.assign(client, { turnFiles: async () => {
+    writes++;
+    internal.setState({ status: 'disconnected' });
+    throw new TurnFileUnconfirmedError();
+  } });
+  internal.start = async (options: { metadataDrain?: boolean }) => {
+    assert.equal(options.metadataDrain, true);
+    started.resolve(undefined);
+    await reconnect.promise;
+    internal.client = new WorkspaceClient();
+    internal.generation++;
+    internal.liveConnectionRecovered = true;
+    internal.setState({ status: 'connected' });
+  };
+  internal.processIsAlive = () => true;
+  const pending = runtime.turnFiles({ kind: 'turnFiles', action: 'undo', ids: ['tool'], snapshot: sessionId });
+  await started.promise;
+  assert.equal(runtime.hasWorkspaceActivity, true);
+  assert.throws(() => runtime.beginWorkspaceChange(), /active work/);
+  reconnect.resolve(undefined);
+  await assert.rejects(pending, /file restore result is unknown/);
+  internal.adoptedPid = undefined;
+  assert.equal(writes, 1);
+  assert.equal(runtime.hasWorkspaceActivity, false);
+});
+
+test('shutdown waits for an admitted file restore and fences new Undo and Redo writes', async t => {
+  const manager = new SessionRuntimeManager({
+    launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }),
+  });
+  const runtime = await manager.ensure({ projectPath: '/project', sessionId, mode: 'code' }, false);
+  const internal = runtime as any;
+  const write = deferred<{ turnAction: 'redo' }>();
+  let writes = 0;
+  Object.assign(internal, {
+    adoptedPid: process.pid, activeWorkspace: '/project', activeWorkspaceTrusted: true,
+    client: Object.assign(new WorkspaceClient(), { turnFiles: () => { writes++; return write.promise; } }),
+  });
+  internal.setState({ status: 'connected' });
+  t.after(async () => { internal.adoptedPid = undefined; await manager.dispose(); });
+  const restore = (action: 'undo' | 'redo') => runtime.turnFiles({ kind: 'turnFiles', snapshot: sessionId, ids: ['tool'], action });
+  const first = restore('undo');
+  assert.equal(manager.hasActiveMetadata, true);
+  const drained = manager.waitForMetadataIdle();
+  write.resolve({ turnAction: 'redo' });
+  assert.deepEqual(await first, { turnAction: 'redo' });
+  assert.equal(await drained, true);
+  manager.closeMetadataAdmission();
+  await assert.rejects(restore('undo'), /runtime is changing/);
+  await assert.rejects(restore('redo'), /runtime is changing/);
+  assert.equal(writes, 1);
+  assert.equal(manager.hasActiveMetadata, false);
+});
+
+test('a queued composer prompt blocks another session from restoring between two engine turns', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  internal.wireClient(client, internal.generation);
+  const projectPath = mkdtempSync(join(tmpdir(), 'turn-queue-'));
+  const git = new GitService({ activeWorkspaces: () => runtime.hasWorkspaceActivity ? [projectPath] : [] });
+  t.after(() => { git.dispose(); rmSync(projectPath, { recursive: true, force: true }); });
+  const end = () => client.emit('event', { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: { total_usd: 0 } });
+  const restore = () => git.changeTurnFiles({ projectPath, sessionId: secondId }, async () => 'restored');
+  await runtime.sendComposerPrompt(Promise.resolve(), 'one', [], 71, undefined);
+  client.emit('event', { type: 'turn_started', turn_id: 71 });
+  await runtime.sendComposerPrompt(Promise.resolve(), 'two', [], 72, undefined);
+  end();
+  assert.equal(runtime.turnActive, false);
+  await assert.rejects(restore(), /busy/);
+  client.emit('event', { type: 'turn_started', turn_id: 72 });
+  end();
+  assert.equal(await restore(), 'restored');
+});
+
+test('prompt and slash command admission check the live engine workspace before sending', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  internal.activeWorkspace = '/engine';
+  internal.opts.assertTurnStartAllowed = (cwd: string) => {
+    assert.equal(cwd, '/engine');
+    throw new Error('Workspace is restoring files');
+  };
+  await assert.rejects(async () => runtime.sendPrompt('blocked', [], 71), /restoring/);
+  assert.throws(() => internal.sendTrackedSlashCommand(client, { type: 'run_slash_command', raw: '/help', turn_id: 72 }), /restoring/);
+  assert.equal(runtime.hasWorkspaceActivity, false);
+  assert.equal(client.calls.length, 0);
 });
 
 for (const outcome of ['same-process reconnect', 'process exit'] as const) {

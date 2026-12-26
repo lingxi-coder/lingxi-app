@@ -1,3 +1,4 @@
+import type { TurnFileKey, TurnFileState } from '@lingxi/bridge-client/protocol';
 /** User-operated Desktop Git API. Never part of the model transport. */
 export const CH_GIT_REQUEST = 'lingxi:git:request';
 export const CH_GIT_EVENT = 'lingxi:git:event';
@@ -75,7 +76,8 @@ export interface GitConflict {
     binary: boolean;
     token: string;
 }
-export type TurnFileRequest = { kind: 'turnFiles'; snapshot: string; action: 'state' | 'undo' | 'redo'; ids: string[] };
+export type TurnFileRequest = TurnFileKey & { kind: 'turnFiles'; action: 'state' | 'undo' | 'redo' };
+export type TurnFileStatesRequest = { kind: 'turnFileStates'; entries: TurnFileKey[] };
 export type GitRequest = {
     kind: 'status' | 'stashList' | 'init';
 } | {
@@ -151,7 +153,8 @@ export type GitRequest = {
     token: string;
 };
 export interface GitResult {
-    turnAction?: 'undo' | 'redo' | 'unavailable' | 'conflict' | 'partial';
+    turnStates?: TurnFileState[];
+    turnAction?: TurnFileState['turnAction'];
     paths?: string[];
     status?: GitStatus;
     branches?: GitBranch[];
@@ -166,6 +169,6 @@ export interface GitEvent {
     root: string;
 }
 export interface GitApi {
-    request(scope: GitScope, request: GitRequest | TurnFileRequest): Promise<GitResult>;
+    request(scope: GitScope, request: GitRequest | TurnFileRequest | TurnFileStatesRequest): Promise<GitResult>;
     onChanged(callback: (event: GitEvent) => void): () => void;
 }

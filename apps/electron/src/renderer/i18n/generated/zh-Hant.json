@@ -2928,6 +2928,7 @@
   "desktop_ui_turn_redo": "重做",
   "desktop_ui_turn_unavailable": "缺少完整的編輯記錄，無法復原",
   "desktop_ui_turn_partial": "僅復原了部分檔案。請檢查以下路徑，再繼續編輯。",
+  "desktop_ui_turn_waiting": "等待確認…",
   "desktop_ui_turn_failed": "無法安全復原，請檢查檔案是否已變更或正在使用。",
   "desktop_ui_review_changes": "檢視變更 ↗",
   "desktop_ui_review": "檢視變更",

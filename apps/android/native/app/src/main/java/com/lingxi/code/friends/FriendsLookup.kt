@@ -66,9 +66,13 @@ internal class FriendLookup(
         job = scope.launch {
             try {
                 val result = LookupResult.parse(post(FriendsLogic.lookupBody(proof)))
+                coroutineContext.ensureActive()
                 mutable.update { it.copy(result = result, looking = false) }
             } catch (error: CancellationException) { throw error }
-            catch (error: Exception) { mutable.update { it.copy(looking = false, error = FriendsError.of(error)) } }
+            catch (error: Exception) {
+                coroutineContext.ensureActive()
+                mutable.update { it.copy(looking = false, error = FriendsError.of(error)) }
+            }
         }
     }
 
@@ -127,7 +131,7 @@ internal class FriendLookup(
         val current = mutable.value
         val proof = current.proof ?: return
         val found = current.result ?: return
-        if (current.looking || current.confirming) return
+        if (current.looking || current.confirming || current.outcome != null) return
         val body = when {
             found.relation == FriendRelation.Friends -> return
             proof is FriendProof.Code -> confirmation(proof, "")
@@ -143,19 +147,22 @@ internal class FriendLookup(
         job = scope.launch {
             try {
                 val answer = post(body)
+                coroutineContext.ensureActive()
                 val friendUid = answer.optString("uid").ifEmpty { found.uid }
                 val outcome = if (answer.getString("state") == "outgoing") FriendOutcome.RequestSent(found.displayName) else FriendOutcome.NowFriends(friendUid, found.displayName)
                 if (outcome is FriendOutcome.NowFriends) awaitFriend(friendUid)
+                coroutineContext.ensureActive()
                 attempt = null
-                announce(outcome)
                 mutable.update { current ->
                     val matches = if (outcome is FriendOutcome.RequestSent) current.matches?.map { peer ->
                         if (peer.uid == found.uid) peer.copy(relation = FriendRelation.Outgoing) else peer
                     } else current.matches
                     current.copy(confirming = false, outcome = outcome, matches = matches)
                 }
+                announce(outcome)
             } catch (error: CancellationException) { throw error }
             catch (error: Exception) {
+                coroutineContext.ensureActive()
                 val failure = FriendsError.of(error)
                 if (failure.definitive) attempt = null
                 mutable.update { it.copy(confirming = false, error = failure) }

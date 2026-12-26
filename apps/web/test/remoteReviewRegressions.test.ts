@@ -362,8 +362,9 @@ test('the actual remote route remounts session state for a different session or 
     useHosts: () => ({ hosts: [] }), usePersistentPairing: () => true, usePins: () => [],
     useRemoteHost: () => ({ connection: {}, client: {} }), useRtdb: () => ({}),
   };
-  const require = createRequire(import.meta.url);
-  const transpiled = transpileModule(readFileSync(new URL('../src/pages/RemotePage.tsx', import.meta.url), 'utf8'), {
+  const pageUrl = new URL('../src/pages/RemotePage.tsx', import.meta.url);
+  const require = createRequire(pageUrl);
+  const transpiled = transpileModule(readFileSync(pageUrl, 'utf8'), {
     compilerOptions: { jsx: JsxEmit.ReactJSX, module: ModuleKind.CommonJS, target: ScriptTarget.ES2020 },
   }).outputText;
   const module = { exports: {} as { default: (props: any) => ReturnType<typeof createElement> } };
@@ -380,10 +381,9 @@ test('the actual remote route remounts session state for a different session or 
     if (specifier === '../remote/deviceKey') return { browserDeviceName: () => 'Test Browser' };
     if (specifier === '../remote/remote.css') return {};
     if (specifier === '../app/router') return {
-      ...require('../src/app/router.ts'),
+      ...require(specifier),
       navigateTo(route: string) { requestedRoute = route; },
     };
-    if (specifier === '../remote/strings') return require('../src/remote/strings.ts');
     return require(specifier);
   };
   new Function('require', 'module', 'exports', transpiled)(substitute, module, module.exports);

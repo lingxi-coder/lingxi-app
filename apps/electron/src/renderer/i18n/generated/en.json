@@ -2888,6 +2888,7 @@
   "desktop_ui_turn_redo": "Redo",
   "desktop_ui_turn_unavailable": "Complete edit history unavailable",
   "desktop_ui_turn_partial": "Only some files were restored. Check these paths before editing further.",
+  "desktop_ui_turn_waiting": "Waiting…",
   "desktop_ui_turn_failed": "Couldn’t restore files safely. Check for later edits or active tasks.",
   "desktop_ui_review_changes": "Review changes ↗",
   "desktop_ui_review": "View changes",

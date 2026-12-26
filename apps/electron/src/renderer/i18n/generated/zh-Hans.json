@@ -2888,6 +2888,7 @@
   "desktop_ui_turn_redo": "重做",
   "desktop_ui_turn_unavailable": "缺少完整的编辑记录，无法撤销",
   "desktop_ui_turn_partial": "仅恢复了部分文件。请检查以下路径，再继续编辑。",
+  "desktop_ui_turn_waiting": "等待确认…",
   "desktop_ui_turn_failed": "无法安全恢复，请检查文件是否已更改或正在使用。",
   "desktop_ui_review_changes": "查看更改 ↗",
   "desktop_ui_review": "查看更改",

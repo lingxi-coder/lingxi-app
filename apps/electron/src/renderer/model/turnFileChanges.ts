@@ -10,7 +10,8 @@ export function collectTurnFileChanges(items: readonly RunItem[], toolIds: reado
     const item = items[i]!;
     if (item.type === 'tool' && wanted.has(item.id) && !current.has(item.id)) current.set(item.id, item);
   }
-  const files = new Map<string, TurnFileChange>();
+  type Accumulator = { -readonly [K in keyof TurnFileChange]: TurnFileChange[K] } & { toolIds: string[] };
+  const files = new Map<string, Accumulator>();
   for (const id of wanted) {
     const item = current.get(id);
     if (item?.status !== 'done') continue;
@@ -21,17 +22,17 @@ export function collectTurnFileChanges(items: readonly RunItem[], toolIds: reado
     const emptyWrite = item.tool === 'Write' && typeof token === 'string' && payload?.['content'] === '';
     const path = diff?.file_path?.trim() || (emptyWrite && typeof payload?.['filePath'] === 'string' ? payload['filePath'] : undefined);
     if (!path || (!emptyWrite && (!diff || (!diff.additions && !diff.removals)))) continue;
-    const previous = files.get(path);
-    // Keep each sequential edit for review, detached from mutable wire payloads.
-    const snapshot = diff ? structuredClone(diff) : undefined;
-    files.set(path, {
-      path,
-      additions: (previous?.additions ?? 0) + (diff?.additions ?? 0),
-      removals: (previous?.removals ?? 0) + (diff?.removals ?? 0),
-      snapshot: typeof token === 'string' && (!previous || previous.snapshot === token) ? token : undefined,
-      toolIds: [...(previous?.toolIds ?? []), item.id],
-      diffs: snapshot ? [...(previous?.diffs ?? []), snapshot] : previous?.diffs ?? [],
-    });
+    let file = files.get(path);
+    if (!file) {
+      file = { path, additions: 0, removals: 0, snapshot: typeof token === 'string' ? token : undefined, toolIds: [], diffs: [] };
+      files.set(path, file);
+    } else if (file.snapshot !== token) file.snapshot = undefined;
+    file.toolIds.push(item.id);
+    if (diff) {
+      file.additions += diff.additions;
+      file.removals += diff.removals;
+      file.diffs.push(structuredClone(diff));
+    }
   }
   return [...files.values()];
 }

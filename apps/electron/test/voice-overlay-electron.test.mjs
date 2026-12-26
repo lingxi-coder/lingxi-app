@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { runSettingsScreenProcess as runFixture } from './fixtures/settings-screen-process.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -16,7 +16,6 @@ const node = (entry, out) => build({ entryPoints: [join(root, entry)], outfile: 
 // The production window, preload and page; only the main window's page is a stand-in.
 test('real Electron voice overlay: top of the screen, above every app, and the conversation ends with it', { timeout: 60_000 }, async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'lingxi-voice-overlay-'));
-  let child;
   try {
     await Promise.all([
       node('test/fixtures/voice-overlay-electron.ts', join(temp, 'main.cjs')),
@@ -35,33 +34,12 @@ test('real Electron voice overlay: top of the screen, above every app, and the c
     catch (error) { t.skip(`Electron is not installed: ${error.message}`); return; }
     const env = { ...process.env, VOICE_OVERLAY_TEST_ROOT: temp };
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(electron, [join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', err = '';
-    child.stderr.on('data', chunk => { err += chunk; });
-    const result = await new Promise((done, reject) => {
-      const timer = setTimeout(() => out.includes('READY') ? reject(new Error(`Timed out: ${err}\n${out}`))
-        : done({ skipped: `Electron did not start: ${err.slice(0, 500)}` }), 50_000);
-      child.stdout.on('data', chunk => {
-        out += chunk;
-        const line = out.split('\n').find(item => item.startsWith('{') && item.endsWith('}'));
-        if (line) { clearTimeout(timer); done(JSON.parse(line)); }
-      });
-      child.once('error', error => { clearTimeout(timer); done({ skipped: error.message }); });
-      child.once('exit', code => {
-        clearTimeout(timer);
-        if (out.includes('READY')) reject(new Error(`Electron exited ${code}: ${err}\n${out}`));
-        else done({ skipped: `Electron exited ${code} before it was ready: ${err.slice(0, 500)}` });
-      });
+    const result = await runFixture(electron, [join(temp, 'main.cjs')], {
+      cwd: root, env, scenario: 'voice-overlay', timeoutMs: 50_000,
     });
-    if (result.skipped) { t.skip(result.skipped); return; }
     assert.equal(result.passed, true, result.error);
     t.diagnostic(JSON.stringify(result));
   } finally {
-    if (child && child.exitCode === null) {
-      const exited = new Promise(done => child.once('exit', done));
-      child.kill('SIGKILL');
-      await exited;
-    }
     await rm(temp, { recursive: true, force: true });
   }
 });

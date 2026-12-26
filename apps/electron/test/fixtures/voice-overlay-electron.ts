@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, screen } from 'electron';
+import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 import { VoiceOverlay } from '../../src/main/voiceOverlay.js';
 import type { VoiceOverlayPhase, VoiceOverlayView } from '../../src/shared/voiceOverlay.js';
 
@@ -20,11 +21,15 @@ const view = (phase: VoiceOverlayPhase, detail: string, more: Partial<VoiceOverl
 
 async function main(): Promise<unknown> {
   await app.whenReady();
-  process.stdout.write('READY\n');
   let released = 0, presented = 0;
   const owners = new Set<BrowserWindow>();
   const overlay = new VoiceOverlay({
-    preload: join(root, 'voiceOverlay.cjs'), load: window => window.loadFile(join(root, 'page.html')),
+    preload: join(root, 'voiceOverlay.cjs'), load: window => {
+      // A headless display can occlude the panel. The owner keeps its normal
+      // visibility rules, which are part of the lifecycle assertions below.
+      window.webContents.setBackgroundThrottling(false);
+      return window.loadFile(join(root, 'page.html'));
+    },
     isOwner: window => owners.has(window), present: () => { presented += 1; }, releaseAudio: () => { released += 1; },
   });
   // The page of a real main window, reduced to the two channels it uses.
@@ -35,6 +40,12 @@ async function main(): Promise<unknown> {
   };
   const owner = await make();
   owners.add(owner);
+  // A hidden renderer may suspend script evaluation. Observe its actual
+  // visibility events from the main process before hiding or showing it.
+  let hidden = false;
+  owner.webContents.on('ipc-message', (_event, channel, state) => {
+    if (channel === 'fixture:visibility') hidden = state;
+  });
   const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
   const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
   const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
@@ -49,6 +60,16 @@ async function main(): Promise<unknown> {
   await update(owner, view('listening', 'Say something, I am listening'));
   await until('overlay shown', () => overlay.visible());
   const window = find()!;
+  // The runner may request reduced motion. Exercise both preferences explicitly.
+  const debug = window.webContents.debugger;
+  debug.attach('1.3');
+  const setMotion = async (value: 'no-preference' | 'reduce') => {
+    await debug.sendCommand('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value }],
+    });
+    await until(value, () => run(window, `matchMedia('(prefers-reduced-motion: ${value})').matches`));
+  };
+  await setMotion('no-preference');
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const bounds = window.getBounds();
   assert.equal(bounds.y, area.y, 'right below the menu bar');
@@ -81,13 +102,20 @@ async function main(): Promise<unknown> {
     await until(phase, () => run(window, `document.getElementById('detail').textContent === ${JSON.stringify(detail)}`));
     for (let tick = 0; tick < 12; tick += 1) { overlay.level(phase === 'listening' ? 0.08 : 0); await delay(60); }
     const first = await painted();
-    await delay(120);
-    assert.notEqual((await painted()).hash, first.hash, `${phase} moves`);
+    await until(`${phase} moves`, async () => (await painted()).hash !== first.hash);
     if (phase !== 'failed') assert.ok(first.b > first.r * 1.15, `${phase} is blue: ${JSON.stringify(first)}`);
     assert.equal(await run(window, `document.getElementById('retry').hidden`), phase !== 'failed');
     assert.equal(await run(window, `document.documentElement.scrollWidth <= innerWidth && document.getElementById('text').getBoundingClientRect().bottom <= document.getElementById('panel').getBoundingClientRect().bottom`), true, 'fits');
     if (shots) writeFileSync(join(shots, `${phase}.png`), (await window.webContents.capturePage()).toPNG());
   }
+
+  await setMotion('reduce');
+  const frames = () => run(window, 'new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))');
+  await frames();
+  const still = await painted();
+  await frames();
+  assert.equal((await painted()).hash, still.hash, 'reduced motion keeps the orb still');
+  debug.detach();
 
   for (const id of ['orb', 'retry', 'settings']) await run(window, `document.getElementById('${id}').click()`);
   await until('actions', async () => (await actions()).length === 3);
@@ -110,9 +138,9 @@ async function main(): Promise<unknown> {
   assert.equal(released, 0, 'a confirmed Stop needs no forced release');
   await delay(900);
   owner.hide();
-  await until('normal visibility rules are back', () => run(owner, 'document.hidden'));
+  await until('normal visibility rules are back', () => hidden);
   owner.show();
-  await until('owner back', async () => !await run(owner, 'document.hidden'));
+  await until('owner back', () => !hidden);
 
   // The same when the conversation ends while its window is minimized.
   await update(owner, view('listening', ''));
@@ -126,9 +154,9 @@ async function main(): Promise<unknown> {
   await delay(1500);
   assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
   owner.hide();
-  await until('hidden after a restore', () => run(owner, 'document.hidden'));
+  await until('hidden after a restore', () => hidden);
   owner.show();
-  await until('owner back again', async () => !await run(owner, 'document.hidden'));
+  await until('owner back again', () => !hidden);
 
   // Without its overlay a conversation ends.
   await update(owner, view('listening', ''));
@@ -156,5 +184,4 @@ async function main(): Promise<unknown> {
   return { passed: true };
 }
 
-main().then(result => process.stdout.write(JSON.stringify(result) + '\n'),
-  error => process.stdout.write(JSON.stringify({ passed: false, error: String(error?.stack ?? error) }) + '\n'));
+void runFixture(app, main);

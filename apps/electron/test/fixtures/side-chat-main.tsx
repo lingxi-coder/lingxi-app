@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../src/shared/voiceOverlay';
 import '../../src/renderer/global.css';
 const projectPath = '/fixture/LingXi';
 const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
@@ -157,6 +158,8 @@ if (new URLSearchParams(location.search).has('offline-flow')) {
   let release: (() => void) | undefined;
   const mic = {
     listens: 0, speaks: 0, releases: 0, agentCancels: 0, flowStreamID: '', delayRetain: false,
+    overlay: null as VoiceOverlayView | null,
+    press: undefined as ((action: VoiceOverlayAction) => void) | undefined,
     retained: undefined as (() => void) | undefined,
     say(text: string, sequence: number, isFinal: boolean) {
       listeners.forEach(listener => listener({ type: 'recognition_state', snapshot: audio,
@@ -174,6 +177,13 @@ if (new URLSearchParams(location.search).has('offline-flow')) {
     },
   };
   (window as any).sideFixture.mic = mic;
+  (window as any).lingxi.voiceOverlay = {
+    update(view: VoiceOverlayView | null) { mic.overlay = view; },
+    onAction(press: (action: VoiceOverlayAction) => void) {
+      mic.press = press;
+      return () => { mic.press = undefined; };
+    },
+  };
   (window as any).lingxi.cancel = async () => { mic.agentCancels++; };
   (window as any).lingxi.audio = {
     request: async () => ({ type: 'snapshot', snapshot: audio }),

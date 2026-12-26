@@ -70,14 +70,15 @@ async function uiOwnerFixture(audio: NativeAudioManager) {
   const bridge = { registerWindow() {}, registerIpc() {}, get: (id: string) => id === sessionId ? runtime : undefined,
     isProjectClosing: () => false, retainBackgroundSession: () => () => {} };
   const handlers = new Map<string, (...args: any[]) => any>();
-  const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
+  const diagnostics = new DiagnosticBuffer();
+  const host = new HostController(settings, bridge as any, diagnostics, {} as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any, undefined, undefined, audio);
   const frame = { url: 'http://127.0.0.1:4242' }, sender = { id: 7, mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
   host.registerWindow(sender as any, frame.url); host.registerIpc();
   const event = { sender, senderFrame: frame };
   const lease = (retain: boolean) => handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, sessionId, leaseId, retain);
   const listen = () => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined, { sessionId, leaseId });
-  return { runtime, lease, listen, host, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
+  return { runtime, lease, listen, host, settings, diagnostics, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 function answerClose(helper: Helper, command: any, overrides: Record<string, unknown> = {}) {
@@ -156,6 +157,28 @@ test('authorized segment goes only to the local helper without acquiring a micro
     await assert.rejects(f.manager.request(job.command));
     assert.ok(f.helper.writes.every(item => !item.request?.operation));
   } finally { await f.close(); }
+});
+
+test('realtime preflight keeps private provider diagnostics out of IPC and the log', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    ui.settings.update({ voice: config, voiceRevision: 0 });
+    Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
+    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
+      ...f.manager.getSnapshot(),
+      realtimeReadiness: { supported: true, ready: false, profileId: 'private-account', reason: 'private-provider-error' },
+    } });
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    await assert.rejects(live(ui.event, 'start'), { message: 'realtime_audio/configuration' });
+    const diagnostics = ui.diagnostics.snapshot().filter(d => d.message.includes('"realtime_audio"'));
+    assert.deepEqual(diagnostics.map(d => JSON.parse(d.message)), [
+      { event: 'realtime_audio', stage: 'preflight' },
+      { event: 'realtime_audio', stage: 'preflight_failed', reason: 'configuration' },
+    ]);
+    assert.equal(f.helper.writes.length, 1);
+  } finally { await ui.close(); await f.close(); }
 });
 
 test('Bot audio IPC rejects unapproved PCM, non-main frames and unbound native starts', async () => {
@@ -1538,4 +1561,42 @@ test('cloud audio diagnostics record only fixed phases and exact provider status
       assert.doesNotMatch(JSON.stringify(rows), /private-canary/);
     } finally { await f.close(); }
   }
+});
+
+test('live IPC binds preflight profile, concrete scope and implicit model through the ready event', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    ui.settings.update({ voice: config, voiceRevision: 0 });
+    const context = { sessionId: ui.sessionId, profileId: 'logical-pool', accountScope: 'explicit-service.pinned' };
+    Object.defineProperty(ui.runtime, 'audioSessionContext', { value: context });
+    Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
+    const capabilities = { supported: true, ready: true, profileId: context.profileId, providerId: 'openai', defaultModelId: 'probed' };
+    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
+      ...f.manager.getSnapshot(), sessionContext: { ...context }, realtimeReadiness: { ...capabilities },
+    } });
+    let receive: ((json: string) => void) | undefined, operationId: string | undefined;
+    let starts = 0, stops = 0;
+    ui.runtime.onRealtimeAudioEvent = callback => { receive = callback; return () => { receive = undefined; }; };
+    ui.runtime.startRealtimeAudio = request => { starts++; operationId = JSON.parse(request).operationId; };
+    ui.runtime.stopRealtimeAudio = () => { stops++; };
+    const start = () => ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!(ui.event, 'start');
+    capabilities.profileId = 'different-pool';
+    await assert.rejects(start(), { message: 'realtime_audio/session' });
+    assert.equal(starts, 0);
+    capabilities.profileId = context.profileId;
+    for (const change of [{ requestedProfileId: 'other' }, { model: 'changed' }, { accountScope: 'explicit-service.other' }]) {
+      await start();
+      assert.ok(receive);
+      receive(JSON.stringify({ type: 'session_ready', operationId, sessionId: ui.sessionId, model: 'probed',
+        profileId: 'account.real', requestedProfileId: context.profileId, accountScope: context.accountScope,
+        inputFormat: { encoding: 'pcm16', sampleRateHz: 24000, channels: 1 }, ...change }));
+      await tick();
+    }
+    assert.equal(starts, 3);
+    assert.equal(stops, 3);
+    assert.equal(f.helper.writes.length, 1, 'the priming snapshot is the only device request');
+    assert.deepEqual(f.manager.getAudioUsageLedger(), []);
+  } finally { await ui.close(); await f.close(); }
 });

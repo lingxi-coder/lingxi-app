@@ -19,7 +19,7 @@ import './BotReplyPlayback.css';
 import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
-import { blockedAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { blockedAudioGuidance, realtimeAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import { BotReplyPlayer, type BotSpeechState, type BotSpeechEnvironment } from '../audio/botReplyPlayer';
 import { defaultBotVoice } from '../../shared/botVoice';
 import type { BotUi } from '../../shared/bots';
@@ -2724,7 +2724,8 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     } catch (error) {
       if (flowStartGeneration.current === generation) {
         if (!realtime && !lease.retained) { flowOwnerSessionId.current = null; flowOwnerMode.current = null; standardFlow.current = null; setFlowMode(false); }
-        setAudioGuidance(audioSetupGuidance('unavailable', error instanceof Error ? error.message : ''));
+        const detail = error instanceof Error ? error.message : '';
+        setAudioGuidance(realtime ? realtimeAudioGuidance(detail) : audioSetupGuidance('unavailable', detail));
       }
     }
   }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow, stopFlowMode]);
@@ -2815,13 +2816,12 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
     };
   }, [audio, botSpeaking, bridge.audioCancel, bridge.audioExecute, bridge.audioFinishListen, bridge.cancelTrackedPrompt, bridge.sendTrackedPrompt, bridge.subscribeTrackedSpeech]);
 
+  const realtimeState = bridge.audioRealtimeState;
+  const realtimeGuidance = useMemo(() => realtimeState?.phase === 'failed' || realtimeState?.phase === 'configurationRequired'
+    ? realtimeAudioGuidance(realtimeState.detail) : null, [realtimeState?.phase, realtimeState?.detail]);
   useEffect(() => {
-    const state = bridge.audioRealtimeState;
-    if (flowMode && flowOwnerMode.current === 'realtime'
-      && (state.phase === 'failed' || state.phase === 'configurationRequired')) {
-      setAudioGuidance(audioSetupGuidance('unavailable', state.detail));
-    }
-  }, [flowMode, bridge.audioRealtimeState?.phase, bridge.audioRealtimeState?.detail]);
+    if (flowMode && flowOwnerMode.current === 'realtime' && realtimeGuidance) setAudioGuidance(realtimeGuidance);
+  }, [flowMode, realtimeGuidance]);
 
   useEffect(() => {
     if (!audio) {
@@ -2834,7 +2834,8 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   // The conversation is shown and controlled above every app, by a window of the host.
   const voiceOverlay = typeof window === 'undefined' ? undefined : window.lingxi?.voiceOverlay;
   const flowView = flowMode ? JSON.stringify(voiceOverlayView({
-    state: flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState,
+    state: flowOwnerMode.current === 'realtime'
+      ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState,
     duplex: flowDuplex.current,
     realtimeTurnBased: flowOwnerMode.current === 'realtime',
     recordedTurn,

@@ -11,6 +11,12 @@ export interface NativeRealtimeAudioState {
 }
 export type NativeRealtimeAudioCommand = 'start' | 'commit' | 'stop' | RecordedTurn;
 
+// Electron serializes invoke errors as strings. Only send a fixed category to
+// the renderer, regardless of whether the failure was preflight or a wire event.
+export type RealtimeFailure = 'account' | 'configuration' | 'connection' | 'session' | 'timeout'
+  | 'provider' | 'busy' | 'permission_denied' | 'device';
+export const realtimeFailureDetail = (reason: RealtimeFailure) => `realtime_audio/${reason}`;
+
 // A one-shot turn is only allowed on the current account's existing Agent connection.
 export interface RecordedTurn {
   chatVoice?: boolean;

@@ -8,6 +8,7 @@ import type { AudioErrorDto, AudioOperationDto } from '@lingxi/bridge-client';
 
 import {
   defaultNativeAudioSnapshot,
+  type NativeAudioCommand,
   type NativeAudioModelSnapshot,
   type NativeAudioSnapshot,
   type NativeAudioVoiceOption,
@@ -277,6 +278,12 @@ export function voiceTrialError(error: string | null) {
   }
 }
 
+// Only an unsaved route belongs exclusively to Settings. A saved route also
+// refreshes the snapshot used by the conversation button.
+export function voiceSnapshotCommand(draft: AudioConfigurationV4 | undefined, settingsProbeId: string): NativeAudioCommand {
+  return draft ? { type: 'get_snapshot', configuration: draft, settingsProbeId } : { type: 'get_snapshot' };
+}
+
 // Committed preferences refresh through useBridge on every voice revision.
 // Page/account changes, refocus, unapplied drafts and explicit discards need a separate read.
 export function watchVoiceSnapshot(
@@ -398,17 +405,17 @@ export function Voice({ bridge }: PageContentProps) {
     return () => clearTimeout(timer);
   }, [rateInput, draft.rate]);
   const authority = JSON.stringify([
-    bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.profileId,
-    snapshotFromBridge.sessionContext?.accountScope, directory?.storeScope, directory?.configRevision,
+    bridge.activeSession?.sessionId, bridge.connected, directory?.storeScope, directory?.configRevision,
     bridge.bootstrap?.credentialBrokerAvailable,
     directory?.health.map(row => [row.accountId, row.identityGeneration, row.healthRevision, row.status, row.reason]),
   ]);
   const lastAuthority = useRef<string | null>(null);
-  const previewConfiguration = dirty ? draft : saved;
-  const previewKey = JSON.stringify([authority, previewConfiguration]);
+  const previewKey = dirty ? JSON.stringify([authority, snapshotFromBridge.sessionContext, draft]) : authority;
   const [draftProbe, setDraftProbe] = useState<{ key: string; snapshot: NativeAudioSnapshot }>();
   const confirmed = dirty && draftProbe?.key === previewKey ? draftProbe.snapshot : undefined;
-  const cloudSnapshot = confirmed ?? snapshot;
+  const cloudSnapshot = confirmed ?? snapshotFromBridge;
+  const realtime = (dirty ? confirmed : snapshotFromBridge)?.realtimeReadiness;
+  const realtimeReady = realtime?.supported && realtime.ready;
   const menu = (kind: AudioProviderKind | 'conversation') =>
     voiceModelMenu(kind, draft, saved, cloudSnapshot, id => voiceProfile(id, accounts).binding, !!confirmed);
   const menus = { recognition: menu('recognition'), speech: menu('speech'), conversation: menu('conversation') };
@@ -417,14 +424,17 @@ export function Voice({ bridge }: PageContentProps) {
     if (typeof bridge.audioRequest !== 'function') return;
     return watchVoiceSnapshot(window, { dirty, showSaveBar, adjustingRate, saving, authorityChanged: lastAuthority.current !== authority }, async settingsProbeId => {
       lastAuthority.current = authority;
-      const response = await bridge.audioRequest({ type: 'get_snapshot', configuration: previewConfiguration, settingsProbeId });
+      const response = await bridge.audioRequest(voiceSnapshotCommand(dirty ? draft : undefined, settingsProbeId));
       if (response.type === 'error') throw new Error('Voice settings preview failed');
       return response.snapshot;
     }, value => {
+      // Clean responses arrive via snapshotFromBridge, after its session and
+      // revision guards. Never replay a stale return value over that snapshot.
+      if (!dirty) return;
       setSnapshot(value);
-      if (dirty) setDraftProbe({ key: previewKey, snapshot: value });
+      setDraftProbe({ key: previewKey, snapshot: value });
     }, () => { setDraftProbe(undefined); setOperationError('unavailable'); }, settingsProbeId => {
-      void bridge.audioRequest({ type: 'cancel_settings_probe', settingsProbeId }).catch(() => {});
+      if (dirty) void bridge.audioRequest({ type: 'cancel_settings_probe', settingsProbeId }).catch(() => {});
     });
   }, [bridge.audioRequest, authority, previewKey, dirty, showSaveBar, adjustingRate, saving, revision]);
 
@@ -725,7 +735,7 @@ export function Voice({ bridge }: PageContentProps) {
         {displayDraft.recognition.source === 'provider' && cloudFields('recognition', displayDraft.recognition.cloud)}
         <div className="voice-trial">
           <span id={inputNoticeId}>{tr(cloudInput ? 'audio_cloud_input_notice' : offlineInput ? 'audio_test_local' : 'audio_system_notice')}</span>
-          <button type="button" aria-describedby={inputNoticeId} disabled={trial === 'speak' || dirty || saving} onClick={tryInput}>
+          <button type="button" aria-describedby={inputNoticeId} disabled={trial ? trial !== 'listen' : dirty || saving} onClick={tryInput}>
             <Icon name={trial === 'listen' ? 'stop' : 'mic'} size={15} />
             {trial === 'listen' ? tr('common_cancel') : cloudInput ? tr('audio_try_cloud') : tr('audio_try_input')}
           </button>
@@ -794,7 +804,7 @@ export function Voice({ bridge }: PageContentProps) {
         <div className="voice-trial">
           {cloudSpeech && <span id={outputNoticeId}>{tr('audio_cloud_output_notice')}</span>}
           <button type="button" aria-describedby={cloudSpeech ? outputNoticeId : undefined}
-            disabled={trial === 'listen' || menus.speech.needsSelection} onClick={trial === 'speak' ? stopTrial : previewVoice}>
+            disabled={trial ? trial !== 'speak' : menus.speech.needsSelection} onClick={trial === 'speak' ? stopTrial : previewVoice}>
             <Icon name={trial === 'speak' ? 'stop' : 'play'} size={15} />
             {trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}
           </button>
@@ -805,10 +815,10 @@ export function Voice({ bridge }: PageContentProps) {
         {audioConfigurationError || voiceTrialError(operationError)}
       </div>}
       <VoiceSection icon="chat" title={tr("audio_conversation_section")}>
-        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
+        <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (realtimeReady ? tr('settings_status_available') : realtime?.reason ?? tr(dirty && !confirmed ? 'desktop_voice_check_capability' : 'desktop_voice_realtime_host_unavailable')) : tr('audio_agent_explanation')} align="center">
           <VoicePicker aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))}>
             <option value="agent">{tr("audio_agent_conversation")}</option>
-            <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
+            <option value="realtime">{tr("audio_realtime_conversation")}{realtimeReady ? '' : tr("desktop_voice_realtime_suffix")}</option>
           </VoicePicker>
         </Row>
         {displayDraft.conversation.mode === 'agent' && (

@@ -16,13 +16,14 @@ import {
   voicePreviewRequest,
   voiceSelectionFromValue,
   voiceSelectionOptionValue,
+  voiceSnapshotCommand,
   voiceTrialError,
   voiceTrialFailureCode,
   watchVoiceSnapshot,
 } from '../src/renderer/components/settings/pages/Voice';
 import { recommendedVoiceModels, voiceModelMenu } from '../src/renderer/components/settings/pages/voiceModelRecommendations';
 import { audioConfigurationDefaults, type AudioConfigurationV4 } from '../src/shared/generatedAudioConfiguration';
-import { defaultNativeAudioSnapshot, type NativeAudioSnapshot } from '../src/shared/nativeAudio';
+import { defaultNativeAudioSnapshot, validateNativeAudioCommand, type NativeAudioSnapshot } from '../src/shared/nativeAudio';
 import { tr } from '../src/renderer/i18n/locale';
 import { installTestLocale } from './test-locale';
 
@@ -70,6 +71,29 @@ function deferred<T>() {
 }
 
 const idle = { dirty: false, showSaveBar: false, saving: false, adjustingRate: false, authorityChanged: false };
+
+test('saved voice settings refresh Flow routing while unsaved edits use private cancellable probes', () => {
+  const draft = prefs();
+  draft.conversation.mode = 'realtime';
+  const savedRequest = voiceSnapshotCommand(undefined, 'saved');
+  assert.deepEqual(validateNativeAudioCommand(savedRequest), { type: 'get_snapshot' });
+  const preview = voiceSnapshotCommand(draft, 'draft');
+  assert.deepEqual(validateNativeAudioCommand(preview), {
+    type: 'get_snapshot', configuration: draft, settingsProbeId: 'draft',
+  });
+});
+
+test('the realtime picker requires both support and readiness like the Flow button', () => {
+  const voice = prefs();
+  voice.conversation.mode = 'realtime';
+  const status = codexSnapshot();
+  const suffix = tr('desktop_voice_realtime_suffix');
+  assert.ok(!renderVoicePage(voice, status).includes(suffix));
+  status.realtimeReadiness!.supported = false;
+  assert.ok(renderVoicePage(voice, status).includes(suffix));
+  status.realtimeReadiness = { supported: true, ready: false };
+  assert.ok(renderVoicePage(voice, status).includes(suffix));
+});
 
 test('rate gestures suspend draft probes through autosave and leave committed refresh to the bridge', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

@@ -261,6 +261,9 @@ export class LocalAppAgentExecutor {
     const progress = async (phase: Parameters<LocalAppAgentExecution['emit']>[0]['phase']) => {
       const now = Date.now();
       if (phase === lastProgress && now - lastProgressAt < 250) return;
+      // Only text notifications can skip the full check when suppressed.
+      // Tools and interactive events are checked even without a phase change.
+      if (phase === 'thinking') await execution.assertAuthorized();
       lastProgress = phase; lastProgressAt = now;
       await execution.emit({ phase });
     };
@@ -281,7 +284,8 @@ export class LocalAppAgentExecutor {
     if (execution.chat || input.tools.length || input.skills.length) await execution.requireCleanupConfirmation();
     await execution.assertAuthorized();
     await this.exchange(start, cwd, signal, async (event, send, childSignal) => {
-      await execution.assertAuthorized();
+      signal.throwIfAborted();
+      if (event.type !== 'text') await execution.assertAuthorized();
       if (event.type === 'started') await progress('starting');
       else if (event.type === 'text') {
         if (typeof event.delta !== 'string') throw protocolError();
@@ -291,6 +295,7 @@ export class LocalAppAgentExecutor {
       } else if (event.type === 'usage') {
         if (!record(event.usage)) throw protocolError();
         const usage = publicUsage(event.usage);
+        lastProgress = 'thinking'; lastProgressAt = Date.now();
         await execution.emit({ phase: 'thinking', usage });
       }
       else if (event.type === 'progress') {
@@ -298,6 +303,7 @@ export class LocalAppAgentExecutor {
         if (!phases.includes(event.phase as typeof phases[number])) throw protocolError();
         const completedModelTurns = event.completedModelTurns;
         if (completedModelTurns !== undefined && (typeof completedModelTurns !== 'number' || !Number.isSafeInteger(completedModelTurns) || completedModelTurns < 0)) throw protocolError();
+        lastProgress = event.phase as typeof phases[number]; lastProgressAt = Date.now();
         await execution.emit({ phase: event.phase as typeof phases[number], ...(completedModelTurns === undefined ? {} : { completedModelTurns }) });
       } else if (event.type === 'permission') {
         if (!Number.isSafeInteger(event.requestId) || !bounded(event.toolName)) throw protocolError();
@@ -343,12 +349,13 @@ export class LocalAppAgentExecutor {
         return true;
       } else throw protocolError();
       return false;
-    });
+    }, () => execution.assertAuthorized());
     if (!result) throw protocolError();
     return result;
   }
 
-  private exchange(first: unknown, cwd: string, signal: AbortSignal, onEvent: (event: WireEvent, send: (message: unknown) => void, childSignal: AbortSignal) => Promise<boolean>): Promise<void> {
+  private exchange(first: unknown, cwd: string, signal: AbortSignal, onEvent: (event: WireEvent, send: (message: unknown) => void, childSignal: AbortSignal) => Promise<boolean>,
+    revalidate?: () => Promise<void>): Promise<void> {
     signal.throwIfAborted();
     const task = record(first) && first.type === 'start' ? first : undefined;
     const taskInput = record(task?.input) ? task.input : undefined;
@@ -369,6 +376,7 @@ export class LocalAppAgentExecutor {
       let killTimer: ReturnType<typeof setTimeout> | undefined;
       let shutdownTimer: ReturnType<typeof setTimeout> | undefined;
       let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      let reviewTimer: ReturnType<typeof setInterval> | undefined;
       const childController = new AbortController();
       const kill = (which: NodeJS.Signals) => {
         if (!child.pid || ended) return;
@@ -380,6 +388,7 @@ export class LocalAppAgentExecutor {
         if (killTimer) clearTimeout(killTimer);
         if (shutdownTimer) clearTimeout(shutdownTimer);
         if (cancelTimer) clearTimeout(cancelTimer);
+        clearInterval(reviewTimer);
         childController.abort();
         if (task && child.pid && (cleanupUnconfirmed || (needsRuntimeCleanup && (!cleanupAcknowledged || invalidTransport)))) {
           error = new LocalAppAgentError('tool_cleanup_incomplete', executionErrorMessage('tool_cleanup_incomplete'));
@@ -411,6 +420,23 @@ export class LocalAppAgentExecutor {
         send({ type: 'cancel' });
         fail(new LocalAppAgentError('cancelled', 'The Agent task was cancelled.'), record(first) && first.type === 'start');
       };
+      // Direct revocation interrupts via signal. Also check for out-of-band
+      // changes during quiet periods or while a native question is open.
+      if (revalidate) {
+        let checking = false;
+        reviewTimer = setInterval(async () => {
+          if (checking || ended || terminalSeen || failed || settled) return;
+          checking = true;
+          try { await revalidate(); }
+          catch (error) {
+            if (!ended && !failed && !settled) {
+              send({ type: 'cancel' });
+              fail(error, true);
+            }
+          } finally { checking = false; }
+        }, 1000);
+        reviewTimer.unref();
+      }
       child.stdin.on('error', () => { if (!completed && !settled) fail(new LocalAppAgentError('executor_closed', 'The Agent host closed before accepting the request.')); });
       child.on('error', () => fail(new LocalAppAgentError('executor_unavailable', 'The Agent host could not start.')));
       // Never forward private subprocess diagnostics into an untrusted app or its ledger.

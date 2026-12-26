@@ -140,6 +140,24 @@ export function isLatestProjectCatalogRequest(
   return generations.get(projectPath) === generation;
 }
 
+// Only speculative sidebar reads share work. Explicit navigation, refresh
+// and post-mutation reads still advance the bridge's request generation.
+export function sidebarCatalogLoader(list: (projectPath: string, scope: 'current') => Promise<unknown>) {
+  const pending = new Map<string, Promise<unknown>>();
+  return (revision: number | undefined, catalogs: BootstrapState['projectCatalogs'] | undefined,
+    paths: Iterable<string>) => {
+    for (const path of new Set(paths)) {
+      if (catalogs?.[path]) continue;
+      const key = JSON.stringify([revision, 'current', path]);
+      if (pending.has(key)) continue;
+      const request = list(path, 'current');
+      pending.set(key, request);
+      const release = () => { if (pending.get(key) === request) pending.delete(key); };
+      void request.then(release, release);
+    }
+  };
+}
+
 export async function recoverLatestNavigationFailure<T>(
   operationId: number,
   isCurrent: (operationId: number) => boolean,

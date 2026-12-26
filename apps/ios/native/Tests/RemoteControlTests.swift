@@ -571,6 +571,59 @@ final class RemoteControlTests: XCTestCase {
     }
 
     @MainActor
+    func testRemotePagesPreserveLiveTailAndMergeSplitToolAgainstFullRestore() throws {
+        let remote = RemoteConversationSource(hostID: host, sessionID: session, uid: "A")
+        let permission = PermissionRequest(requestId: 42,
+            kind: .toolUseConfirm(toolName: "Read", toolInputJson: "{}", defaultAllow: false),
+            worker: nil, owner: nil, suppressAlwaysAllowRule: true, autoModePrompt: nil)
+        func update(first: UInt64, base: [MessageDto]? = nil, older: [MessageDto] = [],
+                    records: [RemoteSeqRecordFfi] = [], running: Bool = true) -> RemoteSessionUpdateFfi {
+            RemoteSessionUpdateFfi(
+                sessionId: session, sessionMode: .code, phase: .live, error: nil, replace: base != nil,
+                messages: base ?? [], olderMessages: older, firstMessageIndex: first, records: records,
+                pending: RemotePendingFfi(permissions: running ? [permission] : [], questions: [], computerAccess: []),
+                turn: RemoteTurnFfi(running: running, turnId: running ? 10 : nil), controls: nil, outgoing: [],
+                hasOlder: first > 0, loadingOlder: false, answeredElsewhere: false)
+        }
+        let same = MessageDto(transcriptUuid: nil, role: "user", blocks: [.text(text: "same".clientTextDto)])
+        let ask = MessageDto(transcriptUuid: UUID().uuidString, role: "assistant", blocks: [
+            .toolUse(id: "tool", tool: "Read", inputJson: "{}", header: currentToolHeader())
+        ])
+        let result = MessageDto(transcriptUuid: UUID().uuidString, role: "user", blocks: [
+            .toolResult(id: "tool", tool: "Read", resultJson: "{}", isError: false, display: currentToolDisplay())
+        ])
+        let answer = MessageDto(transcriptUuid: nil, role: "assistant", blocks: [.text(text: "done".clientTextDto)])
+        let base = [result, answer, same]
+        remote.receive(update(first: 3, base: base, records: [
+            .init(seq: 1, record: .prompt(turnId: 10, text: "prompt", images: [], origin: .desktop, deviceName: nil)),
+            .init(seq: 2, record: .event(event: .turnStarted(turnId: 10), truncated: false)),
+            .init(seq: 3, record: .event(event: .textDelta(text: "live".clientTextDto), truncated: false))
+        ]))
+        let anchor = try XCTUnwrap(remote.model.messages.first?.id)
+        let live = try XCTUnwrap(remote.model.messages.last?.id)
+        remote.receive(update(first: 2, older: [ask], records: [
+            .init(seq: 3, record: .event(event: .textDelta(text: "duplicate".clientTextDto), truncated: false)),
+            .init(seq: 4, record: .event(event: .textDelta(text: " tail".clientTextDto), truncated: false))
+        ]))
+        remote.receive(update(first: 0, older: [same, same]))
+        XCTAssertEqual(remote.model.messages.map(\.text), ["same", "same", "done", "same", "prompt", "live tail"])
+        XCTAssertEqual(remote.model.messages[2].id, anchor)
+        XCTAssertEqual(remote.model.messages.last?.id, live)
+        XCTAssertEqual(Set(remote.model.messages.map(\.id)).count, remote.model.messages.count)
+        XCTAssertEqual(remote.model.pendingPermissions.count, 1)
+        XCTAssertTrue(remote.model.streaming)
+        let full = EngineConversationSource(config: EngineConfig(apiBase: "", model: "",
+            appSandboxRoot: "", projectCwd: nil, sessionMode: .code, visionDelegationEnabled: false), remoteProjection: true)
+        full.replaceRemoteTranscript([same, same, ask] + base, sessionID: session)
+        XCTAssertEqual(Array(remote.model.items.prefix(full.model.items.count)), full.model.items)
+        XCTAssertEqual(remote.model.transcriptUUIDToolIDs, full.model.transcriptUUIDToolIDs)
+        remote.receive(update(first: 0, base: [same], running: false))
+        XCTAssertEqual(remote.model.messages.map(\.text), ["same"])
+        XCTAssertTrue(remote.model.pendingPermissions.isEmpty)
+        XCTAssertFalse(remote.model.streaming)
+    }
+
+    @MainActor
     func testRemoteWaitsForModeAndReplaysSnapshotAndEventsInOrder() async {
         let remote = RemoteConversationSource(hostID: host, sessionID: session, uid: "A")
         func update(mode: SessionModeDto? = nil, replace: Bool = false, records: [RemoteSeqRecordFfi] = [],

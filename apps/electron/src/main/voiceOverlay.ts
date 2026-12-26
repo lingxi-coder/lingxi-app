@@ -19,7 +19,6 @@ export interface VoiceOverlayOptions {
   load(window: BrowserWindow): Promise<void>;
   /** Only the app's main windows may open the overlay. */
   isOwner(window: BrowserWindow): boolean;
-  present(window: BrowserWindow): void;
   /** Stops all native audio at once, whatever the renderer does. */
   releaseAudio(): void;
 }
@@ -102,7 +101,6 @@ export class VoiceOverlay {
   private act(action: VoiceOverlayAction): void {
     const owner = this.owner;
     if (!owner || owner.isDestroyed()) return;
-    if (action === 'settings') this.options.present(owner);
     if (action === 'close') {
       clearTimeout(this.stopTimer);
       this.stopTimer = setTimeout(() => this.options.releaseAudio(), STOP_CONFIRM_MS);

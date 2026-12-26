@@ -5,7 +5,7 @@ import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rm, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderSignInProgress } from '../shared/providerAccounts.js';
+import type { IdentityRead, ProviderAccountCommand, ProviderAccountMetadata, ProviderAccountSnapshot, ProviderDisplayIdentity, ProviderSignInProgress } from '../shared/providerAccounts.js';
 import { builtinAccountGroup, canDisplayProviderIdentity, logicalProviderId, type ProviderAccountRouting } from '../shared/providerAccounts.js';
 import type { ProviderCredentialBroker } from './credential-broker.js';
 import { CODEX_PROVIDER_ID, type CodexOAuthSession, parseCodexSession } from './codex-auth.js';
@@ -416,8 +416,10 @@ export class DesktopProviderAccounts {
     return this.readDirectory();
   }
 
-  private async readDirectory(committed?: ProviderAccountSnapshot): Promise<ProviderAccountSnapshot> {
+  private async readDirectory(beforeCredentials?: CredentialSelection, signal?: AbortSignal, committed?: ProviderAccountSnapshot): Promise<ProviderAccountSnapshot> {
     let snapshot = committed ?? await this.options.registry({ action: 'list', expectedRevision: 0 });
+    signal?.throwIfAborted();
+    let selection = beforeCredentials?.(snapshot);
     // There are no credential references to check or reconcile in this
     // revision. The registry has already projected the empty directory.
     if (snapshot.accounts.length === 0) {
@@ -524,7 +526,7 @@ export class DesktopProviderAccounts {
     if (request.action === 'reorder') {
       // The registry checks expectedRevision atomically. Only project credential
       // presence once, against the returned directory, after committing.
-      return this.readDirectory(await this.options.registry(request));
+      return this.readDirectory(undefined, undefined, await this.options.registry(request));
     }
     const before = await this.snapshot();
     if (request.action === 'list') return before;

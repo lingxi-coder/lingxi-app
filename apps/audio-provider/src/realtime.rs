@@ -20,6 +20,30 @@ use std::{
 use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
+// Emit only a fixed, public reason. A bare 429 or a transient rate limit
+// is not evidence that the selected account has run out of credits.
+const QUOTA_MESSAGE: &str = "Cloud audio quota exhausted";
+
+fn quota_error(code: Option<&str>, detail: &str) -> bool {
+    if let Some(code) = code.filter(|value| !value.is_empty()) {
+        return matches!(
+            code,
+            "insufficient_quota" | "quota_exhausted" | "billing_hard_limit_reached"
+        );
+    }
+    let normalized = detail.to_ascii_lowercase();
+    normalized.contains("insufficient_quota")
+        || normalized.contains("quota_exhausted")
+        || normalized.contains("exceeded your current quota")
+        || normalized.contains("cloud audio quota exhausted")
+        || normalized.contains("billing_hard_limit_reached")
+}
+
+fn isolated_quota(event: &RealtimeEvent) -> bool {
+    matches!(event, RealtimeEvent::ProviderError { code, message }
+        if quota_error(code.as_deref(), message))
+}
+
 pub(crate) const INPUT_CAPACITY: usize = 32;
 const EVENT_CAPACITY: usize = 32;
 const MAX_PCM_CHUNK_BYTES: usize = 256 * 1024;
@@ -821,7 +845,7 @@ impl NativeRealtimeSession {
                     control: provider_control,
                     events: provider_events,
                     inputs: input_rx,
-                    output: events_tx,
+                    output: events_tx.clone(),
                     limits: RealtimeAgentLimits {
                         completion_boundary,
                         ..Default::default()
@@ -835,7 +859,7 @@ impl NativeRealtimeSession {
                     control: provider_control,
                     events: provider_events,
                     inputs: input_rx,
-                    output: events_tx,
+                    output: events_tx.clone(),
                     cancel: task_cancel.clone(),
                 };
                 // The owner guard captured by runner lives until this session ends.
@@ -1189,7 +1213,7 @@ async fn forward_realtime_events(
         _ = output.closed() => { agent_cancel.cancel(); return; },
         result = agent => result,
     };
-    if !matches!(result, Ok(Ok(_))) {
+    if !quota_reported && !matches!(result, Ok(Ok(_))) {
         let (kind, message) = match &result {
             Ok(Err(error)) => *error,
             _ => (

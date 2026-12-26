@@ -1556,12 +1556,12 @@ fn session_update(marker: &mut SentMarker, state: &SessionState) -> RemoteSessio
             || state.records.get(marker.records_len - 1).map(|r| r.seq) == marker.last_seq);
     if marker.replace || !(same_base || older_page) || !records_extend {
         update.replace = true;
-        update.messages = state.messages.clone();
+        update.messages = state.messages.iter().cloned().collect();
         update.records = state.records.iter().map(seq_record_to_ffi).collect();
     } else {
         if older_page {
             let by = state.messages.len() - marker.messages_len;
-            update.older_messages = state.messages[..by].to_vec();
+            update.older_messages = state.messages.range(..by).cloned().collect();
         }
         update.records = state.records[marker.records_len..]
             .iter()

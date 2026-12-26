@@ -1137,6 +1137,7 @@
   "desktop_history_changed": "Chat history changed",
   "desktop_history_reopen": "Reopen chat",
   "desktop_history_retry": "Retry loading",
+  "desktop_history_too_large": "Some earlier messages are too large to load.",
   "desktop_history_failed": "Could not load earlier messages",
   "desktop_project_trust_title": "Trust this folder?",
   "desktop_project_trust_confirm": "Trust folder",

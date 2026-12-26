@@ -4,6 +4,7 @@ import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } 
 import { PermissionMenuChoice } from '../../../../../packages/chat-ui/PermissionMenuChoice';
 import { CommandResultPanel } from './CommandResultPanel';
 import './CommandResultPanel.css';
+import { sidebarCatalogLoader } from '../bridge/bridgeRuntimeState';
 import { providerAccountUnavailableReasons } from '../bridge/credentialRecovery';
 import { reasoningSelectionLabel } from '../model/reasoningLabel';
 import { tr } from '../i18n/locale';
@@ -21,7 +22,11 @@ import './BotReplyPlayback.css';
 import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
-import { blockedAudioGuidance, realtimeAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
+import { voiceSelection } from '../audio/voiceAccounts';
+import { composerVoice, type ComposerGuidance, type FlowOperation } from '../audio/composerVoice';
+import { DictationRun } from '../audio/dictationRun';
+import { botVoiceProblemLabel, type BotVoiceProblem } from '../audio/botVoiceStatus';
+import { blockedAudioGuidance, realtimeAudioGuidance, quotaGuidance, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance } from '../audio/audioFeatureGate';
 import { BotReplyPlayer, type BotSpeechState, type BotSpeechEnvironment } from '../audio/botReplyPlayer';
 import { defaultBotVoice, resolveBotVoice } from '../../shared/botVoice';
 import type { BotUi } from '../../shared/bots';
@@ -822,25 +827,14 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     }
   }, [selectedProject]);
 
+  const loadMissingCatalogs = useMemo(() => sidebarCatalogLoader(bridge.listProjectSessions), [bridge.listProjectSessions]);
   useEffect(() => {
-    const catalogsToLoad = sidebarOrganization === 'list' || normalizedSearch ? projects : expandedProjects;
-    for (const projectPath of catalogsToLoad) {
-      if (!bridge.bootstrap?.projectCatalogs?.[projectPath]) void bridge.listProjectSessions(projectPath).catch(() => undefined);
-    }
-  }, [bridge.bootstrap?.projectCatalogs, bridge.listProjectSessions, expandedProjects, normalizedSearch, projects, sidebarOrganization]);
-
-  useEffect(() => {
-    for (const path of new Set([...generalPaths, ...ownedPaths])) {
-      if (!bridge.bootstrap?.projectCatalogs?.[path]) void bridge.listProjectSessions(path).catch(() => undefined);
-    }
-  }, [generalPaths, ownedPaths, bridge.bootstrap?.projectCatalogs, bridge.listProjectSessions]);
-
-  useEffect(() => {
-    const pinnedProjects = new Set(allPinnedSessions.map((session) => session.projectPath));
-    for (const projectPath of pinnedProjects) {
-      if (!bridge.bootstrap?.projectCatalogs?.[projectPath]) void bridge.listProjectSessions(projectPath).catch(() => undefined);
-    }
-  }, [bridge.bootstrap?.projectCatalogs, bridge.listProjectSessions, allPinnedSessions]);
+    const visible = sidebarOrganization === 'list' || normalizedSearch ? projects : expandedProjects;
+    loadMissingCatalogs(bridge.bootstrap?.revision, bridge.bootstrap?.projectCatalogs, [
+      ...visible, ...generalPaths, ...ownedPaths, ...allPinnedSessions.map(session => session.projectPath),
+    ]);
+  }, [bridge.bootstrap?.revision, bridge.bootstrap?.projectCatalogs, loadMissingCatalogs, expandedProjects,
+    normalizedSearch, projects, sidebarOrganization, generalPaths, ownedPaths, allPinnedSessions]);
 
   const pinnedKeys = useMemo(
     () => new Set(pinnedSessions.map((session) => `${session.projectPath}\0${session.sessionId}`)),
@@ -1919,10 +1913,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const [sendFailure, setSendFailure] = useState<{ sessionId: string | null; message: string } | null>(null);
   const [imageDragActive, setImageDragActive] = useState(false);
   const [voiceState, setVoiceState] = useState<'idle' | 'listening' | 'unsupported' | 'denied'>('idle');
-  const [audioGuidance, setAudioGuidance] = useState<(AudioSetupGuidance & {
-    dictation?: { key: string; accountName?: string };
-    gateKey?: string;
-  }) | null>(null);
+  const [audioGuidance, setAudioGuidance] = useState<ComposerGuidance | null>(null);
   const [flowMode, setFlowMode] = useState(false);
   const [flowState, setFlowState] = useState<VoiceFlowState>(DEFAULT_VOICE_FLOW_STATE);
   const [slashResultIndex, setSlashResultIndex] = useState(0);
@@ -1944,11 +1935,12 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const flowOwnerSessionId = useRef<string | null>(null);
   const flowOwnerMode = useRef<'realtime' | 'standard' | null>(null);
   const flowDuplex = useRef(false);
+  const realtimeSelection = useRef<string>();
   const closingAudio = useRef(false);
   const standardFlow = useRef<{
     owner: { sessionId: string; leaseId: string };
     revision: number;
-    operation: { kind: 'recognition' | 'speech'; selectionKey: string };
+    operation: FlowOperation;
     retained: boolean;
     release(): Promise<void>;
   } | null>(null);
@@ -1987,7 +1979,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const botAudio = audio?.botVoice;
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const audioSnapshot = bridge.audioSnapshot ?? defaultNativeAudioSnapshot();
-  const dictation = dictationGate(voicePrefs, audioSnapshot, bridge.bootstrap?.providerAccountSnapshot);
+  const voice = composerVoice(voicePrefs, audioSnapshot, bridge.bootstrap?.providerAccountSnapshot, activeSessionId);
+  const { dictation, conversation: conversationAudioGate, selectionKeys, inputBlock, flowBlock } = voice;
   const { checked: gateSnapshot, gate: inputAudioGate } = dictation;
   const dictationKey = JSON.stringify([activeSessionId, bridge.bootstrap?.settings.voiceRevision, dictation.selectionKey]);
   const canDictate = canStartAudio(inputAudioGate);
@@ -1995,51 +1988,30 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const recordingTarget = recordingDestination(bridge.audioSnapshot, voicePrefs, activeSessionId, bridge.bootstrap?.settings.voiceRevision ?? 0);
   const [recordedTurn, setRecordedTurn] = useState(false);
   const recordingReview = useMemo<RecordingReview>(() => ({}), [activeSessionId, bridge.bootstrap?.providerAccountSnapshot?.storeScope]);
-  const conversationAudioGate = audioConversationGate(voicePrefs, gateSnapshot);
-  const directory = bridge.bootstrap?.providerAccountSnapshot;
-  const speech = voiceSelection(voicePrefs.speech, gateSnapshot, directory);
-  const realtime = voiceSelection(voicePrefs.conversation, gateSnapshot, directory);
-  const selectionKeys = { recognition: dictation.selectionKey, speech: speech.key, realtime: realtime.key };
-  const quotaOperation = audioGuidance?.quotaOperation;
-  const quotaSelection = quotaOperation === 'realtime' ? realtime : speech;
   const quotaName = audioGuidance?.dictation ? audioGuidance.dictation.accountName
-    : quotaOperation === 'recognition' ? dictation.accountName()
-    : quotaOperation && voiceAccountName(directory, quotaSelection.profile, gateSnapshot.quotaScopes?.[quotaOperation] ?? quotaSelection.scope);
+    : audioGuidance?.quotaOperation && voice.accountName(audioGuidance.quotaOperation);
   const flowPreferences = {
     configuration: voicePrefs, revision: bridge.bootstrap?.settings.voiceRevision ?? 0,
-    selectionKeys, blocked: conversationAudioGate.quotaOperation,
+    selectionKeys, matches: voice.matches, blocked: conversationAudioGate.quotaOperation,
     providerSpeech: !!bridge.audioSnapshot && resolveNativeAudioRoute(voicePrefs, bridge.audioSnapshot, 'speech').effective?.source === 'provider',
   };
   const voicePrefsRef = useRef(flowPreferences);
   voicePrefsRef.current = flowPreferences;
-  // A blocked click and a newly observed block belong to the same account
-  // and operation. Keep runtime failures separate from preview recovery.
-  const gateKey = (operation: AudioSetupGuidance['quotaOperation']) => operation && JSON.stringify([
-    activeSessionId, operation, selectionKeys[operation], gateSnapshot.quotaScopes?.[operation],
-  ]);
-  const inputBlock = gateKey(inputAudioGate.quotaOperation);
-  const flowBlock = gateKey(conversationAudioGate.quotaOperation);
   const showBlockedAudio = (gate: typeof inputAudioGate) => {
-    const guide = blockedAudioGuidance(gate, () => bridge.audioRequest({ type: 'get_snapshot' }));
-    setAudioGuidance(guide && { ...guide, gateKey: gateKey(guide.quotaOperation) });
+    setAudioGuidance(voice.fromGate(blockedAudioGuidance(gate, () => bridge.audioRequest({ type: 'get_snapshot' }))));
   };
   useLayoutEffect(() => {
-    setAudioGuidance(current => {
-      if (current?.gateKey) return current.gateKey === inputBlock || current.gateKey === flowBlock ? current : null;
-      return current?.dictation?.key === dictationKey ? current : null;
-    });
-  }, [dictationKey, speech.key, realtime.key]);
-  useLayoutEffect(() => {
-    setAudioGuidance(current => current?.gateKey && current.gateKey !== inputBlock && current.gateKey !== flowBlock ? null : current);
-  }, [inputBlock, flowBlock]);
+    setAudioGuidance(current => current?.gateKey || current?.dictation?.key === dictationKey ? current : null);
+  }, [dictationKey, selectionKeys.speech, selectionKeys.realtime]);
+  useLayoutEffect(() => { setAudioGuidance(voice.clearRecovered); }, [inputBlock, flowBlock]);
   // Announce before starting asynchronous teardown. Dismissal lasts until
   // this credential's block changes, even when unrelated usage refreshes.
   const exhaustedOperation = audio && activeSessionId && !bridge.sessionLoading
     && (activeSessionId === audioSnapshot.sessionContext?.sessionId || (!audioSnapshot.sessionContext && gateSnapshot !== audioSnapshot))
     ? conversationAudioGate.quotaOperation ?? inputAudioGate.quotaOperation : undefined;
-  const exhaustedKey = gateKey(exhaustedOperation);
+  const exhaustedKey = flowBlock ?? inputBlock;
   useLayoutEffect(() => {
-    if (exhaustedOperation) setAudioGuidance({ ...quotaGuidance(exhaustedOperation), gateKey: exhaustedKey });
+    if (exhaustedOperation) setAudioGuidance(voice.fromGate(quotaGuidance(exhaustedOperation)));
   }, [exhaustedKey, exhaustedOperation]);
   useEffect(() => {
     if (!canDictate) return;
@@ -2717,6 +2689,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       if (flowOwnerSessionId.current === ownerSessionId && standardFlow.current === lease) {
         flowOwnerSessionId.current = null;
         flowOwnerMode.current = null;
+        realtimeSelection.current = undefined;
         standardFlow.current = null;
         if (recordingReview.current?.pending) recordingReview.current = undefined;
         setFlowMode(false);
@@ -2724,7 +2697,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       }
     } catch {
       // Retain the UI owner so another call cannot start on a missing close acknowledgement.
-      setAudioGuidance(audioSetupGuidance('unavailable', tr('bots_input_stop')));
+      if (!voicePrefsRef.current.blocked) setAudioGuidance(audioSetupGuidance('unavailable', tr('bots_input_stop')));
     } finally { closingAudio.current = false; }
   }, [bridge.audioRealtimeCommand, recordingReview]);
 
@@ -2748,6 +2721,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     flowOwnerMode.current = realtime ? 'realtime' : 'standard';
     flowDuplex.current = !recording && realtime && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible';
     standardFlow.current = realtime ? null : lease;
+    realtimeSelection.current = realtime && !recording ? voicePrefsRef.current.selectionKeys.realtime : undefined;
     setRecordedTurn(!!recording);
     setFlowMode(true);
     try {
@@ -2812,7 +2786,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       const current = voicePrefsRef.current;
       return lease?.owner === owner && lease.retained && !closingAudio.current && !document.hidden &&
         activeAudioSessionId.current === owner.sessionId && current.revision === lease.revision && !current.blocked &&
-        operation === lease.operation && operation.selectionKey === current.selectionKeys[operation.kind];
+        operation === lease.operation && current.matches(operation);
     };
     const controller = new VoiceFlowController({
       audio: {
@@ -2821,7 +2795,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
           const lease = standardFlow.current;
           if (!owner || !lease || !ownsFlow(owner) || revision !== lease.revision) throw new Error('The audio flow owner is unavailable.');
           const kind = operation.type === 'listen' ? 'recognition' : 'speech';
-          const run = lease.operation = { kind, selectionKey: voicePrefsRef.current.selectionKeys[kind] };
+          const run: FlowOperation = { kind, selectionKey: voicePrefsRef.current.selectionKeys[kind] };
+          lease.operation = run;
           const flowStreamID = observe ? crypto.randomUUID() : undefined;
           let receivedInput = false;
           const off = operation.type === 'listen' ? audio.onEvent((event) => {
@@ -2883,8 +2858,15 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const realtimeGuidance = useMemo(() => realtimeState?.phase === 'failed' || realtimeState?.phase === 'configurationRequired'
     ? realtimeAudioGuidance(realtimeState.detail) : null, [realtimeState?.phase, realtimeState?.detail]);
   useEffect(() => {
-    if (flowMode && flowOwnerMode.current === 'realtime' && realtimeGuidance) setAudioGuidance(realtimeGuidance);
-  }, [flowMode, realtimeGuidance]);
+    const review = recordingReview.current;
+    if (review?.pending && realtimeState.sessionId === activeSessionId && realtimeState.rejectedReviewId === review.pending) {
+      // Admission failed before sending. Require explicit review of a refreshed recipient.
+      recordingReview.current = { ...review, recipient: '', pending: undefined };
+      void bridge.audioRequest({ type: 'get_snapshot' });
+    }
+    if (flowMode && flowOwnerMode.current === 'realtime' && realtimeGuidance &&
+        !closingAudio.current && !voicePrefsRef.current.blocked) setAudioGuidance(realtimeGuidance);
+  }, [flowMode, activeSessionId, recordingReview, bridge.audioRequest, realtimeState?.sessionId, realtimeState?.rejectedReviewId, realtimeGuidance]);
 
   useEffect(() => {
     if (!audio) {
@@ -2896,16 +2878,23 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
 
   // The conversation is shown and controlled above every app, by a window of the host.
   const voiceOverlay = typeof window === 'undefined' ? undefined : window.lingxi?.voiceOverlay;
-  const flowView = flowMode ? JSON.stringify(voiceOverlayView({
-    state: flowOwnerMode.current === 'realtime'
-      ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState,
-    duplex: flowDuplex.current,
-    realtimeTurnBased: flowOwnerMode.current === 'realtime',
-    recordedTurn,
-  })) : null;
+  const isRealtime = flowOwnerMode.current === 'realtime';
+  const selectionChanged = standardFlow.current ? !voice.matches(standardFlow.current.operation)
+    : realtimeSelection.current !== undefined && realtimeSelection.current !== selectionKeys.realtime;
+  const overlayQuota = !recordedTurn && conversationAudioGate.quotaOperation;
+  const overlayState = isRealtime
+    ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState;
+  const flowView = flowMode && activeSessionId === flowOwnerSessionId.current && (!selectionChanged || overlayQuota)
+    ? JSON.stringify(voiceOverlayView({
+      state: overlayQuota ? { phase: 'failed', generation: overlayState.generation, detail: voice.quotaDetail(overlayQuota) }
+        : overlayState,
+      duplex: flowDuplex.current,
+      realtimeTurnBased: isRealtime,
+      recordedTurn,
+    })) : null;
   const pressOverlay = useRef<(action: VoiceOverlayAction) => void>(() => {});
   pressOverlay.current = action => {
-    if (action === 'settings') { onOpenSettingsPage('voice'); return; }
+    if (closingAudio.current || flowOwnerSessionId.current !== activeAudioSessionId.current) return;
     if (action === 'close') { void stopFlowMode(); return; }
     if (action === 'retry') { void retryFlowMode(); return; }
     const realtime = flowOwnerMode.current === 'realtime';
@@ -2919,22 +2908,23 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     const off = voiceOverlay.onAction(action => pressOverlay.current(action));
     return () => { off(); voiceOverlay.update(null); };
   }, [flowMode, voiceOverlay]);
-  useEffect(() => {
-    if (flowView) voiceOverlay?.update(JSON.parse(flowView) as VoiceOverlayView);
-  }, [flowView, voiceOverlay]);
+  useLayoutEffect(() => {
+    if (!flowMode || !voiceOverlay) return;
+    const view = flowView && JSON.parse(flowView) as VoiceOverlayView;
+    voiceOverlay.update(view ? (overlayQuota ? { ...view, orbEnabled: false, retryVisible: false } : view) : null);
+  }, [flowMode, flowView, overlayQuota, voiceOverlay]);
 
   // The same owner spans startup, capture, speech and the relisten delay.
   // Keep a failed panel available for explicit Retry after editing settings.
   useLayoutEffect(() => {
     const lease = standardFlow.current;
-    if (!lease) return;
+    if (!lease && realtimeSelection.current === undefined) return;
     const phase = flowControllerRef.current?.getState().phase;
-    const { kind, selectionKey } = lease.operation;
-    if (lease.owner.sessionId !== activeSessionId || selectionKey !== selectionKeys[kind] || flowPreferences.blocked ||
-        (lease.revision !== flowPreferences.revision && phase !== 'failed' && phase !== 'configurationRequired')) {
+    if (flowOwnerSessionId.current !== activeSessionId || selectionChanged || flowPreferences.blocked ||
+        (lease && lease.revision !== flowPreferences.revision && phase !== 'failed' && phase !== 'configurationRequired')) {
       void stopFlowMode('detach');
     }
-  }, [activeSessionId, flowPreferences.revision, dictation.selectionKey, speech.key, flowPreferences.blocked, stopFlowMode]);
+  }, [activeSessionId, flowPreferences.revision, selectionChanged, flowPreferences.blocked, stopFlowMode]);
 
   const previousAudioSessionId = useRef(activeSessionId);
   useEffect(() => {

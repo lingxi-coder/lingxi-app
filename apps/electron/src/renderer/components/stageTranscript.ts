@@ -56,3 +56,13 @@ export function liveStageRow(row: AgentTranscriptRow, before: RunItem | undefine
   }
   return row;
 }
+
+// Item IDs are unique. A missing old tail can occur on replacement.
+export function promptFollowsTail(items: readonly RunItem[], prompt: string, tail: string) {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const id = items[i]!.id;
+    if (id === tail) return false;
+    if (id === prompt) return true;
+  }
+  return false;
+}

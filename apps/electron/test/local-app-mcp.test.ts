@@ -323,8 +323,12 @@ test('a redefined in-flight tool does not disconnect a healthy sibling', async (
   const manager = new LocalAppMcpManager();
   const internal = manager as unknown as { runs: Map<string, unknown>; changed(): void };
   const delayed = Promise.withResolvers<{ content: [] }>();
-  const channel = { client: { callTool: ({ name }: { name: string }) =>
-    name === 'slow' ? delayed.promise : Promise.resolve({ content: [] }) } };
+  const started = Promise.withResolvers<void>();
+  const channel = { client: { callTool: ({ name }: { name: string }) => {
+    if (name !== 'slow') return Promise.resolve({ content: [] });
+    started.resolve();
+    return delayed.promise;
+  } } };
   const owner = {
     controller: new AbortController(), published: true, servers: [] as unknown[],
     run: { appId: 'app', runId: 'run', signal: new AbortController().signal, manifest: { name: 'Example' } },
@@ -339,6 +343,7 @@ test('a redefined in-flight tool does not disconnect a healthy sibling', async (
     return manager.call({ name: tool.name }, owner.run.signal, JSON.stringify(tool));
   };
   const pending = call('slow');
+  await started.promise;
   server.tools.shift();
   internal.changed();
   delayed.resolve({ content: [] });

@@ -17,7 +17,6 @@ const detail = element('detail');
 const canvas = element<HTMLCanvasElement>('canvas');
 const orbButton = button('orb', 'orb');
 const retry = button('retry', 'retry');
-const settings = button('settings', 'settings');
 const close = button('close', 'close');
 
 const orb = new VoiceOrb();
@@ -63,7 +62,6 @@ api.onView(view => {
   orbButton.disabled = !view.orbEnabled;
   retry.textContent = view.retryLabel;
   retry.hidden = !view.retryVisible;
-  label(settings, view.settingsLabel);
   label(close, view.closeLabel);
   schedule();
 });

@@ -555,8 +555,8 @@ async fn a_stalled_page_reader_resyncs_once_and_keeps_the_complete_older_history
         1 + 64 + 2,
         "bounded admitted prefix, invalidation and new base"
     );
-    assert_eq!(seen[2].messages, current.messages[99..]);
-    assert_eq!(seen[64].messages, current.messages[68..]);
+    assert!(seen[2].messages.iter().eq(current.messages.range(99..)));
+    assert!(seen[64].messages.iter().eq(current.messages.range(68..)));
     assert!(is_resync(&seen[65]));
     assert_eq!(seen[65].status, SessionStatus::Loading);
     assert_eq!(seen.last(), Some(&current));

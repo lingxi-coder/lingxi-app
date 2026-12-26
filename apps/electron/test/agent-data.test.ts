@@ -187,3 +187,57 @@ test('cloud-only owner plane retains stored reads, writes and cloud tables witho
   current = { ...owner, epoch: 8 };
   await assert.rejects(stale, /STALE_ACCOUNT/);
 });
+
+test('abandoned requests retain their execution slots until the host actually stops', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const mode of ['cancel', 'timeout']) {
+    const signals: AbortSignal[] = [];
+    const replies: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const tools = new DataToolBridge({ async agent(_, signal) {
+      signals.push(signal);
+      await gate.promise;
+      return { providers: [] };
+    } }, response => replies.push(JSON.parse((response as { result_json: string }).result_json).error?.code ?? 'success'));
+    const id = (index: number) => '00000000-0000-4000-8000-' + String(index).padStart(12, '0');
+    for (let i = 0; i < 8; ++i) {
+      tools.handle(event(id(i), 10));
+      if (mode === 'cancel') tools.handle({ type: 'data_cancel', request_id: id(i) });
+    }
+    t.mock.timers.tick(10);
+    await new Promise(resolve => setImmediate(resolve));
+    for (let i = 8; i < 24; ++i) tools.handle(event(id(i), 10));
+    assert.equal(signals.length, 8);
+    assert.ok(signals.every(signal => signal.aborted));
+    assert.equal(replies.filter(code => code === 'DATA_BUSY').length, 16);
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    tools.handle(event(id(24)));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(signals.length, 9);
+    assert.equal(replies.filter(code => code === 'success').length, 1);
+    assert.equal(replies.filter(code => code === 'DATA_TIMEOUT').length, mode === 'timeout' ? 8 : 0);
+    tools.dispose();
+  }
+});
+
+test('cloud data reads propagate cancellation and stop before a second query, writes keep their operation id', async () => {
+  const reads = new AbortController();
+  const requests: { body: Record<string, unknown>; signal?: AbortSignal }[] = [];
+  const cloud = cloudAgentData({
+    hostContext: () => ({ uid: 'owner', epoch: 1 }),
+    assertHostContext() {},
+    async datasets<T>(_uid: string, body: Record<string, unknown>, signal?: AbortSignal) {
+      requests.push({ body, signal });
+      reads.abort();
+      return { mode: 'stored' } as T;
+    },
+  });
+  await assert.rejects(cloud.agent(call('DataQuery', { dataset: 'orders', query: {} }), reads.signal), { name: 'AbortError' });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.signal, reads.signal);
+  const input = contract.vectors.find(vector => vector.tool === 'DataWrite' && vector.valid && vector.principal === undefined)!.input;
+  await cloud.agent(call('DataWrite', input), new AbortController().signal);
+  assert.equal(requests[1]!.signal, undefined);
+  assert.equal(requests[1]!.body.operation, operationId('toolu_1'));
+});

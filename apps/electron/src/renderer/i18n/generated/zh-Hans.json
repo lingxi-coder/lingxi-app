@@ -1137,6 +1137,7 @@
   "desktop_history_changed": "聊天记录已变更",
   "desktop_history_reopen": "重新打开对话",
   "desktop_history_retry": "重试加载",
+  "desktop_history_too_large": "部分历史消息过大，无法加载。",
   "desktop_history_failed": "历史消息加载失败",
   "desktop_project_trust_title": "信任此文件夹？",
   "desktop_project_trust_confirm": "信任文件夹",

@@ -1,3 +1,4 @@
+import { ToolRequestFence } from './toolRequestFence.js';
 import type { SessionRuntime } from './bridge.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 import { AGENT_RESULT_BYTES, AgentDataError, parseAgentCall, type AgentDataCall } from './teams/agentData.js';
@@ -50,9 +51,16 @@ export class DataToolBridge {
       try {
         if (!Number.isSafeInteger(event.timeout_ms) || event.timeout_ms < 1 || event.timeout_ms > 60_000) throw new AgentDataError('INVALID_DATA_REQUEST');
         const call = parseAgentCall(event.call_json);
-        const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new AgentDataError('DATA_TIMEOUT')), event.timeout_ms); });
-        const aborted = new Promise<never>((_, reject) => abort.signal.addEventListener('abort', () => reject(new AgentDataError('DATA_CANCELLED')), { once: true }));
-        const result = await Promise.race([this.host.agent(call, abort.signal, this.runtime), timeout, aborted]);
+        // End the reply window independently of the execution slot. A host
+        // which cannot cancel an operation still occupies its slot until done.
+        timer = setTimeout(() => {
+          if (abort.signal.aborted) return;
+          abort.abort();
+          this.respond(id, { error: { code: 'DATA_TIMEOUT' } });
+        }, event.timeout_ms);
+        abort.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+        const result = await this.host.agent(call, abort.signal, this.runtime);
+        if (abort.signal.aborted) return;
         if (Buffer.byteLength(JSON.stringify(result ?? null)) > AGENT_RESULT_BYTES) throw new AgentDataError('DATA_CAPACITY');
         if (!abort.signal.aborted) this.respond(id, { result: result ?? null });
       } catch (error) {

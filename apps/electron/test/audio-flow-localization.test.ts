@@ -30,11 +30,11 @@ test('Flow overlay translates controls and saved status for all five languages w
       select(locale);
       const render = (state: VoiceFlowState) => Object.values(parseVoiceOverlayView(voiceOverlayView({ state }))).join('\n');
       const html = render(DEFAULT_VOICE_FLOW_STATE);
-      for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'audio_guide_settings', 'voice_close_flow_mode_a11y']) {
+      for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'voice_close_flow_mode_a11y']) {
         assert.ok(html.includes(translate(key, locale)), `${locale}: ${key}`);
       }
-      assert.equal(html.match(/<button /g)?.length, 2, 'only the orb and close button remain');
-      assert.ok(render({ phase: 'failed', detail: 'failed', generation: 1 }).includes(escaped(translate('desktop_flow_orb_retry', locale))));
+      assert.equal(Object.hasOwn(voiceOverlayView({ state: DEFAULT_VOICE_FLOW_STATE }), 'settingsLabel'), false);
+      assert.ok(render({ phase: 'failed', detail: 'failed', generation: 1 }).includes(translate('desktop_flow_orb_retry', locale)));
       const raw = 'User transcript: 心流模式 %1$s <untouched>';
       assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(raw), locale);
       assert.equal(voiceFlowDetail({ ...DEFAULT_VOICE_FLOW_STATE, detail: raw }), raw, 'external adapters can replace the default detail');

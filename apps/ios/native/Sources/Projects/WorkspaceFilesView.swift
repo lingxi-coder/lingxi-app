@@ -81,6 +81,35 @@ private struct WorkspaceTrashView: View {
     }
 }
 
+/// A scan can outlive navigation, or even a return to the same path.
+struct WorkspaceFileSelection {
+    struct Preparation: Equatable {
+        let id = UUID()
+        let path: String
+    }
+
+    var items: [String: WorkspaceFileTarget] = [:]
+    private(set) var request: Preparation?
+
+    mutating func begin(at path: String) -> Preparation {
+        let token = Preparation(path: path)
+        request = token
+        return token
+    }
+
+    mutating func finish(_ token: Preparation, at path: String) -> Bool {
+        guard token == request else { return false }
+        request = nil
+        return path == token.path
+    }
+
+    mutating func clear(cancelling job: Task<Void, Never>?) {
+        if request != nil { job?.cancel() }
+        request = nil
+        items.removeAll()
+    }
+}
+
 struct WorkspaceFilesView: View {
     let repository: WorkspaceDirectoryRepository
     let paths: WorkspaceDirectoryPaths
@@ -97,7 +126,7 @@ struct WorkspaceFilesView: View {
     @State private var hidden = false
     @State private var grid = false
     @State private var sort = WorkspaceFileSort.name
-    @State private var selected: [String: WorkspaceFileTarget] = [:]
+    @State private var selection = WorkspaceFileSelection()
     @State private var selecting = false
     @State private var loading = true
     @State private var revision = 0
@@ -121,20 +150,16 @@ struct WorkspaceFilesView: View {
     @State private var importFolder = false
     @State private var exportTargets: [WorkspaceFileTarget] = []
     @State private var systemPicker = WorkspaceSystemPickerCompletion()
-    @State private var conflictImport = false
+    @State private var systemDestination: WorkspaceTransferDirectory?
     private var importURLs: [URL] {
         get { systemPicker.urls }
         nonmutating set { systemPicker.urls = newValue }
-    }
-    private var destination: URL? {
-        get { systemPicker.destination }
-        nonmutating set { systemPicker.destination = newValue }
     }
     @State private var goTo = false
     @State private var enteredPath = ""
 
     private struct TransferRequest: Identifiable {
-        let id = UUID(); let sources: [WorkspaceFileTarget]; let move: Bool; var destination: String?
+        let id = UUID(); let sources: [WorkspaceFileTarget]; let move: Bool; var destination: WorkspaceTransferDirectory?
     }
     private enum FileModal: Identifiable {
         case destination(TransferRequest), details(WorkspaceDirectoryEntry), preview(WorkspaceFileSnapshot), share([WorkspaceFileSnapshot])
@@ -161,7 +186,7 @@ struct WorkspaceFilesView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                breadcrumbs
+                breadcrumbs.disabled(busy && selection.request == nil)
                 if !query.isEmpty {
                     Toggle(FilesStrings.text("recursive"), isOn: $recursive).padding(.horizontal)
                 }
@@ -228,15 +253,18 @@ struct WorkspaceFilesView: View {
             .confirmationDialog(FilesStrings.text("conflict"), isPresented: $showConflict, titleVisibility: .visible) {
                 Button(FilesStrings.text("keep_both")) { resolveConflict(.keepBoth) }
                 Button(FilesStrings.text("skip")) { resolveConflict(.skip) }
-                Button("common_cancel", role: .cancel) { conflictRequest = nil; conflictImport = false; importURLs = []; destination = nil; exportTargets = [] }
-            } message: { Text(FilesStrings.text("choose_destination") + "\n" + (conflictRequest?.destination ?? destination?.lastPathComponent ?? activePath)) }
+                Button("common_cancel", role: .cancel) { clearConflict() }
+            } message: { Text(FilesStrings.text("choose_destination") + "\n" + ((conflictRequest?.destination ?? systemDestination)?.displayPath ?? activePath)) }
             .sheet(item: $modal, onDismiss: finishModal) { route in
                 switch route {
                 case .destination(let request):
                     WorkspaceFilesView(repository: repository, paths: paths, initialPath: activePath,
                         protectedPaths: protectedPaths, canMutate: canMutate,
                         selectionTitle: "\(request.sources.count) · " + FilesStrings.text("paste"), onSelect: { target in
-                            var next = request; next.destination = target; conflictRequest = next
+                            var next = request
+                            next.destination = try await repository.transferDestination(target)
+                            try Task.checkCancellation()
+                            conflictRequest = next
                         })
                 case .trash:
                     WorkspaceTrashView(repository: repository, paths: paths, protectedPaths: { mutablePaths }, canMutate: canMutate)
@@ -296,20 +324,25 @@ struct WorkspaceFilesView: View {
         guard job == nil else { return }
         let item = entry.deletionTarget
         guard entry.isDirectory else { action(item); return }
+        let token = selection.begin(at: activePath)
         progress = .init(completed: 0, total: 1, name: entry.name)
         job = Task { @MainActor in
             defer { job = nil; progress = nil }
             do {
                 let target = try await repository.prepare(item)
                 try Task.checkCancellation()
+                guard selection.finish(token, at: activePath) else { return }
                 action(target)
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+            } catch {
+                guard selection.finish(token, at: activePath), !Task.isCancelled, !(error is CancellationError) else { return }
+                self.error = error.localizedDescription
+            }
         }
     }
 
     private func toggleSelection(_ entry: WorkspaceDirectoryEntry) {
-        if selected.removeValue(forKey: entry.path) == nil {
-            prepare(entry) { selected[$0.path] = $0 }
+        if selection.items.removeValue(forKey: entry.path) == nil {
+            prepare(entry) { selection.items[$0.path] = $0 }
         }
     }
 
@@ -325,7 +358,7 @@ struct WorkspaceFilesView: View {
                 previewPresented = true; preview = snapshot
             } }
         } label: {
-            FileEntryLabel(entry: entry, repository: repository, grid: grid, selected: selected[entry.path] != nil)
+            FileEntryLabel(entry: entry, repository: repository, grid: grid, selected: selection.items[entry.path] != nil)
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
         }
@@ -340,7 +373,7 @@ struct WorkspaceFilesView: View {
                 Button(FilesStrings.text("share"), systemImage: "square.and.arrow.up") { share([entry.deletionTarget]) }
             }
             Button(FilesStrings.text("export"), systemImage: "square.and.arrow.up.on.square") { prepare(entry) { exportTargets = [$0] } }
-            Button(FilesStrings.text("rename"), systemImage: "pencil") { prepare(entry) { rename = selected[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate() || busy)
+            Button(FilesStrings.text("rename"), systemImage: "pencil") { prepare(entry) { rename = selection.items[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate() || busy)
             Button(FilesStrings.text("copy"), systemImage: "doc.on.doc") { prepare(entry) { transfer = .init(sources: [$0], move: false) } }.disabled(!canMutate() || busy)
             Button(FilesStrings.text("move"), systemImage: "folder") { prepare(entry) { transfer = .init(sources: [$0], move: true) } }.disabled(!canMutate() || busy)
             Button(FilesStrings.text("delete"), systemImage: "trash", role: .destructive) { prepare(entry) { deleting = [$0] } }.disabled(!canMutate() || busy)
@@ -348,38 +381,38 @@ struct WorkspaceFilesView: View {
     }
     private var selectionBar: some View {
         HStack {
-            Text("\(selected.count)").monospacedDigit()
+            Text("\(selection.items.count)").monospacedDigit()
             Menu {
-                Button(FilesStrings.text("copy")) { transfer = .init(sources: Array(selected.values), move: false) }
-                Button(FilesStrings.text("move")) { transfer = .init(sources: Array(selected.values), move: true) }
-                Button(FilesStrings.text("delete"), role: .destructive) { deleting = Array(selected.values) }
+                Button(FilesStrings.text("copy")) { transfer = .init(sources: Array(selection.items.values), move: false) }
+                Button(FilesStrings.text("move")) { transfer = .init(sources: Array(selection.items.values), move: true) }
+                Button(FilesStrings.text("delete"), role: .destructive) { deleting = Array(selection.items.values) }
             } label: { Label(FilesStrings.text("selected"), systemImage: "ellipsis.circle") }
-            .disabled(selected.isEmpty || !canMutate() || busy)
+            .disabled(selection.items.isEmpty || !canMutate() || busy)
             Menu {
-                Button(FilesStrings.text("export")) { exportTargets = Array(selected.values) }
-                Button(FilesStrings.text("share")) { share(Array(selected.values)) }
-                    .disabled(entries.filter { selected[$0.path] != nil }.contains { $0.isDirectory })
-                if selected.count == 1, let entry = entries.first(where: { selected[$0.path] != nil }) {
+                Button(FilesStrings.text("export")) { exportTargets = Array(selection.items.values) }
+                Button(FilesStrings.text("share")) { share(Array(selection.items.values)) }
+                    .disabled(entries.filter { selection.items[$0.path] != nil }.contains { $0.isDirectory })
+                if selection.items.count == 1, let entry = entries.first(where: { selection.items[$0.path] != nil }) {
                     Button(FilesStrings.text("details")) { info = entry }
-                    Button(FilesStrings.text("rename")) { prepare(entry) { rename = selected[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate())
+                    Button(FilesStrings.text("rename")) { prepare(entry) { rename = selection.items[$0.path] ?? $0; name = entry.name; nameDialog = true } }.disabled(!canMutate())
                 }
-            } label: { Image(systemName: "square.and.arrow.up") }.disabled(selected.isEmpty || busy)
+            } label: { Image(systemName: "square.and.arrow.up") }.disabled(selection.items.isEmpty || busy)
             Spacer()
-            Button(FilesStrings.text("done")) { selecting = false; selected = [:] }
+            Button(FilesStrings.text("done")) { selecting = false; selection.clear(cancelling: job) }
         }.padding()
     }
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .cancellationAction) { Button(selectionTitle == nil ? "common_close" : "common_cancel") { dismiss() } }
         ToolbarItem(placement: .topBarTrailing) {
             Button { navigate((activePath as NSString).deletingLastPathComponent) } label: { Image(systemName: "arrow.up") }
-                .disabled(activePath == paths.guestHome).accessibilityIdentifier("workspace.browser.parent")
+                .disabled(activePath == paths.guestHome || (busy && selection.request == nil)).accessibilityIdentifier("workspace.browser.parent")
         }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if selectionTitle == nil {
                     Button(FilesStrings.text("trash"), systemImage: "trash") { modal = .trash }.disabled(busy)
                 }
-                Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting.toggle(); selected = [:] }
+                Button(FilesStrings.text("select"), systemImage: "checkmark.circle") { selecting.toggle(); selection.clear(cancelling: job) }
                 Button(FilesStrings.text(grid ? "list" : "grid"), systemImage: grid ? "list.bullet" : "square.grid.2x2") { grid.toggle() }
                 Picker(FilesStrings.text("sort"), selection: $sort) { ForEach(WorkspaceFileSort.allCases) { Text(FilesStrings.text($0.rawValue)).tag($0) } }
                 Toggle(FilesStrings.text("hidden"), isOn: $hidden)
@@ -388,8 +421,8 @@ struct WorkspaceFilesView: View {
                 Divider()
                 Button(FilesStrings.text("new_folder"), systemImage: "folder.badge.plus") { rename = nil; name = ""; nameDialog = true }
                     .disabled(!canMutate() || busy).accessibilityIdentifier("workspace.browser.new-folder")
-                Button(FilesStrings.text("import_files")) { importFiles = true }.disabled(!canMutate() || busy)
-                Button(FilesStrings.text("import_folder")) { importFolder = true }.disabled(!canMutate() || busy)
+                Button(FilesStrings.text("import_files")) { startImport(folder: false) }.disabled(!canMutate() || busy)
+                Button(FilesStrings.text("import_folder")) { startImport(folder: true) }.disabled(!canMutate() || busy)
             } label: { Image(systemName: "ellipsis.circle") }
             .accessibilityLabel(WorkspaceBrowserStrings.text("folder_actions")).accessibilityIdentifier("workspace.browser.actions")
         }
@@ -426,13 +459,36 @@ struct WorkspaceFilesView: View {
         }
         lastModal = nil
     }
+    private func startImport(folder: Bool) {
+        let destination = activePath
+        run(mutation: true) {
+            let directory = try await repository.transferDestination(destination)
+            try Task.checkCancellation()
+            systemDestination = directory
+            if folder { importFolder = true } else { importFiles = true }
+        }
+    }
     private func completeSystemPicker() {
         guard systemPicker.consumeIfReady() else { return }
         importFiles = false; importFolder = false
         if systemPicker.exporting {
-            if destination != nil { conflictImport = true; showConflict = true }
-            else { exportTargets = [] }
-        } else if !importURLs.isEmpty { conflictImport = true; showConflict = true }
+            guard let url = systemPicker.destination else { clearConflict(); return }
+            run {
+                do {
+                    let directory = try await repository.exportDestination(url)
+                    try Task.checkCancellation()
+                    systemDestination = directory
+                    showConflict = true
+                } catch {
+                    clearConflict()
+                    throw error
+                }
+            }
+        } else if !importURLs.isEmpty {
+            showConflict = true
+        } else {
+            clearConflict()
+        }
     }
     private func share(_ items: [WorkspaceFileTarget]) {
         run {
@@ -446,7 +502,14 @@ struct WorkspaceFilesView: View {
             }
         }
     }
-    private func navigate(_ value: String) { path = value; query = ""; selected = [:]; entries = []; revision += 1 }
+    private func navigate(_ value: String) {
+        selection.clear(cancelling: job)
+        path = value
+        query = ""
+        entries = []
+        loading = true
+        revision += 1
+    }
     private func load() async {
         loading = true
         do {
@@ -482,21 +545,30 @@ struct WorkspaceFilesView: View {
         guard job == nil else { return }
         progress = .init(completed: 0, total: 1, name: FilesStrings.text("progress"))
         job = Task { @MainActor in
-            defer { job = nil; progress = nil; revision += 1; selected = [:] }
+            defer { job = nil; progress = nil; revision += 1; selection.clear(cancelling: job) }
             do { if mutation && !canMutate() { throw WorkspaceDirectoryError.busy }; try await action() }
             catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
     }
+    private func clearConflict() {
+        conflictRequest = nil
+        systemDestination = nil
+        systemPicker.reset(exporting: false)
+        exportTargets = []
+    }
+
     private func resolveConflict(_ conflict: WorkspaceFileConflict) {
+        defer { clearConflict() }
         if let request = conflictRequest, let destination = request.destination {
-            conflictRequest = nil
             run(mutation: true) { showFailures(try await repository.transfer(confirmed: request.sources, to: destination, move: request.move, conflict: conflict, protectedPaths: mutablePaths, progress: { @Sendable value in await MainActor.run { progress = value } })) }
-        } else if let target = destination {
-            let sources = exportTargets; destination = nil; exportTargets = []; conflictImport = false
-            run { showFailures(try await repository.exportItems(confirmed: sources, to: target, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
-        } else {
-            let urls = importURLs; importURLs = []; conflictImport = false
-            run(mutation: true) { showFailures(try await repository.importItems(urls, to: activePath, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
+        } else if let destination = systemDestination {
+            if systemPicker.exporting {
+                let sources = exportTargets
+                run { showFailures(try await repository.exportItems(confirmed: sources, to: destination, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
+            } else {
+                let urls = importURLs
+                run(mutation: true) { showFailures(try await repository.importItems(urls, to: destination, conflict: conflict, progress: { @Sendable value in await MainActor.run { progress = value } })) }
+            }
         }
     }
 }

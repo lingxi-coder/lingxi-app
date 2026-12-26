@@ -37,6 +37,120 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         }
     }
 
+    private func attachedProvider(_ host: CallbackCloudHost, engine: CallbackTestEngine) throws
+        -> (IOSAudioProviderService, IOSAudioOwner, IOSMediaAttachmentIdentity) {
+        let provider = IOSAudioProviderService()
+        let attachment = try XCTUnwrap(IOSMediaAttachmentIdentity(hostID: UUID().uuidString.lowercased(), generation: 1))
+        let owner = IOSAudioOwner.attached(attachment: attachment, logicalOwner: .session(sessionID: "session-a"))
+        provider.claimSessionContext(ownerID: "engine")
+        XCTAssertTrue(provider.attach(engine: engine, ownerID: "engine", engineAttachmentIdentity: attachment))
+        XCTAssertTrue(provider.setSessionContext(sessionID: "session-a", profileID: "openai:work", accountScope: "unbound",
+            ownerID: "engine", engineAttachmentIdentity: attachment, engine: engine))
+        provider.installSessionHostBuilderForTesting { _ in host }
+        return (provider, owner, attachment)
+    }
+
+    private var followedSpeech: AudioConfigurationSnapshot {
+        .init(configuration: AudioConfigurationV4(recognition: .init(source: .system),
+             speech: .init(source: .provider, cloud: AudioCloudBinding())), revision: 1)
+    }
+
+    func testRealtimeReadyPinsOnceAndRefreshesSelectedAccountQuota() async throws {
+        let engine = CallbackTestEngine()
+        defer { withExtendedLifetime(engine) {} }
+        let host = CallbackCloudHost()
+        let (provider, owner, attachment) = try attachedProvider(host, engine: engine)
+        let request = #"{"cloud":{"binding":"follow_session"},"session":{"sessionId":"session-a","profileId":"openai:work","accountScope":"unbound"}}"#
+        let ready = ["type": "session_ready", "requestedProfileId": "openai:work",
+                     "profileId": "account.a", "accountScope": "scope-a"]
+        await provider.refresh(snapshot: followedSpeech)
+        XCTAssertNil(provider.capabilities[.speech]?.accountIssue)
+        host.exhausted = true
+        provider.bindSelectedAccount(ready, owner: owner, requestJSON: request.replacingOccurrences(of: "follow_session", with: "explicit_profile"))
+        provider.bindSelectedAccount(ready, owner: owner, requestJSON: request.replacingOccurrences(of: "session-a", with: "other"))
+        provider.bindSelectedAccount(ready.merging(["requestedProfileId": "other"]) { _, rhs in rhs }, owner: owner, requestJSON: request)
+        XCTAssertEqual(provider.sessionContext?.accountScope, "unbound")
+        provider.bindSelectedAccount(ready, owner: owner, requestJSON: request)
+        provider.bindSelectedAccount(ready, owner: owner, requestJSON: request)
+        provider.bindSelectedAccount(ready.merging(["accountScope": "late"]) { _, rhs in rhs }, owner: owner, requestJSON: request)
+        XCTAssertEqual(provider.sessionContext?.profileId, "account.a")
+        XCTAssertEqual(provider.sessionContext?.accountScope, "scope-a")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while provider.capabilities[.speech] == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(provider.capabilities[.speech]?.accountIssue, .quota)
+        XCTAssertEqual(host.previewScopes.filter { $0 == "scope-a" }.count, 3)
+        host.exhausted = false
+        let next = try await provider.pin(kind: .speech, snapshot: followedSpeech, owner: owner)
+        XCTAssertEqual(next.profileID, "account.a")
+        XCTAssertEqual(host.previewScopes.last, "scope-a")
+        XCTAssertTrue(provider.removeConfirmedSessionRoute(attachment: attachment))
+        provider.bindSelectedAccount(ready, owner: owner, requestJSON: request)
+        XCTAssertNil(provider.sessionContext(for: owner))
+    }
+
+    func testSegmentedSpeechFollowsFirstSelectionAndStopsAtAttachmentChange() async throws {
+        for revoke in [false, true] {
+            let engine = CallbackTestEngine()
+            defer { withExtendedLifetime(engine) {} }
+            let host = CallbackCloudHost()
+            host.synthesisResponse = #"{"pcmBase64":"AAA=","sampleRateHz":16000,"usageContext":{"profileId":"account.a","accountScope":"scope-a"}}"#
+            let (provider, owner, attachment) = try attachedProvider(host, engine: engine)
+            let pinned = try await provider.pin(kind: .speech, snapshot: followedSpeech, owner: owner)
+            let playback = CallbackPlaybackDriver()
+            if revoke {
+                playback.onPlay = { _ = provider.removeConfirmedSessionRoute(attachment: attachment) }
+            }
+            var terminations = 0
+            let stream = IOSCloudSpeechStream(cloud: pinned, provider: provider, maximumBytes: 1024, playback: playback) {
+                terminations += 1
+            }
+            stream.enqueue("first")
+            stream.enqueue("second")
+            do {
+                _ = try await stream.finish()
+                XCTAssertFalse(revoke)
+            } catch is CancellationError { XCTAssertTrue(revoke) }
+            XCTAssertEqual(terminations, 1)
+            XCTAssertEqual(host.synthesisScopes, revoke ? ["unbound"] : ["unbound", "scope-a"])
+            XCTAssertEqual(Set(host.operationIDs).count, revoke ? 1 : 2)
+            if !revoke {
+                XCTAssertEqual(provider.sessionContext(for: owner)?.accountScope, "scope-a")
+                let fields = try XCTUnwrap(host.lastSynthesisRequest?["session"] as? [String: Any])
+                XCTAssertEqual(fields["profileId"] as? String, "account.a")
+            }
+        }
+    }
+
+    func testExplicitSpeechPreservesAccountGenerationAndOwnerWithoutBindingSession() throws {
+        let engine = CallbackTestEngine()
+        let host = CallbackCloudHost()
+        let (provider, owner, _) = try attachedProvider(host, engine: engine)
+        let request = #"{"cloud":{"binding":"explicit_profile","profileId":"account.b"},"expectedAccountScope":"scope-b"}"#
+        let pinned = IOSAudioProviderService.PinnedOperation(id: "root", host: host, requestJSON: request,
+            profileID: "account.b", modelID: "voice", maxDurationSeconds: 20, owner: owner)
+        let next = try provider.speechSegment(pinned, previous: nil, first: false)
+        XCTAssertEqual(next.owner, owner)
+        XCTAssertEqual(next.maxDurationSeconds, 20)
+        XCTAssertNotEqual(next.id, pinned.id)
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(next.requestJSON.utf8)) as? [String: Any])
+        XCTAssertEqual(fields["expectedAccountScope"] as? String, "scope-b")
+        XCTAssertNil(fields["session"])
+        XCTAssertEqual(provider.sessionContext(for: owner)?.accountScope, "unbound")
+    }
+
+    func testPCMValidationRejectsBadInputAndWaveAddsOnlyOneHeader() throws {
+        let payload = Data(repeating: 0, count: 1_048_576)
+        try IOSPcmPlayback.validatePCM(pcm: payload, sampleRateHz: 24_000, maximumBytes: UInt64(payload.count))
+        let wave = try IOSPcmPlayback.wave(pcm: payload, sampleRateHz: 24_000, maximumBytes: UInt64(payload.count))
+        XCTAssertEqual(wave.count, payload.count + 44)
+        XCTAssertEqual(wave.dropFirst(44), payload)
+        for (bytes, rate, limit) in [(0, 24000, 4), (3, 24000, 4), (4, 12345, 4), (4, 24000, 2)] {
+            XCTAssertThrowsError(try IOSPcmPlayback.validatePCM(pcm: Data(count: bytes), sampleRateHz: UInt32(rate), maximumBytes: UInt64(limit)))
+        }
+    }
+
     func testAttachedAudioOwnerDtoPreservesAttachmentAndLogicalOwner() throws {
         let hostID = "4c1ca0d5-61cd-4c9d-9d9a-23c8832ebc8f"
         let owner = try IOSAudioServiceCallbackAdapter.localOwner(.attached(
@@ -162,17 +276,24 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
 private final class CallbackCloudHost: IOSAudioProviderHostDriving {
     var exhausted = false
     var synthesisTexts: [String] = []
+    var previewScopes: [String] = []
+    var synthesisScopes: [String] = []
+    var operationIDs: [String] = []
+    var synthesisResponse: String?
     var lastTranscriptionRequest: [String: Any]?
     var lastSynthesisRequest: [String: Any]?
     var transcribedAudio: [Data] = []
     func capabilities(requestJson: String) async throws -> String {
         let request = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as! [String: Any]
         let kind = request["kind"] as? String ?? ""
+        let session = request["session"] as? [String: Any]
+        if let scope = session?["accountScope"] as? String { previewScopes.append(scope) }
+        let profile = session?["profileId"] as? String ?? "openai:work"
         if exhausted {
-            return #"{"profileId":"openai:work","supported":true,"readiness":"ready","accountIssue":"quota_exhausted","modelId":"m","models":[{"id":"m","voices":[]}]}"#
+            return #"{"profileId":"\#(profile)","supported":true,"readiness":"ready","accountIssue":"quota_exhausted","modelId":"m","models":[{"id":"m","voices":[]}]}"#
         }
         let model = kind == "speech" ? "tts-model" : "asr-model"
-        return #"{"profileId":"openai:work","providerId":"openai","supported":true,"readiness":"ready","modelId":""# + model + #"","models":[{"id":""# + model + #"","voices":[]}]}"#
+        return #"{"profileId":"\#(profile)","providerId":"openai","supported":true,"readiness":"ready","modelId":""# + model + #"","models":[{"id":""# + model + #"","voices":[]}]}"#
     }
     func transcribe(requestJson: String, audio: Data, mimeType: String) async throws -> String {
         lastTranscriptionRequest = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as? [String: Any]
@@ -182,6 +303,11 @@ private final class CallbackCloudHost: IOSAudioProviderHostDriving {
     func synthesize(requestJson: String, text: String) async throws -> String {
         synthesisTexts.append(text)
         lastSynthesisRequest = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as? [String: Any]
+        if let scope = (lastSynthesisRequest?["session"] as? [String: Any])?["accountScope"] as? String {
+            synthesisScopes.append(scope)
+        }
+        if let id = lastSynthesisRequest?["operationId"] as? String { operationIDs.append(id) }
+        if let synthesisResponse { return synthesisResponse }
         return #"{"pcmBase64":"AAABAA==","sampleRateHz":24000,"usage":{"characters":5,"native":{"text":"secret transcript","tokens":2}},"usageContext":{"profileId":"openai:work","accountScope":"account-a","modelId":"actual-tts-model"}}"#
     }
     func cancel(operationId: String) async throws {}
@@ -212,9 +338,10 @@ private final class CallbackRecordingDriver: AudioRecordingDriving, @unchecked S
 @MainActor
 private final class CallbackPlaybackDriver: IOSPcmPlaybackDriving {
     var playedBytes: [Data] = []
+    var onPlay: (() -> Void)?
     var isPlaying = false
     var positionMs: UInt64 { 0 }
-    func play(pcm: Data, sampleRateHz: UInt32, maximumBytes: UInt64) async throws -> UInt64 { playedBytes.append(pcm); return 77 }
+    func play(pcm: Data, sampleRateHz: UInt32, maximumBytes: UInt64) async throws -> UInt64 { playedBytes.append(pcm); onPlay?(); return 77 }
     func stop() { isPlaying = false }
     func pause() {}
     func resume() {}

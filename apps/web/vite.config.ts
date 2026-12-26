@@ -85,7 +85,7 @@ const sharedSources = [
 ];
 
 export default defineConfig(({ command, mode, isPreview }) => ({
-  plugins: [react(), compilerDocumentation(), firebaseHosting()],
+  plugins: [react(), handbookContent(), compilerDocumentation(), firebaseHosting()],
   resolve: { alias: sharedSources, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'] },
   define: {
     __LINGXI_INTERNAL_BUILD__: JSON.stringify(mode === 'internal' || (command === 'serve' && !isPreview && mode === 'development')),

@@ -37,6 +37,10 @@ export type DatasetTurn = { id: string; answer: string } & (
 export type WebAudioRequest = { providerId: string; revision: number; generationId: string | null } &
   ({ kind: 'recognition'; wav: string } | { kind: 'speech'; text: string });
 
+// llmApi allows 280 s upstream, plus token and audio transfer time.
+const AUDIO_REQUEST_MS = 300_000;
+const AUDIO_TOKEN_MS = 10_000;
+
 export interface LlmClient {
   audio?(input: WebAudioRequest, signal: AbortSignal): Promise<{ text?: string; mp3?: string }>;
   datasetTurn?(request: DatasetTurnRequest, signal?: AbortSignal): Promise<DatasetTurn>;
@@ -50,8 +54,8 @@ export interface LlmClient {
 
 /** `token` answers the signed-in user's ID token, or throws when the session is no longer that user's. */
 export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL, fetcher: typeof fetch = (...args) => fetch(...args)): LlmClient {
-  const call = async (path: string, init: RequestInit = {}) => {
-    const bearer = await token();
+  const call = async (path: string, init: RequestInit = {}, authorize = token) => {
+    const bearer = await authorize();
     init.signal?.throwIfAborted();
     const response = await fetcher(`${base}${path}`, { ...init, credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), Authorization: `Bearer ${bearer}` } })
@@ -72,8 +76,13 @@ export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL
         return (await call('/dataset-turn', { method: 'POST', body: JSON.stringify(request), signal })).json() as Promise<DatasetTurn>;
       },
     } : {}),
-    async audio(input, signal) {
-      return (await call('/audio', { method: 'POST', body: JSON.stringify(input), signal })).json();
+    async audio(input, owner) {
+      return requestDeadline(async signal => {
+        if (globalThis.navigator?.onLine === false) throw new LlmError('NETWORK');
+        const response = await call('/audio', { method: 'POST', body: JSON.stringify(input), signal },
+          () => requestDeadline(token, signal, AUDIO_TOKEN_MS));
+        return response.json();
+      }, owner, AUDIO_REQUEST_MS);
     },
     async listProviders(signal) { return (await providers<{ providers: VaultProvider[] }>(undefined, signal)).providers; },
     async upsertProvider(input, signal) { return (await providers<{ provider: VaultProvider }>(input, signal)).provider; },

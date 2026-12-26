@@ -131,13 +131,14 @@ export async function runAgentCall(data: AgentDataPlane | AgentGateway, { reques
 /** The cloud agent never constructs a provider host, reads local configuration or opens a socket. */
 export function cloudAgentData(teams: DataProviderTeams) {
   return {
-    async agent(call: AgentDataCall): Promise<unknown> {
+    async agent(call: AgentDataCall, signal?: AbortSignal): Promise<unknown> {
       const context = teams.hostContext();
       if (!context) throw new AgentDataError('DATA_SIGNED_OUT');
       return runAgentCall({
         async gateway<T>(body: Parameters<AgentGateway['gateway']>[0]): Promise<T> {
+          signal?.throwIfAborted();
           teams.assertHostContext(context);
-          const result = await teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body });
+          const result = await teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body }, body.operation ? undefined : signal);
           teams.assertHostContext(context);
           return result;
         },

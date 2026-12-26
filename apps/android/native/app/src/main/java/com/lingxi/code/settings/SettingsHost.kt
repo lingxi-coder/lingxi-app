@@ -138,18 +138,6 @@ fun SettingsHost(
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         if (navController.currentDestination?.route == SettingsRoutes.VOICE) audioResume++
     }
-    val probedVoiceCapability by produceState(
-        initialValue = state.voiceCapability,
-        key1 = context.applicationContext,
-        key2 = state.voice,
-        key3 = listOf(modelStates, state.llmProviders, audioRoutingSession, activeModelState, audioResume),
-    ) {
-        value = probeVoiceCapabilitySnapshot(
-            context = context.applicationContext,
-            preferences = state.voice,
-            modelStates = modelStates,
-        )
-    }
     val backEntry by navController.currentBackStackEntryAsState()
     val route = backEntry?.destination?.route
     val navigationStack by navController.currentBackStack.collectAsStateWithLifecycle()

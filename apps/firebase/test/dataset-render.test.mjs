@@ -270,3 +270,69 @@ test('renderer and gateway agree on the approval deadline and confirm committed 
   await send({ action: 'mount', dimensions: { width: 620, height: 480 } });
   assert.deepEqual(answers.at(-1), { operation: 'op2', status: 'committed' });
 });
+
+function openRequest() {
+  return new Request('https://renderer.example/open', { method: 'POST', body: JSON.stringify({
+    owner: 'a'.repeat(64), scope: 'b'.repeat(64), tenant: 'c'.repeat(64), dimensions: { width: 620, height: 480 },
+    bundle: { html: '<p>Orders</p>', assets: {}, actions: {} },
+  }) });
+}
+
+test('renderer shutdown rejects pending authorization, body reads, mounts and new requests', async () => {
+  for (const stage of ['authorize', 'body', 'mount']) {
+    let resume, started;
+    const ready = new Promise(resolve => { started = resolve; });
+    const blocked = new Promise(resolve => { resume = resolve; });
+    async function gate(at, value) {
+      if (at === stage) { started(); await blocked; }
+      return value;
+    }
+    let launched = 0, stopped = 0;
+    const renderer = createRenderer({ authorize: () => gate('authorize', true), worker: () => {
+      launched++;
+      return { request: () => gate('mount', frame), stop() { stopped++; } };
+    } });
+    const request = openRequest();
+    const text = request.text.bind(request);
+    request.text = () => gate('body', text());
+    const inflight = renderer.fetch(request);
+    await ready;
+    const shutdown = renderer.dispose();
+    assert.equal(renderer.dispose(), shutdown);
+    assert.equal((await renderer.fetch(openRequest())).status, 503);
+    resume();
+    assert.equal((await inflight).status, 503);
+    await shutdown;
+    assert.equal(launched, stage === 'mount' ? 1 : 0);
+    assert.equal(stopped, launched);
+  }
+});
+
+test('renderer shutdown retries transient failures and rejects persistent failures and stalled stops within budget', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  for (const mode of ['transient', 'fails', 'stalls']) {
+    let attempts = 0;
+    const renderer = createRenderer({ authorize: async () => true, worker: () => ({
+      request: async () => frame,
+      stop() {
+        attempts++;
+        if (mode === 'stalls') return new Promise(() => {});
+        if (mode === 'fails' || attempts === 1) throw new Error('cleanup failed');
+      },
+    }) });
+    assert.equal((await renderer.fetch(openRequest())).status, 200);
+    const shutdown = renderer.dispose();
+    const done = mode === 'transient' ? shutdown : assert.rejects(shutdown, /failed to remove 1 worker/);
+    await settle();
+    t.mock.timers.tick(100);
+    await settle();
+    assert.equal(attempts, mode === 'stalls' ? 1 : 2);
+    t.mock.timers.tick(7900);
+    await done;
+    const total = attempts;
+    t.mock.timers.tick(8000);
+    await settle();
+    assert.equal(attempts, total);
+  }
+});

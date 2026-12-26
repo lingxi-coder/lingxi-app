@@ -1,3 +1,4 @@
+import './ComputerUse.css';
 import { useI18n } from '../../../i18n/useI18n';
 import { desktopHost } from '../../../bridge/bridgeConnection';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';

@@ -1,24 +1,23 @@
-@import './components/settings/pages/ComputerUse.css';
 @import './components/ImagePreview.css';
 @import './components/InteractionPrompt.css';
 @import './components/ToolRows.css';
 @import './components/ActivityView.css';
 @import './components/VisualizationCard.css';
 @import './components/AskUserQuestion.css';
-@import './components/settings/SettingsScreen.css';
-@import "./components/settings/pages/ConfigurationPage.css";
 @import './components/TurnFileSummary.css';
 @import './components/CommandIdentity.css';
 @import './components/SlashCommandMenu.css';
 @import './components/MentionMenu.css';
-@import './components/settings/pages/McpServers.css';
-@import './components/settings/pages/ExtensionHub.css';
-@import './components/settings/pages/Skills.css';
-@import './components/settings/pages/Hooks.css';
 @import './components/ErrorBanner.css';
-@import './components/settings/pages/Notifications.css';
 @import './components/DesktopUpdateReminder.css';
 @import './components/DesktopConversationRows.css';
+
+/* The same toggle is used in Bot controls before Settings is opened. */
+.settings-toggle:disabled { opacity: .5; }
+.settings-toggle:disabled span { box-shadow: none !important; }
+@media (prefers-contrast: more) {
+  .settings-toggle { outline: 1px solid var(--settings-text); outline-offset: 1px; }
+}
 
 :root {
   --conversation-width: 820px;

@@ -14,6 +14,43 @@ class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
 
     private val mutable = MutableStateFlow(saved.get<ArrayList<String>>("deepLinks")?.filter { rejection(it) == null }.orEmpty().take(CAPACITY))
     val links = mutable.asStateFlow()
+    private val epoch = MutableStateFlow(0L)
+    val ownerEpoch = epoch.asStateFlow()
+    private val pending = MutableStateFlow(saved.get<String>("conversationLink")?.let(::decodeConversation))
+    val conversation = pending.asStateFlow()
+
+    // One owner for the entire FIFO. Rotate before admitting or replaying any
+    // links, including after a configuration change or saved state restore.
+    fun bindOwner(uid: String?) {
+        val owner = uid?.let { "user:$it" } ?: "guest"
+        if (saved.get<String>("linkOwner") == owner) return
+        saved["linkOwner"] = owner
+        epoch.value++
+        update(emptyList())
+        setConversation(null)
+        // Keep lastLinkIntent so restoring the Activity can't re-enqueue an old launch.
+    }
+
+    fun setConversation(request: ConversationLaunchRequest?) {
+        saved["conversationLink"] = request?.let {
+            JSONObject().put("id", it.sessionId).put("turn", it.turnId)
+                .put("workspace", it.workspaceKey).put("mode", it.sessionMode.name)
+                .put("generation", it.runtimeGeneration).put("path", it.transcriptPath).toString()
+        }
+        pending.value = request
+    }
+
+    fun completeConversation(request: ConversationLaunchRequest) {
+        if (request == pending.value) setConversation(null)
+    }
+
+    private fun decodeConversation(raw: String) = runCatching {
+        val json = JSONObject(raw)
+        fun optional(key: String) = json.opt(key) as? String
+        ConversationLaunchRequest(json.getString("id"), (json.opt("turn") as? Number)?.toLong(),
+            optional("workspace"), SessionMode.valueOf(json.getString("mode")),
+            optional("generation"), optional("path"))
+    }.getOrNull()
     fun deliver(raw: String, restoringActivity: Boolean = false): Delivery {
         rejection(raw)?.let { return it }
         if (restoringActivity && saved.get<String>("lastLinkIntent") == raw) return Delivery.ACCEPTED

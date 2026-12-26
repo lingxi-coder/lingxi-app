@@ -1,3 +1,6 @@
+import './SettingsScreen.css';
+import './pages/ConfigurationPage.css';
+import './pages/ExtensionHub.css';
 import { PendingMessages } from './PendingMessages';
 import { useI18n } from '../../i18n/useI18n';
 import { tr } from '../../i18n/locale';

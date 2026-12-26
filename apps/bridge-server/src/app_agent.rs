@@ -240,6 +240,7 @@ struct WriterState {
     output: Box<dyn AsyncWrite + Send + Unpin>,
     sequence: u64,
     terminal: bool,
+    last_text_notice: Option<std::time::Instant>,
 }
 struct EventSink {
     run_id: String,
@@ -258,6 +259,7 @@ impl EventSink {
                 output: Box::new(output),
                 sequence: 0,
                 terminal: false,
+                last_text_notice: None,
             }),
             cancel,
         }
@@ -266,6 +268,21 @@ impl EventSink {
         let mut state = self.state.lock().await;
         if state.terminal {
             return;
+        }
+        // AppOutput has already accumulated every byte for the terminal result.
+        // The private desktop consumer uses these frames only for progress.
+        // Reset on every other event so a phase transition is always delivered.
+        if event["type"] == "text" {
+            let now = std::time::Instant::now();
+            if state
+                .last_text_notice
+                .is_some_and(|last| now.duration_since(last) < Duration::from_millis(250))
+            {
+                return;
+            }
+            state.last_text_notice = Some(now);
+        } else {
+            state.last_text_notice = None;
         }
         state.sequence += 1;
         event["protocolVersion"] = json!(PROTOCOL_VERSION);
@@ -2462,6 +2479,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn text_notices_are_coalesced_only_until_the_next_phase_or_deadline() {
+        let sink = EventSink::new("run-1".into(), tokio::io::sink(), CancellationToken::new());
+        sink.emit(json!({"type":"text","delta":"one"})).await;
+        sink.emit(json!({"type":"text","delta":"two"})).await;
+        assert_eq!(sink.state.lock().await.sequence, 1);
+        sink.emit(json!({"type":"tool_started"})).await;
+        sink.emit(json!({"type":"text","delta":"three"})).await;
+        assert_eq!(sink.state.lock().await.sequence, 3);
+        sink.state.lock().await.last_text_notice =
+            Some(std::time::Instant::now() - Duration::from_millis(300));
+        sink.emit(json!({"type":"text","delta":"four"})).await;
+        assert_eq!(sink.state.lock().await.sequence, 4);
+    }
+    #[tokio::test]
     async fn output_sink_retains_the_actual_assistant_message_identity_for_the_private_terminal() {
         let cancel = CancellationToken::new();
         let sink = Arc::new(EventSink::new("run-1".into(), tokio::io::sink(), cancel));
@@ -2477,8 +2508,12 @@ mod tests {
         };
         let message_id = MessageId::new();
         output
-            .emit_text(&Utf16JsonProjection::plain(json!("committed answer")))
+            .emit_text(&Utf16JsonProjection::plain(json!("committed ")))
             .await;
+        output
+            .emit_text(&Utf16JsonProjection::plain(json!("answer")))
+            .await;
+        assert_eq!(&*output.text.lock().await, "committed answer");
         output.emit_assistant_message_identity(&message_id).await;
         let expected_id = message_id.to_string();
         assert_eq!(

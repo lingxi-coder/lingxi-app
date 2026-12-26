@@ -5,14 +5,14 @@ export const CH_VOICE_OVERLAY_UPDATE = 'lingxi:voice-overlay:update';
 /** Main → main renderer: a button of the overlay was pressed. */
 export const CH_VOICE_OVERLAY_ACTION = 'lingxi:voice-overlay:action';
 
-export type VoiceOverlayPhase = NativeRealtimeAudioState['phase'];
-const PHASES: readonly VoiceOverlayPhase[] = ['requestingPermission', 'configurationRequired', 'listening',
+export type VoiceOverlayPhase = NativeRealtimeAudioState['phase'] | 'checking';
+const PHASES: readonly VoiceOverlayPhase[] = ['checking', 'requestingPermission', 'configurationRequired', 'listening',
   'recognizing', 'thinking', 'speaking', 'interrupting', 'paused', 'failed'];
 
-export type VoiceOverlayAction = 'orb' | 'retry' | 'settings' | 'close';
-const ACTIONS: readonly VoiceOverlayAction[] = ['orb', 'retry', 'settings', 'close'];
+export type VoiceOverlayAction = 'orb' | 'retry' | 'close';
+const ACTIONS: readonly VoiceOverlayAction[] = ['orb', 'retry', 'close'];
 
-const TEXT_FIELDS = ['language', 'label', 'title', 'status', 'detail', 'orbLabel', 'retryLabel', 'settingsLabel', 'closeLabel'] as const;
+const TEXT_FIELDS = ['language', 'label', 'title', 'status', 'detail', 'orbLabel', 'retryLabel', 'closeLabel'] as const;
 
 /** Everything the overlay shows, already translated: its page holds no catalog and no app state. */
 export type VoiceOverlayView = Record<typeof TEXT_FIELDS[number], string> & {

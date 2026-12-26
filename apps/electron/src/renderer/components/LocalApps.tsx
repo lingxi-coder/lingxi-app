@@ -1,3 +1,4 @@
+import { coalescedRefresh, localAppLogFormatter, watchLocalAppLogs } from '../bridge/localAppRefresh';
 import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { ErrorBanner } from './ErrorBanner';
 import { Icon } from './Icon';

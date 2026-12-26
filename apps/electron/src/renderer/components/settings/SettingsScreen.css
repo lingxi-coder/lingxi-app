@@ -136,8 +136,6 @@
   box-shadow: 0 1px 3px rgb(0 0 0 / .12);
 }
 
-.settings-toggle:disabled { opacity: .5; }
-.settings-toggle:disabled span { box-shadow: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .settings-screen *, .settings-screen *::before, .settings-screen *::after {
@@ -153,7 +151,6 @@
     border-color: var(--settings-text) !important;
   }
   .settings-row { border-color: var(--settings-text) !important; }
-  .settings-toggle { outline: 1px solid var(--settings-text); outline-offset: 1px; }
   .settings-screen [data-nav-page][aria-current="page"] {
     outline: 1px solid var(--settings-text);
     outline-offset: -1px;

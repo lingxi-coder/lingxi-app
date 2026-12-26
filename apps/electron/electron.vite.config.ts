@@ -18,6 +18,8 @@ export default defineConfig(({ command, mode }) => {
         rollupOptions: {
           input: {
             index: resolve(__dirname, 'src/main/index.ts'),
+            diagnosticHistoryWorker: resolve(__dirname, 'src/main/diagnosticHistoryWorker.ts'),
+            botSettingsWorker: resolve(__dirname, 'src/main/bots/botSettingsWorker.ts'),
             ...(process.platform === 'win32' ? { windowsStorageWorker: resolve(__dirname, 'src/main/bots/windowsStorageWorker.mjs') } : {}),
           },
         },

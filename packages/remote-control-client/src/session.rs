@@ -180,7 +180,7 @@ pub struct SessionState {
     /// Why the attach failed.
     pub error: Option<SessionError>,
     /// The base conversation (from `first_message_index` on).
-    pub messages: Vec<MessageDto>,
+    pub messages: VecDeque<MessageDto>,
     /// Index of the first held message.
     pub first_message_index: u64,
     /// Records after the base, ordered by `seq`.
@@ -202,6 +202,16 @@ pub struct SessionState {
 }
 
 impl SessionState {
+    fn prepend_messages(
+        &mut self,
+        page: impl DoubleEndedIterator<Item = MessageDto> + ExactSizeIterator,
+    ) {
+        self.messages.reserve(page.len());
+        for message in page.rev() {
+            self.messages.push_front(message);
+        }
+    }
+
     fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.to_owned(),
@@ -209,7 +219,7 @@ impl SessionState {
             preview: None,
             status: SessionStatus::Loading,
             error: None,
-            messages: Vec::new(),
+            messages: VecDeque::new(),
             first_message_index: 0,
             records: Vec::new(),
             pending: RemotePending::default(),
@@ -257,15 +267,30 @@ struct SessionChange {
     bytes: usize,
 }
 
+// A pending page can straddle the ring boundary. Count its wire bytes
+// without making the deque contiguous or cloning the page before admission.
+struct PendingMessages<'a>(std::collections::vec_deque::Iter<'a, MessageDto>);
+
+impl serde::Serialize for PendingMessages<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.clone())
+    }
+}
+
 impl SessionChange {
-    fn older_messages<'a>(&self, state: &'a SessionState) -> &'a [MessageDto] {
+    fn older_messages<'a>(
+        &self,
+        state: &'a SessionState,
+    ) -> std::collections::vec_deque::Iter<'a, MessageDto> {
         let len = state.messages.len();
-        &state.messages[len - self.older.end..len - self.older.start]
+        state
+            .messages
+            .range(len - self.older.end..len - self.older.start)
     }
 
     fn materialize(&mut self, state: &SessionState) {
         if !self.older.is_empty() {
-            self.state.messages = self.older_messages(state).to_vec();
+            self.state.messages = self.older_messages(state).cloned().collect();
             self.older = 0..0;
         }
         if !self.suffix.is_empty() {
@@ -275,11 +300,8 @@ impl SessionChange {
 
     fn apply(mut self, mirror: &mut SessionState) -> std::ops::Range<u64> {
         if !self.replace {
-            if self.state.messages.is_empty() {
-                std::mem::swap(&mut self.state.messages, &mut mirror.messages);
-            } else {
-                self.state.messages.append(&mut mirror.messages);
-            }
+            mirror.prepend_messages(self.state.messages.drain(..));
+            std::mem::swap(&mut self.state.messages, &mut mirror.messages);
             mirror.records.append(&mut self.state.records);
             std::mem::swap(&mut self.state.records, &mut mirror.records);
         }
@@ -321,11 +343,12 @@ impl DeliveryQueue {
                 continue;
             }
             let payload = (
-                change.older_messages(state),
+                PendingMessages(change.older_messages(state)),
                 &state.records[change.suffix.clone()],
             );
             // A short wire record can still occupy a large enum slot.
-            let slots = std::mem::size_of_val(payload.0) + std::mem::size_of_val(payload.1);
+            let slots = change.older.len() * std::mem::size_of::<MessageDto>()
+                + std::mem::size_of_val(payload.1);
             let Some(bytes) = (MAX_DELIVERY_BYTES - self.bytes)
                 .checked_sub(slots)
                 .and_then(|limit| bounded_size(&payload, limit))
@@ -407,7 +430,7 @@ impl Core {
                 preview: state.preview.clone(),
                 status: state.status,
                 error: state.error.clone(),
-                messages: Vec::new(),
+                messages: VecDeque::new(),
                 first_message_index: state.first_message_index,
                 records: Vec::new(),
                 pending: state.pending.clone(),
@@ -885,7 +908,7 @@ impl SessionController {
                     };
                     s.session_mode = session_mode;
                     s.error = None;
-                    s.messages = messages;
+                    s.messages = messages.into();
                     s.first_message_index = first;
                     s.records = records;
                     s.pending = pending;
@@ -1459,9 +1482,7 @@ impl SessionController {
         }
         match result {
             Ok(page) => self.inner.commit(&mut core, |s| {
-                let mut messages = page.messages;
-                messages.append(&mut s.messages);
-                s.messages = messages;
+                s.prepend_messages(page.messages.into_iter());
                 s.first_message_index = page.first_index;
                 s.has_older = page.has_more && page.first_index > 0;
                 s.loading_older = false;

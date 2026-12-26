@@ -92,7 +92,6 @@ export function voiceOverlayView({ state, duplex = false, realtimeTurnBased = fa
     orbEnabled: !recordedTurn && !handsFree && !processing,
     retryVisible: stopped && !recordedTurn,
     retryLabel: tr('common_retry'),
-    settingsLabel: tr('audio_guide_settings'),
     closeLabel: tr('voice_close_flow_mode_a11y'),
   };
 }

@@ -9,9 +9,10 @@ import { CH_DECISION, CH_DECISION_CHANGED, type DecisionApi } from '../shared/de
 import { DESKTOP_BRIDGE_GLOBAL } from '../shared/desktopBridge.js';
 import { CH_SESSION_RECOVERY, type SessionRecoveryDiagnostic } from '../shared/sessionRecovery.js';
 import type { ProviderAccountSnapshot } from '../shared/providerAccounts.js';
-import { CH_SESSION_HISTORY, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type SessionHistoryPreview, type SessionImagePayload, type SessionImageSize, type SessionResumePreview, type TranscriptHistoryCursor, type TranscriptHistoryPage } from '../shared/sessionHistory.js';
+import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_IMAGE_CANCEL, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type SessionHistoryPreview, type SessionImagePayload, type SessionImageSize, type SessionResumePreview, type TranscriptHistoryCursor, type TranscriptHistoryRead } from '../shared/sessionHistory.js';
+import { CH_SESSION_MODEL_ACCOUNT } from '../shared/sessionModelAccount.js';
 import { CH_PROVIDER_IDENTITIES, CH_PROVIDER_SIGN_IN_PROGRESS, type ProviderAccountsApi } from '../shared/providerAccounts.js';
-import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, type LocalAppsApi, type LocalAppEditRequest } from '../shared/localApps.js';
+import { CH_LOCAL_APPS, CH_LOCAL_APPS_CHANGED, CH_LOCAL_APP_LOG, type LocalAppsApi, type LocalAppEditRequest } from '../shared/localApps.js';
 import { CH_IMAGE_SAVE, type ImageSaveRequest } from '../shared/imageSave.js';
 import { CH_APPLICATION_ICON, type ApplicationIconApi } from '../shared/applicationIcon.js';
 import { CH_PROJECT_SETTINGS, type ProjectSettingsRequest } from '../shared/projectSettings.js';
@@ -550,7 +551,8 @@ const api: LingxiApi = {
       stop: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'stop', id }),
       restart: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'restart', id }),
       repair: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'repair', id }),
-      logs: async id => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id })).logs,
+      logs: async (id, after) => (await ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'logs', id, after })).logs,
+      onLogChanged: callback => subscribe(CH_LOCAL_APP_LOG, callback),
       versions: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'versions', id }),
       useVersion: (id, revision, expectedCurrentRevision) => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'useVersion', id, revision, expectedCurrentRevision }),
       openData: id => ipcRenderer.invoke(CH_LOCAL_APPS, { action: 'openData', id }),
@@ -793,7 +795,8 @@ const api: LingxiApi = {
   getSessionUsageContext: revision => ipcRenderer.invoke(CH_SESSION_USAGE_CONTEXT, revision),
   providerAccounts: {
     onSignInProgress: callback => subscribe(CH_PROVIDER_SIGN_IN_PROGRESS, callback),
-    displayIdentities: (providerId, scope, revision) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision),
+    sessionAccount: (sessionId, change) => ipcRenderer.invoke(CH_SESSION_MODEL_ACCOUNT, sessionId, change),
+    displayIdentities: (providerId, scope, revision, mode) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision, mode),
     accountLimits: key => ipcRenderer.invoke('lingxi:usage:account-limits', key),
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),
     onDailyUsageChanged: callback => subscribe('lingxi:usage:changed', callback),

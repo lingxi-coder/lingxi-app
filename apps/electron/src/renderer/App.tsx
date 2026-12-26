@@ -78,7 +78,7 @@ import {
 import { ComputerAccessPrompt } from './components/ComputerAccessPrompt';
 import { AskUserQuestionPrompt } from './components/AskUserQuestionPrompt';
 import { PermissionPrompt } from './components/PermissionPrompt';
-import { SettingsScreen } from './components/settings/SettingsScreen';
+import type { SettingsScreenProps } from './components/settings/SettingsScreen';
 import { ScheduledTasks, ScheduledTasksTopBar } from './components/ScheduledTasks';
 import { Stage } from './components/Stage';
 import { ModUiAbovePrompt, ModUiParentSite, ModUiSurfaceClientIdProvider } from './components/modUiAbovePrompt';
@@ -114,6 +114,28 @@ const NotificationCenter = lazy(() => import('../../../../packages/inbox/Notific
   .then(module => ({ default: module.NotificationCenter })));
 const noPairSubscription = () => () => {};
 const noPairSnapshot = () => undefined;
+
+function SettingsStatus({ failed, onClose }: { failed?: boolean; onClose(): void }) {
+  return <div role="dialog" aria-modal="true" aria-label={tr('settings_title_main')}
+    style={{ margin: 'auto', display: 'flex', gap: 16, alignItems: 'center' }}>
+    <button type="button" autoFocus onClick={onClose} onKeyDown={event => {
+      if (event.key === 'Escape') { event.preventDefault(); onClose(); }
+      if (event.key === 'Tab') event.preventDefault();
+    }}>{tr('desktop_back')}</button>
+    <p role={failed ? 'alert' : 'status'}>{tr(failed ? 'desktop_shell_settings_error' : 'desktop_shell_settings_loading')}</p>
+  </div>;
+}
+
+function SettingsRouteView(props: SettingsScreenProps) {
+  // A rejected lazy import is cached by React. A new open should retry it.
+  const [SettingsScreen] = useState(() => lazy(async () => {
+    try { return { default: (await import('./components/settings/SettingsScreen')).SettingsScreen }; }
+    catch { return { default: ({ onClose }: SettingsScreenProps) => <SettingsStatus failed onClose={onClose} /> }; }
+  }));
+  return <Suspense fallback={<SettingsStatus onClose={props.onClose} />}>
+    <SettingsScreen {...props} />
+  </Suspense>;
+}
 
 export function App() {
   const { locale, preference } = useI18n();
@@ -1323,7 +1345,7 @@ export function App() {
 
         {settingsRoute && (
           <SettingsBackground active={bridge.projectCreationOpen}>
-            <SettingsScreen
+            <SettingsRouteView
               bridge={bridge}
               theme={theme}
               onTheme={changeTheme}

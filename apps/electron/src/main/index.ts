@@ -605,7 +605,6 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     preload: join(moduleDirectory, '../preload/voiceOverlay.cjs'),
     load: rendererPage('voice-overlay.html'),
     isOwner: window => mainWindows.has(window),
-    present: presentMainWindow,
     releaseAudio: () => { void nativeAudio?.suspend('voice overlay closed').catch(() => undefined); },
   });
   nativeAudio?.onEvent(event => { if (event.type === 'input_level') voiceOverlay?.level(event.level); });

@@ -1104,6 +1104,7 @@
   "desktop_history_changed": "履歴が変更されました",
   "desktop_history_reopen": "チャットを開き直す",
   "desktop_history_retry": "再試行",
+  "desktop_history_too_large": "一部の過去のメッセージは大きすぎるため読み込めません。",
   "desktop_history_failed": "過去のメッセージを読み込めませんでした",
   "desktop_project_trust_title": "このフォルダを信頼しますか？",
   "desktop_project_trust_confirm": "フォルダを信頼",

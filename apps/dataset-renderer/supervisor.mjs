@@ -83,6 +83,7 @@ export function createRenderer({ secret, authorize, worker, clock = Date.now, ca
   const expected = Buffer.from('Bearer ' + secret);
   const sessions = new Map();
   const closing = new Map();
+  let shutdown;
   let nextCollection = Infinity;
   function removeWorker(id, entry) {
     if (entry.pending) return entry.pending;
@@ -119,6 +120,7 @@ export function createRenderer({ secret, authorize, worker, clock = Date.now, ca
     }
   }
   async function operate(path, body) {
+    if (shutdown) throw error(503, 'RENDER_UNAVAILABLE');
     collect();
     if (!scopeDigest.test(body?.owner ?? '') || !scopeDigest.test(body?.scope ?? '') ||
         (path !== '/close' && !scopeDigest.test(body?.tenant ?? ''))) throw error(400, 'RENDER_INVALID');
@@ -164,25 +166,58 @@ export function createRenderer({ secret, authorize, worker, clock = Date.now, ca
   }
   const interval = setInterval(collect, 30_000);
   interval.unref();
+  function dispose() {
+    if (shutdown) return shutdown;
+    clearInterval(interval);
+    // One budget for all workers, including removals already in flight. A
+    // stalled stop must neither prevent retries of its peers nor block exit.
+    shutdown = new Promise((resolve, reject) => {
+      const retries = new Set();
+      let expired = false;
+      const deadline = setTimeout(() => {
+        expired = true;
+        for (const timer of retries) clearTimeout(timer);
+        reject(new Error(`Renderer shutdown failed to remove ${closing.size} worker(s)`));
+      }, 8000);
+      function drain(id, entry, backoff = 100) {
+        void removeWorker(id, entry).then(removed => {
+          if (expired) return;
+          if (!closing.size) { clearTimeout(deadline); resolve(); }
+          else if (!removed) {
+            const timer = setTimeout(() => {
+              retries.delete(timer);
+              drain(id, entry, Math.min(1000, backoff * 2));
+            }, backoff);
+            retries.add(timer);
+          }
+        });
+      }
+      for (const [id, value] of sessions) close(id, value);
+      if (!closing.size) { clearTimeout(deadline); resolve(); }
+      else for (const [id, entry] of closing) drain(id, entry);
+    });
+    return shutdown;
+  }
   return {
     async fetch(request) {
       const headers = { 'Cache-Control': 'no-store' };
       const reply = (value, status = 200) => Response.json(value, { status, headers });
+      const unavailable = () => reply({ error: 'RENDER_UNAVAILABLE' }, 503);
+      if (shutdown) return unavailable();
       const bearer = request.headers.get('Authorization') ?? '';
       if (request.method !== 'POST' || !(authorize ? await authorize(bearer) : sharedSecret(bearer, expected))) {
         return reply({ error: 'RENDER_FORBIDDEN' }, 403);
       }
+      if (shutdown) return unavailable();
       try {
         const body = await request.text();
+        if (shutdown) return unavailable();
         if (Buffer.byteLength(body) > bodyLimit) return reply({ error: 'RENDER_INVALID' }, 413);
-        return reply(await operate(new URL(request.url).pathname, JSON.parse(body)));
+        const result = await operate(new URL(request.url).pathname, JSON.parse(body));
+        return shutdown ? unavailable() : reply(result);
       } catch (failure) { return reply({ error: failure.code ?? 'RENDER_UNAVAILABLE' }, failure.status ?? 503); }
     },
-    async dispose() {
-      clearInterval(interval);
-      await Promise.all([...closing].map(([id, entry]) => removeWorker(id, entry))
-        .concat([...sessions].map(([id, value]) => close(id, value))));
-    },
+    dispose,
   };
 }
 
@@ -194,7 +229,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     : { secret: readFileSync(process.env.LINGXI_RENDER_KEY_FILE, 'utf8').trim() };
   const renderer = createRenderer({ ...credentials, worker: () => openWorker(image),
     capacity: Number(process.env.LINGXI_RENDER_CAPACITY ?? 2) });
-  createServer({ key: readFileSync(process.env.LINGXI_RENDER_TLS_KEY), cert: readFileSync(process.env.LINGXI_RENDER_TLS_CERT) }, async (input, output) => {
+  const server = createServer({ key: readFileSync(process.env.LINGXI_RENDER_TLS_KEY), cert: readFileSync(process.env.LINGXI_RENDER_TLS_CERT) }, async (input, output) => {
     const chunks = [];
     let bytes = 0;
     try {
@@ -209,5 +244,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       output.writeHead(reply.status, Object.fromEntries(reply.headers)).end(Buffer.from(await reply.arrayBuffer()));
     } catch { output.writeHead(503).end(); }
   }).listen(Number(process.env.PORT ?? 18444), process.env.LINGXI_RENDER_BIND ?? '127.0.0.1');
-  process.once('SIGTERM', () => { void renderer.dispose().finally(() => process.exit(0)); });
+  process.once('SIGTERM', () => {
+    const stopped = renderer.dispose();
+    const drained = new Promise(resolve => {
+      const timer = setTimeout(() => { server.closeAllConnections(); resolve(); }, 1000);
+      server.close(() => { clearTimeout(timer); resolve(); });
+    });
+    void Promise.all([stopped, drained]).then(() => process.exit(0), failure => {
+      console.error('Renderer cleanup incomplete', failure.message);
+      process.exit(1);
+    });
+  });
 }

@@ -1,9 +1,19 @@
 import { createHash } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { CallToolResultSchema, ErrorCode, McpError, ToolListChangedNotificationSchema, type CallToolRequest, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolRequest, CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type { DesktopAppManifest, LocalAppMcpServer, LocalAppMcpStatus } from '../../shared/localApps.js';
+
+// The schema module builds all SDK validators. Share a first-use load between
+// gateway and manager, without pinning a rejected import for later attempts.
+let mcpTypes: Promise<typeof import('@modelcontextprotocol/sdk/types.js')> | undefined;
+export function loadMcpTypes() {
+  return mcpTypes ??= import('@modelcontextprotocol/sdk/types.js').catch(error => {
+    mcpTypes = undefined;
+    throw error;
+  });
+}
 
 export interface LocalAppMcpRun {
   appId: string; runId: string; revision: number; releaseDigest: string; manifest: DesktopAppManifest;
@@ -97,7 +107,10 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
   }
   private async open(server: ServerState): Promise<Channel> {
     const { run } = server.owner;
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+    const [{ Client }, { ToolListChangedNotificationSchema }] = await Promise.all([
+      import('@modelcontextprotocol/sdk/client/index.js'), loadMcpTypes(),
+    ]);
+    if (!this.live(server.owner)) throw new Error('Local App MCP startup cancelled');
     let terminate: (() => Promise<void>) | undefined;
     const client = new Client({ name: 'lingxi-local-app-host', version: '1.0.0' });
     let transport: Transport, child: ChildProcess | undefined;
@@ -114,6 +127,7 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
       if (!base) throw new Error('MCP service is unavailable');
       const url = new URL(server.spec.path, base);
       const { StreamableHTTPClientTransport } = await import('@modelcontextprotocol/sdk/client/streamableHttp.js');
+      server.owner.controller.signal.throwIfAborted();
       const http = new StreamableHTTPClientTransport(url, {
         requestInit: { headers: { Authorization: `Bearer ${run.token}` }, redirect: 'error' },
         reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
@@ -280,6 +294,9 @@ export class LocalAppMcpManager implements LocalAppMcpLifecycle {
   }
   /** `allowed` is asked again when the tool answers: a client that lost the application meanwhile gets no result, and the application's connection is left alone. */
   async call(params: CallToolRequest['params'], signal: AbortSignal, discoveredDefinition: string | undefined, allowed?: LocalAppFilter, purpose: LocalAppToolPurpose = 'agent'): Promise<CallToolResult> {
+    signal.throwIfAborted();
+    const { CallToolResultSchema, ErrorCode, McpError } = await loadMcpTypes();
+    signal.throwIfAborted();
     if (params.task) throw new McpError(ErrorCode.InvalidParams, 'Application MCP gateway supports synchronous tools only.');
     const entry = this.index().get(params.name);
     if (!entry || !this.live(entry.server.owner) || entry.server.channel !== entry.channel

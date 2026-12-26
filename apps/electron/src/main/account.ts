@@ -142,8 +142,8 @@ export class AccountService {
     // A callback may subscribe or unsubscribe during delivery.
     for (const { notify } of [...this.subscriptions]) notify(state);
   }
-  private async request<T>(method: string, body: unknown): Promise<T> {
-    return this.post<T>(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${encodeURIComponent(this.config.apiKey)}`, JSON.stringify(body), 'application/json');
+  private async request<T>(method: string, body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.post<T>(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${encodeURIComponent(this.config.apiKey)}`, JSON.stringify(body), 'application/json', signal);
   }
   private async post<T>(url: string, body: string, contentType: string, cancel?: AbortSignal): Promise<T> {
     const deadline = AbortSignal.timeout(30_000);

@@ -823,6 +823,28 @@ fn session_mode_changes_are_forwarded_without_replacing_content() {
 }
 
 #[test]
+fn an_older_page_crossing_the_ring_boundary_only_sends_the_new_rows() {
+    let mut marker = SentMarker::new();
+    let mut state = state_with(SessionStatus::Live, 4, 1, &[1]);
+    assert!(session_update(&mut marker, &state).replace);
+    state.messages.reserve(4);
+    state.messages.push_front(message("second"));
+    state.first_message_index = 3;
+    let first = session_update(&mut marker, &state);
+    assert_eq!(first.older_messages, vec![message("second")]);
+    state.messages.push_front(message("first"));
+    state.first_message_index = 2;
+    state.records.push(seq_prompt(2));
+    let next = session_update(&mut marker, &state);
+    assert!(!next.replace && next.messages.is_empty());
+    assert_eq!(next.older_messages, vec![message("first")]);
+    assert_eq!(next.records.len(), 1);
+    assert_eq!(next.records[0].seq, 2);
+    let all = session_update(&mut SentMarker::new(), &state);
+    assert_eq!(all.messages, vec![message("first"), message("second"), message("0")]);
+}
+
+#[test]
 fn an_older_page_is_prepended_and_a_reload_replaces() {
     let mut marker = SentMarker::new();
     session_update(&mut marker, &state_with(SessionStatus::Live, 5, 2, &[1]));
@@ -859,7 +881,7 @@ fn backlog_resync_clears_content_then_replaces_even_with_reused_lengths_and_sequ
     latest.messages[0] = message("replacement");
     let update = session_update(&mut marker, &latest);
     assert!(update.replace);
-    assert_eq!(update.messages, latest.messages);
+    assert!(update.messages.iter().eq(&latest.messages));
     assert_eq!(update.records.len(), 2);
 }
 

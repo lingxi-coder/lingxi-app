@@ -40,8 +40,13 @@ export function historyReadAhead(
         }
         return page;
       }, () => {
-        // Keep a failed attempt quiet until demand retries or the slot retires.
-        if (requestId === id) requestId = undefined;
+        // Suppress repeated wheel events, then let renewed intent try again.
+        if (requestId === id) {
+          requestId = undefined;
+          expiresAt = performance.now() + 1_000;
+          timer = setTimeout(release, 1_000);
+          timer.unref?.();
+        }
         return undefined;
       });
     },

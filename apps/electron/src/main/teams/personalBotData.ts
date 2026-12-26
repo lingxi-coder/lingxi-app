@@ -7,7 +7,7 @@ import type { TeamsService } from './service.js';
 import { DATA_PROTOCOL_VERSION } from '../../../../../packages/teams/dataset-resource.js';
 
 interface Options {
-  ordinary: { agent(call: AgentDataCall): Promise<unknown> };
+  ordinary: { agent(call: AgentDataCall, signal: AbortSignal): Promise<unknown> };
   teams: Pick<TeamsService, 'hostContext' | 'assertHostContext' | 'datasets'>;
   bot(runtime: SessionRuntime): Pick<BotRecord, 'bot_id' | 'name' | 'revision' | 'scope'> | undefined;
   foreground(runtime: SessionRuntime): boolean;
@@ -28,13 +28,13 @@ export function personalBotData(options: Options): DesktopDataHost {
     async agent(call, signal, runtime) {
       const { request, agent } = call;
       if (request.action !== 'dataset_create' && request.action !== 'put' && request.action !== 'patch') {
-        return options.ordinary.agent(call);
+        return options.ordinary.agent(call, signal);
       }
       if (!runtime) throw denied();
       const bot = options.bot(runtime);
       if (!bot) {
         if (runtime.appliedBotLaunchKey || request.action === 'dataset_create') throw denied();
-        return options.ordinary.agent(call);
+        return options.ordinary.agent(call, signal);
       }
       if (agent.kind !== 'session' || agent.id !== runtime.sessionId) throw denied();
       const owner = teams.hostContext();

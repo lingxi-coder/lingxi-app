@@ -12,6 +12,40 @@ const providers = [
   { id: 'session', webUsable: true, audio: { recognition: 'voice' } },
 ] as VaultProvider[];
 
+test('cloud audio bounds token, send and response parsing without repeating a paid request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+  for (const input of [{ kind: 'recognition', wav: 'AAAA' }, { kind: 'speech', text: 'hello' }] as const) {
+    for (const stage of ['token', 'fetch', 'body', 'quota', 'success', 'cancel']) {
+      let resume!: (token: string) => void;
+      let sends = 0;
+      const client = createLlmClient(async () => stage === 'token' || stage === 'cancel'
+        ? new Promise<string>(resolve => { resume = resolve; }) : 'token', 'https://unused.test', async (_url, init) => {
+        sends++;
+        assert.equal(init?.signal?.aborted, false);
+        if (stage === 'fetch') return new Promise<Response>(() => {});
+        if (stage === 'body') return { ok: true, json: () => new Promise(() => {}) } as Response;
+        if (stage === 'quota') return Response.json({ error: { code: 'QUOTA_EXHAUSTED' } }, { status: 429 });
+        return Response.json({ text: 'ok' });
+      });
+      const owner = new AbortController();
+      const pending = client.audio!({ ...input, providerId: 'test', revision: 1, generationId: null }, owner.signal);
+      if (stage === 'success') assert.deepEqual(await pending, { text: 'ok' });
+      else if (stage === 'quota') await assert.rejects(pending, { code: 'QUOTA_EXHAUSTED' });
+      else {
+        const rejected = assert.rejects(pending, { name: stage === 'cancel' ? 'AbortError' : 'TimeoutError' });
+        await tick();
+        if (stage === 'cancel') owner.abort();
+        else t.mock.timers.tick(stage === 'token' ? 10_000 : 300_000);
+        await rejected;
+        resume?.('late');
+        await tick();
+      }
+      assert.equal(sends, stage === 'token' || stage === 'cancel' ? 0 : 1);
+    }
+  }
+});
+
 test('web audio keeps the exact manual choice, then the active provider, then the browser', () => {
   const resolve = (kind: 'speech' | 'recognition', choice: string) => webAudioRoute(kind, choice, providers, 'session', true, true);
   assert.equal(resolve('recognition', 'automatic')?.modelId, 'voice');

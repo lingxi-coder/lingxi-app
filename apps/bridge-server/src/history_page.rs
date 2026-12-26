@@ -535,6 +535,26 @@ fn cursor_routing(
     Ok((row.parent_uuid.clone(), assistant_group(row)))
 }
 
+// An orphan result can keep an oversized activity open indefinitely. Bound
+// both tiny rows with many keys and very large rows. Never publish a partial
+// cursor when we cannot prove that an activity boundary is safe.
+#[derive(Default)]
+struct OverflowBudget {
+    rows: usize,
+    bytes: usize,
+}
+
+impl OverflowBudget {
+    fn charge(&mut self, bytes: usize) -> Result<(), String> {
+        self.rows += 1;
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.rows > 4096 || self.bytes > 128 * 1024 * 1024 {
+            return Err("History activity exceeds the scan limit".into());
+        }
+        Ok(())
+    }
+}
+
 fn read_page(
     mut file: File,
     opened: std::fs::Metadata,
@@ -546,7 +566,8 @@ fn read_page(
     let source_identity = identity(&opened);
     let mut found = cursor.as_ref().is_none_or(|cursor| cursor.offset.is_some());
     let mut ancestors = HashSet::new();
-    let mut groups = HashSet::new();
+    // Cursor-only groups confer ownership without a cut offset.
+    let mut groups: HashMap<AssistantGroup, Option<u64>> = HashMap::new();
     if let Some((cursor, offset)) = cursor
         .as_ref()
         .and_then(|cursor| cursor.offset.map(|offset| (cursor, offset)))
@@ -556,7 +577,7 @@ fn read_page(
         }
         let (parent, group) = cursor_routing(&mut file, offset, &cursor.uuid)?;
         ancestors.extend(parent);
-        groups.extend(group);
+        groups.extend(group.map(|key| (key, None)));
     }
     let mut reader = ReverseLines::new(
         file,
@@ -574,7 +595,7 @@ fn read_page(
     let mut pending_calls = HashSet::new();
     let mut pending_summary = false;
     let mut safe_offsets = Vec::new();
-    let mut assistant_offsets = HashMap::new();
+    let mut overflow_budget = OverflowBudget::default();
     let mut bytes = 0usize;
     let mut oversized = None;
     let mut skip_activity = false;
@@ -584,6 +605,9 @@ fn read_page(
         MAX_PAGE_BYTES
     };
     while let Some((offset, line)) = reader.next()? {
+        if skip_activity {
+            overflow_budget.charge(line.len())?;
+        }
         let loaded = session::jsonl::route_lines(&line);
         let Some(mut row) = loaded
             .messages_in_order
@@ -599,14 +623,13 @@ fn read_page(
             {
                 found = true;
                 ancestors.extend(row.parent_uuid.iter().cloned());
-                groups.extend(assistant_group(&row));
+                groups.extend(assistant_group(&row).map(|key| (key, None)));
             }
             continue;
         }
         let group = assistant_group(&row);
-        let continues_group = group
-            .as_ref()
-            .and_then(|group| assistant_offsets.get(group));
+        let membership = group.as_ref().and_then(|key| groups.get(key));
+        let continues_group = membership.and_then(Option::as_ref);
         if let Some(sibling) = continues_group {
             // A cut between split assistant rows would duplicate or fragment a logical message.
             safe_offsets.truncate(safe_offsets.partition_point(|offset| offset > sibling));
@@ -625,17 +648,14 @@ fn read_page(
             break;
         }
         let owned = owns_row(&row, session_id);
-        let linked = owned
-            || ancestors.contains(&row.uuid)
-            || group.as_ref().is_some_and(|group| groups.contains(group));
+        let linked = owned || ancestors.contains(&row.uuid) || membership.is_some();
         if !linked && (group.is_none() || skip_activity) {
             continue;
         }
         if skip_activity {
             ancestors.extend(row.parent_uuid.iter().cloned());
             if let Some(group) = group {
-                groups.insert(group.clone());
-                assistant_offsets.insert(group, offset);
+                groups.insert(group, Some(offset));
             }
             update_activity(&row, &mut pending_calls, &mut pending_summary);
             oversized = Some((offset, row.uuid, row.message_type));
@@ -682,8 +702,6 @@ fn read_page(
         }
         ancestors.extend(row.parent_uuid.iter().cloned());
         if let Some(group) = group {
-            groups.insert(group.clone());
-            assistant_offsets.insert(group.clone(), offset);
             if let Some(siblings) = pending_siblings.remove(&group) {
                 for sibling in siblings {
                     ancestors.extend(sibling.1.parent_uuid.iter().cloned());
@@ -694,6 +712,7 @@ fn read_page(
                 }
                 needs_sort = true;
             }
+            groups.insert(group, Some(offset));
         }
         update_activity(&row, &mut pending_calls, &mut pending_summary);
         if skip_activity {
@@ -1015,6 +1034,18 @@ mod tests {
                 identity: None,
             },
         )
+    }
+
+    #[test]
+    fn orphaned_activity_cannot_accumulate_unbounded_routing_metadata() {
+        let mut budget = OverflowBudget::default();
+        for _ in 0..4096 {
+            budget.charge(5).unwrap();
+        }
+        assert!(budget.charge(1).is_err());
+        let mut large = OverflowBudget::default();
+        large.charge(MAX_RAW_ROW_BYTES).unwrap();
+        assert!(large.charge(MAX_RAW_ROW_BYTES).is_err());
     }
 
     #[test]
@@ -1432,6 +1463,18 @@ mod tests {
         let legacy_ref = format!("lingxi-history-image:{image}:0:png");
         assert_eq!(read_image(&legacy_ref, "original")["base64"], original);
         let thumbnail = read_image(image_ref, "thumbnail");
+        let batch = |other: &str| {
+            let request = serde_json::from_value(serde_json::json!({
+                "reference": image_ref, "size": "thumbnail",
+                "additional": [{"reference": other, "size": "original"}],
+            }))
+            .unwrap();
+            super::super::history_image::read(open(), request)
+        };
+        let images = serde_json::to_value(batch(image_ref).unwrap()).unwrap();
+        assert_eq!(images[0], thumbnail);
+        assert_eq!(images[1]["base64"], original);
+        assert!(batch(&legacy_ref).is_err());
         let data = base64::engine::general_purpose::STANDARD
             .decode(thumbnail["base64"].as_str().unwrap())
             .unwrap();

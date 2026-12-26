@@ -2,6 +2,7 @@
 //! Profiles and secrets arrive only from trusted native/main-process code.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use lingxi_core::host::provider_accounts::{AccountHealthStatus, AccountSnapshot, UNBOUND_ACCOUNT_SCOPE};
 use llm_runtime::accounts::AccountResourceScope;
 use llm_runtime::services::sdk::{self, audio};
 use serde::Deserialize;
@@ -513,8 +514,20 @@ impl AudioProviderHost {
             let route = self.resolve(&request)?;
             let operation = request_operation(&request)?;
             let services = &self.bound_services;
-            let (caps, account_credential_error) = {
-                let candidates = self.audio_capability_preview(&route, operation, request.cloud.model_id.as_deref()).await?;
+            let (caps, account_credential_error, account_issue) = {
+                let mut candidates = self.audio_capability_preview(&route, operation, request.cloud.model_id.as_deref()).await?;
+                // Runtime normally *prefers* an account profile and may list siblings.
+                // A manual account choice must not inherit a sibling's readiness or health.
+                if request.cloud.binding == "explicit_profile" && route.profile_name.starts_with("account.") {
+                    candidates.retain(|candidate| candidate.profile_name == route.profile_name);
+                } else if let Ok(scope) = serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(&route.account_scope) {
+                    candidates.retain(|candidate| candidate.profile_name.strip_prefix("account.") == Some(scope.account_id.as_str()));
+                }
+                let issue = accounts.and_then(|snapshot| {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+                    account_block(snapshot, &route.account_scope,
+                        candidates.iter().map(|candidate| candidate.profile_name.as_str()), now.as_millis() as u64)
+                });
                 let mut ready = None;
                 let mut credential_error = None;
                 // A known block is authoritative until its recovery deadline.
@@ -771,6 +784,70 @@ fn request_operation(request: &AudioRequest) -> Result<audio::AudioOperation, Va
         "realtime" => Ok(audio::AudioOperation::NativeRealtime),
         _ => Err(failure("invalid_request", "unknown audio operation kind")),
     }
+}
+
+// Check only candidates eligible for this SDK operation. Never acquire a
+// recovery lease during preview or confuse an expired cooldown with a block.
+fn account_block<'a>(
+    snapshot: &AccountSnapshot,
+    scope: &str,
+    profiles: impl Iterator<Item = &'a str>,
+    now_ms: u64,
+) -> Option<&'static str> {
+    let pinned = if scope == UNBOUND_ACCOUNT_SCOPE {
+        None
+    } else {
+        Some(serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(scope).ok()?)
+    };
+    // Index this snapshot only. Never reuse health across account generations or attempts.
+    let accounts: HashMap<_, _> = snapshot
+        .accounts
+        .iter()
+        .map(|a| (a.account_id.as_str(), a))
+        .collect();
+    let health_by_identity: HashMap<_, _> = snapshot
+        .health
+        .iter()
+        .map(|h| ((h.account_id.as_str(), h.identity_generation), h))
+        .collect();
+    let mut issue = None;
+    for profile in profiles {
+        let id = profile.strip_prefix("account.")?;
+        let account = accounts.get(id)?;
+        if !account.enabled
+            || account.credential_ref.store_scope != snapshot.store_scope
+            || pinned.as_ref().is_some_and(|p| {
+                p.account_id != id
+                    || p.identity_generation != account.identity_generation
+                    || p.store_scope != account.credential_ref.store_scope
+            })
+        {
+            continue;
+        }
+        let health = health_by_identity.get(&(id, account.identity_generation))?;
+        if health
+            .cooldown_until_ms
+            .is_some_and(|until| until <= now_ms)
+        {
+            return None;
+        }
+        let reason = match health.status {
+            AccountHealthStatus::QuotaExhausted => "quota_exhausted",
+            AccountHealthStatus::NeedsAuth => "needs_auth",
+            AccountHealthStatus::CoolingDown
+                if health.reason.as_deref() == Some("rate_limited") =>
+            {
+                "rate_limited"
+            }
+            AccountHealthStatus::Ready => return None,
+            _ => "accounts_unavailable",
+        };
+        issue = Some(match issue {
+            Some(previous) if previous != reason => "accounts_unavailable",
+            _ => reason,
+        });
+    }
+    issue
 }
 
 fn validate_audio_controls(

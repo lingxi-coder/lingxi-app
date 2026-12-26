@@ -115,7 +115,7 @@ internal class InboxController private constructor(
     private val receiptWrites = Mutex()
     private val localAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
     private val otherAssistant = MutableStateFlow<List<InboxItem>>(emptyList())
-    private val pending = MutableStateFlow<List<InboxOperation>>(emptyList())
+    private val pending = MutableStateFlow(InboxOutboxSnapshot())
     private val deviceIdSeed = runCatching { com.lingxi.code.push.PushRegistration.identity(context).id }
         .getOrElse { java.util.UUID.randomUUID().toString() }
     val localSourceId: String get() = deviceIdSeed
@@ -163,7 +163,9 @@ internal class InboxController private constructor(
     private val assistantPublisher = InboxAssistantPublisher(store, ::request, notifications::privateNoticeVersions)
 
     val badge = badgeCount.asStateFlow()
-    val teamUnread = combine(teamUnreadTotals, projection, pending, TeamUnreadTotals::badges)
+    val teamUnread = combine(teamUnreadTotals, projection, pending) { totals, rows, queue ->
+        totals.badges(rows, queue.entries)
+    }
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
     val teamBadge = teamUnread.map { byTeam ->
         ConversationUnread(byTeam.values.sumOf { it.count }.coerceAtMost(100), byTeam.values.any { it.manual })
@@ -255,7 +257,7 @@ internal class InboxController private constructor(
         teamSignalRevisions = null
         teamUnreadTotals.value = TeamUnreadTotals()
         dmReceiptsRevision = null
-        pending.value = emptyList()
+        pending.value = InboxOutboxSnapshot()
         cloudItems = emptyList()
         projection.value = emptyMap()
         displayedProjection.value = emptyMap()
@@ -278,16 +280,19 @@ internal class InboxController private constructor(
         if (uid == null) return
         refreshPresence()
         scope.launch {
-            val (queue, consent, rejected) = withContext(Dispatchers.IO) {
-                Triple(store.pending(uid), store.consent(uid), store.hasRejected(uid))
+            outboxLock.withLock {
+                if (!valid(uid) || listenerEpoch != accountEpoch) return@launch
+                val (queue, rejected) = withContext(Dispatchers.IO) { store.outbox(uid) to store.hasRejected(uid) }
+                if (!valid(uid) || listenerEpoch != accountEpoch) return@launch
+                pending.value = queue
+                mutable.update { it.copy(rejected = rejected) }
             }
-            val choices = withContext(Dispatchers.IO) { store.conversationConsents(uid) }
-            if (!valid(uid)) return@launch
-            pending.value = queue
+            val (consent, choices) = withContext(Dispatchers.IO) { store.consent(uid) to store.conversationConsents(uid) }
+            if (!valid(uid) || listenerEpoch != accountEpoch) return@launch
             if (consent.revision >= assistantConsent.revision) assistantConsent = consent
             conversationChoices = choices + conversationChoices
             consentReady = true
-            mutable.update { it.copy(syncAssistant = remoteEnabled, rejected = rejected) }
+            mutable.update { it.copy(syncAssistant = remoteEnabled) }
             assistantSources.values.filter { it.route.local != null }.forEach(::reconcileAssistantActions)
             publishRows()
             launch { restoreReadBatch(uid) }
@@ -623,7 +628,7 @@ internal class InboxController private constructor(
                 offline = source.offline,
             )
         }
-        val grouped = pending.value.groupBy { it.ref.key }
+        val grouped = pending.value.entries.groupBy { it.ref.key }
         val base = projection.value
         displayedProjection.value = if (grouped.isEmpty()) base else base.toMutableMap().apply {
             for ((key, operations) in grouped) {
@@ -638,6 +643,7 @@ internal class InboxController private constructor(
     fun mutate(operation: InboxOperation, item: InboxItem? = null, automatic: Boolean = false) {
         if (!operation.ref.isValid()) return
         val account = owner
+        val epoch = accountEpoch
         val deviceOwner = localOwner
         scope.launch {
             try {
@@ -661,15 +667,14 @@ internal class InboxController private constructor(
                 if (account == null || !valid(account)) return@launch
                 val observed = projection.value[operation.ref.key]?.takeIf { it.ref == operation.ref }?.preferencesRevision ?: 0L
                 val queued = outboxLock.withLock {
-                    if (!valid(account)) return@withLock false
-                    val queued = withContext(Dispatchers.IO) {
-                        if (store.enqueue(account, operation, observed)) store.pending(account) else null
-                    }
-                    if (!valid(account) || queued == null) return@withLock false
+                    if (!valid(account) || epoch != accountEpoch) return@withLock false
+                    val previous = pending.value
+                    val queued = withContext(Dispatchers.IO) { store.enqueue(account, operation, observed, previous) }
+                    if (!valid(account) || epoch != accountEpoch || queued == null) return@withLock false
                     pending.value = queued
                     true
                 }
-                if (!valid(account)) return@launch
+                if (!valid(account) || epoch != accountEpoch) return@launch
                 if (!queued) {
                     mutable.update { it.copy(writeError = "capacity") }
                     return@launch
@@ -796,9 +801,15 @@ internal class InboxController private constructor(
 
     fun clearRejected() {
         val uid = owner ?: return
+        val epoch = accountEpoch
         scope.launch {
-            withContext(Dispatchers.IO) { store.clearRejected(uid) }
-            if (valid(uid)) mutable.update { it.copy(rejected = false, writeError = it.writeError.takeUnless { code -> code == "preferenceConflict" }) }
+            outboxLock.withLock {
+                if (!valid(uid) || epoch != accountEpoch) return@withLock
+                withContext(Dispatchers.IO) { store.clearRejected(uid) }
+                if (valid(uid) && epoch == accountEpoch) mutable.update {
+                    it.copy(rejected = false, writeError = it.writeError.takeUnless { code -> code == "preferenceConflict" })
+                }
+            }
         }
     }
 
@@ -816,8 +827,9 @@ internal class InboxController private constructor(
         if (drainJob?.isActive == true || !valid(uid)) return
         drainJob = scope.launch {
             val batcher = InboxWriteBatcher()
-            while (valid(uid)) {
-                val batch = batcher.next(pending.value)
+            val epoch = accountEpoch
+            while (valid(uid) && epoch == accountEpoch) {
+                val batch = batcher.next(pending.value.entries)
                 if (batch.isEmpty()) break
                 try {
                     sendOperations(uid, batch)
@@ -831,19 +843,14 @@ internal class InboxController private constructor(
                             delay(5_000)
                             continue
                         }
-                        batch.forEach { reject(uid, it, serverFailure.code) }
+                        settle(uid, epoch, batch.map { InboxWriteResult(it, serverFailure.code) }, emptyMap())
                     } else {
                         delay(5_000)
                         continue
                     }
                 }
+                if (epoch != accountEpoch || !valid(uid)) break
                 batcher.completed()
-                outboxLock.withLock {
-                    val remaining = withContext(Dispatchers.IO) { store.pending(uid) }
-                    if (valid(uid)) {
-                        if (remaining == pending.value) publishRows() else pending.value = remaining
-                    }
-                }
                 refreshSoon()
             }
         }
@@ -859,26 +866,42 @@ internal class InboxController private constructor(
             ref.sourceId.takeIf { ref.kind == "team" && (row == null || row.category == "team") }
         }
         try {
-            if (batch.size == 1) {
+            val outcomes = if (batch.size == 1) {
                 val operation = batch.single()
                 val response = request(uid, operation.body).optJSONObject("item")?.let(InboxItem::parse)
-                acknowledge(uid, operation, response, before[operation.ref.key])
+                listOf(InboxWriteResult(operation, response = response))
             } else {
                 val reads = JSONArray(batch.map { JSONObject(it.body.toString()).apply { remove("action") } })
                 val results = request(uid, JSONObject().put("action", "markAllRead").put("entries", reads)).getJSONArray("results")
                 val byKey = (0 until results.length()).associate { results.getJSONObject(it).let { item -> item.getString("key") to item } }
-                for (operation in batch) {
+                batch.map { operation ->
                     val answer = byKey.getValue(operation.ref.key)
-                    if (answer.optBoolean("ok")) acknowledge(uid, operation, null, before[operation.ref.key])
-                    else reject(uid, operation, answer.optString("code"))
+                    InboxWriteResult(operation, if (answer.optBoolean("ok")) null else answer.optString("code"))
                 }
             }
+            settle(uid, epoch, outcomes, before)
         } finally {
             if (epoch == accountEpoch) writingTeams = emptySet()
         }
     }
 
-    private suspend fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?, before: InboxItem?) {
+    private suspend fun settle(
+        uid: String, epoch: Long, outcomes: List<InboxWriteResult>, before: Map<String, InboxItem>,
+    ) = outboxLock.withLock {
+        if (!valid(uid) || epoch != accountEpoch) return@withLock
+        // A read may have been superseded while the HTTP request was in flight. Only the
+        // admissions actually settled by SQLite may disappear from the current snapshot.
+        val previous = pending.value
+        val remaining = withContext(Dispatchers.IO) { store.settle(uid, outcomes, previous) }
+        if (!valid(uid) || epoch != accountEpoch) return@withLock
+        for ((operation, rejection, response) in outcomes) {
+            if (rejection == null) acknowledge(uid, operation, response, before[operation.ref.key])
+            else reject(uid, operation, rejection)
+        }
+        if (remaining === previous) publishRows() else pending.value = remaining
+    }
+
+    private fun acknowledge(uid: String, operation: InboxOperation, response: InboxItem?, before: InboxItem?) {
         if (!valid(uid)) return
         val ref = operation.ref
         val current = projection.value[ref.key]
@@ -903,12 +926,10 @@ internal class InboxController private constructor(
             }
             cloudItems = cloudItems.map(operation::apply)
         }
-        withContext(Dispatchers.IO) { store.acknowledge(uid, operation) }
     }
 
-    private suspend fun reject(uid: String, operation: InboxOperation, reason: String) {
+    private fun reject(uid: String, operation: InboxOperation, reason: String) {
         if (reason in sourceAuthorityErrors) invalidateCloud(uid, operation.ref)
-        withContext(Dispatchers.IO) { store.reject(uid, operation, reason) }
         if (valid(uid)) mutable.update {
             val conflict = reason == "PREFERENCE_REVISION_CONFLICT" || operation.action == "preferences" && reason == "OPERATION_CONFLICT"
             it.copy(rejected = true, writeError = if (conflict) "preferenceConflict" else it.writeError)
@@ -1344,7 +1365,7 @@ internal class InboxController private constructor(
                 // Reconcile a locally observed cursor from before this summary was reachable.
                 // An independent reminder on another device must survive that reconciliation.
                 val through = minOf(local?.readThrough ?: 0, cloud.sourceCursor)
-                if (through > cloud.readThrough && pending.value.none {
+                if (through > cloud.readThrough && pending.value.entries.none {
                     it.ref == cloud.ref && it.action == "markRead" && it.body.optLong("through") >= through
                 }) {
                     mutate(InboxOperation.read(cloud.ref, through, cloud.manualUnreadRevision, preserveManualUnread = true), automatic = true)
@@ -1373,7 +1394,7 @@ internal class InboxController private constructor(
         val confirmed = projection.value[ref.key]?.takeIf { it.ref == ref && cloudFresh(ref) }
             ?: return ConversationUnread(count, manual)
         val base = confirmed.copy(sourceCursor = head, readThrough = through, unreadCount = count, manualUnread = manual)
-        val row = pending.value.fold(base) { item, operation -> operation.apply(item) }
+        val row = pending.value.entries.fold(base) { item, operation -> operation.apply(item) }
         return if (row.archived) ConversationUnread(0) else row.unreadBadge
     }
 
@@ -1526,7 +1547,7 @@ internal class InboxController private constructor(
         if (through <= 0) return false
         val row = snapshot(ref)
         return (row?.readThrough ?: 0) >= through ||
-            pending.value.any { it.ref == ref && it.action == "markRead" && it.body.optLong("through") >= through }
+            pending.value.entries.any { it.ref == ref && it.action == "markRead" && it.body.optLong("through") >= through }
     }
 
     fun isNotificationOwner(uid: String): Boolean =

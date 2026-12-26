@@ -8,9 +8,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+internal data class InboxOutboxSnapshot(
+    val owner: String? = null, val revision: Long = -1, val entries: List<InboxOperation> = emptyList(),
+)
+
+internal data class InboxWriteResult(val operation: InboxOperation, val rejection: String? = null, val response: InboxItem? = null)
+
 /** Local state and pending writes live in no-backup storage, separately from evictable summaries. */
 internal class InboxStorage(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 4) {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE preferences (owner TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, name))")
         db.execSQL("CREATE TABLE pages (owner TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner, cache_key))")
@@ -18,6 +24,7 @@ internal class InboxStorage(context: Context) :
         db.execSQL("CREATE INDEX inbox_outbox_owner ON outbox(owner, id)")
         createNotificationDelivery(db)
         createPageAccounting(db)
+        createOutboxAccounting(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -30,6 +37,18 @@ internal class InboxStorage(context: Context) :
             db.execSQL("ALTER TABLE outbox ADD COLUMN preference_parent TEXT")
         }
         if (oldVersion < 4) createPageAccounting(db)
+        if (oldVersion < 5 && newVersion >= 5) createOutboxAccounting(db)
+    }
+
+    private fun createOutboxAccounting(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX inbox_outbox_admission ON outbox(owner, admission)")
+        db.execSQL("CREATE INDEX inbox_outbox_slot ON outbox(owner, slot, id) WHERE failure IS NULL")
+        // A failed row still occupies capacity. The revision tracks changes to the active queue.
+        db.execSQL("CREATE TABLE outbox_usage (owner TEXT PRIMARY KEY NOT NULL, entries INTEGER NOT NULL, bytes INTEGER NOT NULL, revision INTEGER NOT NULL)")
+        db.execSQL("INSERT INTO outbox_usage SELECT owner, COUNT(*), SUM(bytes), 0 FROM outbox GROUP BY owner")
+        db.execSQL("CREATE TRIGGER outbox_added AFTER INSERT ON outbox BEGIN INSERT OR IGNORE INTO outbox_usage VALUES (NEW.owner, 0, 0, 0); UPDATE outbox_usage SET entries = entries + 1, bytes = bytes + NEW.bytes, revision = revision + (NEW.failure IS NULL) WHERE owner = NEW.owner; END")
+        db.execSQL("CREATE TRIGGER outbox_deleted AFTER DELETE ON outbox BEGIN UPDATE outbox_usage SET entries = entries - 1, bytes = bytes - OLD.bytes, revision = revision + (OLD.failure IS NULL) WHERE owner = OLD.owner; END")
+        db.execSQL("CREATE TRIGGER outbox_status AFTER UPDATE OF failure ON outbox WHEN (NEW.failure IS NULL) != (OLD.failure IS NULL) BEGIN UPDATE outbox_usage SET revision = revision + 1 WHERE owner = NEW.owner; END")
     }
 
     private fun createPageAccounting(db: SQLiteDatabase) {
@@ -141,17 +160,55 @@ internal class InboxStorage(context: Context) :
         writableDatabase.delete("pages", "owner = ?", arrayOf(owner))
     }
 
-    fun enqueue(owner: String, operation: InboxOperation, observedPreferencesRevision: Long? = null): Boolean = write { db ->
+    private data class Usage(val count: Int, val bytes: Long, val revision: Long)
+
+    private fun usage(db: SQLiteDatabase, owner: String): Usage = db.rawQuery(
+        "SELECT entries, bytes, revision FROM outbox_usage WHERE owner = ?", arrayOf(owner),
+    ).use { if (it.moveToFirst()) Usage(it.getInt(0), it.getLong(1), it.getLong(2)) else Usage(0, 0, 0) }
+
+    fun outbox(owner: String): InboxOutboxSnapshot = write { db ->
+        InboxOutboxSnapshot(owner, usage(db, owner).revision, pending(db, owner))
+    }
+
+    // Apply committed admissions only to the exact snapshot that preceded this transaction.
+    // A second writer or an interrupted publication requires a single authoritative reload.
+    private fun changed(
+        db: SQLiteDatabase, owner: String, previous: InboxOutboxSnapshot, before: Long,
+        removed: Set<String>, added: InboxOperation? = null,
+    ): InboxOutboxSnapshot {
+        val revision = usage(db, owner).revision
+        if (previous.owner != owner || previous.revision != before) {
+            return InboxOutboxSnapshot(owner, revision, pending(db, owner))
+        }
+        if (revision == before) return previous
+        val entries = previous.entries
+        val updated = when {
+            removed.isEmpty() && added != null -> entries + added
+            added == null && removed.size <= entries.size && entries.take(removed.size).all { it.admission in removed } ->
+                if (entries.size == removed.size) emptyList() else entries.subList(removed.size, entries.size)
+            else -> buildList {
+                entries.filterNotTo(this) { it.admission in removed }
+                if (added != null) add(added)
+            }
+        }
+        return InboxOutboxSnapshot(owner, revision, updated)
+    }
+
+    private data class Tail(val id: Long, val admission: String, val bytes: Long, val merged: InboxOperation)
+
+    fun enqueue(
+        owner: String, operation: InboxOperation, observedPreferencesRevision: Long?, previous: InboxOutboxSnapshot,
+    ): InboxOutboxSnapshot? = write { db ->
         // Only a compatible operation at this conversation's tail may be replaced.
         // A manual unread between two reads is part of the write order.
         val preference = operation.action == "preferences"
         val tail = if (preference) null else db.rawQuery(
-            "SELECT id, slot, admission, value FROM outbox WHERE owner = ? AND slot LIKE ? ESCAPE '!' AND failure IS NULL ORDER BY id DESC LIMIT 1",
-            arrayOf(owner, operation.slot.substringBeforeLast(':').replace("_", "!_") + ":%"),
+            "SELECT id, slot, admission, value, bytes FROM outbox WHERE owner = ? AND slot IN (?, ?, ?) AND failure IS NULL ORDER BY id DESC LIMIT 1",
+            operation.slot.substringBeforeLast(':').let { arrayOf(owner, "$it:markRead", "$it:markUnread", "$it:preferences") },
         ).use {
             if (it.moveToFirst() && it.getString(1) == operation.slot) {
-                val previous = InboxOperation(operation.ref, JSONObject(it.getString(3)), it.getString(2))
-                previous.coalesce(operation)?.let { merged -> Triple(it.getLong(0), previous, merged) }
+                val last = InboxOperation(operation.ref, JSONObject(it.getString(3)), it.getString(2))
+                last.coalesce(operation)?.let { merged -> Tail(it.getLong(0), last.admission, it.getLong(4), merged) }
             } else null
         }
         val observed = observedPreferencesRevision ?: operation.body.optLong("expectedPreferencesRevision")
@@ -162,24 +219,21 @@ internal class InboxStorage(context: Context) :
             if (!rows.moveToFirst()) operation to null
             else operation.queuedPreference(observed, InboxOperation(operation.ref, JSONObject(rows.getString(0)), rows.getString(1)),
                 if (rows.isNull(2)) null else rows.getLong(2))
-        } else (tail?.third ?: operation) to null
+        } else (tail?.merged ?: operation) to null
         val data = admitted.body.toString()
         val bytes = data.toByteArray().size
-        val totals = db.rawQuery(
-            "SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM outbox WHERE owner = ?", arrayOf(owner),
-        ).use { it.moveToFirst(); it.getInt(0) to it.getLong(1) }
-        val replacedBytes = tail?.second?.body?.toString()?.toByteArray()?.size ?: 0
+        val totals = usage(db, owner)
         val additionalEntries = if (tail == null) 1 else 0
-        if (totals.first + additionalEntries > OUTBOX_COUNT || totals.second - replacedBytes + bytes > OUTBOX_BYTES) return@write false
-        tail?.let { db.delete("outbox", "id = ?", arrayOf(it.first.toString())) }
+        if (totals.count + additionalEntries > OUTBOX_COUNT || totals.bytes - (tail?.bytes ?: 0L) + bytes > OUTBOX_BYTES) return@write null
+        tail?.let { db.delete("outbox", "id = ?", arrayOf(it.id.toString())) }
         db.insertOrThrow("outbox", null, ContentValues().apply {
             put("owner", owner); put("slot", admitted.slot); put("admission", admitted.admission); put("value", data); put("bytes", bytes)
             if (preference) { put("preference_base", observed); put("preference_parent", parent) }
         })
-        true
+        changed(db, owner, previous, totals.revision, setOfNotNull(tail?.admission), admitted)
     }
 
-    fun pending(owner: String): List<InboxOperation> = readableDatabase.rawQuery(
+    private fun pending(db: SQLiteDatabase, owner: String): List<InboxOperation> = db.rawQuery(
         "SELECT value, admission FROM outbox WHERE owner = ? AND failure IS NULL ORDER BY id", arrayOf(owner),
     ).use {
         buildList {
@@ -193,11 +247,21 @@ internal class InboxStorage(context: Context) :
         }
     }
 
-    fun acknowledge(owner: String, operation: InboxOperation) {
-        writableDatabase.delete("outbox", "owner = ? AND admission = ?", arrayOf(owner, operation.admission))
+    fun settle(owner: String, results: List<InboxWriteResult>, previous: InboxOutboxSnapshot): InboxOutboxSnapshot = write { db ->
+        val before = usage(db, owner).revision
+        val removed = mutableSetOf<String>()
+        for ((operation, reason) in results) {
+            if (reason == null) {
+                if (db.delete("outbox", "owner = ? AND admission = ?", arrayOf(owner, operation.admission)) > 0)
+                    removed.add(operation.admission)
+            } else {
+                removed.addAll(reject(db, owner, operation, reason))
+            }
+        }
+        changed(db, owner, previous, before, removed)
     }
 
-    fun reject(owner: String, operation: InboxOperation, reason: String) = write { db ->
+    private fun reject(db: SQLiteDatabase, owner: String, operation: InboxOperation, reason: String): Set<String> {
         val failure = ContentValues().apply { put("failure", reason) }
         val rejected = mutableSetOf(operation.admission)
         if (operation.action == "preferences" && reason in setOf("OPERATION_CONFLICT", "PREFERENCE_REVISION_CONFLICT")) {
@@ -212,7 +276,11 @@ internal class InboxStorage(context: Context) :
                 }
             }
         }
-        for (id in rejected) db.update("outbox", failure, "owner = ? AND admission = ?", arrayOf(owner, id))
+        for (ids in rejected.chunked(500)) {
+            val placeholders = ids.joinToString(",") { "?" }
+            db.update("outbox", failure, "owner = ? AND admission IN ($placeholders)", arrayOf(owner, *ids.toTypedArray()))
+        }
+        return rejected
     }
 
     fun hasRejected(owner: String): Boolean = readableDatabase.rawQuery(

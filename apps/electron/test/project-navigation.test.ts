@@ -707,3 +707,41 @@ test('space navigation remains available during a turn without changing the conv
     assert.doesNotMatch(markup, /Next: Chat/);
   }
 });
+
+test('sidebar coalesces overlapping sources and staggered reads within one bootstrap revision', async () => {
+  const { sidebarCatalogLoader } = await import('../src/renderer/bridge/bridgeRuntimeState.js');
+  const pending = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+  const calls: string[] = [];
+  const load = sidebarCatalogLoader((path, scope) => {
+    assert.equal(scope, 'current');
+    calls.push(path);
+    const request = Promise.withResolvers<void>();
+    pending.set(path, request);
+    return request.promise;
+  });
+  const paths = Array.from({ length: 6 }, (_, index) => '/project-' + index);
+  const catalogs: Record<string, { sessions: [] }> = {};
+  const render = () => load(1, catalogs, [...paths, ...paths, ...paths]);
+  render();
+  for (const path of paths) {
+    catalogs[path] = { sessions: [] };
+    pending.get(path)!.resolve();
+    await Promise.resolve();
+    render();
+  }
+  assert.deepEqual(calls, paths);
+  load(2, catalogs, paths);
+  assert.deepEqual(calls, paths);
+  load(2, {}, ['/new']);
+  const old = pending.get('/new')!;
+  load(3, {}, ['/new']);
+  old.resolve();
+  await Promise.resolve();
+  load(3, {}, ['/new']);
+  assert.equal(calls.length, 8, 'a stale completion cannot release the new revision');
+  pending.get('/new')!.reject(new Error('retry'));
+  await Promise.resolve();
+  load(3, {}, ['/new']);
+  assert.equal(calls.length, 9);
+  pending.get('/new')!.resolve();
+});

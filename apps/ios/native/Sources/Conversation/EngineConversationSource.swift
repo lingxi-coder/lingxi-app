@@ -614,10 +614,20 @@ final class EngineConversationSource: ConversationSource {
 
     // The remote source owns transport and commands. These methods share only
     // the existing transcript reducer; they never construct a local engine.
-    func replaceRemoteTranscript(_ messages: [MessageDto], sessionID: String) {
+    /// Only the unfinished turn before the first user boundary can acquire
+    /// earlier tool calls, reasoning or a different run anchor on the next page.
+    fileprivate struct RemoteLeadingTurn {
+        let rows: [MessageDto]
+        let messageCount: Int
+        let itemCount: Int
+    }
+    private var remoteLeadingTurn: RemoteLeadingTurn?
+
+    func replaceRemoteTranscript(_ messages: [MessageDto], sessionID: String, firstIndex: UInt64 = 0) {
         precondition(isRemoteProjection)
         resetTranscriptForSessionSwitch(isNew: true)
-        let restored = Self.restoredTranscript(from: messages, sessionID: sessionID)
+        let restored = Self.restoredTranscript(from: messages, sessionID: sessionID, remoteFirstIndex: firstIndex)
+        remoteLeadingTurn = restored.remoteLeadingTurn
         model.messages = restored.messages
         model.items = restored.items
         model.messageDetails = restored.details
@@ -626,6 +636,60 @@ final class EngineConversationSource: ConversationSource {
         model.providerConfigured = true
         model.isNew = false
         model.pendingPermissions = []
+    }
+
+    /// A page boundary may bisect a tool call. Reproject just that turn with
+    /// the incoming page, leaving streamed rows and their live owners intact.
+    func prependRemoteTranscript(_ page: [MessageDto], firstIndex: UInt64) -> Bool {
+        precondition(isRemoteProjection)
+        guard let leading = remoteLeadingTurn,
+              leading.messageCount <= model.messages.count, leading.itemCount <= model.items.count,
+              (streamingIndex ?? Int.max) >= leading.messageCount,
+              (streamingItemIndex ?? Int.max) >= leading.itemCount,
+              (activeRunItemIndex ?? Int.max) >= leading.itemCount else { return false }
+        let rows = leading.rows.isEmpty ? page : page + leading.rows
+        var restored = Self.restoredTranscript(from: rows, sessionID: model.activeSessionId, remoteFirstIndex: firstIndex)
+        let added = restored.messages.count - leading.messageCount
+        let itemDelta = restored.items.count - leading.itemCount
+        guard added >= 0, itemDelta >= 0,
+              restored.messages.suffix(leading.messageCount).elementsEqual(model.messages.prefix(leading.messageCount),
+                  by: { $0.id == $1.id }) else { return false }
+
+        // Preserve any images hydrated since the original projection.
+        if leading.messageCount > 0 {
+            var index = 0
+            for slot in restored.items.indices {
+                guard case .message = restored.items[slot] else { continue }
+                if index >= added { restored.items[slot] = .message(model.messages[index - added]) }
+                index += 1
+            }
+        }
+        remoteLeadingTurn = restored.remoteLeadingTurn
+        model.messages.insert(contentsOf: restored.messages.prefix(added), at: 0)
+        model.items.replaceSubrange(0..<leading.itemCount, with: restored.items)
+        if !restored.details.isEmpty { model.messageDetails.merge(restored.details) { held, _ in held } }
+        if !restored.transcriptUUIDToolIDs.isEmpty {
+            model.transcriptUUIDToolIDs.merge(restored.transcriptUUIDToolIDs) { held, _ in held }
+        }
+        streamingIndex = streamingIndex.map { $0 + added }
+        streamingItemIndex = streamingItemIndex.map { $0 + itemDelta }
+        activeRunItemIndex = activeRunItemIndex.map { $0 + itemDelta }
+
+        // The first held wakeup may now have a predecessor to fold.
+        if let previous = restored.items.lastIndex(where: Self.isWakeup),
+           let next = model.items[restored.items.count...].firstIndex(where: Self.isWakeup),
+           case var .message(wakeup) = model.items[next], (wakeup.loopWakeupStreak ?? 0) > 0,
+           let message = model.indexOfMessage(id: wakeup.id) {
+            wakeup.loopFoldedItemIDs = Set(model.items[previous..<next].map(\.id))
+            model.messages[message] = wakeup
+            model.items[next] = .message(wakeup)
+        }
+        return true
+    }
+
+    private static func isWakeup(_ item: ConversationRenderItem) -> Bool {
+        if case let .message(message) = item { return message.loopWakeupStreak != nil }
+        return false
     }
 
     func appendRemotePrompt(turnID: UInt64, text: String, images: [MessageImage], origin: String) {
@@ -6552,6 +6616,7 @@ final class EngineConversationSource: ConversationSource {
 
     /// The interleaved render list a resumed session produces.
     fileprivate struct RestoredTranscript {
+        var remoteLeadingTurn: RemoteLeadingTurn?
         var messages: [Message] = []
         var items: [ConversationRenderItem] = []
         var details: [UUID: ConversationMessageDetail] = [:]
@@ -6765,7 +6830,8 @@ final class EngineConversationSource: ConversationSource {
         identityPrefix: String? = nil,
         occurrenceOffsets: [String: Int] = [:],
         wireIndices: [UInt64?] = [],
-        finalizeOrphans: Bool = true
+        finalizeOrphans: Bool = true,
+        remoteFirstIndex: UInt64? = nil
     ) -> RestoredTranscript {
         var out = RestoredTranscript()
         let identityPrefix = identityPrefix ?? sessionID
@@ -6792,7 +6858,13 @@ final class EngineConversationSource: ConversationSource {
             pendingRun?.activities.append(activity)
         }
 
-        func finishPendingRun() {
+        func finishPendingRun(before index: Int) {
+            defer {
+                if remoteFirstIndex != nil, out.remoteLeadingTurn == nil {
+                    out.remoteLeadingTurn = RemoteLeadingTurn(rows: Array(dtos.prefix(index)),
+                        messageCount: out.messages.count, itemCount: out.items.count)
+                }
+            }
             guard var run = pendingRun else { return }
             // A resumed session has no live turn owner. A call without a
             // persisted result is terminally incomplete, never live work in
@@ -6829,17 +6901,25 @@ final class EngineConversationSource: ConversationSource {
         }
 
         for (dtoIndex, dto) in dtos.enumerated() {
-            let wireSignature = messageSignature(dto)
-            let occurrence = occurrenceCounts[wireSignature] ?? occurrenceOffsets[wireSignature] ?? 0
-            occurrenceCounts[wireSignature] = occurrence + 1
-            out.wireSignatures.append(wireSignature)
-            let wireIndex = wireIndices.indices.contains(dtoIndex) ? wireIndices[dtoIndex] : nil
-            out.wireIndices.append(wireIndex)
-            let messageIdentity = dto.transcriptUuid ?? wireIndex.map {
-                "\(identityPrefix)|message-index|\($0)"
-            } ?? "\(identityPrefix)|message|\(wireSignature)|occurrence|\(occurrence)"
+            let messageIdentity: String
+            if let remoteFirstIndex {
+                // Absolute wire positions keep repeated, UUID-less rows stable
+                // when identical messages are loaded before the visible anchor.
+                let index = remoteFirstIndex &+ UInt64(dtoIndex)
+                messageIdentity = dto.transcriptUuid ?? "\(identityPrefix)|message-index|\(index)"
+            } else {
+                let wireSignature = messageSignature(dto)
+                let occurrence = occurrenceCounts[wireSignature] ?? occurrenceOffsets[wireSignature] ?? 0
+                occurrenceCounts[wireSignature] = occurrence + 1
+                out.wireSignatures.append(wireSignature)
+                let wireIndex = wireIndices.indices.contains(dtoIndex) ? wireIndices[dtoIndex] : nil
+                out.wireIndices.append(wireIndex)
+                messageIdentity = dto.transcriptUuid ?? wireIndex.map {
+                    "\(identityPrefix)|message-index|\($0)"
+                } ?? "\(identityPrefix)|message|\(wireSignature)|occurrence|\(occurrence)"
+            }
             if let fire = dto.loopWakeup {
-                finishPendingRun()
+                finishPendingRun(before: dtoIndex)
                 var wakeup = Message(id: stableUUID(messageIdentity), role: .ai, text: fire.message)
                 wakeup.transcriptUUID = dto.transcriptUuid.flatMap(UUID.init(uuidString:))
                 wakeup.loopWakeupStreak = fire.streak
@@ -6878,7 +6958,7 @@ final class EngineConversationSource: ConversationSource {
                 && !containsToolResult
                 && dto.blocks.contains { messageBlock(from: $0) != nil }
             if startsNewUserTurn {
-                finishPendingRun()
+                finishPendingRun(before: dtoIndex)
             }
             if isAssistant {
                 ensurePendingRun()
@@ -7043,7 +7123,7 @@ final class EngineConversationSource: ConversationSource {
                 out.items.append(.message(message))
             }
         }
-        finishPendingRun()
+        finishPendingRun(before: dtos.count)
         return out
     }
 

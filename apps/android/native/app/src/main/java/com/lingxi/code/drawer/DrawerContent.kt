@@ -734,8 +734,8 @@ private fun LazyListScope.searchResults(
         }
     }
     if (com.lingxi.code.distribution.localApps && apps.isNotEmpty()) {
-        SectionHeader(stringResource(R.string.apps_title))
-        apps.forEach { app ->
+        item(key = "apps_title") { SectionHeader(stringResource(R.string.apps_title)) }
+        items(apps, key = { "app:${it.appId}" }) { app ->
             ResultRow(
                 icon = LXIconName.Apps,
                 title = app.name,

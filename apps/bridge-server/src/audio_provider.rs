@@ -294,10 +294,11 @@ async fn account_host(
     let services = model
         .provider_services(region, Arc::new(transport))
         .map_err(|_| "managed audio provider services are unavailable")?;
-    Ok(
+    Ok((
         audio_provider::AudioProviderHost::from_provider_services(services, credential_ids)
             .with_managed_accounts(&managed_accounts),
-    )
+        accounts,
+    ))
 }
 
 fn settings_failure_json(error: &lingxi_core::settings::SettingsError) -> String {

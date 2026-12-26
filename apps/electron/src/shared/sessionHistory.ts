@@ -23,8 +23,8 @@ export interface SessionHistoryPreview {
 export interface SessionResumePreview extends SessionHistoryPreview { requestId: string }
 export interface TranscriptHistoryCursor { uuid: string; offset?: number | null; identity?: string | null }
 export interface TranscriptHistoryPage { messages: MessageDto[]; before: TranscriptHistoryCursor | null }
-export type TranscriptHistoryRead = TranscriptHistoryPage | { stale: true };
-export interface TranscriptHistoryState { before: TranscriptHistoryCursor | null; loading: boolean; error?: string; stale?: boolean }
+export type TranscriptHistoryRead = TranscriptHistoryPage | { stale: true } | { tooLarge: true };
+export interface TranscriptHistoryState { before: TranscriptHistoryCursor | null; loading: boolean; error?: string; stale?: boolean; tooLarge?: boolean }
 export const EMPTY_TRANSCRIPT_HISTORY: TranscriptHistoryState = { before: null, loading: false };
 export const INITIAL_HISTORY_ROWS = 60;
 

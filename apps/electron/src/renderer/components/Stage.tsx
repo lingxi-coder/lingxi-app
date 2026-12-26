@@ -30,7 +30,7 @@ import { ImagePreview } from './ImagePreview';
 import type { SessionAgentSummaryDto, UiJsonValue } from '@lingxi/bridge-client';
 import { CodeReviewRow, TranscriptAgents } from './TranscriptAgents';
 import { isCodeReviewReceipt, placeTranscriptAgents } from './transcriptAgentPlacement';
-import { liveStageRow, stageStructure } from './stageTranscript';
+import { liveStageRow, promptFollowsTail, stageStructure } from './stageTranscript';
 import type { ApiRetryStatus } from './ApiRetryNotice';
 import { transcriptRows, type TranscriptToolGroup } from './transcriptRows';
 import { ToolGroup } from './ToolGroup';
@@ -315,7 +315,7 @@ import { foldOwners, visibleRows } from './loopFold';
 
 // ─── STAGE (the agent run scrollback) ────────────────────────
 interface StageProps {
-  history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never; stale?: never };
+  history?: TranscriptHistoryState | { before: boolean; loading: false; error?: never; stale?: never; tooLarge?: never };
   onLoadMoreHistory?(): Promise<void>;
   onPrepareHistory?(): void;
   onReopenHistory?(): Promise<void>;
@@ -386,7 +386,7 @@ const EMPTY_SUBMITTED_PLANS: readonly SubmittedPlan[] = [];
 const EMPTY_RUN_ITEMS: RunItem[] = [];
 const EMPTY_FOLDED_ITEM_IDS: readonly string[] = [];
 
-export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, messageTarget, onMessageLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
+export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
   const t = useT();
   const [reopening, setReopening] = useState(false);
   const [recovery, setRecovery] = useState<{ sessionKey: string; before: typeof history.before; uuid: string }>();
@@ -537,6 +537,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       itemCount: liveItems.length, rowCount: presentationRows.length,
       visibility: document.visibilityState, focused: document.hasFocus() });
   }, [sessionKey, liveItems.length, presentationRows.length]);
+  const plansById = useMemo(() => new Map(submittedPlans.map(plan => [plan.id, plan])), [submittedPlans]);
   const planContentToken = useMemo(() => ({ submittedPlans, onOpenPlan }), [submittedPlans, onOpenPlan]);
 
   const newestPromptId = useMemo(() => {
@@ -699,7 +700,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
   };
 
   const requestOlder = useCallback(() => {
-    if (!history.before || history.loading || !onLoadMoreHistory || history.stale
+    if (!history.before || history.loading || !onLoadMoreHistory || history.stale || history.tooLarge
       || (historyRequest.current?.sessionKey === sessionKey && historyRequest.current.before === history.before)) return;
     followTail.current = false;
     setAtTail(false);
@@ -713,7 +714,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
       if (historyRequest.current?.promise === promise) historyRequest.current = null;
     });
     historyRequest.current = { sessionKey, before: history.before, promise };
-  }, [history.before, history.loading, history.stale, onLoadMoreHistory, captureAnchor, sessionKey]);
+  }, [history.before, history.loading, history.stale, history.tooLarge, onLoadMoreHistory, captureAnchor, sessionKey]);
 
   const armTail = useCallback(() => {
     if (historyTailSpace.current) historyTailSpace.current.style.height = '0px';
@@ -750,8 +751,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
     lastPromptId.current = newestPromptId;
     // A newly discovered historical prompt is before the previous tail. Only
     // an appended prompt expresses an intent to follow new output.
-    if (previousTail && liveItems.findIndex(item => item.id === newestPromptId)
-      <= liveItems.findIndex(item => item.id === previousTail)) return;
+    if (previousTail && !promptFollowsTail(liveItems, newestPromptId, previousTail)) return;
     armTail();
   }, [newestPromptId, liveItems, armTail]);
 
@@ -948,6 +948,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
             </svg>
             {tr('desktop_history_loading')}
           </span>
+            : history.tooLarge ? <span role="alert">{tr('desktop_history_too_large')}</span>
             : history.stale && onReopenHistory
             ? <><span role="alert">{tr('desktop_history_changed')}</span>
               <button type="button" disabled={running || reopening} aria-busy={reopening} onClick={() => void reopenHistory()}>{tr('desktop_history_reopen')}</button></>
@@ -1001,7 +1002,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
         {windowing.enabled && <div ref={windowing.beforeRef} className="transcript-window-spacer" aria-hidden="true" style={{ height: windowing.before }} />}
         {presentationRows.slice(windowing.start, windowing.end).map((row, mountedIndex) => {
           const item = liveStageRow(row, layoutTail, liveTail);
-          const planDocument = item.type === 'narration' ? submittedPlans.find(plan => plan.id === item.id) : undefined;
+          const planDocument = item.type === 'narration' ? plansById.get(item.id) : undefined;
           const content = (() => {
           if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} scope={turnFileScope} running={running} revision={snapshotRevision} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
           if (item.type === 'agents') return <TranscriptAgents key={item.id} id={item.id} open={collapseOpen(visible, sessionKey, item.id) ?? false} onSetOpen={setOpen} agents={item.agents} launches={item.launches} onOpenAgent={onOpenAgent} activeAgentId={activeAgentId} />;
@@ -1078,9 +1079,9 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, m
               </NativeToolGroupSite>}
             </div>;
           }
-          if (item.type === 'tool-group' && item.tools.some(tool => submittedPlans.some(plan => plan.id === tool.id))) {
+          if (item.type === 'tool-group' && item.tools.some(tool => plansById.has(tool.id))) {
             const groupContent = <>{item.tools.map(tool => {
-              const plan = submittedPlans.find(plan => plan.id === tool.id);
+              const plan = plansById.get(tool.id);
               return plan ? <PlanPreview key={tool.id} content={plan.content} status={plan.status} writing={tool.status === 'running' && plan.status === 'submitted'} onOpen={() => onOpenPlan ? onOpenPlan(plan.id) : setLocalPlan(plan)}/> : <ToolGroup key={tool.id} group={{...item,id:tool.id,tools:[tool]}} modUiSessionId={modUiSessionId} open={collapseOpen(visible,sessionKey,tool.id) ?? false} toolOpen={toolOpen} onSetOpen={setOpen}/>;
             })}</>;
             if (item.tools.length < 2) return <div className="transcript-run-item" data-run-type="tool" key={item.id}>{groupContent}</div>;

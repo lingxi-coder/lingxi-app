@@ -25,6 +25,15 @@ pub(super) enum ImageSize {
 pub(super) struct ImageRequest {
     reference: String,
     size: ImageSize,
+    #[serde(default)]
+    additional: Vec<ImageVariant>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageVariant {
+    reference: String,
+    size: ImageSize,
 }
 
 #[derive(Serialize)]
@@ -228,18 +237,56 @@ fn image_sources(
     })
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum ImageResponse {
+    Single(ImagePayload),
+    Batch(Vec<ImagePayload>),
+}
+
 pub(super) fn read(
     source: super::history_page::LatestSource,
     request: ImageRequest,
+) -> Result<ImageResponse, String> {
+    let first = parse_ref(&request.reference).ok_or("Invalid history image reference")?;
+    if request.additional.len() > 7 {
+        return Err("Too many history images".into());
+    }
+    let mut variants = vec![(first.index, first.media_type, request.size)];
+    for variant in request.additional {
+        let other = parse_ref(&variant.reference).ok_or("Invalid history image reference")?;
+        if first.location.is_none()
+            || first.message != other.message
+            || first.location != other.location
+        {
+            return Err("Mismatched history image row".into());
+        }
+        variants.push((other.index, other.media_type, variant.size));
+    }
+    let row = source.read_message(first.message, first.location)?;
+    let mut images = Vec::with_capacity(variants.len());
+    let mut remaining = MAX_IMAGE_OUTPUT - 4096;
+    for (index, media_type, size) in variants {
+        let image = render(&row.message, index, media_type, size)?;
+        remaining = remaining
+            .checked_sub(image.base64.len())
+            .ok_or("History image batch exceeds output limit")?;
+        images.push(image);
+    }
+    if images.len() == 1 {
+        Ok(ImageResponse::Single(images.pop().unwrap()))
+    } else {
+        Ok(ImageResponse::Batch(images))
+    }
+}
+
+fn render(
+    message: &Utf16JsonProjection,
+    index: usize,
+    media_type: &str,
+    size: ImageSize,
 ) -> Result<ImagePayload, String> {
-    let ImageReference {
-        message,
-        index,
-        media_type,
-        location,
-    } = parse_ref(&request.reference).ok_or("Invalid history image reference")?;
-    let row = source.read_message(message, location)?;
-    let (_, image) = image_sources(&row.message)
+    let (_, image) = image_sources(message)
         .nth(index)
         .ok_or("History image is unavailable")?;
     if image.get_property("type").and_then(|value| value.as_str()) != Some("base64")
@@ -259,7 +306,7 @@ pub(super) fn read(
     if bytes.len() > MAX_IMAGE_BYTES {
         return Err("History image exceeds the attachment size limit".into());
     }
-    if matches!(request.size, ImageSize::Original) {
+    if matches!(size, ImageSize::Original) {
         return Ok(ImagePayload {
             media_type: media_type.into(),
             base64: data.into(),

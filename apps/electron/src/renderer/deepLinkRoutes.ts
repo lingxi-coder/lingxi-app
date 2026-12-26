@@ -2,7 +2,7 @@ import type { DeepLinkTarget } from '../../../../packages/deep-links/index';
 import type { UseBridge } from './bridge/bridgeTypes';
 import type { RuntimeCenterItemRef } from './bridge/runtimeCenterState';
 import type { SubmittedPlan } from './bridge/submittedPlan';
-import { planRuntimeItemId } from './bridge/runtimeCenterState';
+import { planRuntimeIndex } from './bridge/runtimeCenterState';
 import type { SharedBotCard } from '../../../../packages/teams/execution';
 import type { TeamConversation } from '../../../../packages/teams/messages';
 import { findBotDm } from '../../../../packages/teams/workspace';
@@ -40,9 +40,8 @@ export function runtimeLinkItem(kind: string, id: string, bridge: Pick<UseBridge
   if (kind === 'plan') {
     const document = plans.find(plan => plan.id === id);
     if (document) return { kind: 'plan-document', id: document.id };
-    const plan = bridge.runtimeCenter.plan;
-    const index = plan.findIndex((task, index) => task.id === id || planRuntimeItemId(task, index, plan) === id);
-    if (index >= 0) return { kind: 'plan', id: planRuntimeItemId(plan[index]!, index, plan) };
+    const key = planRuntimeIndex(bridge.runtimeCenter.plan).linkKeys.get(id);
+    if (key !== undefined) return { kind: 'plan', id: key };
   }
   if (kind === 'review') {
     const turn = bridge.conversation.items.find(item => item.type === 'meta' && item.id === id);

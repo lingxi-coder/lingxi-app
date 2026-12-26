@@ -63,7 +63,7 @@ export function dataBinary(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
 }
 
 export interface RunResult { code: number | null; stdout: string; timedOut: boolean }
-export interface RunOptions { stdin?: string; timeoutMs: number; cwd?: string; env?: NodeJS.ProcessEnv }
+export interface RunOptions { stdin?: string; timeoutMs: number; cwd?: string; env?: NodeJS.ProcessEnv; signal?: AbortSignal }
 /** Runs a program to its end. Only standard output comes back: standard error can echo what was asked of the program. */
 export type Run = (bin: string, args: string[], options: RunOptions) => Promise<RunResult>;
 export type SpawnHost = (bin: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv }) => ChildProcess;
@@ -72,7 +72,10 @@ const MAX_STDOUT = 9 * 1024 * 1024;
 const childEnv = (): NodeJS.ProcessEnv => ({ PATH: '/usr/bin:/bin', HOME: homedir() });
 
 export const run: Run = (bin, args, options) => new Promise((resolve, reject) => {
+  options.signal?.throwIfAborted();
   const child = spawn(bin, args, { cwd: options.cwd, env: options.env ?? childEnv(), stdio: ['pipe', 'pipe', 'ignore'] });
+  const cancel = () => child.kill('SIGKILL');
+  options.signal?.addEventListener('abort', cancel, { once: true });
   const chunks: Buffer[] = [];
   let size = 0, timedOut = false, failed = false;
   const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, options.timeoutMs);
@@ -83,8 +86,10 @@ export const run: Run = (bin, args, options) => new Promise((resolve, reject) =>
   child.stdin!.on('error', () => undefined);
   child.once('error', error => { clearTimeout(timer); reject(error); });
   child.once('close', code => {
+    options.signal?.removeEventListener('abort', cancel);
     clearTimeout(timer);
-    if (failed) reject(new Error('output too large'));
+    if (options.signal?.aborted) reject(options.signal.reason);
+    else if (failed) reject(new Error('output too large'));
     else resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), timedOut });
   });
   child.stdin!.end(options.stdin ?? '');
@@ -156,7 +161,8 @@ const MAX_RESPONSE = 8 << 20;
 let socketCalls = 0;
 
 /** One request and its reply over the host's socket: a JSON object per line, `{"id", "result"}` or `{"id", "error": {"code"}}`. */
-export function socketRequest(path: string, command: Record<string, unknown>, timeoutMs = 30_000): Promise<unknown> {
+export function socketRequest(path: string, command: Record<string, unknown>, timeoutMs = 30_000, signal?: AbortSignal): Promise<unknown> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   const id = ++socketCalls;
   const line = JSON.stringify({ id, ...command }) + '\n';
   if (Buffer.byteLength(line) > MAX_REQUEST) return Promise.reject(invalid());
@@ -170,7 +176,12 @@ export function socketRequest(path: string, command: Record<string, unknown>, ti
       if (error) reject(error); else resolve(value);
     };
     const timer = setTimeout(() => finish(new DataProviderError('DATA_UNAVAILABLE')), timeoutMs);
-    socket.once('connect', () => socket.write(line));
+    // The shared host has no cancellation acknowledgement. Once submitted,
+    // keep the operation in flight through its reply (and any required audit).
+    socket.once('connect', () => {
+      if (signal?.aborted) finish(new DataProviderError('DATA_CANCELLED'));
+      else socket.write(line);
+    });
     socket.on('error', () => finish(new DataProviderError('DATA_HOST_UNAVAILABLE')));
     socket.on('close', () => finish(new DataProviderError('DATA_HOST_UNAVAILABLE')));
     socket.on('data', (chunk: Buffer) => {
@@ -456,7 +467,7 @@ export interface DataProviderAccount {
 export interface DataProviderTeams {
   hostContext(): TeamAccountContext | undefined;
   assertHostContext(context: TeamAccountContext): void;
-  datasets<T>(expectedUid: string, request: Record<string, unknown>): Promise<T>;
+  datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T>;
 }
 export interface DataProvidersOptions {
   userData: string;
@@ -566,15 +577,17 @@ export class DataProviders {
   }
 
   /** One call of a Desktop session's data tools, with the signed-in owner's authority (see `agentData.ts`). */
-  async agent(call: AgentDataCall): Promise<unknown> {
+  async agent(call: AgentDataCall, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
     const context = this.teams.hostContext();
     if (!context) throw new AgentDataError('DATA_SIGNED_OUT');
     return runAgentCall({
-      gateway: body => this.gateway(context, body),
-      holds: async provider => (await this.readLocal(context.uid)).has(provider),
-      discover: provider => this.discover(context, provider),
-      describeTable: (provider, namespace, table) => this.describeTable(context, { action: 'describeTable', provider, namespace, table }),
-      hostQuery: (dataset, query) => this.queryDataset(context, dataset, undefined, query),
+      // Let submitted writes and audit records finish under their original identity.
+      gateway: body => this.gateway(context, body, body.operation || body.command.action === 'agentAudit' ? undefined : signal),
+      holds: async provider => (await this.readLocal(context.uid, signal)).has(provider),
+      discover: provider => this.discover(context, provider, signal),
+      describeTable: (provider, namespace, table) => this.describeTable(context, { action: 'describeTable', provider, namespace, table }, signal),
+      hostQuery: (dataset, query) => this.queryDataset(context, dataset, undefined, query, signal),
     }, call);
   }
 
@@ -774,48 +787,54 @@ export class DataProviders {
     return await this.request(context, { cmd: 'check', provider }) as ProviderCheck;
   }
 
-  private async discover(context: TeamAccountContext, provider: string): Promise<ProviderCatalog> {
+  private async discover(context: TeamAccountContext, provider: string, signal?: AbortSignal): Promise<ProviderCatalog> {
+    signal?.throwIfAborted();
     await this.ensureHost(context);
-    return await this.request(context, { cmd: 'discover', provider }, 120_000) as ProviderCatalog;
+    return await this.request(context, { cmd: 'discover', provider }, 120_000, signal) as ProviderCatalog;
   }
 
-  private async describeTable(context: TeamAccountContext, input: Extract<DataProviderCommand, { action: 'describeTable' }>): Promise<TableDescription> {
+  private async describeTable(context: TeamAccountContext, input: Extract<DataProviderCommand, { action: 'describeTable' }>, signal?: AbortSignal): Promise<TableDescription> {
+    signal?.throwIfAborted();
     await this.ensureHost(context);
     return await this.request(context, { cmd: 'describeTable', provider: input.provider, namespace: input.namespace, table: input.table,
-      key: input.key ?? [], ...(input.columns ? { columns: input.columns } : {}) }, 60_000) as TableDescription;
+      key: input.key ?? [], ...(input.columns ? { columns: input.columns } : {}) }, 60_000, signal) as TableDescription;
   }
 
-  private async queryTable(context: TeamAccountContext, provider: string, namespace: string, table: string, key: string[] | undefined, query: DataQuery): Promise<QueryPage> {
+  private async queryTable(context: TeamAccountContext, provider: string, namespace: string, table: string, key: string[] | undefined, query: DataQuery, signal?: AbortSignal): Promise<QueryPage> {
+    signal?.throwIfAborted();
     await this.ensureHost(context);
-    return await this.request(context, { cmd: 'query', provider, relation: { namespace, table, ...(key ? { key } : {}) }, query }) as QueryPage;
+    return await this.request(context, { cmd: 'query', provider, relation: { namespace, table, ...(key ? { key } : {}) }, query }, undefined, signal) as QueryPage;
   }
 
   /** The owner on the computer that holds the provider reads through the local socket; everyone else, and the owner elsewhere, through the owner's host. */
-  private async queryDataset(context: TeamAccountContext, dataset: string, via: string | undefined, query: DataQuery): Promise<QueryPage> {
+  private async queryDataset(context: TeamAccountContext, dataset: string, via: string | undefined, query: DataQuery, signal?: AbortSignal): Promise<QueryPage> {
     // A share can only use the remote path. live-query already describes the
     // dataset with this grant and the service rechecks access on every read.
-    if (via) return this.liveQuery(context, dataset, via, query);
+    if (via) return this.liveQuery(context, dataset, via, query, signal);
     const described = await this.gateway<{ mode?: string; canManage?: boolean; backing?: { kind?: string; provider?: string; namespace?: string; table?: string; key?: string[] } }>(
-      context, { dataset, command: { action: 'describe' } });
+      context, { dataset, command: { action: 'describe' } }, signal);
     const backing = described.backing;
     if (described.mode !== 'live' || backing?.kind !== 'table' || typeof backing.provider !== 'string') throw new DataProviderError('NOT_LIVE_DATASET');
     const here = described.canManage === true && typeof backing.namespace === 'string' && typeof backing.table === 'string'
-      && (await this.readLocal(context.uid)).has(backing.provider);
-    if (here) return this.queryTable(context, backing.provider, backing.namespace!, backing.table!, backing.key, query);
-    return this.liveQuery(context, dataset, via, query);
+      && (await this.readLocal(context.uid, signal)).has(backing.provider);
+    if (here) return this.queryTable(context, backing.provider, backing.namespace!, backing.table!, backing.key, query, signal);
+    return this.liveQuery(context, dataset, via, query, signal);
   }
 
-  private async liveQuery(context: TeamAccountContext, dataset: string, via: string | undefined, query: DataQuery): Promise<QueryPage> {
+  private async liveQuery(context: TeamAccountContext, dataset: string, via: string | undefined, query: DataQuery, signal?: AbortSignal): Promise<QueryPage> {
+    signal?.throwIfAborted();
     const { endpoint } = this.options;
     if (!this.binary || !endpoint) throw new DataProviderError('DATA_HOST_UNAVAILABLE');
     const session = await this.ensureSession(context);
+    signal?.throwIfAborted();
     await this.writeToken(session, context);
+    signal?.throwIfAborted();
     const stdin = JSON.stringify(query);
     if (Buffer.byteLength(stdin) > 256 * 1024) throw invalid();
     let result: RunResult;
     try {
       result = await this.exec(this.binary, ['live-query', '--endpoint', endpoint, '--auth-file', session.authFile, '--dataset', dataset,
-        ...(via ? ['--via', via] : []), '--query', '-'], { stdin, timeoutMs: 45_000, cwd: session.base });
+        ...(via ? ['--via', via] : []), '--query', '-'], { stdin, timeoutMs: 45_000, cwd: session.base, signal });
     } catch { throw new DataProviderError('DATA_UNAVAILABLE'); }
     this.teams.assertHostContext(context);
     let value: { error?: { code?: unknown }; rows?: unknown };
@@ -858,18 +877,20 @@ export class DataProviders {
 
   // -------------------------------------------------------------------------------------------------------------------- the Data service
 
-  private async gateway<T>(context: TeamAccountContext, body: { dataset?: string; via?: string; operation?: string; agent?: AgentDataCall['agent']; command: Record<string, unknown> }): Promise<T> {
+  private async gateway<T>(context: TeamAccountContext, body: { dataset?: string; via?: string; operation?: string; agent?: AgentDataCall['agent']; command: Record<string, unknown> }, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
     this.teams.assertHostContext(context);
-    const result = await this.teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body });
+    const result = await this.teams.datasets<T>(context.uid, { protocol: DATA_PROTOCOL_VERSION, ...body }, signal);
     this.teams.assertHostContext(context);
     return result;
   }
 
   // -------------------------------------------------------------------------------------------------------------------- the host
 
-  private async request(context: TeamAccountContext, command: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
+  private async request(context: TeamAccountContext, command: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<unknown> {
+    signal?.throwIfAborted();
     const session = await this.ensureSession(context);
-    const result = await socketRequest(session.socket, command, timeoutMs);
+    const result = await socketRequest(session.socket, command, timeoutMs, signal);
     this.teams.assertHostContext(context);
     return result;
   }
@@ -928,13 +949,17 @@ export class DataProviders {
     return this.registryPath(uid);
   }
 
-  private async readLocal(uid: string): Promise<Map<string, LocalProvider>> {
+  private async readLocal(uid: string, signal?: AbortSignal): Promise<Map<string, LocalProvider>> {
+    signal?.throwIfAborted();
     const directory = this.registryPath(uid);
     const found = new Map<string, LocalProvider>();
     const names = await readdir(directory).catch(() => [] as string[]);
     const files = names.filter(name => name.endsWith('.json') && !name.startsWith('.')).sort();
-    const parsed = await mapLimited(files, 8, async name =>
-      localProvider(name, await readFile(join(directory, name), 'utf8').catch(() => '')));
+    const parsed = await mapLimited(files, 8, async name => {
+      signal?.throwIfAborted();
+      return localProvider(name, await readFile(join(directory, name), { encoding: 'utf8', signal }).catch(() => ''));
+    });
+    signal?.throwIfAborted();
     for (const file of parsed) if (file) found.set(file.provider, file);
     return found;
   }

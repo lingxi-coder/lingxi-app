@@ -695,7 +695,10 @@ extension WorkspaceDirectoryRepository {
         try fm.createDirectory(at: directory, withIntermediateDirectories: false)
         let target = directory.appendingPathComponent(source.lastPathComponent)
         do {
-            try copyFile(source, to: target)
+            guard let version = item.version else { throw WorkspaceDirectoryError.changed }
+            let output = try createCopyItem(target.path, in: AT_FDCWD, version: version)
+            try copyFile(source, to: output, version: version)
+            try output.close()
             try verify(item, at: source)
             return WorkspaceFileSnapshot(directory: directory, url: target, originalPath: path)
         } catch { try? fm.removeItem(at: directory); throw error }
@@ -940,43 +943,100 @@ extension WorkspaceDirectoryRepository {
         }
         try writeLocations(rows)
     }
-    private func stagedCopy(_ source: URL, to target: URL, selected: WorkspaceFileTarget? = nil) throws {
+
+    private func stagedCopy(_ source: URL, selected: WorkspaceFileTarget, into parent: WorkspaceTransferDirectory, name: String) throws {
         let sourcePath = source.resolvingSymlinksInPath().standardizedFileURL.path
-        let targetPath = target.resolvingSymlinksInPath().standardizedFileURL.path
-        guard targetPath != sourcePath, !targetPath.hasPrefix(sourcePath + "/") else { throw FileBrowserError.message(FilesStrings.text("self_move")) }
-        let staging = target.deletingLastPathComponent().appendingPathComponent(".lingxi-copy-" + UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
-        try copyTree(source, to: staging)
-        if let selected { try verify(selected, at: source) }
+        let targetPath = parent.url.resolvingSymlinksInPath().standardizedFileURL.appendingPathComponent(name).path
+        guard targetPath != sourcePath, !targetPath.hasPrefix(sourcePath + "/") else {
+            throw FileBrowserError.message(FilesStrings.text("self_move"))
+        }
+        guard let version = selected.version, try readVersion(source) == version else { throw WorkspaceDirectoryError.changed }
+        try parent.validate()
+        let staging = ".lingxi-copy-" + UUID().uuidString
+        let output = try createCopyItem(staging, in: parent.descriptor, version: version)
+        var info = stat()
+        guard fstat(output.fileDescriptor, &info) == 0 else { throw WorkspaceDirectoryError.unavailable }
+        let created = WorkspaceFileVersion(info)
+        var published = false
+        defer {
+            // Resolve cleanup relative to the original directory, even after a rename.
+            if !published, fstatat(parent.descriptor, staging, &info, AT_SYMLINK_NOFOLLOW) == 0, created.sameObject(info) {
+                if created.mode & S_IFMT == S_IFDIR {
+                    _ = removefileat(parent.descriptor, staging, nil, removefile_flags_t(REMOVEFILE_RECURSIVE))
+                } else {
+                    unlinkat(parent.descriptor, staging, 0)
+                }
+            }
+        }
+        try copyTree(source, to: output, version: version, children: selected.children, prefix: "")
+        guard fstat(output.fileDescriptor, &info) == 0 else { throw WorkspaceDirectoryError.unavailable }
+        let completed = WorkspaceFileVersion(info)
+        try output.close()
         try Task.checkCancellation()
         try WorkspaceMutation.perform {
-            guard !fm.fileExists(atPath: target.path) else { throw WorkspaceDirectoryError.alreadyExists }
-            try fm.moveItem(at: staging, to: target)
+            try Task.checkCancellation()
+            try parent.validate()
+            try verify(selected, at: source)
+            try parent.validate()
+            guard fstatat(parent.descriptor, staging, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  completed == WorkspaceFileVersion(info) else { throw WorkspaceDirectoryError.changed }
+            try Task.checkCancellation()
+            guard renameatx_np(parent.descriptor, staging, parent.descriptor, name, UInt32(RENAME_EXCL)) == 0 else {
+                throw errno == EEXIST ? WorkspaceDirectoryError.alreadyExists : WorkspaceDirectoryError.unavailable
+            }
+            published = true
         }
     }
-    private func copyTree(_ source: URL, to target: URL) throws {
+
+    private func createCopyItem(_ name: String, in directory: Int32, version: WorkspaceFileVersion) throws -> FileHandle {
+        let descriptor: Int32
+        switch version.mode & S_IFMT {
+        case S_IFDIR:
+            guard mkdirat(directory, name, 0o755) == 0 else { throw WorkspaceDirectoryError.unavailable }
+            descriptor = openat(directory, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            if descriptor < 0 { unlinkat(directory, name, AT_REMOVEDIR) }
+        case S_IFREG:
+            descriptor = openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        default:
+            throw WorkspaceDirectoryError.protectedDirectory
+        }
+        guard descriptor >= 0 else { throw WorkspaceDirectoryError.unavailable }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    private func copyTree(_ source: URL, to output: FileHandle, version: WorkspaceFileVersion,
+                          children: [String: WorkspaceFileVersion]?, prefix: String) throws {
         try Task.checkCancellation()
-        let values = try source.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey, .isRegularFileKey])
-        guard values.isSymbolicLink != true else { throw WorkspaceDirectoryError.protectedDirectory }
-        if values.isDirectory == true {
-            try fm.createDirectory(at: target, withIntermediateDirectories: false)
+        if version.mode & S_IFMT == S_IFDIR {
             for child in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
-                try copyTree(child, to: target.appendingPathComponent(child.lastPathComponent))
+                let name = child.lastPathComponent
+                let path = prefix + name
+                guard let expected = children?[path], try readVersion(child) == expected else {
+                    throw WorkspaceDirectoryError.changed
+                }
+                let next = try createCopyItem(name, in: output.fileDescriptor, version: expected)
+                try copyTree(child, to: next, version: expected, children: children, prefix: path + "/")
+                try next.close()
             }
         } else {
-            guard values.isRegularFile == true else { throw WorkspaceDirectoryError.notDirectory }
-            try copyFile(source, to: target)
+            try copyFile(source, to: output, version: version)
         }
     }
-    private func copyFile(_ source: URL, to target: URL) throws {
-        guard fm.createFile(atPath: target.path, contents: nil) else { throw WorkspaceDirectoryError.unavailable }
-        let input = try FileHandle(forReadingFrom: source)
+
+    private func copyFile(_ source: URL, to output: FileHandle, version: WorkspaceFileVersion) throws {
+        let fd = open(source.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw WorkspaceDirectoryError.unavailable }
+        let input = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? input.close() }
-        let output = try FileHandle(forWritingTo: target)
-        defer { try? output.close() }
+        var info = stat()
+        guard fstat(fd, &info) == 0, WorkspaceFileVersion(info) == version else { throw WorkspaceDirectoryError.changed }
         while let data = try input.read(upToCount: 256 * 1024), !data.isEmpty {
             try Task.checkCancellation()
             try output.write(contentsOf: data)
+        }
+        guard fstat(fd, &info) == 0, WorkspaceFileVersion(info) == version,
+              fstat(output.fileDescriptor, &info) == 0, info.st_size == version.size else {
+            throw WorkspaceDirectoryError.changed
         }
     }
 }

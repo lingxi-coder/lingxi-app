@@ -1,5 +1,6 @@
 import { desktopFeatures } from '../../shared/releaseFeatures.js';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { coalescedRefresh } from './localAppRefresh';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopLocalApp, LocalAppAuthoringSession } from '../../shared/localApps';
 import type { UseBridge } from './bridgeTypes';
 import { localAppWorkspaceGroups } from './localAppWorkspace';

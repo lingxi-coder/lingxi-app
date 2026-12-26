@@ -1646,6 +1646,12 @@ test('Desktop Assistant mirrors merge personal versions independently and isolat
   const initial: InboxItem = { ...entry.item, ref: { ...entry.item.ref, generation: 2 }, readThrough: 12, unreadCount: 0,
     manualUnread: true, manualUnreadRevision: 2, preferencesRevision: 4, notificationMode: 'none' };
   store.rememberMirror('owner', initial);
+  const id = entry.ref.sessionId;
+  assert.equal(store.allowsNotifications('owner', id, initial.key), false);
+  assert.equal(store.allowsNotifications('owner', id), false, 'before local discovery');
+  assert.equal(store.allowsNotifications('owner', id, 'assistant:stale:' + id), false);
+  assert.equal(store.allowsNotifications('other', id, initial.key), true);
+  assert.equal(store.allowsNotifications('owner', id + '-other'), true);
   const merged = store.rememberMirror('owner', { ...initial, readThrough: 11, manualUnread: false,
     manualUnreadRevision: 3, preferencesRevision: 1, notificationMode: 'all' })!;
   assert.deepEqual([merged.readThrough, merged.manualUnread, merged.manualUnreadRevision,

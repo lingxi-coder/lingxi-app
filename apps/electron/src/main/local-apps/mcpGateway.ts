@@ -4,9 +4,8 @@ import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { ErrorCode, McpError, CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { atomicJson } from './store.js';
-import type { LocalAppFilter, LocalAppMcpManager } from './mcp.js';
+import { loadMcpTypes, type LocalAppFilter, type LocalAppMcpManager } from './mcp.js';
 
 function importMcpServer() {
   return Promise.all([
@@ -184,7 +183,7 @@ export class LocalAppMcpGateway {
     // A session is its credential's alone: another's id is as good as none.
     if (id && (!session || session.audience !== audience)) { response.writeHead(404).end(); return; }
     if (!session) {
-      if (request.method !== 'POST' || !isInitializeRequest(body)) { response.writeHead(400).end(); return; }
+      if (request.method !== 'POST' || (body as { method?: unknown } | null)?.method !== 'initialize') { response.writeHead(400).end(); return; }
       // Both body consumption and first-use imports can race withdrawal,
       // shutdown or another client reserving the last slot.
       const admitted = () => {
@@ -194,6 +193,9 @@ export class LocalAppMcpGateway {
         return true;
       };
       if (!admitted()) return;
+      const { ErrorCode, McpError, CallToolRequestSchema, ListToolsRequestSchema, isInitializeRequest } = await loadMcpTypes();
+      if (!admitted()) return;
+      if (!isInitializeRequest(body)) { response.writeHead(400).end(); return; }
       const [{ Server }, { StreamableHTTPServerTransport }] = await loadMcpServer();
       if (!admitted()) return;
       const server = new Server({ name: LOCAL_APP_MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: { listChanged: true } } });

@@ -80,7 +80,9 @@ final class RemoteConversationSource: ConversationSource {
     @ObservationIgnored private var approvalOutcomeUncertain = false
     @ObservationIgnored private var approvalAdmission = RemoteApprovalAdmission()
     @ObservationIgnored private var accountEpoch: UInt64 = 0
-    @ObservationIgnored private var history: [MessageDto] = []
+    // Pages arrive newest first. Flatten only when a discontinuity requires replay.
+    @ObservationIgnored private var historyPages: [[MessageDto]] = []
+    @ObservationIgnored private var firstHistoryIndex: UInt64 = 0
     @ObservationIgnored private var records: [RemoteSeqRecordFfi] = []
     @ObservationIgnored private var lastSequence: UInt64?
     private let imageScope = UUID().uuidString
@@ -174,7 +176,7 @@ final class RemoteConversationSource: ConversationSource {
         imageEpoch &+= 1
         promptBotNames.removeAll()
         modeAdmission.invalidate()
-        history = []
+        historyPages = []
         records = []
         outgoing = []
         projection.replaceRemoteTranscript([], sessionID: sessionID)
@@ -327,7 +329,8 @@ final class RemoteConversationSource: ConversationSource {
         if update.replace {
             imageEpoch &+= 1
             hasOmittedContent = false
-            history = update.messages
+            historyPages = [update.messages]
+            firstHistoryIndex = update.firstMessageIndex
             records = update.records
             lastSequence = update.records.last?.seq
             promptBotNames.removeAll()
@@ -337,8 +340,15 @@ final class RemoteConversationSource: ConversationSource {
             records.append(contentsOf: appended)
             if let seq = appended.last?.seq { lastSequence = seq }
             if !update.olderMessages.isEmpty {
-                history.insert(contentsOf: update.olderMessages, at: 0)
-                rebuild()
+                let first = update.firstMessageIndex
+                let contiguous = first < firstHistoryIndex && firstHistoryIndex - first == UInt64(update.olderMessages.count)
+                historyPages.append(update.olderMessages)
+                firstHistoryIndex = first
+                if !contiguous || !projection.prependRemoteTranscript(update.olderMessages, firstIndex: first) {
+                    rebuild()
+                } else {
+                    for record in appended { apply(record) }
+                }
             } else {
                 for record in appended { apply(record) }
             }
@@ -357,7 +367,8 @@ final class RemoteConversationSource: ConversationSource {
     }
 
     private func rebuild() {
-        projection.replaceRemoteTranscript(history, sessionID: sessionID)
+        let messages = historyPages.count == 1 ? historyPages[0] : historyPages.reversed().flatMap { $0 }
+        projection.replaceRemoteTranscript(messages, sessionID: sessionID, firstIndex: firstHistoryIndex)
         for record in records { apply(record) }
     }
 

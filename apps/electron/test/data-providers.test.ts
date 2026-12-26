@@ -950,3 +950,20 @@ test('a list bounds keychain work across providers and keeps registry order', as
   assert.deepEqual(list.providers.map(p => p.secretSet), [true, true, false, true, true, true]);
   assert.equal(peak, 4);
 });
+
+test('desktop Agent reads propagate cancellation through the data gateway and stop before a local query', async t => {
+  const abort = new AbortController();
+  const r = rig(t, { gateway: () => {
+    abort.abort();
+    return liveDescribe();
+  } });
+  const gateway = t.mock.method((r.providers as any).teams, 'datasets');
+  await assert.rejects(r.providers.agent({
+    request: { action: 'query', dataset: 'demo', query: {} }, agent: { kind: 'session', id: 'demo' }, callId: 'call',
+  }, abort.signal), { name: 'AbortError' });
+  assert.equal(gateway.mock.callCount(), 1);
+  assert.equal(gateway.mock.calls[0].arguments[2], abort.signal);
+  assert.equal(r.spawned.length, 0);
+  assert.equal(r.argv.length, 0);
+  await assert.rejects(socketRequest('not-opened', { cmd: 'query' }, 1, abort.signal), { name: 'AbortError' });
+});

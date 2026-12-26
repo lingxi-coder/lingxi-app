@@ -50,3 +50,18 @@ test('production renderer splits calling, highlighting and terminal libraries fr
     assert.ok(owners.every(chunk => !eager.has(chunk.fileName)), name + ' loads on demand');
   }
 });
+
+test('settings shell and page CSS load with their routes, including standalone offline IM', async () => {
+  const { readFileSync } = await import('node:fs');
+  const renderer = (file: string) => readFileSync(new URL('../src/renderer/' + file, import.meta.url), 'utf8');
+  const app = renderer('App.tsx');
+  assert.doesNotMatch(app, /import \{ SettingsScreen \} from/);
+  assert.match(app, /import\('\.\/components\/settings\/SettingsScreen'\)/);
+  assert.match(app, /<Suspense fallback=\{<SettingsStatus/);
+  assert.doesNotMatch(renderer('main.tsx') + renderer('global.css'), /\/settings\/[^'"\n]+\.css/);
+  assert.match(renderer('components/settings/SettingsScreen.tsx'), /import '\.\/SettingsScreen.css'/);
+  assert.match(renderer('components/settings/pages/ImConnections.tsx'), /import '\.\.\/SettingsScreen.css'/);
+  for (const page of ['ProviderAccounts', 'ComputerUse', 'McpServers', 'Skills', 'Hooks', 'Notifications']) {
+    assert.ok(renderer('components/settings/pages/' + page + '.tsx').includes("import './" + page + ".css'"));
+  }
+});

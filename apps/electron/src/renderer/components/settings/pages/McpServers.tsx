@@ -1,3 +1,4 @@
+import './McpServers.css';
 import { currentLocale, tr } from '../../../i18n/locale';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { McpStatusDto, WritableScopeDto } from '@lingxi/bridge-client';

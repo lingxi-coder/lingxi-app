@@ -1,3 +1,4 @@
+import './Notifications.css';
 import { tr } from '../../../i18n/locale';
 import { useState, type CSSProperties } from 'react';
 import { Icon } from '../../Icon';

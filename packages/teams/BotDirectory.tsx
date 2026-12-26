@@ -1,6 +1,6 @@
 import { dataText } from './data-text.js';
 import { teamsFeatures } from './releaseFeatures.js';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { executionCommand, sharedBotUsable, type LocalPublishableBot, type RequestQuotas, type SelectedSharedFile, type SharedBotCard, type MemberRef, type UsePolicy, type PublishLocalBotInput, type PublishedKnowledge, type SharedList } from './execution.js';
 import type { TeamDetail, TeamsApi, TeamSummary } from './index.js';
 import { emptyBotScope, type PublishedBotScope } from './bot-scope.js';

@@ -70,3 +70,22 @@ test('a shared team conversation opens in its own team only; a Bot opens the vie
   assert.equal(pairLinkFriend('f_pair', { loading: false, cards: [{ uid: 'b', state: 'friends', teamId: 'f_pair' }] }), 'b');
   assert.equal(pairLinkFriend('f_pair', { loading: false, cards: [{ uid: 'b', state: 'blocked', teamId: 'f_pair' }] }), null);
 });
+
+test('legacy plan keys and deep links share a linear index, counting V2 subjects and honoring the first match', async () => {
+  const { planRuntimeIndex, planRuntimeItemId } = await import('../src/renderer/bridge/runtimeCenterState');
+  let reads = 0;
+  const plan = Array.from({ length: 800 }, (_, i) => ({
+    id: i === 0 ? 'legacy:A%2FB:1' : undefined,
+    get subject() { reads++; return 'A/B'; }, state: 'pending' as const,
+  }));
+  const keys = plan.map((task, i) => planRuntimeItemId(task, i, plan));
+  assert.equal(keys[0], 'id:legacy:A%2FB:1');
+  assert.equal(keys[1], 'legacy:A%2FB:1');
+  assert.equal(keys.at(-1), 'legacy:A%2FB:799');
+  assert.equal(planRuntimeIndex(plan).byKey.get(keys[1]!), plan[1]);
+  const bridge = { runtimeCenter: { plan } } as any;
+  assert.deepEqual(runtimeLinkItem('plan', keys[1]!, bridge, []), { kind: 'plan', id: keys[0] });
+  assert.deepEqual(runtimeLinkItem('plan', keys.at(-1)!, bridge, []), { kind: 'plan', id: keys.at(-1) });
+  assert.equal(reads, plan.length);
+  assert.equal(planRuntimeIndex(plan.slice(1)).keys[0], 'legacy:A%2FB:0');
+});

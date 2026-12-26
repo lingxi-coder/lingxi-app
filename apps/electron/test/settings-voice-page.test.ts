@@ -184,6 +184,38 @@ test('explicit discard rechecks saved settings once even after a focus refresh d
   assert.match(discard, /\.\.\.snapshotFromBridge, permissions: current\.permissions/);
 });
 
+test('a draft reports quota before the full snapshot and ignores callbacks after a switch or completion', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const focus = new EventTarget();
+  const applied: NativeAudioSnapshot[] = [];
+  const probes: Array<(next: NativeAudioSnapshot) => void> = [];
+  const first = deferred<NativeAudioSnapshot>();
+  const second = deferred<NativeAudioSnapshot>();
+  const watch = (response: Promise<NativeAudioSnapshot>) => watchVoiceSnapshot(
+    focus, { ...idle, dirty: true, showSaveBar: true },
+    (_, onPreview) => { probes.push(onPreview); return response; },
+    value => applied.push(value), assert.fail,
+  );
+  const blocked = snapshot({ providerIssues: { recognition: 'quota_exhausted' } });
+  const ready = snapshot();
+  const dispose = watch(first.promise);
+  t.mock.timers.tick(200);
+  probes[0](blocked);
+  assert.deepEqual(applied, [blocked]);
+  dispose?.();
+  const close = watch(second.promise);
+  t.mock.timers.tick(200);
+  probes[0](blocked);
+  first.resolve(blocked);
+  second.resolve(ready);
+  await Promise.resolve();
+  probes[1](blocked);
+  close?.();
+  assert.deepEqual(applied, [blocked, ready]);
+  assert.equal(voiceTrialError(voiceTrialFailureCode({ kind: 'unavailable', message: 'Cloud audio quota exhausted' })),
+    tr('desktop_flow_cloud_quota_exhausted'));
+});
+
 test('cleanup cancels only the outstanding settings probe and suppresses its late response', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const focus = new EventTarget();

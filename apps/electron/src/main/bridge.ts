@@ -695,9 +695,11 @@ export class SessionRuntime {
   }
   startRealtimeAudio(requestJson: string, disconnected?: () => void): void {
     const client = this.requireClient();
-    if (this.releaseRealtime) throw new Error('A realtime call is active.');
+    if (this.changingSessionAccount || this.pendingModelSwitch) throw new Error('Realtime audio context changed');
+    if (this.activeRealtime) throw new Error('A realtime call is active.');
     this.assertTurnStartAllowed();
-    this.releaseRealtime = this.retainAudioOperation();
+    const active = { client, generation: this.generation, release: this.retainAudioOperation(), disconnected };
+    this.activeRealtime = active;
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
     catch (error) { if (this.activeRealtime === active) this.finishRealtime(); throw error; }
   }
@@ -3256,8 +3258,9 @@ export class SessionRuntime {
     const record = (line: string, fallbackLevel: 'info' | 'error'): void => {
       const text = line.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, '').trim();
       if (!text) return;
-      if (generation === this.generation && ENGINE_SANDBOX_REFUSAL.test(text)) this.sandboxRefusal = sanitizeDiagnostic(text, secrets);
-      const level = /\bERROR\b/.test(text) ? 'error' : /\bWARN\b/.test(text) ? 'warn' : fallbackLevel;
+      const refused = ENGINE_SANDBOX_REFUSAL.test(text);
+      if (generation === this.generation && refused && !this.sandboxRefusal) this.sandboxRefusal = sanitizeDiagnostic(text, secrets);
+      const level = refused || /\bERROR\b/.test(text) ? 'error' : /\bWARN\b/.test(text) ? 'warn' : fallbackLevel;
       this.diagnostics.addEvent(level, 'bridge', 'engine_log', {
         sessionId: this.opts.sessionId,
         projectPath: this.opts.projectPath,

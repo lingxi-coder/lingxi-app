@@ -97,8 +97,9 @@ class CatalogChildAdmission {
   private readonly idle = new Map<() => void, () => void>();
   private readonly unreaped = new Set<() => void>();
 
-  start<T>(start: (release: () => void) => T, waitMs = 15_000, kind: CatalogChildKind = 'default'): Promise<Awaited<T>> {
+  start<T>(start: (release: () => void) => T, waitMs = 15_000, kind: CatalogChildKind = 'default', signal?: AbortSignal): Promise<Awaited<T>> {
     return new Promise<Awaited<T>>((resolve, reject) => {
+      signal?.throwIfAborted();
       const launch = () => {
         this.active++;
         let released = false;
@@ -116,14 +117,22 @@ class CatalogChildAdmission {
       if (this.active < this.capacity && this.waiting.length === 0) launch();
       else if (this.waiting.length >= MAX_QUEUED_CATALOG_OPERATIONS) reject(this.busyError());
       else {
-        const admitted = { launch: () => { clearTimeout(timeout); launch(); }, kind };
-        const timeout = setTimeout(() => {
+        const cleanup = () => {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', abort);
+        };
+        const admitted = { launch: () => { cleanup(); launch(); }, kind };
+        const withdraw = (reason: unknown) => {
           const index = this.waiting.indexOf(admitted);
           if (index < 0) return;
           this.waiting.splice(index, 1);
-          reject(this.busyError());
+          cleanup();
+          reject(reason);
           this.drain();
-        }, waitMs);
+        };
+        const abort = () => withdraw(signal?.reason);
+        const timeout = setTimeout(() => withdraw(this.busyError()), waitMs);
+        signal?.addEventListener('abort', abort, { once: true });
         timeout.unref();
         this.waiting.push(admitted);
         this.drain();
@@ -459,6 +468,29 @@ function parseCatalogValue(parsed: unknown, maxSessions?: number): ProjectSessio
   return { sessions };
 }
 
+function sharePending<T>(pending: Map<string, Promise<T>>, key: string, start: () => Promise<T>) {
+  const existing = pending.get(key);
+  if (existing) return existing;
+  const task = start().finally(() => { if (pending.get(key) === task) pending.delete(key); });
+  pending.set(key, task);
+  return task;
+}
+
+type ImageQuery = CatalogWorkerQuery & { historyImage: { reference: string; size: SessionImageSize } };
+interface ImageEntry {
+  query: ImageQuery;
+  abort?: AbortSignal;
+  resolve(image: SessionImagePayload): void;
+  reject(reason: unknown): void;
+}
+
+function checkedImage(image: SessionImagePayload) {
+  if (!isSupportedImageMediaType(image.mediaType) || typeof image.base64 !== 'string' || !image.base64.length) {
+    throw new Error('Invalid history image response');
+  }
+  return image;
+}
+
 /** Reads persisted sessions without assembling an engine or touching credentials. */
 export class ProjectSessionCatalog {
   private readonly invalidated = new Set<() => void>();
@@ -471,6 +503,8 @@ export class ProjectSessionCatalog {
   private readonly pendingHistory = new CancellableImageRequests<TranscriptHistoryPage>({
     get: () => undefined, set() {}, clear() {},
   });
+  private readonly imageStats = new Map<string, Promise<import('node:fs').Stats>>();
+  private readonly imageBatches = new Map<string, ImageEntry[]>();
   private readonly resolvingHistoryRoots = new Map<string, Promise<string>>();
   private readonly speculativeLane: CatalogWorkerLane = { tail: Promise.resolve(), queued: 0 };
   private providerListTail: Promise<void> = Promise.resolve();
@@ -838,7 +872,9 @@ export class ProjectSessionCatalog {
     if (this.options.catalogWorker === false) return undefined;
     const generation = this.generation;
     try {
-      const { cwd } = this.selectionQuery(projectPath, sessionId, { scope: 'current', transcriptPath });
+      this.validateSelection(sessionId, transcriptPath);
+      const cwd = await this.historyRoot(projectPath);
+      if (generation !== this.generation || this.disposed) return undefined;
       const output = await this.runWorker({ cwd, sessionId, transcriptPath, historyLatest: true }, this.historyLane);
       if (generation !== this.generation) return undefined;
       const page = JSON.parse(output) as Partial<TranscriptHistoryPage>;
@@ -852,13 +888,21 @@ export class ProjectSessionCatalog {
     }
   }
 
-  private selectionQuery(projectPath: string, sessionId: string, selection: SessionOpenSelection): CatalogWorkerQuery & { sessionId: string } {
+  private validateSelection(sessionId: string, path?: string) {
     if (!isSessionId(sessionId)) throw new Error('invalid session id');
-    sessionId = sessionId.toLowerCase();
-    if (selection.transcriptPath !== undefined && (!isAbsolute(selection.transcriptPath)
-      || selection.transcriptPath.includes('\0') || basename(selection.transcriptPath).toLowerCase() !== `${sessionId}.jsonl`)) {
+    const id = sessionId.toLowerCase();
+    if (path !== undefined && (!isAbsolute(path) || path.includes('\0') || basename(path).toLowerCase() !== `${id}.jsonl`)) {
       throw new Error('invalid selected transcript path');
     }
+    return id;
+  }
+
+  private historyRoot(projectPath: string) {
+    return sharePending(this.resolvingHistoryRoots, projectPath, () => realpath(projectPath));
+  }
+
+  private selectionQuery(projectPath: string, sessionId: string, selection: SessionOpenSelection): CatalogWorkerQuery & { sessionId: string } {
+    sessionId = this.validateSelection(sessionId, selection.transcriptPath);
     return { cwd: realpathSync.native(projectPath), sessionId, scope: sessionCatalogScope(selection.scope), transcriptPath: selection.transcriptPath };
   }
 
@@ -881,14 +925,7 @@ export class ProjectSessionCatalog {
       ...(limit === undefined ? {} : { historyLimit: limit }) };
     const key = JSON.stringify([generation, projectPath, query]);
     return this.pendingHistory.fetch(key, async signal => {
-      let root = this.resolvingHistoryRoots.get(projectPath);
-      if (!root) {
-        root = realpath(projectPath).finally(() => {
-          if (this.resolvingHistoryRoots.get(projectPath) === root) this.resolvingHistoryRoots.delete(projectPath);
-        });
-        this.resolvingHistoryRoots.set(projectPath, root);
-      }
-      const cwd = await root;
+      const cwd = await this.historyRoot(projectPath);
       signal.throwIfAborted();
       if (generation !== this.generation || this.disposed) throw new Error('History source changed while resolving workspace');
       return this.loadHistory({ cwd, ...query }, speculative ? this.speculativeLane : this.historyLane, signal);
@@ -923,9 +960,14 @@ export class ProjectSessionCatalog {
       throw new Error('Invalid history image request');
     }
     signal?.throwIfAborted();
-    const source = await lstat(transcriptPath);
+    const generation = this.generation;
+    const [source, cwd] = await Promise.all([
+      sharePending(this.imageStats, transcriptPath, () => lstat(transcriptPath)), this.historyRoot(projectPath),
+    ]);
+    signal?.throwIfAborted();
+    if (generation !== this.generation || this.disposed) throw new Error('History image source changed');
     if (!source.isFile() || source.nlink !== 1) throw new Error('History image source is unavailable');
-    const query = { cwd: realpathSync.native(projectPath), sessionId: sessionId.toLowerCase(), transcriptPath,
+    const query = { cwd, sessionId: sessionId.toLowerCase(), transcriptPath,
       historyImage: { reference, size } };
     // Located references name a physical row. A pure append cannot change it;
     // UUID-only references still follow the newest matching row.
@@ -940,14 +982,61 @@ export class ProjectSessionCatalog {
     });
     const key = JSON.stringify([query, offset === undefined
       ? [source.dev, source.ino, source.mtimeMs, source.ctimeMs, source.size] : revision]);
-    return this.images.fetch(key, async loadSignal => {
-      const output = await this.runWorker(query, this.imageLane, size === 'thumbnail' ? loadSignal : undefined);
-      const image = JSON.parse(output) as SessionImagePayload;
-      if (!isSupportedImageMediaType(image.mediaType) || typeof image.base64 !== 'string' || !image.base64.length) {
-        throw new Error('Invalid history image response');
-      }
-      return image;
+    const batchKey = offset === undefined ? undefined : JSON.stringify([
+      generation, cwd, query.sessionId, transcriptPath, revision, reference.split(':')[1], offset, reference.split(':')[5],
+    ]);
+    return this.images.fetch(key, loadSignal => {
+      const abort = size === 'thumbnail' ? loadSignal : undefined;
+      if (!batchKey) return this.singleImage(query, abort);
+      return new Promise<SessionImagePayload>((resolve, reject) => {
+        let batch = this.imageBatches.get(batchKey);
+        if (!batch) {
+          batch = [];
+          this.imageBatches.set(batchKey, batch);
+          const entries = batch;
+          queueMicrotask(() => {
+            if (this.imageBatches.get(batchKey) === entries) this.imageBatches.delete(batchKey);
+            void this.flushImages(entries, generation);
+          });
+        }
+        batch.push({ query, abort, resolve, reject });
+        if (batch.length === 8) this.imageBatches.delete(batchKey);
+      });
     }, signal);
+  }
+
+  private async singleImage(query: ImageQuery, signal?: AbortSignal) {
+    return checkedImage(JSON.parse(await this.runWorker(query, this.imageLane, signal)));
+  }
+
+  private async flushImages(entries: ImageEntry[], generation: number) {
+    const live = entries.filter(entry => {
+      if (entry.abort?.aborted) { entry.reject(entry.abort.reason); return false; }
+      return true;
+    });
+    if (live.length > 1 && generation === this.generation && !this.disposed) {
+      const first = live[0]!.query;
+      const historyImage = { ...first.historyImage, additional: live.slice(1).map(e => e.query.historyImage) };
+      const controller = new AbortController();
+      const cancel = () => { if (live.every(e => e.abort?.aborted)) controller.abort(); };
+      for (const entry of live) entry.abort?.addEventListener('abort', cancel);
+      try {
+        const result = JSON.parse(await this.runWorker({ ...first, historyImage }, this.imageLane, controller.signal));
+        if (Array.isArray(result) && result.length === live.length) {
+          const images = result.map(checkedImage);
+          live.forEach((entry, i) => entry.resolve(images[i]!));
+          return;
+        }
+      } catch {
+        // Old workers reject batches. Isolate malformed siblings and output overflow too.
+      } finally {
+        for (const entry of live) entry.abort?.removeEventListener('abort', cancel);
+      }
+    }
+    for (const entry of live) {
+      if (generation !== this.generation || this.disposed) entry.reject(new Error('History image source changed'));
+      else this.singleImage(entry.query, entry.abort).then(entry.resolve, entry.reject);
+    }
   }
 
   private async loadHistory(query: CatalogWorkerQuery & { sessionId: string; historyBefore: TranscriptHistoryCursor },
@@ -977,6 +1066,7 @@ export class ProjectSessionCatalog {
     this.pendingSessions.clear();
     this.pendingOpen.clear();
     this.resolvingHistoryRoots.clear();
+    this.imageStats.clear();
     // Retire after the current captured response; a mutation must never reuse
     // projections from before its durable revision/generation boundary.
     if (!options?.preserveImages) {
@@ -1101,7 +1191,7 @@ export class ProjectSessionCatalog {
       removeQueuedAbort?.();
       signal?.throwIfAborted();
       if (this.disposed) throw new Error('session catalog is disposed');
-      const candidate = this.getWorker(query.cwd, lane, query);
+      const candidate = this.getWorker(query.cwd, lane, query, signal);
       // Start a reused worker in this turn, before another lane can reclaim
       // its idle process slot while the request is waiting in a microtask.
       const worker = candidate instanceof CatalogWorker ? candidate : await candidate;
@@ -1126,7 +1216,7 @@ export class ProjectSessionCatalog {
     });
   }
 
-  private getWorker(canonical: string, lane: CatalogWorkerLane, query: CatalogWorkerQuery): CatalogWorker | Promise<CatalogWorker> {
+  private getWorker(canonical: string, lane: CatalogWorkerLane, query: CatalogWorkerQuery, signal?: AbortSignal): CatalogWorker | Promise<CatalogWorker> {
     if (this.disposed) return Promise.reject(new Error('session catalog is disposed'));
     const bin = resolveServerBin({ serverBin: this.options.serverBin, isPackaged: this.options.isPackaged,
       resourcesPath: this.options.resourcesPath } as Omit<BridgeManagerOptions, 'launchConfig'>);
@@ -1146,11 +1236,11 @@ export class ProjectSessionCatalog {
       });
       return new CatalogWorker(child, canonical, release, this.options.timeoutMs ?? 15_000, this.options.workerIdleMs ?? DEFAULT_WORKER_IDLE_MS);
     }, this.options.timeoutMs, (query.sessionId && !query.historyLatest && !query.historyBefore && !query.historyImage && query.activityAfter === undefined && query.activityPreview === undefined) || query.workspaceEnvironment
-      ? 'selection' : 'default').then((worker) => {
+      ? 'selection' : 'default', signal).then((worker) => {
       if (generation !== this.generation) {
         worker.retire();
         if (lane.pending === operation) lane.pending = undefined;
-        return this.getWorker(canonical, lane, query);
+        return this.getWorker(canonical, lane, query, signal);
       }
       lane.worker = worker;
       lane.key = key;

@@ -151,13 +151,13 @@ export function prependSubmittedPlanMessages(state: SubmittedPlanState, messages
   let older = reduceSubmittedPlanMessages(emptySubmittedPlanState(), messages, sessionId);
   // A compact display cut can leave the result in the current tail and its
   // call in this older page. The merged tool retains that structured result.
+  if (!older.calls.length) return state;
   const ids = new Set(older.calls.map(call => call.id));
   for (const item of items) {
     if (item.type === 'tool' && item.tool === 'ExitPlanMode' && ids.has(item.id) && item.nativeOutput !== undefined) {
       older = result(older, item.id, JSON.stringify(item.nativeOutput), item.status === 'error', true);
     }
   }
-  if (older.calls.length === 0) return state;
   const current = new Set(state.calls.map(call => call.id));
   const additions = older.calls.filter(call => !current.has(call.id));
   return additions.length ? { ...state, calls: [...additions, ...state.calls] } : state;

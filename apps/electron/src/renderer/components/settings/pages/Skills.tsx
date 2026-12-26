@@ -1,3 +1,4 @@
+import './Skills.css';
 import { useI18n } from '../../../i18n/useI18n';
 import { tr } from '../../../i18n/locale';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';

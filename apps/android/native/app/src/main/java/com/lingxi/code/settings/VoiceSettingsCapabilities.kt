@@ -302,11 +302,11 @@ internal fun rememberVoiceCapability(
     val epoch by service.providerPreviewEpoch.collectAsStateWithLifecycle()
     val ownerKey = remember(engine, sessionId, modelId, accounts.storeScope, accounts.bindingGeneration,
         accounts.lastSelectedAccountId, accounts.lastSelectedModel, accounts.allAccountsUnavailable) { Any() }
-    val scope = remember(ownerKey, state.llmProviders, accounts, epoch) { Any() }
+    val scope = remember(ownerKey, state.llmProviders, accounts, epoch, state.voiceRevision) { Any() }
     // A health update for the same owner can project a known block before re-reading the session.
     var session by remember(ownerKey) { mutableStateOf<VoiceProbeSession?>(null) }
     LaunchedEffect(scope, resume, refresh) {
-        session = try {
+        val current = try {
             AndroidAudioSessionContext.snapshot(AudioOwnerKey.ui("audio-settings"))?.value?.let { actual ->
                 VoiceProbeSession(actual.getString("sessionId"), actual.getString("profileId"), actual.getString("accountScope"))
                     .takeIf { sessionId.isNullOrBlank() || canonicalSessionId(it.id) == canonicalSessionId(sessionId) }
@@ -316,6 +316,8 @@ internal fun rememberVoiceCapability(
         } catch (_: Exception) {
             null
         }
+        currentCoroutineContext().ensureActive()
+        session = current
     }
 
     @Composable

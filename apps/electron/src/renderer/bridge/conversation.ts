@@ -1,6 +1,6 @@
 import { isCompactTurnRejection } from './compactRejection';
 import { isCreditExhaustion } from './credentialRecovery';
-import { spawnResultAgentId } from '../components/transcriptAgentPlacement';
+import { isCodeReviewReceipt, spawnResultAgentId } from '../components/transcriptAgentPlacement';
 import { extendComposerGoalState, goalTextDeltaChangesState } from '../components/goalPresentation';
 import { isGoalClearCommand } from '../../shared/clientCommands.js';
 /**

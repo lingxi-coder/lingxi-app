@@ -145,14 +145,44 @@ export function runtimeCenterItemKey(item: RuntimeCenterItemRef): string {
   return `${item.kind}:${item.id}`;
 }
 
-export function planRuntimeItemId(
-  task: PlanTaskDto,
-  index: number,
-  plan: readonly PlanTaskDto[],
-): string {
-  if (task.id) return `id:${task.id}`;
-  const occurrence = plan.slice(0, index).filter((entry) => entry.subject === task.subject).length;
-  return `legacy:${encodeURIComponent(task.subject)}:${occurrence}`;
+interface PlanRuntimeIndex {
+  keys: readonly string[];
+  byKey: ReadonlyMap<string, PlanTaskDto>;
+  linkKeys: ReadonlyMap<string, string>;
+}
+
+// Both reducers replace the readonly array on each plan update. Share its
+// index between row rendering, open inspector tabs and deep links.
+const planIndexes = new WeakMap<readonly PlanTaskDto[], PlanRuntimeIndex>();
+
+export function planRuntimeIndex(plan: readonly PlanTaskDto[]): PlanRuntimeIndex {
+  const cached = planIndexes.get(plan);
+  if (cached) return cached;
+  const byKey = new Map<string, PlanTaskDto>();
+  const linkKeys = new Map<string, string>();
+  const counts = plan.some(task => !task.id) ? new Map<string, number>() : undefined;
+  const keys = plan.map(task => {
+    let key = 'id:' + task.id;
+    if (counts) {
+      // A preceding V2 entry still counts towards a legacy occurrence.
+      const subject = task.subject;
+      const occurrence = counts.get(subject) ?? 0;
+      counts.set(subject, occurrence + 1);
+      if (!task.id) key = `legacy:${encodeURIComponent(subject)}:${occurrence}`;
+    }
+    if (!byKey.has(key)) byKey.set(key, task);
+    // A raw ID may itself look like another row's encoded key. First match wins.
+    if (task.id != null && !linkKeys.has(task.id)) linkKeys.set(task.id, key);
+    if (!linkKeys.has(key)) linkKeys.set(key, key);
+    return key;
+  });
+  const index = { keys, byKey, linkKeys };
+  planIndexes.set(plan, index);
+  return index;
+}
+
+export function planRuntimeItemId(task: PlanTaskDto, index: number, plan: readonly PlanTaskDto[]): string {
+  return task.id ? `id:${task.id}` : planRuntimeIndex(plan).keys[index]!;
 }
 
 export function sameRuntimeCenterItem(

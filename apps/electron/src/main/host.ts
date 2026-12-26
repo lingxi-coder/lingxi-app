@@ -29,6 +29,7 @@ import { applicationIcon } from './applicationIcon.js';
 import type { AccountService } from './account.js';
 import type { AccountSkillsService } from './accountSkills.js';
 import { CH_ACCOUNT_SKILLS, type AccountSkillsRequest } from '../shared/accountSkills.js';
+import { audioAccountIssue, audioAccountMessages } from '../shared/audioAccountIssue.js';
 import { RealtimeAudioController, sameRealtimeScope, type RealtimeAudioDiagnostic } from './audio/realtimeAudioController.js';
 import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, realtimeFailureDetail, type RealtimeFailure, isRecordedTurn, recordingDestination, chatRecordingDestination } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED } from '../shared/scheduled.js';
@@ -990,7 +991,6 @@ export class HostController {
       this.terminalDeliveries.delete(webContents);
     };
     const detachAudio = () => {
-      this.nativeAudio?.cancelSettingsProbe(webContents.id);
       this.botSpeechGrants.close(webContents.id);
       this.liveVoice.close('desktop-' + webContents.id);
       this.decision?.cancelOwner(webContents.id);
@@ -1218,7 +1218,8 @@ export class HostController {
       }
       if (!terminal) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
-      if (!this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
+      const scope = this.terminals.scopeOf(id);
+      if (!scope || !this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
       switch (request['kind']) {
         case 'input':
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
@@ -1710,6 +1711,8 @@ export class HostController {
         if (error instanceof Error && /^(?:History (?:source changed|moved since the previous page|anchor is unavailable)\. Reopen this chat|History cursor is no longer valid$|Invalid history cursor$)/.test(error.message)) {
           return { stale: true };
         }
+        if (error instanceof Error && (error.message === 'One history message exceeds the page size limit'
+          || error.message === 'History activity exceeds the scan limit')) return { tooLarge: true };
         throw error;
       } finally {
         if (key) {
@@ -2259,7 +2262,11 @@ export class HostController {
     this.ipc.handle(CH_NATIVE_AUDIO_REQUEST, async (event: IpcMainInvokeEvent, command: unknown, previewId?: unknown) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
-      return this.nativeAudio.request(command, event.sender.id);
+      const sender = event.sender;
+      if (typeof previewId !== 'string' || !isSessionId(previewId)) return this.nativeAudio.request(command, undefined, sender);
+      return this.nativeAudio.request(command, snapshot => {
+        if (!sender.isDestroyed() && this.targets.has(sender)) sender.send(CH_NATIVE_AUDIO_PREVIEW, { previewId, snapshot });
+      }, sender);
     });
     this.ipc.handle('lingxi:audio:bot-live', async (event: IpcMainInvokeEvent, session: string, command: unknown) => {
       this.assertSender(event);
@@ -2434,53 +2441,77 @@ export class HostController {
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
-        if (recording?.chatVoice) {
-          const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
-          if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
-              destination.accountScope !== recording.accountScope) throw rejectedRealtime('session');
-          await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
-            mode: 'realtime', interaction: 'turn_based', voice: null,
-            cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
-          } }, undefined, runtime, recording);
-          return;
-        }
-        const probe = await this.nativeAudio.request({ type: 'get_snapshot' }).catch(() => undefined);
-        if (this.realtimeAudioStartToken !== startToken) return;
-        if (!probe || probe.type === 'error') throw rejectedRealtime('device');
-        const capability = probe.snapshot.realtimeReadiness;
-        if (!runtime.realtimeAudioSupported || !capability) throw rejectedRealtime('session');
-        if (!capability.ready) throw rejectedRealtime(capability.profileId ? 'configuration' : 'provider');
-        const { voice, cloud } = configuration.conversation;
-        const modelId = cloud.modelId ?? capability.defaultModelId ?? null;
-        if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== modelId)) throw rejectedRealtime('configuration');
-        const context = runtime.audioSessionContext;
-        const follow = cloud.binding === 'follow_session';
-        const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
-        if (!recording) {
-          if (!capability.profileId || !capability.providerId) throw rejectedRealtime('configuration');
-          if (follow) {
-            const checked = probe.snapshot.sessionContext;
-            if (!context?.accountScope || context.sessionId !== session.sessionId || context.profileId !== capability.profileId ||
-                !checked || checked.sessionId !== context.sessionId || checked.profileId !== context.profileId ||
-                !sameRealtimeScope(context.accountScope, checked.accountScope)) throw rejectedRealtime('session');
-          } else if (capability.profileId !== cloud.profileId) throw rejectedRealtime('configuration');
-          const active = this.settings.getPublic().activeSession;
-          if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
-            || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
-            || this.botSpeechGrants.activeInput || this.liveVoice.active) throw rejectedRealtime('session');
-        }
-        if (recording && (!target || recording.isolated !== target.isolated ||
-            this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
-            this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
-            target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
-            capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
-          throw rejectedRealtime('session');
-        }
-        await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? {
-          kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId,
-          modelId, sessionId: session.sessionId,
-          ...(follow && context?.accountScope && context.accountScope !== 'unbound' ? { accountScope: context.accountScope } : {}),
-        } : undefined, runtime, recording);
+          const validSession = () => {
+            const current = this.settings.getPublic();
+            return !startToken.signal.aborted && current.activeSession?.sessionId === session.sessionId &&
+              this.bridge.get(session.sessionId) === runtime && (current.voiceRevision ?? 0) === revision;
+          };
+          const sameAccount = (checked: typeof runtime.audioSessionContext) => {
+            const current = runtime.audioSessionContext;
+            return !!checked && checked.sessionId === current?.sessionId &&
+              checked.profileId === current.profileId && sameRealtimeScope(checked.accountScope, current.accountScope);
+          };
+          if (recording?.chatVoice) {
+            const checked = runtime.audioSessionContext;
+            const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
+            if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
+                destination.accountScope !== recording.accountScope) throw rejectedRealtime('session');
+            await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
+              mode: 'realtime', interaction: 'turn_based', voice: null,
+              cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
+            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked));
+            return;
+          }
+          // Never spend a previous account's approval on its replacement. A live
+          // conversation can recheck once. A reviewed recording must stay pinned.
+          for (let attempt = 0; ; attempt++) {
+            const context = runtime.audioSessionContext;
+            const lifetime = runtime.audioSessionSignal;
+            const signal = lifetime ? AbortSignal.any([startToken.signal, lifetime]) : startToken.signal;
+            const current = () => validSession() && !signal.aborted && sameAccount(context);
+            let failure: unknown;
+            const capability = await this.nativeAudio.checkRealtime(configuration, context, signal)
+              .catch((error: unknown) => { failure = error; return undefined; });
+            if (this.realtimeAudioStartToken !== startToken) return;
+            if (!current()) {
+              if (!recording && !attempt && validSession() && runtime.audioSessionContext) continue;
+              throw rejectedRealtime('session');
+            }
+            const issue = audioAccountIssue(failure instanceof Error ? failure.message : capability?.reason);
+            if (issue) {
+              traceRealtime('preflight_failed', issue === 'request_timeout' || issue === 'check_timeout' ? 'timeout' : 'account');
+              throw new Error(audioAccountMessages[issue]);
+            }
+            if (failure || !capability?.ready) throw rejectedRealtime(capability?.profileId ? 'configuration' : 'provider');
+            if (!runtime.realtimeAudioSupported) throw rejectedRealtime('session');
+            const { voice, cloud } = configuration.conversation;
+            const modelId = cloud.modelId ?? capability.defaultModelId ?? null;
+            const follow = cloud.binding === 'follow_session';
+            if (!capability.profileId || !capability.providerId || (voice && (voice.source !== 'provider'
+                || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== modelId))) throw rejectedRealtime('configuration');
+            if (follow ? (!context?.accountScope || context.sessionId !== session.sessionId || context.profileId !== capability.profileId)
+              : capability.profileId !== cloud.profileId) throw rejectedRealtime('session');
+            const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
+            if (!recording) {
+              const active = this.settings.getPublic().activeSession;
+              if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
+                || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
+                || this.botSpeechGrants.activeInput || this.liveVoice.active) throw rejectedRealtime('session');
+            }
+            if (recording && (!target || recording.isolated !== target.isolated ||
+                this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
+                this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
+                target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
+                capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
+              throw rejectedRealtime('session');
+            }
+            await this.realtimeAudioController.start(configuration, {
+              kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId,
+              modelId, sessionId: session.sessionId,
+              ...(follow && context?.accountScope && context.accountScope !== 'unbound' ? { accountScope: context.accountScope } : {}),
+            }, runtime, recording, current);
+            return;
+          }
         } finally {
           release();
           this.realtimeAudioStartingSession = undefined;

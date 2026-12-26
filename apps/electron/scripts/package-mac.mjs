@@ -242,7 +242,7 @@ async function main() {
   assertArm64Executable(join(runtimeRoot, 'lingxi-cli'), 'IM CLI');
   console.timeEnd('[package:mac] Rust runtime and IM');
   console.time('[package:mac] pinned Data host');
-  const dataHost = internal ? (buildRuntime ? buildDataHost() : resolvePackagedDataHost()) : undefined;
+  const dataHost = internal ? (buildRuntime ? buildDataHost({ fast }) : resolvePackagedDataHost()) : undefined;
   console.timeEnd('[package:mac] pinned Data host');
   console.time('[package:mac] validate inputs and build UI');
   const teamBinaries = resolvePackagedTeamBinaries({ fast });

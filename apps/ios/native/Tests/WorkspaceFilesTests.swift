@@ -337,4 +337,194 @@ final class WorkspaceFilesTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: original.appendingPathComponent("note")), Data("not selected".utf8))
         }
     }
+
+    func testNavigationAndEndingSelectionDiscardPendingPreparation() {
+        var selection = WorkspaceFileSelection()
+        let request = selection.begin(at: "/folder")
+        let scan = Task<Void, Never> { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+        selection.items["/folder/item"] = .init(path: "/folder/item", version: nil)
+        selection.clear(cancelling: scan)
+        XCTAssertTrue(scan.isCancelled)
+        XCTAssertTrue(selection.items.isEmpty)
+        let next = selection.begin(at: "/folder")
+        XCTAssertFalse(selection.finish(request, at: "/folder"))
+        XCTAssertTrue(selection.finish(next, at: "/folder"))
+        let changedPath = selection.begin(at: "/folder")
+        XCTAssertFalse(selection.finish(changedPath, at: "/"))
+        let otherJob = Task<Void, Never> {}
+        selection.clear(cancelling: otherJob)
+        XCTAssertFalse(otherJob.isCancelled)
+    }
+
+    func testTransfersStopWhenProgressCallbackReplacesDestination() async throws {
+        let repository = repo!
+        let guest = paths.guestHome
+        for mode in ["move", "copy", "import", "export"] {
+            let destination = try await repository.createDirectory(in: guest, name: mode)
+            let url = root.appendingPathComponent(mode)
+            let inputs = ["first", "second", "third"].map { mode + "-" + $0 }
+            for name in inputs { try write(name, name) }
+            let progress: @Sendable (WorkspaceFileProgress) async -> Void = { value in
+                XCTAssertEqual(value.completed, 1)
+                guard value.completed == 1 else { return }
+                do {
+                    _ = try await repository.renameDirectory(destination, name: mode + "-old", protectedPaths: [])
+                    _ = try await repository.createDirectory(in: guest, name: mode)
+                } catch { XCTFail("Replacement failed \(error)") }
+            }
+            let sources = inputs.map { guest + "/" + $0 }
+            let failures: [WorkspaceFileFailure]
+            switch mode {
+            case "import":
+                failures = try await repository.importItems(inputs.map { root.appendingPathComponent($0) },
+                    to: destination, conflict: .keepBoth, progress: progress)
+            case "export":
+                failures = try await repository.exportItems(sources, to: url, conflict: .keepBoth, progress: progress)
+            default:
+                failures = try await repository.transfer(sources, to: destination, move: mode == "move",
+                    conflict: .keepBoth, protectedPaths: [], progress: progress)
+            }
+            XCTAssertEqual(failures.map(\.message), [WorkspaceDirectoryError.destinationChanged.localizedDescription])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.path), [])
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: url.path + "-old"), [inputs[0]])
+            for name in inputs.dropFirst() {
+                XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(name)), Data(name.utf8))
+            }
+        }
+    }
+
+    func testDestinationSelectedBeforeConflictDialogCannotBeRetargeted() async throws {
+        let destination = try await repo.createDirectory(in: paths.guestHome, name: "chosen")
+        try write("note", "keep")
+        let selected = try await repo.deletionTarget(for: paths.guestHome + "/note", directoryOnly: false)
+        let folder = try await repo.transferDestination(destination)
+        _ = try await repo.renameDirectory(destination, name: "renamed", protectedPaths: [])
+        _ = try await repo.createDirectory(in: paths.guestHome, name: "chosen")
+        let failures = try await repo.transfer(confirmed: [selected], to: folder, move: true,
+                                                conflict: .keepBoth, protectedPaths: []) { _ in }
+        XCTAssertEqual(failures.map(\.message), [WorkspaceDirectoryError.destinationChanged.localizedDescription])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("note")), Data("keep".utf8))
+    }
+
+    // Run the contender on a different queue so the test never waits on an
+    // actor holding the lock. The timeout also bounds failed setup.
+    private func holdCommit() async -> DispatchSemaphore {
+        let release = DispatchSemaphore(value: 0)
+        await withCheckedContinuation { (ready: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global().async {
+                WorkspaceMutation.perform {
+                    ready.resume()
+                    _ = release.wait(timeout: .now() + 10)
+                }
+            }
+        }
+        return release
+    }
+
+    private func waitForStaging(in directory: URL, child: String? = nil) async throws -> URL {
+        for _ in 0..<500 {
+            let entries = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            if let staging = entries.first(where: { $0.lastPathComponent.hasPrefix(".lingxi-copy-") }) {
+                let file = child.map { staging.appendingPathComponent($0) } ?? staging
+                if (try? Data(contentsOf: file)) == Data("before".utf8) { return staging }
+            }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        throw WorkspaceDirectoryError.unavailable
+    }
+
+    func testCancellationDuringCommitWaitRemovesStagingWithoutPublishing() async throws {
+        let repository = repo!
+        let destination = try await repository.createDirectory(in: paths.guestHome, name: "target")
+        let directory = root.appendingPathComponent("target")
+        let source = paths.guestHome + "/note"
+        let external = root.appendingPathComponent("note")
+        try write("note", "before")
+        for mode in ["copy", "import", "export"] {
+            let release = await holdCommit()
+            defer { release.signal() }
+            let job = Task.detached {
+                switch mode {
+                case "export":
+                    return try await repository.exportItems([source], to: directory, conflict: .keepBoth) { _ in }
+                case "import":
+                    return try await repository.importItems([external], to: destination, conflict: .keepBoth) { _ in }
+                default:
+                    return try await repository.transfer([source], to: destination, move: false,
+                                                        conflict: .keepBoth, protectedPaths: []) { _ in }
+                }
+            }
+            _ = try await waitForStaging(in: directory)
+            job.cancel()
+            release.signal()
+            do { _ = try await job.value; XCTFail("Published cancelled \(mode)") }
+            catch is CancellationError {}
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+        }
+    }
+
+    func testImportRejectsLateDescendantEditAndCleansOriginalDestinationAfterRename() async throws {
+        let repository = repo!
+        let source = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: source.appendingPathComponent("nested"), withIntermediateDirectories: true)
+        for mode in ["edit", "replace"] {
+            let destination = try await repository.createDirectory(in: paths.guestHome, name: mode)
+            let directory = root.appendingPathComponent(mode)
+            try write("project/nested/note", "before")
+            let release = await holdCommit()
+            defer { release.signal() }
+            let job = Task.detached {
+                try await repository.importItems([source], to: destination, conflict: .keepBoth) { _ in }
+            }
+            let staging = try await waitForStaging(in: directory, child: "nested/note")
+            let original = root.appendingPathComponent(mode + "-old")
+            if mode == "edit" {
+                try write("project/nested/note", "after")
+            } else {
+                try FileManager.default.moveItem(at: directory, to: original)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+                try Data("unrelated".utf8).write(to: staging)
+            }
+            release.signal()
+            let failures = try await job.value
+            XCTAssertEqual(failures.count, 1)
+            if mode == "edit" {
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [])
+                XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent("nested/note")), Data("after".utf8))
+            } else {
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: original.path), [])
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path), [staging.lastPathComponent])
+                XCTAssertEqual(try Data(contentsOf: staging), Data("unrelated".utf8))
+            }
+        }
+    }
+
+    func testIndependentRepositoriesSerializeRenamesAndLocationEdits() async throws {
+        let directories = paths!
+        let first = repo!
+        let second = WorkspaceDirectoryRepository(paths: directories)
+        let third = WorkspaceDirectoryRepository(paths: directories)
+        let fourth = WorkspaceDirectoryRepository(paths: directories)
+        let a = try await first.createDirectory(in: directories.guestHome, name: "A")
+        let b = try await first.createDirectory(in: directories.guestHome, name: "B")
+        let c = try await first.createDirectory(in: directories.guestHome, name: "C")
+        let d = try await first.createDirectory(in: directories.guestHome, name: "D")
+        _ = try await first.saveLocation(path: a, name: "A")
+        _ = try await second.saveLocation(path: b, name: "Custom")
+        let before = try await third.saveLocation(path: c, name: "C")
+        let removing = try XCTUnwrap(before.first { $0.path == c })
+        let release = await holdCommit()
+        defer { release.signal() }
+        async let renameA = first.renameDirectory(a, name: "A2", protectedPaths: [])
+        async let renameB = second.renameDirectory(b, name: "B2", protectedPaths: [])
+        async let removeC = third.removeLocation(id: removing.id)
+        async let addD = fourth.saveLocation(path: d, name: "D")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        release.signal()
+        let (nextA, nextB, _, _) = try await (renameA, renameB, removeC, addD)
+        let saved = try await WorkspaceDirectoryRepository(paths: directories).locations()
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: saved.map { ($0.path, $0.name) }),
+                       [nextA: "A2", nextB: "Custom", d: "D"])
+        for row in saved { try await first.validateDirectory(row.path) }
+    }
 }

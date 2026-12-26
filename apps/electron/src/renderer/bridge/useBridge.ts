@@ -238,18 +238,21 @@ export function createCommittedAudioRefresh(
   owner: () => AudioSnapshotOwner,
   read: () => Promise<NativeAudioResponse>,
   apply: (snapshot: NativeAudioSnapshot) => void,
+  previews = new VoicePreviewRequests(),
+  checked: (started: number) => void = () => {},
 ) {
-  let pending: { owner: AudioSnapshotOwner; request: Promise<NativeAudioResponse> } | undefined;
-  return () => {
+  let pending: { owner: AudioSnapshotOwner; version: number; request: Promise<NativeAudioResponse> } | undefined;
+  return (afterDeadline = false) => {
     const current = owner();
-    if (pending?.owner === current) return pending.request;
-    const request = read().then(response => {
-      if (owner() === current) apply(response.snapshot);
-      return response;
-    }).finally(() => {
+    const version = previews.version;
+    if (!afterDeadline && pending?.owner === current && pending.version === version) return pending.request;
+    const request = previews.refresh(current.sessionId, read,
+      snapshot => { if (owner() === current) apply(snapshot); },
+      started => { if (owner() === current) checked(started); },
+    ).finally(() => {
       if (pending?.request === request) pending = undefined;
     });
-    pending = { owner: current, request };
+    pending = { owner: current, version, request };
     return request;
   };
 }
@@ -429,12 +432,11 @@ export function useBridge(): UseBridge {
   sessionLoadingRef.current = sessionLoading;
   bootstrapRef.current = bootstrap;
 
-  // The first audio binding often arrives before the runtime publishes
-  // connected. Probe again at that transition without starting the microphone.
+  // A new handshake, session, store or settings revision invalidates the
+  // previous route. Health updates refresh it without dropping live capture.
   const audioOwner = useMemo(() => ({ sessionId: activeSessionId }), [
     activeSessionId, connection.status === 'connected', bootstrap?.settings.voiceRevision,
-    bootstrap?.providerAccountSnapshot?.storeScope, bootstrap?.providerAccountSnapshot?.configRevision,
-    bootstrap?.credentialBrokerAvailable,
+    bootstrap?.providerAccountSnapshot?.storeScope, bootstrap?.credentialBrokerAvailable,
   ]);
   const audioOwnerRef = useRef(audioOwner);
   audioOwnerRef.current = audioOwner;
@@ -444,13 +446,37 @@ export function useBridge(): UseBridge {
     if (snapshot.sessionContext && snapshot.sessionContext.sessionId !== owner.sessionId) return;
     setAudioState({ owner, snapshot });
   }, []);
-  const refreshAudio = useMemo(() => host?.audio && createCommittedAudioRefresh(
-    () => audioOwnerRef.current, () => host.audio.request({ type: 'get_snapshot' }), setAudioSnapshot,
-  ), [host, setAudioSnapshot]);
-
+  const voiceDirectory = useMemo(() => voiceDirectoryKey(bootstrap?.providerAccountSnapshot), [bootstrap?.providerAccountSnapshot]);
+  const [previews] = useState(() => new VoicePreviewRequests());
+  const [quotaCheckedAt, setQuotaCheckedAt] = useState(Date.now);
+  const accountScope = audioSnapshot.sessionContext?.accountScope;
+  const profileId = audioSnapshot.sessionContext?.profileId;
+  useLayoutEffect(() => () => previews.invalidate(), [previews, host, audioOwner, voiceDirectory]);
+  const refreshAudioSnapshot = useMemo(() => createCommittedAudioRefresh(
+    () => audioOwnerRef.current,
+    async () => {
+      if (!host?.audio) throw new Error('native audio is unavailable on this host');
+      return host.audio.request({ type: 'get_snapshot' });
+    },
+    setAudioSnapshot, previews, setQuotaCheckedAt,
+  ), [host, previews, setAudioSnapshot]);
+  const directory = bootstrap?.providerAccountSnapshot;
+  const voice = bootstrap?.settings.voice;
+  const cooldowns = useMemo(() => voiceQuotaDeadlines(voice ?? audioConfigurationDefaults(), audioSnapshot, directory).join(','),
+    [voice, audioSnapshot, directory]);
+  // Hold a directory-only block through expiry until a post-deadline preview
+  // succeeds. A failed recheck leaves the original issue and retry available.
+  const checkedAudioSnapshot = useMemo(() => withKnownVoiceQuota(voice ?? audioConfigurationDefaults(),
+    audioSnapshot, directory, quotaCheckedAt), [voice, audioSnapshot, directory, quotaCheckedAt]);
+  useLayoutEffect(() => {
+    if (!host?.audio || !cooldowns) return;
+    return watchVoiceQuotaDeadlines(cooldowns.split(',').map(Number), () => {
+      void refreshAudioSnapshot(true).catch(() => {});
+    }, { window, document });
+  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
   useEffect(() => {
     let cancelled = false;
-    if (!refreshAudio) {
+    if (!host?.audio) {
       setAudioSnapshot(defaultNativeAudioSnapshot());
       if (host) {
         void hostMicrophonePermissionReader(host)().then((microphone) => {
@@ -462,11 +488,11 @@ export function useBridge(): UseBridge {
       }
       return () => { cancelled = true; };
     }
-    void refreshAudio().catch(() => {
-      if (!cancelled) setAudioSnapshot(defaultNativeAudioSnapshot());
+    void refreshAudioSnapshot().catch(() => {
+      // Preserve the last known issue when a transport failure prevents a check.
     });
     return () => { cancelled = true; };
-  }, [host, audioOwner, refreshAudio, setAudioSnapshot]);
+  }, [host, audioOwner, voiceDirectory, refreshAudioSnapshot, setAudioSnapshot]);
 
   useEffect(() => {
     if (!host?.audio) return;
@@ -490,7 +516,7 @@ export function useBridge(): UseBridge {
       offAudio();
       offRealtime();
     };
-  }, [host, previews]);
+  }, [host, previews, setAudioSnapshot]);
 
   // Settings are captured per-CONNECTION on the engine side (`SettingsContext`
   // is built once per `assemble_with_account_credentials` call), so a snapshot from
@@ -1133,6 +1159,14 @@ export function useBridge(): UseBridge {
         // The runtime appends a synthetic text delta followed by this marker.
         // Keep the transcript intact and wait for turn_ended to release its owner.
         markTrackedApiFailure(activeTrackedTurns.current, sessionId, event);
+        const failedTurn = activeTrackedTurns.current.get(sessionId);
+        const listener = failedTurn?.speechToken ?? failedTurn?.token;
+        if (failedTurn?.apiFailure && listener?.purpose === 'flow') {
+          // Surface the failure immediately. Only turn_ended releases the tracked owner.
+          emitTrackedSpeech(trackedSpeechListeners.current, {
+            type: failedTurn.apiFailure, token: listener, text: '', sequence: failedTurn.sequence, turnId: failedTurn.turnId,
+          });
+        }
       }
       if (event.type === 'text_delta' || event.type === 'tool_use_started' || event.type === 'tool_use_result'
         || event.type === 'tool_heartbeat' || event.type === 'turn_ended') {
@@ -2567,11 +2601,15 @@ export function useBridge(): UseBridge {
       };
     }
     try {
-      if (value.type === 'get_snapshot' && !value.configuration && refreshAudio) return await refreshAudio();
+      if (value.type === 'get_snapshot' && !value.configuration) return await refreshAudioSnapshot();
       const owner = audioOwnerRef.current;
-      const response = await host.audio.request(value);
-      if (owner === audioOwnerRef.current && value.type !== 'cancel_settings_probe'
-        && value.type !== 'get_snapshot') setAudioSnapshot(response.snapshot);
+      const response = await host.audio.request(value, onPreview && (snapshot => {
+        if (owner === audioOwnerRef.current) onPreview(snapshot);
+      }));
+      if (owner === audioOwnerRef.current && value.type !== 'get_snapshot' && value.type !== 'cancel_settings_probe') {
+        previews.published(response.snapshot);
+        setAudioSnapshot(response.snapshot);
+      }
       return response;
     } catch (cause) {
       capture(cause);
@@ -2581,7 +2619,7 @@ export function useBridge(): UseBridge {
         error: { code: 'native-error', message: messageFrom(cause) },
       };
     }
-  }, [capture, host, refreshAudio, setAudioSnapshot]);
+  }, [capture, host, previews, refreshAudioSnapshot, setAudioSnapshot]);
 
   // A user may fix a denial in System Settings without leaving the current chat.
   const { microphone, speech } = audioSnapshot.permissions;
@@ -2610,9 +2648,12 @@ export function useBridge(): UseBridge {
     const sessionId = flow && flow !== 'settings' ? flow.sessionId : activeSessionIdRef.current;
     const update = previews.version;
     const response = await host.audio.execute(operation, configurationRevision, configurationOverride, flow);
-    if (owner === audioOwnerRef.current && sessionId === owner.sessionId) setAudioSnapshot(response.snapshot);
+    if (owner === audioOwnerRef.current && sessionId === owner.sessionId && update === previews.version) {
+      previews.published(response.snapshot);
+      setAudioSnapshot(response.snapshot);
+    }
     return response;
-  }, [host, setAudioSnapshot]);
+  }, [host, previews, setAudioSnapshot]);
 
   const audioRealtimeCommand = useCallback(async (command: NativeRealtimeAudioCommand) => {
     const sessionId = activeSessionIdRef.current;
@@ -3254,7 +3295,7 @@ export function useBridge(): UseBridge {
     const pending = historyFlights.current.get(sessionId);
     const current = runtimeStatesRef.current.get(sessionId)?.history;
     const before = current?.before;
-    if (!before || current.stale) return Promise.resolve();
+    if (!before || current.stale || current.tooLarge) return Promise.resolve();
     if (pending?.before === before) return pending.promise;
     const prepared = readAhead?.take(sessionId, before);
     if (!prepared?.ready) updateRuntime(sessionId, state => state.history?.before !== before ? state
@@ -3265,6 +3306,7 @@ export function useBridge(): UseBridge {
         const page = (prepared && await prepared.page) ?? await host.loadSessionHistory(sessionId, before);
         updateRuntime(sessionId, state => {
           if (state.history?.before !== before) return state;
+          if ('tooLarge' in page) return { ...state, history: { before, loading: false, tooLarge: true, error: 'tooLarge' } };
           if ('stale' in page) return { ...state, history: { before, loading: false, stale: true, error: 'stale' } };
           const conversation = prependHistory(state.conversation, page.messages, `${before.uuid}:${before.offset ?? 'initial'}`);
           return {

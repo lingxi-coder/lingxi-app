@@ -95,6 +95,14 @@ class MainActivity : ComponentActivity() {
     private val locationResultKey = java.util.UUID.randomUUID().toString()
     private lateinit var deviceReadPermissions: DeviceReadPermissionController
     private val linkInbox: DeepLinkInbox by viewModels()
+    private val connectEditor: com.lingxi.code.settings.ConnectEditorModel by viewModels()
+    private val routeAuth by lazy { com.google.firebase.auth.FirebaseAuth.getInstance() }
+    private val routeOwnerListener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { bindRouteOwner() }
+    private fun bindRouteOwner() {
+        val uid = routeAuth.currentUser?.uid
+        linkInbox.bindOwner(uid)
+        connectEditor.bindOwner(uid)
+    }
     private val pendingInboxLaunch = kotlinx.coroutines.flow.MutableStateFlow<NotificationLaunch.Request?>(null)
     private fun enqueueCanonicalLink(intent: Intent, restoringActivity: Boolean = false) {
         bindRouteOwner()
@@ -370,8 +378,8 @@ class MainActivity : ComponentActivity() {
             var activeConversationBusy by remember { mutableStateOf(false) }
             var activeConversationSource by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
             var planControlOwner by remember { mutableStateOf<com.lingxi.code.conversation.ConversationSource?>(null) }
-            LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid, tabState.connectSheetOpen) {
-                if (tabState.connectSheetOpen) return@LaunchedEffect
+            LaunchedEffect(requestedInboxLaunch, prefs.setupDone, inboxAccount.uid, connectOpen) {
+                if (connectOpen) return@LaunchedEffect
                 val launch = requestedInboxLaunch ?: return@LaunchedEffect
                 if (!prefs.setupDone) return@LaunchedEffect
                 if (inboxAccount.uid == null && com.google.firebase.auth.FirebaseAuth.getInstance().currentUser != null)

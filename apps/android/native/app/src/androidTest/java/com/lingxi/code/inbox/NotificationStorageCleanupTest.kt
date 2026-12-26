@@ -24,13 +24,16 @@ class NotificationStorageCleanupTest {
         val other = edit(team.copy(conversationId = "other_channel"), 4)
         try {
             InboxStorage(context).use { db ->
+                var queue = db.outbox("test")
                 for ((op, seen) in listOf(first to 4L, second to 4L, independent to 8L, other to 4L))
-                    assertTrue(db.enqueue("test", op, seen))
+                    queue = checkNotNull(db.enqueue("test", op, seen, queue))
             }
             InboxStorage(context).use { reopened ->
-                assertEquals(first.body.getString("operationId"), reopened.pending("test").first().body.getString("operationId"))
-                reopened.reject("test", first, "PREFERENCE_REVISION_CONFLICT")
-                assertEquals(listOf(independent.admission, other.admission), reopened.pending("test").map { it.admission })
+                val queue = reopened.outbox("test")
+                assertEquals(first.body.getString("operationId"), queue.entries.first().body.getString("operationId"))
+                val result = reopened.settle("test", listOf(InboxWriteResult(first, "PREFERENCE_REVISION_CONFLICT")), queue)
+                assertEquals(listOf(independent.admission, other.admission), result.entries.map { it.admission })
+                assertEquals(result.entries.map { it.admission }, reopened.outbox("test").entries.map { it.admission })
             }
         } finally { directory.deleteRecursively() }
     }

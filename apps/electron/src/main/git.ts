@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
-import { createHash } from 'node:crypto';
-import { watch as fsWatch, realpathSync, type FSWatcher } from 'node:fs';
-import { lstat, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { watch as fsWatch, realpathSync, type Stats, type FSWatcher } from 'node:fs';
+import { lstat, open, rename, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { GitScope, GitRequest, GitResult, GitStatus, GitFile, GitEvent, GitDiff } from '../shared/git';
+import { readBoundedFile } from './boundedFile';
 import { git as runGit, GitUnavailableError, stopGitCommands } from './git/command';
 interface Repository {
     root: string;

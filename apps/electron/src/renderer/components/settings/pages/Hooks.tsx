@@ -1,3 +1,4 @@
+import './Hooks.css';
 import { tr } from '../../../i18n/locale';
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import type { HookDto } from '@lingxi/bridge-client';

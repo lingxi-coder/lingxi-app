@@ -1,3 +1,4 @@
+import './ProviderAccounts.css';
 import { providerAccountPoll } from './providerAccountPoll';
 import { DragDropProvider } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
@@ -241,35 +242,28 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const list = useRef<HTMLDivElement>(null);
   const firstHeight = useRef(0);
   const dragStart = useRef<{ scope?: string; revision?: number }>();
-  // A read started before a command must never replace its newer result.
-  const refreshId = useRef(0);
-  const refresh = useCallback((reloadIdentity = false) => {
-    if (busyRef.current) return;
-    const id = ++refreshId.current;
-    void api.snapshot().then(value => {
-      if (refreshId.current !== id) return;
-      setSnapshot(value);
-      if (reloadIdentity) setIdentityRefresh(n => n + 1);
-    }).catch(() => {
-      if (refreshId.current === id) setError(tr('provider_accounts_status_error'));
-    });
-  }, [api]);
+  const poll = useRef<ReturnType<typeof providerAccountPoll>>();
   useEffect(() => {
     const current = ++generation.current;
     busyRef.current = false;
     setBusy(false); setSignInPhase(undefined); setPending(undefined);
-    refresh();
+    setSnapshot(undefined); setIdentities(undefined); setRouting(undefined); setError(undefined);
+    const reader = providerAccountPoll(() => api.snapshot(), (value, reloadIdentity) => {
+      setSnapshot(value);
+      if (reloadIdentity) setIdentityRefresh(n => n + 1);
+    }, () => setError(tr('provider_accounts_status_error')));
+    poll.current = reader;
+    reader.refresh();
     void api.routing?.().then(value => { if (generation.current === current) setRouting(value); }).catch(() => undefined);
     const unsubscribe = api.onRouting?.(event => { if (generation.current === current) setRouting(event); });
-    const timer = setInterval(refresh, 15_000);
     return () => {
-      ++generation.current; ++refreshId.current; clearInterval(timer); unsubscribe?.();
+      ++generation.current; reader.dispose(); poll.current = undefined; unsubscribe?.();
       const operation = activeOperation.current;
       operation?.unsubscribe?.();
       if (operation && busyRef.current) void api.cancel(operation.id).catch(() => undefined);
       activeOperation.current = undefined;
     };
-  }, [api, provider.id, refresh]);
+  }, [api, provider.id]);
   useEffect(() => {
     if (removalId) { if (!confirmation.current?.open) confirmation.current?.showModal(); }
     else confirmation.current?.close();
@@ -354,7 +348,8 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const perform = async (command: Omit<ProviderAccountCommand, 'expectedRevision'>, credential?: string) => {
     if (!snapshot || busyRef.current) return;
     const current = generation.current;
-    ++refreshId.current;
+    poll.current?.pause();
+    let reload = false;
     const operation: NonNullable<typeof activeOperation.current> = { id: Math.floor(Math.random() * Number.MAX_SAFE_INTEGER) };
     activeOperation.current = operation;
     const isCurrent = () => generation.current === current && activeOperation.current === operation;
@@ -366,6 +361,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     const release = () => {
       operation.unsubscribe?.();
       operation.unsubscribe = undefined;
+      poll.current?.resume(reload);
       busyRef.current = false; setBusy(false); setSignInPhase(undefined); setPending(undefined);
     };
     let saved = false;
@@ -417,10 +413,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
           : '';
         setError(message.includes('cancel the active turn before changing engine settings')
           ? tr('provider_accounts_running') : message || tr('provider_accounts_error'));
-        const id = ++refreshId.current;
-        void api.snapshot().then(latest => {
-          if (id === refreshId.current) setSnapshot(latest);
-        }).catch(() => undefined);
+        reload = true;
       }
     } finally {
       if (isCurrent()) {

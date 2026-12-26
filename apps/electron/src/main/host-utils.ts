@@ -916,11 +916,27 @@ function restoreDiagnostics(filePath: string): Promise<DiagnosticHistory> {
   }).catch(() => empty);
 }
 
+const ENGINE_LOG_SLICE = 32;
+const ENGINE_LOG_ENTRIES = 1_024;
+const ENGINE_LOG_CHARACTERS = 512 * 1024;
+interface PendingEngineLog {
+  level: DiagnosticEntry['level'];
+  details: Record<string, unknown>;
+  secrets: readonly string[];
+  length: number;
+}
+
 export class DiagnosticBuffer {
   private readonly entries: DiagnosticEntry[] = [];
   private oldestEntry = 0;
   private readonly liveWriter: DiagnosticFileWriter | undefined;
   private readonly errorWriter: DiagnosticFileWriter | undefined;
+  private readonly engineLogs = new Set<PendingEngineLog>();
+  private readonly engineInfo = new Set<PendingEngineLog>();
+  private engineCharacters = 0;
+  private engineDropped = 0;
+  private engineBudget = ENGINE_LOG_SLICE;
+  private engineDrain?: Promise<void>;
   readonly ready: Promise<void>;
 
   constructor(filePath?: string) {
@@ -942,7 +958,58 @@ export class DiagnosticBuffer {
 
   addEvent(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], event: string,
     details: Record<string, unknown>, secrets: readonly string[] = []): void {
+    if (source === 'bridge' && event === 'engine_log') {
+      this.scheduleEngineDrain();
+      if (this.engineBudget <= 0) {
+        const length = String(details.message).length;
+        if (length > ENGINE_LOG_CHARACTERS) { this.engineDropped++; return; }
+        // Retain the newest entries in original order, evicting ordinary
+        // lines before warnings/errors. Discard before redaction or encoding.
+        while (this.engineLogs.size >= ENGINE_LOG_ENTRIES || this.engineCharacters + length > ENGINE_LOG_CHARACTERS) {
+          const oldest = this.engineInfo.values().next().value ??
+            (level === 'info' ? undefined : this.engineLogs.values().next().value);
+          this.engineDropped++;
+          if (!oldest) return;
+          this.removeEngineLog(oldest);
+        }
+        const entry = { level, details, secrets, length };
+        this.engineLogs.add(entry);
+        if (level === 'info') this.engineInfo.add(entry);
+        this.engineCharacters += length;
+        return;
+      }
+      this.engineBudget--;
+    }
     this.enqueue(level, source, diagnosticEvent(event, details, secrets));
+  }
+
+  private removeEngineLog(entry: PendingEngineLog): void {
+    this.engineLogs.delete(entry);
+    this.engineInfo.delete(entry);
+    this.engineCharacters -= entry.length;
+  }
+
+  private scheduleEngineDrain(): void {
+    if (this.engineDrain) return;
+    this.engineDrain = new Promise<void>(resolve => {
+      const drain = () => {
+        this.engineBudget = ENGINE_LOG_SLICE;
+        const end = performance.now() + 4;
+        for (const entry of this.engineLogs) {
+          this.removeEngineLog(entry);
+          this.enqueue(entry.level, 'bridge', diagnosticEvent('engine_log', entry.details, entry.secrets));
+          if (--this.engineBudget === 0 || performance.now() >= end) { this.engineBudget = 0; break; }
+        }
+        if (this.engineLogs.size) { setImmediate(drain); return; }
+        if (this.engineDropped) {
+          this.addEvent('warn', 'host', 'diagnostic_backlog_dropped', { queue: 'engine', count: this.engineDropped });
+          this.engineDropped = 0;
+        }
+        this.engineDrain = undefined;
+        resolve();
+      };
+      setImmediate(drain);
+    });
   }
 
   private enqueue(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], message: string): void {
@@ -967,6 +1034,7 @@ export class DiagnosticBuffer {
 
   /** Drain queued file writes after shutdown producers have stopped. */
   async flush(): Promise<void> {
+    while (this.engineDrain) await this.engineDrain;
     await Promise.all([this.ready, this.liveWriter?.flush(), this.errorWriter?.flush()]);
   }
 }

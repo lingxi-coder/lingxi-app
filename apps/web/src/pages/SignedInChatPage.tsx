@@ -1,5 +1,5 @@
 import { allowDatasetRequest } from '../teams/release';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type ComponentProps, useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { DatasetPageCard } from '../../../../packages/teams/DatasetPage.js';
 import { isResourceRef } from '../../../../packages/teams/dataset-resource.js';

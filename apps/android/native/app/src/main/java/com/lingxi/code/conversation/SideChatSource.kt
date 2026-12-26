@@ -72,15 +72,11 @@ internal class SideChatSource(
             }
             if (ended) return
             models.value = reduceModelEvent(models.value, event)
+            planControls.onEvent(event)
             if (event is ClientEvent.ConversationControlsChanged) controls.value = event.controls
             if (event is ClientEvent.PermissionRequestResolved) ingress.resolve(event.requestId)
         }
-        if (ended) return
-        models.value = reduceModelEvent(models.value, event)
-        planControls.onEvent(event)
-        if (event is ClientEvent.ConversationControlsChanged) controls.value = event.controls
-        if (event is ClientEvent.PermissionRequestResolved) ingress.resolve(event.requestId)
-        relay.offer(event)
+        relay.send(event)
     }
     @Synchronized
     fun beginBackgroundStop() {

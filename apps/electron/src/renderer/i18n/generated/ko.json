@@ -1104,6 +1104,7 @@
   "desktop_history_changed": "채팅 기록이 변경되었습니다",
   "desktop_history_reopen": "채팅 다시 열기",
   "desktop_history_retry": "다시 시도",
+  "desktop_history_too_large": "일부 이전 메시지가 너무 커서 불러올 수 없습니다.",
   "desktop_history_failed": "이전 메시지를 불러오지 못했습니다",
   "desktop_project_trust_title": "이 폴더를 신뢰하시겠어요?",
   "desktop_project_trust_confirm": "폴더 신뢰",

@@ -16,12 +16,12 @@ async function until(what: string, check: () => unknown | Promise<unknown>): Pro
 }
 const view = (phase: VoiceOverlayPhase, detail: string, more: Partial<VoiceOverlayView> = {}): VoiceOverlayView => ({
   phase, detail, language: 'en', label: 'Flow Mode', title: 'Current Agent conversation', status: phase, orbLabel: 'Finish',
-  orbEnabled: true, retryVisible: false, retryLabel: 'Retry', settingsLabel: 'Audio settings', closeLabel: 'Close Flow Mode', ...more,
+  orbEnabled: true, retryVisible: false, retryLabel: 'Retry', closeLabel: 'Close Flow Mode', ...more,
 });
 
 async function main(): Promise<unknown> {
   await app.whenReady();
-  let released = 0, presented = 0;
+  let released = 0;
   const owners = new Set<BrowserWindow>();
   const overlay = new VoiceOverlay({
     preload: join(root, 'voiceOverlay.cjs'), load: window => {
@@ -30,7 +30,7 @@ async function main(): Promise<unknown> {
       window.webContents.setBackgroundThrottling(false);
       return window.loadFile(join(root, 'page.html'));
     },
-    isOwner: window => owners.has(window), present: () => { presented += 1; }, releaseAudio: () => { released += 1; },
+    isOwner: window => owners.has(window), releaseAudio: () => { released += 1; },
   });
   // The page of a real main window, reduced to the two channels it uses.
   const make = async () => {
@@ -132,10 +132,10 @@ async function main(): Promise<unknown> {
   assert.equal((await painted()).hash, still.hash, 'reduced motion keeps the orb still');
   debug.detach();
 
-  for (const id of ['orb', 'retry', 'settings']) await run(window, `document.getElementById('${id}').click()`);
+  for (const id of ['orb', 'retry']) await run(window, `document.getElementById('${id}').click()`);
   await until('actions', async () => (await actions()).length === 3);
-  assert.deepEqual(await actions(), ['orb', 'retry', 'settings']);
-  assert.equal(presented, 1, 'settings brings the main window forward');
+  assert.deepEqual(await actions(), ['orb', 'retry']);
+  assert.equal(await run(window, "document.getElementById('settings') === null"), true);
 
   // Retry stops and starts again: the same window stays.
   await update(owner, null);

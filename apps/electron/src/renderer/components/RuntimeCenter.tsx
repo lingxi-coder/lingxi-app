@@ -22,6 +22,7 @@ import { orderedTasks } from '../bridge/desktopState';
 import type { UseBridge } from '../bridge/bridgeTypes.js';
 import {
   planRuntimeItemId,
+  planRuntimeIndex,
   runtimeCenterItemKey,
   sameRuntimeCenterItem,
   type RuntimeCenterItemRef,
@@ -427,8 +428,8 @@ function tabLabel(item: RuntimeCenterItemRef, bridge: UseBridge): string {
   if (item.kind === 'agent') return bridge.runtimeCenter.agents[item.id]?.name ?? item.id.slice(0, 13);
   if (item.kind === 'resource') return bridge.runtimeCenter.resources.find((resource) => resource.id === item.id)?.name ?? tr('desktop_runtime_resource');
   const plan = bridge.runtimeCenter.plan.length > 0 ? bridge.runtimeCenter.plan : bridge.conversation.plan;
-  const index = plan.findIndex((task, i) => planRuntimeItemId(task, i, plan) === item.id);
-  return index >= 0 ? plan[index]?.subject ?? tr('desktop_runtime_plan_item') : tr('chat_plan_document_title');
+  const task = planRuntimeIndex(plan).byKey.get(item.id);
+  return task ? task.subject ?? tr('desktop_runtime_plan_item') : tr('chat_plan_document_title');
 }
 
 function tabIcon(item: RuntimeCenterItemRef): string {
@@ -596,7 +597,7 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
   const resource = active?.kind === 'resource' ? center.resources.find((entry) => entry.id === active.id) : undefined;
   const task = active?.kind === 'task' ? bridge.desktop.tasks[active.id] : undefined;
   const agent = active?.kind === 'agent' ? center.agents[active.id] : undefined;
-  const selectedPlan = (active?.kind === 'plan' || active?.kind === 'todo') ? plan.find((taskEntry, index) => planRuntimeItemId(taskEntry, index, plan) === active.id) : undefined;
+  const selectedPlan = (active?.kind === 'plan' || active?.kind === 'todo') ? planRuntimeIndex(plan).byKey.get(active.id) : undefined;
   // [Finding 5, rework round 2] Same ref treatment as the overview panel's
   // `hasActiveTaskRef` -- `task?.status.type` must not sit in the
   // row-refresh effect's dependency array below, or a background poll

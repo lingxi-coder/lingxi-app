@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SettingsStore } from '../src/main/settings';
 import { CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT, CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, HostController } from '../src/main/host';
-import { DiagnosticBuffer } from '../src/main/host-utils';
+import { DiagnosticBuffer, parseSettings, SETTINGS_VERSION } from '../src/main/host-utils';
 
 const sessionId = '11111111-2222-4333-8444-555555555555';
 test('archive persists metadata and unpins without touching the transcript; restore clears marker', async () => {
@@ -329,4 +329,20 @@ test('removing a project pauses active schedules with a reason before removing i
     assert.equal(settings.hasProject(project), false);
     assert.deepEqual(calls, ['list', 'pause', 'close']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('archive indexing keeps the first per workspace and follows snapshot replacement', () => {
+  const entries = ['/one', '/one', '/two'].map((projectPath, i) => ({ projectPath, sessionId, title: String(i) }));
+  const parsed = parseSettings({ version: SETTINGS_VERSION, projects: ['/one', '/two'], archivedSessions: entries });
+  assert.deepEqual(parsed.archivedSessions?.map(item => item.title), ['0', '2']);
+  let visits = 0;
+  const rows = entries.map(row => ({ ...row, get projectPath() { visits++; return row.projectPath; } }));
+  const settings = { archivedSessions: rows as typeof entries };
+  const store: SettingsStore = Object.assign(Object.create(SettingsStore.prototype), { settings });
+  for (let i = 0; i < 50; i++) assert.equal(store.isSessionArchived({ sessionId, projectPath: '/one' }), true);
+  assert.equal(visits, rows.length);
+  settings.archivedSessions = entries.slice(2);
+  assert.equal(store.isSessionArchived({ sessionId, projectPath: '/one' }), false);
+  settings.archivedSessions = rows;
+  assert.equal(store.isSessionArchived({ sessionId, projectPath: '/one' }), true);
 });

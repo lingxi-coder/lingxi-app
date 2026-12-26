@@ -39,7 +39,10 @@ test('the data host is built from the pinned Core commit and a changed binary or
   delete process.env.LINGXI_DATA_HOST_REUSE;
   const real = childProcess.execFileSync;
   const builds = [];
+  let archives = 0, toolchain = "local-1";
   context.mock.method(childProcess, 'execFileSync', (file, args, options) => {
+    if (file === 'rustc' || (file === 'cargo' && args[0] === '-V')) return toolchain;
+    if (file === 'git' && args.includes('archive')) archives++;
     if (file !== 'cargo') return real(file, args, options);
     builds.push({ args, cwd: options.cwd, target: options.env.CARGO_TARGET_DIR, rustflags: options.env.RUSTFLAGS });
     mkdirSync(join(output, 'release'), { recursive: true });
@@ -76,6 +79,23 @@ test('the data host is built from the pinned Core commit and a changed binary or
   assert.throws(host.resolvePackagedDataHost, /provenance/u);
   host.buildDataHost();
   assert.equal(host.resolvePackagedDataHost(), join(output, 'release/lingxi-data'));
+
+  host.buildDataHost({ fast: true });
+  const cold = archives, cargo = builds.length;
+  host.buildDataHost({ fast: true });
+  assert.equal(archives, cold, 'verified fast builds keep sources');
+  assert.equal(builds.length, cargo + 1, 'Cargo still validates the build');
+  toolchain = 'local-2';
+  host.buildDataHost({ fast: true });
+  assert.equal(archives, cold + 1);
+  writeFileSync(join(output, 'data-host-source/src/main.rs'), 'changed');
+  host.buildDataHost({ fast: true });
+  assert.equal(archives, cold + 2);
+  writeFileSync(join(output, 'release/lingxi-data'), 'changed');
+  host.buildDataHost({ fast: true });
+  assert.equal(archives, cold + 3);
+  host.buildDataHost();
+  assert.equal(archives, cold + 4, 'release always extracts clean sources');
 
   // A pin that the checkout does not hold is refused before anything is built.
   writeFileSync(join(root, 'apps/firebase/deploy/core-revision.txt'), `${'0'.repeat(40)}\n`);

@@ -6,10 +6,20 @@ actor LocalAppServiceClient {
     private struct TargetCompatibility: Decodable, Sendable { let compatible: Bool }
     private var handle: MobileLocalAppServiceHandle?
     private var linuxAttached = false
-    func request<T: Decodable & Sendable>(_ fields: [String: LocalAppJSON], as type: T.Type = T.self,
-                                          purpose: LocalAppRequestPurpose = .ordinary) async throws -> T {
+    struct Summary: Decodable, Sendable {
+        let record: UnifiedAppRecord
+        let current: UnifiedAppRun?
+        let latest: UnifiedAppRun?
+    }
+
+    func summaries() async throws -> [Summary] {
+        let service = try await preparedService()
+        let response = await iosLocalAppSummaries(service: service)
+        return try JSONDecoder().decode(LocalAppServiceEnvelope<[Summary]>.self, from: Data(response.utf8)).result()
+    }
+
+    private func preparedService() async throws -> MobileLocalAppServiceHandle {
         try DistributionFeatures.requireLocalApps()
-        try LocalAppDevelopmentAdmission.requireServiceRequest(fields, purpose: purpose)
         if handle == nil {
             let service = try buildIosLocalAppService(configHome: MobileUserStorage.directories().configHome, runtime: nil)
             let target = await MainActor.run { UnifiedAppMarket.targets.last! }

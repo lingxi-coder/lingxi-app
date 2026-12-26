@@ -217,7 +217,6 @@ fn permission_mode_ids_use_the_engine_spelling() {
     for (mode, text) in [
         (PermissionModeId::Default, "default"),
         (PermissionModeId::AcceptEdits, "acceptEdits"),
-        (PermissionModeId::Plan, "plan"),
         (PermissionModeId::Auto, "auto"),
         (PermissionModeId::DontAsk, "dontAsk"),
         (PermissionModeId::BypassPermissions, "bypassPermissions"),

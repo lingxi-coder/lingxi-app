@@ -1,51 +1,43 @@
-# 发布和共享 Local App
+# 本地应用可用范围
 
-发布到应用库，让别人安装副本，或从自己的已配对设备使用桌面上的同一份应用。
+正式版停用本地应用，原有项目和数据保留在原设备。需要在会话中收集记录时，可使用共享 Bot 和云端数据表。
 
 <a id="publish-local"></a>
 
-## 发布到本机应用库
+## 为什么找不到应用入口
 
-1. 在要运行应用的设备上进入 Code 模式，打开源项目，请灵犀制作或更新 Local App 并发布到「应用」。local-app 技能会按当前宿主提供的 LocalApp 工具完成发布。
-2. 在「应用」中打开刚发布的版本，确认它能运行。更新时从原应用的「修改」进入，沿用同一应用 ID。如其他地方已发布新版本，先核对最新源码再发布。
+桌面、Web、iOS 和 Android 正式版均停用本地应用的创建、启动、更新和后台运行。切换模式、打开应用链接或配对设备都不会开启这些功能。
+
+请保留原设备上的项目和数据。停用功能不会删除这些内容，也不会自动把本地记录转成云端数据。
 
 <a id="share-options"></a>
 
-## 选择 Local App 的共享方式
+## 在会话里分享结果
 
-- 要让大家都能安装副本，在市场上架应用后分享详情页链接。
-- 只想把源码给指定的人，可以私下发送源码 ZIP。「导出源码 ZIP」入口仅在 iOS 和 Android 提供。
-- 要从自己的另一台设备继续使用电脑上的应用，通过已配对设备打开，就能继续使用应用后端保存的记录。
+- 需要图表时，可以在支持的会话中请求 Visualize 卡片。需要收集或更新记录时，请共享 Bot 创建云端数据表，再审核它的提案。
+- 如果卡片的操作依赖本地应用，该卡片将保持只读。云端表无法代替本地应用执行业务操作。
 
-- [上架应用并分享链接](local-apps.md#market)
-- [单独分享源码 ZIP](local-apps.md#source-zip)
-- [访问正在运行的应用](local-apps.md#paired-devices)
+- [云端数据表与权限](datasets.md)
 
 <a id="market"></a>
 
-## 发布到市场并发送链接
+## 本地应用上架与 Bot 市场
 
-1. 在保存这个版本的设备上登录并切到 Code 模式。桌面版从「应用 → 目标应用的 ••• → Publish to market」进入，填写条目与版本说明，点「Review source and publish」。iOS 和 Android 从「应用 → 应用详情 → 发布到市场」进入。核对要上传的源码文件后确认提交。
-2. 新条目默认隐藏。在发布设备上打开市场管理页查看版本状态。桌面版入口是「Manage publications」，iOS 是「管理市场发行与审核」，Android 是「管理市场发布」。审核通过后点「上架应用」。此时所有人都可以打开该条目。
-3. 打开已上架应用的市场详情页，把链接发到目标私信或群聊。接收者查看版本并在兼容设备上安装，使用自己的权限和数据。
+正式版停用本地应用发布与安装，包括桌面、iOS 和 Android 上的应用市场操作。Bot 市场仍可用于发现 Bot。
 
-- [发送团队消息](teams.md#send-message)
+- [个人与共享 Bot](bots.md)
 
 <a id="source-zip"></a>
 
-## 单独分享源码 ZIP
+## 源码压缩包
 
-1. 「导出源码 ZIP」入口仅在 iOS 和 Android 提供。在保存该版本的移动设备上进入「应用 → 应用详情 → 导出源码 ZIP」并保存文件。压缩包包含发布版本的源码。运行数据库、浏览器数据和授权保存在原设备上。
-2. 通过隔空投送或邮件等支持 ZIP 的方式单独发送。要在灵犀团队私信里分享，可以发送仅接收者可访问的下载链接。团队附件支持 PNG、JPEG、PDF 和纯文本。
-3. 接收者在 iOS 的 Code 模式打开「应用 → + → 导入源码文件夹」并选择 ZIP。在 Android 的 Code 模式打开「应用 → 导入源码」，选择 ZIP。导入完成后，在应用详情打开本机副本。
+正式版不提供本地应用源码 ZIP 的导入、导出或启动。已有压缩包请妥善保留。发送文件不会授予接收人云端表或原设备的访问权。
 
 <a id="paired-devices"></a>
 
-## 在自己的设备访问同一运行实例
+## 已配对设备与原有记录
 
-1. 先在桌面版配置远程应用网关并开启远控。在「应用」中打开目标应用的 •••，勾选允许已配对设备访问。
-2. 在自己的另一台设备用同一账号打开远控，完成配对，在所连电脑的「应用」里打开它。访问的是同一后端，可以继续使用后端保存的记录。要停止访问，在桌面版关闭该应用的远程访问。
-3. 每次远程打开都会获得新的浏览器源。Cookie、localStorage 和 IndexedDB 都按这次打开隔离。如果应用只把计数存在浏览器里，在同一手机上重新打开也会看到初始值。
+远控仍可打开已授权的会话和 Bot。正式版中，配对浏览器无法启动本地应用或连接本地数据源。配对不会把后端记录、localStorage 或 IndexedDB 迁往另一台设备。
 
 - [配对设备](remote-control.md#same-account)
 
@@ -53,17 +45,12 @@
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [harness-runtime/crates/local-app/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/local-app/assets/skill/SKILL.md) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/skill/src/builtin/lingxi-api/references/local-app.md) — 已提交源码 (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [lingxi-app/apps/electron/src/renderer/components/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalApps.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppPublish.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppPublish.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/main/local-apps/remoteGateway.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/local-apps/remoteGateway.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/ios/native/Sources/Apps/AppsPages.swift](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/Sources/Apps/AppsPages.swift) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/attachments.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/attachments.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/docs/LOCAL_APP_REMOTE_ACCESS.md](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/docs/LOCAL_APP_REMOTE_ACCESS.md) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/web/src/teams/release.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/teams/release.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/electron/src/shared/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/electron/src/shared/releaseFeatures.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/skill/src/builtin/lingxi-api/references/local-app.md) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; 所据文件指纹 sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; 所据文件指纹 sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; 产品固定版本 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; 所据文件指纹 sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
+- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

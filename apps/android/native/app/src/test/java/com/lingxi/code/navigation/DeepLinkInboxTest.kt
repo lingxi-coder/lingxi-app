@@ -139,6 +139,7 @@ class DeepLinkInboxTest {
     @Test fun `bounded queue rejects overflow without losing the oldest request`() {
         val inbox = DeepLinkInbox(SavedStateHandle())
         repeat(DeepLinkInbox.CAPACITY) { assertTrue(inbox.enqueue("lingxi://project/p$it")) }
+        assertEquals(DeepLinkInbox.Delivery.FULL, inbox.deliver("lingxi://project/overflow"))
         assertFalse(inbox.enqueue("lingxi://project/overflow"))
         assertFalse(inbox.enqueue("https://evil.test/open/new"))
         assertEquals("lingxi://project/p0", inbox.links.value.first())

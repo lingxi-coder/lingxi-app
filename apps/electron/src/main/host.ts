@@ -1,3 +1,4 @@
+import { desktopFeatures, requireLocalApps } from '../shared/releaseFeatures.js';
 import { CH_BOT_DESKTOP_CHANGED } from '../shared/botDesktop.js';
 import { CH_DECISION } from '../shared/decision.js';
 import type { DecisionHost } from './decision.js';
@@ -28,13 +29,13 @@ import { applicationIcon } from './applicationIcon.js';
 import type { AccountService } from './account.js';
 import type { AccountSkillsService } from './accountSkills.js';
 import { CH_ACCOUNT_SKILLS, type AccountSkillsRequest } from '../shared/accountSkills.js';
-import { RealtimeAudioController } from './audio/realtimeAudioController.js';
-import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, isRecordedTurn, recordingDestination, chatRecordingDestination } from '../shared/realtimeAudio.js';
+import { RealtimeAudioController, sameRealtimeScope, type RealtimeAudioDiagnostic } from './audio/realtimeAudioController.js';
+import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, realtimeFailureDetail, type RealtimeFailure, isRecordedTurn, recordingDestination, chatRecordingDestination } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
-import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest } from '../shared/git.js';
+import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest, type TurnFileStatesRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
 import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
@@ -69,7 +70,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import type { AskUserQuestionRequestDto, CronJobDto, SessionRowDto } from '@lingxi/bridge-client';
-import { isSessionUsageRevision } from '@lingxi/bridge-client/protocol';
+import { isSessionUsageRevision, validTurnFileKeys } from '@lingxi/bridge-client/protocol';
 import type {
   BridgeRuntimeVersions,
   ConnectionState,
@@ -950,15 +951,16 @@ export class HostController {
     return delivery;
   }
 
-  private async validateSessionScope(value: unknown, projectScoped = false): Promise<TerminalScope> {
+  private async validateSessionScope(value: unknown, purpose: 'project' | 'list' | 'create'): Promise<TerminalScope> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid workspace scope');
     const candidate = value as Record<string, unknown>;
     const projectPath = this.requireProject(candidate['projectPath']);
     if (this.isProjectClosing(projectPath)) throw new Error('project is closing');
     const sessionId = candidate['sessionId'];
     if (sessionId === TERMINAL_DRAFT_SESSION) {
-      const active = this.settings.getPublic().activeSession;
-      if (!projectScoped && active?.projectPath === projectPath) throw new Error('use the active session for this workspace');
+      if (purpose === 'create' && this.settings.getPublic().activeSession?.projectPath === projectPath) {
+        throw new Error('use the active session for this workspace');
+      }
       return { projectPath, sessionId };
     }
     if (!isSessionId(sessionId)) throw new Error('invalid session id');
@@ -988,6 +990,7 @@ export class HostController {
       this.terminalDeliveries.delete(webContents);
     };
     const detachAudio = () => {
+      this.nativeAudio?.cancelSettingsProbe(webContents.id);
       this.botSpeechGrants.close(webContents.id);
       this.liveVoice.close('desktop-' + webContents.id);
       this.decision?.cancelOwner(webContents.id);
@@ -1113,16 +1116,21 @@ export class HostController {
     this.ipc.handle(CH_GIT_REQUEST, async (event: IpcMainInvokeEvent, scopeValue: unknown, request: unknown) => {
       this.assertSender(event);
       if (!this.git) throw new Error('Git service is unavailable');
-      const scope = await this.validateSessionScope(scopeValue, true);
+      const scope = await this.validateSessionScope(scopeValue, 'project');
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
-      if ((request as TurnFileRequest).kind === 'turnFiles') {
-        const operation = request as TurnFileRequest;
-        const { snapshot, action, ids } = operation;
+      const operation = request as TurnFileRequest | TurnFileStatesRequest;
+      if (operation.kind === 'turnFileStates') {
+        if (!validTurnFileKeys(operation.entries)) throw new Error('Invalid snapshot keys');
         const runtime = this.bridge.get(scope.sessionId);
-        if (!runtime || typeof snapshot !== 'string' || !/^[0-9a-f-]{36}$/.test(snapshot)
-          || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return { turnAction: 'unavailable' };
+        return { turnStates: runtime ? await runtime.turnFileStates(operation.entries)
+          : operation.entries.map(() => ({ turnAction: 'unavailable' })) };
+      }
+      if (operation.kind === 'turnFiles') {
+        const { action } = operation;
+        const runtime = this.bridge.get(scope.sessionId);
+        if (!runtime || !validTurnFileKeys([operation])) return { turnAction: 'unavailable' };
         if (action === 'state') return runtime.turnFiles(operation);
         if (action !== 'undo' && action !== 'redo') throw new Error('Invalid turn file action');
         const workspace = runtime.engineWorkspacePath || scope.projectPath;
@@ -1131,7 +1139,7 @@ export class HostController {
           const active = this.settings.getPublic().activeSession;
           if (active?.sessionId !== scope.sessionId || active.projectPath !== scope.projectPath ||
               this.isProjectClosing(scope.projectPath) || this.bridge.get(scope.sessionId) !== runtime ||
-              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents) throw new Error('Session changed or busy');
+              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents || runtime.hasWorkspaceActivity) throw new Error('Session changed or busy');
           return runtime.turnFiles(operation);
         });
       }
@@ -1170,23 +1178,19 @@ export class HostController {
       if (!this.terminals) throw new Error('terminal service is unavailable');
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
-      if (request['kind'] === 'list' || request['kind'] === 'listTabs' || request['kind'] === 'snapshot' || request['kind'] === 'create') {
+      if (request['kind'] === 'list' || request['kind'] === 'create') {
+        const kind = request['kind'];
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
-          const scope = await this.validateSessionScope(request['scope']);
+          const scope = await this.validateSessionScope(request['scope'], kind);
           this.assertSender(event);
+          // Navigation can commit (and migrate the draft's shells) while this
+          // list waits. Never attach a stale panel to the new session's shells.
+          if (kind === 'list' && scope.sessionId === TERMINAL_DRAFT_SESSION
+            && this.settings.getPublic().activeSession?.projectPath === scope.projectPath) return [];
           const delivery = this.terminalDelivery(event.sender);
-          if (request['kind'] === 'snapshot') {
-            const id = request['terminalId'];
-            if (typeof id !== 'string' || !id || id.length > 128) throw new Error('invalid terminal id');
-            const owner = this.terminals!.scopeOf(id);
-            if (!owner || owner.sessionId !== scope.sessionId || owner.projectPath !== scope.projectPath) return undefined;
-            const snapshot = this.terminals!.get(id);
-            if (snapshot) delivery.restore(snapshot);
-            return snapshot;
-          }
-          if (request['kind'] === 'list' || request['kind'] === 'listTabs') {
-            const snapshots = request['kind'] === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
+          if (kind === 'list') {
+            const snapshots = this.terminals!.list(scope);
             for (const snapshot of snapshots) delivery.watch(snapshot);
             return snapshots;
           }
@@ -1203,8 +1207,16 @@ export class HostController {
         this.terminalDeliveries.get(event.sender)?.acknowledge(id, sequence as number);
         return;
       }
-      const scope = this.terminals.scopeOf(id);
-      if (!scope) throw new Error('terminal no longer exists');
+      const terminal = this.terminals.get(id);
+      // A final ResizeObserver tick can be in flight when a PTY exits or
+      // closes. It has no effect once the PTY is gone. Input still fails.
+      if (request['kind'] === 'resize') {
+        if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
+          || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
+          || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
+        if (!terminal) return;
+      }
+      if (!terminal) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
       if (!this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
       switch (request['kind']) {
@@ -1212,9 +1224,7 @@ export class HostController {
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
           return this.terminals.input(id, request['data']);
         case 'resize':
-          if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
-            || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
-            || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
+          if (terminal.status !== 'running') return;
           return this.terminals.resize(id, request['cols'] as number, request['rows'] as number);
         case 'close': return this.terminals.close(id);
         default: throw new Error('unsupported terminal request');
@@ -1233,7 +1243,7 @@ export class HostController {
       this.assertSender(event);
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('invalid settings patch');
       const keys = Object.keys(patch);
-      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'pendingMessagePriority' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
+      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'pendingMessagePriority' && key !== 'voiceFlowUseNow' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
       const restartsBridge = 'apiBaseUrl' in patch || ('telemetryEnabled' in patch && patch.telemetryEnabled === true);
       if (restartsBridge) this.assertNoActiveTurn();
       // `model` is applied to a live session through `set_model`, then mirrored
@@ -1250,6 +1260,7 @@ export class HostController {
         collapseThoughtsByDefault?: boolean;
         botsKeepAwake?: boolean;
         pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
+        voiceFlowUseNow?: boolean;
         audioDurationSeconds?: number;
         model?: string | null;
         apiBaseUrl?: string | null;
@@ -1292,7 +1303,7 @@ export class HostController {
         return this.selectWorkspaceInternal(result.filePaths[0], true, true, undefined, generation);
       });
     });
-    this.ipc.handle(CH_PROJECT_APPS_DEFAULT, async (event: IpcMainInvokeEvent) => {
+    if (desktopFeatures.localApps) this.ipc.handle(CH_PROJECT_APPS_DEFAULT, async (event: IpcMainInvokeEvent) => {
       this.assertSender(event);
       if (this.currentConversationMode() !== 'code') throw new Error(nativeTr('local_app_development_requires_code'));
       const request = {};
@@ -1308,6 +1319,7 @@ export class HostController {
     this.ipc.handle(CH_PROJECT_FOLDER_PICK, async (event: IpcMainInvokeEvent, purpose: unknown = 'project', appendTo?: unknown) => {
       this.assertSender(event);
       if (purpose !== 'project' && purpose !== 'local-app') throw new Error('Invalid project purpose.');
+      if (purpose === 'local-app') requireLocalApps();
       if (purpose === 'local-app' && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
@@ -1345,6 +1357,7 @@ export class HostController {
         if (!folder) throw new Error('The source folder selection has changed.');
         return folder.path;
       });
+      if (staged.localApp) requireLocalApps();
       if (staged.localApp && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
@@ -1488,6 +1501,7 @@ export class HostController {
         } else throw new Error('invalid new session purpose');
       }
       const space = this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
+      if (purpose !== undefined && !botCreation) requireLocalApps();
       if (purpose !== undefined && !botCreation && this.currentConversationMode() !== 'code') throw new Error(nativeTr('local_app_development_requires_code'));
       if (purpose !== undefined && !botCreation && !this.localAppSession) throw new Error('The Local App authoring host is unavailable');
       // Reserve the per-App ordering at admission, not after a slow runtime boot.
@@ -1579,6 +1593,7 @@ export class HostController {
           || !Number.isSafeInteger(authoringVersion) || authoringVersion < 0))) {
         throw new Error('invalid Local App authoring session');
       }
+      if (authoringAppId !== undefined) requireLocalApps();
       if (authoringAppId !== undefined && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
@@ -2244,11 +2259,7 @@ export class HostController {
     this.ipc.handle(CH_NATIVE_AUDIO_REQUEST, async (event: IpcMainInvokeEvent, command: unknown, previewId?: unknown) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
-      const sender = event.sender;
-      if (typeof previewId !== 'string' || !isSessionId(previewId)) return this.nativeAudio.request(command, undefined, sender);
-      return this.nativeAudio.request(command, snapshot => {
-        if (!sender.isDestroyed() && this.targets.has(sender)) sender.send(CH_NATIVE_AUDIO_PREVIEW, { previewId, snapshot });
-      }, sender);
+      return this.nativeAudio.request(command, event.sender.id);
     });
     this.ipc.handle('lingxi:audio:bot-live', async (event: IpcMainInvokeEvent, session: string, command: unknown) => {
       this.assertSender(event);
@@ -2358,6 +2369,14 @@ export class HostController {
         owner ? release : undefined,
       );
     });
+    // Never include the provider message, transcript, session or account identifiers.
+    const traceRealtime: RealtimeAudioDiagnostic = (stage, reason) => {
+      this.diagnostics.add(reason ? 'warn' : 'info', 'host', diagnosticEvent('realtime_audio', { stage, reason }));
+    };
+    const rejectedRealtime = (reason: RealtimeFailure) => {
+      traceRealtime('preflight_failed', reason);
+      return new Error(realtimeFailureDetail(reason));
+    };
     this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       const recording = isRecordedTurn(command) ? command : undefined;
@@ -2365,6 +2384,7 @@ export class HostController {
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
       this.realtimeAudioController ??= new RealtimeAudioController({
         audio: this.nativeAudio,
+        diagnostic: traceRealtime,
         recordUsage: (metadata, usage) => this.nativeAudio?.recordAudioUsage(metadata, usage),
         currentRuntime: () => { const sessionId = this.settings.getPublic().activeSession?.sessionId; return sessionId ? this.bridge.get(sessionId) : undefined; },
         retainRuntime: (runtime) => {
@@ -2384,29 +2404,29 @@ export class HostController {
         },
       });
       if (command === 'start' || recording) {
-        if (this.liveVoice.active || this.botSpeechGrants.activeInput) throw new Error('Audio input busy');
-        const error = this.settings.getAudioConfigurationError();
-        if (error) throw new Error(error);
-        if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw new Error('another desktop window owns realtime audio');
+        traceRealtime('preflight');
+        if (this.liveVoice.active || this.botSpeechGrants.activeInput) throw rejectedRealtime('busy');
+        if (this.settings.getAudioConfigurationError()) throw rejectedRealtime('configuration');
+        if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw rejectedRealtime('busy');
         const session = this.settings.getPublic().activeSession;
         const runtime = session ? this.bridge.get(session.sessionId) : undefined;
-        if (!session || !runtime) throw new Error('open a session before starting realtime audio');
+        if (!session || !runtime) throw rejectedRealtime('session');
         const botId = this.botsUi?.botIdOfSession(session);
         if (!recording && (botId || this.audioFlowLeases.has(event.sender)
           || this.botPlayback.get(event.sender)?.released === false)) throw new Error('Invalid realtime audio target');
-        if (this.realtimeAudioStartingSession) throw new Error('realtime audio is already starting');
+        if (this.realtimeAudioStartingSession) throw rejectedRealtime('busy');
         if (this.realtimeAudioController.sessionId && this.realtimeAudioController.sessionId !== session.sessionId) {
-          throw new Error('another conversation owns realtime audio');
+          throw rejectedRealtime('busy');
         }
         const configuration = this.settings.getPublic().voice;
         if (!configuration || (!recording && configuration.conversation.mode !== 'realtime')) {
-          throw new Error('configure realtime audio before starting');
+          throw rejectedRealtime('configuration');
         }
         const revision = this.settings.getPublic().voiceRevision ?? 0;
         if (recording && (this.realtimeAudioController.sessionId || this.audioFlowLeases.has(event.sender) ||
             (!recording.chatVoice && (configuration.conversation.mode !== 'realtime' || recording.revision !== revision)) ||
             recording.sessionId !== session.sessionId)) {
-          throw new Error('录音目标已改变或设备正忙。');
+          throw rejectedRealtime('session');
         }
         const release = this.retainAudioRuntime(runtime);
         const startToken = new AbortController();
@@ -2414,63 +2434,53 @@ export class HostController {
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
-          const validSession = () => {
-            const current = this.settings.getPublic();
-            return !startToken.signal.aborted && current.activeSession?.sessionId === session.sessionId &&
-              this.bridge.get(session.sessionId) === runtime && (current.voiceRevision ?? 0) === revision;
-          };
-          const sameAccount = (checked: typeof runtime.audioSessionContext) => {
-            const current = runtime.audioSessionContext;
-            return !!checked && checked.sessionId === current?.sessionId &&
-              checked.profileId === current.profileId && checked.accountScope === current.accountScope;
-          };
-          if (recording?.chatVoice) {
-            const checked = runtime.audioSessionContext;
-            const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
-            if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
-                destination.accountScope !== recording.accountScope) throw new Error('录音接收方已改变，请重新确认。');
-            await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
-              mode: 'realtime', interaction: 'turn_based', voice: null,
-              cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
-            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked));
-            return;
-          }
-          // Never spend a previous account's approval on its replacement. A live
-          // conversation can recheck once. A reviewed recording must stay pinned.
-          for (let attempt = 0; ; attempt++) {
-            const context = runtime.audioSessionContext;
-            const lifetime = runtime.audioSessionSignal;
-            const signal = lifetime ? AbortSignal.any([startToken.signal, lifetime]) : startToken.signal;
-            const current = () => validSession() && !signal.aborted && sameAccount(context);
-            let failure: unknown;
-            const capability = await this.nativeAudio.checkRealtime(configuration, context, signal)
-              .catch((error: unknown) => { failure = error; return undefined; });
-            if (this.realtimeAudioStartToken !== startToken) return;
-            if (!current()) {
-              if (!recording && !attempt && validSession() && runtime.audioSessionContext) continue;
-              throw new Error('Realtime audio context changed');
-            }
-            if (failure) throw failure;
-            if (!capability?.ready) throw new Error(capability?.reason ?? '实时音频尚未就绪，请检查语音设置。');
-            const voice = configuration.conversation.voice;
-            if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== (configuration.conversation.cloud.modelId ?? capability.defaultModelId ?? null))) throw new Error('实时音色属于其他 profile 或音频模型，请重新选择。');
-            const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
-            if (!recording) {
-              const active = this.settings.getPublic().activeSession;
-              if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
-                || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
-                || this.botSpeechGrants.activeInput || this.liveVoice.active) throw new Error('Realtime audio context changed');
-            }
-            if (recording && (!target || recording.isolated !== target.isolated ||
-                this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
-                this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
-                target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
-                capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
-              throw new Error('录音接收方已改变，请重新确认。');
-            }
-            await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? { kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId, sessionId: context?.sessionId } : undefined, runtime, recording, current);
-            return;
-          }
+        if (recording?.chatVoice) {
+          const destination = chatRecordingDestination({sessionContext: runtime.audioSessionContext}, runtime.remoteModel, session.sessionId);
+          if (!destination || destination.profileId !== recording.profileId || destination.model !== recording.model ||
+              destination.accountScope !== recording.accountScope) throw rejectedRealtime('session');
+          await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
+            mode: 'realtime', interaction: 'turn_based', voice: null,
+            cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
+          } }, undefined, runtime, recording);
+          return;
+        }
+        const probe = await this.nativeAudio.request({ type: 'get_snapshot' }).catch(() => undefined);
+        if (this.realtimeAudioStartToken !== startToken) return;
+        if (!probe || probe.type === 'error') throw rejectedRealtime('device');
+        const capability = probe.snapshot.realtimeReadiness;
+        if (!runtime.realtimeAudioSupported || !capability) throw rejectedRealtime('session');
+        if (!capability.ready) throw rejectedRealtime(capability.profileId ? 'configuration' : 'provider');
+        const { voice, cloud } = configuration.conversation;
+        const modelId = cloud.modelId ?? capability.defaultModelId ?? null;
+        if (voice && (voice.source !== 'provider' || voice.profileId !== capability.profileId || (voice.modelId ?? null) !== modelId)) throw rejectedRealtime('configuration');
+        const context = runtime.audioSessionContext;
+        const follow = cloud.binding === 'follow_session';
+        const target = recordingDestination({ sessionContext: context, realtimeReadiness: capability }, configuration, session.sessionId, revision);
+        if (!recording) {
+          if (!capability.profileId || !capability.providerId) throw rejectedRealtime('configuration');
+          if (follow) {
+            const checked = probe.snapshot.sessionContext;
+            if (!context?.accountScope || context.sessionId !== session.sessionId || context.profileId !== capability.profileId ||
+                !checked || checked.sessionId !== context.sessionId || checked.profileId !== context.profileId ||
+                !sameRealtimeScope(context.accountScope, checked.accountScope)) throw rejectedRealtime('session');
+          } else if (capability.profileId !== cloud.profileId) throw rejectedRealtime('configuration');
+          const active = this.settings.getPublic().activeSession;
+          if (!active || active.sessionId !== session.sessionId || this.bridge.get(session.sessionId) !== runtime
+            || (this.settings.getPublic().voiceRevision ?? 0) !== revision || this.botsUi?.botIdOfSession(active) !== botId
+            || this.botSpeechGrants.activeInput || this.liveVoice.active) throw rejectedRealtime('session');
+        }
+        if (recording && (!target || recording.isolated !== target.isolated ||
+            this.settings.getPublic().activeSession?.sessionId !== session.sessionId ||
+            this.bridge.get(session.sessionId) !== runtime || revision !== (this.settings.getPublic().voiceRevision ?? 0) ||
+            target.profileId !== recording.profileId || target.accountScope !== recording.accountScope ||
+            capability.profileId !== recording.profileId || (configuration.conversation.cloud.modelId ?? capability.defaultModelId) !== recording.model)) {
+          throw rejectedRealtime('session');
+        }
+        await this.realtimeAudioController.start(configuration, capability.profileId && capability.providerId ? {
+          kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId,
+          modelId, sessionId: session.sessionId,
+          ...(follow && context?.accountScope && context.accountScope !== 'unbound' ? { accountScope: context.accountScope } : {}),
+        } : undefined, runtime, recording);
         } finally {
           release();
           this.realtimeAudioStartingSession = undefined;
@@ -2541,6 +2551,17 @@ export class HostController {
     if (input['sessionId'] !== owner.sessionId || input['leaseId'] !== owner.leaseId) throw new Error('another conversation owns audio flow');
     if (this.bridge.get(owner.sessionId) !== owner.runtime) throw new Error('The audio session owner changed.');
     return owner;
+  }
+
+  /** Sample priority once at submission. Never change the user's queue preference or existing turns. */
+  pendingMessagePriority(sessionId: string, flow?: { sender: WebContents; leaseId: string }): PublicSettings['pendingMessagePriority'] {
+    const settings = this.settings.getPublic();
+    const owner = flow && this.audioFlowLeases.get(flow.sender);
+    if (settings.voiceFlowUseNow && settings.activeSession?.sessionId === sessionId && owner && flow
+        && owner.sessionId === sessionId && owner.leaseId === flow.leaseId && this.bridge.get(sessionId) === owner.runtime) {
+      return 'now';
+    }
+    return settings.pendingMessagePriority;
   }
 
   private retainAudioRuntime(runtime: SessionRuntime): () => void {

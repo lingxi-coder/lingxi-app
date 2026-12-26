@@ -24,7 +24,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 
@@ -278,6 +278,20 @@ export function runtimePackageJson(source) {
     }
   }
   return runtime;
+}
+
+// Uploaded overrides and reused artifacts must have the same build-time
+// policy as the shell. Probe the staged, signed binary with its actual dylibs.
+export function assertBridgeEdition(path, internal = false) {
+  const env = { ...process.env };
+  const runtime = join(dirname(path), '..', 'gstreamer');
+  if (process.platform === 'linux') env.LD_LIBRARY_PATH = join(runtime, 'lib');
+  if (process.platform === 'win32') env.PATH = [join(runtime, 'bin'), env.PATH].filter(Boolean).join(';');
+  const edition = execFileSync(path, ['--desktop-edition'], {
+    env, encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 4096, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  const required = internal ? 'internal' : 'release';
+  if (edition !== required) throw new Error(`Expected a ${required} bridge-server build`);
 }
 
 export function assertArm64Architecture(architectures, label) {
@@ -790,4 +804,20 @@ export async function createAsarArchive(source, destination) {
   const output = await createPackage(source, destination);
   // Newer ASAR releases may await completion themselves and return void.
   if (output) await finished(output);
+}
+
+// Windows distributes npm as a command shim. Pass its JS entry point to
+// node directly so paths with spaces never need shell quoting.
+export function npmBuildCommand(platform, node, npmEntry) {
+  if (platform !== 'win32') return ['npm', ['run', 'build']];
+  const cli = npmEntry && win32.isAbsolute(npmEntry) && win32.basename(npmEntry) === 'npm-cli.js'
+    ? npmEntry
+    : win32.join(win32.dirname(node), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  return [node, [cli, 'run', 'build']];
+}
+
+// In Git Bash `tar` is GNU tar, which interprets a Windows drive prefix as a remote
+// host and cannot write a zip. The tar of Windows can do both.
+export function tarCommand(platform, systemRoot) {
+  return platform === 'win32' ? win32.join(systemRoot, 'System32', 'tar.exe') : 'tar';
 }

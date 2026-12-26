@@ -249,8 +249,56 @@ function gatewayFixture() {
     } });
   } };
   const row = documents.get('teamVisualizations/' + message + '/versions/' + version);
-  return { viewer, locator, conversation, row, feed, db, counts: () => ({ transactions, reads }) };
+  const binding = documents.get(thread + '/messages/' + message).visualization.bindings[0];
+  return { viewer, locator, conversation, row, binding, feed, db, counts: () => ({ transactions, reads }) };
 }
+
+test('insert requires an editable dataset, strict create-only fields and an outer operation', async () => {
+  const { viewer, locator, db, binding, row } = gatewayFixture();
+  const commands = [];
+  const api = createTeamVisualizations({ db, bucket: {}, core: async (token, body) => {
+    commands.push([token, body]);
+    return { reference: { record: 'generated', revision: 1 } };
+  } });
+  const request = { action: 'insert', value: { qty: 3 }, schemaVersion: 1, partition: 'east' };
+  const call = (changes = {}, operation = 'save_1') => api.execute(viewer, 'token', {
+    ...locator, alias: 'report', action: 'data', operation: operation ?? undefined, request: { ...request, ...changes },
+  });
+  await assert.rejects(call(), { code: 'DATA_ACCESS_REQUIRED' });
+  binding.mode = 'edit';
+  await assert.rejects(call({}, null), { code: 'INVALID_DATA_REQUEST' });
+  for (const change of [{ value: {} }, { schemaVersion: 0 }, { partition: '' }, { value: [] }, { archive: false },
+    { record: 'chosen' }, { expectedRevision: 0 }, { dataset: 'another' }, { operation: 'nested' }]) {
+    await assert.rejects(call(change), { name: 'ZodError' });
+  }
+  assert.equal(commands.length, 0);
+  assert.equal((await call()).reference.record, 'generated');
+  const [[token, { operation, command }]] = commands;
+  assert.equal(token, 'token');
+  assert.equal(operation, 'save_1');
+  assert.deepEqual(command, { action: 'visualization', destination: { team: locator.teamId, conversation: locator.conversationId },
+    message: locator.message, version: locator.version, alias: 'report', request });
+  row.status = 'recalled';
+  await assert.rejects(call(), { code: 'DATA_ACCESS_REQUIRED' });
+  assert.equal(commands.length, 1);
+});
+
+test('a managed grant stays viewable but cannot fall back to direct writes if the Local App is disabled', async () => {
+  const { viewer, locator, db, binding, row } = gatewayFixture();
+  binding.mode = 'edit';
+  row.appActions = { report: 'retired-policy' };
+  const api = createTeamVisualizations({ db, bucket: {}, core: async (_token, body) => {
+    assert.ok(['read', 'changes'].includes(body.command.request.action));
+    return { access: 'edit', canInsert: true, data: { records: [] } };
+  } });
+  const call = request => api.execute(viewer, 'token', { ...locator, alias: 'report', action: 'data', operation: 'try', request });
+  for (const request of [{ action: 'read' }, { action: 'changes', cursors: Array(16).fill('a') }]) {
+    assert.deepEqual(await call(request), { access: 'live', canInsert: false, requiresLocalApp: true, data: { records: [] } });
+  }
+  await assert.rejects(call({ action: 'insert', value: { qty: 1 }, partition: 'east', schemaVersion: 1 }), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(call({ action: 'patch', changes: { qty: 1 }, record: 'r1', expectedRevision: 1,
+    partition: 'east', schemaVersion: 1 }), { code: 'DATA_ACCESS_REQUIRED' });
+});
 
 test('the gateway reuses only the initial card authorization and rechecks authority after the marker', async () => {
   const { viewer, locator, conversation, feed, db, counts } = gatewayFixture();

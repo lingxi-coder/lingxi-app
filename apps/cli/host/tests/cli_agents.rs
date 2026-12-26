@@ -258,7 +258,7 @@ fn agents_accepts_full_fixture_flag_surface() {
             "--mcp-config",
             "{}",
             "--permission-mode",
-            "plan",
+            "acceptEdits",
             "--plugin-dir",
             "/tmp/p",
             "--setting-sources",

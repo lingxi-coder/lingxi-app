@@ -21,6 +21,27 @@ function mockFetch(responder: (url: string, body: Record<string, string>) => Res
   }) as typeof fetch;
 }
 
+test('desktop services subscribe independently and release account listeners on shutdown', async t => {
+  const service = new AccountService(config, store(), async () => {});
+  const warnings: Error[] = [];
+  const observe = (error: Error) => { if (error.name === 'MaxListenersExceededWarning') warnings.push(error); };
+  process.on('warning', observe);
+  t.after(() => { process.off('warning', observe); service.dispose(); });
+  const events: boolean[] = [];
+  const listener = (state: AccountState) => events.push(state.busy);
+  const stops = Array.from({ length: 12 }, () => service.onChanged(listener));
+  stops[0](); stops[0]();
+  await service.execute({ type: 'signOut' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(events, [...Array(11).fill(true), ...Array(11).fill(false)]);
+  for (const stop of stops) stop();
+  events.length = 0;
+  service.onChanged(() => { events.push(true); service.dispose(); });
+  await service.execute({ type: 'signOut' });
+  assert.deepEqual(events, [true]);
+});
+
 test('account IPC validates input, trims email, never trims password', () => {
   assert.deepEqual(parseAccountCommand({ type: 'signIn', email: ' a@example.com ', password: ' secret ' }), { type: 'signIn', email: 'a@example.com', password: ' secret ' });
   for (const input of [null, { type: 'token' }, { type: 'oauth', provider: 'attacker.com' }, { type: 'register', email: 'invalid', password: 'password' }]) assert.throws(() => parseAccountCommand(input));

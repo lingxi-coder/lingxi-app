@@ -43,7 +43,7 @@ enum LingxiMarketplace {
         }
 
         func ensure(events: ClientEventCenter, submit: @escaping (ClientCommand) async throws -> Void) async {
-            guard !running, !defaults.bool(forKey: Self.seenKey) else { return }
+            guard DistributionFeatures.localApps, !running, !defaults.bool(forKey: Self.seenKey) else { return }
             running = true
             defer { running = false }
             let session = PluginAdminSession(submit: submit)

@@ -23,4 +23,15 @@ test('pending priority is device-local, stable on restart and ignores invalid pe
     assert.throws(() => store.update({ pendingMessagePriority: invalid as PendingMessagePriority }), /invalid pending/);
   }
   assert.equal(store.getPublic().pendingMessagePriority, 'later');
+  assert.equal(store.getPublic().voiceFlowUseNow, undefined);
+  for (const voiceFlowUseNow of [true, false]) {
+    store.update({ voiceFlowUseNow });
+    const saved = new SettingsStore(root).getPublic();
+    assert.equal(saved.voiceFlowUseNow, voiceFlowUseNow);
+    assert.equal(saved.pendingMessagePriority, 'later');
+    assert.equal(saved.voiceRevision, revision);
+  }
+  assert.equal(parseSettings({ version: SETTINGS_VERSION, voiceFlowUseNow: 'true' }).voiceFlowUseNow, undefined);
+  assert.throws(() => store.update({ voiceFlowUseNow: 1 as any }), /invalid voice flow/);
+  assert.throws(() => store.update({ voiceFlowUseNow: true, pendingMessagePriority: 'now' }), /invalid pending/);
 });

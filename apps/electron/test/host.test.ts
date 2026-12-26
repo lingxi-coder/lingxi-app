@@ -1160,7 +1160,7 @@ test('only the initiating account window gets OAuth progress and can cancel its 
   } finally { host.dispose(); }
 });
 
-test('a live turn allows adding, removing and reordering accounts while protecting credential replacement', async () => {
+test('a live turn allows adding accounts and changing priority while protecting credential edits', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const ipc = {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),

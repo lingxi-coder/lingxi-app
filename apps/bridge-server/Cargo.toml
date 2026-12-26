@@ -28,6 +28,10 @@ path = "src/bin/team_worker.rs"
 name = "bridge_server"
 path = "src/lib.rs"
 
+[features]
+# Opt in only when packaging an internal, isolated development build.
+internal-desktop = []
+
 [dependencies]
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false }

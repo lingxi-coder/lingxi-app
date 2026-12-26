@@ -38,9 +38,9 @@ async function main() {
 
   try {
     await win.loadURL(url);
-    await configureFixtureWindow(win);
+    await configureFixtureWindow(win, { nativeInput: true });
     win.webContents.focus();
-    for (let n = 0; n < 100 && !await evaluate(`Boolean(document.querySelector('.context-window-trigger'))`); n++) await settle();
+    await waitForFixture(win.webContents, `Boolean(document.querySelector('.context-window-trigger') && document.querySelector('#other'))`, 20_000);
     await hover(false);
     await expectOpen(false, 'initially closed');
     await focus();

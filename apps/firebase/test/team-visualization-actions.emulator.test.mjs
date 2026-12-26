@@ -41,8 +41,7 @@ async function fixture(t, otherTool) {
   let now = 1_800_000_000_000;
   let reads = 0;
   const worker = { ...scope, action: 'claimAppAction' };
-  const policies = otherTool ? [{ ...policy, alias: 'other', grant: 'other', tool: otherTool }, policy] : [policy];
-  const service = createTeamVisualizations({ db, bucket: {}, appActionPolicies: JSON.stringify(policies), clock: () => now,
+  const service = createTeamVisualizations({ db, bucket: {}, enableAppActions: true, appActionPolicies: JSON.stringify([policy]), clock: () => now,
     async core(token, command) {
       assert.equal(command.command.request.action, 'read');
       reads++;
@@ -87,9 +86,25 @@ async function fixture(t, otherTool) {
     }
     throw new Error('The visualization did not enqueue an action');
   }
-  return { owner, member, reader, claim, patch, finish, queued, approval, queue, conversation, publication, policy, worker, now,
+  return { owner, member, reader, claim, patch, finish, queued, approval, queue, conversation, publication, execute, location, worker, policy,
     reads: () => reads, advance: ms => { now += ms; } };
 }
+
+test('a matching policy requires an internal opt-in, and never accepts inserts even when enabled', { skip: !emulator }, async t => {
+  const f = await fixture(t);
+  const api = createTeamVisualizations({ db, bucket: {}, appActionPolicies: JSON.stringify([f.policy]),
+    core: async () => assert.fail('managed grants must not write directly') });
+  const insert = { ...f.location, action: 'data', operation: 'add', request: {
+    action: 'insert', value: { review_status: 'updated' }, schemaVersion: 1, partition: 'east',
+  } };
+  const call = body => api.execute(f.owner, f.owner.uid, body);
+  await assert.rejects(call(f.worker), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(call(insert), { code: 'DATA_ACCESS_REQUIRED' });
+  await assert.rejects(f.execute(f.member, insert), { code: 'DATA_ACCESS_REQUIRED' });
+  await f.publication.update({ appActions: FieldValue.delete() });
+  await assert.rejects(call(insert), { code: 'DATA_ACCESS_REQUIRED' });
+  assert.equal((await f.queue.count().get()).data().count, 0);
+});
 
 test('confirmed action uses the pinned Local App, the real actor and an idempotent operation', { skip: !emulator }, async t => {
   const f = await fixture(t);

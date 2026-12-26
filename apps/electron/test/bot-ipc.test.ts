@@ -446,12 +446,12 @@ test('a Bot has a permission mode of its own, checked on the way in', async (t) 
   assert.equal(bot.permissionMode, 'acceptEdits');
   assert.equal((await s.call(CH_BOTS_GET, bot.botId)).permissionMode, 'acceptEdits');
   assert.ok(!('permissionMode' in await s.call(CH_BOTS_CREATE, { name: 'Plain' })));
-  const planned = await s.call(CH_BOTS_UPDATE, bot.botId, 1, { permissionMode: 'plan' });
-  assert.deepEqual([planned.permissionMode, planned.revision], ['plan', 2]);
+  const changed = await s.call(CH_BOTS_UPDATE, bot.botId, 1, { permissionMode: 'default' });
+  assert.deepEqual([changed.permissionMode, changed.revision], ['default', 2]);
   const cleared = await s.call(CH_BOTS_UPDATE, bot.botId, 2, { permissionMode: null });
   assert.ok(!('permissionMode' in cleared));
   assert.equal(JSON.parse(JSON.stringify(botUi(s.store.get(bot.botId)))).permissionMode, undefined);
-  for (const bad of ['', 'yolo', 'Plan', 5, {}, [], false]) {
+  for (const bad of ['', 'yolo', 'plan', 5, {}, [], false]) {
     await assert.rejects(s.call(CH_BOTS_CREATE, { name: 'Bad', permissionMode: bad }), /invalid permission mode/, JSON.stringify(bad));
     await assert.rejects(s.call(CH_BOTS_UPDATE, bot.botId, 3, { permissionMode: bad }), /invalid permission mode/, JSON.stringify(bad));
   }

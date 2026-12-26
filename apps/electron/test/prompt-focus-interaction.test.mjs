@@ -14,7 +14,7 @@ const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
 const composerDraftDriver = join(fixtureRoot, 'composer-draft-electron.mjs');
 
-async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
+async function checkComposerDraft(scenario = '') {
   const rendererHtml = readFileSync(join(electronRoot, 'src/renderer/index.html'), 'utf8');
   const imagePolicy = rendererHtml.match(/\bimg-src [^;]+/)?.[0];
   assert.ok(imagePolicy, 'Desktop renderer must define its image policy');
@@ -39,20 +39,23 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
-    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${loadingCaret ? '?loading-caret' : flowRetry ? '?flow-retry' : ''}`;
+    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${scenario ? '?' + scenario : ''}`;
     const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
       LINGXI_TEST_USER_DATA: temporaryUserData, LINGXI_PROMPT_TEST_QUIT: '1' };
     delete env.ELECTRON_RUN_AS_NODE;
-    const scenario = loadingCaret ? 'loading-caret' : flowRetry ? 'flow-retry' : 'composer-draft';
     const result = await runFixture(electronBinary, [composerDraftDriver, fixtureUrl], {
-      cwd: electronRoot, env, scenario, timeoutMs: 90_000,
+      cwd: electronRoot, env, scenario: scenario || 'composer-draft',
     });
 
-    if (flowRetry) {
+    if (scenario === 'flow-now') {
+      assert.deepEqual(result, { flowNow: true });
+      return;
+    }
+    if (scenario === 'flow-retry') {
       assert.deepEqual(result, { flowRetry: true });
       return;
     }
-    if (loadingCaret) {
+    if (scenario === 'loading-caret') {
       assert.deepEqual(result, { loadingSelection: true });
       return;
     }
@@ -103,5 +106,6 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
 }
 
 test('real Electron restores an independent unsent composer draft for each session', () => checkComposerDraft());
-test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft(true));
-test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft(false, true));
+test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft('loading-caret'));
+test('real Electron tags spoken and typed follow-ups only during the active voice conversation', () => checkComposerDraft('flow-now'));
+test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft('flow-retry'));

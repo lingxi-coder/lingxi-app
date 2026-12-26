@@ -39,20 +39,33 @@ test('chat recording checks the destination after hydration and journals only th
 
 test('local bridge rejects stale audio before an inference request', {
   skip: !process.env.LINGXI_BRIDGE_SERVER_BIN || process.platform !== 'darwin', timeout: 45_000,
-}, async () => {
-  const { mkdtemp, mkdir, rm, realpath, copyFile, writeFile } = await import('node:fs/promises');
+}, async t => {
+  const { mkdtemp, mkdir, rm, realpath, copyFile, writeFile, symlink } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
+  const { existsSync } = await import('node:fs');
+  const { join, dirname } = await import('node:path');
   const { SessionRuntime } = await import('../src/main/bridge.js');
   const root = await realpath(await mkdtemp(join(tmpdir(), 'audio-bridge-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
   const projectPath = join(root, 'project');
   const configHome = join(root, 'fixture');
   await mkdir(projectPath);
   await mkdir(configHome, { mode: 0o700 });
-  // Isolate the debug sidecar and the empty credential fixture from the installed app.
-  const serverBin = join(root, 'bridge-server');
-  await copyFile(process.env.LINGXI_BRIDGE_SERVER_BIN!, serverBin);
-  const broker = join(root, 'credential-broker', 'bin');
+  // The signed sidecar resolves GStreamer relative to Resources/bin. Keep
+  // that layout in the fixture without copying any real credential client.
+  const source = process.env.LINGXI_BRIDGE_SERVER_BIN!;
+  const libraries = join(dirname(source), '../../Frameworks/GStreamerLibraries');
+  const bundled = existsSync(libraries);
+  const resources = bundled ? join(root, 'Resources') : root;
+  const bin = bundled ? join(resources, 'bin') : root;
+  if (bundled) {
+    await mkdir(join(root, 'Frameworks'));
+    await symlink(await realpath(libraries), join(root, 'Frameworks/GStreamerLibraries'), 'dir');
+    await mkdir(bin, { recursive: true });
+  }
+  const serverBin = join(bin, 'bridge-server');
+  await copyFile(source, serverBin);
+  const broker = join(resources, 'credential-broker', 'bin');
   await mkdir(broker, { recursive: true });
   await writeFile(join(broker, 'lingxi-credential-client'), `#!/bin/sh
 cat >/dev/null
@@ -102,6 +115,5 @@ printf '%s' '{"ok":true,"protocol_version":1,"accounts":[],"present":false}'
     assert.doesNotMatch(JSON.stringify(received), /audio_delta|session_ready|turn_started/);
   } finally {
     await runtime.dispose();
-    await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,3 +1,4 @@
+import { teamsFeatures } from '../../../../packages/teams/releaseFeatures.js';
 import { DecisionSettings } from '../remote/DecisionSettings';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { User } from 'firebase/auth';
@@ -220,13 +221,13 @@ function DeviceOverview({ locale, hostId, hostName, remote, ready, onDisconnect 
       <nav className="rc-view-switch" aria-label={t(locale, 'remoteViews')}>
         <button type="button" className="control-chip" aria-current={view === 'bots' ? 'page' : undefined}
           onClick={() => setView('bots')}>{t(locale, 'bots')}</button>
-        <button type="button" className="control-chip" aria-current={view === 'apps' ? 'page' : undefined}
-          onClick={() => setView('apps')}>{t(locale, 'apps')}</button>
+        {teamsFeatures.localApps && <button type="button" className="control-chip" aria-current={view === 'apps' ? 'page' : undefined}
+          onClick={() => setView('apps')}>{t(locale, 'apps')}</button>}
         <button type="button" className="control-chip" aria-current={view === 'decision' ? 'page' : undefined}
           onClick={() => setView('decision')}>Decision</button>
       </nav>
       {view === 'bots' && <BotList locale={locale} client={remote.client} onOpen={botId => navigateTo(remoteBotRoute(hostId, botId))} />}
-      {view === 'apps' && <LocalApps connection={remote.connection} locale={locale} ready={ready} />}
+      {teamsFeatures.localApps && view === 'apps' && <LocalApps connection={remote.connection} locale={locale} ready={ready} />}
       {view === 'decision' && (ready
         ? <DecisionSettings locale={locale} connection={remote.connection} />
         : <p role="status">{t(locale, 'reconnecting')}</p>)}

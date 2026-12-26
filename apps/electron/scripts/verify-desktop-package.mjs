@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   APP_NAME,
+  assertBridgeEdition,
   binaryArchitectures,
   macBinaryArchitecture,
   desktopArtifactPaths,
@@ -19,6 +20,7 @@ import {
   readJson,
   scanTreeForForbiddenContent,
   sha256File,
+  tarCommand,
   walkTree,
 } from './package-support.mjs';
 import { BROKER_RESOURCE_DIRNAME } from './credential-broker.mjs';
@@ -106,7 +108,8 @@ export function verifyDesktopPackage(root, platform, arch) {
     || metadata.sha256 !== checksum
   ) throw new Error('build metadata does not match the requested target/artifact');
 
-  const archiveEntries = execFileSync('tar', ['-tf', paths.artifactPath], { encoding: 'utf8' })
+  const tar = tarCommand(process.platform, process.env.SystemRoot);
+  const archiveEntries = execFileSync(tar, ['-tf', paths.artifactPath], { encoding: 'utf8' })
     .split(/\r?\n/)
     .filter(Boolean);
   const expectedRoot = platform === 'darwin' ? `${APP_NAME}.app` : APP_NAME;
@@ -123,13 +126,19 @@ export function verifyDesktopPackage(root, platform, arch) {
   const extracted = mkdtempSync(join(tmpdir(), 'lingxi-desktop-asar-'));
   try {
     extractAll(asar, extracted);
+    if (existsSync(join(extracted, 'out', 'preload', 'localApp.cjs')) || ['lingxi-data', 'lingxi-data.exe'].some(file => existsSync(join(resources, 'bin', file)))) {
+      throw new Error('Direct release contains an internal-only preload or provider host');
+    }
+    assertBridgeEdition(sidecar);
     for (const path of [
       join(extracted, 'package.json'),
       join(extracted, 'out', 'main', 'index.js'),
       join(extracted, 'out', 'preload', 'index.cjs'),
       join(extracted, 'out', 'preload', 'remoteRtc.cjs'),
+      join(extracted, 'out', 'preload', 'voiceOverlay.cjs'),
       join(extracted, 'out', 'renderer', 'index.html'),
       join(extracted, 'out', 'renderer', 'remote-rtc.html'),
+      join(extracted, 'out', 'renderer', 'voice-overlay.html'),
       join(extracted, 'node_modules', '@lingxi', 'bridge-client', 'dist', 'index.js'),
     ]) requirePath(path, 'runtime file');
     const runtimeMetadata = readJson(join(extracted, 'package.json'));

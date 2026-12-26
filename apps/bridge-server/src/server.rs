@@ -470,6 +470,10 @@ fn is_owned_turn_event(event: &ClientEvent) -> bool {
 
 #[async_trait]
 impl ClientEventSink for FrameEventSink {
+    fn decorate_file_result(&self, event: &mut ClientEvent, view: &serde_json::Value) {
+        turn_files::decorate(&self.turn_files, event, view);
+    }
+
     async fn emit(&self, mut event: ClientEvent) {
         if matches!(&event, ClientEvent::CronRunRequested { .. }) {
             let out = self.out.lock().await;
@@ -570,7 +574,7 @@ impl ClientEventSink for FrameEventSink {
                 *turn_id = self.active_turn.turn_id();
             }
         }
-        turn_files::observe(&self.turn_files, &mut event);
+        turn_files::observe(&self.turn_files, &event);
         forward_event(&self.out, event).await;
     }
 }
@@ -3349,6 +3353,15 @@ impl BridgeConnection {
                     let claimed_running = running
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok();
+                    // The queue peek above yielded. If the transition ended,
+                    // an idle restore may already hold the handoff. Recheck
+                    // after claiming running, before bypassing that lock.
+                    if !transition_active.load(Ordering::SeqCst) {
+                        if claimed_running {
+                            running.store(false, Ordering::SeqCst);
+                        }
+                        continue;
+                    }
                     let borrowing_owner = !claimed_running
                         && running.load(Ordering::SeqCst)
                         && active_turn.cancellation_target(None).is_some();
@@ -5928,7 +5941,9 @@ impl FramePump for BridgeConnection {
         let Frame::Request(request) = frame else {
             return false;
         };
-        if request.method == "hello" {
+        // Restore receipts must stay FIFO with the original write. Avoid
+        // materializing a large ID batch as a generic command before validation.
+        if matches!(request.method.as_str(), "hello" | "desktop_turn_files") {
             return false;
         }
         if request.method == "desktop_assistance" {
@@ -6424,8 +6439,12 @@ impl FramePump for BridgeConnection {
                     return;
                 }
                 if method == "desktop_turn_files" {
-                    let response = match self.turn_file_request(&params).await {
-                        Ok(result) => Frame::Response(BridgeResponse { id, result: Some(result), error: None }),
+                    let response = match self.turn_file_request(&params, &out).await {
+                        Ok(result) => Frame::Response(BridgeResponse {
+                            id,
+                            result: Some(result),
+                            error: None,
+                        }),
                         Err(message) => Self::error_response(id, message),
                     };
                     let _ = out.send(response);

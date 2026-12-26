@@ -270,6 +270,7 @@ async fn account_host(
             .await
             .map_err(|_| "managed audio account credential unavailable")?;
     }
+    let managed_accounts = snapshot.accounts.clone();
     let pool =
         harness_runtime::account_pool_store::assemble_pool(&mut assembled, snapshot, home.clone())
             .map_err(|_| "managed audio account configuration is unavailable")?;
@@ -293,10 +294,10 @@ async fn account_host(
     let services = model
         .provider_services(region, Arc::new(transport))
         .map_err(|_| "managed audio provider services are unavailable")?;
-    Ok((
-        audio_provider::AudioProviderHost::from_provider_services(services, credential_ids),
-        accounts,
-    ))
+    Ok(
+        audio_provider::AudioProviderHost::from_provider_services(services, credential_ids)
+            .with_managed_accounts(&managed_accounts),
+    )
 }
 
 fn settings_failure_json(error: &lingxi_core::settings::SettingsError) -> String {

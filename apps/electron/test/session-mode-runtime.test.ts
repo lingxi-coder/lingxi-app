@@ -825,7 +825,20 @@ test('voice flow retains its owner and provider context across navigation and re
   const event = { sender, senderFrame: frame }, lease = handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!;
   const first = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', second = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
   lease(event, sessionId, first, true);
+  const flow = { sender: sender as any, leaseId: first };
+  settings.update({ pendingMessagePriority: 'next' });
+  assert.equal(host.pendingMessagePriority(sessionId, flow), 'next');
+  settings.update({ voiceFlowUseNow: true });
+  assert.equal(host.pendingMessagePriority(sessionId, flow), 'now');
+  assert.equal(host.pendingMessagePriority(sessionId), 'next');
+  assert.equal(host.pendingMessagePriority(sessionId, { ...flow, leaseId: second }), 'next');
+  assert.equal(host.pendingMessagePriority(sessionId, { ...flow, sender: { ...sender } as any }), 'next');
+  assert.equal(host.pendingMessagePriority(targetId, flow), 'next');
+  settings.update({ pendingMessagePriority: 'later' });
+  assert.equal(host.pendingMessagePriority(sessionId, flow), 'now');
+  assert.equal(settings.getPublic().pendingMessagePriority, 'later');
   settings.setActiveSession(target);
+  assert.equal(host.pendingMessagePriority(sessionId, flow), 'later');
   const execute = handlers.get(CH_NATIVE_AUDIO_OPERATION)!, cancel = handlers.get(CH_NATIVE_AUDIO_CANCEL)!, finish = handlers.get(CH_NATIVE_AUDIO_FINISH_LISTEN)!;
   const owner = { sessionId, leaseId: first }, other = { sessionId: targetId, leaseId: second };
   await assert.rejects(execute(event, { type: 'speak', text: 'other' }), /another conversation/);
@@ -847,7 +860,10 @@ test('voice flow retains its owner and provider context across navigation and re
   lease(event, targetId, second, true);
   lease(event, sessionId, first, false);
   assert.deepEqual(released, [sessionId, sessionId]);
+  const nextFlow = { ...flow, leaseId: second };
+  assert.equal(host.pendingMessagePriority(targetId, nextFlow), 'now');
   lease(event, targetId, second, false);
+  assert.equal(host.pendingMessagePriority(targetId, nextFlow), 'later');
   assert.deepEqual(released, [sessionId, sessionId, targetId]);
   await execute(event, { type: 'speak', text: 'current' });
   assert.deepEqual(contexts[1], { session: { sessionId: targetId, profileId: `profile-${targetId}` } });
@@ -895,7 +911,12 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   const runtime = { projectPath: path, sessionId, retainAudioOperation: () => { reservations++; return () => { reservations--; }; } };
   const bridge = { registerWindow() {}, registerIpc() {}, get: () => runtime, isProjectClosing: () => false,
     retainBackgroundSession: () => { background++; return () => { background--; }; } };
-  const audio = { onEvent: () => () => {}, cancelUiAudioOperations: () => cancelled.promise };
+  const cancelledProbes: number[] = [];
+  const audio = {
+    onEvent: () => () => {},
+    cancelSettingsProbe(senderId: number) { cancelledProbes.push(senderId); },
+    cancelUiAudioOperations: () => cancelled.promise,
+  };
   const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any, undefined, undefined, audio as any);
   const frame = { url: 'http://127.0.0.1:4242' };
@@ -904,6 +925,7 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   try {
     handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!({ sender, senderFrame: frame }, sessionId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', true);
     sender.emit('did-start-navigation', {}, frame.url, false, true);
+    assert.deepEqual(cancelledProbes, [sender.id]);
     assert.equal(reservations, 1); assert.equal(background, 1);
     cancelled.resolve(undefined); await cancelled.promise; await new Promise(resolve => setImmediate(resolve));
     assert.equal(reservations, 0); assert.equal(background, 0);

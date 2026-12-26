@@ -386,7 +386,7 @@ const EMPTY_SUBMITTED_PLANS: readonly SubmittedPlan[] = [];
 const EMPTY_RUN_ITEMS: RunItem[] = [];
 const EMPTY_FOLDED_ITEM_IDS: readonly string[] = [];
 
-export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, onPrepareHistory, onReopenHistory, messageTarget: requestedTarget, onMessageLocated: notifyLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
+export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, messageTarget, onMessageLocated, onReadingPosition, readingPreview, readingOwner, activityView = false, turnFileScope, onReviewFiles, submittedPlans = EMPTY_SUBMITTED_PLANS, onOpenPlan, liveItems = EMPTY_RUN_ITEMS, running = false, pendingActivity, apiRetry, emptyMessage = 'Start a new conversation when the engine is ready.', sessionKey = '', modUiSessionId = '', historyImageSessionId = modUiSessionId, welcomeProject, agents, onOpenAgent, activeAgentId, foldedItemIds = EMPTY_FOLDED_ITEM_IDS, visualizationSessionId, onVisualizationFollowup }: StageProps) {
   const t = useT();
   const [reopening, setReopening] = useState(false);
   const [recovery, setRecovery] = useState<{ sessionKey: string; before: typeof history.before; uuid: string }>();
@@ -473,6 +473,15 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
   if (structure !== previousStructure) setStructure(structure);
   const { items: layoutItems, anchors, planIds } = structure;
   const layoutTail = layoutItems.at(-1);
+  // A completed turn can evict older snapshots even if React coalesces
+  // turn_started and turn_ended into a single render.
+  const snapshotRevision = useMemo(() => {
+    if (running) return;
+    for (let i = liveItems.length - 1; i >= 0; i--) {
+      const item = liveItems[i];
+      if (item.type === 'meta' && item.files?.length) return item.id;
+    }
+  }, [running, liveItems]);
   const liveTail = liveItems.at(-1);
   const preview = running && modUiSessionId ? computerPreview(liveTail) : undefined;
   const toolOpen = (id: string) => collapseOpen(visible, sessionKey, id) ?? (id === preview?.id ? false : undefined);
@@ -994,7 +1003,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
           const item = liveStageRow(row, layoutTail, liveTail);
           const planDocument = item.type === 'narration' ? submittedPlans.find(plan => plan.id === item.id) : undefined;
           const content = (() => {
-          if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} scope={turnFileScope} running={running} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
+          if (item.type === 'meta' && item.files?.length) return <TurnFileSummary key={item.id} files={item.files} scope={turnFileScope} running={running} revision={snapshotRevision} onReview={onReviewFiles ? path => onReviewFiles(item.id, item.files!, path) : undefined} />;
           if (item.type === 'agents') return <TranscriptAgents key={item.id} id={item.id} open={collapseOpen(visible, sessionKey, item.id) ?? false} onSetOpen={setOpen} agents={item.agents} launches={item.launches} onOpenAgent={onOpenAgent} activeAgentId={activeAgentId} />;
           if (item.type === 'skill-instructions') return <div className="transcript-run-item" data-run-type="skill-instructions" key={item.id}>
             <LocalAppInstructions id={item.id} text={item.text} name={item.name}

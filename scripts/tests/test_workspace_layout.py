@@ -42,10 +42,12 @@ class WorkspaceLayoutTests(unittest.TestCase):
         expected_local_dependencies = {
             "apps/ios/ffi": {
                 "audio-provider": "../../audio-provider",
+                "provider-usage": "../../../packages/provider-usage",
                 "remote-control-client": "../../../packages/remote-control-client",
             },
             "apps/android/ffi": {
                 "audio-provider": "../../audio-provider",
+                "provider-usage": "../../../packages/provider-usage",
                 "remote-control-client": "../../../packages/remote-control-client",
             },
             "apps/bridge-server": {
@@ -86,6 +88,13 @@ class WorkspaceLayoutTests(unittest.TestCase):
                     expected_local_dependencies.get(relative, {}),
                     f"local dependency edges changed for {relative}",
                 )
+                if relative in ("apps/ios/ffi", "apps/android/ffi"):
+                    # Mobile account limits use the native reader without the daily report pipeline.
+                    usage = manifest["dependencies"]["provider-usage"]
+                    self.assertIs(usage.get("optional"), True)
+                    self.assertIs(usage.get("default-features"), False)
+                    self.assertEqual(usage.get("features"), ["native-accounts"])
+                    self.assertIn("dep:provider-usage", manifest["features"]["uniffi"])
 
         audio_provider = tomllib.loads((ROOT / "apps/audio-provider/Cargo.toml").read_text())
         workspace_dependencies = workspace["workspace"]["dependencies"]

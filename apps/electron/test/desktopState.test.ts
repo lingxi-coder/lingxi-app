@@ -160,18 +160,18 @@ test('task refresh replaces stale rows and outputs instead of merging forever', 
   assert.equal(refreshed.taskOutput['stale'], undefined);
 });
 
-test('desktop waits for the authoritative policy and decodes old Plan events', () => {
+test('permission events update the policy independently of planning', () => {
   const initial = emptyDesktopState();
   assert.equal(initial.permissionMode, 'default');
-  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
+  for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
     const state = reduceDesktopEvent(initial, { type: 'permission_mode_changed', mode });
-    assert.equal(state.permissionMode, mode === 'plan' ? initial.permissionMode : mode);
-    assert.equal(state.planActive, mode === 'plan');
+    assert.equal(state.permissionMode, mode);
+    assert.equal(state.planActive, false);
   }
 });
 
 test('unknown permission mode events preserve the last confirmed desktop state', () => {
-  const current = reduceDesktopEvent(emptyDesktopState(), { type: 'permission_mode_changed', mode: 'plan' });
+  const current = reduceDesktopEvent(emptyDesktopState(), { type: 'permission_mode_changed', mode: 'auto' });
   for (const mode of ['', 'PLAN', 'accept_edits', 'futureMode']) {
     assert.equal(reduceDesktopEvent(current, { type: 'permission_mode_changed', mode }), current);
   }
@@ -239,7 +239,7 @@ test('status refresh preserves the qualified route and source', () => {
 
 
 test('authoritative controls restore the displayed permission after runtime state resets', () => {
-  for (const effective of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
+  for (const effective of ['default', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'] as const) {
     const controls = { qualified_model: 'test/model',
       permission: { requested: 'auto' as const, effective, options: [] },
       reasoning: { requested: { type: 'automatic' as const }, effective: { type: 'automatic' as const },
@@ -247,8 +247,8 @@ test('authoritative controls restore the displayed permission after runtime stat
       proactivity: { opted_in: true, selector_gate: true, selector_gate_ever_on: true,
         attachments_enabled: true, opt_in_available: true, level: 'default' as const } };
     const restored = reduceDesktopEvent(emptyDesktopState(), { type: 'conversation_controls_changed', controls });
-    assert.equal(restored.permissionMode, effective === 'plan' ? 'default' : effective);
-    assert.equal(restored.planActive, effective === 'plan');
+    assert.equal(restored.permissionMode, effective);
+    assert.equal(restored.planActive, false);
     assert.equal(restored.conversationControls, controls);
   }
 });
@@ -264,7 +264,7 @@ test('session mode follows the started or resumed owner', () => {
 });
 
 test('an unknown effective mode in a controls snapshot does not replace the displayed mode', () => {
-  const current = reduceDesktopEvent(emptyDesktopState(), { type: 'permission_mode_changed', mode: 'plan' });
+  const current = reduceDesktopEvent(emptyDesktopState(), { type: 'permission_mode_changed', mode: 'auto' });
   // Decode an actual wire-shaped payload because the nested handwritten DTO is
   // narrower than the engine's string field.
   const event: ClientEvent = JSON.parse(JSON.stringify({
@@ -278,6 +278,6 @@ test('an unknown effective mode in a controls snapshot does not replace the disp
   }));
   const next = reduceDesktopEvent(current, event);
   assert.equal(next.permissionMode, current.permissionMode);
-  assert.equal(next.planActive, true);
+  assert.equal(next.planActive, false);
   assert.equal(next.conversationControls?.qualified_model, 'test/model');
 });

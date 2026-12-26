@@ -147,7 +147,6 @@ object PermissionModeOptions {
     val values: Set<String> = linkedSetOf(
         "default",
         "acceptEdits",
-        "plan",
         "auto",
         "dontAsk",
         "bypassPermissions",

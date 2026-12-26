@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { SendFailureNotice } from '../../../../../packages/chat-ui/SendFailureNotice';
 import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
 import { PermissionMenuChoice } from '../../../../../packages/chat-ui/PermissionMenuChoice';
@@ -20,10 +21,7 @@ import './BotReplyPlayback.css';
 import { ImagePreview } from './ImagePreview';
 import { localAppAuthoringPrompt, localAppDraftDisposition, type LocalAppDraft } from '../bridge/localAppChat';
 import { NeedsInputBadge, sessionNeedsInput } from './NeedsInputBadge';
-import { voiceAccountName, voiceSelection } from '../audio/voiceAccounts';
-import { DictationRun } from '../audio/dictationRun';
-import { blockedAudioGuidance, dictationGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, quotaGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
-import { botVoiceProblemLabel, type BotVoiceProblem } from '../audio/botVoiceStatus';
+import { blockedAudioGuidance, realtimeAudioGuidance, audioFeatureGate, audioConversationGate, canStartAudio, voiceStateAfterAudioFailure, audioSetupGuidance, type AudioSetupGuidance } from '../audio/audioFeatureGate';
 import { BotReplyPlayer, type BotSpeechState, type BotSpeechEnvironment } from '../audio/botReplyPlayer';
 import { defaultBotVoice, resolveBotVoice } from '../../shared/botVoice';
 import type { BotUi } from '../../shared/bots';
@@ -114,6 +112,7 @@ import {
   modelReference,
   resolveModelSelection,
   accountModelAvailability,
+  chatGptRecoveryModel,
 } from '../bridge/modelCatalog';
 import { formatSessionMetadata, sidebarSessionTimestamp } from '../bridge/sessionPresentation';
 import { groupSessionsByProject } from '../bridge/conversationCatalog';
@@ -157,7 +156,8 @@ import {
   type ContextMention, type MentionMenuEntry,
 } from '../bridge/composerMentions';
 import { MarkdownContent } from './MarkdownContent';
-import { VoiceFlowPanel } from './voice/VoiceFlowPanel';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../shared/voiceOverlay';
+import { voiceOverlayView } from './voice/voiceOverlayView';
 import { providerById } from '../../shared/providers';
 import { MAX_IMAGE_ATTACHMENTS } from '../../shared/imageInput';
 import {
@@ -1064,8 +1064,8 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
           <Icon name="user" size={21} stroke={1.7} />
           {friendsBadge && <span className="desktop-rail-count" data-kind="unread" aria-hidden="true">{friendsBadge}</span>}
         </button>
-        <button type="button" className="desktop-rail-button" data-active={appsMarked || undefined} aria-current={appsMarked ? 'page' : undefined} aria-label={tr('apps_title')} title={tr('apps_title')} onClick={() => onSelectSidebarMode ? selectMode('apps') : onOpenApps?.()}><DesktopIcon name="apps" size={20}/></button>
-        {onOpenDatasets && <button type="button" className="desktop-rail-button" data-active={datasets || undefined} aria-current={datasets ? 'page' : undefined} aria-label={tr('apps_datasets')} title={tr('apps_datasets')} onClick={onOpenDatasets}><DatasetGlyph /></button>}
+        {desktopFeatures.localApps && <button type="button" className="desktop-rail-button" data-active={appsMarked || undefined} aria-current={appsMarked ? 'page' : undefined} aria-label={tr('apps_title')} title={tr('apps_title')} onClick={() => onSelectSidebarMode ? selectMode('apps') : onOpenApps?.()}><DesktopIcon name="apps" size={20}/></button>}
+        {desktopFeatures.datasetManagement && onOpenDatasets && <button type="button" className="desktop-rail-button" data-active={datasets || undefined} aria-current={datasets ? 'page' : undefined} aria-label={tr('apps_datasets')} title={tr('apps_datasets')} onClick={onOpenDatasets}><DatasetGlyph /></button>}
         <span className="desktop-rail-divider" aria-hidden="true" />
         <button type="button" className="desktop-rail-button" data-active={scheduled || undefined} aria-current={scheduled ? 'page' : undefined} aria-label={tr('desktop_chat_scheduled_tasks')} title={tr('desktop_chat_scheduled_tasks')} onClick={onOpenScheduled}><DesktopIcon name="clock" size={20} /></button>
         <GitChangesButton active={changes} />
@@ -2117,7 +2117,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const commandContext: DesktopCommandContext = useMemo(() => ({
     setModel: (model) => bridge.setModel(model),
     knownModel: (model) => bridge.desktop.models.includes(model),
-    setPermissionMode: (mode) => mode === 'plan' ? bridge.setPlanMode(true) : bridge.setPermissionMode(mode),
+    setPermissionMode: bridge.setPermissionMode,
     setReasoningLevel: (id) => bridge.setReasoningSelection({ type: 'level', id }),
     setReasoningAutomatic: () => bridge.setReasoningSelection({ type: 'automatic' }),
     setFastMode: (enabled) => bridge.setFastMode(enabled),
@@ -2769,7 +2769,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     } catch (error) {
       if (flowStartGeneration.current === generation) {
         if (!realtime && !lease.retained) { flowOwnerSessionId.current = null; flowOwnerMode.current = null; standardFlow.current = null; setFlowMode(false); }
-        setAudioGuidance(audioSetupGuidance('unavailable', error instanceof Error ? error.message : '', realtime ? 'realtime' : undefined));
+        const detail = error instanceof Error ? error.message : '';
+        setAudioGuidance(realtime ? realtimeAudioGuidance(detail) : audioSetupGuidance('unavailable', detail));
       }
     }
   }, [bridge.audioRealtimeCommand, bridge.audioRetainFlow, stopFlowMode]);
@@ -2851,7 +2852,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
         sendTrackedPrompt: (text, images, imageNames, filePaths, options) => {
           const owner = flowLease();
           return owner && ownsFlow(owner) ? bridge.sendTrackedPrompt(text, images, imageNames, filePaths,
-            { ...options, sessionId: owner.sessionId }) : null;
+            { ...options, sessionId: owner.sessionId, flowLeaseId: owner.leaseId }) : null;
         },
         subscribeTrackedSpeech: bridge.subscribeTrackedSpeech,
         cancelTrackedPrompt: bridge.cancelTrackedPrompt,
@@ -2878,21 +2879,12 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     };
   }, [audio, botSpeaking, bridge.audioCancel, bridge.audioExecute, bridge.audioFinishListen, bridge.cancelTrackedPrompt, bridge.sendTrackedPrompt, bridge.subscribeTrackedSpeech]);
 
+  const realtimeState = bridge.audioRealtimeState;
+  const realtimeGuidance = useMemo(() => realtimeState?.phase === 'failed' || realtimeState?.phase === 'configurationRequired'
+    ? realtimeAudioGuidance(realtimeState.detail) : null, [realtimeState?.phase, realtimeState?.detail]);
   useEffect(() => {
-    const state = bridge.audioRealtimeState;
-    const review = recordingReview.current;
-    if (review?.pending && state.sessionId === activeSessionId && state.rejectedReviewId === review.pending) {
-      // The host rejected this exact review before sending any audio. Refresh
-      // the recipient, then require a new confirmation when the panel closes.
-      recordingReview.current = { ...review, recipient: '', pending: undefined };
-      void bridge.audioRequest({ type: 'get_snapshot' });
-    }
-    if (flowMode && flowOwnerMode.current === 'realtime'
-      && (state.phase === 'failed' || state.phase === 'configurationRequired')) {
-      setAudioGuidance(audioSetupGuidance('unavailable', state.detail, 'realtime'));
-    }
-  }, [flowMode, activeSessionId, recordingReview, bridge.audioRequest, bridge.audioRealtimeState?.phase,
-    bridge.audioRealtimeState?.detail, bridge.audioRealtimeState?.sessionId, bridge.audioRealtimeState?.rejectedReviewId]);
+    if (flowMode && flowOwnerMode.current === 'realtime' && realtimeGuidance) setAudioGuidance(realtimeGuidance);
+  }, [flowMode, realtimeGuidance]);
 
   useEffect(() => {
     if (!audio) {
@@ -2901,6 +2893,35 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     }
     return undefined;
   }, [audio]);
+
+  // The conversation is shown and controlled above every app, by a window of the host.
+  const voiceOverlay = typeof window === 'undefined' ? undefined : window.lingxi?.voiceOverlay;
+  const flowView = flowMode ? JSON.stringify(voiceOverlayView({
+    state: flowOwnerMode.current === 'realtime'
+      ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState,
+    duplex: flowDuplex.current,
+    realtimeTurnBased: flowOwnerMode.current === 'realtime',
+    recordedTurn,
+  })) : null;
+  const pressOverlay = useRef<(action: VoiceOverlayAction) => void>(() => {});
+  pressOverlay.current = action => {
+    if (action === 'settings') { onOpenSettingsPage('voice'); return; }
+    if (action === 'close') { void stopFlowMode(); return; }
+    if (action === 'retry') { void retryFlowMode(); return; }
+    const realtime = flowOwnerMode.current === 'realtime';
+    const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
+    if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void retryFlowMode();
+    else if (!realtime) void flowControllerRef.current?.orb();
+    else if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
+  };
+  useEffect(() => {
+    if (!flowMode || !voiceOverlay) return;
+    const off = voiceOverlay.onAction(action => pressOverlay.current(action));
+    return () => { off(); voiceOverlay.update(null); };
+  }, [flowMode, voiceOverlay]);
+  useEffect(() => {
+    if (flowView) voiceOverlay?.update(JSON.parse(flowView) as VoiceOverlayView);
+  }, [flowView, voiceOverlay]);
 
   // The same owner spans startup, capture, speech and the relisten delay.
   // Keep a failed panel available for explicit Retry after editing settings.
@@ -3109,6 +3130,11 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   // The native child admits one prompt at a time, but the editor may
   // already accept more text while an earlier prompt awaits its ACK.
   const canSubmit = imageReads === 0 && (ready || Boolean(child?.queued.length && !child.closing && !child.restoring));
+  // The retained Agent conversation owns the microphone. Typed follow-ups go
+  // through the same queue, without starting a competing autoplay operation.
+  const canTypeDuringFlow = !!bridge.bootstrap?.settings.voiceFlowUseNow && !bot && !sideChat
+    && standardFlow.current?.retained === true && standardFlow.current.owner.sessionId === activeSessionId
+    && !closingAudio.current && !visualizationChip && !imageAttachments.length;
   const sideCreationPending = useRef(false);
   const notifySendFailure = (message = tr('remote_send_failed'), sessionId = draftSessionId.current) => {
     if (sessionId === draftSessionId.current) setSendFailure({ sessionId, message });
@@ -3116,7 +3142,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const submit = async () => {
     const snapshot = input.current ? richPromptSnapshot(input.current) : { text, files: selectedFiles };
     const value = promptWithFileMentions(snapshot.text, snapshot.files);
-    if (!canSubmit || flowModeRef.current) return;
+    if (!canSubmit || (flowModeRef.current && (!canTypeDuringFlow || closingAudio.current
+        || standardFlow.current?.owner.sessionId !== draftSessionId.current))) return;
     setSendFailure(null);
     if (!value) {
       if (imageAttachments.length) notifySendFailure('请先输入问题，再发送图片。');
@@ -3177,7 +3204,6 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
         const selection = ['auto', 'unset'].includes(arg) ? { type: 'automatic' } : { type: 'level', id: arg };
         const command = name === 'model' ? { type: 'set_model', model: arg }
           : name === 'effort' ? { type: 'set_reasoning_selection', selection }
-          : mode === 'plan' ? { type: 'set_plan_mode', enabled: true }
           : mode ? { type: 'set_permission_mode', mode } : null;
         if (!command) { setPermissionOpen(true); return; }
         await controller.submit(side, command, side.draft);
@@ -3318,15 +3344,19 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       const supportsTrackedSend = typeof bridge.sendTrackedPrompt === 'function';
       // Start retiring old playback before dispatch, but register this turn's
       // listener without awaiting native cleanup: a fast reply can end meanwhile.
-      const previousAutoplayStopped = voicePrefs.autoPlayReplies && audio && supportsTrackedSend
+      const previousAutoplayStopped = !flowModeRef.current && voicePrefs.autoPlayReplies && audio && supportsTrackedSend
         ? cancelAutoplay() : Promise.resolve();
+      // A failed or paused Flow can still hold the microphone lease for safe cleanup.
+      const lease = standardFlow.current;
+      const flowLeaseId = !bot && !closingAudio.current && lease?.retained && lease.owner.sessionId === submittingSessionId
+        && flowControllerRef.current?.isActive() ? lease.owner.leaseId : undefined;
       const tracked = supportsTrackedSend
         ? bridge.sendTrackedPrompt(
             value,
             images,
             imageAttachments.map((attachment) => attachment.name),
             snapshot.files,
-            visualizationChip ? { visualizationContext: visualizationChip } : undefined,
+            visualizationChip ? { visualizationContext: visualizationChip } : flowLeaseId ? { flowLeaseId } : undefined,
           )
         : null;
       if (supportsTrackedSend && !tracked) {
@@ -3340,7 +3370,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
         snapshot.files,
       );
       if (bot && tracked) replyPlayer.current?.track(tracked, 'text');
-      if (!bot && bridge.activeBotId === undefined && voicePrefs.autoPlayReplies && audio && tracked) {
+      if (!flowModeRef.current && !bot && bridge.activeBotId === undefined && voicePrefs.autoPlayReplies && audio && tracked) {
         const autoplayTokenOwner = { kind: 'autoplay', id: tracked.token.clientTurnId } satisfies NativeAudioOwner;
         submittedAutoplayOwner = autoplayTokenOwner;
         autoplayOwner.current = autoplayTokenOwner;
@@ -3832,6 +3862,9 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const workspace = bridge.bootstrap?.workspace;
   const providerConfigured = bridge.bootstrap?.providerAccountSnapshot?.modelAvailability?.some(model => model.eligibleAccountIds.length > 0) ?? false;
   const accountUnavailableReason = !providerConfigured ? providerAccountUnavailableReasons(bridge.bootstrap?.providerAccountSnapshot).map(key => tr(key)).join(' · ') : '';
+  const recoveryModel = !sideChat && !bot && !bridge.running && !bridge.sessionLoading && bridge.conversation?.creditsExhausted
+    ? chatGptRecoveryModel(bridge.desktop.currentModel, bridge.bootstrap?.providerAccountSnapshot, bridge.bootstrap?.settings.modelPickerVisibility)
+    : undefined;
   const goal = composerGoalState(bridge.conversation?.items ?? []);
   const goalActive = goal.active;
   const promptPlaceholder = !ready
@@ -3970,26 +4003,17 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       </div>}
       {audioGuidance && <AudioSetupGuide guidance={audioGuidance} accountName={quotaName}
         onOpenSettings={() => onOpenSettingsPage('voice')} onDismiss={() => setAudioGuidance(null)} />}
-      {flowMode && (
-        <VoiceFlowPanel
-          state={flowOwnerMode.current === 'realtime' ? bridge.audioRealtimeState : flowState}
-          duplex={flowDuplex.current}
-          realtimeTurnBased={flowOwnerMode.current === 'realtime'}
-          recordedTurn={recordedTurn}
-          onOrb={() => {
-            const realtime = flowOwnerMode.current === 'realtime';
-            const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
-            if (phase === 'paused' || phase === 'failed' || phase === 'configurationRequired') void retryFlowMode();
-            else if (!realtime) void flowControllerRef.current?.orb();
-            else if (phase === 'listening') void bridge.audioRealtimeCommand('commit').catch(() => undefined);
-          }}
-          onClose={() => { void stopFlowMode(); }}
-        />
-      )}
       {!sideChat && bridge.desktop.storagePaused ? <SessionStorageNotice key={activeSessionId}
         disabled={!ready || bridge.sessionLoading || bridge.running}
         onRetry={() => bridge.sendPrompt('继续之前因磁盘空间不足而暂停的任务，沿用此会话和已有历史。')} /> : null}
       {!sideChat && !ready && accountUnavailableReason && <div className="provider-account-unavailable" role="status" aria-live="polite" style={{ color: t.warn, fontSize: 12, padding: '4px 2px 8px' }}>{accountUnavailableReason}</div>}
+      {recoveryModel && modelControlReady && <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 2px 8px', color: t.warn, fontSize: 12 }}>
+        <span>{tr('provider_accounts_api_credits_exhausted')}</span>
+        <button type="button" onClick={() => invoke(() => bridge.setModel(recoveryModel))}
+          style={{ border: 0, background: 'transparent', padding: '3px 0', color: t.accent, font: 'inherit', cursor: 'pointer' }}>
+          {tr('provider_accounts_switch_chatgpt')}
+        </button>
+      </div>}
       {goalActive && <GoalStatus key={`${activeSessionId}:${goal.objective}`} objective={goal.objective}
         disabled={!ready || bridge.sessionLoading} running={bridge.running} cancelling={bridge.isCancelling}
         turnStartedAt={bridge.conversation.turnStartedAt}
@@ -4329,7 +4353,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
               <button
                 type="button"
                 className="composer-submit-button"
-                disabled={!canSubmit || !hasPrompt || flowMode}
+                disabled={!canSubmit || !hasPrompt || (flowMode && !canTypeDuringFlow)}
                 tabIndex={hasPrompt ? 0 : -1}
                 onClick={() => { void submit(); }}
                 aria-label={bridge.running ? tr('desktop_send_pending') : sideChat ? tr('desktop_navigation_send_side') : tr('desktop_send_prompt')}

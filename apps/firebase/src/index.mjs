@@ -528,7 +528,13 @@ function modelProxy() {
   });
   return onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 4, memory: '256MiB', timeoutSeconds: 300,
     invoker: 'public', serviceAccount: `llm-proxy@${firebaseProject}.iam.gserviceaccount.com`, secrets: [vaultKey] },
-  async (req, res) => (await loadHandler())(req, res));
+  async (req, res) => {
+    const handle = await (handler ??= Promise.all([import('./llm-runtime.mjs'),
+      process.env.LINGXI_DATASET_WEB_AGENT !== '0' && process.env.LINGXI_DATASET_ORIGIN ? loadTeamDataset() : undefined])
+      .then(([{ createModelProxyHandler }, dataset]) =>
+        createModelProxyHandler({ db: teamsDb, vaultKey, verifyToken, origins: browserOrigins, datasetGateway: dataset?.gateway })));
+    return handle(req, res);
+  });
 }
 export const llmApi = inboxStaging ? undefined : modelProxy();
 

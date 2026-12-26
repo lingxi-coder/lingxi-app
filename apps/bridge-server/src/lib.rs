@@ -50,6 +50,9 @@ pub(crate) use platform_posix::PosixFileSystem as HostFileSystem;
 #[cfg(windows)]
 pub(crate) use platform_windows::WindowsFileSystem as HostFileSystem;
 
+/// A packaged release must never derive capabilities from process environment or client input.
+pub const INTERNAL_DESKTOP: bool = cfg!(any(debug_assertions, feature = "internal-desktop"));
+
 pub mod app_agent;
 pub mod audio_bridge;
 pub mod audio_provider;

@@ -59,6 +59,7 @@ const show: DesktopSurface['show'] = async stop => {
 };
 
 export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName' | 'local' | 'account' | 'diagnostic'> & {
+  shutdownSignal: AbortSignal;
   token(refresh?: boolean): Promise<string>;
   hostId(): string | undefined;
   parentWindow(): BrowserWindow | undefined;
@@ -111,12 +112,12 @@ export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName'
   powerMonitor.on('unlock-screen', resume);
   powerMonitor.on('lock-screen', revoke);
   powerMonitor.on('suspend', revoke);
-  app.once('will-quit', () => {
+  options.shutdownSignal.addEventListener('abort', () => {
     powerMonitor.removeListener('resume', resume);
     powerMonitor.removeListener('unlock-screen', resume);
     powerMonitor.removeListener('lock-screen', revoke);
     powerMonitor.removeListener('suspend', revoke);
     control.shutdown();
-  });
+  }, { once: true });
   return control;
 }

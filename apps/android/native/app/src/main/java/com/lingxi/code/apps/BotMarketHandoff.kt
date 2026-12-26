@@ -129,7 +129,7 @@ fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String
         Text("Choose your own model and authorize your own resources on Desktop before sharing this Bot with a Team.")
         Text("Listing: $listingId")
         handoff.versionId?.let { Text("Release: $it") }
-        Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.open(context, handoff.marketUrl) }.onFailure { error = it.message } }) { Text("View in market") }
+        Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.openBotMarket(context, handoff) }.onFailure { error = it.message } }) { Text("View in market") }
         Button(enabled = !busy && handoff.canShare, onClick = { scope.launch { busy = true; try {
             handoff = handoff.resolve(context, true)
             check(handoff.canShare) { "Generate a new Desktop install link" }

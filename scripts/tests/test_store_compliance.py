@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +75,32 @@ class StoreComplianceTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_only_local_app_may_use_the_required_release_switch(self):
+        manifest = self.root / "apps/android/native/app/src/main/AndroidManifest.xml"
+        original = manifest.read_bytes()
+        android = "{http://schemas.android.com/apk/res/android}"
+        local_app = ".apps.LocalAppProcessService"
+        for service, attribute, value in (
+            (local_app, "enabled", None),
+            (local_app, "enabled", "true"),
+            (local_app, "enabled", "${otherSwitch}"),
+            (local_app, "exported", "true"),
+            (".conversation.ConversationTurnService", "enabled", "${localAppServiceEnabled}"),
+        ):
+            root = ET.fromstring(original)
+            node = root.find(f"application/service[@{android}name='{service}']")
+            self.assertIsNotNone(node)
+            if value is None:
+                del node.attrib[android + attribute]
+            else:
+                node.set(android + attribute, value)
+            ET.ElementTree(root).write(manifest, encoding="utf-8")
+            for mode in ("play", "direct"):
+                with self.subTest(mode=mode, service=service, attribute=attribute, value=value):
+                    result = self.scan(mode)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"specialUse service {service}", result.stderr)
 
     def test_voice_fixture_cannot_add_permissions_services_or_override_release(self):
         fixture = self.root / "apps/android/native/app/src/voiceFixture/AndroidManifest.xml"

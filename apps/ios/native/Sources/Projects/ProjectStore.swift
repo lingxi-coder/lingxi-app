@@ -476,6 +476,7 @@ final class ProjectStore {
     }
 
     func refreshPendingLocalAppCreations() async {
+        guard DistributionFeatures.localApps else { return }
         do {
             let repository = repository
             pendingLocalAppCreations = try await executionDomain.async { try repository.pendingLocalAppSourceCreations() }

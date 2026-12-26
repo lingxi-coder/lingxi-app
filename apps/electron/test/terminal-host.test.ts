@@ -21,6 +21,7 @@ test('terminal IPC validates sender, scope and window attachment without a conne
   const bridge = { registerWindow() {}, registerIpc() {}, isProjectClosing: () => false, get: (id: string) => id === sessionId ? { projectPath: project, connectionState: { status: 'idle' } } : { projectPath: '/another' } };
   const rows = new Map<string, TerminalSnapshot>();
   const input: string[] = [];
+  const resized: string[] = [];
   const manager = {
     setOutputPaused() {}, onEvent: () => () => {}, scopeOf: (id: string) => rows.get(id)?.scope,
     hasScope: (owner: TerminalScope) => [...rows.values()].some(row => row.scope.sessionId === owner.sessionId),
@@ -29,7 +30,7 @@ test('terminal IPC validates sender, scope and window attachment without a conne
       .map(({ output: _, ...tab }) => tab),
     list: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId),
     create: async (owner: TerminalScope) => { const row: TerminalSnapshot = { id: 'terminal-a', scope: owner, title: 'test', status: 'running', output: '', sequence: 0, exitCode: null }; rows.set(row.id, row); return row; },
-    input: async (_id: string, data: string) => { input.push(data); }, resize: async () => {}, close: async (id: string) => { rows.delete(id); },
+    input: async (_id: string, data: string) => { input.push(data); }, resize: async (id: string) => { resized.push(id); }, close: async (id: string) => { rows.delete(id); },
   };
   const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
   host.attachTerminals(manager as any);
@@ -43,6 +44,13 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     await assert.rejects(invoke({ kind: 'create', scope: { ...scope, sessionId: '__draft__' } }), /active session/);
     const terminal = await invoke({ kind: 'create', scope });
     assert.equal(terminal.scope.sessionId, sessionId);
+    const draft = { ...scope, sessionId: '__draft__' };
+    assert.deepEqual(await invoke({ kind: 'list', scope: draft }, second), []);
+    await assert.rejects(invoke({ kind: 'list', scope: draft }, { ...second, senderFrame: { url: second.senderFrame.url } }), /unauthorized/);
+    await assert.rejects(invoke({ kind: 'list', scope: { ...draft, projectPath: tmpdir() } }), /project is not in the project list/);
+    const resize = { kind: 'resize', terminalId: terminal.id, rows: 24, cols: 80 };
+    await assert.rejects(invoke(resize, second), /not attached/);
+    await invoke(resize);
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }, second), /not attached/);
     rows.set('other', { ...terminal, id: 'other', scope: { ...scope, sessionId: 'elsewhere' } });
     assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'other' }), undefined);
@@ -56,6 +64,14 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'x'.repeat(65_537) }), /input/);
     await invoke({ kind: 'list', scope }, second);
     await invoke({ kind: 'input', terminalId: terminal.id, data: 'echo hello\r' }, second);
+    rows.set(terminal.id, { ...terminal, status: 'exited' });
+    await invoke(resize);
+    await invoke({ kind: 'close', terminalId: terminal.id });
+    await invoke(resize);
+    assert.deepEqual(resized, [terminal.id]);
+    await assert.rejects(invoke({ ...resize, cols: 0 }), /dimensions/);
+    await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }), /no longer exists/);
+    await invoke({ kind: 'create', scope });
     settings.removeProject(project);
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }), /unavailable/);
   } finally { host.dispose(); rmSync(directory, { recursive: true, force: true }); }

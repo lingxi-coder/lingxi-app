@@ -108,6 +108,12 @@ struct TeamConversationDetailsSheet: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
             }
+            Section {
+                NavigationLink("teams_data_permissions") {
+                    TeamDataPermissions(model: model, conversation: conversation.id, person: context.userName,
+                                        scope: context.team.name + " · " + context.label)
+                }.accessibilityIdentifier("teams.details.data.permissions")
+            }
             if conversation.kind == "channel", let team = workspace.team {
                 let grant = NativeDuties.channelGrant(conversation, team: team, uid: context.uid)
                 let maintainer = context.bots.contains { bot in

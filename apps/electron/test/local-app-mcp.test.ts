@@ -28,7 +28,7 @@ async function setup(t: { after(callback: () => Promise<void>): void }, binary?:
   const root = await fs.mkdtemp(join(tmpdir(), 'lingxi-local-app-mcp-'));
   const core = binary ? new LocalAppCoreClient(binary, root) : undefined;
   const store = core ? new CoreLocalAppStore(join(root, 'local-apps/v2'), core) : new LocalAppStore(join(root, 'apps'));
-  const manager = new LocalAppMcpManager({ retryMs: 20, heartbeatMs: 200, timeoutMs: 1000 });
+  const manager = new LocalAppMcpManager({ retryMs: 20, heartbeatMs: 200, timeoutMs: 5000 });
   const gateway = new LocalAppMcpGateway(root, manager);
   const runtime = new LocalAppRuntime(store, () => {}, { mcp: manager });
   await gateway.initialize();

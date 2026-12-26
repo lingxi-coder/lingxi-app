@@ -234,6 +234,8 @@ pub enum TurnEvent {
     },
     /// Authoritative permission mode after a live change attempt.
     PermissionModeChanged(String),
+    /// Planning is independent of the current tool permission.
+    PlanModeChanged(bool),
     /// The host completed the owned backend reset; only now may the UI clear.
     SessionCleared {
         /// New backend session identity and history persistence scope.
@@ -594,7 +596,8 @@ pub struct BridgeOutputStream {
     tx: TurnSender,
     heartbeats: Arc<CoalescedToolHeartbeats>,
     omit_thinking: AtomicBool,
-    permission_mode_provider: std::sync::OnceLock<Arc<dyn Fn() -> Option<String> + Send + Sync>>,
+    plan_session:
+        std::sync::OnceLock<std::sync::Weak<tokio::sync::Mutex<lingxi_core::SessionState>>>,
 }
 
 impl BridgeOutputStream {
@@ -606,17 +609,13 @@ impl BridgeOutputStream {
             tx,
             heartbeats: Arc::new(CoalescedToolHeartbeats::default()),
             omit_thinking: AtomicBool::new(false),
-            permission_mode_provider: std::sync::OnceLock::new(),
+            plan_session: std::sync::OnceLock::new(),
         }
     }
 
-    /// Bind after runtime construction; report the enforcing gate's accepted
-    /// mode after plan tools, rather than deriving it from their display text.
-    pub fn set_permission_mode_provider(
-        &self,
-        provider: impl Fn() -> Option<String> + Send + Sync + 'static,
-    ) {
-        let _ = self.permission_mode_provider.set(Arc::new(provider));
+    /// Read plan transitions from the session after a plan tool completes.
+    pub fn bind_plan_session(&self, session: &Arc<tokio::sync::Mutex<lingxi_core::SessionState>>) {
+        let _ = self.plan_session.set(Arc::downgrade(session));
     }
 }
 
@@ -1000,11 +999,12 @@ impl OutputStream for BridgeOutputStream {
             })
             .await;
         if matches!(tool, "EnterPlanMode" | "ExitPlanMode") {
-            if let Some(mode) = self.permission_mode_provider.get().and_then(|read| read()) {
-                let _ = self
-                    .tx
-                    .send_output(TurnEvent::PermissionModeChanged(mode))
-                    .await;
+            if let Some(session) = self.plan_session.get().and_then(std::sync::Weak::upgrade) {
+                let tx = self.tx.clone();
+                // A tool can emit its result before releasing its session lock.
+                tokio::spawn(async move {
+                    let _ = tx.send(TurnEvent::PlanModeChanged(session.lock().await.plan_mode));
+                });
             }
         }
     }
@@ -1600,39 +1600,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_result_only_fills_missing_nonempty_model_content() {
-        let (tx, mut rx) = turn_channel();
+    async fn plan_tool_result_reports_only_the_workflow_state_to_the_composer() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
         let bridge = BridgeOutputStream::new(tx);
-        for (wire, body) in [
-            (r#"{"model_content":"kept"}"#, "new"),
-            ("{}", ""),
-            ("[1,2]", "new"),
-        ] {
-            let source = Utf16JsonProjection::parse(wire).unwrap();
-            bridge
-                .emit_tool_result(
-                    &lingxi_core::types::ToolUseId::new(),
-                    "Bash",
-                    &Utf16JsonProjection::from(body),
-                    &source,
-                    None,
-                )
-                .await;
-            let TurnEvent::ToolUseResult { result, .. } = rx.recv().await.unwrap() else {
-                panic!("expected tool result");
-            };
-            assert_eq!(
-                result,
-                serde_json::from_str::<serde_json::Value>(wire).unwrap()
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn plan_tool_result_reports_the_live_gate_mode_to_the_composer() {
-        let (tx, mut rx) = turn_channel();
-        let bridge = BridgeOutputStream::new(tx);
-        bridge.set_permission_mode_provider(|| Some("acceptEdits".into()));
+        let session = Arc::new(tokio::sync::Mutex::new(lingxi_core::SessionState::empty(
+            lingxi_core::types::SessionId::new(),
+            "model".into(),
+        )));
+        bridge.bind_plan_session(&session);
         bridge
             .emit_tool_result(
                 &lingxi_core::types::ToolUseId::new(),
@@ -1648,7 +1623,7 @@ mod tests {
         ));
         assert!(matches!(
             rx.recv().await.unwrap(),
-            TurnEvent::PermissionModeChanged(mode) if mode == "acceptEdits"
+            TurnEvent::PlanModeChanged(false)
         ));
     }
 

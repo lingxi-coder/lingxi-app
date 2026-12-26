@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.request import Request, ProxyHandler, build_opener
 
@@ -89,6 +90,27 @@ def port():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
+
+
+def collector_endpoints(config, grpc, http, health):
+    # Match the original tokens once. A new port such as 43189 must not
+    # have its 4318 prefix replaced when assigning the HTTP endpoint.
+    mapping = {"4317": grpc, "4318": http, "13133": health}
+    return re.sub(r":(4317|4318|13133)\b", lambda m: f":{mapping[m[1]]}", config)
+
+
+@contextmanager
+def reserve_collector_config(path):
+    """Hold the three loopback ports while allocating other fixture servers."""
+    template = Path(__file__).resolve().parents[2] / "deploy/telemetry/collector.yaml"
+    with ExitStack() as stack:
+        ports = []
+        for _ in range(3):
+            sock = stack.enter_context(socket.socket())
+            sock.bind(("127.0.0.1", 0))
+            ports.append(sock.getsockname()[1])
+        path.write_text(collector_endpoints(template.read_text(), *ports))
+        yield ports
 
 
 def model_handler(requests, fail=False, fixture_file=None):
@@ -222,7 +244,7 @@ def wait_health(address, process):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
         if process.poll() is not None:
-            raise RuntimeError("Collector exited before readiness; see collector.log")
+            raise RuntimeError(f"Collector exited before readiness (status {process.returncode}), see collector.log")
         try:
             with LOCAL_HTTP.open(address, timeout=0.25) as response:
                 if response.status == 200:
@@ -247,17 +269,14 @@ def run_case(cli, collector, output, case):
     (config_home / "settings.json").write_text(json.dumps({
         "permissions": {"defaultMode": "default", "allow": ["Read"]},
     }) + "\n")
-    grpc, http, health = port(), port(), port()
-    config = Path(__file__).resolve().parents[2] / "deploy/telemetry/collector.yaml"
-    yaml = config.read_text().replace(":4317", f":{grpc}").replace(":4318", f":{http}").replace(":13133", f":{health}")
     config_path = root / "collector.yaml"
-    config_path.write_text(yaml)
     collector_env = dict(os.environ, LINGXI_OTEL_BIND_ADDRESS="127.0.0.1",
                          LINGXI_OTEL_OUTPUT_DIR=str(root / "capture"))
     model_requests, receipts = [], []
-    model = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(
-        model_requests, case == "provider-error", fixture_file=fixture_file))
-    receiver = ThreadingHTTPServer(("127.0.0.1", 0), receiver_handler(f"http://127.0.0.1:{http}", receipts))
+    with reserve_collector_config(config_path) as (_, http, health):
+        model = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(
+            model_requests, case == "provider-error", fixture_file=fixture_file))
+        receiver = ThreadingHTTPServer(("127.0.0.1", 0), receiver_handler(f"http://127.0.0.1:{http}", receipts))
     threading.Thread(target=model.serve_forever, daemon=True).start()
     threading.Thread(target=receiver.serve_forever, daemon=True).start()
     with (root / "collector.log").open("wb") as collector_log:

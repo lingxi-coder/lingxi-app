@@ -88,6 +88,22 @@ impl Default for TerminalSize {
     }
 }
 
+/// A restriction granted to the worker by its parent, never a CLI choice.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BackgroundAgentPolicy {
+    ReadOnly,
+}
+
+/// Public choices keep their normal string representation. A restricted
+/// worker uses a distinct object so a string-only reader fails closed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum BackgroundPermission {
+    Chat(String),
+    Agent { agent_policy: BackgroundAgentPolicy },
+}
+
 /// CLI/runtime settings that must survive daemonisation.
 ///
 /// SDK stream formatting and top-level routing flags are deliberately absent:
@@ -140,7 +156,7 @@ pub struct BackgroundLaunchOptions {
     pub max_thinking_tokens: Option<u32>,
     pub debug: Option<String>,
     pub dangerously_skip_permissions: bool,
-    pub permission_mode: Option<String>,
+    pub(crate) permission_mode: Option<BackgroundPermission>,
     pub name: Option<String>,
     pub setting_sources: Option<String>,
     pub strict_mcp_config: bool,
@@ -221,7 +237,10 @@ impl BackgroundLaunchOptions {
             max_thinking_tokens: argv.max_thinking_tokens,
             debug: argv.debug.clone(),
             dangerously_skip_permissions: argv.dangerously_skip_permissions,
-            permission_mode: argv.permission_mode.clone(),
+            permission_mode: match argv.background_agent_policy {
+                Some(agent_policy) => Some(BackgroundPermission::Agent { agent_policy }),
+                None => argv.permission_mode.clone().map(BackgroundPermission::Chat),
+            },
             name: argv.name.clone(),
             setting_sources: argv.setting_sources.clone(),
             strict_mcp_config: argv.strict_mcp_config,
@@ -246,9 +265,49 @@ impl BackgroundLaunchOptions {
     /// mode has higher precedence than settings when the hidden child mounts;
     /// clearing the skip flag prevents it from independently re-requesting a
     /// more permissive mode after dispatch.
-    pub(crate) fn freeze_permission_mode(&mut self, mode: permission::PermissionMode) {
-        self.permission_mode = Some(mode.wire_str().to_string());
+    pub(crate) fn freeze_permission_mode(
+        &mut self,
+        mode: permission::PermissionMode,
+    ) -> std::io::Result<()> {
+        self.permission_mode = Some(match mode {
+            permission::PermissionMode::Plan => {
+                self.allow_dangerously_skip_permissions = false;
+                BackgroundPermission::Agent {
+                    agent_policy: BackgroundAgentPolicy::ReadOnly,
+                }
+            }
+            mode if mode.is_external() => BackgroundPermission::Chat(mode.wire_str().to_owned()),
+            _ => {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "unsupported background tool policy",
+                ))
+            }
+        });
         self.dangerously_skip_permissions = false;
+        Ok(())
+    }
+
+    fn validate_permission(&self) -> std::io::Result<()> {
+        match &self.permission_mode {
+            Some(BackgroundPermission::Chat(mode))
+                if permission::PermissionMode::from_chat_wire(mode).is_none() =>
+            {
+                Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "invalid background permission choice",
+                ))
+            }
+            Some(BackgroundPermission::Agent { .. })
+                if self.dangerously_skip_permissions || self.allow_dangerously_skip_permissions =>
+            {
+                Err(Error::new(
+                    ErrorKind::InvalidData,
+                    "restricted agent cannot request bypass",
+                ))
+            }
+            _ => Ok(()),
+        }
     }
 
     pub(crate) fn clear_boot_session_options(&mut self) {
@@ -291,7 +350,11 @@ impl BackgroundLaunchOptions {
         argv.max_thinking_tokens = self.max_thinking_tokens;
         argv.debug.clone_from(&self.debug);
         argv.dangerously_skip_permissions = self.dangerously_skip_permissions;
-        argv.permission_mode.clone_from(&self.permission_mode);
+        (argv.permission_mode, argv.background_agent_policy) = match &self.permission_mode {
+            Some(BackgroundPermission::Chat(mode)) => (Some(mode.clone()), None),
+            Some(BackgroundPermission::Agent { agent_policy }) => (None, Some(*agent_policy)),
+            None => (None, None),
+        };
         argv.name.clone_from(&self.name);
         argv.setting_sources.clone_from(&self.setting_sources);
         argv.strict_mcp_config = self.strict_mcp_config;
@@ -627,6 +690,7 @@ pub fn write_launch_spec(
     spec: &BackgroundLaunchSpec,
 ) -> std::io::Result<()> {
     validate_short(short)?;
+    spec.options.validate_permission()?;
     if spec.schema_version != LAUNCH_SPEC_VERSION || spec.short != short {
         return Err(Error::new(
             ErrorKind::InvalidInput,
@@ -759,6 +823,7 @@ pub fn read_launch_spec(config_home: &Path, short: &str) -> std::io::Result<Back
     reject_insecure_mode(&metadata, "background launch spec")?;
     let spec: BackgroundLaunchSpec =
         serde_json::from_str(&body).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
+    spec.options.validate_permission()?;
     if spec.schema_version != LAUNCH_SPEC_VERSION || spec.short != short {
         return Err(Error::new(
             ErrorKind::InvalidData,
@@ -1075,7 +1140,7 @@ mod tests {
             options: BackgroundLaunchOptions {
                 model: Some("test-model".to_string()),
                 allowed_tools: Some(vec!["Read".to_string()]),
-                permission_mode: Some("plan".to_string()),
+                permission_mode: Some(BackgroundPermission::Chat("acceptEdits".into())),
                 tmux: Some("classic".to_string()),
                 ..BackgroundLaunchOptions::default()
             },
@@ -1555,14 +1620,86 @@ mod tests {
     #[test]
     fn resolved_permission_mode_overrides_stale_dangerous_launch_flags() {
         let mut spec = sample("abcd1234", BackgroundLaunchKind::Fresh);
-        spec.options.permission_mode = Some("bypassPermissions".to_string());
+        spec.options.permission_mode = Some(BackgroundPermission::Chat("bypassPermissions".into()));
         spec.options.dangerously_skip_permissions = true;
         spec.options
-            .freeze_permission_mode(permission::PermissionMode::Default);
+            .freeze_permission_mode(permission::PermissionMode::Default)
+            .unwrap();
 
         let argv = spec.tui_argv();
         assert_eq!(argv.permission_mode.as_deref(), Some("default"));
         assert!(!argv.dangerously_skip_permissions);
+    }
+
+    #[test]
+    fn read_only_worker_policy_survives_launch_without_a_chat_permission() {
+        let home = tempfile::tempdir().unwrap();
+        let short = "ceaf1234";
+        let mut spec = sample(short, BackgroundLaunchKind::Fork);
+        spec.options.dangerously_skip_permissions = true;
+        spec.options.allow_dangerously_skip_permissions = true;
+        spec.options
+            .freeze_permission_mode(permission::PermissionMode::Plan)
+            .unwrap();
+        write_launch_spec(home.path(), short, &spec).unwrap();
+        let saved = read_launch_spec(home.path(), short).unwrap();
+        let argv = saved.tui_argv();
+        assert_eq!(argv.permission_mode, None);
+        assert!(!argv.dangerously_skip_permissions);
+        assert!(!argv.allow_dangerously_skip_permissions);
+        assert_eq!(
+            argv.background_agent_policy,
+            Some(BackgroundAgentPolicy::ReadOnly)
+        );
+        assert_eq!(
+            crate::resolve_permission_mode(&argv).0,
+            permission::PermissionMode::Plan
+        );
+        let mut next = BackgroundLaunchOptions::from_argv(&argv);
+        assert_eq!(next.permission_mode, saved.options.permission_mode);
+        next.freeze_permission_mode(permission::PermissionMode::AcceptEdits)
+            .unwrap();
+        let mut next_argv = argv.clone();
+        next.apply(&mut next_argv);
+        assert_eq!(next_argv.background_agent_policy, None);
+        assert_eq!(next_argv.permission_mode.as_deref(), Some("acceptEdits"));
+        assert!(Argv::from_iter(["lingxi-cli", "--permission-mode", "plan"]).is_err());
+        assert!(Argv::from_iter(["lingxi-cli", "--background-agent-policy", "read_only"]).is_err());
+    }
+
+    #[test]
+    fn invalid_background_permission_is_rejected_before_worker_start() {
+        let home = tempfile::tempdir().unwrap();
+        let short = "ceaf1234";
+        let mut spec = sample(short, BackgroundLaunchKind::Fork);
+        assert!(spec
+            .options
+            .freeze_permission_mode(permission::PermissionMode::Bubble)
+            .is_err());
+        write_launch_spec(home.path(), short, &spec).unwrap();
+        let path = launch_spec_path(home.path(), short);
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for invalid in [
+            serde_json::json!("plan"),
+            serde_json::json!("unknown"),
+            serde_json::json!({"agent_policy": "bypassPermissions"}),
+            serde_json::json!({"agent_policy": "read_only", "other": "auto"}),
+        ] {
+            raw["options"]["permission_mode"] = invalid;
+            std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+            assert_eq!(
+                read_launch_spec(home.path(), short).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        spec.options.permission_mode = Some(BackgroundPermission::Chat("plan".into()));
+        assert!(write_launch_spec(home.path(), short, &spec).is_err());
+        spec.options
+            .freeze_permission_mode(permission::PermissionMode::Plan)
+            .unwrap();
+        spec.options.dangerously_skip_permissions = true;
+        assert!(write_launch_spec(home.path(), short, &spec).is_err());
     }
 
     #[test]

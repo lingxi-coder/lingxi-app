@@ -32,6 +32,24 @@ test('prompt admission preserves its renderer turn ID before turn_started arrive
   assert.throws(() => h.runtime.sendPrompt('invalid identity', [], -1), /turn id/i);
 });
 
+test('a voice conversation snapshots Now for typed and spoken prompts without changing other turns', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  const sent: Array<string | undefined> = [];
+  const flow = { sender: {} as any, leaseId: 'current' };
+  let live = true;
+  h.internal.opts.getPendingMessagePriority = (id: string, owner: unknown) =>
+    live && id === h.runtime.sessionId && owner === flow ? 'now' : 'next';
+  h.client.sendPrompt = (_, opts: any) => sent.push(opts.queuePriority);
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'before', [], 40, undefined);
+  h.client.emit('event', { type: 'turn_started', turn_id: 40 });
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'spoken', [], 41, undefined, flow);
+  const typed = h.runtime.sendComposerPrompt(Promise.resolve(), 'typed', [], 42, undefined, flow);
+  live = false;
+  await typed;
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'after', [], 43, undefined, flow);
+  assert.deepEqual(sent, ['next', 'now', 'now', 'next']);
+});
+
 test('the main composer snapshots priority at submission, and Next consumption retires only that prompt', async t => {
   const h = fixture(); t.after(() => h.runtime.dispose());
   const sent: any[] = [], incorporated: number[] = [];

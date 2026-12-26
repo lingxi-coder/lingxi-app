@@ -36,10 +36,12 @@ internal fun SettingsTab(
     onPermissionModeChanged: suspend (String) -> Unit,
     onTypescriptLspModeChanged: suspend (String) -> Unit,
     modifier: Modifier = Modifier,
+    conversationBusy: Boolean = false,
 ) {
     SettingsHost(
         appearanceStore = appearanceStore,
         engineSource = engineSource,
+        conversationBusy = conversationBusy,
         projectStore = projectStore,
         isDark = isDark,
         accentId = accentId,

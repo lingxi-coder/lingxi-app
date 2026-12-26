@@ -4,11 +4,7 @@ import type { ClientEvent } from '@lingxi/bridge-client';
 /** Only inspect a diagnostic after the engine has identified a terminal API error.
  * A provider can wrap an exhausted balance in a generic 500 response. */
 export function isCreditExhaustion(event: Extract<ClientEvent, { type: 'terminal_api_error' }>, notice: string): boolean {
-  if (event.api_error_status === 402) return true;
-  const detail = notice.trim().slice(0, 2048);
-  return /^(?:\d{3} )?(?:You have no credits remaining\b|Credit balance is too low\b|You exceeded your current quota\b)/i.test(detail)
-    || /\b(?:insufficient_quota|quota_exhausted|insufficient_balance|billing_hard_limit_reached)\b/i.test(detail)
-    || /(?:余额不足|可用额度不足|额度已(?:用尽|耗尽|用完))/.test(detail);
+  return event.api_error_status === 402 || /^(?:\d{3} )?(?:You have no credits remaining\b|Credit balance is too low\b)/i.test(notice.trim());
 }
 
 export function createProviderAccountSnapshotRefresh<Source>(options: {

@@ -1068,7 +1068,7 @@ pub fn resolve_desktop_config(args: &BridgeArgs) -> Result<DesktopConfig, String
         // Electron opens a private page inside the app. The page stays on this computer.
         __desktop_config.private_pages = true;
         // Electron owns the desktop project library, application windows and process lifecycle.
-        __desktop_config.local_apps = true;
+        __desktop_config.local_apps = crate::INTERNAL_DESKTOP;
         Ok(__desktop_config)
     }
 }
@@ -1707,10 +1707,7 @@ fn initialize_live_session(
     }
 
     let permission_mode = cfg.permission_mode.wire_str().to_string();
-    lingxi_core::host::live_sessions::set_process_permission_mode(
-        &permission_mode,
-        cfg.allow_dangerously_skip_permissions,
-    );
+    lingxi_core::host::live_sessions::set_process_permission_mode(&permission_mode);
 
     let socket = lingxi_core::host::uds_inbox::default_socket_path(pid);
     let inbox = match receive_gate {
@@ -3141,6 +3138,14 @@ mod tests {
     }
     use super::*;
     use lingxi_core::host::live_sessions::LiveSessionDir;
+
+    #[test]
+    fn desktop_edition_gates_local_apps_independently_of_inline_visualization() {
+        let cfg = resolve_desktop_config(&BridgeArgs::default()).unwrap();
+        assert_eq!(cfg.local_apps, crate::INTERNAL_DESKTOP);
+        assert!(cfg.inline_visualization);
+        assert!(cfg.private_pages);
+    }
 
     #[test]
     fn official_catalog_skips_fallback_model_assembly() {

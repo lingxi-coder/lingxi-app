@@ -58,6 +58,21 @@ const READ_HEADER: ToolHeaderDto = {
   title: 'Read(src/main.rs)',
 };
 
+test('credit recovery requires a terminal API failure and clears on a model change or a new turn', () => {
+  const text = '500 You have no credits remaining. Add credits to continue using the API.';
+  const before = reduceEvent(reduceEvent(emptyConversation(), { type: 'turn_started', turn_id: 1 }), { type: 'text_delta', text });
+  assert.ok(!before.creditsExhausted);
+  const failure = { type: 'terminal_api_error', api_error_status: 500, terminal_reason: 'api_error', stop_reason: 'stop_sequence' } as const;
+  const failed = reduceEvent(before, failure);
+  assert.equal(failed.creditsExhausted, true);
+  assert.equal(failed.items, before.items);
+  const ended = reduceEvent(failed, { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: COST });
+  assert.equal(ended.creditsExhausted, true);
+  assert.ok(!reduceEvent(ended, { type: 'model_changed', model: 'openai-chatgpt/gpt-6.3-astra' }).creditsExhausted);
+  assert.ok(!reduceEvent(ended, { type: 'turn_started', turn_id: 2 }).creditsExhausted);
+  assert.ok(!reduceEvent(emptyConversation(), failure).creditsExhausted);
+});
+
 const GENERIC_HEADER: ToolHeaderDto = { verb: 'generic', label: 'Tool', title: 'Tool' };
 const SHELL_HEADER: ToolHeaderDto = {
   verb: 'shell', label: 'Running 1 shell command…', title: 'Running 1 shell command…',

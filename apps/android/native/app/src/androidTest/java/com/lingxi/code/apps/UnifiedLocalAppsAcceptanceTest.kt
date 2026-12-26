@@ -70,9 +70,11 @@ class UnifiedLocalAppsAcceptanceTest {
     }
 
     // Expose a fixed phase in redacted CI output, never the browser page or URL.
-    private suspend fun browserStep(phase: String, timeout: Long, block: suspend () -> Unit) {
+    private suspend fun browserStep(
+        phase: String, timeout: Long, timeoutEvidence: () -> String = { "" }, block: suspend () -> Unit,
+    ) {
         check(kotlinx.coroutines.withTimeoutOrNull(timeout) { block(); true } == true) {
-            "Browser fixture timed out at $phase"
+            "Browser fixture timed out at $phase${timeoutEvidence()}"
         }
     }
 
@@ -148,32 +150,69 @@ class UnifiedLocalAppsAcceptanceTest {
                 val browser = checkNotNull(instrumentation.uiAutomation.rootInActiveWindow)
                 check(browser.packageName?.toString() in browserPackages)
                 tap(browser)
-                browserStep("documents-select", 25_000) {
+                // Keep only fixed observations, never UI text, package names or file names.
+                // A completed tap or accepted accessibility action is not proof of navigation.
+                var promptSeen = false
+                var denialTapCompleted = false
+                var documentsSeen = false
+                var drawerSeen = false
+                var drawerClickAccepted = false
+                var rootSeen = false
+                var rootClickAccepted = false
+                var fileSeen = false
+                var tileTapCompleted = false
+                var lastWindow = "none"
+                browserStep("documents-select", 25_000, timeoutEvidence = {
+                    val observed = listOf(promptSeen, denialTapCompleted, documentsSeen, drawerSeen,
+                        drawerClickAccepted, rootSeen, rootClickAccepted, fileSeen, tileTapCompleted)
+                        .joinToString("") { if (it) "1" else "0" }
+                    " picker-observed=$observed picker-window=$lastWindow"
+                }) {
                     var openedDrawer = false
                     while (true) {
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         // A browser can ask for camera access before showing DocumentsUI.
                         // The fixture only needs a single file selected by its exact name.
-                        if (root?.packageName?.toString() in setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller")) {
+                        val packageName = root?.packageName?.toString()
+                        val permission = packageName in setOf("com.google.android.permissioncontroller", "com.android.permissioncontroller")
+                        val documents = packageName in setOf("com.google.android.documentsui", "com.android.documentsui")
+                        lastWindow = when {
+                            permission -> "permission"
+                            documents -> "documents"
+                            packageName in browserPackages -> "browser"
+                            packageName == null -> "none"
+                            else -> "other"
+                        }
+                        if (permission) {
+                            promptSeen = true
                             val deny = find(root, "Don’t allow") ?: find(root, "Don't allow")
-                            if (deny != null && deny.isVisibleToUser) tap(deny)
+                            if (deny != null && deny.isVisibleToUser) {
+                                tap(deny)
+                                denialTapCompleted = true
+                            }
                             delay(250)
                             continue
                         }
                         val item = find(root, filename)
-                        val documents = root?.packageName?.toString() in setOf("com.google.android.documentsui", "com.android.documentsui")
+                        if (documents) documentsSeen = true
                         if (item == null && documents) {
                             var folderButton = find(root, "LingXi Test Fixtures")
                             while (folderButton != null && !folderButton.isClickable) folderButton = folderButton.parent
                             if (folderButton != null) {
-                                folderButton.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                                rootSeen = true
+                                if (folderButton.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
+                                    rootClickAccepted = true
+                                }
                             } else if (!openedDrawer) {
                                 // A clean phone AVD starts on Recents with the roots drawer closed.
                                 val drawer = find(root, "Show roots") ?: find(root, "Open navigation drawer")
+                                if (drawer != null) drawerSeen = true
                                 openedDrawer = drawer?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+                                if (openedDrawer) drawerClickAccepted = true
                             }
                         }
                         if (item != null && item.isVisibleToUser && documents) {
+                            fileSeen = true
                             // DocumentsUI handles touches on its list, not ACTION_CLICK on titles.
                             instrumentation.uiAutomation.waitForIdle(350, 4_000)
                             if (!item.refresh() || item.text?.toString() != filename || !item.isVisibleToUser) continue
@@ -181,6 +220,7 @@ class UnifiedLocalAppsAcceptanceTest {
                                 it.collectionItemInfo != null || it.viewIdResourceName?.endsWith(":id/item_root") == true
                             } ?: error("The selected photo is not in the DocumentsUI file grid")
                             tap(tile)
+                            tileTapCompleted = true
                             delay(500)
                             if (instrumentation.uiAutomation.rootInActiveWindow?.packageName != item.packageName) break
                         }

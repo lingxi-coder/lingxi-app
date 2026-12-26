@@ -56,11 +56,11 @@ export const sessionPages: DocPage[] = [
     ],
     sections: [
       { id: 'read', title: t('Read the code', '看代码'), paragraphs: [
-        t('Open the project and ask for an explanation of the path you care about. Plan mode keeps the turn on reading and planning. Pass it for one launch with --permission-mode plan, or switch with /plan and Shift+Tab.', '打开项目，让灵犀解释你关心的路径。计划模式把这一轮限制在阅读和计划。单次启动可以传 --permission-mode plan，会话里可以用 /plan 和 Shift+Tab 切换。'),
+        t('Open a session in the project and enter /plan. Ask LingXi to explain the code path you care about. Tool approvals follow your current permission mode throughout planning.', '在项目中打开会话，输入 /plan，再请灵犀解释你关心的代码路径。规划期间，工具审批始终遵循你当前选择的权限模式。'),
       ], code: [{
-        label: t('Read-only launch', '只读启动'),
-        language: 'shell',
-        code: 'lingxi --permission-mode plan "Explain how this repository starts a session"',
+        label: t('In the terminal session', '在终端会话中输入'),
+        language: 'text',
+        code: '/plan\nExplain how this repository starts a session',
       }], links: [{ label: t('Permission modes', '权限模式'), href: '/docs/permissions#modes' }] },
       { id: 'fix', title: t('Change a bug', '改一个 bug'), steps: [
         t('Say which file or failing behavior to change, and what result you want to see.', '说明要改哪个文件或哪种失败行为，以及你希望看到的结果。'),
@@ -116,7 +116,7 @@ export const customizePages: DocPage[] = [
     ],
     sections: [
       { id: 'layout', title: t('Where to put one', '放在哪里'), paragraphs: [
-        t('In Chat or Code, ask LingXi how to use the product or enter /lingxi-api with a topic such as teams, bots, remote-control or local-app. For a personal Bot draft, use /create-bot.', '在 Chat 或 Code 中可以直接问灵犀如何使用产品，也可以输入 /lingxi-api，加上 teams、bots、remote-control 或 local-app 主题。想起草个人 Bot 时可用 /create-bot。'),
+        t('In Chat or Code, enter /lingxi-api datasets for cloud tables or /lingxi-api remote-control for pairing. Use /create-bot to draft a personal Bot. A Skill cannot grant access to a table.', '在 Chat 或 Code 输入 /lingxi-api datasets 查看云端表指南，输入 /lingxi-api remote-control 查看配对方法。用 /create-bot 起草个人 Bot。Skill 本身不会授予表格权限。'),
         t('Each skill is a directory that contains SKILL.md. The name you see is the directory name. The short text comes from the file’s description, and an optional when_to_use field can add a longer hint.', '每个 skill 是一个含有 SKILL.md 的目录。你看到的名字是目录名。简短说明来自文件里的 description，可选的 when_to_use 可以再加一段使用提示。'),
         t('Project skills are every existing .lingxi/skills directory from the current directory up to the nearest git root. The walk stops at your home directory. The directory closest to the current folder is listed first. Your skills for every project live in ~/.lingxi/skills. When a managed directory is configured, LingXi also reads <managed>/.lingxi/skills. Extra roots passed into the session appear after those.', '项目 skill 来自当前目录往上、直到最近的 git 根目录之间每一个存在的 .lingxi/skills。走到你的主目录就停止。离当前文件夹最近的目录排在前面。对所有项目生效的 skill 在 ~/.lingxi/skills。配置了托管目录时，灵犀还会读取 <managed>/.lingxi/skills。会话额外收到的根目录排在这些之后。'),
       ], code: [{
@@ -256,9 +256,9 @@ export const handbookReferencePages: DocPage[] = [
         t('For the permission mode, the CLI reads the user settings.json and then the project .lingxi/settings.json. The project value wins for permissions.defaultMode. If either file disables bypass or auto, that disable stays on. Only the user file can grant auto or bypassPermissions. A project file that asks for those modes does not grant them.', '决定权限模式时，命令行先读用户的 settings.json，再读项目的 .lingxi/settings.json。permissions.defaultMode 以项目里的值为准。任一文件关闭了 bypass 或 auto，这个关闭就会保留。只有用户文件可以授予 auto 或 bypassPermissions。项目文件里写下这两种模式并不会授予它们。'),
         t('--settings FILE_OR_JSON is applied after those files and still applies when --restricted is set. --setting-sources user,project,local chooses which ambient files this reader opens. With no flag, it reads user and project. --restricted reads neither. This reader does not open settings.local.json. Other keys, including hooks, have their own files and are not merged by this same rule.', '--settings FILE_OR_JSON 在这些文件之后生效，加上 --restricted 时也仍然生效。--setting-sources user,project,local 选择这个读取器要打开哪些环境中的文件。不写这个参数时，它读取 user 和 project。--restricted 两者都不读。这个读取器不会打开 settings.local.json。其他键，包括 hooks，有各自的文件，并不按这同一条规则合并。'),
       ], code: [{
-        label: t('Plan mode in your user settings', '在用户设置里使用计划模式'),
+        label: t('Ask before unmatched tool calls by default', '默认在未匹配规则的工具调用前询问'),
         language: 'json',
-        code: '{\n  "permissions": { "defaultMode": "plan" }\n}',
+        code: '{\n  "permissions": { "defaultMode": "default" }\n}',
       }], links: [{ label: t('Permissions', '权限'), href: '/docs/permissions#set-mode' }] },
     ],
   },
@@ -335,7 +335,7 @@ export const handbookReferencePages: DocPage[] = [
       { id: 'permission', title: t('Permissions and settings', '权限和设置'), tables: [{
         headers: [t('Flag', '参数'), t('Effect', '作用')],
         rows: [
-          [t('--permission-mode MODE', '--permission-mode MODE'), t('manual, acceptEdits, plan, dontAsk, bypassPermissions, or auto. default is a hidden alias of manual.', 'manual、acceptEdits、plan、dontAsk、bypassPermissions 或 auto。default 是 manual 的隐藏别名。')],
+          [t('--permission-mode MODE', '--permission-mode MODE'), t('manual, acceptEdits, dontAsk, bypassPermissions, or auto. default is a hidden alias of manual.', 'manual、acceptEdits、dontAsk、bypassPermissions 或 auto。default 是 manual 的隐藏别名。')],
           [t('--dangerously-skip-permissions', '--dangerously-skip-permissions'), t('Select bypassPermissions for this launch.', '这一次启动使用 bypassPermissions。')],
           [t('--allow-dangerously-skip-permissions', '--allow-dangerously-skip-permissions'), t('Offer bypass as a choice without selecting it now.', '把绕过权限作为一个可选项，这一次并不直接选中。')],
           [t('--settings FILE_OR_JSON', '--settings FILE_OR_JSON'), t('Settings applied after the user and project files.', '在用户和项目文件之后再应用的设置。')],
@@ -394,10 +394,10 @@ export const handbookReferencePages: DocPage[] = [
           [t('/init', '/init'), t('Create a project LINGXI.md.', '创建项目的 LINGXI.md。')],
           [t('/memory', '/memory'), t('Show the loaded instruction files.', '显示已加载的说明文件。')],
           [t('/model', '/model'), t('Choose the model.', '选择模型。')],
-          [t('/lingxi-api', '/lingxi-api'), t('Ask a product question, such as how to create a team or share a Local App.', '询问产品用法，例如如何创建团队或共享 Local App。')],
+          [t('/lingxi-api', '/lingxi-api'), t('Ask how to create a team, approve a table or change a record in a card.', '询问如何创建团队、审批建表或在卡片中修改记录。')],
           [t('/create-bot', '/create-bot'), t('Draft a personal Bot for review on Desktop.', '起草个人 Bot，在桌面版审核并创建。')],
           [t('/permissions', '/permissions'), t('Manage allow and deny rules.', '管理允许和拒绝规则。')],
-          [t('/plan', '/plan'), t('Use plan mode, or view the plan for this session.', '使用计划模式，或查看这次会话的计划。')],
+          [t('/plan', '/plan'), t('Enter planning or view the current plan. Use /plan off to exit without changing permissions.', '进入规划或查看当前计划。输入 /plan off 退出，保留当前权限。')],
           [t('/doctor', '/doctor'), t('Check this setup from inside the session.', '在会话里检查当前环境。')],
           [t('/resume', '/resume'), t('Open a previous conversation. continue is an alias.', '打开之前的对话。continue 是别名。')],
           [t('/clear', '/clear'), t('Start a fresh context. The previous session stays on disk.', '开始新的上下文。上一份会话仍留在磁盘上。')],
@@ -463,8 +463,8 @@ export const extraProductPages: DocPage[] = [
   },
   {
     id: 'related-products', group: 'product',
-    title: t('Remote, bots, and apps', '远控、Bot 和应用'),
-    description: t('A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.', '已登录的浏览器可以打开一台已经在运行灵犀的电脑，包括它的 Bot、会话和本地应用。'),
+    title: t('Remote sessions and Bots', '远程会话与 Bot'),
+    description: t('Open authorized sessions and Bots on your own computer from a paired browser.', '从已配对的浏览器打开自己电脑上已授权的会话和 Bot。'),
     sourceUrl: app,
     sources: [
       { repo: 'lingxi-app', path: 'apps/web/src/pages/RemotePage.tsx' },
@@ -482,10 +482,10 @@ export const extraProductPages: DocPage[] = [
         { label: t('Open remote control', '打开远控'), href: '/remote' },
         { label: t('Teams and messages', '团队和消息'), href: '/docs/teams' },
         { label: t('Personal and shared Bots', '个人与共享 Bot'), href: '/docs/bots' },
-        { label: t('Publish and share Local Apps', '发布和共享 Local App'), href: '/docs/local-apps' },
+        { label: t('Cloud tables in conversations', '会话中的云端数据表'), href: '/docs/datasets' },
       ] },
-      { id: 'apps', title: t('Apps on the computer', '电脑上的应用'), paragraphs: [
-        t('The Apps view lists local apps that run on the connected desktop and open in this browser. An app appears there after remote access is enabled for it on the desktop. The row says it runs on the desktop. Long-running work belongs on that computer; the phone apps also run work on the phone itself.', '应用视图列出在已连接的桌面电脑上运行、并在这个浏览器里打开的本地应用。在桌面版里为某个应用打开远程访问之后，它会出现在这里。这一行会标明它运行在桌面电脑上。长时间的工作适合放在那台电脑上；手机应用也会把工作放在手机自己上面运行。'),
+      { id: 'apps', title: t('Local App availability', '本地应用可用范围'), paragraphs: [
+        t('Public builds disable Local Apps and local data sources, including remote launch. Existing projects and data stay on their host. For a shared cloud table, open its original conversation.', '正式版停用本地应用及本地数据源，包括远程启动。原有项目与数据保留在原设备。查看已共享的云端表，请打开原会话。'),
       ], links: [{ label: t('On-device execution', '在手机上执行'), href: '/docs/mobile-execution' }] },
     ],
   },

@@ -1,3 +1,4 @@
+import { commitTemporaryFile } from './store.js';
 import { promises as fs } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -24,7 +25,7 @@ export async function durableWrite(path: string, bytes: string | Buffer): Promis
   try {
     const handle = await fs.open(temporary, 'wx', 0o600);
     try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
-    await fs.rename(temporary, path);
+    await commitTemporaryFile(temporary, path);
     if (process.platform !== 'win32') {
       const directory = await fs.open(dirname(path), 'r');
       try { await directory.sync(); } finally { await directory.close(); }

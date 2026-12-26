@@ -7,6 +7,7 @@ import { TeamMessagesStore } from './team-messages.mjs';
 import { SharedBotsStore } from './shared-bots.mjs';
 import { sharedBotCommand } from './shared-bot-commands.mjs';
 import { appActionRequests, createVisualizationActions } from './team-visualization-actions.mjs';
+import { datasetCardPackage } from './team-visualization-dataset-card.mjs';
 import { LingxiDataError } from './data-error.mjs';
 import { createDatasetChangeWaiter, initialWatchCheckMs, runDatasetWatchCheck } from './team-visualization-watch.mjs';
 import { activeChannelGeneration } from './team-duties.mjs';
@@ -56,6 +57,8 @@ const request = z.discriminatedUnion('action', [
       watch: z.boolean().optional() }).strict(),
     z.object({ action: z.literal('changes'), cursors: z.array(z.string().max(320)).length(16),
       schemaVersion: z.number().int().positive().optional(), wait: z.boolean().optional() }).strict(),
+    z.object({ action: z.literal('insert'), schemaVersion: z.number().int().positive(),
+      partition: z.string().min(1).max(160), value: z.record(id, z.json()).refine(value => Object.keys(value).length > 0) }).strict(),
     z.object({ action: z.literal('patch'), record: id, expectedRevision: z.number().int().positive(),
       schemaVersion: z.number().int().positive(), partition: z.string().min(1).max(160), changes: z.record(id, z.json()) }).strict(),
   ]) }).strict(),
@@ -71,7 +74,8 @@ const uploadPlan = (location, message, version, row) => ({
   message, version, missing: row.package.parts.flatMap((_, index) => row.uploaded.includes(index) ? [] : [index]),
 });
 
-export function createTeamVisualizations({ db, bucket, core, channels = '', botEditChannels = '', appActionPolicies, clock = Date.now }) {
+export function createTeamVisualizations({ db, bucket, core, channels = '', botEditChannels = '', appActionPolicies,
+  enableAppActions = false, clock = Date.now }) {
   const waitForDatasetChanges = createDatasetChangeWaiter();
   const appActions = createVisualizationActions({ db, policies: appActionPolicies, clock });
   const canPublish = input => visualizationChannelEnabled(channels, input.teamId, input.conversationId);
@@ -191,7 +195,13 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     ? threadAccess(tx, db, { ...input, generation: requester.generation }, requester.uid, { write: true, direct: true })
     : threadAccess(tx, db, input, user.uid, { direct: true });
 
-  async function reserve(input, user, audience, prepared, page, version, intentDigest, { task, directRequester, resume = false }) {
+  function checkApprovedMembership(thread, audience, membership) {
+    if (membership === undefined) return;
+    const channel = thread.kind === 'channel' ? visualizationChannelReaders(thread, audience) : null;
+    if (key([audience, channel, thread.posting?.mode ?? 'chat']) !== membership) fail(409, 'DATA_SHARE_CHANGED');
+  }
+
+  async function reserve(input, user, audience, prepared, page, version, intentDigest, { task, directRequester, resume = false, membership, formFields }) {
     const ref = rowRef(db, page, version);
     return db.runTransaction(async tx => {
       const { team, thread, ref: channel } = await publicationAccess(tx, input, user, directRequester);
@@ -211,6 +221,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const publisher = directRequester ?? (thread.kind === 'channel' ? undefined : { uid: user.uid, generation: input.generation });
       if (publisher && !thread.participants.includes('user:' + publisher.uid)) fail(403, 'DATA_ACCESS_REQUIRED');
       if (!sameAudience(audience, await visualizationAudience(tx, team, thread, task, prepared))) fail(409, 'DATA_SHARE_CHANGED');
+      checkApprovedMembership(thread, audience, membership);
       if (existing && (existing.status !== 'pending' || !(existing.expiresAt > clock()))) {
         fail(409, 'DATA_SHARE_CHANGED');
       }
@@ -229,6 +240,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const actions = appActions.pinned(input, prepared);
       const generations = thread.kind === 'channel' ? visualizationChannelReaders(thread, audience, task) : undefined;
       const value = { ...(Object.keys(actions).length ? { appActions: actions } : {}), uid: user.uid, destination: target(input), message: page, version, status: 'pending', audience, bytes: size, expiresAt,
+        ...(formFields ? { formFields } : {}),
         title: input.package.title, package: input.package, uploaded: [], bindings: prepared, ...(task ? { taskId: task.taskId } : {}), intentDigest,
         ...(generations ? { channelReaders: generations } : {}),
         ...(publisher ? { directRequester: publisher }
@@ -369,10 +381,13 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     }
   }
 
-  async function execute(user, token, raw, signal, { binaryRead = false } = {}) {
+  async function execute(user, token, raw, signal, { binaryRead = false, membership, formFields } = {}) {
     const input = request.parse(raw);
     if (input.action === 'settings' || input.action === 'setLimit') return settings(input, user);
     if (!bucket) fail(404, 'VISUALIZATION_UNAVAILABLE');
+    if ((input.action === 'claimAppAction' || input.action === 'finishAppAction') && enableAppActions !== true) {
+      fail(403, 'DATA_ACCESS_REQUIRED');
+    }
     if (input.action === 'claimAppAction') return appActions.claim(input, user, actionAuthority);
     if (input.action === 'finishAppAction') return appActions.finish(input, user);
     if (input.action === 'completeBot') return completeBot(user, input);
@@ -384,7 +399,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const page = 'viz_' + key([user.uid, target(input), input.operation]);
       const result = { status: 'published', messageId: page, reference: artifact(page, version) };
       const { stage, ...intent } = input;
-      const intentDigest = key(intent);
+      const intentDigest = key({ ...intent, membership });
       function receipt(row) {
         if (!row) return false;
         if (row.uid !== user.uid || row.destination.team !== input.teamId || row.destination.conversation !== input.conversationId
@@ -407,6 +422,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
           // reserve() rechecks current membership transactionally before extending it.
           const audience = row ? row.audience : await visualizationAudience(tx, team, thread, undefined, input.bindings);
           if (!audience) fail(409, 'DATA_SHARE_CHANGED');
+          checkApprovedMembership(thread, audience, membership);
           return { audience, bindings: row?.bindings };
         });
         if (!reservation) return result;
@@ -414,7 +430,7 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
         if (input.audienceDigest !== key([target(input), audience])) fail(409, 'DATA_SHARE_CHANGED');
         const prepared = bindings ?? await prepareBindings(input, token, page, version, audience);
         if (!prepared) return { status: 'building' };
-        const row = await reserve(input, user, audience, prepared, page, version, intentDigest, { resume: bindings != null });
+        const row = await reserve(input, user, audience, prepared, page, version, intentDigest, { resume: bindings != null, membership, formFields });
         if (committed(row)) return result;
         if (stage === 'prepare') return uploadPlan(input, page, version, row);
         if (!completeUpload(row)) fail(409, 'VISUALIZATION_UPLOAD_INCOMPLETE');
@@ -463,12 +479,23 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
       const binding = delivered.bindings.find(item => item.alias === input.alias);
       if (!binding) fail(403, 'DATA_ACCESS_REQUIRED');
       if (!core) fail(503, 'DATA_UNAVAILABLE');
-      const command = (dataRequest, operation, readSignal) => {
+      const policy = appActions.policyFor(input, binding, row);
+      const appEnabled = enableAppActions === true && Boolean(policy.approved);
+      const command = async (dataRequest, operation, readSignal) => {
         readSignal?.throwIfAborted();
-        return core(token, { protocol: DATA_PROTOCOL_VERSION, operation, command: {
+        const result = await core(token, { protocol: DATA_PROTOCOL_VERSION, operation, command: {
           action: 'visualization', destination: target(input), message: input.message, version: input.version,
           alias: input.alias, request: dataRequest,
         } }, readSignal);
+        // This field list was approved at creation and is never taken from guest HTML.
+        // A schema change requires fresh publication before presenting a native form.
+        if (!policy.managed && row.formFields && input.alias === 'records' && dataRequest.action === 'read'
+          && binding.mode === 'edit' && result?.access === 'edit' && result.schemaVersion === 1) {
+          return { ...result, formFields: row.formFields };
+        }
+        if (!policy.managed || !result?.data) return result;
+        return { ...result, canInsert: false, requiresLocalApp: true,
+          ...(!appEnabled && result.access === 'edit' ? { access: 'live' } : {}) };
       };
       if (input.request.action === 'changes') {
         const { wait, ...changes } = input.request;
@@ -482,11 +509,15 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
           return command({ ...changes, cursors, schemaVersion }, input.operation, check.signal);
         }, signal, changes.schemaVersion);
       }
-      const fingerprint = row.appActions?.[input.alias];
-      if (fingerprint && input.request.action === 'patch') {
-        return appActions.patch(input, user, fingerprint, command, actionAuthority);
+      if (input.request.action === 'insert' || input.request.action === 'patch') {
+        if (binding.mode !== 'edit' || binding.reference.kind !== 'dataset') fail(403, 'DATA_ACCESS_REQUIRED');
+        if (!input.operation) fail(400, 'INVALID_DATA_REQUEST');
+        if (policy.managed) {
+          if (!appEnabled || input.request.action !== 'patch') fail(403, 'DATA_ACCESS_REQUIRED');
+          return appActions.patch(input, user, policy.approved, command, actionAuthority);
+        }
+        return command(input.request, input.operation);
       }
-      if (input.request.action !== 'read') return command(input.request, input.operation);
       const started = performance.now();
       try {
         return await command(input.request, input.operation, signal);
@@ -511,14 +542,31 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     return binaryRead ? bytes : { data: bytes.toString('base64') };
   }
 
-  async function sweep(cutoff = clock(), continueSweep) {
-    if (bucket) await waitForWork([resumeSweep(cutoff, continueSweep), sweepDatasetPages(db, bucket, clock()), appActions.sweep()]);
+  // Internal only. The authenticated approver owns the publication, and
+  // supplies the original audience digest even when resuming a failed upload.
+  async function publishDatasetCard(user, token, { teamId, conversationId, generation, operation, audienceDigest,
+    dataset, title, schema, membership, mode = 'live', partition = 'default' }) {
+    if (!['live', 'edit'].includes(mode)) fail(400, 'INVALID_DATA_REQUEST');
+    const location = { teamId, conversationId, generation };
+    const { bytes, manifest, formFields } = datasetCardPackage(title, schema, partition);
+    const publish = stage => execute(user, token, { action: 'publish', ...location, stage, operation, audienceDigest,
+      package: manifest, bindings: [{ alias: 'records', kind: 'share', dataset, mode, projection: { partitions: [partition] } }] },
+      undefined, { membership, formFields });
+    let published = await publish('prepare');
+    if (published.status === 'uploading') {
+      if (published.missing.includes(0)) {
+        await execute(user, token, { action: 'putPart', ...location, message: published.message,
+          version: published.version, index: 0, data: bytes });
+      }
+      published = await publish('commit');
+    }
+    if (published.status !== 'published') fail(503, 'DATA_UNAVAILABLE');
+    const opened = await execute(user, token, { action: 'open', ...location, message: published.messageId,
+      version: published.reference.version });
+    const binding = opened.bindings.find(item => item.alias === 'records');
+    if (!binding || binding.mode !== mode || binding.reference.dataset !== dataset) fail(409, 'DATA_SHARE_CHANGED');
+    return { ...published, binding };
   }
-  // Only the visualization queue needs the extra pass. The next scheduled sweep
-  // picks up newer reservations and bounds continuations to one per tick.
-  async function resumeSweep(cutoff, continueSweep) {
-    if (!Number.isSafeInteger(cutoff) || cutoff > clock()) throw new Error('Invalid visualization cleanup window');
-    if (bucket) await sweepVisualizations(db, bucket, cutoff, continueSweep);
-  }
-  return { execute, sweep, resumeSweep };
+
+  return { execute, publishDatasetCard, sweep: async () => { if (bucket) await waitForWork([sweepVisualizations(db, bucket, clock()), sweepDatasetPages(db, bucket, clock())]); } };
 }

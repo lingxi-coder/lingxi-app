@@ -1,4 +1,5 @@
 import { TeamVoiceQueue, type TeamVoiceHost, type VoiceJob } from './replyVoice.js';
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { mapLimited } from './mapLimited.js';
 import { geminiTeamTextFileBytes, teamModelAcceptsMedia } from './mediaInput.js';
 import { teamBotDatasetProgram, type DatasetTaskHooks, type DatasetTaskProgram } from './datasetTasks.js';
@@ -37,6 +38,8 @@ export interface TeamHostApi {
   hostContext(): TeamAccountContext | undefined;
   reconcileHostSignals(bindings: Iterable<{ teamId: string; generation: number }>): void;
   assertHostContext(context: TeamAccountContext): void;
+  hostBotDataset?(context: TeamAccountContext, proof: TeamDataProof,
+    operation: Record<string, unknown>, logicalStepId?: string): Promise<Record<string, unknown>>;
   hostDataOffers?(context: TeamAccountContext, proof: TeamDataProof): Promise<TeamDatasetOffer[]>;
   hostDataOperation?(context: TeamAccountContext, proof: TeamDataProof, accessVersion: number,
     operation: Record<string, unknown>, stepId?: string): Promise<Record<string, unknown>>;
@@ -110,6 +113,7 @@ interface TaskContext { voiceInput?: 'text' | 'voice_message'; task: HostTask & 
   /** `prepareTask` only: what kind of Chat the task is in. */ conversationKind?: string;
   /** `prepareTask` only: the names of the other Bots the same message asked. Information for the run, never an instruction. */ coMentioned?: string[];
   visualizations?: true;
+  teamDataset?: true;
   protectedAnswer?: { waitId: string; answerMessageId: string; answerSeq: number; text: string };
   scheduleManagement?: ScheduleManagement; scheduledOccurrence?: HostScheduledOccurrence;
   deployment: { deploymentId: string; definitionDigest: string; accountEpoch: number; capabilities?: { durableWait?: boolean } };
@@ -550,6 +554,7 @@ export class TeamConnector implements LocalTeamHost {
   }
   private resting = false; private releaseServing?: () => void;
   constructor(private readonly options: TeamConnectorOptions) {
+    if (!desktopFeatures.localApps && options.localApps) this.options = { ...options, localApps: undefined };
     this.beginSession();
     this.stops = [options.service.onChanged(event => {
       // Retry a disabled endpoint only on an authority refresh. Ordinary
@@ -765,6 +770,7 @@ export class TeamConnector implements LocalTeamHost {
       if (auto && !(await this.options.decision?.isConfigured().catch(() => false))) throw new Error('DECISION_REQUIRED');
       // What of this Desktop the Bot may use in the Team. Left out, nothing is shared; the service stores only ids, names and flags.
       if (input.scope !== undefined && !isPublishedBotScope(input.scope)) throw new Error('INVALID_INPUT');
+      if (input.scope?.localApps.length && !desktopFeatures.localApps) throw new Error('LOCAL_APP_UNAVAILABLE');
       const shared = input.scope && (input.scope.localApps.length || input.scope.datasets.length)
         ? { localApps: input.scope.localApps.map(({ id, name }) => ({ id, name: name.trim() })), datasets: input.scope.datasets.map(({ dataset, write, reportReview }) => ({ dataset, write, reportReview })) } : undefined;
       const requestDigest = digest(JSON.stringify(input));
@@ -2590,6 +2596,9 @@ export class TeamConnector implements LocalTeamHost {
       ...(unasked ? { unasked: true } : {}), ...(mayDecline ? { mayDecline: true } : {}), ...(soft ? { addressed: true as const } : {}), ...(hold ? { hold: true as const } : {}),
       ...(together.length ? { coMentioned: together } : {}),
       // A reply the maintainer approves first is text: the service takes a chart only with a reply that is posted at once (`completeTask`).
+      ...(prepared.teamDataset && !occurrence && !hold && !unasked && (!mayDecline || soft)
+        && (kind === 'channel' || kind === 'bot_dm') && current?.author.kind === 'user'
+        && current.author.uid === task.requester.uid && !current.recalled ? { teamDataset: true as const } : {}),
       ...(!hold && prepared.visualizations === true && (kind === 'channel' || kind === 'bot_dm') ? { visualizations: true } : {}),
       ...(mediaUnsupported ? { mediaUnsupported: true as const } : {}),
       ...(fileInputLimited ? { fileInputLimited: true as const } : {}),
@@ -2795,6 +2804,7 @@ export class TeamConnector implements LocalTeamHost {
         // What the service offers is already what the Bot published and the Chat allows; this Bot's own scope, as it is on this computer now, can only take more away.
         const offers = dataProof && service.hostDataOffers && service.hostDataOperation
           ? this.withinOwnScope(b, await frame(() => service.hostDataOffers!(c, dataProof))) : [];
+        const teamDataset = Boolean(record.teamDataset && dataProof && service.hostBotDataset);
         const localApps = await this.offeredLocalApps(b, frameAuthorize, () => liveApps); assert();
         const discovered = new Map<string, string>();
         const datasetInputs = dataRun ? await frame(() => dataRun.modelInputs(signal)) : [];
@@ -2815,10 +2825,15 @@ export class TeamConnector implements LocalTeamHost {
           model,credentials:providerAccountEnvelope(accounts,snapshot.provider_account_profiles),...(continuation ? { continuation } : {}),...(record.ask ? { askRequester: true } : {}),...(record.list ? { sharedList: record.list } : {}),...(record.delegates ? { delegates: record.delegates } : {}),...(record.mayDecline ? { mayDecline: true, ...(record.unasked !== true || record.addressed === true ? { addressed: true } : {}) } : {}),
           ...(scheduleManagement ? { scheduleManagement } : {}), ...(occurrence ? { scheduledOccurrence: { scheduleId: occurrence.scheduleId, scheduledFor: occurrence.scheduledFor,
             prompt: occurrence.prompt, ...(occurrence.postId ? { postId: occurrence.postId } : {}) } } : {}),
+          ...(teamDataset ? { teamDataset: true as const } : {}),
           ...(offers.length ? { sharedData: offers } : {}), ...(record.visualizations ? { visualizations: true as const } : {}),
           ...(localApps.length ? { localApps } : {}),
           limits:{max_turns:20,context_window_tokens:2000000,output_tokens_per_request:4096,physical_dispatches:Math.max(1,DISPATCH_LIMIT-record.dispatched)}},
         operate:operation => {
+          if (operation.tool === 'team_dataset') {
+            if (!teamDataset || !dataProof || !service.hostBotDataset) throw new Error('TEAM_HOST_PROTOCOL');
+            return this.operateConversationData(c, dataProof, operation, frame, assert);
+          }
           if (operation.tool === 'data_read' || operation.tool === 'data_write') {
             if (!dataProof) throw new Error('TEAM_HOST_PROTOCOL');
             return this.operateData(c, b, dataProof, operation, frame, assert);
@@ -2893,6 +2908,24 @@ export class TeamConnector implements LocalTeamHost {
     return installed.filter(app => own.includes(app.id) && live().includes(app.id)).sort((x, y) => x.id < y.id ? -1 : x.id > y.id ? 1 : 0).slice(0, LOCAL_APPS_OFFERED)
       .map(app => ({ id: app.id, name: app.name, ...(app.summary ? { description: app.summary } : {}) }));
   }
+  private async operateConversationData(c: TeamAccountContext, proof: TeamDataProof,
+    operation: Extract<TeamOperation, { tool: 'team_dataset' }>,
+    frame: <T>(send: () => Promise<T>) => Promise<T>, assert: () => void): Promise<TeamOperationOutcome> {
+    try {
+      const result = await frame(() => this.options.service.hostBotDataset!(c, proof, operation.arguments, operation.logicalStepId));
+      assert();
+      if (Buffer.byteLength(JSON.stringify(result)) > 65536) {
+        return { established: true, succeeded: false, result: { error: 'DATA_CAPACITY' } };
+      }
+      return { established: true, succeeded: true, result };
+    } catch (error) {
+      if (error instanceof TeamsApiError && definitive(error)) {
+        return { established: true, succeeded: false, result: { error: error.code } };
+      }
+      return { established: false, succeeded: false, result: {} };
+    }
+  }
+
   private async operateData(c: TeamAccountContext, b: SharedBotBinding, proof: TeamDataProof, operation: Extract<TeamOperation, { tool: 'data_read' | 'data_write' }>,
     frame: <T>(send: () => Promise<T>) => Promise<T>, assert: () => void): Promise<TeamOperationOutcome> {
     const service = this.options.service;

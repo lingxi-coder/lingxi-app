@@ -127,7 +127,6 @@ async function main() {
       const { writeFile } = await import('node:fs/promises');
       await writeFile(join(process.env.LINGXI_DESIGN_SCREENSHOTS, 'first-account.png'), (await window.webContents.capturePage()).toPNG());
     }
-    await js('window.accountDesign.removeWhileRunning()');
     return result;
   } finally { window.destroy(); }
 }

@@ -194,11 +194,16 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "INTERNAL_FEATURES", "true")
+            manifestPlaceholders["localAppServiceEnabled"] = true
             isMinifyEnabled = false
             if (!datasetQa) applicationIdSuffix = ".debug"
             manifestPlaceholders["crashlyticsCollectionEnabled"] = false
         }
         release {
+            // Both Play and Direct are public. Only the isolated QA package retains internal features.
+            buildConfigField("boolean", "INTERNAL_FEATURES", datasetQaRelease.toString())
+            manifestPlaceholders["localAppServiceEnabled"] = datasetQaRelease
             if (datasetQaRelease) signingConfig = signingConfigs.getByName("debug")
             else if (localReleaseSigning != null) signingConfig = signingConfigs.getByName("localRelease")
             manifestPlaceholders["crashlyticsCollectionEnabled"] = !datasetQaRelease

@@ -122,7 +122,7 @@ test('bare selector commands open the surface that actually renders', async () =
 
 test('arguments apply directly', async () => {
   assert.deepEqual(await run('/model opus'), ['setModel:opus']);
-  assert.deepEqual(await run('/permissions plan'), ['setPermissionMode:plan']);
+  assert.deepEqual(await run('/permissions auto'), ['setPermissionMode:auto']);
   assert.deepEqual(await run('/theme dark'), ['setTheme:dark']);
   assert.deepEqual(await run('/fast on'), ['setFastMode:true']);
   assert.deepEqual(await run('/effort high'), ['setReasoningLevel:high']);

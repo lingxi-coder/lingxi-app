@@ -1,51 +1,43 @@
-# Publish and share Local Apps
+# Local App availability
 
-Release to your Apps library, share an installable copy or use your running desktop app from a paired device.
+Public builds keep Local Apps disabled. Existing projects and data stay on the original host. Use a shared Bot and a cloud table to collect records in a conversation.
 
 <a id="publish-local"></a>
 
-## Publish a local release
+## Why the Apps entry is missing
 
-1. In Code mode open the source project on the host you want to use. Ask LingXi to build or update the Local App and publish it into Apps. The local-app skill guides the release through the available LocalApp tool.
-2. Open the released revision from Apps and check that it runs. For an update, open Modify on the existing app so the new release uses the same app ID. If the revision changed elsewhere, review the newer source before publishing.
+Desktop, Web, iOS and Android public builds do not offer Local App creation, launch, updates or background execution. Switching modes, using an app link or pairing a device cannot enable these actions.
+
+Keep the original project and data on the device. Disabling the feature does not delete them or convert them into cloud records.
 
 <a id="share-options"></a>
 
-## Choose how to share a Local App
+## Share a result in a conversation
 
-- For anyone to install a copy, make the market listing public and share its link.
-- To give the source to one person, share a source ZIP. The Export source ZIP entry is available only on iOS and Android.
-- To use an app running on your own computer, open it from a paired device. You can continue working with records saved by its backend.
+- For a chart, request a Visualize card in a supported conversation. To collect or update records, ask a shared Bot for a cloud table and review its proposal.
+- If an existing card requires an action run by a Local App, it remains view-only. A cloud table cannot run that local action.
 
-- [Publish a market listing](local-apps.md#market)
-- [Share a source ZIP privately](local-apps.md#source-zip)
-- [Open the running app](local-apps.md#paired-devices)
+- [Cloud tables and permissions](datasets.md)
 
 <a id="market"></a>
 
-## Publish to the market and send the listing
+## Local App listings and Bot Market
 
-1. Sign in on the device that holds the release and enter Code mode. On Desktop, choose Apps → the app’s ••• menu → Publish to market, fill in the listing and release notes, then choose Review source and publish. On iOS or Android, open the app’s details and choose Publish to market. Review the source files and confirm the upload.
-2. A new listing starts hidden. Open the publication manager on the publishing device and check the release status. On Desktop this is Manage publications. After approval, choose Make public. Anyone can now open the listing.
-3. Open the public market detail page and send its link in the intended DM or group. The recipient reviews the release and installs a compatible copy with their own permissions and data.
+Public builds leave Local App publishing and installation disabled. This includes market actions on Desktop, iOS and Android. Bot Market remains a separate way to discover Bots.
 
-- [Send a team message](teams.md#send-message)
+- [Personal and shared Bots](bots.md)
 
 <a id="source-zip"></a>
 
-## Give someone a source ZIP privately
+## Source archives
 
-1. The Export source ZIP entry is available only on iOS and Android. On the device that holds the release, open Apps → app details → Export source ZIP and save the file. The archive contains the release source. Runtime databases, browser data and permissions stay with the original installation.
-2. Send the ZIP privately using a channel that accepts it, such as AirDrop or email. To share through a LingXi team DM, send a download link restricted to that person. Team attachments accept PNG, JPEG, PDF and plain text.
-3. On iOS in Code mode, open Apps → + → Import source folder and select the ZIP. On Android in Code mode, choose Import source in Apps and select the ZIP. Open the imported app from its details.
+Public builds do not import, export or launch Local Apps from a source ZIP. Keep any existing archive. Sharing a file does not give its recipient access to a cloud table or the original device.
 
 <a id="paired-devices"></a>
 
-## Open the same running app on your own device
+## Paired devices and existing records
 
-1. On Desktop configure the remote app gateway and enable Remote Control. In Apps → •••, turn on Allow access from paired devices for this app.
-2. With the same account, open Remote Control, pair with the computer and select the app under Apps. It uses the same backend and the records that backend saves. To stop access, turn off this app’s remote-access setting on Desktop.
-3. Each remote opening gets a new browser origin. Cookies, localStorage and IndexedDB are isolated for that opening. If an app saves a counter only in the browser, reopening it on the same phone shows the initial count.
+Remote control still opens authorized sessions and Bots. A paired browser cannot launch a Local App or connect to a local data source in a public build. Pairing does not move backend records, localStorage or IndexedDB to another device.
 
 - [Pair a device](remote-control.md#same-account)
 
@@ -53,17 +45,12 @@ Release to your Apps library, share an installable copy or use your running desk
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [harness-runtime/crates/local-app/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/local-app/assets/skill/SKILL.md) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/116cc3d78963dff80363dc4d9cc5a106e80bf544/crates/skill/src/builtin/lingxi-api/references/local-app.md) — Committed source (116cc3d78963dff80363dc4d9cc5a106e80bf544)
-- [lingxi-app/apps/electron/src/renderer/components/LocalApps.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalApps.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppPublish.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppPublish.tsx) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/main/local-apps/remoteGateway.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/main/local-apps/remoteGateway.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/ios/native/Sources/Apps/AppsPages.swift](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/ios/native/Sources/Apps/AppsPages.swift) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/attachments.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/attachments.ts) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/docs/LOCAL_APP_REMOTE_ACCESS.md](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/docs/LOCAL_APP_REMOTE_ACCESS.md) — Committed source (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/web/src/teams/release.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/teams/release.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/electron/src/shared/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/electron/src/shared/releaseFeatures.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [harness-runtime/crates/skill/src/builtin/lingxi-api/references/local-app.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/skill/src/builtin/lingxi-api/references/local-app.md) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; Referenced input fingerprint sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
-- harness-runtime: HEAD 116cc3d78963dff80363dc4d9cc5a106e80bf544; Referenced input fingerprint sha256:5677dbc1557d52e25857777471dfe8eeb23e535859945879f140f6258d0a6fcd; Product pin 116cc3d78963dff80363dc4d9cc5a106e80bf544
+- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; Referenced input fingerprint sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
+- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; Referenced input fingerprint sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; Product pin eadd0f8641f14b9087b0f521a766d0dc97f01795
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

@@ -5,7 +5,7 @@ import Foundation
 /// The engine persists the last successful explicit permission-mode selection
 /// and restores it during startup and session changes. Keep that preference in
 /// the shared engine's preference store instead of duplicating it in UserDefaults.
-/// A controls snapshot (including temporary plan mode) is not a user selection.
+/// A controls snapshot is not a user selection.
 @MainActor
 final class PermissionModeConfigurationRepository {
     static let shared = PermissionModeConfigurationRepository()

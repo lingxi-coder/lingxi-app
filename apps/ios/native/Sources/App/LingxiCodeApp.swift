@@ -3,6 +3,9 @@ import GoogleSignIn
 
 @main
 struct LingxiCodeApp: App {
+    #if DEBUG && targetEnvironment(simulator)
+    private let bootstrapClock = SetupWizardView.bootstrapStarted
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     @UIApplicationDelegateAdaptor(AppNotificationDelegate.self) private var appDelegate
     @State private var app = AppState()
@@ -13,6 +16,7 @@ struct LingxiCodeApp: App {
     #endif
 
     init() {
+        DistributionFeatures.configureRuntime()
         FirebaseAccount.configure()
         LXISHRuntimeResourceBootstrap.prepare()
         #if canImport(harness_runtimeFFI)

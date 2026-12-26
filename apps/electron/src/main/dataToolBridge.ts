@@ -1,10 +1,10 @@
-import { ToolRequestFence } from './toolRequestFence.js';
+import type { SessionRuntime } from './bridge.js';
 import type { ClientCommand, ClientEvent } from '@lingxi/bridge-client';
 import { AGENT_RESULT_BYTES, AgentDataError, parseAgentCall, type AgentDataCall } from './teams/agentData.js';
 
-/** The signed-in owner's data plane. `DataProviders.agent` implements it. */
+/** The signed-in owner's data plane. The host supplies the runtime identity, never the request. */
 export interface DesktopDataHost {
-  agent(call: AgentDataCall): Promise<unknown>;
+  agent(call: AgentDataCall, signal: AbortSignal, runtime?: SessionRuntime): Promise<unknown>;
 }
 
 const MAX_PENDING = 8;
@@ -28,7 +28,8 @@ export class DataToolBridge {
   private readonly seen = new ToolRequestFence();
   private closed = false;
 
-  constructor(private readonly host: DesktopDataHost, private readonly send: (command: ClientCommand) => void) {}
+  constructor(private readonly host: DesktopDataHost, private readonly send: (command: ClientCommand) => void,
+    private readonly runtime?: SessionRuntime) {}
 
   handle(event: Extract<ClientEvent, { type: 'data_request' | 'data_cancel' }>): void {
     if (this.closed) return;
@@ -51,13 +52,14 @@ export class DataToolBridge {
         const call = parseAgentCall(event.call_json);
         const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new AgentDataError('DATA_TIMEOUT')), event.timeout_ms); });
         const aborted = new Promise<never>((_, reject) => abort.signal.addEventListener('abort', () => reject(new AgentDataError('DATA_CANCELLED')), { once: true }));
-        const result = await Promise.race([this.host.agent(call), timeout, aborted]);
+        const result = await Promise.race([this.host.agent(call, abort.signal, this.runtime), timeout, aborted]);
         if (Buffer.byteLength(JSON.stringify(result ?? null)) > AGENT_RESULT_BYTES) throw new AgentDataError('DATA_CAPACITY');
         if (!abort.signal.aborted) this.respond(id, { result: result ?? null });
       } catch (error) {
         if (!abort.signal.aborted) this.respond(id, { error: { code: code(error) } });
       } finally {
         clearTimeout(timer);
+        abort.abort(); // Close a native prompt and prevent a late approval after timeout.
         this.pending.delete(id);
       }
     })();

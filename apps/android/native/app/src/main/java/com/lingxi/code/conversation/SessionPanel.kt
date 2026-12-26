@@ -218,7 +218,6 @@ internal fun SessionPanel(
 internal fun permissionModeLabel(mode: String): String? = when (mode) {
     "default" -> stringResource(R.string.settings_permission_mode_default)
     "acceptEdits" -> stringResource(R.string.settings_permission_mode_accept_edits)
-    "plan" -> stringResource(R.string.settings_permission_mode_plan)
     "auto" -> stringResource(R.string.settings_permission_mode_auto)
     "dontAsk" -> stringResource(R.string.settings_permission_mode_dont_ask)
     "bypassPermissions" -> stringResource(R.string.settings_permission_mode_bypass)

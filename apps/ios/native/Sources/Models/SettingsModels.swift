@@ -430,7 +430,7 @@ final class SettingsStore {
 
     @discardableResult
     func setPermissionMode(_ mode: String) -> Bool {
-        guard ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"].contains(mode) else { return false }
+        guard ["default", "acceptEdits", "auto", "dontAsk", "bypassPermissions"].contains(mode) else { return false }
         permissionMode = mode
         permissionModeError = nil
         return true

@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
 import type { MenuItemConstructorOptions } from 'electron';
 import type { ApplicationMenuAction } from '../shared/applicationMenu.js';
 import { nativeTr } from '../shared/nativeLocale.js';
@@ -26,7 +27,7 @@ export function applicationMenuTemplate(
       { label: nativeTr('native_home'), accelerator: 'CommandOrControl+1', click: () => dispatch('home') },
       { label: nativeTr('native_bots'), accelerator: 'CommandOrControl+2', enabled: platform !== 'win32', click: () => dispatch('bots') },
       { label: nativeTr('native_teams'), accelerator: 'CommandOrControl+3', click: () => dispatch('teams') },
-      { label: nativeTr('native_apps'), accelerator: 'CommandOrControl+4', click: () => dispatch('apps') },
+      ...(desktopFeatures.localApps ? [{ label: nativeTr('native_apps'), accelerator: 'CommandOrControl+4', click: () => dispatch('apps') }] : []),
       // Friends came after Apps had ⌘4, so it takes the next number and the next place.
       { label: nativeTr('native_friends'), accelerator: 'CommandOrControl+5', click: () => dispatch('friends') },
       { type: 'separator' },

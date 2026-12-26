@@ -150,9 +150,8 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
       return {
         ...state,
         conversationControls: event.controls,
-        planActive: event.controls.plan_active ?? (isPermissionModeId(event.controls.permission.effective)
-          ? event.controls.permission.effective === 'plan' : state.planActive),
-        permissionMode: event.controls.permission.effective !== 'plan' && isPermissionModeId(event.controls.permission.effective)
+        planActive: event.controls.plan_active ?? false,
+        permissionMode: isPermissionModeId(event.controls.permission.effective)
           ? event.controls.permission.effective : state.permissionMode,
       };
     case 'permission_request_resolved':
@@ -160,7 +159,6 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
     case 'fast_mode_changed':
       return { ...state, fastMode: event.enabled };
     case 'permission_mode_changed':
-      if (event.mode === 'plan') return { ...state, planActive: true };
       return isPermissionModeId(event.mode) ? { ...state, permissionMode: event.mode } : state;
     case 'turn_ended':
       // Both events carry authoritative session totals, never per-turn deltas.

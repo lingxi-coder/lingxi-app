@@ -21,7 +21,13 @@ pub enum Profile {
 fn catalog_skill(command: &SlashCommand) -> bool {
     // Desktop's model listing includes native prompt handlers too. A dispatch
     // implementation (Builtin, Markdown, Plugin...) is not a mode policy.
-    command.is_prompt() && command.is_enabled
+    command.is_prompt()
+        && command.is_enabled
+        && (crate::INTERNAL_DESKTOP
+            || !command.name.string_at("").is_some_and(|name| {
+                name.split(':')
+                    .any(|part| matches!(part, "local-app" | "local-app-builder"))
+            }))
 }
 
 fn source(command: &SlashCommand) -> &'static str {
@@ -422,10 +428,20 @@ mod tests {
         assert!(loaded(&registry, "bot-brief"));
         assert!(loaded(&registry, "document-authoring"));
         assert!(loaded(&registry, "simplify"));
-        assert!(!loaded(&registry, "local-app"));
+        if crate::INTERNAL_DESKTOP {
+            assert!(!loaded(&registry, "local-app"));
+        } else {
+            assert!(!offline.iter().any(|row| row["name"] == "local-app"));
+        }
         assert!(loaded(&registry, "legacy"));
         Profile::Code.apply(&mut registry);
-        assert!(loaded(&registry, "local-app"));
+        if crate::INTERNAL_DESKTOP {
+            assert!(loaded(&registry, "local-app"));
+        } else {
+            assert!(!rows(&registry, true)
+                .iter()
+                .any(|row| row["name"] == "local-app"));
+        }
         assert!(loaded(&registry, "simplify"));
         assert!(loaded(&registry, "legacy"));
         assert!(loaded(&registry, "bot-brief"));

@@ -8,8 +8,7 @@
 //! One view covers all three [`PermissionRequest`] variants:
 //! - `ToolUseConfirm` — a 2- or 3-option select dialog (allow once / optional
 //!   persistence-or-auto row / deny) over the tool name + input preview.
-//! - `ExitPlanMode` — the plan-approval select dialog ("Ready to code?" with
-//!   the claude-code option grammar) over the multi-line plan body.
+//! - `ExitPlanMode` — approve the plan or keep planning, preserving permissions.
 //! - `BypassPermissionsMode` — the typed-`yes` confirmation (the locked
 //!   `LingXi` friction step: Enter resolves `AllowOnce` only after typing `yes`).
 //!
@@ -260,8 +259,6 @@ impl PermissionView {
                 }
             }
             PermissionRequest::ExitPlanMode { plan } => {
-                let auto_mode_prompt = exchange.auto_mode_prompt;
-                let suppress_always_allow_rule = exchange.suppress_always_allow_rule;
                 let mut body = Vec::new();
                 if exchange.worker.is_some() {
                     body.push(format!("{who} wants to exit plan mode:"));
@@ -276,29 +273,15 @@ impl PermissionView {
                         lines.len() - MAX_PLAN_LINES
                     ));
                 }
-                let rows = if suppress_always_allow_rule {
-                    vec![
-                        "Yes, manually approve edits".to_string(),
-                        "No, keep planning".to_string(),
-                    ]
-                } else {
-                    vec![
-                        "Yes, manually approve edits".to_string(),
-                        auto_mode_prompt.map_or_else(
-                            || "Yes, auto-accept edits".to_string(),
-                            |prompt| prompt.label().to_string(),
-                        ),
-                        "No, keep planning".to_string(),
-                    ]
-                };
+                let rows = vec![
+                    "Yes, approve this plan".to_string(),
+                    "No, keep planning".to_string(),
+                ];
                 Prompt::Select {
-                    // claude-code `ExitPlanMode` grammar: AllowOnce proceeds
-                    // with manual edit approval, AllowAlways auto-accepts
-                    // edits, Deny stays in plan mode.
                     dialog: DialogView::new("Ready to code?", body, rows),
                     fixed_height: None,
-                    second_approval_offered: !suppress_always_allow_rule,
-                    auto_mode_prompt,
+                    second_approval_offered: false,
+                    auto_mode_prompt: None,
                 }
             }
             PermissionRequest::BypassPermissionsMode => Prompt::TypedConfirm {
@@ -777,26 +760,6 @@ mod tests {
         (exchange, resp_rx)
     }
 
-    fn auto_plan_exchange(
-        plan: &str,
-    ) -> (PermissionExchange, oneshot::Receiver<PermissionResponse>) {
-        let (resp_tx, resp_rx) = oneshot::channel();
-        (
-            PermissionExchange {
-                request: PermissionRequest::ExitPlanMode {
-                    plan: plan.to_string(),
-                },
-                resp_tx,
-                worker: None,
-                suppress_always_allow_rule: false,
-                permission_persistence: None,
-                auto_mode_prompt: Some(permission::gate::AutoModePrompt::ExitPlanMode),
-                background_owned: false,
-            },
-            resp_rx,
-        )
-    }
-
     fn plan_exchange(plan: &str) -> (PermissionExchange, oneshot::Receiver<PermissionResponse>) {
         exchange_for(PermissionRequest::ExitPlanMode {
             plan: plan.to_string(),
@@ -1084,8 +1047,8 @@ mod tests {
         assert!(text.contains("Ready to code?"), "{text}");
         assert!(text.contains("1. Add tests"), "{text}");
         assert!(text.contains("2. Refactor"), "{text}");
-        assert!(text.contains("› Yes, manually approve edits"), "{text}");
-        assert!(text.contains("Yes, auto-accept edits"), "{text}");
+        assert!(text.contains("› Yes, approve this plan"), "{text}");
+        assert!(!text.contains("edits"), "{text}");
         assert!(text.contains("No, keep planning"), "{text}");
     }
 
@@ -1097,10 +1060,10 @@ mod tests {
             .join("\n");
         let (exchange, _resp_rx) = plan_exchange(&plan);
         let view = settled_view(exchange);
-        // 6 plan lines + elision line + 3 options + separator + 4 chrome = 15,
+        // 6 plan lines + elision line + 2 options + separator + 4 chrome = 14,
         // safely under the 20-row viewport clamp.
-        assert_eq!(view.desired_height(80), 15);
-        let text = buffer_text(&view, Rect::new(0, 0, 80, 15));
+        assert_eq!(view.desired_height(80), 14);
+        let text = buffer_text(&view, Rect::new(0, 0, 80, 14));
         assert!(text.contains("6. step"), "{text}");
         assert!(!text.contains("7. step"), "elided: {text}");
         assert!(text.contains("… (+4 more plan lines)"), "{text}");
@@ -1111,8 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_approval_allow_once_allow_always_and_deny_branches() {
-        // '1' → AllowOnce (manually approve edits).
+    fn plan_approval_allow_once_and_deny_branches() {
         let (exchange, resp_rx) = plan_exchange("plan");
         let mut view = settled_view(exchange);
         assert!(matches!(
@@ -1124,20 +1086,7 @@ mod tests {
             PermissionResponse::AllowOnce
         );
 
-        // '2' → AllowAlways (auto-accept edits).
-        let (exchange, resp_rx) = plan_exchange("plan");
-        let mut view = settled_view(exchange);
-        assert!(matches!(
-            view.handle_key(press(KeyCode::Char('2'))),
-            ViewOutcome::PermissionResponse(PermissionResponse::AllowAlways)
-        ));
-        assert_eq!(
-            resp_rx.blocking_recv().unwrap(),
-            PermissionResponse::AllowAlways
-        );
-
-        // Esc, 'n', and the third option all keep planning (Deny).
-        for deny_key in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('3')] {
+        for deny_key in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('2')] {
             let (exchange, resp_rx) = plan_exchange("plan");
             let mut view = settled_view(exchange);
             assert!(matches!(
@@ -1149,30 +1098,9 @@ mod tests {
     }
 
     #[test]
-    fn eligible_exit_plan_renders_exact_auto_row_and_selects_allow_auto() {
-        let (exchange, resp_rx) = auto_plan_exchange("plan");
-        let mut view = settled_view(exchange);
-        let text = buffer_text(&view, Rect::new(0, 0, 80, 15));
-        assert!(text.contains("Yes, and use auto mode"), "{text}");
-        assert!(!text.contains("Yes, auto-accept edits"), "{text}");
-        assert!(matches!(
-            view.handle_key(press(KeyCode::Char('2'))),
-            ViewOutcome::PermissionResponse(PermissionResponse::AllowAuto)
-        ));
-        assert_eq!(
-            resp_rx.blocking_recv().unwrap(),
-            PermissionResponse::AllowAuto
-        );
-    }
-
-    #[test]
     fn plan_approval_arrows_navigate_and_enter_confirms_highlight() {
         let (exchange, resp_rx) = plan_exchange("plan");
         let mut view = settled_view(exchange);
-        assert!(matches!(
-            view.handle_key(press(KeyCode::Down)),
-            ViewOutcome::Pending
-        ));
         assert!(matches!(
             view.handle_key(press(KeyCode::Down)),
             ViewOutcome::Pending

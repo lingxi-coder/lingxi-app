@@ -21,6 +21,15 @@ private struct PluginOperationError: LocalizedError {
 }
 
 extension DesktopSettingsRepository {
+    var pluginCatalog: PluginCatalog {
+        var catalog = PluginCatalog.parse(catalogs["plugin"])
+        if !DistributionFeatures.localApps {
+            catalog.available.removeAll { $0.name == "local-app-builder" }
+            catalog.installed.removeAll { $0.name == "local-app-builder" }
+        }
+        return catalog
+    }
+
     /// Asks for the plugin catalog and waits (up to 30 s) for it to arrive, changed or not.
     func reloadPluginCatalog() async {
         let before = catalogArrivals["plugin"]

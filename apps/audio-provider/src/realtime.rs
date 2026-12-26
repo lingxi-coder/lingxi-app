@@ -1,4 +1,5 @@
-//! Native realtime sessions share the current Harness Agent, tools and history.
+//! Agent conversations share Harness history. Standalone calls bind only the
+//! active session and provider, with no Agent history or tool execution.
 use super::{failure, AudioProviderHost, AudioRequest, SessionContext};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use bytes::Bytes;
@@ -19,31 +20,7 @@ use std::{
 use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
-// Emit only a fixed, public reason. A bare 429 or a transient rate limit
-// is not evidence that the selected account has run out of credits.
-const QUOTA_MESSAGE: &str = "Cloud audio quota exhausted";
-
-fn quota_error(code: Option<&str>, detail: &str) -> bool {
-    if let Some(code) = code.filter(|value| !value.is_empty()) {
-        return matches!(
-            code,
-            "insufficient_quota" | "quota_exhausted" | "billing_hard_limit_reached"
-        );
-    }
-    let normalized = detail.to_ascii_lowercase();
-    normalized.contains("insufficient_quota")
-        || normalized.contains("quota_exhausted")
-        || normalized.contains("exceeded your current quota")
-        || normalized.contains("cloud audio quota exhausted")
-        || normalized.contains("billing_hard_limit_reached")
-}
-
-fn isolated_quota(event: &RealtimeEvent) -> bool {
-    matches!(event, RealtimeEvent::ProviderError { code, message }
-        if quota_error(code.as_deref(), message))
-}
-
-const INPUT_CAPACITY: usize = 32;
+pub(crate) const INPUT_CAPACITY: usize = 32;
 const EVENT_CAPACITY: usize = 32;
 const MAX_PCM_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -85,7 +62,8 @@ impl Drop for RegistrationPart {
 /// caller. The media attachment consumes this without starting a second Agent.
 pub(crate) struct PreparedRealtimeProvider {
     pub(crate) request: AudioRequest,
-    pub(crate) prepared: RealtimeAgentContext,
+    pub(crate) session_id: String,
+    pub(crate) prepared: Option<RealtimeAgentContext>,
     pub(crate) control: RealtimeControl,
     pub(crate) events: RealtimeEvents,
     pub(crate) driver: RealtimeDriver,
@@ -100,6 +78,16 @@ pub(crate) struct PreparedRealtimeProvider {
     pub(crate) usage_context: Value,
     pub(crate) cancel: CancellationToken,
     pub(crate) _registration: Arc<Registration>,
+}
+
+// An independent call has no Agent continuation, even if its owner happens to
+// be a chat with a long history, images or outstanding tool results.
+struct IsolatedRun {
+    control: RealtimeControl,
+    events: RealtimeEvents,
+    inputs: mpsc::Receiver<RealtimeAgentInput>,
+    output: mpsc::Sender<RealtimeAgentOutput>,
+    cancel: CancellationToken,
 }
 
 /// Host execution boundary: platforms reserve their ordinary Agent turn owner.
@@ -171,7 +159,46 @@ pub struct NativeRealtimeSession {
 pub(crate) async fn prepare_provider_realtime(
     host: &AudioProviderHost,
     mut request: AudioRequest,
-    mut prepared: RealtimeAgentContext,
+    prepared: RealtimeAgentContext,
+    allow_standalone: bool,
+) -> Result<PreparedRealtimeProvider, Value> {
+    bind_session(&mut request, &prepared)?;
+    connect_provider_realtime(
+        host,
+        request,
+        prepared.session_id.clone(),
+        Some(prepared),
+        allow_standalone,
+    )
+    .await
+}
+
+fn standalone_request(request: &AudioRequest) -> bool {
+    request.kind == "realtime"
+        && request.interaction.as_deref() != Some("chat_voice")
+        && (request.cloud.binding == "explicit_profile"
+            || matches!(
+                request.interaction.as_deref(),
+                Some("isolated" | "interruptible")
+            ))
+}
+
+fn connection_failure(error: RealtimeError) -> Value {
+    // Neither the transport message nor the SDP is safe to publish.
+    match error {
+        RealtimeError::InvalidConfig { .. } | RealtimeError::InvalidInput { .. } => failure(
+            "realtime_configuration",
+            "native realtime configuration was rejected",
+        ),
+        _ => failure("realtime_connection", "native realtime connection failed"),
+    }
+}
+
+async fn connect_provider_realtime(
+    host: &AudioProviderHost,
+    mut request: AudioRequest,
+    session_id: String,
+    mut prepared: Option<RealtimeAgentContext>,
     allow_standalone: bool,
 ) -> Result<PreparedRealtimeProvider, Value> {
     if request.kind != "realtime" {
@@ -180,17 +207,13 @@ pub(crate) async fn prepare_provider_realtime(
             "native realtime requires realtime audio configuration",
         ));
     }
-    bind_session(&mut request, &prepared)?;
     let audio_profile_name = requested_audio_profile(&request)?;
     let mut selected = host.select_audio(&request).await?;
     let route = selected.route.clone();
     let snapshot = selected.client.snapshot();
-    prepared.audio_profile_name = audio_profile_name;
-    prepared.profile_name = Some(route.profile_name.clone());
-    prepared.account_scope = Some(route.account_scope.clone());
     if request.cloud.binding == "follow_session" {
         request.session = Some(SessionContext {
-            session_id: prepared.session_id.clone(),
+            session_id: session_id.clone(),
             profile_id: route.profile_name.clone(),
             account_scope: route.account_scope.clone(),
         });
@@ -227,13 +250,8 @@ pub(crate) async fn prepare_provider_realtime(
     }
     // The media-attachment route is always Agent-owned. Only native hosts can
     // create a standalone session; never reinterpret a failed Agent request.
-    let isolated = allow_standalone
-        && (request.cloud.binding == "explicit_profile"
-            || matches!(
-                request.interaction.as_deref(),
-                Some("isolated" | "interruptible")
-            )
-            || !supports_agent_audio(model_id));
+    let isolated =
+        allow_standalone && (standalone_request(&request) || !supports_agent_audio(model_id));
     if isolated {
         if caps.native_realtime_contract.is_none() {
             return Err(failure(
@@ -241,14 +259,19 @@ pub(crate) async fn prepare_provider_realtime(
                 "this profile has no standalone realtime adapter",
             ));
         }
-        prepared.history.clear();
-        prepared.instructions.clear();
-        prepared.tools.clear();
+        prepared = None;
     } else if !caps.agent_conversation || !supports_agent_audio(model_id) {
         return Err(failure(
             "unsupported",
             "selected profile lacks the native Agent realtime contract",
         ));
+    } else {
+        let agent = prepared
+            .as_mut()
+            .ok_or_else(|| failure("realtime_session", "missing Agent context"))?;
+        agent.audio_profile_name = audio_profile_name.clone();
+        agent.profile_name = Some(route.profile_name.clone());
+        agent.account_scope = Some(route.account_scope.clone());
     }
     if !isolated
         && request.interaction.as_deref() == Some("interruptible")
@@ -286,7 +309,10 @@ pub(crate) async fn prepare_provider_realtime(
             "native realtime does not support a speech rate override",
         ));
     }
-    let mut instructions = prepared.instructions.clone();
+    let mut instructions = prepared
+        .as_ref()
+        .map(|agent| agent.instructions.clone())
+        .unwrap_or_default();
     if let Some(locale) = request
         .language
         .as_deref()
@@ -309,8 +335,8 @@ pub(crate) async fn prepare_provider_realtime(
     }
     let credential = selected.credential.clone();
     let tools = prepared
-        .tools
         .iter()
+        .flat_map(|agent| &agent.tools)
         .map(|tool| tool_spec(tool))
         .collect::<Result<Vec<_>, _>>()?;
     let cancel = CancellationToken::new();
@@ -357,7 +383,13 @@ pub(crate) async fn prepare_provider_realtime(
                     &uuid::Uuid::new_v4().to_string(),
                     Box::new(peer),
                     transport.as_ref(),
-                    RealtimeLimits::default(),
+                    // A native tap can drain one entire input queue in a single
+                    // scheduler turn. The SDK default accepts only eight chunks.
+                    RealtimeLimits {
+                        outbound_capacity: INPUT_CAPACITY,
+                        event_capacity: 64,
+                        ..RealtimeLimits::default()
+                    },
                 )
                 .await;
             }
@@ -391,12 +423,17 @@ pub(crate) async fn prepare_provider_realtime(
             )
             .await
         } else {
+            let agent = prepared
+                .as_ref()
+                .ok_or_else(|| RealtimeError::InvalidConfig {
+                    message: "Agent context unavailable".into(),
+                })?;
             connect_audio_conversation(
                 &snapshot,
                 &route,
                 config,
                 tools,
-                prepared.history.clone(),
+                agent.history.clone(),
                 credential,
                 transport,
                 RealtimeLimits::default(),
@@ -408,7 +445,7 @@ pub(crate) async fn prepare_provider_realtime(
         _=cancel.cancelled()=>return Err(failure("cancelled","native realtime was cancelled")),
         result=tokio::time::timeout(Duration::from_millis(request.timeout_ms),connect)=>
             result.map_err(|_|failure("timeout","native realtime connection deadline exceeded"))?
-                .map_err(|_|failure("provider_error","native realtime connection failed"))?,
+                .map_err(connection_failure)?,
     };
     selected.account.succeeded().await;
     let input_format_json = format_json(&connected.input_format)?;
@@ -428,7 +465,7 @@ pub(crate) async fn prepare_provider_realtime(
     };
     let session_ready = json!({
         "type":"session_ready","isolated":isolated,
-        "requestedProfileId":prepared.audio_profile_name,
+        "requestedProfileId":audio_profile_name,
         "model":model_id,
         "continuousAudio":duplex && (requires_continuous_audio(&model_id) || caps.provider_id=="xai"),
         "profileId":route.profile_name,
@@ -452,6 +489,7 @@ pub(crate) async fn prepare_provider_realtime(
     let (input, inputs) = mpsc::channel(INPUT_CAPACITY);
     Ok(PreparedRealtimeProvider {
         request,
+        session_id,
         prepared,
         control: connected.control,
         events: connected.events,
@@ -490,7 +528,7 @@ fn requested_audio_profile(request: &AudioRequest) -> Result<String, Value> {
 
 /// An independent session never passes provider events through the Agent or writes its ledger.
 async fn run_isolated(
-    mut run: NativeRealtimeRun,
+    mut run: IsolatedRun,
     model: &str,
     duplex: bool,
 ) -> Result<orchestrator::RealtimeAgentEnd, orchestrator::OrchestratorError> {
@@ -692,19 +730,37 @@ impl NativeRealtimeSession {
             > + Send
             + 'static,
     {
-        let request = host.parse(request_json)?;
-        let prepared = orchestrator.prepare_realtime_agent().await.map_err(|_| {
-            failure(
-                "unavailable",
-                "current Agent session cannot prepare native realtime",
-            )
-        })?;
-        if request.interaction.as_deref() == Some("chat_voice") {
-            return chat_reply::start(host, request, prepared, runner).await;
-        }
-        let provider = prepare_provider_realtime(host, request, prepared, true).await?;
+        let mut request = host.parse(request_json)?;
+        // Decide before projecting history. An Agent preparation failure must
+        // never turn into a separate call. The bridge still owns admission,
+        // cancellation and the active session check before starting capture.
+        let provider = if standalone_request(&request) {
+            let (session_id, profile) = orchestrator
+                .current_audio_binding()
+                .await
+                .map_err(|_| failure("realtime_session", "current audio binding unavailable"))?;
+            bind_identity(
+                &mut request,
+                &session_id,
+                Some(&profile),
+                Some(lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE),
+            )?;
+            connect_provider_realtime(host, request, session_id, None, true).await?
+        } else {
+            let prepared = orchestrator.prepare_realtime_agent().await.map_err(|_| {
+                failure(
+                    "realtime_session",
+                    "current Agent session cannot prepare native realtime",
+                )
+            })?;
+            if request.interaction.as_deref() == Some("chat_voice") {
+                return chat_reply::start(host, request, prepared, runner).await;
+            }
+            prepare_provider_realtime(host, request, prepared, true).await?
+        };
         let PreparedRealtimeProvider {
             request,
+            session_id,
             prepared,
             control: provider_control,
             events: provider_events,
@@ -721,7 +777,6 @@ impl NativeRealtimeSession {
             cancel,
             _registration: registration,
         } = provider;
-        let session_id = prepared.session_id.clone();
         let operation_id = request.operation_id.clone();
         let (events_tx, events_rx) = mpsc::channel(EVENT_CAPACITY);
         let (json_tx, json_rx) = mpsc::channel(EVENT_CAPACITY);
@@ -752,39 +807,41 @@ impl NativeRealtimeSession {
         let control = provider_control.clone();
         let driver = tokio::spawn(driver.run());
         let task_cancel = agent_cancel.clone();
-        let isolated_model = session_ready["isolated"]
-            .as_bool()
-            .unwrap_or(false)
-            .then(|| {
-                session_ready["model"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            });
+        let model = session_ready["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let duplex = request.interaction.as_deref() == Some("interruptible");
         let agent = tokio::spawn(async move {
             let _completion = CompletionGuard(task_completion);
             let _registration = agent_registration;
-            let run = NativeRealtimeRun {
-                prepared,
-                control: provider_control,
-                events: provider_events,
-                inputs: input_rx,
-                output: events_tx.clone(),
-                limits: RealtimeAgentLimits {
-                    completion_boundary,
-                    ..Default::default()
-                },
-                image_input_supported,
-                cancel: task_cancel.clone(),
-            };
-            let result = if let Some(model) = isolated_model {
+            let result = if let Some(prepared) = prepared {
+                runner(NativeRealtimeRun {
+                    prepared,
+                    control: provider_control,
+                    events: provider_events,
+                    inputs: input_rx,
+                    output: events_tx,
+                    limits: RealtimeAgentLimits {
+                        completion_boundary,
+                        ..Default::default()
+                    },
+                    image_input_supported,
+                    cancel: task_cancel.clone(),
+                })
+                .await
+            } else {
+                let run = IsolatedRun {
+                    control: provider_control,
+                    events: provider_events,
+                    inputs: input_rx,
+                    output: events_tx,
+                    cancel: task_cancel.clone(),
+                };
                 // The owner guard captured by runner lives until this session ends.
                 let result = run_isolated(run, &model, duplex).await;
                 drop(runner);
                 result
-            } else {
-                runner(run).await
             };
             // Deliver the terminal reason in event order before the provider's
             // transport and device cleanup, which may itself take seconds.
@@ -809,16 +866,31 @@ impl NativeRealtimeSession {
                 .await;
             let driver = driver.await;
             match (result, driver) {
-                _ if quota => Err(QUOTA_MESSAGE),
+                (Err(orchestrator::OrchestratorError::Internal(message)), _)
+                    if message == continuous::INPUT_CONGESTED =>
+                {
+                    Err(("busy", continuous::INPUT_CONGESTED))
+                }
+                (
+                    _,
+                    Ok(Err(RealtimeError::Transport { .. } | RealtimeError::UnexpectedRemoteClose)),
+                ) if model == sdk::providers::openai::codex_voice::MODEL => {
+                    Err(("realtime_connection", "native realtime transport failed"))
+                }
                 (Err(error), _)
                     if error
                         .to_string()
                         .contains("Gemini completion cannot confirm interactionStatus IDLE") =>
                 {
-                    Err("native realtime provider did not confirm the Agent turn completed")
+                    Err((
+                        "provider_error",
+                        "native realtime provider did not confirm the Agent turn completed",
+                    ))
                 }
-                (Err(_), _) => Err("native Agent session failed"),
-                (_, Ok(Err(_))) | (_, Err(_)) => Err("native realtime transport failed"),
+                (Err(_), _) => Err(("provider_error", "native Agent session failed")),
+                (_, Ok(Err(_))) | (_, Err(_)) => {
+                    Err(("provider_error", "native realtime transport failed"))
+                }
                 (Ok(end), _) => Ok(format!("{end:?}")),
             }
         });
@@ -1065,7 +1137,7 @@ async fn send_realtime_json(
 /// cancellation: normal Agent completion also cancels the cleanup token.
 async fn forward_realtime_events(
     mut events: mpsc::Receiver<RealtimeAgentOutput>,
-    agent: tokio::task::JoinHandle<Result<String, &'static str>>,
+    agent: tokio::task::JoinHandle<Result<String, (&'static str, &'static str)>>,
     output: mpsc::Sender<String>,
     session_ready: Value,
     usage_context: Value,
@@ -1117,15 +1189,18 @@ async fn forward_realtime_events(
         _ = output.closed() => { agent_cancel.cancel(); return; },
         result = agent => result,
     };
-    if !quota_reported && !matches!(result, Ok(Ok(_))) {
-        let message = match &result {
-            Ok(Err(message)) => *message,
-            _ => "native realtime session ended with an error",
+    if !matches!(result, Ok(Ok(_))) {
+        let (kind, message) = match &result {
+            Ok(Err(error)) => *error,
+            _ => (
+                "provider_error",
+                "native realtime session ended with an error",
+            ),
         };
         if !send_realtime_json(
             &output,
             stamp(
-                json!({"type":"error","kind":"provider_error","message":message}),
+                json!({"type":"error","kind":kind,"message":message}),
                 &session_id,
                 &operation_id,
             ),
@@ -1290,7 +1365,7 @@ mod tests {
                 runner_cancel.cancel();
                 drop(events_tx);
                 if failed {
-                    Err("fixture failed")
+                    Err(("realtime_connection", "fixture failed"))
                 } else {
                     Ok("completed".into())
                 }
@@ -1347,6 +1422,7 @@ mod tests {
                         "closed"
                     ]
                 );
+                assert_eq!(delivered[2]["kind"], "realtime_connection");
                 assert_eq!(delivered[2]["message"], "fixture failed");
                 assert_eq!(delivered[3]["reason"], "failed");
             } else {
@@ -1728,14 +1804,11 @@ mod tests {
                 let (tx, inputs) = mpsc::channel(8);
                 let (output, mut rx) = mpsc::channel(16);
                 let cancel = CancellationToken::new();
-                let run = NativeRealtimeRun {
-                    prepared: prepared(),
+                let run = IsolatedRun {
                     control: connected.control,
                     events: connected.events,
                     inputs,
                     output,
-                    limits: Default::default(),
-                    image_input_supported: false,
                     cancel: cancel.clone(),
                 };
                 let task =
@@ -1815,6 +1888,59 @@ mod tests {
                     2
                 );
             }
+        }
+    }
+
+    #[test]
+    fn only_independent_calls_skip_agent_projection() {
+        let mut input = request("current-session", "openai-chatgpt");
+        for interaction in [None, Some("turn_based"), Some("chat_voice")] {
+            input.interaction = interaction.map(str::to_owned);
+            assert!(!standalone_request(&input));
+        }
+        for interaction in ["interruptible", "isolated"] {
+            input.interaction = Some(interaction.to_owned());
+            assert!(standalone_request(&input));
+        }
+        input.cloud.binding = "explicit_profile".into();
+        input.interaction = Some("turn_based".into());
+        assert!(standalone_request(&input));
+        input.interaction = Some("chat_voice".into());
+        assert!(!standalone_request(&input));
+    }
+
+    #[test]
+    fn independent_call_requires_the_current_authoritative_binding() {
+        let mut call = request("s", "openai-chatgpt");
+        call.interaction = Some("interruptible".into());
+        let unbound = Some(lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE);
+        assert!(bind_identity(&mut call, "other", Some("openai-chatgpt"), unbound).is_err());
+        assert!(bind_identity(&mut call, "s", Some("openai"), unbound).is_err());
+        call.session = None;
+        bind_identity(&mut call, "s", Some("openai-chatgpt"), unbound).unwrap();
+        assert_eq!(requested_audio_profile(&call).unwrap(), "openai-chatgpt");
+        assert_eq!(call.session.unwrap().session_id, "s");
+    }
+
+    #[test]
+    fn realtime_start_reports_the_phase_without_disclosing_transport_details() {
+        for (error, kind) in [
+            (
+                RealtimeError::Transport {
+                    message: "PRIVATE_OFFER".into(),
+                },
+                "realtime_connection",
+            ),
+            (
+                RealtimeError::InvalidConfig {
+                    message: "PRIVATE_VOICE".into(),
+                },
+                "realtime_configuration",
+            ),
+        ] {
+            let result = connection_failure(error);
+            assert_eq!(result["error"]["kind"], kind);
+            assert!(!result.to_string().contains("PRIVATE"));
         }
     }
 
@@ -1969,10 +2095,24 @@ fn bind_session(
     request: &mut AudioRequest,
     prepared: &orchestrator::RealtimeAgentContext,
 ) -> Result<(), Value> {
+    bind_identity(
+        request,
+        &prepared.session_id,
+        prepared.profile_name.as_deref(),
+        prepared.account_scope.as_deref(),
+    )
+}
+
+fn bind_identity(
+    request: &mut AudioRequest,
+    session_id: &str,
+    profile: Option<&str>,
+    account_scope: Option<&str>,
+) -> Result<(), Value> {
     if request
         .session
         .as_ref()
-        .is_some_and(|supplied| supplied.session_id != prepared.session_id)
+        .is_some_and(|supplied| supplied.session_id != session_id)
     {
         return Err(failure(
             "stale_session",
@@ -1982,9 +2122,7 @@ fn bind_session(
     if request.cloud.binding != "follow_session" {
         return Ok(());
     }
-    let profile = prepared
-        .profile_name
-        .as_ref()
+    let profile = profile
         .filter(|profile| !profile.trim().is_empty())
         .ok_or_else(|| {
             failure(
@@ -1992,7 +2130,7 @@ fn bind_session(
                 "native realtime requires the current session provider profile",
             )
         })?;
-    let prepared_scope = prepared.account_scope.as_ref().ok_or_else(|| {
+    let prepared_scope = account_scope.ok_or_else(|| {
         failure(
             "needs_configuration",
             "native realtime requires the current session account context",
@@ -2001,14 +2139,14 @@ fn bind_session(
     let intent = lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE;
     let scope = if let Some(supplied) = &request.session {
         if prepared_scope != intent {
-            if supplied.account_scope != *prepared_scope || supplied.profile_id != *profile {
+            if supplied.account_scope != prepared_scope || supplied.profile_id != profile {
                 return Err(failure(
                     "stale_session",
                     "native realtime account binding changed",
                 ));
             }
         } else if supplied.account_scope == intent {
-            if supplied.profile_id != *profile || supplied.account_scope != intent {
+            if supplied.profile_id != profile {
                 return Err(failure(
                     "stale_session",
                     "Agent audio profile changed before native realtime admission",
@@ -2025,7 +2163,7 @@ fn bind_session(
                 ));
             }
         } else if !supplied.account_scope.starts_with("explicit-service.")
-            || supplied.profile_id != *profile
+            || supplied.profile_id != profile
         {
             return Err(failure(
                 "stale_session",
@@ -2034,13 +2172,13 @@ fn bind_session(
         }
         supplied.account_scope.clone()
     } else {
-        prepared_scope.clone()
+        prepared_scope.to_owned()
     };
     // The original Host binding chooses the eligible pool. A concrete supplied
     // resource scope is retained and checked by the shared resolver before I/O.
     request.session = Some(SessionContext {
-        session_id: prepared.session_id.clone(),
-        profile_id: profile.clone(),
+        session_id: session_id.to_owned(),
+        profile_id: profile.to_owned(),
         account_scope: scope,
     });
     Ok(())

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
-export const SETTINGS_QUIT = 'LINGXI_SETTINGS_QUIT:';
+export const SETTINGS_QUIT = 'ELECTRON_FIXTURE_QUIT:';
 
 // The driver owns shutdown. Let it finish cleanup after the last window closes,
 // flush the result, then mark the actual quit event before Electron stops JS.
@@ -70,7 +70,7 @@ export async function runSettingsScreenProcess(executable, args, {
       child.once('error', reject);
       child.once('close', (code, signal) => resolve({ code, signal }));
     });
-    const label = `Electron SettingsScreen "${scenario}" fixture`;
+    const label = `Electron "${scenario}" fixture`;
     if (timedOut) throw new Error(`${label} timed out\n${output}\n${errors}`);
     if (quitCode !== '0' || !output || (code !== 0 && !(forced && signal === 'SIGKILL'))) {
       throw new Error(`${label} exited ${code ?? signal} (quit status: ${quitCode ?? 'missing'})\n${errors}`);

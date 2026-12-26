@@ -216,6 +216,10 @@ pub async fn dispatch_background(
     argv: &Argv,
     resolved_permission_mode: permission::PermissionMode,
 ) -> i32 {
+    if !resolved_permission_mode.is_external() {
+        eprintln!("lingxi-cli: invalid background permission choice");
+        return exit_codes::RUNTIME_ERROR;
+    }
     let preflight_argv = argv_with_resolved_permission_mode(argv, resolved_permission_mode);
     let config_home = crate::run::lingxi_home_dir();
     let runtime_dir = crate::run::daemon_runtime_dir();
@@ -492,7 +496,10 @@ fn dispatch_background_inner<LP: LockProbe, S: DaemonSpawner>(
         .display()
         .to_string();
     let mut options = BackgroundLaunchOptions::from_argv(argv);
-    options.freeze_permission_mode(resolved_permission_mode);
+    if let Err(error) = options.freeze_permission_mode(resolved_permission_mode) {
+        eprintln!("lingxi-cli: {error}");
+        return exit_codes::RUNTIME_ERROR;
+    }
     let (options, worktree_path) = match normalize_launch_options(options, &cwd) {
         Ok(context) => context,
         Err(e) => {
@@ -836,7 +843,7 @@ fn dispatch_resumed_session_inner<LP: LockProbe, S: DaemonSpawner>(
         options.system_prompt = Some(system_prompt.clone());
     }
     if let Some(mode) = context.resolved_permission_mode {
-        options.freeze_permission_mode(mode);
+        options.freeze_permission_mode(mode)?;
     }
     let (mut options, normalized_worktree_path) = normalize_launch_options(options, &effective_cwd)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
@@ -1473,7 +1480,7 @@ mod tests {
                 &home,
                 &home,
                 true,
-                permission::PermissionMode::Plan,
+                permission::PermissionMode::AcceptEdits,
                 &lockp,
                 &mut spawner,
             ),
@@ -1483,10 +1490,15 @@ mod tests {
             .0
             .clone();
         let spec = crate::background_launch::read_launch_spec(&home, &short).unwrap();
-        assert_eq!(spec.options.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(
+            spec.options.permission_mode,
+            Some(crate::background_launch::BackgroundPermission::Chat(
+                "acceptEdits".into()
+            ))
+        );
         assert!(!spec.options.dangerously_skip_permissions);
         let hidden_argv = spec.tui_argv();
-        assert_eq!(hidden_argv.permission_mode.as_deref(), Some("plan"));
+        assert_eq!(hidden_argv.permission_mode.as_deref(), Some("acceptEdits"));
         assert!(!hidden_argv.dangerously_skip_permissions);
     }
 

@@ -320,7 +320,10 @@ struct RootView: View {
         let rememberedScope = preferences.lastScope(mode: currentMode) ?? .global
         let initialScope: ConversationScope
         if let projectID = rememberedScope.projectID,
-           !projects.projects.contains(where: { $0.id == projectID && $0.record.visibleModes.contains(currentMode) }) {
+           !projects.projects.contains(where: {
+               $0.id == projectID && $0.record.visibleModes.contains(currentMode)
+                   && (DistributionFeatures.localApps || MobileUserStorage.localAppSourceDirectories(for: $0).isEmpty)
+           }) {
             initialScope = .global
         } else {
             initialScope = rememberedScope
@@ -688,10 +691,11 @@ struct RootView: View {
                 }
             }
         }
+        let emptyFixtureDraft = ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1"
         let initialRetention = sessionHost.retainInitial(
             source: conversation, scope: initialScope, mode: initialMode,
             sessionID: storedSessionID, workspace: initialCwd,
-            draft: preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
+            draft: emptyFixtureDraft ? "" : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
         ) {
             // The catalog may become unreadable after the first restore check.
             // Keep the saved draft and files intact; the fresh source's first
@@ -713,7 +717,7 @@ struct RootView: View {
             }
             #endif
             return (conversation, fallbackCwd,
-                    preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: ""))
+                    emptyFixtureDraft ? "" : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: ""))
         }
         if let error = initialRetention.rejection, projects.errorMessage == nil {
             projects.errorMessage = String(localized: "project_switch_failed_message \(error.localizedDescription)")
@@ -797,10 +801,7 @@ struct RootView: View {
         _confirmedSession = State(initialValue: storedSessionID)
         _draftOwnerSessionID = State(initialValue: storedSessionID)
         _pendingSessionRestoreID = State(initialValue: storedSessionID.isEmpty ? nil : storedSessionID)
-        let initialDraft = ProcessInfo.processInfo.environment["LINGXI_UI_TESTING"] == "1"
-            ? ""
-            : preferences.draft(scope: initialScope, mode: initialMode, ownerSessionID: storedSessionID)
-        _draft = State(initialValue: initialDraft)
+        _draft = State(initialValue: initialEntry.draft)
         _voiceInteraction = State(initialValue: initialEntry.voice)
         appSandboxRoot = root
         _scopedPreferences = State(initialValue: preferences)
@@ -835,6 +836,11 @@ struct RootView: View {
             } settings: {
                 settingsTab
             }
+
+            // Prevent the underlying navigation controls from competing
+            // with onboarding for touch and accessibility focus.
+            .allowsHitTesting(app.setupDone)
+            .accessibilityHidden(!app.setupDone)
 
             // Onboarding owns the whole window, tab bar included, so it sits above the shell.
             if !app.setupDone {
@@ -1372,6 +1378,7 @@ struct RootView: View {
                     guard generation == sourceGeneration else { return }
                     #if canImport(harness_runtimeFFI)
                     if let engine = current as? EngineConversationSource, engine.needsAuthoringMountAuthorization {
+                        try DistributionFeatures.requireLocalApps()
                         guard let entry = sessionHost.entry(for: current),
                               let projectID = entry.scope.projectID,
                               let project = projectStore.projects.first(where: { $0.record.id == projectID }) else {
@@ -1597,7 +1604,7 @@ struct RootView: View {
 
             .fullScreenCover(
                 item: Binding(
-                    get: { navigation.runningAppID.map(RunningApp.init) },
+                    get: { DistributionFeatures.localApps ? navigation.runningAppID.map(RunningApp.init) : nil },
                     set: { navigation.runningAppID = $0?.id }
                 )
             ) { running in
@@ -1708,6 +1715,7 @@ struct RootView: View {
             appLibrary: LocalApps.library,
             appInfo: LocalApps.info,
             openApps: { navigation.openApps() },
+            resumeBot: { navigation.openMarketBot($0.listingID, versionID: $0.versionID, intentID: $0.intentID) },
             openApp: { navigation.runApp($0) }
         )
         .id(sourceGeneration)
@@ -1816,6 +1824,7 @@ struct RootView: View {
                 }
             }
             .environment(\.openLocalApp, { id in
+                guard DistributionFeatures.localApps else { return }
                 navigation.runApp(id)
                 Task { await LocalApps.library.refresh() }
             })
@@ -2298,24 +2307,30 @@ struct RootView: View {
         case .cronNew(let prompt):
             cronPage(initial: .task(scopeID: activeScope.projectID ?? globalCronScopeID, taskID: nil), prompt: prompt)
         case .apps:
-            AppsPage(library: LocalApps.library, market: LocalApps.market, projectStore: projectStore,
-                onOpenApp: { navigation.runApp($0) }, onShowDetails: { navigation.openLocalApp($0) },
-                currentMode: { activeMode },
-                captureImportPresentation: { captureLocalAppActionPresentation(route: .apps) },
-                onCreate: { name, prompt in try await queueLocalAppCreation(name: name, prompt: prompt) },
-                onRecoverCreation: { resumeLocalAppCreation($0) },
-                onResumeBotHandoff: { navigation.openMarketBot($0.listingID, versionID: $0.versionID, intentID: $0.intentID) })
+            if DistributionFeatures.localApps {
+                AppsPage(library: LocalApps.library, market: LocalApps.market, projectStore: projectStore,
+                    onOpenApp: { navigation.runApp($0) }, onShowDetails: { navigation.openLocalApp($0) },
+                    currentMode: { activeMode },
+                    captureImportPresentation: { captureLocalAppActionPresentation(route: .apps) },
+                    onCreate: { name, prompt in try await queueLocalAppCreation(name: name, prompt: prompt) },
+                    onRecoverCreation: { resumeLocalAppCreation($0) },
+                    onResumeBotHandoff: { navigation.openMarketBot($0.listingID, versionID: $0.versionID, intentID: $0.intentID) })
+            }
         case .localApp(let appID):
-            LocalAppDetailPage(library: LocalApps.library, market: LocalApps.market, appId: appID,
-                onOpenApp: { navigation.runApp($0) }, onDevelop: continueLocalAppDevelopment,
-                onRestore: queueLocalAppRestore, onRemix: queueInstalledLocalAppRemix, currentMode: { activeMode },
-                captureActionPresentation: { captureLocalAppActionPresentation(route: .localApp(id: appID)) })
+            if DistributionFeatures.localApps {
+                LocalAppDetailPage(library: LocalApps.library, market: LocalApps.market, appId: appID,
+                    onOpenApp: { navigation.runApp($0) }, onDevelop: continueLocalAppDevelopment,
+                    onRestore: queueLocalAppRestore, onRemix: queueInstalledLocalAppRemix, currentMode: { activeMode },
+                    captureActionPresentation: { captureLocalAppActionPresentation(route: .localApp(id: appID)) })
+            }
         case .marketBot(let botID, let versionID, let intentID):
             BotMarketHandoffPage(listingID: botID, versionID: versionID, intentID: intentID, marketURL: LocalApps.market.browseURL, botAPIURL: LocalApps.market.botAPIURL)
         case .marketApp(let appID):
-            MarketInstallPage(library: LocalApps.library, market: LocalApps.market, appId: appID,
-                onOpenApp: { navigation.openLocalApp($0) }, currentMode: { activeMode },
-                onRemix: queueLocalAppMarketRemix)
+            if DistributionFeatures.localApps {
+                MarketInstallPage(library: LocalApps.library, market: LocalApps.market, appId: appID,
+                    onOpenApp: { navigation.openLocalApp($0) }, currentMode: { activeMode },
+                    onRemix: queueLocalAppMarketRemix)
+            }
         case .projects:
             ProjectsPage(
                 projectStore: projectStore,
@@ -2674,6 +2689,7 @@ struct RootView: View {
         guard !sources.isEmpty else {
             return (try MobileUserStorage.projectMountGrantPaths(for: project), nil, nil)
         }
+        try DistributionFeatures.requireLocalApps()
         guard sources.count == 1, let appSource = sources.first, mode == .code else {
             throw LocalAppServiceFailure("INVALID_AUTHORING", "The app authoring project has an ambiguous source or mode.")
         }
@@ -4147,6 +4163,7 @@ struct RootView: View {
             navigation.tabs.friendsRequest = link
             navigation.selectedTab = .friends
         case "apps":
+            guard DistributionFeatures.localApps else { return missingLinkedResource("destination") }
             let requestID = externalAsyncRouteID
             Task { @MainActor in
                 await LocalApps.initializeOnce()
@@ -4171,7 +4188,7 @@ struct RootView: View {
             }
         case "market":
             if id == "bot", parts.count == 3 { navigation.openMarketBot(parts[2], versionID: target.params["versionId"], intentID: target.params["intentId"]) }
-            else { navigation.openMarketApp(id) }
+            else if DistributionFeatures.localApps { navigation.openMarketApp(id) }
         case "import":
             guard target.payloadJSON != nil else { externalLinkError = String(localized: "deep_link_import_no_configuration"); return true }
             externalImport = target

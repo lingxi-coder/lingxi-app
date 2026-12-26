@@ -149,15 +149,17 @@ object LinuxRuntimeBridge {
 
     /** Advisory UI check; FFI repeats the check under its maintenance lease. */
     private suspend fun requireMaintenanceIdle(context: Context, runtime: AndroidMobileLinuxRuntimeHandle) {
-        val apps = com.lingxi.code.apps.UnifiedLocalApps.get(context)
-        val records = apps.request("list") as org.json.JSONArray
         val blockers = mutableListOf<String>()
-        for (index in 0 until records.length()) {
-            val record = records.getJSONObject(index)
-            val appId = record.getString("appId")
-            for (run in apps.runs(appId)) {
-                if (run.phase in setOf("preparing", "starting", "running", "stopping") && apps.release(appId, run.revision).executesCode) {
-                    blockers.add("${record.getString("name")} · appId=$appId · runId=${run.runId} · ${run.phase}")
+        if (com.lingxi.code.distribution.localApps) {
+            val apps = com.lingxi.code.apps.UnifiedLocalApps.get(context)
+            val records = apps.request("list") as org.json.JSONArray
+            for (index in 0 until records.length()) {
+                val record = records.getJSONObject(index)
+                val appId = record.getString("appId")
+                for (run in apps.runs(appId)) {
+                    if (run.phase in setOf("preparing", "starting", "running", "stopping") && apps.release(appId, run.revision).executesCode) {
+                        blockers.add("${record.getString("name")} · appId=$appId · runId=${run.runId} · ${run.phase}")
+                    }
                 }
             }
         }

@@ -1,4 +1,5 @@
 import { chatAudioModel } from '../shared/realtimeAudio.js';
+import { SessionInterruptedError } from '../shared/sessionIpc.js';
 import { DecisionToolBridge } from './decisionToolBridge.js';
 import { DataToolBridge } from './dataToolBridge.js';
 import { providerAccountRenewFailureCode } from './provider-accounts.js';
@@ -18,6 +19,7 @@ import {
   BridgeClient,
   BridgeEventValidationError,
   SessionMetadataUnconfirmedError,
+  TurnFileUnconfirmedError,
   SessionEventCorrelator,
   buildNativeUiControlCommand,
   parseUiFrameEvent,
@@ -81,6 +83,7 @@ import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import {
+  bridgeLaunchPrefix,
   discoverSessionBridge,
   ignorableLockfileError,
   lockfiles,
@@ -131,7 +134,7 @@ import type {
 import {
   configuredCredentialProviderIds,
 } from './credential-broker.js';
-import type { TurnFileRequest } from '../shared/git.js';
+import type { TurnFileRequest, TurnFileStatesRequest } from '../shared/git.js';
 import { GitActivityTracker } from './git-activity.js';
 import { scheduledRunIdentity } from './scheduled-run-identity.js';
 import { NativeMediaDevices } from './media/nativeMediaDevices.js';
@@ -146,6 +149,7 @@ import {
   sanitizeDiagnostic,
 } from './host-utils.js';
 import { isSessionId } from './sessionIdentity.js';
+import { observeMetadataDrain } from './sessionMetadataDrain.js';
 import { parseVisualizationReference, type VisualizationReference } from '../shared/visualization.js';
 import {
   assertCommandAllowedDuringTurn,
@@ -430,7 +434,6 @@ export class SessionRuntime {
   } | undefined;
 
   private applyPermissionMode(mode: PermissionModeId, persist: boolean): Promise<void> {
-    if (mode === 'plan') return this.applyPlanMode(true); // Legacy saved preference.
     if (this.pendingPermissionSwitch) return Promise.reject(new Error('A permission mode change is already in progress.'));
     const client = this.requireClient();
     return new Promise<void>((resolve, reject) => {
@@ -692,10 +695,9 @@ export class SessionRuntime {
   }
   startRealtimeAudio(requestJson: string, disconnected?: () => void): void {
     const client = this.requireClient();
-    if (this.changingSessionAccount || this.pendingModelSwitch) throw new Error('Realtime audio context changed');
-    if (this.activeRealtime) throw new Error('A realtime call is active.');
-    const active = { client, generation: this.generation, release: this.retainAudioOperation(), disconnected };
-    this.activeRealtime = active;
+    if (this.releaseRealtime) throw new Error('A realtime call is active.');
+    this.assertTurnStartAllowed();
+    this.releaseRealtime = this.retainAudioOperation();
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
     catch (error) { if (this.activeRealtime === active) this.finishRealtime(); throw error; }
   }
@@ -1064,7 +1066,8 @@ export class SessionRuntime {
   private draftModeRestorationRequired: boolean;
   private freshOwnedReplay?: { client: BridgeClient; generation: number };
   constructor(private readonly opts: BridgeManagerOptions, sessionMode?: RuntimeSessionMode,
-    private readonly durableDraftTitle?: string, private readonly freshOwnedSession = false) {
+    private readonly durableDraftTitle?: string, private readonly freshOwnedSession = false,
+    private readonly metadataShutdown?: AbortSignal) {
     this.sessionMode = sessionMode ?? opts.expectedSessionMode;
     this.draftSessionMode = sessionMode;
     this.draftModeRestorationRequired = sessionMode !== undefined;
@@ -1397,6 +1400,7 @@ export class SessionRuntime {
       if (this.reconcileBot && this.needsBotReconciliation)
         throw new Error('interrupted: Bot settings changed during scheduled preparation.');
       return await new Promise<string>((resolve, reject) => {
+        this.assertTurnStartAllowed();
         this.pendingScheduledTurns.set(runId, { resolve, reject });
         this.activeTurn = true;
         this.activeTurnGeneration = this.generation;
@@ -1549,6 +1553,10 @@ export class SessionRuntime {
   get hasActiveAudio(): boolean { return this.audioOperations > 0; }
   get hasActiveMetadata(): boolean { return this.metadataOperations > 0; }
 
+  waitForMetadataIdle(): Promise<boolean> {
+    return this.hasActiveMetadata ? observeMetadataDrain(this.metadataDrainWaiters) : Promise.resolve(true);
+  }
+
   private get hasNonTurnWork(): boolean {
     return this.liveSideChats.size > 0 || this.hasWorkBeyondSideChats;
   }
@@ -1568,8 +1576,32 @@ export class SessionRuntime {
     return pending?.generation === this.generation && pending.client === this.client && !this.disposed ? pending : null;
   }
 
+  get hasWorkspaceActivity(): boolean {
+    if (this.turnActive || this.hasWorkBeyondSideChats || this.runningSides.size > 0
+      || this.compactingSides.size > 0 || this.pendingSideWork.size > 0) return true;
+    // A submitted prompt can start in the engine without another Desktop
+    // admission between its predecessor's end and the next turn_started.
+    for (const prompt of this.unconsumedReplayPrompts.values()) {
+      if (prompt.composer) return true;
+    }
+    return false;
+  }
+
+  private assertTurnStartAllowed(): void {
+    this.opts.assertTurnStartAllowed?.(this.engineWorkspacePath || this.projectPath);
+  }
+
+  turnFileStates(entries: TurnFileStatesRequest['entries']) {
+    return this.requireClient().turnFileStates(this.sessionId, entries);
+  }
+
   turnFiles({ snapshot, ids, action }: TurnFileRequest) {
-    return this.requireClient().turnFiles(this.sessionId, snapshot, ids, action);
+    const client = this.requireClient();
+    if (action === 'state') return client.turnFiles(this.sessionId, snapshot, ids, action);
+    return this.withWriterLease(client, this.generation, 'file restore', () =>
+      client.turnFiles(this.sessionId, snapshot, ids, action, () => {
+        this.diagnostics.add('warn', 'bridge', 'File restore exceeded 30 seconds. Checking the original receipt.');
+      }));
   }
 
   private readonly gitActivity = new GitActivityTracker();
@@ -2072,6 +2104,7 @@ export class SessionRuntime {
       reloadSkills: /^\/reload-skills(?:\s|$)/i.test(command.raw.trim()),
       client, generation: this.generation, fusion: /^\/fusion(?:\s|$)/i.test(command.raw.trim()),
     };
+    this.assertTurnStartAllowed();
     this.pendingSlashCommands.set(turnId, pending);
     this.notifyActivityChanged();
     try {
@@ -3101,7 +3134,7 @@ export class SessionRuntime {
     const root = this.opts.bridgeRoot ?? join(tmpdir(), 'lingxi-electron-bridge');
     await mkdir(root, { recursive: true, mode: 0o700 });
     await chmod(root, 0o700);
-    const directory = await mkdtemp(join(root, 'launch-'));
+    const directory = await mkdtemp(join(root, bridgeLaunchPrefix));
     await chmod(directory, 0o700);
     this.launchDir = directory;
     return directory;
@@ -3180,6 +3213,8 @@ export class SessionRuntime {
     }
     // These paths belong to Desktop main, never a workspace or a remembered
     // environment snapshot. Absence must also clear inherited integration flags.
+    delete environment.LINGXI_PERSONAL_DATASET_CREATE;
+    if (launch.botSkillProfile && this.opts.dataHost) environment.LINGXI_PERSONAL_DATASET_CREATE = '1';
     delete environment.LINGXI_BOT_LAUNCH_BASE;
     if (launch.botLaunchBase) environment.LINGXI_BOT_LAUNCH_BASE = launch.botLaunchBase;
     delete environment.LINGXI_DESKTOP_COMPUTER_POLICY;
@@ -3358,7 +3393,7 @@ export class SessionRuntime {
       this.dataToolBridge = this.opts.dataHost ? new DataToolBridge(this.opts.dataHost, command => {
         if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Data connection ended');
         client.sendCommand(command);
-      }) : undefined;
+      }, this) : undefined;
       this.nativeMediaClient = client;
     }
     // Restored usage is explicitly marked by the engine and may be separated
@@ -4293,12 +4328,13 @@ export class SessionRuntime {
   }
 
   /** Keep the prompt withdrawable through session startup, compact and credential loading. */
-  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown): Promise<void | 'withdrawn'> {
+  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown,
+    flow?: { sender: WebContents; leaseId: string }): Promise<void | 'withdrawn'> {
     if (typeof turnId !== 'number' || !Number.isSafeInteger(turnId) || turnId <= 0) {
       await ready;
       return this.sendPrompt(text, images, turnId, context);
     }
-    const queuePriority = this.opts.getPendingMessagePriority?.();
+    const queuePriority = this.opts.getPendingMessagePriority?.(this.sessionId, flow);
     const pending = { withdrawn: false };
     const release = () => {
       if (this.preparingComposerPrompts.get(turnId) === pending) this.preparingComposerPrompts.delete(turnId);
@@ -4429,6 +4465,7 @@ export class SessionRuntime {
     // bridge send, excluding only this prompt's own hydration lease.
     if (this.accountDeliveryPending) this.refreshAccountSkills();
     admission?.authorize?.();
+    this.assertTurnStartAllowed();
     // Exclude only this admission's hydration token, never concurrent work
     // opened while awaiting the capabilities reply or provider credentials.
     if (admission?.requireIdleFor === 'desktop' && this.hasNonTurnWork) throw new Error('Desktop session busy');
@@ -4651,44 +4688,52 @@ export class SessionRuntime {
         if (this.client !== client || this.generation !== generation || this.disposed || this.sessionMode !== mode) {
           throw new Error('The metadata runtime owner changed.');
         }
-        if (this.metadataAdmissionBlocked || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
-          throw new Error('The metadata runtime is changing.');
-        }
-        const child = this.child;
-        const pid = child?.pid ?? this.adoptedPid;
-        if (!pid) throw new Error('The metadata writer process is unavailable.');
-        this.metadataOperations++;
-        this.notifyActivityChanged();
-        try {
-          try { await owner.apply(action, title); }
-          catch (error) {
-            if (!(error instanceof SessionMetadataUnconfirmedError)) throw error;
-            // A closed socket does not mean its admitted writer stopped. The
-            // server admits a new hello only after those writes have joined.
-            await this.waitForMetadataDrain(pid, child, generation, client);
-            throw new Error('The metadata result is unknown after the connection changed.', { cause: error });
-          }
-          if (this.client !== client || this.generation !== generation || this.disposed) {
-            throw new Error('The metadata result is unconfirmed after the runtime changed.');
-          }
-        } finally {
-          this.metadataOperations--;
-          if (!this.hasActiveMetadata) {
-            for (const resolve of this.metadataDrainWaiters) resolve();
-            this.metadataDrainWaiters.clear();
-          }
-          this.notifyActivityChanged();
-        }
+        return this.withWriterLease(client, generation, 'metadata', () => owner.apply(action, title));
       },
       release: () => owner.release(),
     };
   }
 
-  /** Retain this sidecar until its old metadata writes have a drain proof. */
+  /** The server joins both metadata and restore writers before admitting a new hello. */
+  private async withWriterLease<T>(client: BridgeClient, generation: number, operation: 'metadata' | 'file restore',
+    run: () => Promise<T>): Promise<T> {
+    if (this.disposing || this.metadataShutdown?.aborted || this.metadataAdmissionBlocked
+      || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
+      throw new Error(`The ${operation} runtime is changing.`);
+    }
+    const child = this.child;
+    const pid = child?.pid ?? this.adoptedPid;
+    if (!pid) throw new Error(`The ${operation} writer process is unavailable.`);
+    this.metadataOperations++;
+    this.notifyActivityChanged();
+    try {
+      const result = await run();
+      if (this.client !== client || this.generation !== generation || this.disposed) {
+        throw new Error(`The ${operation} result is unconfirmed after the runtime changed.`);
+      }
+      return result;
+    } catch (error) {
+      if (!(error instanceof SessionMetadataUnconfirmedError || error instanceof TurnFileUnconfirmedError)) throw error;
+      await this.waitForMetadataDrain(pid, child, generation, client);
+      throw new Error(`The ${operation} result is unknown after the connection changed.`, { cause: error });
+    } finally {
+      this.metadataOperations--;
+      if (!this.hasActiveMetadata) {
+        for (const resolve of this.metadataDrainWaiters) resolve();
+        this.metadataDrainWaiters.clear();
+      }
+      this.notifyActivityChanged();
+    }
+  }
+
+  /** Retain this sidecar until its old writes have a drain proof. */
   private async waitForMetadataDrain(pid: number, child: ChildProcess | null, generation: number, client: BridgeClient): Promise<void> {
     const alive = () => (child === null || (child.exitCode === null && child.signalCode === null)) && this.processIsAlive(pid);
-    const recovered = () => this.client !== client && this.generation !== generation
+    const recovered = () => (this.child?.pid ?? this.adoptedPid) === pid && this.client !== client && this.generation !== generation
       && this.state.status === 'connected' && this.liveConnectionRecovered;
+    // Recovery outlives a cancelled quit. Back off on a persistently broken
+    // endpoint, but do not release the lease on a retry count or a timeout.
+    let delay = 250;
     while (!this.disposed && alive()) {
       const currentPid = this.child?.pid ?? this.adoptedPid;
       if (currentPid === pid) {
@@ -4699,7 +4744,8 @@ export class SessionRuntime {
           if (recovered()) return;
         }
       }
-      if (!this.disposed && alive()) await new Promise<void>(resolve => setTimeout(resolve, 250));
+      if (!this.disposed && alive()) await new Promise<void>(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 2_000);
     }
   }
 
@@ -4919,6 +4965,7 @@ export class SessionRuntime {
       if (validated.type === 'side_chat_submit') {
         const child = JSON.parse(validated.command_json);
         if (child.type === 'send_prompt' || child.type === 'run_slash_command') {
+          this.assertTurnStartAllowed();
           this.pendingSideWork.set(validated.request_id, { side: validated.side_id, turn: child.turn_id });
         }
       }
@@ -5028,6 +5075,8 @@ export class SessionRuntime {
     checkSkills();
     authorize?.();
     const client = this.requireClient();
+    if (['force_compact', 'task_message', 'send_prompt', 'send_audio_prompt', 'start_realtime_audio'].includes(validated.type))
+      this.assertTurnStartAllowed();
     if (validated.type === 'force_compact') {
       if (this.pendingCompaction) return;
       this.setCompactionActive(true);
@@ -5650,8 +5699,9 @@ export class SessionRuntime {
 
   private clearPendingConnectionOperations(): void {
     for (const fail of [...this.pendingHandoffFailures]) fail(new Error('Handoff connection interrupted.'));
-    for (const queued of this.queuedModUiRequests.splice(0)) queued.reject(new Error('Mod UI request interrupted.'));
-    this.pendingModUiRequests.rejectSession(this.sessionId, new Error('Mod UI request interrupted.'));
+    const interrupted = new SessionInterruptedError('Mod UI request interrupted.');
+    for (const queued of this.queuedModUiRequests.splice(0)) queued.reject(interrupted);
+    this.pendingModUiRequests.rejectSession(this.sessionId, interrupted);
     for (const pending of this.pendingCron.values()) { clearTimeout(pending.timer); pending.reject(new Error('Scheduled task connection interrupted.')); }
     this.pendingCron.clear();
     for (const pending of this.pendingScheduledTurns.values()) pending.reject(new Error('Scheduled execution interrupted.'));
@@ -5837,15 +5887,18 @@ export class SessionRuntime {
   dispose(options?: { replacing?: boolean }): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
-    clearTimeout(this.accountRetry);
-    this.finishRealtime(true);
-    this.clearSavedSides();
-    this.desiredRunning = false;
-    this.cancelAutomaticRecovery();
-    this.metadataAdmissionBlocked = true;
     const operation = (async () => {
-      if (this.hasActiveMetadata) await new Promise<void>(resolve => this.metadataDrainWaiters.add(resolve));
+      if (this.hasActiveMetadata && !await this.waitForMetadataIdle()) {
+        this.disposing = false;
+        this.disposePromise = undefined;
+        throw new Error('The session metadata writer is still active. Try closing again later.');
+      }
       if (this.disposed) return;
+      clearTimeout(this.accountRetry);
+      this.finishRealtime();
+      this.clearSavedSides();
+      this.desiredRunning = false;
+      this.cancelAutomaticRecovery();
       this.disposed = true;
       await this.restartChain.catch(() => undefined);
       if (this.opts.envelopeEvents) {

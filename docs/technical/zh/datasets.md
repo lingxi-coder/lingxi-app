@@ -1,87 +1,95 @@
-# 数据集
+# 会话中的云端数据表
 
-创建数据集，以固定版本、最新数据或共同编辑的方式分享到会话，连接数据源，并把数据绑定到应用、页面、Bot 和任务。
+用共享 Bot 记一笔账，在团队频道审批建表，或在 Visualize 卡片中编辑记录。每张表的权限都与所在会话关联。
 
 <a id="personal-data"></a>
 
-## 创建数据集并添加记录
+## 在 Bot 私聊里建个人表
 
-1. 在桌面端从「应用」侧栏打开「数据集」，或点 Chat 顶栏的「数据集」。你的数据集列在「LingXi Cloud」下。选择「新建数据集」并填写名称。
-2. 选择「字段」创建：最多添加 64 个字段，每个字段有名称、类型和「必填」。也可以选择「CSV 文件」：第一行是字段名，类型会根据各行推断，创建前可以修改；点「创建数据集」后一次最多导入 5,000 行。导入中断时重试即可继续。
-3. 使用最近回复中的 Schema：当 Chat 中最近一条助手回复含有一个 JSON Schema 代码块时，从 Chat 顶栏打开「数据集」，「新建数据集」会提供这个选项并自动填好字段。不是简单文本、数字、是否或日期的属性会保留为「自定义」字段。
-4. 在「记录」标签中可以「添加记录」，也可以编辑某一行；保存时只提交你改过的字段。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手查找和读取你的数据会直接进行，创建数据集和写入记录都要等你批准。
+1. 打开与共享 Bot 的私聊。会话支持数据工具时，可以说“在这里记午餐费，第一笔是面条 32 元”。
+2. 核对表名、字段和可选的首条记录，确认无误再批准。即使 Bot 由他人运行，这张表也归你个人所有。
+3. 等数据表卡片出现后，再在同一会话请这个 Bot 查询合计。请求仍待处理时，保存结果还没有确认。
 
-<a id="dataset-workspace"></a>
+- [找到共享 Bot](bots.md#audience)
 
-## 使用数据集
+这项功能需要已启用的共享 Bot 私聊或团队频道。普通群聊、好友私聊和设备配对本身都不会授予表格访问权。
 
-- 记录：分页浏览记录，添加、编辑或「归档」。归档的记录不再出现在列表中，历史会保留。
-- 结构：修改字段、新增字段、调整「必填」后点「应用」。只放宽结构的修改会作为新的结构版本直接生效。会改写已存记录的修改（例如删除字段）要先「检查记录」，再「更新结构」；只要有记录不符合，就不会改动任何内容，未完成的更新可以继续或忽略。
-- 动态：「显示动态」列出最近 30 天的记录变更，最新的在前。更早的变更会过期。
-- 分享：选择团队和会话，按下文的方式分享数据。
-- 页面：把展示这份数据集的交互页面发布到已分享过该数据集的会话。
-- 「删除」会把数据集及其记录从你的账号和所有分享过的会话中移除。
+<a id="team-approval"></a>
 
-<a id="share-data"></a>
+## 在团队频道逐表审批
 
-## 把数据分享到会话
+1. 频道成员向已加入频道的 Bot 发起建表请求，说明用途、列名和需要记录的第一笔数据。
+2. 当前团队所有者逐表审核。所有者需要在目标频道中并能发消息。频道管理员或 Bot 维护者不能代为批准。
+3. 所有者为这张表选择「仅查看」（默认）或「共同编辑」，再批准。表归团队所有。共同编辑允许获授权的成员新增记录，也能修改其他成员填写的行。
 
-1. 在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据；也可以在数据集的「分享」标签里选择团队和会话。
-2. 选择访问方式：「使用固定版本」分享一份不可变快照，「查看最新」分享只读的当前记录，「共同编辑」允许对方读写。可以限制可见字段和分区。
-3. 确认「分享给 …」的受众后点「分享数据」。
-
-撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。数据集升级之前分享的记录卡片现在是固定的单条记录分享：打开后看到的正是那一条记录，而不是整个数据集。
+- [管理数据权限](datasets.md#share-data)
 
 <a id="conversation-data"></a>
 
-## 在会话中打开共享的数据
+## 新增或修改记录
 
-共享的数据集会以卡片形式出现在会话里。选择「打开最新数据」或「打开固定数据」，用「下一页」「上一页」翻页，「刷新」重新读取，「显示动态」查看最近变更。在「共同编辑」下，「编辑记录」可修改可编辑字段，「保存记录」提交；保存时提示记录已变化，请先加载最新版本再保存。
+1. 在卡片上选择「新增记录」，填入咖啡 18 元。核对表单，只点一次「保存」。保存成功后合计为 50 元。输入内容本身不会写入数据。
+2. 请 Bot 把午餐从 32 元改成 35 元。核对它提出的记录和金额后确认。即使有编辑权限，每次通过 Bot 写入仍需发起人确认。合计变为 53 元。
+3. 在卡片中修改咖啡这条记录，把 18 元改为 20 元并保存。重新打开卡片，两条记录合计 55 元。
 
-<a id="data-providers"></a>
+保存结果未确认时，重试原提交。若其他人已修改该行，先对比最新值与草稿，再决定如何保存。不要让 Bot 重复新增一行。
 
-## 连接数据库或文件夹
+<a id="share-data"></a>
 
-在「添加数据源」里（网页和桌面端都有）添加数据源。在桌面端，先选择凭据保存在哪里：「仅这台 Mac」，或「LingXi 云（Mac 关机时也能用）」；网页端只有「LingXi 云」。然后选择类型、填写名称和连接信息，再保存。「仅这台 Mac」支持 PostgreSQL、MySQL、SQLite、MongoDB、Redis、文件和对象存储；密码和密钥保存在这台 Mac 的钥匙串里，这台 Mac 开机时才能读取。在数据源页面可以「测试连接」、编辑或移除。在侧栏展开数据源即可看到它的表；表页面显示列和「记录预览」，可以筛选和排序。
+## 查看数据权限或停止共享
 
-「LingXi 云」替你运行 PostgreSQL、MySQL、MongoDB、Redis 和对象存储。对象存储可以是任何兼容 S3 的服务，例如 S3、R2、使用 HMAC 密钥的 Google Cloud Storage、OSS 或 COS，其中的 CSV、JSON、JSONL 和 Excel 文件就是表。它从互联网通过始终启用的 TLS 连接，并且只连接公网地址，所以数据库必须允许任意 IP 地址连接；内网、本机和云元数据地址会被拒绝。凭据只发送一次并加密保存：之后数据源页面只显示它连到哪里（主机和用户，或存储桶）以及「凭据已设置」，不会显示凭据本身。用「更换凭据」设置新的密码或密钥，用「更改连接」修改连接并保留凭据，另有「测试连接」「停用」「启用」和「移除」。
-
-在表页面点「新建实时数据集」，选择「要显示的列」「主键列」和可选的分区列，然后「创建实时数据集」。数据仍留在数据库里。连接在 Mac 上的数据源，其数据集通过所有者的 Mac 读取，这台 Mac 需要开机并打开灵犀，网页和手机上会提示「在灵犀 Desktop 上打开」。「LingXi 云」数据源的数据集由 LingXi 云直接读取，所以所有者和成员在网页、桌面端和手机上都能读取，即使所有者的 Mac 已关机；「LingXi 云」数据源的表页面显示列，创建实时数据集之后才显示记录。实时数据集只能以只读方式分享，撤销分享后，下一次读取就会被拒绝。
-
-发布报表时，所有者打开实时数据集的「报表」标签，选择分组列、分区列、指标和会话，然后「发布报表」。连接在 Mac 上的数据源，要在持有该数据源的 Mac 上操作：这台 Mac 计算并签名汇总结果，原始行和连接信息都不会离开它。「LingXi 云」数据源则在网页或桌面端操作：由 LingXi 云自己计算汇总结果，报表里没有原始行，也没有凭据。
-
-<a id="agent-data"></a>
-
-## 让 Agent 查询和修改你的数据
-
-- 在桌面端会话及其定时任务中，Agent 能看到你的数据源、其中的表和列以及你的数据集，并对它们做结构化查询：筛选、排序、分组汇总，每页最多 50 行。它以你的权限读取，不需要批准，计划模式下也可以。
-- Agent 可以保存 LingXi 云数据集中的一条记录，整条替换或只改部分字段。每次写入都会请求你的批准，除非你在权限提示中允许了对该数据集的写入。
-- 在打开了「数据集」的 Web Chat 中，助手对 LingXi 云中的数据有同样的工具；连接在 Mac 上的数据源和实时数据集在这里不可用。
-- 团队 Bot 只能读取分享到其会话的报表，在分享允许时还可以为报表的某一组发起复核。Local App 的 Agent 没有这些工具。
-- Agent 的每次查询和写入都会出现在数据集「动态」的「Agent 动态」中，你可以查看 90 天内的记录。
+- 从会话详情打开「数据权限」，查看本会话的请求和有效授权。卡片菜单里的「数据权限」直接定位到该卡片绑定的表。
+- 所有者可以更改本表的权限或选择「停止共享」。受影响的卡片将无法继续访问，原始记录和独立授权会保留。变更后请使用新授权的卡片。
+- 成员离开后失去访问权，其他获授权成员仍可使用团队表。新成员和重新加入的成员不会自动获得访问权。成员变动或团队转交后，由当前所有者核对范围，再为当前频道成员重新授权。
 
 <a id="bindings"></a>
 
-## 在应用、页面、Bot 和任务中使用数据集
+## 在 Visualize 中使用数据表
 
-- Local App：应用声明数据绑定。在桌面端打开「应用」→ 该应用的详情面板 →「数据绑定」，填写数据集 ID、共享授权；只读绑定还可以指定固定快照。
-- 交互页面：在可视化中选择「发布交互页面」，选好会话和其中的数据分享，复核代码、资源和允许的操作后发布。
-- 共享 Bot：维护者在会话中打开「Bot 数据集权限」，填写数据集 ID 和任务计划后复核。权限只适用于该会话中当前发布的 Bot，并可在同一处撤销。
-- 定时任务：在「定时任务」中打开任务，选择「绑定数据集」，填写数据集 ID 和任务计划并复核。
+首次建表获批后，发布的表格卡片绑定云端表。个人图表预览没有共享绑定。转到其他会话时，需要目标会话自己的授权。
+
+固定快照保持不变。「仅查看」可以跟随最新记录。修改记录需要当前编辑授权，新增行还需要新增权限。访问权失效后，请关闭失效视图并检查「数据权限」。
+
+- [卡片接口与保存方式](runtime-visualization.md#conversation-cards)
+
+<a id="agent-data"></a>
+
+## 共享 Bot 可以做什么
+
+任务提供 TeamDataset 时，Bot 只能列出和查询本会话中明确授权给它的表。它可以提议建表、新增记录或修改指定记录。每项提案单独确认，通常在 24 小时后过期。
+
+Bot 获得报告或定时任务的权限，不代表能访问底层表。若没有出现提案，请检查当前 Bot、会话以及服务是否已为该会话启用数据工具。
+
+<a id="dataset-workspace"></a>
+
+## 找不到数据集入口？
+
+桌面、Web、iOS 和 Android 正式版均隐藏独立数据集管理页。请回到包含卡片的会话。「数据权限」只显示该会话的授权范围。
+
+<a id="data-providers"></a>
+
+## 本地数据源与只读卡片
+
+正式版停用本地数据源，原配置和数据保留。外部实时表和固定快照不支持从卡片新增记录。需要本地应用处理的卡片仅供查看，配对其他设备也不会开放写入。
+
+- [本地应用可用范围](local-apps.md#publish-local)
 
 ## 源码与文档基线
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/DatasetsWorkspace.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetsWorkspace.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/dataset-workspace-model.ts](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/dataset-workspace-model.ts) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetActivity.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetActivity.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetConversation.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetConversation.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/DatasetPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/DatasetPage.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/packages/teams/BotDatasetTaskSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/packages/teams/BotDatasetTaskSettings.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppDatasets.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppDatasets.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
-- [lingxi-app/apps/electron/src/renderer/components/LocalAppDataSettings.tsx](https://github.com/lingxi-coder/lingxi-app/blob/e816e737ef56dc1d16880655493a28ae7fa4b9dd/apps/electron/src/renderer/components/LocalAppDataSettings.tsx) — 已提交源码 (e816e737ef56dc1d16880655493a28ae7fa4b9dd)
+- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/ConversationData.tsx) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/VisualizationMessage.tsx) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/conversation-data.mjs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/shared-bots.mjs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/resources/team-visualization/guest.js) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/tools/data/src/team_dataset.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/assets/skill/SKILL.md) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
 
-- lingxi-app: HEAD e816e737ef56dc1d16880655493a28ae7fa4b9dd; 所据文件指纹 sha256:64abf640b327427d27e0c43515d4b8aa48284c1b88b8d243e6abdf648f25b052
+- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; 所据文件指纹 sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
+- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

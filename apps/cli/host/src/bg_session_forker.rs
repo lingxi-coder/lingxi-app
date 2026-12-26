@@ -154,6 +154,14 @@ async fn write_background_snapshot(
         version,
         model,
     );
+    if lines.is_empty() {
+        // The worker validates a draft's workspace before opening an empty
+        // transcript. A workflow marker alone cannot establish that authority.
+        writer
+            .append_mobile_empty_session(session_id, "Draft", cwd)
+            .await
+            .map_err(|error| BgForkError::Snapshot(error.to_string()))?;
+    }
     for mut line in lines {
         if excluded.contains(&line.uuid) {
             line.extra
@@ -169,7 +177,14 @@ async fn write_background_snapshot(
             .await
             .map_err(|e| BgForkError::Snapshot(e.to_string()))?;
     }
-    Ok(())
+    // The last user row may predate a manual toggle. Commit the live workflow
+    // before capturing the immutable source receipt, including an explicit off.
+    let id = lingxi_core::types::SessionId::parse_prefixed(session_id)
+        .ok_or_else(|| BgForkError::Snapshot("invalid snapshot session ID".into()))?;
+    writer
+        .append_plan_mode(id, conversation.plan_mode)
+        .await
+        .map_err(|error| BgForkError::Snapshot(error.to_string()))
 }
 
 /// Create the snapshot destination once, retain the identity of the created
@@ -328,15 +343,9 @@ impl CliBgSessionForker {
             let mode = runtime.permission_mode().ok_or_else(|| {
                 BgForkError::Dispatch("foreground permission mode is unavailable".into())
             })?;
-            let mode = match mode.as_str() {
-                "default" | "manual" | "plan" | "acceptEdits" | "bypassPermissions" | "dontAsk"
-                | "auto" => permission::permission_mode_from_cli_string(&mode),
-                _ => {
-                    return Err(BgForkError::Dispatch(
-                        "foreground permission mode is not recognized".into(),
-                    ))
-                }
-            };
+            let mode = permission::PermissionMode::from_policy_wire(&mode).ok_or_else(|| {
+                BgForkError::Dispatch("foreground permission mode is not recognized".into())
+            })?;
             Ok((cwd.cwd(), mode))
         }));
     }
@@ -754,7 +763,7 @@ mod tests {
             let cwd = directory.path().to_path_buf();
             move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok((cwd.clone(), permission::PermissionMode::Plan))
+                Ok((cwd.clone(), permission::PermissionMode::AcceptEdits))
             }
         }));
         assert!(forker.launch_identity().is_ok());
@@ -787,10 +796,13 @@ mod tests {
             PathBuf::from("/tmp/config"),
             PathBuf::from("/tmp/runtime"),
             crate::background_launch::BackgroundLaunchOptions::default(),
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
         *forker.live_context.write().unwrap() = Some(Arc::new(|| {
-            Ok((PathBuf::from("/tmp"), permission::PermissionMode::Plan))
+            Ok((
+                PathBuf::from("/tmp"),
+                permission::PermissionMode::AcceptEdits,
+            ))
         }));
         let claim = forker.lifecycle.claim().unwrap();
         forker.lifecycle.close();
@@ -888,7 +900,7 @@ mod tests {
             let cwd = directory.path().to_path_buf();
             move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok((cwd.clone(), permission::PermissionMode::Plan))
+                Ok((cwd.clone(), permission::PermissionMode::AcceptEdits))
             }
         }));
         assert!(forker.launch_identity().is_ok());
@@ -947,10 +959,10 @@ mod tests {
                 mcp_config: Some(vec!["mcp.json".to_string()]),
                 ..crate::background_launch::BackgroundLaunchOptions::default()
             },
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
 
-        let context = forker.launch_context(permission::PermissionMode::Plan);
+        let context = forker.launch_context(permission::PermissionMode::AcceptEdits);
         let options = context.options.unwrap();
         assert_eq!(options.model.as_deref(), Some("captured-model"));
         assert_eq!(options.agent.as_deref(), Some("reviewer"));
@@ -964,7 +976,7 @@ mod tests {
         );
         assert_eq!(
             context.resolved_permission_mode,
-            Some(permission::PermissionMode::Plan)
+            Some(permission::PermissionMode::AcceptEdits)
         );
     }
 
@@ -1003,6 +1015,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn background_snapshot_before_first_turn_is_a_resumable_draft() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        for plan_mode in [true, false] {
+            let session_id = uuid::Uuid::new_v4();
+            let id = session_id.to_string();
+            let snapshot = BgSessionSnapshot {
+                mode: ConversationMode::Code,
+                plan_mode,
+                ..Default::default()
+            };
+            let (writer, _, claim) = create_snapshot_writer(
+                &home,
+                &cwd,
+                &id,
+                FixedSessionProfile {
+                    mode: snapshot.mode,
+                    instruction_epoch: 0,
+                },
+            )
+            .unwrap();
+            write_background_snapshot(
+                &writer,
+                &snapshot,
+                &id,
+                &cwd.to_string_lossy(),
+                "test",
+                "model",
+            )
+            .await
+            .unwrap();
+            drop(claim);
+            let mut cfg = harness_runtime::desktop::DesktopConfig::default();
+            cfg.cwd = cwd.clone();
+            cfg.lingxi_home = home.clone();
+            cfg.session_persistence = false;
+            let captured =
+                crate::init::capture_tui_resume(&mut cfg, session_id, Some(snapshot.mode))
+                    .await
+                    .unwrap();
+            assert!(captured.messages.is_empty());
+            let source = &cfg.session_resume_snapshot.as_ref().unwrap().content;
+            assert_eq!(
+                session::jsonl::validated_empty_draft_cwd(source, &id),
+                Some(cwd.clone())
+            );
+            let replay = orchestrator::resume::state_from_messages_with_source(
+                session_id,
+                &captured.messages,
+                source,
+            );
+            assert_eq!(replay.plan_mode, plan_mode);
+        }
+    }
+
+    #[tokio::test]
     async fn independent_background_fork_retires_copied_skill_authority() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("workspace");
@@ -1026,6 +1097,7 @@ mod tests {
                 ConversationMessage::user(user_id, "same evidence".into()),
             ],
             mode: ConversationMode::Code,
+            plan_mode: true,
             instruction_epoch: 4,
             ..Default::default()
         };
@@ -1095,6 +1167,7 @@ mod tests {
             .unwrap();
         let session = resumed.session();
         let state = session.lock().await;
+        assert!(state.plan_mode);
         assert_eq!(state.history.len(), 3);
         let ids = state
             .model_context_history()
@@ -1145,16 +1218,18 @@ mod tests {
             disallowed_tools: Some(vec!["Write".into()]),
             tools: Some(vec!["Read".into()]),
             add_dir: Some(vec![root.path().join("authorized")]),
-            permission_mode: Some("plan".into()),
+            permission_mode: Some(crate::background_launch::BackgroundPermission::Chat(
+                "acceptEdits".into(),
+            )),
             ..Default::default()
         };
         let forker = CliBgSessionForker::new(
             config_home.clone(),
             root.path().join("runtime"),
             options,
-            permission::PermissionMode::Plan,
+            permission::PermissionMode::AcceptEdits,
         );
-        let before = forker.launch_context(permission::PermissionMode::Plan);
+        let before = forker.launch_context(permission::PermissionMode::AcceptEdits);
 
         // Exercise both transition directions. The epoch is carried even when
         // no foreground pending selection belongs to this independent copy.
@@ -1199,6 +1274,7 @@ mod tests {
                     .into_iter()
                     .collect(),
                 mode,
+                plan_mode: mode == ConversationMode::Chat,
                 instruction_epoch: epoch,
                 model_reminder_attachments: vec![
                     (excluded_attachment_id, attachment.clone()),
@@ -1234,6 +1310,11 @@ mod tests {
             assert_eq!(first["sessionMode"], mode.as_str());
             assert!(raw.contains("old instruction"));
             assert!(raw.contains("isModelContextExcluded"));
+            let workflow: serde_json::Value =
+                serde_json::from_str(raw.lines().last().unwrap()).unwrap();
+            assert_eq!(workflow["type"], "plan-workflow");
+            assert_eq!(workflow["planActive"], conversation.plan_mode);
+            assert_eq!(workflow["sessionId"], session_id.to_string());
 
             let reopened = Arc::new(session::jsonl::writer::JsonlWriter::new(
                 path.clone(),
@@ -1277,7 +1358,7 @@ mod tests {
                     &captured.messages,
                     &captured.entries,
                     false,
-                    permission::PermissionMode::Plan,
+                    permission::PermissionMode::AcceptEdits,
                     mode,
                     source,
                 )
@@ -1293,6 +1374,7 @@ mod tests {
             assert_eq!(restored.mode, mode);
             let session = resumed.session();
             let state = session.lock().await;
+            assert_eq!(state.plan_mode, conversation.plan_mode);
             assert_eq!(state.history.len(), 6, "audit transcript is retained");
             let ids = state
                 .model_context_history()
@@ -1331,6 +1413,7 @@ mod tests {
             .unwrap();
             assert_eq!(runtime.orchestrator.conversation_mode().await.mode, mode);
             let mounted = runtime.orchestrator.session();
+            assert_eq!(mounted.lock().await.plan_mode, conversation.plan_mode);
             assert!(mounted
                 .lock()
                 .await
@@ -1342,7 +1425,7 @@ mod tests {
             assert!(shutdown.complete, "{:?}", shutdown.errors);
         }
 
-        let after = forker.launch_context(permission::PermissionMode::Plan);
+        let after = forker.launch_context(permission::PermissionMode::AcceptEdits);
         assert_eq!(after.options, before.options);
         assert_eq!(
             after.resolved_permission_mode,

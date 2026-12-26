@@ -66,7 +66,7 @@ mod tests {
         let path = home.path().join("settings.json");
         std::fs::write(
             &path,
-            r#"{"theme":"dark","permissions":{"defaultMode":"plan"}}"#,
+            r#"{"theme":"dark","permissions":{"defaultMode":"acceptEdits"}}"#,
         )
         .unwrap();
         remember_at(&path, "first", Some("provider-a")).unwrap();
@@ -78,7 +78,7 @@ mod tests {
             json!({"provider":"provider-b","model":"latest"})
         );
         assert_eq!(saved["theme"], "dark");
-        assert_eq!(saved["permissions"]["defaultMode"], "plan");
+        assert_eq!(saved["permissions"]["defaultMode"], "acceptEdits");
         // This is the same SettingsJson shape the CLI startup loader reads.
         let settings: lingxi_core::settings::SettingsJson =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();

@@ -17,6 +17,7 @@ import {
   PACKAGE_OUTPUT_ROOT_ENV,
   artifactPaths,
   assertArm64Executable,
+  assertBridgeEdition,
   commandAvailable,
   formatError,
   packageRoot,
@@ -109,7 +110,6 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     join(contents, 'MacOS', APP_NAME),
     join(resources, 'bin', 'bridge-server'),
     ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => join(resources, 'bin', name)),
-    join(resources, 'bin', DATA_HOST_BINARY),
     join(resources, 'bin', 'bun'),
     join(resources, 'mod-bun.json'),
     join(resources, 'Bun-LICENSE.md'),
@@ -126,27 +126,35 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     join(extractedApp, 'package.json'),
     join(extractedApp, 'out', 'main', 'index.js'),
     join(extractedApp, 'out', 'preload', 'index.cjs'),
-    join(extractedApp, 'out', 'preload', 'localApp.cjs'),
     join(extractedApp, 'out', 'preload', 'remoteRtc.cjs'),
+    join(extractedApp, 'out', 'preload', 'voiceOverlay.cjs'),
     join(extractedApp, 'Dyad-LICENSE'),
     join(extractedApp, 'out', 'renderer', 'index.html'),
     join(extractedApp, 'out', 'renderer', 'remote-rtc.html'),
+    join(extractedApp, 'out', 'renderer', 'voice-overlay.html'),
     join(extractedApp, 'node_modules', '@lingxi', 'bridge-client', 'dist', 'index.js'),
   ];
   try {
   for (const path of expected) requirePath(path);
   assertSandboxedPreloadBundle(readFileSync(join(extractedApp, 'out', 'preload', 'index.cjs'), 'utf8'));
-  assertSandboxedPreloadBundle(readFileSync(join(extractedApp, 'out', 'preload', 'localApp.cjs'), 'utf8'));
   assertSandboxedPreloadBundle(readFileSync(join(extractedApp, 'out', 'preload', 'remoteRtc.cjs'), 'utf8'));
+  assertSandboxedPreloadBundle(readFileSync(join(extractedApp, 'out', 'preload', 'voiceOverlay.cjs'), 'utf8'));
   const manifest = readJson(join(resources, BROKER_RESOURCE_DIRNAME, 'broker-manifest.json'));
   const identifiers = brokerIdentifiers(manifest.channel);
+  const internal = manifest.channel === 'development';
+  const appPreload = join(extractedApp, 'out', 'preload', 'localApp.cjs');
+  if (internal) assertSandboxedPreloadBundle(readFileSync(appPreload, 'utf8'));
+  else if (existsSync(appPreload) || existsSync(join(resources, 'bin', DATA_HOST_BINARY))) {
+    throw new Error('A release package contains an internal-only preload or provider host');
+  }
+  assertBridgeEdition(join(resources, 'bin', 'bridge-server'), internal);
   verifyCrashlytics(resources, identifiers.desktopBundleId);
   const audioIdentifiers = audioHelperIdentifiers(manifest.channel);
 
   assertArm64Executable(join(contents, 'MacOS', APP_NAME), `${APP_NAME} executable`);
   assertArm64Executable(join(resources, 'bin', 'bridge-server'), 'packaged bridge-server sidecar');
   for (const name of [...TEAM_BINARIES, 'lingxi-cli']) assertArm64Executable(join(resources, 'bin', name), `packaged ${name} sidecar`);
-  assertArm64Executable(join(resources, 'bin', DATA_HOST_BINARY), 'packaged LingXi Data host');
+  if (internal) assertArm64Executable(join(resources, 'bin', DATA_HOST_BINARY), 'packaged LingXi Data host');
   assertArm64Executable(join(resources, 'bin', 'bun'), 'packaged Mod compiler');
   verifyIm(resources);
   verifyModBun(resources, 'darwin', 'arm64');
@@ -249,12 +257,15 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     .split('\n')
     .filter(Boolean);
   validateZipEntries(zipEntries);
+  if (!internal && zipEntries.includes(`${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`)) {
+    throw new Error('A release archive contains an internal-only provider host');
+  }
   for (const path of [
     `${APP_NAME}.app/Contents/Info.plist`,
     `${APP_NAME}.app/Contents/MacOS/${APP_NAME}`,
     `${APP_NAME}.app/Contents/Resources/bin/bridge-server`,
     ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => `${APP_NAME}.app/Contents/Resources/bin/${name}`),
-    `${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`,
+    ...(internal ? [`${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`] : []),
     `${APP_NAME}.app/Contents/Resources/bin/bun`,
     ...['main.mjs','sessions.mjs','NOTICE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
     `${APP_NAME}.app/Contents/Resources/mod-bun.json`,
@@ -280,7 +291,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', paths.appPath], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', 'bridge-server')], { stdio: 'pipe' });
     for (const name of [...TEAM_BINARIES, 'lingxi-cli']) execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', name)], { stdio: 'pipe' });
-    execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', DATA_HOST_BINARY)], { stdio: 'pipe' });
+    if (internal) execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', DATA_HOST_BINARY)], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, 'bin', 'bun')], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, AUDIO_HELPER_APP)], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--strict', join(resources, BROKER_RESOURCE_DIRNAME, 'bin', 'lingxi-credential-client')], { stdio: 'pipe' });
@@ -302,7 +313,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
       verifyIdentifier(paths.appPath, identifiers.desktopBundleId, teamId);
       verifyIdentifier(join(resources, 'bin', 'bridge-server'), identifiers.bridgeServerIdentifier, teamId);
       for (const name of [...TEAM_BINARIES, 'lingxi-cli']) verifyIdentifier(join(resources, 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
-      verifyIdentifier(join(resources, 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
+      if (internal) verifyIdentifier(join(resources, 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
       verifyIdentifier(join(resources, 'bin', 'bun'), `${identifiers.desktopBundleId}.mod-compiler`, teamId);
       validateProvisioningProfile(
         join(resources, AUDIO_HELPER_APP, 'Contents', 'embedded.provisionprofile'),

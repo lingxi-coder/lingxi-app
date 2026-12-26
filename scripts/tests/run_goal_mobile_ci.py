@@ -141,6 +141,21 @@ def android_report_snapshot(results):
     return reports
 
 
+def junit_assumption(detail):
+    """UTP can encode an assumption skip as a failure with a JUnit exception."""
+    kind = detail.get("type", "").strip()
+    assumption = "org.junit.AssumptionViolatedException"
+    if kind == assumption:
+        return True
+    if "." in kind:
+        return False
+    # Only accept the top-level exception, never a nested cause or a substring.
+    header = (detail.text or "").strip()
+    if not header or header.startswith("at "):
+        header = detail.get("message", "").strip()
+    return header == assumption or header.startswith(assumption + ":") or header.startswith(assumption + "\n")
+
+
 def android_phase(phase, command, results, *, run=None):
     before = android_report_snapshot(results)
     print(f"Android {phase} started", flush=True)
@@ -158,6 +173,9 @@ def android_phase(phase, command, results, *, run=None):
           f" unreadable={unreadable}", flush=True)
     for case in cases:
         for detail in case:
+            if (execution.returncode == 0 and phase in {"regression", "paired-regression"}
+                    and detail.tag == "failure" and junit_assumption(detail)):
+                detail.tag = "skipped"
             if detail.tag in {"failure", "error", "skipped"}:
                 cls, method = case.get("classname", ""), case.get("name", "")
                 ident = "unidentified"
@@ -259,13 +277,21 @@ def android_failure_location(detail, classname):
             location += f", operation={http[1]}, status={http[2]}"
         if operation:
             location += f", operation={operation[1]}"
-        code = re.search(r", code=(busy|notFound|not_found|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)
+        code = re.search(r", code=(busy|notFound|not_found|task_not_found|agent_storage_unavailable|chat_storage_unavailable|host_unavailable|task_not_owned|permission_denied|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)
         if (phase or operation) and code:
             location += f", category={code[1]}"
     if test == "UnifiedLocalAppsAcceptanceTest":
         phase = re.search(r"Browser fixture timed out at (documents-grant|browser-open|picker-ready|documents-select|file-return|storage-read)\b", trace)
         if phase:
             location += f", phase={phase[1]}"
+            if phase[1] == "documents-select":
+                # Fixed nine test-owned observations; never print UI/package/file data.
+                picker = re.search(r"Browser fixture timed out at documents-select picker-observed=([01]{9}) picker-window=(permission|documents|browser|none|other)(?=\s|$)", trace)
+                if picker:
+                    labels = ("permission-prompt", "deny-tap", "documents-window", "drawer-node", "drawer-click",
+                              "root-node", "root-click", "file-node", "tile-tap")
+                    observed = "+".join(label for bit, label in zip(picker[1], labels) if bit == "1") or "none"
+                    location += f", picker-observed={observed}, picker-window={picker[2]}"
     if test == "MobileScrollAcceptanceTest":
         stage = re.search(r"\bMOBILE_SCROLL_TIMEOUT phase=(directory-(?:light|heavy)-[ab]|messages-400) stage=(layout|focus|root|dataset)\b", trace)
         if stage:

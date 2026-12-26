@@ -94,8 +94,11 @@ def validate_manifest(path, repo_root, mode):
                 kind, subtype = expected[canonical]
                 attributes = {ANDROID + "name": name, ANDROID + "exported": "false",
                               ANDROID + "foregroundServiceType": kind, ANDROID + "stopWithTask": "false"}
+                if canonical == LOCAL_APP:
+                    # Public Play and Direct releases disable the service via this build placeholder.
+                    attributes[ANDROID + "enabled"] = "${localAppServiceEnabled}"
                 if node.attrib != attributes or parents.get(node) is not tree.find("application"):
-                    reject(path, "specialUse service must match the non-exported conversation/control lifecycle declaration")
+                    reject(path, f"specialUse service {canonical} must match its reviewed non-exported declaration")
                 properties = list(node)
                 if len(properties) != 1 or properties[0].tag != "property" or properties[0].attrib != {
                     ANDROID + "name": SUBTYPE, ANDROID + "value": subtype

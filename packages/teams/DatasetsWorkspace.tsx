@@ -1,3 +1,4 @@
+import { teamsFeatures } from './releaseFeatures.js';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactElement, type ReactNode } from 'react';
 import { DatasetActivity } from './DatasetActivity.js';
 import { DatasetShareForm } from './DatasetConversation.js';
@@ -133,7 +134,7 @@ export function DatasetsWorkspace({ api, uid, teams, locale, page, schemaDraft }
   /** A JSON Schema the latest assistant reply offered (`schemaFromReply`); the New dataset dialog can fill the fields from it. */
   schemaDraft?: string;
 }): ReactElement | null {
-  const datasets = api.datasets;
+  const datasets = teamsFeatures.datasetManagement && api.datasets;
   return datasets ? <WorkspaceBody key={uid} api={api} request={datasets} uid={uid} teams={teams} locale={locale} page={page} schemaDraft={schemaDraft} /> : null;
 }
 

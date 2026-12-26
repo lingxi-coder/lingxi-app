@@ -16,6 +16,7 @@ export {
   BridgeClient,
   BridgeEventValidationError,
   SessionMetadataUnconfirmedError,
+  TurnFileUnconfirmedError,
   type BridgeClientOptions,
   type BridgeClientEvents,
   type SessionMetadataOwner,

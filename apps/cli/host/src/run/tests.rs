@@ -553,12 +553,9 @@ async fn seed_orchestrator_session_restores_saved_model_and_profile() {
         &build.runtime.orchestrator,
         Uuid::new_v4(),
         &messages,
-        permission::PermissionMode::Default,
-        false,
         false,
     )
-    .await
-    .expect("resume seed");
+    .await;
 
     let handle = build.runtime.orchestrator.session();
     let s = handle.lock().await;
@@ -614,12 +611,9 @@ async fn seed_resume_keeps_boot_model_and_provider_over_stale_assistant() {
         &build.runtime.orchestrator,
         Uuid::new_v4(),
         &[assistant],
-        permission::PermissionMode::Default,
-        false,
         true,
     )
-    .await
-    .unwrap();
+    .await;
     let session = session_handle.lock().await;
     assert_eq!(session.model, "latest-model");
     assert_eq!(session.model_profile.as_deref(), Some("latest-provider"));
@@ -722,16 +716,7 @@ async fn seed_orchestrator_session_replays_history_and_id() {
         jsonl_line("assistant", &serde_json::json!("hi, welcome back")),
         virtual_user,
     ];
-    seed_orchestrator_session(
-        &build.runtime.orchestrator,
-        resumed_id,
-        &messages,
-        permission::PermissionMode::Default,
-        false,
-        false,
-    )
-    .await
-    .expect("resume seed");
+    seed_orchestrator_session(&build.runtime.orchestrator, resumed_id, &messages, false).await;
 
     let handle = build.runtime.orchestrator.session();
     let s = handle.lock().await;
@@ -764,13 +749,9 @@ async fn seed_orchestrator_session_replays_history_and_id() {
 }
 
 #[tokio::test]
-async fn seed_resume_restores_open_plan_without_an_explicit_mode() {
-    let argv = tui_argv();
-    let build = crate::init::build_runtime_for_tui(&argv)
-        .await
-        .expect("build_runtime_for_tui");
+async fn seed_resume_restores_plan_state_without_changing_the_boot_permission_mode() {
     let sid = Uuid::new_v4();
-    let plan_line: JsonlMessage = serde_json::from_value(serde_json::json!({
+    let mut line = serde_json::json!({
         "type": "user",
         "uuid": Uuid::new_v4().to_string(),
         "parentUuid": null,
@@ -778,127 +759,32 @@ async fn seed_resume_restores_open_plan_without_an_explicit_mode() {
         "timestamp": "2026-08-25T12:00:00.000Z",
         "cwd": "/tmp/workproj",
         "version": "0.12.0",
-        "permissionMode": "plan",
+        "permissionMode": "acceptEdits",
+        "planActive": true,
         "message": {"role": "user", "content": "continue the plan"}
-    }))
-    .expect("valid plan line");
+    });
+    let plan_line: JsonlMessage = serde_json::from_value(line.clone()).expect("active plan");
+    line["planActive"] = serde_json::json!(false);
+    let exited_line: JsonlMessage = serde_json::from_value(line).expect("explicit plan exit");
 
-    let effective = seed_orchestrator_session(
-        &build.runtime.orchestrator,
-        sid,
-        std::slice::from_ref(&plan_line),
-        permission::PermissionMode::Default,
-        false,
-        false,
-    )
-    .await
-    .expect("resume seed");
-    assert_eq!(effective, permission::PermissionMode::Plan);
-    assert!(build.runtime.orchestrator.plan_mode().await);
-    assert_eq!(
-        build.runtime.orchestrator.permission_mode().as_deref(),
-        Some("plan"),
-        "resume must push the enforcing gate into plan mode too"
-    );
-}
-
-#[tokio::test]
-async fn seed_resume_preserves_an_explicit_plan_mode() {
-    let argv = tui_argv();
-    let build = crate::init::build_runtime_for_tui(&argv)
-        .await
-        .expect("build_runtime_for_tui");
-    let sid = Uuid::new_v4();
-    let plan_line: JsonlMessage = serde_json::from_value(serde_json::json!({
-        "type": "user",
-        "uuid": Uuid::new_v4().to_string(),
-        "parentUuid": null,
-        "sessionId": sid.to_string(),
-        "timestamp": "2026-08-25T12:00:00.000Z",
-        "cwd": "/tmp/workproj",
-        "version": "0.12.0",
-        "permissionMode": "plan",
-        "message": {"role": "user", "content": "continue the plan"}
-    }))
-    .expect("valid plan line");
-
-    let effective = seed_orchestrator_session(
-        &build.runtime.orchestrator,
-        sid,
-        std::slice::from_ref(&plan_line),
-        permission::PermissionMode::Plan,
-        true,
-        false,
-    )
-    .await
-    .expect("resume seed");
-    assert_eq!(effective, permission::PermissionMode::Plan);
-    assert!(build.runtime.orchestrator.plan_mode().await);
-    assert_eq!(
-        build.runtime.orchestrator.permission_mode().as_deref(),
-        Some("plan"),
-        "an explicit --permission-mode plan must keep the session and gate in plan mode"
-    );
-}
-
-#[tokio::test]
-async fn seed_resume_suppresses_transcript_plan_when_cli_mode_is_explicitly_non_plan() {
-    let argv = tui_argv();
-    let build = crate::init::build_runtime_for_tui(&argv)
-        .await
-        .expect("build_runtime_for_tui");
-    let sid = Uuid::new_v4();
-    let plan_line: JsonlMessage = serde_json::from_value(serde_json::json!({
-        "type": "user",
-        "uuid": Uuid::new_v4().to_string(),
-        "parentUuid": null,
-        "sessionId": sid.to_string(),
-        "timestamp": "2026-08-25T12:00:00.000Z",
-        "cwd": "/tmp/workproj",
-        "version": "0.12.0",
-        "permissionMode": "plan",
-        "message": {"role": "user", "content": "continue the plan"}
-    }))
-    .expect("valid plan line");
-
-    let effective = seed_orchestrator_session(
-        &build.runtime.orchestrator,
-        sid,
-        std::slice::from_ref(&plan_line),
-        permission::PermissionMode::Default,
-        true,
-        false,
-    )
-    .await
-    .expect("resume seed");
-    assert_eq!(effective, permission::PermissionMode::Default);
-    assert!(
-        !build.runtime.orchestrator.plan_mode().await,
-        "an explicit invocation mode must suppress transcript plan restoration"
-    );
-    assert_eq!(
-        build.runtime.orchestrator.permission_mode().as_deref(),
-        Some("default"),
-        "the enforcing gate must stay aligned with the explicit non-plan mode"
-    );
-}
-
-#[test]
-fn dangerously_skip_permissions_counts_as_an_explicit_resume_override() {
-    let mut argv = tui_argv();
-    argv.dangerously_skip_permissions = true;
-    assert!(
-        resume_has_permission_mode_override(&argv),
-        "--dangerously-skip-permissions must suppress transcript plan restoration just like an explicit --permission-mode"
-    );
-    assert_eq!(
-        effective_resume_permission_mode(
-            permission::PermissionMode::BypassPermissions,
-            resume_has_permission_mode_override(&argv),
-            true,
-        ),
-        permission::PermissionMode::BypassPermissions
-    );
+    for (mode, bypass) in [(None, false), (Some("acceptEdits"), false), (None, true)] {
+        let mut argv = tui_argv();
+        argv.permission_mode = mode.map(str::to_owned);
+        argv.dangerously_skip_permissions = bypass;
+        let build = crate::init::build_runtime_for_tui(&argv)
+            .await
+            .expect("build_runtime_for_tui");
+        let orch = &build.runtime.orchestrator;
+        let boot_mode = orch.permission_mode().expect("live permission gate");
+        if let Some(expected) = mode.or(bypass.then_some("bypassPermissions")) {
+            assert_eq!(boot_mode, expected);
+        }
+        for (message, planning) in [(&plan_line, true), (&exited_line, false)] {
+            seed_orchestrator_session(orch, sid, std::slice::from_ref(message), false).await;
+            assert_eq!(orch.plan_mode().await, planning);
+            assert_eq!(orch.permission_mode().as_deref(), Some(boot_mode.as_str()));
+        }
+    }
 }
 
 // ── P5 Phase 3: pure control-arm classification ──────────────────────────

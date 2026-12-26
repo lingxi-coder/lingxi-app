@@ -39,7 +39,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
-import com.lingxi.code.bindings.client.AutoModePromptDto
 import com.lingxi.code.bindings.client.PermissionResponseDto
 import com.lingxi.code.components.UiTags
 
@@ -200,7 +199,7 @@ fun PermissionPromptDialog(
                         border = BorderStroke(1.dp, colors.outlineVariant),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onSurface),
                     ) {
-                        Text(autoModeApprovalLabel(state.autoModePrompt))
+                        Text("Yes, and switch to auto mode")
                     }
                 }
 
@@ -231,9 +230,3 @@ fun PermissionPromptDialog(
         }
     }
 }
-
-private fun autoModeApprovalLabel(prompt: AutoModePromptDto): String =
-    when (prompt) {
-        AutoModePromptDto.WORKFLOW_BASH -> "Yes, and switch to auto mode"
-        AutoModePromptDto.EXIT_PLAN_MODE -> "Yes, and use auto mode"
-    }

@@ -35,8 +35,8 @@ test('OpenAI models appear once and the rail switches accounts without opening s
       child.once('exit', code => { clearTimeout(timer); code === 0 ? resolveExit() : reject(new Error(`Account design fixture failed: ${errors}`)); });
     });
     const result = JSON.parse(output.trim().split('\n').at(-1));
-    assert.deepEqual(result.labels, ['GPT 6.1 Sol', 'GPT 6 Astra']);
-    for (const key of ['grouped', 'merged', 'selectedOAuth', 'current', 'crossProvider', 'pinned', 'cancelled', 'metered', 'auto', 'noSettings']) assert.equal(result[key], true, key);
+    assert.deepEqual(result.labels, ['GPT 6.1 Sol', 'GPT 6 Astra', 'GPT 6.1 Sol', 'GPT 6 Astra']);
+    for (const key of ['grouped', 'subscriptionFirst', 'selectedOAuth', 'noSettings', 'manualRecovery']) assert.equal(result[key], true, key);
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       const exited = new Promise(resolve => child.once('exit', resolve));

@@ -6,7 +6,7 @@ import webConfig from '../vite.config';
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
 const probeRoot = path.resolve(webRoot, '../../acceptance/teams-t3-complete-20261029/probes/web');
 
-export default mergeConfig(webConfig, {
+export default mergeConfig(webConfig({ command: 'serve', mode: 'internal' }), {
   root: probeRoot,
   publicDir: false,
   cacheDir: '/private/tmp/lingxi-teams-t3-web-vite-cache',

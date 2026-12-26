@@ -20,7 +20,10 @@ test('cold replay reaches real Stage through retries, skipped paint and native a
   try {
     await vite.listen();
     const address = vite.httpServer.address();
-    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(fixture, 'cold-restore-electron.mjs'),
+    // Match the packaged diagnostic launcher. Keep the hidden renderer
+    // scheduled while exercising real visibility changes and skipped paint.
+    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'),
+      '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', join(fixture, 'cold-restore-electron.mjs'),
       `http://127.0.0.1:${address.port}/cold-restore-fixture.html`], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temp, 'profile'), ELECTRON_ENABLE_LOGGING: '0' },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -2,9 +2,7 @@
 //! Profiles and secrets arrive only from trusted native/main-process code.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lingxi_core::host::provider_accounts::{
-    AccountHealthStatus, AccountSnapshot, UNBOUND_ACCOUNT_SCOPE,
-};
+use llm_runtime::accounts::AccountResourceScope;
 use llm_runtime::services::sdk::{self, audio};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -102,6 +100,7 @@ fn default_limit() -> usize {
 pub struct AudioProviderHost {
     client: sdk::LlmClient,
     credential_ids: BTreeMap<String, String>,
+    managed_scopes: BTreeMap<String, AccountResourceScope>,
     bound_services: llm_runtime::services::ProviderServices,
     #[cfg(test)]
     credential_probes: std::sync::atomic::AtomicUsize,
@@ -132,8 +131,21 @@ impl AudioCallFailure {
             provider: Some(error),
         }
     }
-    fn into_value(self) -> Value {
-        self.provider.map_or(self.value, provider_failure)
+    fn into_value(self, account_id: Option<&str>) -> Value {
+        let Some(error) = self.provider else {
+            return self.value;
+        };
+        let dispatched = matches!(
+            error.dispatch,
+            audio::AudioDispatch::Accepted | audio::AudioDispatch::Rejected
+        );
+        let mut result = provider_failure(error);
+        if dispatched {
+            if let Some(id) = account_id.and_then(|id| uuid::Uuid::parse_str(id).ok()) {
+                result["selectedAccountId"] = json!(id.to_string());
+            }
+        }
+        result
     }
 }
 
@@ -147,11 +159,32 @@ impl AudioProviderHost {
         Self {
             client: services.client().clone(),
             credential_ids,
+            managed_scopes: BTreeMap::new(),
             bound_services: services,
             #[cfg(test)]
             credential_probes: std::sync::atomic::AtomicUsize::new(0),
             pending: Arc::new(Mutex::new(BTreeMap::new())),
         }
+    }
+
+    /// Pin concrete account profiles to the validated host directory. Logical
+    /// provider names continue to use normal selection within an eligible pool.
+    pub fn with_managed_accounts(
+        mut self,
+        accounts: &[lingxi_core::host::provider_accounts::AccountMetadata],
+    ) -> Self {
+        self.managed_scopes = accounts
+            .iter()
+            .map(|account| {
+                let scope = AccountResourceScope {
+                    store_scope: account.credential_ref.store_scope.clone(),
+                    account_id: account.account_id.clone(),
+                    identity_generation: account.identity_generation,
+                };
+                (format!("account.{}", account.account_id), scope)
+            })
+            .collect();
+        self
     }
 
     #[cfg(test)]
@@ -285,7 +318,7 @@ impl AudioProviderHost {
     }
 
     fn resolve(&self, request: &AudioRequest) -> Result<audio::AudioRoute, Value> {
-        let (profile, account) = match request.cloud.binding.as_str() {
+        let (profile, mut account) = match request.cloud.binding.as_str() {
             "follow_session" => {
                 let session = request
                     .session
@@ -335,26 +368,66 @@ impl AudioProviderHost {
             }
             _ => return Err(failure("invalid_request", "unknown cloud audio binding")),
         };
+        // A concrete profile and a supplied session pin must name the same
+        // account, even on hosts without an eagerly loaded account directory.
+        if let Some(id) = profile.strip_prefix("account.") {
+            let managed = self.managed_scopes.get(&profile);
+            if account == lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE {
+                if let Some(scope) = managed {
+                    account = serde_json::to_string(scope).expect("serializable account scope");
+                }
+            } else {
+                let supplied = serde_json::from_str::<AccountResourceScope>(&account)
+                    .map_err(|_| invalid_account_binding())?;
+                if supplied.account_id != id || managed.is_some_and(|scope| scope != &supplied) {
+                    return Err(invalid_account_binding());
+                }
+            }
+        }
         Ok(audio::AudioRoute::new(profile, account))
     }
 
     async fn select_audio(&self, request: &AudioRequest) -> Result<AudioSelection, Value> {
         let route = self.resolve(request)?;
+        let op = request_operation(request)?;
+        if op != audio::AudioOperation::NativeRealtime {
+            // Validate before touching credentials or claiming a recovery probe.
+            let mut previews = self
+                .audio_capability_preview(&route, op, request.cloud.model_id.as_deref())
+                .await?;
+            if previews.is_empty() {
+                if let Ok(caps) = self.client.audio().capabilities(&route) {
+                    previews.push(caps);
+                }
+            }
+            if let Some(first) = previews.first() {
+                if previews
+                    .iter()
+                    .all(|caps| validate_audio_controls(request, op, caps).is_err())
+                {
+                    validate_audio_controls(request, op, first)?;
+                }
+            }
+        }
         let selected = self
             .bound_services
             .resolve_audio_account(
                 &route.profile_name,
-                if request.interaction.as_deref() == Some("chat_voice") {
-                    audio::AudioOperation::ChatReply
-                } else {
-                    operation(&request.kind)?
-                },
+                op,
                 request.cloud.model_id.as_deref(),
-                (route.account_scope != UNBOUND_ACCOUNT_SCOPE)
+                (route.account_scope
+                    != lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE)
                     .then_some(route.account_scope.as_str()),
             )
             .await
             .map_err(service_failure)?;
+        // Without a managed scope, the service pool can prefer a concrete
+        // profile but fall through on quota. Never dispatch on that fallback.
+        if route.profile_name.starts_with("account.")
+            && selected.actual_profile != route.profile_name
+        {
+            return Err(invalid_account_binding());
+        }
         Ok(AudioSelection {
             route: audio::AudioRoute::new(
                 selected.actual_profile.clone(),
@@ -368,21 +441,51 @@ impl AudioProviderHost {
 
     async fn audio_capability_preview(
         &self,
-        profile: &str,
+        route: &audio::AudioRoute,
         operation: audio::AudioOperation,
         model: Option<&str>,
     ) -> Result<Vec<audio::AudioCapabilities>, Value> {
-        match self
+        // A pool may choose an account for an operation the selected profile
+        // supports. It cannot add public API speech to a realtime-only login.
+        let mut needs_exact_account = false;
+        if operation != audio::AudioOperation::NativeRealtime {
+            match self.client.audio().capabilities(route) {
+                Ok(caps) if !caps.supports(operation) => return Ok(Vec::new()),
+                Ok(_) => {}
+                // Independent mobile hosts load managed profiles lazily.
+                Err(_) => needs_exact_account = true,
+            }
+        }
+        let mut candidates = match self
             .bound_services
-            .audio_account_capabilities(profile, operation, model)
+            .audio_account_capabilities(&route.profile_name, operation, model)
             .await
         {
-            Ok(caps) => Ok(caps),
+            Ok(caps) => caps,
             // An empty account directory still permits structural metadata for
             // the configuration UI. Business dispatch must use the resolver.
-            Err(llm_runtime::LlmError::AllAccountsUnavailable { .. }) => Ok(Vec::new()),
-            Err(error) => Err(service_failure(error)),
+            Err(llm_runtime::LlmError::AllAccountsUnavailable { .. }) => Vec::new(),
+            Err(error) => return Err(service_failure(error)),
+        };
+        // Never show a concrete account as ready using another key's metadata.
+        if route.profile_name.starts_with("account.") {
+            candidates.retain(|candidate| candidate.profile_name == route.profile_name);
+        } else if let Ok(scope) = serde_json::from_str::<AccountResourceScope>(&route.account_scope)
+        {
+            let name = format!("account.{}", scope.account_id);
+            candidates.retain(|candidate| candidate.profile_name == name);
         }
+        if needs_exact_account
+            && !candidates
+                .iter()
+                .any(|c| c.profile_name == route.profile_name)
+        {
+            return Err(failure(
+                "unsupported",
+                "the selected audio profile is unavailable",
+            ));
+        }
+        Ok(candidates)
     }
 
     /// Return a JSON capability/readiness snapshot for a serialized [`AudioRequest`].
@@ -408,22 +511,10 @@ impl AudioProviderHost {
         let result = async {
             let request = self.parse(input)?;
             let route = self.resolve(&request)?;
-            let operation = operation(&request.kind)?;
+            let operation = request_operation(&request)?;
             let services = &self.bound_services;
-            let (caps, account_credential_error, account_issue) = {
-                let mut candidates = self.audio_capability_preview(&route.profile_name, operation, request.cloud.model_id.as_deref()).await?;
-                // Runtime normally *prefers* an account profile and may list siblings.
-                // A manual account choice must not inherit a sibling's readiness or health.
-                if request.cloud.binding == "explicit_profile" && route.profile_name.starts_with("account.") {
-                    candidates.retain(|candidate| candidate.profile_name == route.profile_name);
-                } else if let Ok(scope) = serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(&route.account_scope) {
-                    candidates.retain(|candidate| candidate.profile_name.strip_prefix("account.") == Some(scope.account_id.as_str()));
-                }
-                let issue = accounts.and_then(|snapshot| {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
-                    account_block(snapshot, &route.account_scope,
-                        candidates.iter().map(|candidate| candidate.profile_name.as_str()), now.as_millis() as u64)
-                });
+            let (caps, account_credential_error) = {
+                let candidates = self.audio_capability_preview(&route, operation, request.cloud.model_id.as_deref()).await?;
                 let mut ready = None;
                 let mut credential_error = None;
                 // A known block is authoritative until its recovery deadline.
@@ -480,7 +571,9 @@ impl AudioProviderHost {
                 else if credential_error.is_some() { "needs_configuration" } else { "ready" };
             let reason = if !supported { Some("selected profile does not implement this audio operation".to_owned()) }
                 else { configuration_reason.map(str::to_owned).or_else(|| credential_error.as_ref().and_then(|error| error["error"]["message"].as_str().map(str::to_owned))) };
-            let model_id = request.cloud.model_id.as_deref().or_else(|| descriptor.and_then(|d| d.default_model.as_deref()));
+            let model_id = if !supported && operation != audio::AudioOperation::NativeRealtime { None } else {
+                request.cloud.model_id.as_deref().or_else(|| descriptor.and_then(|d| d.default_model.as_deref()))
+            };
             let models = descriptor.map(|d| d.models.iter().map(|model| {
                 let mut entry=json!({"id":model.id,"voices":model.voices});
                 if operation==audio::AudioOperation::NativeRealtime {
@@ -534,11 +627,8 @@ impl AudioProviderHost {
     /// supported recorded formats (`audio/wav`, `audio/x-wav`, `audio/mp4`,
     /// `audio/m4a`, `audio/mpeg`, `audio/flac`, or `audio/webm`).
     pub async fn transcribe(&self, input: &str, bytes: Vec<u8>, mime_type: &str) -> String {
-        self.run(input, |request, route, client, options| async move {
-            if request.kind != "recognition"
-                || bytes.is_empty()
-                || bytes.len() > request.max_payload_bytes
-            {
+        self.run(input, audio::AudioOperation::FileTranscription, |request, route, client, options| async move {
+            if bytes.is_empty() || bytes.len() > request.max_payload_bytes {
                 return Err(AudioCallFailure::local(
                     "invalid_request",
                     "invalid bounded transcription input",
@@ -582,8 +672,7 @@ impl AudioProviderHost {
     /// The request kind must be `speech`; the selected route must return mono
     /// PCM16 audio with a positive sample rate.
     pub async fn synthesize(&self, input: &str, text: &str) -> String {
-        self.run(input, |request,route,client,options| async move {
-            if request.kind != "speech" { return Err(AudioCallFailure::local("invalid_request", "synthesis requires speech configuration")); }
+        self.run(input, audio::AudioOperation::Synthesis, |request,route,client,options| async move {
             if text.trim().is_empty() || text.len() > request.max_payload_bytes.min(MAX_REQUEST_BYTES) { return Err(AudioCallFailure::local("invalid_request", "synthesis requires bounded nonempty text")); }
             let mut synthesis = audio::SynthesisRequest::new(text);
             let caps = client.audio().capabilities(&route).map_err(AudioCallFailure::provider)?;
@@ -602,7 +691,7 @@ impl AudioProviderHost {
         }).await
     }
 
-    async fn run<F, Fut>(&self, input: &str, execute: F) -> String
+    async fn run<F, Fut>(&self, input: &str, expected: audio::AudioOperation, execute: F) -> String
     where
         F: FnOnce(AudioRequest, audio::AudioRoute, sdk::LlmClient, sdk::RequestOptions) -> Fut,
         Fut: std::future::Future<Output = Result<Value, AudioCallFailure>>,
@@ -629,31 +718,12 @@ impl AudioProviderHost {
             identity,
         };
         let work = async {
-            let route = self.resolve(&request)?;
-            let op = operation(&request.kind)?;
-            // Validate request controls from metadata before touching credentials
-            // or claiming a recovery probe. The shared resolver still owns the
-            // concrete account choice and validates its operation/model support.
-            let mut previews = self
-                .audio_capability_preview(
-                    &route.profile_name,
-                    op,
-                    request.cloud.model_id.as_deref(),
-                )
-                .await?;
-            if previews.is_empty() {
-                if let Ok(caps) = self.client.audio().capabilities(&route) {
-                    previews.push(caps);
-                }
-            }
-            if !previews.is_empty()
-                && previews
-                    .iter()
-                    .all(|caps| validate_audio_controls(&request, op, caps).is_err())
-            {
-                if let Err(error) = validate_audio_controls(&request, op, &previews[0]) {
-                    return Err(error);
-                }
+            let op = request_operation(&request)?;
+            if op != expected {
+                return Err(failure(
+                    "invalid_request",
+                    "audio operation does not match request",
+                ));
             }
             let mut selected = self.select_audio(&request).await?;
             let caps = selected
@@ -681,7 +751,7 @@ impl AudioProviderHost {
                     }
                 }
             }
-            result.map_err(AudioCallFailure::into_value)
+            result.map_err(|error| error.into_value(selected.account.account_id.as_deref()))
         };
         let result = tokio::select! { biased;
             _ = cancel.cancelled() => Err(failure("cancelled", "audio operation cancelled")),
@@ -691,68 +761,16 @@ impl AudioProviderHost {
     }
 }
 
-// Check only candidates eligible for this SDK operation. Never acquire a
-// recovery lease during preview or confuse an expired cooldown with a block.
-fn account_block<'a>(
-    snapshot: &AccountSnapshot,
-    scope: &str,
-    profiles: impl Iterator<Item = &'a str>,
-    now_ms: u64,
-) -> Option<&'static str> {
-    let pinned = if scope == UNBOUND_ACCOUNT_SCOPE {
-        None
-    } else {
-        Some(serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(scope).ok()?)
-    };
-    // Index this snapshot only. Never reuse health across account generations or attempts.
-    let accounts: HashMap<_, _> = snapshot
-        .accounts
-        .iter()
-        .map(|a| (a.account_id.as_str(), a))
-        .collect();
-    let health_by_identity: HashMap<_, _> = snapshot
-        .health
-        .iter()
-        .map(|h| ((h.account_id.as_str(), h.identity_generation), h))
-        .collect();
-    let mut issue = None;
-    for profile in profiles {
-        let id = profile.strip_prefix("account.")?;
-        let account = accounts.get(id)?;
-        if !account.enabled
-            || account.credential_ref.store_scope != snapshot.store_scope
-            || pinned.as_ref().is_some_and(|p| {
-                p.account_id != id
-                    || p.identity_generation != account.identity_generation
-                    || p.store_scope != account.credential_ref.store_scope
-            })
-        {
-            continue;
+fn request_operation(request: &AudioRequest) -> Result<audio::AudioOperation, Value> {
+    match request.kind.as_str() {
+        "recognition" => Ok(audio::AudioOperation::FileTranscription),
+        "speech" => Ok(audio::AudioOperation::Synthesis),
+        "realtime" if request.interaction.as_deref() == Some("chat_voice") => {
+            Ok(audio::AudioOperation::ChatReply)
         }
-        let health = health_by_identity.get(&(id, account.identity_generation))?;
-        if health
-            .cooldown_until_ms
-            .is_some_and(|until| until <= now_ms)
-        {
-            return None;
-        }
-        let reason = match health.status {
-            AccountHealthStatus::QuotaExhausted => "quota_exhausted",
-            AccountHealthStatus::NeedsAuth => "needs_auth",
-            AccountHealthStatus::CoolingDown
-                if health.reason.as_deref() == Some("rate_limited") =>
-            {
-                "rate_limited"
-            }
-            AccountHealthStatus::Ready => return None,
-            _ => "accounts_unavailable",
-        };
-        issue = Some(match issue {
-            Some(previous) if previous != reason => "accounts_unavailable",
-            _ => reason,
-        });
+        "realtime" => Ok(audio::AudioOperation::NativeRealtime),
+        _ => Err(failure("invalid_request", "unknown audio operation kind")),
     }
-    issue
 }
 
 fn validate_audio_controls(
@@ -804,17 +822,15 @@ impl Drop for PendingGuard<'_> {
             .remove(&self.identity);
     }
 }
-fn operation(kind: &str) -> Result<audio::AudioOperation, Value> {
-    match kind {
-        "recognition" => Ok(audio::AudioOperation::FileTranscription),
-        "speech" => Ok(audio::AudioOperation::Synthesis),
-        "realtime" => Ok(audio::AudioOperation::NativeRealtime),
-        _ => Err(failure("invalid_request", "unknown audio operation kind")),
-    }
-}
 /// Construct the standard structured audio error object returned by this host.
 pub fn failure(kind: &str, message: &str) -> Value {
     json!({"error":{"kind":kind,"message":message}})
+}
+fn invalid_account_binding() -> Value {
+    failure(
+        "invalid_request",
+        "the audio account binding is no longer valid",
+    )
 }
 fn service_failure(error: llm_runtime::LlmError) -> Value {
     match error {
@@ -835,10 +851,7 @@ fn service_failure(error: llm_runtime::LlmError) -> Value {
                 "the selected audio account requires authentication",
             )
         }
-        llm_runtime::LlmError::InvalidRequest { .. } => failure(
-            "invalid_request",
-            "the audio account binding is no longer valid",
-        ),
+        llm_runtime::LlmError::InvalidRequest { .. } => invalid_account_binding(),
         _ => failure("unavailable", "the selected audio account is unavailable"),
     }
 }
@@ -911,6 +924,7 @@ mod tests {
     #[derive(Default)]
     pub(crate) struct NativeWireCapture {
         pub(crate) sent: Mutex<Vec<(String, Vec<u8>)>>,
+        pub(crate) rejection: Option<u16>,
     }
     #[async_trait::async_trait]
     impl sdk::Transport for NativeWireCapture {
@@ -942,6 +956,18 @@ mod tests {
             let chat = url.ends_with("/chat/completions");
             let transcription = url.ends_with("/audio/transcriptions");
             self.sent.lock().unwrap().push((url, body));
+            if let Some(status) = self.rejection {
+                return Ok(sdk::StreamResponse {
+                    status,
+                    headers: vec![("content-type".into(), "application/json".into())],
+                    body: futures::stream::once(async {
+                        Ok(bytes::Bytes::from_static(
+                            br#"{"error":{"message":"private-provider-detail","code":"insufficient_quota"}}"#,
+                        ))
+                    })
+                    .boxed(),
+                });
+            }
             let response = if chat {
                 bytes::Bytes::from_static(b"data: {\"id\":\"a\",\"model\":\"gpt-audio-1.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"audio\":{\"data\":\"AQI=\"}},\"finish_reason\":null}]}\n\ndata: {\"id\":\"a\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
             } else if transcription {
@@ -1228,6 +1254,29 @@ mod tests {
             "audio provider returned HTTP 429"
         );
         assert!(!output.to_string().contains("private-canary"));
+    }
+
+    #[tokio::test]
+    async fn rejected_speech_reports_only_the_selected_managed_account() {
+        let wire = Arc::new(NativeWireCapture {
+            rejection: Some(429),
+            ..Default::default()
+        });
+        let host = AudioProviderHost::test_with_transport(wire.clone(), Some("private-key"));
+        let input = request("speech").to_string();
+        let local: Value = serde_json::from_str(&host.synthesize(&input, "").await).unwrap();
+        assert_eq!(local["error"]["kind"], "invalid_request");
+        assert!(local.get("selectedAccountId").is_none());
+        let output: Value =
+            serde_json::from_str(&host.synthesize(&input, "private-text").await).unwrap();
+        assert_eq!(wire.sent.lock().unwrap().len(), 1);
+        assert_eq!(
+            output,
+            json!({
+                "selectedAccountId":"00000000-0000-4000-8000-000000000001",
+                "error":{"kind":"provider_error","message":"audio provider returned HTTP 429","dispatch":"rejected"}
+            })
+        );
     }
 
     fn host() -> AudioProviderHost {

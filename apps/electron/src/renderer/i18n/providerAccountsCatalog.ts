@@ -1,5 +1,19 @@
 /** Provider account settings and redacted health labels. */
 export const providerAccountsCatalog: Record<string, Record<string, string>> = {
+  "provider_accounts_api_credits_exhausted": {
+    "en": "OpenAI API credits exhausted",
+    "zh-Hans": "OpenAI API 额度已用完",
+    "zh-Hant": "OpenAI API 額度已用完",
+    "ja": "OpenAI API のクレジットを使い切りました",
+    "ko": "OpenAI API 크레딧을 모두 사용했습니다"
+  },
+  "provider_accounts_switch_chatgpt": {
+    "en": "Switch to ChatGPT subscription",
+    "zh-Hans": "切换到 ChatGPT 订阅",
+    "zh-Hant": "切換至 ChatGPT 訂閱",
+    "ja": "ChatGPT サブスクリプションに切り替える",
+    "ko": "ChatGPT 구독으로 전환"
+  },
   "provider_accounts_additional_openai_models": {
     "en": "Enable additional OpenAI models",
     "zh-Hans": "启用更多 OpenAI 模型",

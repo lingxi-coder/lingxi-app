@@ -203,14 +203,13 @@ export const usePages: DocPage[] = [
     sections: [
       { id: 'ask-first', title: t('Ask first', '先询问'), paragraphs: [
         t('The starting mode is manual. LingXi asks you before a tool call that no allow rule matches. In the terminal this mode is also accepted under the name default. The manual mode does not print a mode line.', '初始模式是 manual。没有允许规则匹配时，灵犀会在调用工具前询问你。在终端里，这个模式也可以写成 default。manual 模式不显示模式提示行。'),
-        t('Press Shift+Tab in the terminal session to cycle the mode. The line above the input names the mode you are in.', '在终端会话里按 Shift+Tab 切换模式。输入框上方的一行会写明当前模式。'),
+        t('In the terminal, press Shift+Tab to cycle permission modes. Use /plan to start planning and /plan off to stop. Both commands keep the current permission mode, including any change you made while planning.', '在终端会话里按 Shift+Tab 切换权限模式。输入 /plan 开始规划，输入 /plan off 退出。进入和退出规划都保留当前权限，包括你在规划期间所做的权限更改。'),
       ] },
       { id: 'modes', title: t('Modes', '模式'), tables: [{
         headers: [t('Mode', '模式'), t('What LingXi does', '灵犀会怎么做')],
         rows: [
           [t('manual', 'manual'), t('Ask before an unmatched tool call.', '未匹配的工具调用前先询问。')],
           [t('acceptEdits', 'acceptEdits'), t('Allow file edits without asking.', '允许文件编辑而不再询问。')],
-          [t('plan', 'plan'), t('Stay with read-only work and planning. Do not mutate the project.', '只做只读查看和计划，不改动项目。')],
           [t('dontAsk', 'dontAsk'), t('Deny every action that lacks an explicit allow rule.', '拒绝所有没有明确允许规则的操作。')],
           [t('bypassPermissions', 'bypassPermissions'), t('Allow actions without asking, unless the bypass kill switch is on.', '不再询问就允许操作，除非绕过开关被关闭。')],
           [t('auto', 'auto'), t('Let the classifier decide, with a fallback when it denies. You can select this for a launch. User settings may store auto, and the session stays in manual when auto mode is unavailable. A project settings file cannot grant auto.', '由分类器决定，拒绝时有回退。你可以在这一次启动时选用。用户设置可以保存 auto；自动模式不可用时，会话仍从 manual 开始。项目设置文件不能授予 auto。')],
@@ -219,9 +218,9 @@ export const usePages: DocPage[] = [
       { id: 'set-mode', title: t('Set a mode', '设置模式'), paragraphs: [
         t('For one launch, pass --permission-mode. Help shows manual for the ask-first mode; default is a hidden alias. --dangerously-skip-permissions selects bypassPermissions. In settings.json, set permissions.defaultMode. A project settings file cannot grant auto or bypassPermissions.', '单次启动时传入 --permission-mode。帮助里先询问模式显示为 manual，default 是隐藏别名。--dangerously-skip-permissions 用来打开 bypassPermissions。在 settings.json 里设置 permissions.defaultMode。项目设置文件不能授予 auto 或 bypassPermissions。'),
       ], code: [{
-        label: t('Plan mode for one launch', '这一次使用计划模式'),
+        label: t('Ask before unmatched tool calls for this launch', '这次启动时，未匹配规则的工具调用先询问'),
         language: 'shell',
-        code: 'lingxi --permission-mode plan',
+        code: 'lingxi --permission-mode manual',
       }], note: t('A permission mode decides whether LingXi asks you. It does not by itself start an operating-system sandbox.', '权限模式决定灵犀是否询问你。它本身不会因此开启操作系统沙箱。') },
     ],
   },
@@ -262,6 +261,10 @@ export const productPages: DocPage[] = [
         t('On the phone or another computer, open the remote page and sign in with that same account.', '在手机或另一台电脑上打开远控页面，用同一个账号登录。'),
         t('Choose the computer. The first time, compare the pairing code in the browser with the code on that computer, then allow it there.', '选择这台电脑。第一次连接时，对照浏览器和电脑上的配对码，然后在电脑上允许。'),
       ], links: [{ label: t('Open remote control', '打开远控'), href: '/remote' }] },
+      { id: 'remote-data', title: t('Sessions, Bots and data permissions', '远程会话、Bot 与数据权限'), paragraphs: [
+        t('Pairing lets you use the sessions and Bots that the computer exposes. Table ownership and edit rights still depend on the account and conversation. Open the original chat to check Data permissions.', '配对后，你可以使用电脑已开放的会话和 Bot。表的归属与编辑权限仍取决于账号和会话。请回到原会话查看「数据权限」。'),
+        t('Public releases disable remote Local App launch and local data sources. You do not need to pair again to use a shared cloud card.', '正式版停用本地应用的远程启动和本地数据源。使用已经共享的云端卡片无需重新配对。'),
+      ], links: [{ label: t('Check table access', '检查表格权限'), href: '/docs/datasets#share-data' }] },
       { id: 'direct', title: t('The browser talks to your computer', '浏览器直接连接你的电脑'), paragraphs: [
         t('If the computer is missing, check the signed-in account, the computer’s internet connection and its Remote Control setting. If the computer appears but a session or Bot is missing, check the remote-access switch for that particular session or Bot on Desktop.', '如果看不到电脑，先检查登录账号、电脑网络和桌面版的远控总开关。如果能看到电脑却找不到会话或 Bot，检查桌面版上该会话或 Bot 自己的远程访问开关。'),
         t('Remote control lists your computers and opens one session at a time. The browser connects to the desktop app. The computer must be on, online, and running LingXi with remote control enabled.', '远控列出你的电脑，一次打开一个会话。浏览器连接的是桌面应用。电脑需要开机、在线，并且灵犀正在运行且已开启远程控制。'),

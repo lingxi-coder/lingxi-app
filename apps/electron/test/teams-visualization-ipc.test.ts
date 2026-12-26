@@ -1,3 +1,5 @@
+import * as releaseFeatures from '../src/shared/releaseFeatures.js';
+import * as datasetAvailability from '../src/main/teams/datasetAvailability.js';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFileSync } from 'node:fs';
@@ -55,6 +57,8 @@ test('Team IPC scopes cancellation to window and account, and aborts reads on na
   const exported = {} as { installTeamsIpc(service: unknown, windows: () => unknown[]): () => void };
   const ipcMain = { handle: (_: string, handler: Handler) => { handle = handler; }, removeHandler() {} };
   vm.runInNewContext(source, { exports: exported, Error, AbortController, require(id: string) {
+    if (id.includes('releaseFeatures')) return releaseFeatures;
+    if (id.includes('datasetAvailability')) return datasetAvailability;
     if (id === 'electron') return { ipcMain };
     if (id === './roomMedia.js') return { DesktopRoomMedia };
     if (id.includes('teamVisualizationRead')) return { isVisualizationRead };

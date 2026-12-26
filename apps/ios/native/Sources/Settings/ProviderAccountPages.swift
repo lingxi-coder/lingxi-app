@@ -194,7 +194,8 @@ private struct ProviderAccountSummary: View {
                 }
                 if canRead && limits?.status != "needs_auth" {
                     if let short = limits?.hours, let minutes = short.durationMins {
-                        meter(String(format: String(localized: "provider_account_usage_hours"), (Double(minutes) / 60).formatted()), short)
+                        let hours = (Double(minutes) / 60).formatted()
+                        meter(String(localized: "provider_account_usage_hours \(hours)"), short)
                     }
                     if let week = limits?.weekly { meter(String(localized: "provider_account_usage_week"), week) }
                     if unavailable { Text("provider_account_usage_unavailable").foregroundStyle(.secondary) }
@@ -243,13 +244,14 @@ private struct ProviderAccountSummary: View {
 
     private func meter(_ title: String, _ window: AccountLimitReport.Window) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title + " · " + String(format: String(localized: "provider_account_usage_used"), window.usedPercent.formatted() + "%"))
+            let used = window.usedPercent.formatted() + "%"
+            Text(title + " · " + String(localized: "provider_account_usage_used \(used)"))
                 .fontWeight(.medium).monospacedDigit()
             ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? Color.red : Color.accentColor)
                 .accessibilityHidden(true)
             if let reset = window.resetsAt {
-                Text(String(format: String(localized: "provider_account_usage_reset"),
-                    Date(timeIntervalSince1970: reset / 1000).formatted(.dateTime.month().day().hour().minute()))).foregroundStyle(.secondary)
+                let time = Date(timeIntervalSince1970: reset / 1000).formatted(.dateTime.month().day().hour().minute())
+                Text(String(localized: "provider_account_usage_reset \(time)")).foregroundStyle(.secondary)
             }
         }.padding(.top, 3)
     }

@@ -5,6 +5,10 @@ import { join } from 'node:path';
 
 export const MOD_BUN_VERSION = '1.4.3';
 export const MOD_BUN_REVISION = 'c6da4a4d3010e5553438c60f6bd76d981976867c';
+// Keep the exact upstream LICENSE.md alongside the compiler pin. A release
+// build must be able to bundle the notices even when GitHub is unavailable.
+const noticesUrl = `https://raw.githubusercontent.com/oven-sh/bun/bun-v${MOD_BUN_VERSION}/LICENSE.md`;
+const noticesSha256 = '056696884250b0d682365260cf1487a6501b1665a343ec60e23a1e647043c572';
 
 const manifestName = 'mod-bun.json';
 const noticeName = 'Bun-LICENSE.md';
@@ -56,12 +60,9 @@ export function inspectModBun(executable, platform, arch) {
 /** Resolve and capture the release's own notices before assembling a Desktop package. */
 export async function prepareModBun({ platform, arch, configuredPath = process.env.LINGXI_MOD_BUN_EXECUTABLE }) {
   const identity = inspectModBun(configuredPath || 'bun', platform, arch);
-  const noticesUrl = `https://raw.githubusercontent.com/oven-sh/bun/bun-v${identity.version}/LICENSE.md`;
-  const response = await fetch(noticesUrl, { signal: AbortSignal.timeout(15_000) });
-  if (!response.ok) throw new Error(`Unable to read Bun ${identity.version} notices (${response.status})`);
-  const notices = await response.text();
-  if (!notices.includes('MIT') || !notices.includes('JavaScriptCore')) {
-    throw new Error(`Bun ${identity.version} notices do not describe the compiler distribution`);
+  const notices = readFileSync(new URL(`../vendor/bun/LICENSE-${identity.version}.md`, import.meta.url), 'utf8');
+  if (createHash('sha256').update(notices).digest('hex') !== noticesSha256) {
+    throw new Error(`Bun ${identity.version} notices do not match the pinned release`);
   }
   return { ...identity, noticesUrl, notices };
 }
@@ -103,6 +104,7 @@ export function verifyModBun(resources, platform, arch) {
   const executable = join(resources, 'bin', modBunFilename(platform));
   if (manifest.platform !== platform || manifest.arch !== arch
     || manifest.executable !== modBunFilename(platform) || manifest.notices !== noticeName
+    || manifest.noticesUrl !== noticesUrl || manifest.noticesSha256 !== noticesSha256
     || manifest.sha256 !== digest(executable)
     || manifest.noticesSha256 !== digest(join(resources, noticeName))) {
     throw new Error('Packaged Mod compiler does not match its recorded identity');

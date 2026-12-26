@@ -6,19 +6,10 @@ actor LocalAppServiceClient {
     private struct TargetCompatibility: Decodable, Sendable { let compatible: Bool }
     private var handle: MobileLocalAppServiceHandle?
     private var linuxAttached = false
-    struct Summary: Decodable, Sendable {
-        let record: UnifiedAppRecord
-        let current: UnifiedAppRun?
-        let latest: UnifiedAppRun?
-    }
-
-    func summaries() async throws -> [Summary] {
-        let service = try await preparedService()
-        let response = await iosLocalAppSummaries(service: service)
-        return try JSONDecoder().decode(LocalAppServiceEnvelope<[Summary]>.self, from: Data(response.utf8)).result()
-    }
-
-    private func preparedService() async throws -> MobileLocalAppServiceHandle {
+    func request<T: Decodable & Sendable>(_ fields: [String: LocalAppJSON], as type: T.Type = T.self,
+                                          purpose: LocalAppRequestPurpose = .ordinary) async throws -> T {
+        try DistributionFeatures.requireLocalApps()
+        try LocalAppDevelopmentAdmission.requireServiceRequest(fields, purpose: purpose)
         if handle == nil {
             let service = try buildIosLocalAppService(configHome: MobileUserStorage.directories().configHome, runtime: nil)
             let target = await MainActor.run { UnifiedAppMarket.targets.last! }
@@ -66,6 +57,7 @@ actor LocalAppServiceClient {
     }
     // Trusted native UI only; page calls use the authenticated external-browser gateway.
     func agentHost(_ request: String, authoringMode: SessionMode? = nil) async throws -> LocalAppJSON {
+        try DistributionFeatures.requireLocalApps()
         try LocalAppDevelopmentAdmission.requireAgentHostRequest(request, mode: authoringMode)
         switch LocalAppAgentHostPolicy.requirement(for: request) {
         case .none:
@@ -437,6 +429,7 @@ final class UnifiedLocalApps {
     init(client: LocalAppServiceClient = LocalAppServiceClient()) { self.client = client }
     func initialize() async { await refresh(); initialized = true }
     func refresh() async {
+        guard DistributionFeatures.localApps else { return }
         do {
             let previousRuns = runs
             let previousAppIDs = Set(records.map(\.appId))
@@ -712,7 +705,7 @@ enum LocalApps {
     static let library = UnifiedLocalApps()
     static let info = InstalledAppInfoStore()
     static let market = UnifiedAppMarket(library: library)
-    static func initializeOnce() async { if !library.initialized { await library.initialize() } }
+    static func initializeOnce() async { if DistributionFeatures.localApps, !library.initialized { await library.initialize() } }
 }
 
 @MainActor

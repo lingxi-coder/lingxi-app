@@ -107,6 +107,8 @@ export interface BridgeRuntimeVersions {
 }
 
 export interface BridgeManagerOptions {
+  /** Checked synchronously at admission, after any asynchronous preparation. */
+  assertTurnStartAllowed?(workspace: string): void;
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;
   retainDailyUsage?: (scope: string, session: string) => () => void;
   onDailyUsage?: (scope: string, session: string, rows: readonly import('@lingxi/bridge-client').AccountUsageRowDto[], baseline: boolean | 'seed') => void;
@@ -165,8 +167,9 @@ export interface BridgeManagerOptions {
   onModelChanged?: (model: string) => void;
   /** Persist only an explicitly requested, engine-confirmed model selection. */
   onModelSelected?: (model: string, source?: PromptSource) => void;
+  getPendingMessagePriority?: (sessionId: string, flow?: { sender: import('electron').WebContents; leaseId: string }) =>
+    import('../shared/settings.js').PendingMessagePriority | undefined;
   /** This session’s explicit selection; never the default for new sessions. */
-  getPendingMessagePriority?: () => import('../shared/settings.js').PendingMessagePriority | undefined;
   getSavedModel?: () => string | undefined;
   sessionAccounts?: {
     get(ref: SessionRef): SessionModelAccount | undefined;

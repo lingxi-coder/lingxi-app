@@ -141,6 +141,20 @@ function firstAvailability(model: ModelReference, rows: readonly ProviderAccount
 export function accountModelAvailability(reference: string, rows?: readonly ProviderAccountModelAvailability[]): ProviderAccountModelAvailability | undefined {
   return rows && firstAvailability(modelReference(reference), rows);
 }
+
+/** An eligible metered fallback alone does not establish subscription access. */
+export function chatGptRecoveryModel(current: string | null, snapshot?: ProviderAccountSnapshot, visibility?: ModelPickerVisibilitySettings): string | undefined {
+  if (!current || !snapshot) return;
+  const model = modelReference(current);
+  if (model.providerId !== 'openai') return;
+  const reference = `openai-chatgpt/${model.requestModel}`;
+  const row = accountModelAvailability(reference, snapshot.modelAvailability);
+  if (!row || !snapshot.accounts.some(account => account.enabled && account.authKind === 'oauth'
+      && account.executionBindingId === row.executionBindingId && row.eligibleAccountIds.includes(account.accountId)
+      && row.confirmedAccountIds.includes(account.accountId))) return;
+  return filterVisibleModelReferences([reference], undefined, visibility, snapshot.modelAvailability)[0];
+}
+
 export function resolveModelSelection(reference: string, availability?: readonly ProviderAccountModelAvailability[]): ModelSelectionDecision {
   const parsed = modelReference(reference);
   const providerId = parsed.providerId === 'builtin' ? 'anthropic' : parsed.providerId ?? '';

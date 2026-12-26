@@ -14,9 +14,9 @@ class PermissionModeSettingsJsonTest {
 
     @Test
     fun engineSelectionTakesPrecedenceOverLegacyDefault() {
-        assertEquals("plan", PermissionModeSettingsJson.load(
+        assertEquals("acceptEdits", PermissionModeSettingsJson.load(
             """{"permissions":{"defaultMode":"auto"}}""",
-            """{"mode":"plan"}""",
+            """{"mode":"acceptEdits"}""",
         ))
         assertEquals("bypassPermissions", PermissionModeSettingsJson.load(
             null,
@@ -59,7 +59,7 @@ class PermissionModeSettingsJsonTest {
         assertNull(permissionModeLegacySettingsDirectory(appFiles, "lingxi", "atlas_guest", ".lingxi"))
 
         val source = checkNotNull(lingxiLegacy).apply { mkdirs() }
-        File(source, "settings.json").writeText("{\"permissions\":{\"defaultMode\":\"plan\"}}")
+        File(source, "settings.json").writeText("{\"permissions\":{\"defaultMode\":\"acceptEdits\"}}")
         File(source, "last-permission-mode.json").writeText("{\"mode\":\"acceptEdits\"}")
         val target = File(temporary.root, "persistent/lingxi/.lingxi")
         copyPermissionSettingsIfMissing(source, target)

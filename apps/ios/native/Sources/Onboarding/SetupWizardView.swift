@@ -9,6 +9,7 @@ struct SetupWizardView: View {
     @Environment(\.theme) private var t
 
     #if DEBUG && targetEnvironment(simulator)
+    static let bootstrapStarted = ProcessInfo.processInfo.systemUptime
     @State private var firstPresentation: TimeInterval?
     #endif
 
@@ -50,7 +51,7 @@ struct SetupWizardView: View {
         #if DEBUG && targetEnvironment(simulator)
         .onAppear {
             if firstPresentation == nil, ProcessInfo.processInfo.environment["MEASURE_ONBOARDING"] == "1" {
-                firstPresentation = Date().timeIntervalSince1970
+                firstPresentation = ProcessInfo.processInfo.systemUptime - Self.bootstrapStarted
             }
         }
         .accessibilityValue(Text(firstPresentation.map { String($0) } ?? ""))

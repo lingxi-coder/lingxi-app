@@ -1750,6 +1750,7 @@ test('helper restart refreshes capabilities and rejects a request carrying the o
   });
   try {
     await primeEngineCapabilities(manager, firstHelper);
+    firstHelper.stdout.write('{"type":"event","event":');
     firstHelper.kill();
 
     const nextCapabilities = { ...AUDIO_CAPABILITIES, service_epoch: 10 };
@@ -3004,165 +3005,91 @@ test('helper events preserve audio destination only while the account still matc
   }
 });
 
-
-test('a late saved voice snapshot returns the current revision and drafts cannot replace it', async () => {
-  const session = { sessionId: 'session', profileId: 'openai' };
-  let revision = 1;
-  let resume!: () => void;
-  const gate = new Promise<void>(resolve => { resume = resolve; });
+test('settings probes cancel only superseded drafts of the same window and stop on disposal', async () => {
+  const configuration = audioConfigurationDefaults();
+  const preview = { type: 'get_snapshot', configuration, settingsProbeId: 'initial' };
+  assert.throws(() => validateNativeAudioCommand({ type: 'get_snapshot', settingsProbeId: 'a' }), /preview context/);
+  assert.throws(() => validateNativeAudioCommand({ ...preview, settingsProbeId: 12 }), /probe id/);
+  const flights: { signal: AbortSignal; revision: number; ready: () => void }[] = [];
   const manager = new NativeAudioManager({
-    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
-    diagnostics: new DiagnosticBuffer(), getAudioConfigurationRevision: () => revision,
-    getAudioSessionContext: () => session,
-    providerAudio: { capabilities: async (configuration: ReturnType<typeof audioConfigurationDefaults>) => {
-      const profileId = configuration.rate === 1.25 ? 'draft' : 'revision-' + revision;
-      if (revision === 1) await gate;
-      return { sessionContext: session, providerCatalog: [{ profileId }] };
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfigurationRevision: () => 17,
+    providerAudio: { capabilities: async (_: unknown, _session: unknown, signal: AbortSignal, revision: number) => {
+      await new Promise<void>((ready, reject) => {
+        flights.push({ signal, revision, ready });
+        signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+      });
+      return { realtimeReadiness: { supported: true, ready: true } };
     } } as any,
   });
-  const get = async (configuration?: ReturnType<typeof audioConfigurationDefaults>) => {
-    const response = await manager.request({ type: 'get_snapshot', ...(configuration ? { configuration } : {}) });
-    return response.snapshot.providerCatalog?.[0]?.profileId;
-  };
   try {
-    const first = get();
-    revision++;
-    assert.equal(await get(), 'revision-2');
-    resume();
-    assert.equal(await first, 'revision-2');
-    assert.equal(await get({ ...audioConfigurationDefaults(), rate: 1.25 }), 'draft');
-    assert.equal(manager.getSnapshot().providerCatalog?.[0]?.profileId, 'revision-2');
-    revision++;
-    assert.equal(manager.getSnapshot().providerCatalog?.[0]?.profileId, undefined);
-  } finally {
-    resume();
+    const first = manager.request(preview, 1);
+    const other = manager.request(preview, 2);
+    const bot = manager.request({ type: 'get_snapshot', configuration }, 1);
+    const current = manager.request({ ...preview, settingsProbeId: 'newer', configuration: { ...configuration, rate: 1.1 } }, 1);
+    assert.deepEqual(flights.map(x => x.signal.aborted), [true, false, false, false]);
+    assert.ok(flights.every(x => x.revision === 17));
+    await manager.request({ type: 'cancel_settings_probe', settingsProbeId: 'initial' }, 1);
+    assert.equal(flights[3].signal.aborted, false, 'late cancellation must not affect a replacement');
+    await manager.request({ type: 'cancel_settings_probe', settingsProbeId: 'initial' }, 2);
+    assert.equal(flights[1].signal.aborted, true);
+    const detached = manager.request(preview, 3);
+    manager.cancelSettingsProbe(3);
+    assert.equal(flights[4].signal.aborted, true);
+    await detached;
+    await first;
+    flights[3].ready();
+    assert.equal((await current).snapshot.realtimeReadiness?.ready, true);
+    assert.equal(manager.getSnapshot().realtimeReadiness?.ready, undefined);
     await manager.dispose();
-  }
-});
-
-test('draft audio progress is private to its request and a superseded draft cannot publish', async () => {
-  const session = { sessionId: 's', profileId: 'openai' };
-  const previews: ((value: Partial<NativeAudioSnapshot>) => void)[] = [];
-  const finish: (() => void)[] = [];
-  const manager = new NativeAudioManager({
-    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
-    diagnostics: new DiagnosticBuffer(), getAudioSessionContext: () => session,
-    providerAudio: { capabilities: async (_config: unknown, _session: unknown,
-      options: { onProgress: (value: Partial<NativeAudioSnapshot>) => void }) => {
-      previews.push(options.onProgress);
-      await new Promise<void>(resolve => finish.push(resolve));
-      return { sessionContext: session, providerCatalog: [{ profileId: 'healthy' }], providerIssues: { speech: 'quota_exhausted' } };
-    } } as any,
-  });
-  const early: NativeAudioSnapshot[] = [];
-  const draft = () => manager.request({ type: 'get_snapshot', configuration: audioConfigurationDefaults() },
-    snapshot => early.push(snapshot));
-  try {
-    const old = draft();
-    const current = draft();
-    previews[0]({ providerIssues: { recognition: 'needs_auth' } });
-    previews[1]({ providerIssues: { speech: 'quota_exhausted' } });
-    assert.equal(early.length, 1);
-    assert.equal(early[0].providerIssues?.speech, 'quota_exhausted');
-    finish[1]();
-    assert.equal((await current).snapshot.providerCatalog?.[0].profileId, 'healthy');
-    finish[0]();
-    assert.equal((await old).snapshot.providerCatalog, undefined);
-    assert.equal(manager.getSnapshot().providerIssues, undefined);
-    assert.equal(manager.getSnapshot().providerCatalog, undefined);
-  } finally { finish.forEach(resolve => resolve()); await manager.dispose(); }
-});
-
-test('different windows and Bot probes do not clear a settings quota error, and a new account rejects old progress', async () => {
-  const firstWindow = {}, otherWindow = {};
-  let session = { sessionId: 's', profileId: 'openai', accountScope: 'a' };
-  const waiting: Array<{ finish(): void; signal: AbortSignal; progress(): void }> = [];
-  const manager = new NativeAudioManager({
-    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
-    diagnostics: new DiagnosticBuffer(), getAudioSessionContext: () => session,
-    providerAudio: { capabilities: async (cfg: ReturnType<typeof audioConfigurationDefaults>, context: typeof session,
-      options: { signal: AbortSignal; onProgress?: (value: Partial<NativeAudioSnapshot>) => void }) => {
-      if (cfg.speech.cloud.profileId !== 'account.B') return { sessionContext: context, providerIssues: {} };
-      const blocked = { sessionContext: context, providerIssues: { speech: 'quota_exhausted' as const } };
-      await new Promise<void>(finish => waiting.push({
-        signal: options.signal, finish, progress: () => options.onProgress?.(blocked),
-      }));
-      return { ...blocked, providerCatalog: [{ profileId: 'A' }] };
-    } } as any,
-  });
-  const command = (id: string) => {
-    const configuration = audioConfigurationDefaults();
-    configuration.speech.source = 'provider';
-    configuration.speech.cloud = { binding: 'explicit_profile' as const, profileId: 'account.' + id, modelId: null };
-    return { type: 'get_snapshot', configuration };
-  };
-  const notices: NativeAudioSnapshot[] = [];
-  const accept = (v: NativeAudioSnapshot) => notices.push(v);
-  try {
-    const settings = manager.request(command('B'), accept, firstWindow);
-    waiting[0].progress();
-    assert.equal(notices[0].providerIssues?.speech, 'quota_exhausted');
-    await manager.request(command('A'), undefined, firstWindow);
-    await manager.request(command('A'), accept, otherWindow);
-    assert.equal(waiting[0].signal.aborted, false);
-    waiting[0].finish();
-    const response = await settings;
-    assert.equal(response.snapshot.providerIssues?.speech, 'quota_exhausted');
-    assert.equal(response.snapshot.providerCatalog?.[0]?.profileId, 'A');
-    assert.equal(manager.getSnapshot().providerIssues, undefined);
-    const stale = manager.request(command('B'), accept, firstWindow);
-    const next = await manager.request(command('A'), accept, firstWindow);
-    assert.equal(next.snapshot.providerIssues?.speech, undefined);
-    assert.equal(waiting[1].signal.aborted, true);
-    waiting[1].progress();
-    waiting[1].finish();
-    assert.deepEqual((await stale).type, 'error');
-    const oldAccount = manager.request(command('B'), accept, firstWindow);
-    session = { ...session, accountScope: 'new' };
-    waiting[2].progress();
-    waiting[2].finish();
-    const rejected = await oldAccount;
-    assert.equal(rejected.type, 'error');
-    if (rejected.type === 'error') assert.equal(rejected.error.code, 'cancelled');
-    assert.equal(notices.length, 1);
-    const detached = manager.request(command('B'), undefined, otherWindow);
-    manager.cancelAudioPreviews(otherWindow);
-    assert.equal(waiting[3].signal.aborted, true);
-    waiting[3].finish();
-    assert.equal((await detached).type, 'error');
-  } finally { waiting.forEach(probe => probe.finish()); await manager.dispose(); }
-});
-
-test('a partial or failed draft probe cannot inherit the saved account quota, catalog or realtime status', async () => {
-  const session = { sessionId: 's', profileId: 'openai', accountScope: 'unbound' };
-  const manager = new NativeAudioManager({
-    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
-    diagnostics: new DiagnosticBuffer(), getAudioSessionContext: () => session,
-    providerAudio: { capabilities: async (_config: unknown, _session: unknown,
-      options: { settings: boolean; onProgress?: (value: Partial<NativeAudioSnapshot>) => void }) => {
-      if (!options.settings) return {
-        sessionContext: session, providerIssues: { speech: 'quota_exhausted' }, quotaScopes: { speech: 'A' },
-        providerCatalog: [{ profileId: 'account.A' }], realtimeReadiness: { supported: true, ready: false },
-      };
-      options.onProgress?.({ sessionContext: session });
-      throw new Error('draft service offline');
-    } } as any,
-  });
-  try {
-    await manager.request({ type: 'get_snapshot' });
-    assert.equal(manager.getSnapshot().providerIssues?.speech, 'quota_exhausted');
-    const draft = audioConfigurationDefaults();
-    draft.speech.source = 'provider';
-    draft.speech.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };
-    const received: NativeAudioSnapshot[] = [];
-    const result = await manager.request({ type: 'get_snapshot', configuration: draft }, snapshot => received.push(snapshot));
-    assert.equal(received.length, 1);
-    for (const current of [...received, result.snapshot]) {
-      assert.equal(current.providerIssues?.speech, undefined);
-      assert.equal(current.quotaScopes?.speech, undefined);
-      assert.deepEqual(current.providerCatalog, []);
-      assert.equal(current.realtimeReadiness, undefined);
-    }
-    assert.equal(manager.getSnapshot().providerIssues?.speech, 'quota_exhausted');
+    await Promise.all([other, bot]);
+    assert.deepEqual(flights.map(x => x.signal.aborted), [true, true, true, false, true]);
   } finally { await manager.dispose(); }
+});
+
+test('a late capability response cannot roll back a newer account refresh with the same voice revision', async () => {
+  const first = hostedDeferred<void>();
+  let count = 0;
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfigurationRevision: () => 3,
+    providerAudio: { capabilities: async () => {
+      const stale = count++ === 0;
+      if (stale) await first.promise;
+      return { realtimeReadiness: { supported: true, ready: !stale } };
+    } } as any,
+  });
+  try {
+    const old = manager.request({ type: 'get_snapshot' });
+    const current = await manager.request({ type: 'get_snapshot' });
+    assert.equal(current.snapshot.realtimeReadiness?.ready, true);
+    first.resolve();
+    assert.equal((await old).snapshot.realtimeReadiness?.ready, true);
+    assert.equal(manager.getSnapshot().realtimeReadiness?.ready, true);
+  } finally { first.resolve(); await manager.dispose(); }
+});
+
+test('invalid saved configuration clears prior readiness and fences pending probes', async () => {
+  const gate = hostedDeferred<void>();
+  let calls = 0, invalid = false;
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfiguration: () => {
+      if (invalid) throw new Error('invalid saved settings');
+      return audioConfigurationDefaults();
+    },
+    providerAudio: { capabilities: async () => {
+      if (++calls === 2) await gate.promise;
+      return { realtimeReadiness: { supported: true, ready: true } };
+    } } as any,
+  });
+  try {
+    const refresh = () => manager.request({ type: 'get_snapshot' });
+    assert.equal((await refresh()).snapshot.realtimeReadiness?.ready, true);
+    const stale = refresh();
+    invalid = true;
+    assert.equal((await refresh()).snapshot.realtimeReadiness?.ready, undefined);
+    gate.resolve();
+    assert.equal((await stale).snapshot.realtimeReadiness?.ready, undefined);
+  } finally { gate.resolve(); await manager.dispose(); }
 });

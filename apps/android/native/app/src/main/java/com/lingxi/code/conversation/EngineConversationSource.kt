@@ -205,6 +205,7 @@ class EngineConversationSource internal constructor(
     }
 
     override suspend fun retryColdAuthoringRecovery() = coldAuthoringRecoveryMutex.withLock {
+        com.lingxi.code.distribution.requireLocalApps()
         val (context, intent) = checkNotNull(coldAuthoringIntent)
         if (coldAuthoringRecovery.value == ColdAuthoringRecoveryState.Ready) return@withLock
         coldAuthoringRecovery.value = ColdAuthoringRecoveryState.Preparing
@@ -1168,6 +1169,9 @@ class EngineConversationSource internal constructor(
             // and immutable mode, together with the restored transcript.
             val activeSession = MutableStateFlow<ActivatedSession?>(null)
             val engineReady = kotlinx.coroutines.CompletableDeferred<MobileEngineHandle>()
+            val planControls = PlanControlsRefresh(eventScope, { activeSession.value?.sessionId }) {
+                engineReady.await().submit(it)
+            }
             val sourceReady = kotlinx.coroutines.CompletableDeferred<EngineConversationSource>()
             val snapshotCapture = java.util.concurrent.atomic.AtomicReference<HeadlessSnapshotCapture?>(null)
             val queuedTurns = QueuedConversationTurns(durableTurns, { activeSession.value?.sessionId }) { session, ids ->
@@ -1247,6 +1251,7 @@ class EngineConversationSource internal constructor(
                             // events. Lifecycle events such as SessionStarted ride
                             // the per-turn stream; the ViewModel acts on them there.
                             models.value = reduceModelEvent(models.value, event)
+                            planControls.onEvent(event)
                             sessions.value = reduceSessionEvent(sessions.value, event, strings = sessionCatalogStrings(context))
                             val previousActiveSessionId = activeSession.value?.sessionId
                             activeSession.update { current ->

@@ -13,6 +13,7 @@ import { tokens } from '../../src/renderer/theme/tokens';
 import { emptyRuntimeCenterState } from '../../src/renderer/bridge/runtimeCenterState';
 import { emptyConversation } from '../../src/renderer/bridge/conversation';
 import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../src/shared/voiceOverlay';
 import type { AudioOperationDto, AudioOperationResultDto } from '@lingxi/bridge-client';
 import {
   defaultNativeAudioSnapshot,
@@ -26,8 +27,11 @@ setLanguagePreference('en');
 
 const projectPath = '/tmp/composer-draft-project';
 const openaiOAuthFixture = new URLSearchParams(location.search).has('openai-oauth');
+const creditRecoveryFixture = new URLSearchParams(location.search).has('credit-recovery');
 const mentionsFixture = new URLSearchParams(location.search).has('mentions');
 const slashHintsFixture = new URLSearchParams(location.search).has('slash-hints');
+const flowNowFixture = new URLSearchParams(location.search).has('flow-now');
+const flowPrompts: Array<{ text: string; flowLeaseId?: string }> = [];
 const flowRetryFixture = new URLSearchParams(location.search).has('flow-retry');
 const suggestionFeedback: Array<{ sessionId: string; uuid: string; action: string }> = [];
 const suggestionContexts: Array<Record<string, unknown>> = [];
@@ -153,7 +157,38 @@ function audioResponse(command: NativeAudioCommand): NativeAudioResponse {
   }
 }
 
-if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown } }).lingxi = {
+/** Stands in for the overlay window: shows the view it is sent and returns button presses. */
+const overlayStandIn = document.createElement('div');
+document.documentElement.append(overlayStandIn);
+let overlayAction: ((action: VoiceOverlayAction) => void) | undefined;
+const voiceOverlay = {
+  update(view: VoiceOverlayView | null) {
+    overlayStandIn.replaceChildren();
+    if (!view) return;
+    const group = document.createElement('div');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', view.label);
+    group.append(view.title, view.status, view.detail);
+    const add = (action: VoiceOverlayAction, name: string, text = '') => {
+      const button = document.createElement('button');
+      button.setAttribute('aria-label', name);
+      button.textContent = text;
+      button.onclick = () => overlayAction?.(action);
+      group.append(button);
+    };
+    add('orb', view.orbLabel);
+    if (view.retryVisible) add('retry', view.retryLabel, view.retryLabel);
+    add('close', view.closeLabel);
+    overlayStandIn.append(group);
+  },
+  onAction(callback: (action: VoiceOverlayAction) => void) {
+    overlayAction = callback;
+    return () => { overlayAction = undefined; };
+  },
+};
+
+if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown; voiceOverlay: unknown } }).lingxi = {
+  voiceOverlay,
   audio: {
     request: async (command: NativeAudioCommand) => {
       audioRequests.push(command);
@@ -170,6 +205,13 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown } }).lingxi
 
 function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean, planActive: boolean, setPlanActive: (active: boolean) => void) {
   const activeSession = sessionId ? { projectPath, sessionId, mode: 'code' as const, projectId: projectPath } : null;
+  const providerAccountSnapshot = openaiOAuthFixture
+    ? fixtureAccountSnapshot(['openai-chatgpt'], models.map(reference => reference.replace('openai/', 'openai-chatgpt/')))
+    : fixtureAccountSnapshot(['anthropic', 'openrouter'], models);
+  if (creditRecoveryFixture) for (const row of providerAccountSnapshot.modelAvailability ?? []) {
+    row.confirmedAccountIds = row.eligibleAccountIds;
+    row.unverifiedAccountIds = [];
+  }
   return {
     // Whether anything is up to take a command — all the model control is
     // gated on, and independent of the `ready` that gates SENDING.
@@ -210,7 +252,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
       activeSession,
       runtimes: [],
       projectCatalogs: { [projectPath]: { sessions: [] } },
-      providerAccountSnapshot: openaiOAuthFixture ? fixtureAccountSnapshot(['openai-chatgpt'], models.map(reference => reference.replace('openai/', 'openai-chatgpt/'))) : fixtureAccountSnapshot(['anthropic', 'openrouter'], models),
+      providerAccountSnapshot,
       connection: { status: 'connected' },
       diagnostics: [],
     },
@@ -224,7 +266,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
         { reference: 'openrouter/openrouter/free', display_name: 'OpenRouter Free', pricing: { billing_mode: 'free' } },
         { reference: 'openrouter/inclusionai/ling-3.0-flash-fin:free', display_name: 'InclusionAI: Ling 3.0 Flash Fin (free)', pricing: { billing_mode: 'free' } },
       ],
-      currentModel: 'openrouter/openrouter/auto',
+      currentModel: creditRecoveryFixture ? 'openai/gpt-6.1-sol' : 'openrouter/openrouter/auto',
       conversationControls: null,
       fastMode: false,
       permissionMode: 'default',
@@ -353,18 +395,8 @@ function Fixture() {
       audioCancelCount: () => audioCancelCount,
       audioFinishCount: () => audioFinishCount,
       audioOwnerEvents: () => [...audioOwnerEvents],
-      setDictationAccount,
-      holdDictation: () => {
-        heldDictation = settlePendingAudioListen;
-        settlePendingAudioListen = undefined;
-      },
-      resolveDictation: transcript => {
-        heldDictation?.(transcript ? { type: 'transcript', text: 'stale transcript', language: 'en-US' } :
-          { type: 'failed_without_resource', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } });
-        heldDictation = undefined;
-      },
-      rejectRelease: () => { rejectRelease = true; },
-      failQuota: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } }),
+      flowPrompts: () => [...flowPrompts],
+      finishSpeech: () => settlePendingAudioListen?.({ type: 'transcript', text: 'spoken follow-up', language: 'en-US' }),
       failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
       savedMode: (mode, ready) => {
         setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
@@ -386,6 +418,17 @@ function Fixture() {
   }, []);
 
   const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive);
+  if (flowNowFixture) {
+    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision, voiceFlowUseNow: true });
+    Object.assign(bridge, {
+      sendTrackedPrompt: (text: string, _images: unknown, _names: unknown, _files: unknown, options?: { flowLeaseId?: string }) => {
+        flowPrompts.push({ text, flowLeaseId: options?.flowLeaseId });
+        return { token: { sessionId, clientTurnId: String(flowPrompts.length) }, queued: Promise.resolve() };
+      },
+      subscribeTrackedSpeech: () => () => {},
+      cancelTrackedPrompt: async () => {},
+    });
+  }
   if (flowRetryFixture) {
     Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
     bridge.audioSnapshot.realtimeReadiness = { supported: true, ready: realtimeReady };
@@ -441,6 +484,7 @@ function Fixture() {
               updatePromptSuggestionContext: async (context: Record<string, unknown>) => { suggestionContexts.push(context); },
               promptSuggestionFeedback: async (sessionId: string, uuid: string, action: string) => { suggestionFeedback.push({ sessionId, uuid, action }); },
               conversation: { ...emptyConversation(), items: historyItems, sessionKey: sessionId, suggestionTurn: suggestion?.turn ?? 0,
+                creditsExhausted: creditRecoveryFixture,
                 promptSuggestionEnabled: suggestionState.enabled, promptSuggestionNotice: suggestionState.notice,
                 promptSuggestion: suggestion?.text && suggestion?.sessionId === sessionId ? { type: 'prompt_suggestion', suggestion: suggestion.text, session_id: sessionId, uuid: `suggestion-${suggestion.turn}` } : undefined },
             } as never}
@@ -486,11 +530,8 @@ declare global {
       audioCancelCount(): number;
       audioFinishCount(): number;
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
-      setDictationAccount(account: TestDictationAccount): void;
-      holdDictation(): void;
-      resolveDictation(transcript: boolean): void;
-      rejectRelease(): void;
-      failQuota(): void;
+      flowPrompts(): typeof flowPrompts;
+      finishSpeech(): void;
       failSilentListen(): void;
       savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
       holdClose(): void;

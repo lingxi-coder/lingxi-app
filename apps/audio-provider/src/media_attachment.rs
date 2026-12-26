@@ -105,6 +105,12 @@ impl TryFrom<PreparedRealtimeProvider> for MediaPreparedProvider {
             _registration,
             ..
         } = value;
+        let prepared = prepared.ok_or_else(|| {
+            crate::failure(
+                "unsupported",
+                "a media attachment requires an Agent context",
+            )
+        })?;
         let provider_profile = prepared
             .profile_name
             .filter(|value| !value.is_empty())

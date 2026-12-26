@@ -79,7 +79,8 @@ test('development smoke reuses one explicit host account scope across initial, r
   assert.equal(launcher.scope, accountScope.replaceAll('-', ''));
   for (const [index, call] of fixture.calls.entries()) {
     assert.deepEqual(call.args, ['--user-data-dir=/isolated/profile', `--remote-debugging-port=${9300 + index}`,
-      '--use-mock-keychain', '--lingxi-host-diagnostics', `--lingxi-account-session-scope=${launcher.scope}`]);
+      '--use-mock-keychain', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+      '--lingxi-host-diagnostics', `--lingxi-account-session-scope=${launcher.scope}`]);
     assert.equal(accountSessionDiagnosticScope(call.args, 'development'), launcher.scope);
     assert.strictEqual(call.options.env, env);
   }
@@ -294,9 +295,17 @@ test('packaged IPC verification includes the final stderr chunks and reports eve
   launch.child.stderr.end('istered for "lingxi:terminal:request"\n');
   await assert.rejects(checked, /initial launch missing IPC handlers: lingxi:local-apps, lingxi:terminal:request/);
 
-  const restart = launcher.launch(9300, '/isolated/profile');
-  restart.child.stderr.end("Error occurred in handler for 'lingxi:terminal:request': Error: use the active session for this workspace\n");
-  await assertPackagedIpcHandlers(restart, 'relaunch');
+  for (const channel of ['lingxi:terminal:request', 'lingxi:command', 'lingxi:modUi:control', 'lingxi:modUi:operation']) {
+    const restart = launcher.launch(9300, '/isolated/profile');
+    restart.child.stderr.end(`Error occurred in handler for '${channel}': Error: interrupted\n`);
+    await assert.rejects(assertPackagedIpcHandlers(restart, 'relaunch'), new RegExp(`relaunch failed IPC handlers: ${channel}`));
+  }
+  const warning = launcher.launch(9300, '/isolated/profile');
+  warning.child.stderr.end('(node:123) MaxListenersExceededWarning: 11 change listeners\n');
+  await assert.rejects(assertPackagedIpcHandlers(warning, 'relaunch'), /relaunch exceeded the listener limit/);
+  const clean = launcher.launch(9300, '/isolated/profile');
+  clean.child.stderr.end('normal diagnostic\n');
+  await assertPackagedIpcHandlers(clean, 'relaunch');
 });
 
 test('packaged exit waits for the observed slow native profile flush and still requires a real exit', async t => {
@@ -312,6 +321,23 @@ test('packaged exit waits for the observed slow native profile flush and still r
   child.exitCode = 0; child.emit('exit', 0, null);
   await waiting;
   assert.equal(child.listenerCount('exit'), 0);
+});
+
+test('packaged quit deadline covers a hung request and still recognizes an independent exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const exits of [true, false]) {
+    const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null });
+    const waiting = waitForPackagedAppExit(child, () => new Promise(() => {}));
+    if (exits) {
+      child.emit('exit', 0, null);
+      await waiting;
+    } else {
+      const rejected = assert.rejects(waiting, /did not exit within 30000ms .*pid=123, request pending/);
+      t.mock.timers.tick(30_001);
+      await rejected;
+    }
+    assert.equal(child.listenerCount('exit'), 0);
+  }
 });
 
 test('packaged exit rejects a process that stays alive beyond the bounded deadline', async t => {

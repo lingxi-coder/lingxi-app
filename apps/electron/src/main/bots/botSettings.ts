@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 /**
  * The `settings.json` of a Bot's configuration home, and with it what the Bot
  * may touch. LingXi generates it; the engine reads it as the user settings of
@@ -161,7 +162,7 @@ export function buildManagedSettings(store: BotStore, record: BotRecord, workspa
     autoMemoryDirectory: memory,
     sandbox: sandboxed,
     additionalDirectories: [workspace, ...workspaces.map((bound) => bound.path)],
-    allow: [pathRule('Read', memory), pathRule('Edit', memory), ...routerToolRules(), ...(record.scope.localApps.length > 0 ? [LOCAL_APP_RULE] : [])],
+    allow: [pathRule('Read', memory), pathRule('Edit', memory), ...routerToolRules(), ...(desktopFeatures.localApps && record.scope.localApps.length > 0 ? [LOCAL_APP_RULE] : [])],
     deny,
     denyRead: sandboxed ? isolated : [],
     allowedDomains: sandboxed ? [...record.sandbox.allowedDomains] : [],
@@ -279,8 +280,14 @@ export function applyManagedSettings(
   if (next.autoMemoryDirectory !== undefined) settings['autoMemoryDirectory'] = next.autoMemoryDirectory;
   else if (previous?.autoMemoryDirectory !== undefined && settings['autoMemoryDirectory'] === previous.autoMemoryDirectory) delete settings['autoMemoryDirectory'];
   const permissions = objectField(settings, 'permissions', 'permissions');
+  // Only the raw settings file accepts the runtime's alias for "default".
+  // Keep the original spelling when checking which entries belong to the Bot.
+  const existingMode = permissions['defaultMode'];
+  if (existingMode !== undefined && existingMode !== 'manual' && !isPermissionModeId(existingMode)) {
+    throw new Error('settings.json: invalid permissions.defaultMode. Choose a valid permission mode before starting the Bot.');
+  }
   if (next.defaultMode !== undefined) permissions['defaultMode'] = next.defaultMode;
-  else if (previous?.defaultMode !== undefined && permissions['defaultMode'] === previous.defaultMode) delete permissions['defaultMode'];
+  else if (previous?.defaultMode !== undefined && existingMode === previous.defaultMode) delete permissions['defaultMode'];
   mergeList(permissions, 'additionalDirectories', 'permissions.additionalDirectories', previous?.additionalDirectories, next.additionalDirectories);
   mergeList(permissions, 'allow', 'permissions.allow', previous?.allow, next.allow);
   mergeList(permissions, 'deny', 'permissions.deny', previous?.deny, next.deny);

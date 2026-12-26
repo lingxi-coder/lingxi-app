@@ -36,6 +36,7 @@ internal data class LocalAppDatasetBinding(val dataset: String = "", val grant: 
 internal object LocalAppDatasetAccess {
     val origin: String?
         get() {
+            if (!com.lingxi.code.distribution.localDataSources) return null
             val url = runCatching { URI(BuildConfig.LINGXI_DATASET_BROWSER_ORIGIN) }.getOrNull() ?: return null
             return url.takeIf {
                 it.scheme == "https" && it.host != null && it.userInfo == null && it.query == null &&

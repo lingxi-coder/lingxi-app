@@ -667,6 +667,10 @@ test(
       if (failure?.status === 'rejected') throw failure.reason;
       assert.fail(`Only ${arrivals} of three concurrent downloads arrived`);
     }
+    for (const index of [0, 2]) {
+      const expectedSuccess = results[index]!;
+      if (expectedSuccess.status === 'rejected') throw expectedSuccess.reason;
+    }
     assert.equal(results[0]!.status, 'fulfilled');
     assert.equal(results[1]!.status, 'rejected');
     assert.match(

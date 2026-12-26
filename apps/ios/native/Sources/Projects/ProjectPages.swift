@@ -211,6 +211,7 @@ struct ProjectPage: View {
         }
         .background(t.windowBg.ignoresSafeArea())
         .task(id: "\(projectID):\(projectStore.localAppIntentRevision)") {
+            guard DistributionFeatures.localApps else { return }
             do {
                 let intent = try await projectStore.selectedLocalAppAuthoringIntent(projectID: projectID)
                 guard !Task.isCancelled else { return }
@@ -293,7 +294,7 @@ struct ProjectPage: View {
             }
 
             Section {
-                if LocalAppAuthoringRecoveryVisibility.shouldOffer(intent: selectedAuthoringIntent, project: project) {
+                if DistributionFeatures.localApps, LocalAppAuthoringRecoveryVisibility.shouldOffer(intent: selectedAuthoringIntent, project: project) {
                     Button(action: onRecoverAuthoring) {
                         Label("local_app_authoring_recover", systemImage: "arrow.clockwise")
                     }

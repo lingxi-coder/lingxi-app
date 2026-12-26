@@ -18,7 +18,7 @@ async function directory(t: TestContext) {
 }
 function run(t: TestContext, root: string, mode: string) {
   const child = spawn(process.execPath, ['--import', loader, worker, root, account, mode], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  const messages: Array<{ phase: string; code?: string; remaining?: string[] }> = [];
+  const messages: Array<{ phase: string; code?: string; message?: string; remaining?: string[] }> = [];
   let stderr = '';
   child.stderr!.on('data', bytes => { stderr += bytes; });
   child.on('message', message => messages.push(message as typeof messages[number]));
@@ -79,6 +79,25 @@ for (const mode of ['write_failure', 'publish_failure']) test(`${mode} removes o
   assert.deepEqual(failure.remaining, []);
   assert.equal((await job.exited).code, 0);
   await withProviderAccountLock(root, account, async () => {});
+});
+
+// Windows refuses access to a file while another process is removing it.
+test('files that are refused for a moment do not ask for a recovery', async t => {
+  const root = await directory(t), owner = run(t, root, 'held');
+  await owner.phase('acquired');
+  await kill(owner.child, owner.exited);
+  const next = run(t, root, 'refused_shortly');
+  await next.phase('done');
+  assert.equal((await next.exited).code, 0);
+  assert.equal(await readFile(join(root, 'counter'), 'utf8'), '1');
+  assert.equal((await readdir(root)).some(name => name.startsWith(account)), false);
+});
+
+test('files that stay refused still ask for a recovery', async t => {
+  const root = await directory(t), job = run(t, root, 'refused');
+  assert.match((await job.phase('failed')).message!, /needs recovery/);
+  assert.equal((await job.exited).code, 0);
+  assert.deepEqual(await readdir(root), []);
 });
 
 test('an operation failure releases its own claim and permits the next caller', async t => {

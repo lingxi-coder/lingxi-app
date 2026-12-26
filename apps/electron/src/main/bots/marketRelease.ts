@@ -161,21 +161,15 @@ export async function downloadBotRelease(
         throw new Error('Bot manifest differs from approved release');
       return;
     }
-    validatePublicBotText(path, value);
-    if (path === manifest.entry) personaText(value);
-    decoded.set(path, value);
-  });
-  const content = new Map(manifest.files.map(file => {
-    const text = decoded.get(file.path);
-    if (text === undefined) throw new Error('Incomplete Bot package');
-    return [file.path, text] as const;
-  }));
-  const skills = manifest.skills.map(s => ({
-    name: packageSkillName(s.path),
-    path: s.path,
-    text: content.get(s.path)!,
-  }));
-  if (new Set(skills.map(s => s.name.toLowerCase())).size !== skills.length)
-    throw new Error('Duplicate Bot Skills');
-  return { content, skills };
+    const skills = manifest.skills.map((s) => ({
+      name: packageSkillName(s.path),
+      path: s.path,
+      text: content.get(s.path)!,
+    }));
+    if (new Set(skills.map((s) => s.name.toLowerCase())).size !== skills.length)
+      throw new Error('Duplicate Bot Skills');
+    return { content, skills };
+  } finally {
+    await fs.rm(stage, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 });
+  }
 }

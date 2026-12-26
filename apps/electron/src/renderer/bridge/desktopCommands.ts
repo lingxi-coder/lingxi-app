@@ -108,7 +108,6 @@ export const DESKTOP_COMMANDS: readonly DesktopCommand[] = [
     args: 'optional',
     async run(args, ctx) {
       if (!args) return ctx.openPermissionPicker();
-      // Accept legacy scripts without advertising hidden modes in the picker.
       if (!isPermissionModeId(args)) return ctx.emit(`Unknown permission mode: ${args}. Valid modes: ${PERMISSION_MODE_IDS.join(', ')}`, true);
       await ctx.setPermissionMode(args);
     },

@@ -13,7 +13,6 @@ import { displayText } from './text';
 const PERMISSIONS = {
   default: ['permissionAsk', 'permissionAskShort', 'permissionAskDescription', 'hand'],
   acceptEdits: ['modeAcceptEdits', 'modeAcceptEdits', 'permissionEditsDescription', 'pencil'],
-  plan: ['permissionPlanMenu', 'modePlan', 'permissionPlanDescription', 'file'],
   auto: ['permissionAuto', 'modeAuto', 'permissionAutoDescription', 'shieldCheck'],
   dontAsk: ['modeDontAsk', 'modeDontAsk', 'permissionDontAskDescription', 'lock'],
 } as const satisfies Partial<Record<PermissionModeId, readonly [StringKey, StringKey, StringKey, string]>>;

@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import type { ClientCommand } from '@lingxi/bridge-client';
 import { DataToolBridge } from '../src/main/dataToolBridge.js';
-import { AgentDataError, operationId, parseAgentCall, runAgentCall, type AgentDataCall, type AgentDataPlane } from '../src/main/teams/agentData.js';
+import { cloudAgentData, AgentDataError, operationId, parseAgentCall, runAgentCall, type AgentDataCall, type AgentDataPlane } from '../src/main/teams/agentData.js';
 
 const contract = JSON.parse(readFileSync(new URL('../../../packages/teams/agent-tools.json', import.meta.url), 'utf8')) as {
   vectors: Array<{ tool: string; input: Record<string, unknown>; valid: boolean; principal?: string; command?: unknown }>;
@@ -161,4 +161,29 @@ test('at most eight calls run at once', async () => {
   await settle();
   assert.deepEqual(busy.replies(), [{ error: { code: 'DATA_BUSY' } }]);
   busy.tools.dispose();
+});
+
+test('cloud-only owner plane retains stored reads, writes and cloud tables without a provider host', async () => {
+  const { sent, data } = plane();
+  const owner = { uid: 'owner', epoch: 7 };
+  let current = owner;
+  const cloud = cloudAgentData({
+    hostContext: () => current,
+    assertHostContext(context) { if (current !== context) throw new Error('STALE_ACCOUNT'); },
+    datasets(uid, body) { assert.equal(uid, owner.uid); return data.gateway(body as never); },
+  });
+  assert.deepEqual(await cloud.agent(call('DataCatalog', { action: 'providers' })), { providers: [{ provider: 'pg-shop', plane: 'cloud' }] });
+  await cloud.agent(call('DataQuery', { dataset: 'orders', query: {} }));
+  assert.equal((sent.at(-1)!.command as any).action, 'query');
+  await cloud.agent(call('DataQuery', { dataset: 'cloud-live', query: {} }));
+  assert.equal((sent.at(-1)!.command as any).action, 'queryLive');
+  const input = contract.vectors.find(vector => vector.tool === 'DataWrite' && vector.valid && vector.principal === undefined)!.input;
+  await cloud.agent(call('DataWrite', input));
+  assert.equal(sent.at(-1)!.operation, operationId('toolu_1'));
+  await assert.rejects(cloud.agent(call('DataQuery', { dataset: 'mac-live', query: {} })), { code: 'PROVIDER_ELSEWHERE' });
+  await assert.rejects(cloud.agent(call('DataCatalog', { action: 'tables', provider: 'mac-db' })), { code: 'PROVIDER_ELSEWHERE' });
+  assert.ok(!sent.some(body => (body.command as any).action === 'agentAudit'));
+  const stale = cloud.agent(call('DataQuery', { dataset: 'orders', query: {} }));
+  current = { ...owner, epoch: 8 };
+  await assert.rejects(stale, /STALE_ACCOUNT/);
 });

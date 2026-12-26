@@ -25,7 +25,9 @@ import Combine
         private func makeSource(
             permissionModeRepository: PermissionModeConfigurationRepository? = nil,
             appSandboxRoot: String? = nil,
-            initialSessionID: String? = nil
+            initialSessionID: String? = nil,
+            memoryOnly: Bool = false,
+            remoteProjection: Bool = false
         ) -> EngineConversationSource {
             let sandbox = appSandboxRoot ?? FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-reducer-\(UUID().uuidString)").path
             if appSandboxRoot == nil { addTeardownBlock { try? FileManager.default.removeItem(atPath: sandbox) } }
@@ -39,7 +41,9 @@ import Combine
             config.initialSessionId = initialSessionID
             return EngineConversationSource(
                 config: config,
-                permissionModeRepository: permissionModeRepository
+                permissionModeRepository: permissionModeRepository,
+                memoryOnly: memoryOnly,
+                remoteProjection: remoteProjection
             )
         }
 
@@ -343,16 +347,16 @@ import Combine
         func testAutoModePromptPropagatesToPendingModel() {
             let request = PermissionRequest(
                 requestId: 124,
-                kind: .exitPlanMode(plan: "step 1"),
+                kind: .toolUseConfirm(toolName: "Bash", toolInputJson: #"{"command":"pwd"}"#, defaultAllow: false),
                 worker: nil,
                 owner: nil,
                 suppressAlwaysAllowRule: false,
-                autoModePrompt: .exitPlanMode
+                autoModePrompt: .workflowBash
             )
 
             let pending = PendingPermission(request: request)
 
-            XCTAssertEqual(pending.autoModePrompt, .exitPlanMode)
+            XCTAssertEqual(pending.autoModePrompt, .workflowBash)
         }
 
         func testBypassWarningIsSkippedOnlyAfterUserSuppressesIt() {
@@ -489,16 +493,153 @@ import Combine
             XCTAssertNil(source.model.error)
         }
 
+        private func planSnapshot(_ active: Bool, mode: String) -> ClientEvent {
+            .conversationControlsChanged(controls: ConversationControlsDto(
+                qualifiedModel: "test-model",
+                permission: .init(requested: mode, effective: mode, options: []),
+                reasoning: .init(
+                    requested: .automatic, effective: .automatic,
+                    spec: .init(options: [], budgetRange: nil, providerDefault: .automatic,
+                                forcedReasoning: false, editable: true, disabledReason: nil)
+                ),
+                proactivity: nil, planActive: active
+            ))
+        }
+
+        #if DEBUG
+        func testPlanUsesOnlyTheWorkflowCommandInLocalAndSideChats() async {
+            for side in [false, true] {
+                let source = makeSource(memoryOnly: side)
+                if side {
+                    source.setSideOwnerForTesting(parentSessionID: UUID().uuidString, sideID: "side-a")
+                }
+                XCTAssertTrue(source.supportsPlanMode)
+                source.applyForTesting(planSnapshot(false, mode: "bypassPermissions"))
+                var submitted: [ClientCommand] = []
+                source.setCommandSubmitterForTesting { submitted.append($0) }
+
+                source.setPlanMode(true)
+                source.setPlanMode(true)
+                await waitForSubmittedCommands(1, commands: submitted)
+                XCTAssertFalse(source.model.planActive)
+                XCTAssertTrue(source.model.planModePending)
+                XCTAssertEqual(source.model.requestedPermissionMode, "bypassPermissions")
+                guard case .setPlanMode(enabled: true)? = submitted.first else {
+                    return XCTFail("expected a Plan transition")
+                }
+                source.applyForTesting(planSnapshot(false, mode: "bypassPermissions"))
+                XCTAssertFalse(source.model.planActive)
+                XCTAssertTrue(source.model.planModePending, "a stale bootstrap snapshot cannot confirm entry")
+                source.applyForTesting(planSnapshot(true, mode: "bypassPermissions"))
+                XCTAssertTrue(source.model.planActive)
+                XCTAssertFalse(source.model.planModePending)
+                source.applyForTesting(planSnapshot(true, mode: "acceptEdits"))
+                XCTAssertTrue(source.model.planActive)
+
+                source.setPlanMode(false)
+                await waitForSubmittedCommands(2, commands: submitted)
+                XCTAssertEqual(submitted.count, 2)
+                guard case .setPlanMode(enabled: false)? = submitted.last else {
+                    return XCTFail("expected only a Plan exit")
+                }
+                source.applyForTesting(planSnapshot(true, mode: "acceptEdits"))
+                XCTAssertTrue(source.model.planActive)
+                XCTAssertTrue(source.model.planModePending, "the previous value cannot confirm exit")
+                source.applyForTesting(planSnapshot(false, mode: "acceptEdits"))
+                XCTAssertFalse(source.model.planActive)
+                XCTAssertFalse(source.model.planModePending)
+                XCTAssertEqual(source.model.effectivePermissionMode, "acceptEdits")
+            }
+        }
+        #endif
+
+        func testPlanWaitsForTheActiveModelAndResetsOnSessionSwitch() async {
+            let source = makeSource()
+            source.applyForTesting(.modelChanged(model: "other-model", modelSource: nil))
+            var submitted: [ClientCommand] = []
+            source.setCommandSubmitterForTesting { submitted.append($0) }
+            source.setPlanMode(true)
+            await waitForSubmittedCommands(1, commands: submitted)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            XCTAssertFalse(source.model.planActive)
+            XCTAssertTrue(source.model.planModePending)
+
+            source.applyForTesting(.modelChanged(model: "test-model", modelSource: nil))
+            source.applyForTesting(planSnapshot(false, mode: "default"))
+            XCTAssertTrue(source.model.planModePending)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            XCTAssertTrue(source.model.planActive)
+            XCTAssertFalse(source.model.planModePending)
+
+            source.setPlanMode(false)
+            XCTAssertTrue(source.model.planModePending)
+            source.expectSessionResumeForTesting("another-session")
+            source.applyForTesting(.sessionResumed(sessionId: "another-session", mode: .code, messages: []))
+            XCTAssertFalse(source.model.planModePending)
+            XCTAssertFalse(source.model.planActive)
+        }
+
+        func testLatePlanFailureCannotUnlockANewerRequest() async {
+            let source = makeSource()
+            var releaseFirst: CheckedContinuation<Void, Never>?
+            source.setCommandSubmitterForTesting { command in
+                guard case .setPlanMode(enabled: true) = command else { return }
+                await withCheckedContinuation { releaseFirst = $0 }
+                throw NSError(domain: "Late Plan error", code: 1)
+            }
+            source.setPlanMode(true)
+            for _ in 0..<50 where releaseFirst == nil { await Task.yield() }
+            XCTAssertNotNil(releaseFirst)
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            source.setPlanMode(false)
+            releaseFirst?.resume()
+            await flushTasks()
+            XCTAssertTrue(source.model.planModePending)
+            XCTAssertNil(source.model.controlsError)
+            source.applyForTesting(planSnapshot(false, mode: "default"))
+            XCTAssertFalse(source.model.planModePending)
+            XCTAssertFalse(source.model.planActive)
+        }
+
+        func testPlanControlsAreLocalAndCannotChangeDuringATurn() async {
+            let remote = makeSource(remoteProjection: true)
+            XCTAssertFalse(remote.supportsPlanMode)
+            let local = makeSource()
+            var submitted: [ClientCommand] = []
+            remote.setCommandSubmitterForTesting { submitted.append($0) }
+            local.setCommandSubmitterForTesting { submitted.append($0) }
+            remote.setPlanMode(true)
+            local.model.streaming = true
+            local.setPlanMode(true)
+            await flushTasks()
+            XCTAssertTrue(submitted.isEmpty)
+            XCTAssertFalse(local.model.planModePending)
+        }
+
+        func testRejectedPlanExitPreservesTheConfirmedPlanAndPermission() async {
+            let source = makeSource()
+            source.applyForTesting(planSnapshot(true, mode: "default"))
+            source.setCommandSubmitterForTesting { _ in
+                throw NSError(domain: "Plan", code: 1)
+            }
+            source.setPlanMode(false)
+            for _ in 0..<50 where source.model.planModePending { await Task.yield() }
+            XCTAssertFalse(source.model.planModePending)
+            XCTAssertNotNil(source.model.controlsError)
+            XCTAssertTrue(source.model.planActive)
+            XCTAssertEqual(source.model.effectivePermissionMode, "default")
+        }
+
         func testNormalPermissionModeSendsTheSessionModeCommand() async {
             let source = makeSource()
             var submitted: [ClientCommand] = []
             source.setCommandSubmitterForTesting { command in submitted.append(command) }
 
-            source.setPermissionMode("plan")
+            source.setPermissionMode("default")
             await waitForSubmittedCommands(1, commands: submitted)
 
-            guard case .setPermissionMode(mode: "plan")? = submitted.first else {
-                return XCTFail("expected a plan permission-mode command")
+            guard case .setPermissionMode(mode: "default")? = submitted.first else {
+                return XCTFail("expected a default permission-mode command")
             }
             XCTAssertFalse(source.model.controlsPending)
         }
@@ -529,7 +670,7 @@ import Combine
                 throw NSError(domain: "PermissionSelection", code: 1)
             }
 
-            source.setPermissionMode("plan")
+            source.setPermissionMode("default")
             await waitForSubmittedCommands(1, commands: submitted)
 
             XCTAssertEqual(source.model.requestedPermissionMode, "acceptEdits")

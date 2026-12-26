@@ -79,7 +79,7 @@ export const runtimeSystemPages: DocPage[] = [
         id: 'authorization', title: t('Tool authorization', '工具授权'),
         paragraphs: [
           t('PolicyGate is the dispatch enforcement seam. Allow proceeds, Deny returns a denied tool outcome, and Ask uses the injected prompting transport when required. Session visibility filters and per-invocation authorization are separate controls. The same authorization seam applies to subagents and teammates.', 'PolicyGate 是调度执行约束边界。Allow 继续执行，Deny 返回拒绝的工具结果，Ask 在需要时使用注入的提示传输。会话可见性过滤与逐调用授权是独立控制。同一授权边界适用于子 Agent 与 teammate。'),
-          t('Wire mode names are default, plan, acceptEdits, bypassPermissions, dontAsk and auto; Bubble is internal. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.', 'wire 模式名称为 default、plan、acceptEdits、bypassPermissions、dontAsk 和 auto；Bubble 仅内部使用。模式可用性与持久设置可接受性不相同。Auto 还受模型／供应商和宿主策略限制。具体决策以 mode／rule 实现为准；单个模式名称不能概括所有规则、hook 或 managed 上限。'),
+          t('Chat permission modes are default, acceptEdits, bypassPermissions, dontAsk and auto. The plan_active field tracks planning independently. Mode availability and persistent-settings acceptance are not identical. Auto additionally depends on model/provider and host policy. Use mode/rule implementations for exact decisions; a mode label alone does not summarize every rule, hook or managed ceiling.', '聊天权限模式包括 default、acceptEdits、bypassPermissions、dontAsk 和 auto。plan_active 字段独立表示规划状态。模式可用性与持久设置可接受性不相同。Auto 还受模型／供应商和宿主策略限制。具体决策以 mode／rule 实现为准；单个模式名称不能概括所有规则、hook 或 managed 上限。'),
         ],
       },
       {
@@ -341,7 +341,12 @@ return await agent(
     id: 'runtime-visualization', group: 'system', title: t('Inline visualization integration', '内联可视化集成'),
     description: t('Publish immutable visualization revisions and mount them through one shared authorized service on Electron, Android and iOS.', '发布不可变可视化 revision，并在 Electron、Android 与 iOS 中经同一授权服务挂载。'),
     sourceUrl,
-    sources: sources('crates/runtime/src/inline_visualization.rs', 'crates/runtime/src/desktop_visualization.rs', 'crates/runtime/src/mobile/visualization_host.rs', 'crates/tools/ui/src/inline_visualization.rs', 'crates/visualization/src/store.rs', 'crates/visualization/src/service.rs', 'crates/visualization/src/document.rs', 'crates/visualization/src/context.rs', 'crates/visualization/src/checks.rs', 'crates/runtime/tests/inline_visualization.rs', 'crates/runtime/tests/mobile/visualization_host.rs'),
+    sources: [...sources('crates/runtime/src/inline_visualization.rs', 'crates/runtime/src/desktop_visualization.rs', 'crates/runtime/src/mobile/visualization_host.rs', 'crates/tools/ui/src/inline_visualization.rs', 'crates/visualization/src/store.rs', 'crates/visualization/src/service.rs', 'crates/visualization/src/document.rs', 'crates/visualization/src/context.rs', 'crates/visualization/src/checks.rs', 'crates/runtime/tests/inline_visualization.rs', 'crates/runtime/tests/mobile/visualization_host.rs'),
+      { repo: 'lingxi-app', path: 'resources/team-visualization/guest.js' },
+      { repo: 'lingxi-app', path: 'packages/teams/VisualizationMessage.tsx' },
+      { repo: 'lingxi-app', path: 'apps/firebase/src/conversation-data.mjs' },
+      { repo: 'harness-runtime', path: 'crates/visualization/assets/skill/SKILL.md' },
+    ],
     sections: [
       {
         id: 'host-opt-in', title: t('Capability and host opt-in', '能力与宿主显式启用'),
@@ -382,11 +387,22 @@ return await agent(
         ],
       },
       {
-        id: 'server-pages', title: t('A static page can be published to the LingXi server', '静态页面可以发布到灵犀服务器'),
+        id: 'conversation-cards', title: t('Bind a Visualize card to cloud records', '把 Visualize 卡片绑定到云端记录'),
         paragraphs: [
-          t('A static Local App whose entry file is a complete HTML document, and which declares no install, build, or process, can be published from the desktop market action after sign-in. The review exports the declared source files. Publishing that app into the device Apps library does not upload it.', '静态 Local App 的入口文件是完整 HTML 文档，且没有安装、构建或进程时，登录后可以从桌面市场动作发布。审核导出声明过的源文件。把这个应用发布到设备应用库不会上传。'),
-          t('When that release is published and the listing is available, the market returns a preview address of the form https://v-<version id>.lingxios.net/<entry path>. The server serves the package file at that address. An unknown version is unavailable. A package with a server entry, install, build, or process is distributed as source, and the server does not run it.', '该版本已发布且列表可用时，市场返回形如 https://v-<版本 id>.lingxios.net/<入口路径> 的预览地址。服务器在这个地址提供包内文件。未知版本不可用。带 server 入口、安装、构建或进程的包按源码分发，服务器不会运行它。'),
+          t('A personal Visualization preview takes no shared binding. Use synthetic samples in the package. For a shared card, obtain authorized bindings for its audience. Keep credentials and private rows out of the HTML.', '个人 Visualization 预览不接收共享绑定。包内使用示例数据。共享卡片需要为目标受众获得授权绑定，HTML 中不得嵌入凭据或私有记录。'),
+          t('When offered, TeamDataset lists and queries tables for this Bot in this conversation. The create, insert and patch actions produce proposals. Wait for the decision and confirmed publication before using a new binding. The host selects the approver and handles row revisions for Bot proposals.', '任务提供 TeamDataset 时，可列出和查询本会话中该 Bot 获准使用的表。create、insert 和 patch 会产生提案。等待审批和发布确认后再使用新绑定。宿主决定审批人并处理 Bot 提案的行版本。'),
+          t('Use lingxi.data.read(alias) or subscribe with lingxi.data.watch(alias, onSnapshot). Replace the projected page on refresh, keep drafts separate and unsubscribe on suspension. Remove inaccessible data when permission ends.', '通过 lingxi.data.read(alias) 读取，或用 lingxi.data.watch(alias, onSnapshot) 订阅。刷新时替换获准显示的数据页，草稿单独保留，挂起时退订。权限失效后清除不可访问的内容。'),
+          t('Check page.access === "edit" for changes and page.canInsert === true as well for new rows. The table opens a trusted form with lingxi.data.form. For a new row pass an allowed partition. For an edit pass record and expectedRevision from the selected reference.', '修改需要 page.access === "edit"，新增还要满足 page.canInsert === true。表格通过 lingxi.data.form 打开宿主表单。新增时传入获准分区，修改时从选中行的引用取得 record 和 expectedRevision。'),
+          t('Custom cards can stage typed changes with lingxi.data.insert(alias, { changes }) or lingxi.data.patch(alias, { record, expectedRevision, changes }). Only stage after a user gesture. The host owns the single Save action. On conflict, preserve the draft and compare the current row before resubmitting.', '自定义卡片可通过 lingxi.data.insert(alias, { changes }) 或 lingxi.data.patch(alias, { record, expectedRevision, changes }) 提交类型明确的草稿。只响应用户主动操作，由宿主提供唯一的保存按钮。发生冲突时保留草稿，核对当前记录后再提交。'),
         ],
+        links: [{ label: t('Table ownership and approvals', '表格归属与审批'), href: '/docs/datasets#team-approval' }],
+      },
+      {
+        id: 'server-pages', title: t('Public releases and Local App pages', '正式版与本地应用页面'),
+        paragraphs: [
+          t('Public builds disable Local App publication and remote launch. A shared Visualize card can still use its authorized cloud binding. A card tied to a Local App action stays read-only while that action is unavailable.', '正式版停用本地应用发布与远程启动。共享 Visualize 卡片仍可使用获授权的云端绑定。依赖本地应用动作的卡片在动作不可用期间保持只读。'),
+        ],
+        links: [{ label: t('Local App availability', '本地应用可用范围'), href: '/docs/local-apps' }],
       },
       {
         id: 'visualization-acceptance', title: t('Cross-platform acceptance', '跨平台验收'),

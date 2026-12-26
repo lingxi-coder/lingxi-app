@@ -96,6 +96,7 @@ export interface PublicSettings {
   collapseThoughtsByDefault?: boolean;
   /** Keep this computer awake while Bots work or a Bot's routine is about to run. Off, and omitted, until the owner turns it on. */
   botsKeepAwake?: boolean;
+  voiceFlowUseNow?: boolean;
   audioDurationSeconds?: number;
   model?: string;
   apiBaseUrl?: string;

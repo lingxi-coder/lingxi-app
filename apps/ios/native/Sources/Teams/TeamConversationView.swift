@@ -379,6 +379,10 @@ struct TeamConversationView: View {
         let heldWatch = "\(model.botSignals)|\(conversation.lastSeq)|" + model.tasks.filter { $0.state == "awaiting_approval" }.map(\.taskId).joined(separator: ",")
         return VStack(spacing: 0) {
             banners(context)
+            if conversation.kind == "bot_dm" || conversation.kind == "channel" {
+                TeamDataPrompt(context: context, watch: heldWatch)
+                    .id("\(context.uid):\(context.team.id):\(context.team.generation):\(conversation.id)")
+            }
             if let notice = inbox.inlineNotice, notice.ref == activeInboxRef {
                 Label("inbox_notice", systemImage: "bell").font(.caption).padding(5)
             }
@@ -408,7 +412,7 @@ struct TeamConversationView: View {
                 } : nil,
                 onRemoveFile: { workspace.removeFile($0, from: conversationID) },
                 onRetryFile: { workspace.retryFile($0, in: conversationID) }, onDismissRefusals: { workspace.dismissRefusals(for: conversationID) },
-                onAddData: canShareResources ? { showDataset = true } : nil,
+                onAddData: DistributionFeatures.datasetManagement && canShareResources ? { showDataset = true } : nil,
                 onAddVisualization: canShareResources && canPublishVisualization ? { showVisualization = true } : nil,
                 listening: voice?.capturePhase == .listening, onVoice: toggleVoice,
                 focused: $composerFocused, onSend: { Task { await send(context) } },
@@ -456,7 +460,7 @@ struct TeamConversationView: View {
                 }
             } catch is CancellationError {} catch { if windowFirst == first { notificationFailed = true } }
         }
-        .sheet(isPresented: $showDataset) { TeamDatasetShareSheet(context: context) }
+        .sheet(isPresented: $showDataset) { if DistributionFeatures.datasetManagement { TeamDatasetShareSheet(context: context) } }
         .task(id: "\(conversation.id):\(model.directoryReady):\(model.offline):\(context.participant)") {
             canPublishVisualization = false
             guard ["channel", "dm", "bot_dm"].contains(conversation.kind), context.participant, !model.offline else { return }

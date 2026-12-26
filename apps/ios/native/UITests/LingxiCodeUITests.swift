@@ -12,7 +12,7 @@ final class LingxiCodeUITests: XCTestCase {
         // intentionally verify the zh-Hans product copy.
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
-        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.isolateSimulatorServices()
         app.launch()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 12), app.debugDescription)
     }
@@ -57,7 +57,7 @@ final class LingxiCodeUITests: XCTestCase {
             // the compact footer so its visual gap stays distinct from hit padding.
             let footerBottom = copies.element(boundBy: 0).frame.maxY - 8
             XCTAssertEqual(interrupted.frame.minY - 12 - footerBottom, 16, accuracy: 1)
-            XCTAssertTrue(copy.isHittable)
+            XCTAssertTrue(copy.wait(for: \.isHittable, toEqual: true, timeout: 5))
             XCTAssertFalse(copy.staticTexts["Copy"].exists)
             XCTAssertEqual(copy.frame.height, 44, accuracy: 1)
             let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -351,7 +351,7 @@ final class LingxiCodeUITests: XCTestCase {
         settingsTopScreenshot.lifetime = .keepAlways
         add(settingsTopScreenshot)
 
-        let advanced = app.buttons["高级设置与权限"]
+        let advanced = app.buttons["设备与权限"]
         XCTAssertTrue(scrollUntilHittable(advanced, in: app.collectionViews.firstMatch), app.debugDescription)
         if !app.staticTexts["麦克风"].exists { advanced.tap() }
         XCTAssertTrue(scrollUntilHittable(app.staticTexts["麦克风"], in: app.collectionViews.firstMatch), app.debugDescription)
@@ -439,7 +439,7 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         for (id, frame) in zip(ids, frames) {
             let control = app.buttons[id]
-            XCTAssertTrue(control.isHittable, id)
+            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5), id)
             XCTAssertEqual(control.frame.minX, frame.minX, accuracy: 1, id)
             XCTAssertEqual(control.frame.width, frame.width, accuracy: 1, id)
             XCTAssertEqual(control.frame.midY - input.frame.minY,
@@ -1428,13 +1428,11 @@ final class StartupResponsivenessUITests: XCTestCase {
         // XCTest waits for the automation session and app idleness even after
         // the button appears. Time its first presentation in the app process.
         app.launchEnvironment["MEASURE_ONBOARDING"] = "1"
-        let launchStarted = Date()
         app.launch()
         let primaryAction = app.buttons["onboarding.primaryAction"]
         XCTAssertTrue(primaryAction.waitForExistence(timeout: 3), app.debugDescription)
-        XCTAssertTrue(primaryAction.isHittable, app.debugDescription)
-        let appeared = try XCTUnwrap((primaryAction.value as? String).flatMap { Double($0) })
-        let elapsed = appeared - launchStarted.timeIntervalSince1970
+        XCTAssertTrue(primaryAction.wait(for: \.isHittable, toEqual: true, timeout: 3), app.debugDescription)
+        let elapsed = try XCTUnwrap((primaryAction.value as? String).flatMap { Double($0) })
         XCTAssertGreaterThanOrEqual(elapsed, 0)
         XCTAssertLessThan(elapsed, 8, "real engine bootstrap must not delay presentation of the setup UI")
 

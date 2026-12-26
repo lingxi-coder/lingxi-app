@@ -495,7 +495,7 @@ final class RemoteConversationSource: ConversationSource {
     }
     func setModel(_ id: String) { perform { try await $0.setModel(sessionId: self.sessionID, model: id) } }
     func setPermissionMode(_ mode: String) {
-        let modes: [String: RemotePermissionModeFfi] = ["default": .default, "acceptEdits": .acceptEdits, "plan": .plan, "auto": .auto, "dontAsk": .dontAsk]
+        let modes: [String: RemotePermissionModeFfi] = ["default": .default, "acceptEdits": .acceptEdits, "auto": .auto, "dontAsk": .dontAsk]
         guard let value = modes[mode] else { confirmAndSetBypassPermissions(suppressWarning: false); return }
         perform { try await $0.setPermissionMode(sessionId: self.sessionID, mode: value) }
     }

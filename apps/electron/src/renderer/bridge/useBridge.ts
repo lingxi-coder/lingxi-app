@@ -229,6 +229,31 @@ interface RuntimeSnapshot {
   submitted: ReadonlyMap<string, SubmittedSession>;
 }
 
+type AudioSnapshotOwner = { sessionId: string | null };
+const EMPTY_AUDIO_SNAPSHOT = defaultNativeAudioSnapshot();
+
+// Startup, Settings and a blocked Flow gesture can all ask for the same
+// committed capabilities. Share only the in-flight read, never a cached result.
+export function createCommittedAudioRefresh(
+  owner: () => AudioSnapshotOwner,
+  read: () => Promise<NativeAudioResponse>,
+  apply: (snapshot: NativeAudioSnapshot) => void,
+) {
+  let pending: { owner: AudioSnapshotOwner; request: Promise<NativeAudioResponse> } | undefined;
+  return () => {
+    const current = owner();
+    if (pending?.owner === current) return pending.request;
+    const request = read().then(response => {
+      if (owner() === current) apply(response.snapshot);
+      return response;
+    }).finally(() => {
+      if (pending?.request === request) pending = undefined;
+    });
+    pending = { owner: current, request };
+    return request;
+  };
+}
+
 export function useBridge(): UseBridge {
   const hostRef = useRef(getHost());
   // Use the existing live stream. A fresh preload subscription replays old results.
@@ -293,7 +318,7 @@ export function useBridge(): UseBridge {
   const [visualizationOffer, setVisualizationOffer] = useState<(VisualizationFollowup & { readonly sessionId: string }) | null>(null);
   const clearError = useCallback(() => setError(null), []);
   const [audioRealtimeStates, setAudioRealtimeStates] = useState<Map<string, NativeRealtimeAudioState>>(new Map());
-  const [audioSnapshot, setAudioSnapshot] = useState<NativeAudioSnapshot>(defaultNativeAudioSnapshot());
+  const [audioState, setAudioState] = useState<{ owner: AudioSnapshotOwner; snapshot: NativeAudioSnapshot }>();
   // Settings are file-layer state, not per-conversation state, so this is
   // one value for the whole app rather than something keyed into `runtimeStates`.
   const [settingsSnapshotEvent, setSettingsSnapshotEvent] = useState<SettingsSnapshotEvent | null>(null);
@@ -386,6 +411,10 @@ export function useBridge(): UseBridge {
   const startupPreview = useMemo(() => startupSession?.messages.length
     ? { conversation: previewConversation(startupSession) } : undefined, [startupSession]);
   const activeSessionId = activeSession?.sessionId ?? null;
+  const runtime = activeSessionId ? runtimeStates.get(activeSessionId) : undefined;
+  const connection: ConnectionState = sessionLoading
+    ? { status: 'spawning' }
+    : runtime?.connection ?? bootstrap?.connection ?? { status: 'idle' };
   const audioRealtimeState = (activeSessionId && audioRealtimeStates.get(activeSessionId)) ||
     { phase: 'paused' as const, detail: '实时会话已停止', generation: 0 };
   // A Bot's chat is shown in the chat view but is not a project's: the project-only parts of the window leave it alone.
@@ -400,42 +429,28 @@ export function useBridge(): UseBridge {
   sessionLoadingRef.current = sessionLoading;
   bootstrapRef.current = bootstrap;
 
-  const voiceDirectory = useMemo(() => voiceDirectoryKey(bootstrap?.providerAccountSnapshot), [bootstrap?.providerAccountSnapshot]);
-  const [previews] = useState(() => new VoicePreviewRequests());
-  const [quotaCheckedAt, setQuotaCheckedAt] = useState(Date.now);
-  const accountScope = audioSnapshot.sessionContext?.accountScope;
-  const profileId = audioSnapshot.sessionContext?.profileId;
-  useLayoutEffect(() => () => previews.invalidate(),
-    [previews, host, activeSessionId, bootstrap?.settings.voiceRevision, voiceDirectory]);
-  const refreshAudioSnapshot = useCallback(async () => {
-    const audio = host?.audio;
-    if (!audio) throw new Error('native audio is unavailable on this host');
-    return previews.refresh(activeSessionIdRef.current, () => audio.request({ type: 'get_snapshot' }),
-      setAudioSnapshot, setQuotaCheckedAt);
-  }, [host, previews]);
-  const directory = bootstrap?.providerAccountSnapshot;
-  const voice = bootstrap?.settings.voice;
-  const cooldowns = useMemo(() => voiceQuotaDeadlines(voice ?? audioConfigurationDefaults(), audioSnapshot, directory).join(','),
-    [voice, audioSnapshot, directory]);
-  // Hold a directory-only block through expiry until a post-deadline preview
-  // succeeds. A failed recheck leaves the original issue and retry available.
-  const checkedAudioSnapshot = useMemo(() => withKnownVoiceQuota(voice ?? audioConfigurationDefaults(),
-    audioSnapshot, directory, quotaCheckedAt), [voice, audioSnapshot, directory, quotaCheckedAt]);
-  useLayoutEffect(() => {
-    if (!host?.audio || !cooldowns) return;
-    return watchVoiceQuotaDeadlines(cooldowns.split(',').map(Number), () => {
-      void refreshAudioSnapshot().catch(() => {});
-    }, { window, document });
-  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
-  useEffect(() => {
-    // An unrelated health refresh must not unmount a recording under review.
-    // Invalidate the previous route only when the user changes their selection.
-    setAudioSnapshot(current => ({ ...current, sessionContext: undefined, providerIssues: undefined, quotaScopes: undefined,
-      realtimeReadiness: undefined, providerCatalog: undefined, providerCapabilities: undefined }));
-  }, [activeSessionId, bootstrap?.settings.voiceRevision]);
+  // The first audio binding often arrives before the runtime publishes
+  // connected. Probe again at that transition without starting the microphone.
+  const audioOwner = useMemo(() => ({ sessionId: activeSessionId }), [
+    activeSessionId, connection.status === 'connected', bootstrap?.settings.voiceRevision,
+    bootstrap?.providerAccountSnapshot?.storeScope, bootstrap?.providerAccountSnapshot?.configRevision,
+    bootstrap?.credentialBrokerAvailable,
+  ]);
+  const audioOwnerRef = useRef(audioOwner);
+  audioOwnerRef.current = audioOwner;
+  const audioSnapshot = audioState?.owner === audioOwner ? audioState.snapshot : EMPTY_AUDIO_SNAPSHOT;
+  const setAudioSnapshot = useCallback((snapshot: NativeAudioSnapshot) => {
+    const owner = audioOwnerRef.current;
+    if (snapshot.sessionContext && snapshot.sessionContext.sessionId !== owner.sessionId) return;
+    setAudioState({ owner, snapshot });
+  }, []);
+  const refreshAudio = useMemo(() => host?.audio && createCommittedAudioRefresh(
+    () => audioOwnerRef.current, () => host.audio.request({ type: 'get_snapshot' }), setAudioSnapshot,
+  ), [host, setAudioSnapshot]);
+
   useEffect(() => {
     let cancelled = false;
-    if (!host?.audio) {
+    if (!refreshAudio) {
       setAudioSnapshot(defaultNativeAudioSnapshot());
       if (host) {
         void hostMicrophonePermissionReader(host)().then((microphone) => {
@@ -447,13 +462,11 @@ export function useBridge(): UseBridge {
       }
       return () => { cancelled = true; };
     }
-    void refreshAudioSnapshot().catch(() => {
-      // Preserve the last known issue when a transport failure prevents a check.
+    void refreshAudio().catch(() => {
+      if (!cancelled) setAudioSnapshot(defaultNativeAudioSnapshot());
     });
-    // Draft settings only preview a route. Refresh the committed capability
-    // snapshot before the next Flow gesture, including after session changes.
     return () => { cancelled = true; };
-  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, voiceDirectory, refreshAudioSnapshot]);
+  }, [host, audioOwner, refreshAudio, setAudioSnapshot]);
 
   useEffect(() => {
     if (!host?.audio) return;
@@ -534,10 +547,6 @@ export function useBridge(): UseBridge {
     }
   }, []);
 
-  const runtime = activeSessionId ? runtimeStates.get(activeSessionId) : undefined;
-  const connection: ConnectionState = sessionLoading
-    ? { status: 'spawning' }
-    : runtime?.connection ?? bootstrap?.connection ?? { status: 'idle' };
   const conversation = runtime?.conversation ?? emptyConversation();
   const reportedRecovery = useRef(new Map<string, { signature: string; itemCount: number }>());
   useEffect(() => {
@@ -1124,14 +1133,6 @@ export function useBridge(): UseBridge {
         // The runtime appends a synthetic text delta followed by this marker.
         // Keep the transcript intact and wait for turn_ended to release its owner.
         markTrackedApiFailure(activeTrackedTurns.current, sessionId, event);
-        const failedTurn = activeTrackedTurns.current.get(sessionId);
-        const listener = failedTurn?.speechToken ?? failedTurn?.token;
-        if (failedTurn?.apiFailure && listener?.purpose === 'flow') {
-          // Surface the failure immediately. Only turn_ended releases the tracked owner.
-          emitTrackedSpeech(trackedSpeechListeners.current, {
-            type: failedTurn.apiFailure, token: listener, text: '', sequence: failedTurn.sequence, turnId: failedTurn.turnId,
-          });
-        }
       }
       if (event.type === 'text_delta' || event.type === 'tool_use_started' || event.type === 'tool_use_result'
         || event.type === 'tool_heartbeat' || event.type === 'turn_ended') {
@@ -1582,7 +1583,7 @@ export function useBridge(): UseBridge {
     images: ImageRefDto[] = [],
     imageNames: string[] = [],
     filePaths: string[] = [],
-    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording } = {},
+    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string } = {},
   ): { token: DesktopTurnToken; queued: Promise<void> } | null => {
     const trimmed = text.trim();
     const boundFlow = options.purpose === 'flow' && Boolean(options.sessionId);
@@ -1628,7 +1629,7 @@ export function useBridge(): UseBridge {
     pendingTrackedDispatches.current.add(token.clientTurnId);
     const context = options.visualizationContext;
     const queued = host.sendPrompt(sessionId, trimmed, images, token.turnId,
-      context ? { id: context.id, revision: context.revision } : undefined, options.recording).then((result) => {
+      context ? { id: context.id, revision: context.revision } : undefined, options.recording, options.flowLeaseId).then((result) => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       // A stop before admission has no engine turn_ended. An ordinary
@@ -2482,6 +2483,11 @@ export function useBridge(): UseBridge {
     catch (cause) { capture(cause); }
   }, [host, patchBootstrap, capture]);
 
+  const setVoiceFlowUseNow = useCallback(async (voiceFlowUseNow: boolean) => {
+    if (!host) return;
+    try { patchBootstrap({ settings: await host.updateSettings({ voiceFlowUseNow }) }); } catch (cause) { capture(cause); }
+  }, [capture, host, patchBootstrap]);
+
   const setAudioDurationSeconds = useCallback(async (audioDurationSeconds: number) => {
     if (!host) return;
     try { patchBootstrap({ settings: await host.updateSettings({ audioDurationSeconds }) }); } catch (cause) { capture(cause); }
@@ -2561,15 +2567,11 @@ export function useBridge(): UseBridge {
       };
     }
     try {
-      if (value.type === 'get_snapshot' && !value.configuration) return await refreshAudioSnapshot();
-      const sessionId = activeSessionIdRef.current;
-      const response = await host.audio.request(value, onPreview && (snapshot => {
-        if (sessionId === activeSessionIdRef.current) onPreview(snapshot);
-      }));
-      if (sessionId === activeSessionIdRef.current && value.type !== 'get_snapshot') {
-        previews.published(response.snapshot);
-        setAudioSnapshot(response.snapshot);
-      }
+      if (value.type === 'get_snapshot' && !value.configuration && refreshAudio) return await refreshAudio();
+      const owner = audioOwnerRef.current;
+      const response = await host.audio.request(value);
+      if (owner === audioOwnerRef.current && value.type !== 'cancel_settings_probe'
+        && value.type !== 'get_snapshot') setAudioSnapshot(response.snapshot);
       return response;
     } catch (cause) {
       capture(cause);
@@ -2579,7 +2581,7 @@ export function useBridge(): UseBridge {
         error: { code: 'native-error', message: messageFrom(cause) },
       };
     }
-  }, [capture, host, previews, refreshAudioSnapshot]);
+  }, [capture, host, refreshAudio, setAudioSnapshot]);
 
   // A user may fix a denial in System Settings without leaving the current chat.
   const { microphone, speech } = audioSnapshot.permissions;
@@ -2604,15 +2606,13 @@ export function useBridge(): UseBridge {
     flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings',
   ): Promise<NativeAudioOperationResponse> => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
+    const owner = audioOwnerRef.current;
     const sessionId = flow && flow !== 'settings' ? flow.sessionId : activeSessionIdRef.current;
     const update = previews.version;
     const response = await host.audio.execute(operation, configurationRevision, configurationOverride, flow);
-    if (sessionId === activeSessionIdRef.current && update === previews.version) {
-      previews.published(response.snapshot);
-      setAudioSnapshot(response.snapshot);
-    }
+    if (owner === audioOwnerRef.current && sessionId === owner.sessionId) setAudioSnapshot(response.snapshot);
     return response;
-  }, [host, previews]);
+  }, [host, setAudioSnapshot]);
 
   const audioRealtimeCommand = useCallback(async (command: NativeRealtimeAudioCommand) => {
     const sessionId = activeSessionIdRef.current;
@@ -3406,6 +3406,7 @@ export function useBridge(): UseBridge {
     setThemePreference,
     setPendingMessagePriority,
     setCollapseThoughtsByDefault,
+    setVoiceFlowUseNow,
     setAudioDurationSeconds,
     setBotsKeepAwake,
     setApiBaseUrl,

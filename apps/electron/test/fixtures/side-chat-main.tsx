@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot } from '../../src/shared/nativeAudio';
+import type { VoiceOverlayAction, VoiceOverlayView } from '../../src/shared/voiceOverlay';
 import '../../src/renderer/global.css';
 const projectPath = '/fixture/LingXi';
 const activeSession = { mode: 'code' as const, projectId: projectPath, projectPath, sessionId: 'parent' };
@@ -11,6 +12,7 @@ const connectionCallbacks = new Set<(envelope: any) => void>();
 const shownCallbacks = new Set<(snapshot: unknown) => void>();
 let foregroundActive = false;
 const records = new Map<string, string[]>();
+const planning = new Set<string>();
 const restoredId = new URLSearchParams(location.search).get('restored');
 if (restoredId) records.set(restoredId, [
   JSON.stringify({ type: 'message_complete', message: { role: 'user', blocks: [{ type: 'text', text: 'Recovered child prompt' }] } }),
@@ -122,7 +124,13 @@ const snapshot = {
           controls.controls.permission = { requested: input.mode, effective: input.mode, options: [] };
           inner(command.side_id, { type: 'permission_mode_changed', mode: input.mode });
         }
-        if (input.type === 'get_conversation_controls' || input.type === 'set_model') inner(command.side_id, controls);
+        if (input.type === 'set_plan_mode') {
+          if (input.enabled) planning.add(command.side_id);
+          else planning.delete(command.side_id);
+        }
+        if (['get_conversation_controls', 'set_model', 'set_plan_mode'].includes(input.type)) {
+          inner(command.side_id, { ...controls, controls: { ...controls.controls, plan_active: planning.has(command.side_id) } });
+        }
         if (input.type === 'refresh_listings') inner(command.side_id, { type: 'slash_command_catalog', commands: [{ name: 'review-doc', source: 'project', description: 'Review' }, { name: 'help', source: 'builtin', description: 'Help' }] });
         if (input.type === 'cancel') inner(command.side_id, { type: 'turn_ended', turn_id: 1, outcome: { type: 'completed' } });
         if (input.type === 'send_prompt') {
@@ -157,6 +165,8 @@ if (new URLSearchParams(location.search).has('offline-flow')) {
   let release: (() => void) | undefined;
   const mic = {
     listens: 0, speaks: 0, releases: 0, agentCancels: 0, flowStreamID: '', delayRetain: false,
+    overlay: null as VoiceOverlayView | null,
+    press: undefined as ((action: VoiceOverlayAction) => void) | undefined,
     retained: undefined as (() => void) | undefined,
     say(text: string, sequence: number, isFinal: boolean) {
       listeners.forEach(listener => listener({ type: 'recognition_state', snapshot: audio,
@@ -174,6 +184,13 @@ if (new URLSearchParams(location.search).has('offline-flow')) {
     },
   };
   (window as any).sideFixture.mic = mic;
+  (window as any).lingxi.voiceOverlay = {
+    update(view: VoiceOverlayView | null) { mic.overlay = view; },
+    onAction(press: (action: VoiceOverlayAction) => void) {
+      mic.press = press;
+      return () => { mic.press = undefined; };
+    },
+  };
   (window as any).lingxi.cancel = async () => { mic.agentCancels++; };
   (window as any).lingxi.audio = {
     request: async () => ({ type: 'snapshot', snapshot: audio }),

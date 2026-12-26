@@ -21,7 +21,8 @@ import time
 from http.server import ThreadingHTTPServer
 
 from run_agent_smoke import (
-    ANSWER, PRIVATE, fixture_parent, require, has_successful_tool_result, model_handler, port, receiver_handler, wait_health,
+    ANSWER, PRIVATE, fixture_parent, require, has_successful_tool_result, model_handler,
+    receiver_handler, reserve_collector_config, wait_health,
 )
 from verify_capture import validate
 
@@ -87,18 +88,12 @@ def run_fixture(bridge: Path, collector: Path, output: Path, node: str, loader: 
         "permissions": {"defaultMode": "default", "allow": ["Read(./telemetry-fixture.txt)"]},
     }) + "\n")
     (config_home / "global.json").write_text('{"mcpServers":{}}\n')
-    ports = set()
-    while len(ports) < 3:
-        ports.add(port())
-    grpc, http, health = ports
-    config = (repo / "deploy/telemetry/collector.yaml").read_text()
-    config = config.replace(":4317", f":{grpc}").replace(":4318", f":{http}").replace(":13133", f":{health}")
     config_path = output / "collector.yaml"
-    config_path.write_text(config)
 
     model_requests, receipts = [], []
-    model = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(model_requests, fixture_file=fixture_file))
-    receiver = ThreadingHTTPServer(("127.0.0.1", 0), receiver_handler(f"http://127.0.0.1:{http}", receipts))
+    with reserve_collector_config(config_path) as (_, http, health):
+        model = ThreadingHTTPServer(("127.0.0.1", 0), model_handler(model_requests, fixture_file=fixture_file))
+        receiver = ThreadingHTTPServer(("127.0.0.1", 0), receiver_handler(f"http://127.0.0.1:{http}", receipts))
     threading.Thread(target=model.serve_forever, daemon=True).start()
     threading.Thread(target=receiver.serve_forever, daemon=True).start()
     model_url = f"http://127.0.0.1:{model.server_port}"

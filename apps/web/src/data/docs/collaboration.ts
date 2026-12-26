@@ -67,6 +67,9 @@ export const collaborationPages: DocPage[] = [
         t('Editing a message does not notify a Bot, because an edit never starts a Bot task. To ask a Bot, send a new message. Recalling a message ends its open round and cancels the Bot requests still waiting to run.', '编辑消息不会通知 Bot，因为编辑不会产生新的 Bot 任务。要请求 Bot，请另发一条消息。撤回消息会结束它尚未结束的轮次，并取消仍在排队的 Bot 请求。'),
         t('Text a Bot writes never asks another Bot and never opens a round, and an @ in it triggers nothing. A Bot asks another Bot only through the delegation described next.', 'Bot 写出的文字不会让别的 Bot 回复，也不会开启轮次，文字里的 @ 不会触发任何事。Bot 只能通过下一节说明的委托去请求另一个 Bot。'),
       ] },
+      { id: 'channel-data', title: t('Request a shared table', '申请团队数据表'), paragraphs: [
+        t('In an enabled channel, ask a participating Bot for a table. Only the team owner can approve it and choose the access level for that table. Sharing a Bot or granting it permission to reply does not grant access to records.', '在已启用的频道中，可以请参与会话的 Bot 建表。只有团队所有者可以逐表批准并选择权限。共享 Bot 或允许 Bot 回复不会同时授予记录访问权。'),
+      ], links: [{ label: t('Review a team request', '审核团队建表请求'), href: '/docs/datasets#team-approval' }] },
       { id: 'bot-delegation', title: t('Let a Bot ask another Bot for help', '让 Bot 请另一个 Bot 帮忙'), paragraphs: [
         t('In a group or channel, a Bot that is working on your request can hand part of it to another Bot that takes part in the same chat. It does this as a step of its own work, not because its text contains an @. It either waits for the other Bot’s answer and goes on with it, or lets the other Bot answer in the chat itself.', '在群聊或频道里，正在处理你请求的 Bot 可以把其中一部分交给同一对话里的另一个 Bot。这是它工作中的一个步骤，并不是因为它的文字里写了 @。它可以等对方回复后接着做，也可以让对方直接在对话里回答。'),
         t('Both Bots have to agree. The Bot that is asked publishes whom it takes requests from: no Bot (the default), any Bot of the team, or only the Bots its maintainer lists. The Bot that asks publishes the Bots it may ask, with a daily limit. This is set only on the publishing Mac, as described under Personal and shared Bots. Everyone else reads it, without changing it, in the Bot directory and in a Bot’s details as “Accepts delegation from” and “May delegate to”.', '双方 Bot 都必须同意。被请求的 Bot 发布时决定接受谁的请求：不接受（默认）、团队中的任何 Bot，或只接受维护者列出的 Bot。发起请求的 Bot 发布时列出它可以请求的 Bot，并设置每日上限。这些只能在发布它们的 Mac 上设置，做法见「个人与共享 Bot」。其他成员只能在 Bot 目录和 Bot 详情里查看，对应「接受谁的委托」和「可委托给」，不能修改。'),
@@ -106,6 +109,9 @@ export const collaborationPages: DocPage[] = [
       { id: 'delegation', title: t('Let Bots ask each other', '让 Bot 互相请求帮忙'), paragraphs: [
         t('A Bot can ask another Bot on the same team when both published configurations allow it. Select the Bot in the team’s Bots settings to see which Bots it can ask and which Bots it takes requests from.', '同一团队里的两个 Bot 在各自已发布的配置中都允许时，就可以互相请求。在团队的 Bot 设置中选择一个 Bot，查看它可以请求哪些 Bot，以及它接受哪些 Bot 的请求。'),
       ], links: [{ label: t('Let a Bot ask another Bot for help', '让 Bot 请另一个 Bot 帮忙'), href: '/docs/teams#bot-delegation' }, { label: t('View shared team Bots', '查看团队共享 Bot'), href: '/docs/teams#share-bot' }] },
+      { id: 'bot-tables', title: t('Use a Bot to keep records', '让 Bot 维护记录'), paragraphs: [
+        t('When a shared Bot can work with cloud tables, a DM table belongs to the person who requested it. A channel table belongs to the team. The Bot maintainer cannot approve for either owner. Confirm each proposed Bot write, or use Save in an editable card form.', '共享 Bot 支持云端表时，私聊表归申请人个人，频道表归团队。Bot 维护者不能代替所有者审批。通过 Bot 写入时逐次确认，直接编辑卡片时在表单中点一次「保存」。'),
+      ], links: [{ label: t('Review a Bot write or save a card', '确认 Bot 写入或保存卡片'), href: '/docs/datasets#conversation-data' }] },
       { id: 'no-reply', title: t('When a Bot does not reply', 'Bot 不回消息时'), paragraphs: [
         t('Check the conversation first. In a team, check the published Bot’s availability, your access, remaining quota and any waiting task card. For an unaddressed group message, check this Bot’s auto-reply publication option and then the conversation switch. Even with both enabled it may choose silence. For a personal Bot opened remotely, check the Mac and the Bot’s remote access.', '先确认是哪种对话。团队里先看 Bot 的发布状态、宿主是否在线、自己的权限和剩余额度，再看任务卡是否在等人回答。若发的是未点名的群消息，先查这个 Bot 的自主回复发布选项，再查本对话的开关。两者都开启时它仍可能选择沉默。远程打开个人 Bot 时则检查 Mac 和该 Bot 的远程访问开关。'),
         t('In a group or channel a reply can also be late for these reasons. If the Bot’s Mac is offline, the message still posts and the task card says the Bot will reply when it is back online; after a day it expires. A message that @mentions only people reaches no Bot unless the chat’s “Let Bots also judge messages that @mention only people” is on, and an edit never asks a Bot, so send a new message.', '在群聊或频道里，回复也可能因为下面的原因来得晚。Bot 的 Mac 离线时，消息照常发出，任务卡会写明它上线后会回复，超过一天则过期。只 @ 了成员的消息不会找到 Bot，除非本对话开启了「让 Bot 也判断只 @ 了成员的消息」；编辑消息也不会让 Bot 回复，请另发一条消息。'),
@@ -148,101 +154,85 @@ export const collaborationPages: DocPage[] = [
   },
   {
     id: 'datasets', group: 'product', sourceUrl,
-    title: t('Datasets', '数据集'),
-    description: t('Create a Dataset, share it into a conversation with fixed, latest or editable access, connect a data source and bind data to apps, pages, Bots and tasks.', '创建数据集，以固定版本、最新数据或共同编辑的方式分享到会话，连接数据源，并把数据绑定到应用、页面、Bot 和任务。'),
+    title: t('Cloud tables in conversations', '会话中的云端数据表'),
+    description: t('Keep a record with a shared Bot, approve a table in a team channel and edit a Visualize card. Access follows the conversation and the table.', '用共享 Bot 记一笔账，在团队频道审批建表，或在 Visualize 卡片中编辑记录。每张表的权限都与所在会话关联。'),
     sources: [
-      { repo: 'lingxi-app', path: 'packages/teams/DatasetsWorkspace.tsx' },
-      { repo: 'lingxi-app', path: 'packages/teams/dataset-workspace-model.ts' },
-      { repo: 'lingxi-app', path: 'packages/teams/DatasetActivity.tsx' },
-      { repo: 'lingxi-app', path: 'packages/teams/DatasetConversation.tsx' },
-      { repo: 'lingxi-app', path: 'packages/teams/DatasetPage.tsx' },
-      { repo: 'lingxi-app', path: 'packages/teams/BotDatasetTaskSettings.tsx' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDatasets.tsx' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppDataSettings.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/ConversationData.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/VisualizationMessage.tsx' },
+      { repo: 'lingxi-app', path: 'packages/teams/releaseFeatures.ts' },
+      { repo: 'lingxi-app', path: 'apps/firebase/src/conversation-data.mjs' },
+      { repo: 'lingxi-app', path: 'apps/firebase/src/shared-bots.mjs' },
+      { repo: 'lingxi-app', path: 'resources/team-visualization/guest.js' },
+      { repo: 'lingxi-app', path: 'apps/ios/native/Sources/Teams/TeamDataPermissions.swift' },
+      { repo: 'lingxi-app', path: 'apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt' },
+      { repo: 'harness-runtime', path: 'crates/tools/data/src/team_dataset.rs' },
+      { repo: 'harness-runtime', path: 'crates/visualization/assets/skill/SKILL.md' },
     ],
     sections: [
-      { id: 'personal-data', title: t('Create a Dataset and add records', '创建数据集并添加记录'), steps: [
-        t('On Desktop open Datasets in the Apps rail, or choose Datasets in the Chat top bar. Your datasets are listed under LingXi Cloud. Choose New dataset and enter a Name.', '在桌面端从「应用」侧栏打开「数据集」，或点 Chat 顶栏的「数据集」。你的数据集列在「LingXi Cloud」下。选择「新建数据集」并填写名称。'),
-        t('Create from Fields: add up to 64 fields, each with a name, a Type and Required. Or create from a CSV file: the first line holds the field names, the types are guessed from the rows and can be changed before you choose Create dataset, which then imports up to 5,000 rows at a time. If the import stops, retry to finish it.', '选择「字段」创建：最多添加 64 个字段，每个字段有名称、类型和「必填」。也可以选择「CSV 文件」：第一行是字段名，类型会根据各行推断，创建前可以修改；点「创建数据集」后一次最多导入 5,000 行。导入中断时重试即可继续。'),
-        t('Use the schema from the latest reply: when the latest assistant reply in Chat contains one JSON Schema block, opening Datasets from the Chat top bar offers this choice in New dataset and fills in the fields. Properties that are not simple text, number, yes-or-no or date fields are kept as Custom fields.', '使用最近回复中的 Schema：当 Chat 中最近一条助手回复含有一个 JSON Schema 代码块时，从 Chat 顶栏打开「数据集」，「新建数据集」会提供这个选项并自动填好字段。不是简单文本、数字、是否或日期的属性会保留为「自定义」字段。'),
-        t('Open the Records tab to Add record or to edit a row; saving sends only the fields you changed. In Web Chat turn on Dataset beside the composer, or attach one of My datasets; the assistant looks up and reads your data at once, and each dataset it creates or record it writes waits for your approval.', '在「记录」标签中可以「添加记录」，也可以编辑某一行；保存时只提交你改过的字段。在 Web Chat 中，打开输入框旁的「数据集」开关，或附加「我的数据集」中的一项；助手查找和读取你的数据会直接进行，创建数据集和写入记录都要等你批准。'),
+      { id: 'personal-data', title: t('Start a personal table in a Bot DM', '在 Bot 私聊里建个人表'), steps: [
+        t('Open a private conversation with a shared Bot that has conversation data enabled. Try “Track lunch expenses here. Start with noodles, 32.”', '打开与共享 Bot 的私聊。会话支持数据工具时，可以说“在这里记午餐费，第一笔是面条 32 元”。'),
+        t('Review the table name, fields and optional first row. Approve only if they match your request. The table belongs to you, even when someone else runs the Bot.', '核对表名、字段和可选的首条记录，确认无误再批准。即使 Bot 由他人运行，这张表也归你个人所有。'),
+        t('Wait for the table card to appear. Ask the same Bot in this conversation to read the total. A pending request means the save is still unconfirmed.', '等数据表卡片出现后，再在同一会话请这个 Bot 查询合计。请求仍待处理时，保存结果还没有确认。'),
+      ], note: t('This workflow requires an enabled shared Bot DM or team channel. An ordinary group, a chat with a friend or a paired device alone does not grant table access.', '这项功能需要已启用的共享 Bot 私聊或团队频道。普通群聊、好友私聊和设备配对本身都不会授予表格访问权。'),
+      links: [{ label: t('Find a shared Bot', '找到共享 Bot'), href: '/docs/bots#audience' }] },
+      { id: 'team-approval', title: t('Approve each table in a team channel', '在团队频道逐表审批'), steps: [
+        t('A channel member asks a participating Bot to create a table. State the purpose, columns and any first record in the request.', '频道成员向已加入频道的 Bot 发起建表请求，说明用途、列名和需要记录的第一笔数据。'),
+        t('The current team owner reviews each proposal. The owner must be in the target channel and able to post. A channel admin or Bot maintainer cannot approve on the owner’s behalf.', '当前团队所有者逐表审核。所有者需要在目标频道中并能发消息。频道管理员或 Bot 维护者不能代为批准。'),
+        t('Choose View only (the default) or Edit together for this table, then approve. The team owns the table. Shared editing lets authorized members add records and change one another’s rows.', '所有者为这张表选择「仅查看」（默认）或「共同编辑」，再批准。表归团队所有。共同编辑允许获授权的成员新增记录，也能修改其他成员填写的行。'),
+      ], links: [{ label: t('Manage access', '管理数据权限'), href: '/docs/datasets#share-data' }] },
+      { id: 'conversation-data', title: t('Add or change a record', '新增或修改记录'), steps: [
+        t('On the card, select Add record and enter Coffee, 18. Review the form and choose Save once. The total becomes 50 after the change is confirmed. Typing alone never writes a record.', '在卡片上选择「新增记录」，填入咖啡 18 元。核对表单，只点一次「保存」。保存成功后合计为 50 元。输入内容本身不会写入数据。'),
+        t('Ask the Bot to change lunch from 32 to 35. Check the proposed row and amount, then confirm. Bot writes always need the requesting editor’s approval, even on an editable table. The new total is 53.', '请 Bot 把午餐从 32 元改成 35 元。核对它提出的记录和金额后确认。即使有编辑权限，每次通过 Bot 写入仍需发起人确认。合计变为 53 元。'),
+        t('On the card, choose Edit record for coffee, change 18 to 20 and save. Reopen the card. The two records now total 55.', '在卡片中修改咖啡这条记录，把 18 元改为 20 元并保存。重新打开卡片，两条记录合计 55 元。'),
+      ], note: t('If a save is unconfirmed, retry that submission. If someone changed the row, compare the latest value with your draft before saving again. Do not ask the Bot to create a duplicate row.', '保存结果未确认时，重试原提交。若其他人已修改该行，先对比最新值与草稿，再决定如何保存。不要让 Bot 重复新增一行。') },
+      { id: 'share-data', title: t('Review or stop sharing a table', '查看数据权限或停止共享'), bullets: [
+        t('Open Data permissions in conversation details to see requests and active grants for this chat. The card menu opens permissions for that binding.', '从会话详情打开「数据权限」，查看本会话的请求和有效授权。卡片菜单里的「数据权限」直接定位到该卡片绑定的表。'),
+        t('The owner can change this table’s access or choose Stop sharing. The affected card loses access. Records and independent grants are retained. Use the newly authorized card after a change.', '所有者可以更改本表的权限或选择「停止共享」。受影响的卡片将无法继续访问，原始记录和独立授权会保留。变更后请使用新授权的卡片。'),
+        t('Leaving removes access for that person. Other authorized members keep the team table. New and returning members do not automatically gain access. After a membership change or ownership transfer, the current owner checks the audience before reauthorizing current channel participants.', '成员离开后失去访问权，其他获授权成员仍可使用团队表。新成员和重新加入的成员不会自动获得访问权。成员变动或团队转交后，由当前所有者核对范围，再为当前频道成员重新授权。'),
       ] },
-      { id: 'dataset-workspace', title: t('Work with a Dataset', '使用数据集'), bullets: [
-        t('Records: browse records page by page, add, edit or Archive them. An archived record leaves the list and keeps its history.', '记录：分页浏览记录，添加、编辑或「归档」。归档的记录不再出现在列表中，历史会保留。'),
-        t('Structure: rename fields, add fields and change which are Required, then Apply. A change that only widens the structure is applied as a new structure version. A change that rewrites stored records, such as removing a field, first needs Check records, then Update structure; if any record does not fit, nothing is changed, and an unfinished update can be continued or dismissed.', '结构：修改字段、新增字段、调整「必填」后点「应用」。只放宽结构的修改会作为新的结构版本直接生效。会改写已存记录的修改（例如删除字段）要先「检查记录」，再「更新结构」；只要有记录不符合，就不会改动任何内容，未完成的更新可以继续或忽略。'),
-        t('Activity: Show activity lists record changes from the last 30 days, newest first. Older changes expire.', '动态：「显示动态」列出最近 30 天的记录变更，最新的在前。更早的变更会过期。'),
-        t('Share: pick a Team and a conversation, then Share data as below.', '分享：选择团队和会话，按下文的方式分享数据。'),
-        t('Pages: publish an interactive page that shows this Dataset to a conversation the Dataset was shared to.', '页面：把展示这份数据集的交互页面发布到已分享过该数据集的会话。'),
-        t('Delete removes the Dataset and its records from your account and from every conversation it was shared in.', '「删除」会把数据集及其记录从你的账号和所有分享过的会话中移除。'),
+      { id: 'bindings', title: t('Use a table in Visualize', '在 Visualize 中使用数据表'), paragraphs: [
+        t('The first approved table card is linked to the cloud table. A personal chart preview has no shared binding. A card sent to another audience needs permission in that destination.', '首次建表获批后，发布的表格卡片绑定云端表。个人图表预览没有共享绑定。转到其他会话时，需要目标会话自己的授权。'),
+        t('A fixed snapshot stays fixed. View only can follow current records. Editing needs an active edit grant, and adding a row also requires insert permission. When access ends, close the stale view and check Data permissions.', '固定快照保持不变。「仅查看」可以跟随最新记录。修改记录需要当前编辑授权，新增行还需要新增权限。访问权失效后，请关闭失效视图并检查「数据权限」。'),
+      ], links: [{ label: t('Card API and Save behavior', '卡片接口与保存方式'), href: '/docs/runtime-visualization#conversation-cards' }] },
+      { id: 'agent-data', title: t('What a shared Bot can do', '共享 Bot 可以做什么'), paragraphs: [
+        t('When the task offers TeamDataset, the Bot can list and query only tables bound to it in this conversation. It can propose a table, an insert or a change to a specific record. Approval is separate for each proposal. Requests normally expire after 24 hours.', '任务提供 TeamDataset 时，Bot 只能列出和查询本会话中明确授权给它的表。它可以提议建表、新增记录或修改指定记录。每项提案单独确认，通常在 24 小时后过期。'),
+        t('A Bot can have access to a report or scheduled task without access to the underlying table. If no proposal appears, check the Bot, the conversation and whether the service has enabled data tools there.', 'Bot 获得报告或定时任务的权限，不代表能访问底层表。若没有出现提案，请检查当前 Bot、会话以及服务是否已为该会话启用数据工具。'),
       ] },
-      { id: 'share-data', title: t('Share data into a conversation', '把数据分享到会话'), steps: [
-        t('In the team conversation choose Add data and pick a Data location: My datasets, Team datasets or Shared in this conversation. Or open the Dataset’s Share tab and choose the Team and conversation.', '在团队会话中点「添加数据」，选择数据位置：我的数据集、团队数据集或本会话中已共享的数据；也可以在数据集的「分享」标签里选择团队和会话。'),
-        t('Choose Access: Use fixed version shares one immutable snapshot, See latest shares read-only current records, and Edit together lets the audience read and write. Narrow Visible fields and optional Partitions.', '选择访问方式：「使用固定版本」分享一份不可变快照，「查看最新」分享只读的当前记录，「共同编辑」允许对方读写。可以限制可见字段和分区。'),
-        t('Check Share with … and choose Share data.', '确认「分享给 …」的受众后点「分享数据」。'),
-      ], note: t('Revoking access or leaving the team affects later reads only. What people already saw or exported stays with them. A record card shared before Datasets moved to the new service is now a pinned share of that one record: it opens exactly that record, not the whole Dataset.', '撤销权限或退出团队只影响之后的读取。对方已经看到或导出的内容由对方持有。数据集升级之前分享的记录卡片现在是固定的单条记录分享：打开后看到的正是那一条记录，而不是整个数据集。') },
-      { id: 'conversation-data', title: t('Open shared data in a conversation', '在会话中打开共享的数据'), paragraphs: [
-        t('A shared Dataset appears in the conversation as a card. Choose Open latest data or Open fixed data, move between Next page and Previous page, Refresh, and Show activity to read its recent changes. With Edit together, Edit record changes the editable fields and Save record stores them; if a save reports that the record changed, load the latest revision and save again.', '共享的数据集会以卡片形式出现在会话里。选择「打开最新数据」或「打开固定数据」，用「下一页」「上一页」翻页，「刷新」重新读取，「显示动态」查看最近变更。在「共同编辑」下，「编辑记录」可修改可编辑字段，「保存记录」提交；保存时提示记录已变化，请先加载最新版本再保存。'),
+      { id: 'dataset-workspace', title: t('Where is the Datasets tab?', '找不到数据集入口？'), paragraphs: [
+        t('Public builds on Desktop, Web, iOS and Android hide the standalone Dataset manager. Reopen the conversation that contains your card. The permissions panel lists that conversation’s grants, not an account-wide catalog.', '桌面、Web、iOS 和 Android 正式版均隐藏独立数据集管理页。请回到包含卡片的会话。「数据权限」只显示该会话的授权范围。'),
       ] },
-      { id: 'data-providers', title: t('Connect a database or folder', '连接数据库或文件夹'), paragraphs: [
-        t('Open Datasets → Add provider (on Web and on Desktop). On Desktop first choose where the credential is kept: Only this Mac, or LingXi Cloud (works when your Mac is off); Web offers LingXi Cloud only. Then choose the Type, a Name and the connection fields, and Save. Only this Mac covers PostgreSQL, MySQL, SQLite, MongoDB, Redis, Files and Object storage; the passwords and keys are kept in Keychain on this Mac, and reads work while this Mac is on. On the provider’s page use Test connection, Edit or Remove. Expand the provider in the sidebar to see its tables; a table page shows its columns and a Records preview with Filter and Sort by.', '在「添加数据源」里（网页和桌面端都有）添加数据源。在桌面端，先选择凭据保存在哪里：「仅这台 Mac」，或「LingXi 云（Mac 关机时也能用）」；网页端只有「LingXi 云」。然后选择类型、填写名称和连接信息，再保存。「仅这台 Mac」支持 PostgreSQL、MySQL、SQLite、MongoDB、Redis、文件和对象存储；密码和密钥保存在这台 Mac 的钥匙串里，这台 Mac 开机时才能读取。在数据源页面可以「测试连接」、编辑或移除。在侧栏展开数据源即可看到它的表；表页面显示列和「记录预览」，可以筛选和排序。'),
-        t('LingXi Cloud runs PostgreSQL, MySQL, MongoDB, Redis and Object storage for you. Object storage is any S3-compatible service, such as S3, R2, Google Cloud Storage with HMAC keys, OSS or COS, and its CSV, JSON, JSONL and Excel files are tables. It connects from the internet over TLS, which is always on, and only to public addresses, so the database must accept connections from any IP address; private, local and cloud-metadata addresses are refused. The credential is sent once and stored encrypted: afterwards the provider’s page shows only where it connects (the host and user, or the bucket) and Credential set, never the credential. Use Replace credential for a new password or key, Change connection to edit the connection and keep the credential, Test connection, Turn off or Turn on, and Remove.', '「LingXi 云」替你运行 PostgreSQL、MySQL、MongoDB、Redis 和对象存储。对象存储可以是任何兼容 S3 的服务，例如 S3、R2、使用 HMAC 密钥的 Google Cloud Storage、OSS 或 COS，其中的 CSV、JSON、JSONL 和 Excel 文件就是表。它从互联网通过始终启用的 TLS 连接，并且只连接公网地址，所以数据库必须允许任意 IP 地址连接；内网、本机和云元数据地址会被拒绝。凭据只发送一次并加密保存：之后数据源页面只显示它连到哪里（主机和用户，或存储桶）以及「凭据已设置」，不会显示凭据本身。用「更换凭据」设置新的密码或密钥，用「更改连接」修改连接并保留凭据，另有「测试连接」「停用」「启用」和「移除」。'),
-        t('On a table page choose New live dataset, pick Columns to show, Key columns and an optional partition column, then Create live dataset. Rows stay in the database. A dataset of a provider on a Mac is read through the owner’s Mac, which must be awake with LingXi open, and members on Web and phones see Open on LingXi Desktop. A dataset of a LingXi Cloud provider is read by LingXi Cloud itself, so the owner and the members read it on Web, Desktop and phones even when the owner’s Mac is off; a table of a LingXi Cloud provider shows its columns, and its records appear once it is a live dataset. A live dataset is shared for reading only, and a share ends the next time it is read after it is revoked.', '在表页面点「新建实时数据集」，选择「要显示的列」「主键列」和可选的分区列，然后「创建实时数据集」。数据仍留在数据库里。连接在 Mac 上的数据源，其数据集通过所有者的 Mac 读取，这台 Mac 需要开机并打开灵犀，网页和手机上会提示「在灵犀 Desktop 上打开」。「LingXi 云」数据源的数据集由 LingXi 云直接读取，所以所有者和成员在网页、桌面端和手机上都能读取，即使所有者的 Mac 已关机；「LingXi 云」数据源的表页面显示列，创建实时数据集之后才显示记录。实时数据集只能以只读方式分享，撤销分享后，下一次读取就会被拒绝。'),
-        t('To publish a report, the owner opens the live dataset’s Report tab, chooses Group by, the partition column, the metric and the conversation, then Publish report. For a provider on a Mac, do it on the Mac that holds the data source: that Mac computes and signs the aggregate, and raw rows and connection details never leave it. For a LingXi Cloud provider, do it on Web or Desktop: LingXi Cloud computes the aggregate itself, and neither rows nor the credential are in the report.', '发布报表时，所有者打开实时数据集的「报表」标签，选择分组列、分区列、指标和会话，然后「发布报表」。连接在 Mac 上的数据源，要在持有该数据源的 Mac 上操作：这台 Mac 计算并签名汇总结果，原始行和连接信息都不会离开它。「LingXi 云」数据源则在网页或桌面端操作：由 LingXi 云自己计算汇总结果，报表里没有原始行，也没有凭据。'),
-      ] },
-      { id: 'agent-data', title: t('Let the Agent query and update your data', '让 Agent 查询和修改你的数据'), bullets: [
-        t('In a Desktop session, and in its scheduled tasks, the Agent sees your data sources, their tables and columns, and your datasets, and runs structured queries on them: filters, sorting, grouping with totals, and pages of up to 50 rows. It reads with your access and needs no approval, also in Plan mode.', '在桌面端会话及其定时任务中，Agent 能看到你的数据源、其中的表和列以及你的数据集，并对它们做结构化查询：筛选、排序、分组汇总，每页最多 50 行。它以你的权限读取，不需要批准，计划模式下也可以。'),
-        t('The Agent can save a record of a LingXi Cloud dataset, replacing it or changing some fields. Each write asks for your approval, unless you allowed writes to that dataset in the permission prompt.', 'Agent 可以保存 LingXi 云数据集中的一条记录，整条替换或只改部分字段。每次写入都会请求你的批准，除非你在权限提示中允许了对该数据集的写入。'),
-        t('In Web Chat with Dataset turned on, the assistant has the same tools for data in LingXi Cloud; data sources and live datasets on a Mac are not available there.', '在打开了「数据集」的 Web Chat 中，助手对 LingXi 云中的数据有同样的工具；连接在 Mac 上的数据源和实时数据集在这里不可用。'),
-        t('A Team Bot only reads the reports shared into its conversation and, when the share allows it, opens a review case for one group of a report. Local App Agents do not get these tools.', '团队 Bot 只能读取分享到其会话的报表，在分享允许时还可以为报表的某一组发起复核。Local App 的 Agent 没有这些工具。'),
-        t('Every query and write an Agent makes appears in the dataset’s Activity as Agent activity, visible to you for 90 days.', 'Agent 的每次查询和写入都会出现在数据集「动态」的「Agent 动态」中，你可以查看 90 天内的记录。'),
-      ] },
-      { id: 'bindings', title: t('Use a Dataset in apps, pages, Bots and tasks', '在应用、页面、Bot 和任务中使用数据集'), bullets: [
-        t('Local App: the app declares a data binding. On Desktop open Apps → the app’s details panel → Data bindings and enter the Dataset ID, the share grant and, for read access, an optional fixed snapshot.', 'Local App：应用声明数据绑定。在桌面端打开「应用」→ 该应用的详情面板 →「数据绑定」，填写数据集 ID、共享授权；只读绑定还可以指定固定快照。'),
-        t('Interactive page: from a visualization choose Publish interactive page, pick the conversation and its Dataset share, then review the code, assets and permitted actions before publishing.', '交互页面：在可视化中选择「发布交互页面」，选好会话和其中的数据分享，复核代码、资源和允许的操作后发布。'),
-        t('Shared Bot: the maintainer opens Bot Dataset permission in the conversation, enters the Dataset ID and task plan and chooses Review plan. It applies to the current published Bot in that conversation and can be revoked there.', '共享 Bot：维护者在会话中打开「Bot 数据集权限」，填写数据集 ID 和任务计划后复核。权限只适用于该会话中当前发布的 Bot，并可在同一处撤销。'),
-        t('Scheduled task: open the task in Scheduled, choose Bind Dataset, enter the Dataset ID and task plan and review it.', '定时任务：在「定时任务」中打开任务，选择「绑定数据集」，填写数据集 ID 和任务计划并复核。'),
-      ] },
+      { id: 'data-providers', title: t('Local sources and read-only cards', '本地数据源与只读卡片'), paragraphs: [
+        t('Public builds disable local connections and keep their configuration and data. A live external table or fixed snapshot cannot accept a new row from a card. A card requiring a Local App action remains view-only. Pairing another device cannot change that restriction.', '正式版停用本地数据源，原配置和数据保留。外部实时表和固定快照不支持从卡片新增记录。需要本地应用处理的卡片仅供查看，配对其他设备也不会开放写入。'),
+      ], links: [{ label: t('Local App availability', '本地应用可用范围'), href: '/docs/local-apps#publish-local' }] },
     ],
   },
   {
     id: 'local-apps', group: 'product', sourceUrl,
-    title: t('Publish and share Local Apps', '发布和共享 Local App'),
-    description: t('Release to your Apps library, share an installable copy or use your running desktop app from a paired device.', '发布到应用库，让别人安装副本，或从自己的已配对设备使用桌面上的同一份应用。'),
+    title: t('Local App availability', '本地应用可用范围'),
+    description: t('Public builds keep Local Apps disabled. Existing projects and data stay on the original host. Use a shared Bot and a cloud table to collect records in a conversation.', '正式版停用本地应用，原有项目和数据保留在原设备。需要在会话中收集记录时，可使用共享 Bot 和云端数据表。'),
     sources: [
-      { repo: 'harness-runtime', path: 'crates/local-app/assets/skill/SKILL.md' },
+      { repo: 'lingxi-app', path: 'packages/teams/releaseFeatures.ts' },
+      { repo: 'lingxi-app', path: 'apps/web/src/teams/release.ts' },
+      { repo: 'lingxi-app', path: 'apps/electron/src/shared/releaseFeatures.ts' },
       { repo: 'harness-runtime', path: 'crates/skill/src/builtin/lingxi-api/references/local-app.md' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalApps.tsx' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/renderer/components/LocalAppPublish.tsx' },
-      { repo: 'lingxi-app', path: 'apps/electron/src/main/local-apps/remoteGateway.ts' },
-      { repo: 'lingxi-app', path: 'apps/ios/native/Sources/Apps/AppsPages.swift' },
-      { repo: 'lingxi-app', path: 'apps/android/native/app/src/main/java/com/lingxi/code/apps/UnifiedAppsPages.kt' },
-      { repo: 'lingxi-app', path: 'packages/teams/attachments.ts' },
-      { repo: 'lingxi-app', path: 'docs/LOCAL_APP_REMOTE_ACCESS.md' },
     ],
     sections: [
-      { id: 'publish-local', title: t('Publish a local release', '发布到本机应用库'), steps: [
-        t('In Code mode open the source project on the host you want to use. Ask LingXi to build or update the Local App and publish it into Apps. The local-app skill guides the release through the available LocalApp tool.', '在要运行应用的设备上进入 Code 模式，打开源项目，请灵犀制作或更新 Local App 并发布到「应用」。local-app 技能会按当前宿主提供的 LocalApp 工具完成发布。'),
-        t('Open the released revision from Apps and check that it runs. For an update, open Modify on the existing app so the new release uses the same app ID. If the revision changed elsewhere, review the newer source before publishing.', '在「应用」中打开刚发布的版本，确认它能运行。更新时从原应用的「修改」进入，沿用同一应用 ID。如其他地方已发布新版本，先核对最新源码再发布。'),
+      { id: 'publish-local', title: t('Why the Apps entry is missing', '为什么找不到应用入口'), paragraphs: [
+        t('Desktop, Web, iOS and Android public builds do not offer Local App creation, launch, updates or background execution. Switching modes, using an app link or pairing a device cannot enable these actions.', '桌面、Web、iOS 和 Android 正式版均停用本地应用的创建、启动、更新和后台运行。切换模式、打开应用链接或配对设备都不会开启这些功能。'),
+        t('Keep the original project and data on the device. Disabling the feature does not delete them or convert them into cloud records.', '请保留原设备上的项目和数据。停用功能不会删除这些内容，也不会自动把本地记录转成云端数据。'),
       ] },
-      { id: 'share-options', title: t('Choose how to share a Local App', '选择 Local App 的共享方式'), bullets: [
-        t('For anyone to install a copy, make the market listing public and share its link.', '要让大家都能安装副本，在市场上架应用后分享详情页链接。'),
-        t('To give the source to one person, share a source ZIP. The Export source ZIP entry is available only on iOS and Android.', '只想把源码给指定的人，可以私下发送源码 ZIP。「导出源码 ZIP」入口仅在 iOS 和 Android 提供。'),
-        t('To use an app running on your own computer, open it from a paired device. You can continue working with records saved by its backend.', '要从自己的另一台设备继续使用电脑上的应用，通过已配对设备打开，就能继续使用应用后端保存的记录。'),
-      ], links: [{ label: t('Publish a market listing', '上架应用并分享链接'), href: '/docs/local-apps#market' }, { label: t('Share a source ZIP privately', '单独分享源码 ZIP'), href: '/docs/local-apps#source-zip' }, { label: t('Open the running app', '访问正在运行的应用'), href: '/docs/local-apps#paired-devices' }] },
-      { id: 'market', title: t('Publish to the market and send the listing', '发布到市场并发送链接'), steps: [
-        t('Sign in on the device that holds the release and enter Code mode. On Desktop, choose Apps → the app’s ••• menu → Publish to market, fill in the listing and release notes, then choose Review source and publish. On iOS or Android, open the app’s details and choose Publish to market. Review the source files and confirm the upload.', '在保存这个版本的设备上登录并切到 Code 模式。桌面版从「应用 → 目标应用的 ••• → Publish to market」进入，填写条目与版本说明，点「Review source and publish」。iOS 和 Android 从「应用 → 应用详情 → 发布到市场」进入。核对要上传的源码文件后确认提交。'),
-        t('A new listing starts hidden. Open the publication manager on the publishing device and check the release status. On Desktop this is Manage publications. After approval, choose Make public. Anyone can now open the listing.', '新条目默认隐藏。在发布设备上打开市场管理页查看版本状态。桌面版入口是「Manage publications」，iOS 是「管理市场发行与审核」，Android 是「管理市场发布」。审核通过后点「上架应用」。此时所有人都可以打开该条目。'),
-        t('Open the public market detail page and send its link in the intended DM or group. The recipient reviews the release and installs a compatible copy with their own permissions and data.', '打开已上架应用的市场详情页，把链接发到目标私信或群聊。接收者查看版本并在兼容设备上安装，使用自己的权限和数据。'),
-      ], links: [{ label: t('Send a team message', '发送团队消息'), href: '/docs/teams#send-message' }] },
-      { id: 'source-zip', title: t('Give someone a source ZIP privately', '单独分享源码 ZIP'), steps: [
-        t('The Export source ZIP entry is available only on iOS and Android. On the device that holds the release, open Apps → app details → Export source ZIP and save the file. The archive contains the release source. Runtime databases, browser data and permissions stay with the original installation.', '「导出源码 ZIP」入口仅在 iOS 和 Android 提供。在保存该版本的移动设备上进入「应用 → 应用详情 → 导出源码 ZIP」并保存文件。压缩包包含发布版本的源码。运行数据库、浏览器数据和授权保存在原设备上。'),
-        t('Send the ZIP privately using a channel that accepts it, such as AirDrop or email. To share through a LingXi team DM, send a download link restricted to that person. Team attachments accept PNG, JPEG, PDF and plain text.', '通过隔空投送或邮件等支持 ZIP 的方式单独发送。要在灵犀团队私信里分享，可以发送仅接收者可访问的下载链接。团队附件支持 PNG、JPEG、PDF 和纯文本。'),
-        t('On iOS in Code mode, open Apps → + → Import source folder and select the ZIP. On Android in Code mode, choose Import source in Apps and select the ZIP. Open the imported app from its details.', '接收者在 iOS 的 Code 模式打开「应用 → + → 导入源码文件夹」并选择 ZIP。在 Android 的 Code 模式打开「应用 → 导入源码」，选择 ZIP。导入完成后，在应用详情打开本机副本。'),
+      { id: 'share-options', title: t('Share a result in a conversation', '在会话里分享结果'), bullets: [
+        t('For a chart, request a Visualize card in a supported conversation. To collect or update records, ask a shared Bot for a cloud table and review its proposal.', '需要图表时，可以在支持的会话中请求 Visualize 卡片。需要收集或更新记录时，请共享 Bot 创建云端数据表，再审核它的提案。'),
+        t('If an existing card requires an action run by a Local App, it remains view-only. A cloud table cannot run that local action.', '如果卡片的操作依赖本地应用，该卡片将保持只读。云端表无法代替本地应用执行业务操作。'),
+      ], links: [{ label: t('Cloud tables and permissions', '云端数据表与权限'), href: '/docs/datasets' }] },
+      { id: 'market', title: t('Local App listings and Bot Market', '本地应用上架与 Bot 市场'), paragraphs: [
+        t('Public builds leave Local App publishing and installation disabled. This includes market actions on Desktop, iOS and Android. Bot Market remains a separate way to discover Bots.', '正式版停用本地应用发布与安装，包括桌面、iOS 和 Android 上的应用市场操作。Bot 市场仍可用于发现 Bot。'),
+      ], links: [{ label: t('Personal and shared Bots', '个人与共享 Bot'), href: '/docs/bots' }] },
+      { id: 'source-zip', title: t('Source archives', '源码压缩包'), paragraphs: [
+        t('Public builds do not import, export or launch Local Apps from a source ZIP. Keep any existing archive. Sharing a file does not give its recipient access to a cloud table or the original device.', '正式版不提供本地应用源码 ZIP 的导入、导出或启动。已有压缩包请妥善保留。发送文件不会授予接收人云端表或原设备的访问权。'),
       ] },
-      { id: 'paired-devices', title: t('Open the same running app on your own device', '在自己的设备访问同一运行实例'), steps: [
-        t('On Desktop configure the remote app gateway and enable Remote Control. In Apps → •••, turn on Allow access from paired devices for this app.', '先在桌面版配置远程应用网关并开启远控。在「应用」中打开目标应用的 •••，勾选允许已配对设备访问。'),
-        t('With the same account, open Remote Control, pair with the computer and select the app under Apps. It uses the same backend and the records that backend saves. To stop access, turn off this app’s remote-access setting on Desktop.', '在自己的另一台设备用同一账号打开远控，完成配对，在所连电脑的「应用」里打开它。访问的是同一后端，可以继续使用后端保存的记录。要停止访问，在桌面版关闭该应用的远程访问。'),
-        t('Each remote opening gets a new browser origin. Cookies, localStorage and IndexedDB are isolated for that opening. If an app saves a counter only in the browser, reopening it on the same phone shows the initial count.', '每次远程打开都会获得新的浏览器源。Cookie、localStorage 和 IndexedDB 都按这次打开隔离。如果应用只把计数存在浏览器里，在同一手机上重新打开也会看到初始值。'),
+      { id: 'paired-devices', title: t('Paired devices and existing records', '已配对设备与原有记录'), paragraphs: [
+        t('Remote control still opens authorized sessions and Bots. A paired browser cannot launch a Local App or connect to a local data source in a public build. Pairing does not move backend records, localStorage or IndexedDB to another device.', '远控仍可打开已授权的会话和 Bot。正式版中，配对浏览器无法启动本地应用或连接本地数据源。配对不会把后端记录、localStorage 或 IndexedDB 迁往另一台设备。'),
       ], links: [{ label: t('Pair a device', '配对设备'), href: '/docs/remote-control#same-account' }] },
     ],
   },

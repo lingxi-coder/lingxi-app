@@ -48,6 +48,7 @@ test('full-screen image preview fits, zooms, pans, downloads, and dismisses acce
     assert.equal(result.zoomed.scale, '100%');
     assert.ok(result.afterPan.top < result.zoomed.top - 60, 'dragging must move the zoomed image');
     assert.ok(result.wheelZoomed, 'wheel input must zoom the image');
+    assert.ok(result.zoomKept, 'a report without a new size must keep the zoom');
     assert.ok(result.buttonsZoomed && result.doubleClickZoomed);
     assert.ok(result.focusTrapped && result.focusRestored);
     assert.ok(result.narrow.fits && result.narrow.controlsClear);

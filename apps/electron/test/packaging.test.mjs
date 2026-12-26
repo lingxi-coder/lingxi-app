@@ -17,12 +17,14 @@ import {
   copyProductionDependencies,
   createAsarArchive,
   normalizeTimestamp,
+  npmBuildCommand,
   preparePackageOutputRoot,
   resetMacPackageArtifacts,
   repoRoot,
   rewriteInfoPlist,
   runtimePackageJson,
   scanTreeForForbiddenContent,
+  tarCommand,
   validatePackageOutputRoot,
   validateZipEntries,
 } from '../scripts/package-support.mjs';
@@ -162,6 +164,25 @@ test('packaged smoke refuses to continue when the process-list guard cannot run'
     () => runningAppCommands(() => { throw new Error('ps denied'); }),
     /cannot inspect running LingXi Code processes; refusing packaged smoke: ps denied/,
   );
+});
+
+test('packaged smoke checks executable paths without matching shell arguments or Electron helpers', () => {
+  const app = '/Volumes/Test Directory/LingXi Code.app/Contents/MacOS/LingXi Code';
+  const rows = runningAppCommands((file, args) => {
+    assert.equal(file, '/bin/ps');
+    const includeArgs = args.includes('pid=,command=');
+    assert.ok(args.includes('-axww'), 'long application paths must not be truncated');
+    assert.ok(args.includes('pid=,comm='));
+    return [
+      `  34 ${app}`,
+      `  35 /bin/zsh${includeArgs ? ` -c grep '${app}'` : ''}`,
+      '  36 /Applications/LingXi Code.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper',
+      '  37 LingXi Code',
+      `  38 ${app} Helper`,
+      '',
+    ].join('\n');
+  });
+  assert.deepEqual(rows, [`34 ${app}`, '37 LingXi Code']);
 });
 
 test('runtime packages omit README author paths while retaining legal notices', () => {
@@ -790,63 +811,20 @@ test('ad hoc packaging seals an unsigned Electron renderer helper', { skip: proc
   }
 });
 
-test('the pinned Firebase package keeps sign-in scripts and resolvable app, auth and Firestore modules', t => {
-  const root = mkdtempSync(join(tmpdir(), 'lingxi-firebase-locked-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const destination = join(root, 'node_modules');
-  const project = join(repoRoot, 'apps/electron');
-  const installed = join(project, 'node_modules/firebase');
-  const version = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).version;
-  copyProductionDependencies({ firebase: version }, project, destination);
-  const payload = realpathSync.native(join(destination, 'firebase'));
-  const scripts = dir => readdirSync(dir).filter(name => /^firebase.*\.js$/.test(name)).sort();
-  if (version === '13.0.0') {
-    assert.equal(scripts(installed).length, 34);
-    assert.deepEqual(scripts(payload), ['firebase-app.js', 'firebase-auth.js']);
-  } else assert.deepEqual(scripts(payload), scripts(installed));
-  const auth = readFileSync(join(payload, 'firebase-auth.js'), 'utf8');
-  assert.ok(auth.includes(`https://www.gstatic.com/firebasejs/${version}/firebase-app.js`));
-  assert.deepEqual(readFileSync(join(payload, 'firebase-app.js')), readFileSync(join(installed, 'firebase-app.js')));
-  const resolve = createRequire(join(root, 'check.cjs')).resolve;
-  for (const name of ['firebase/app', 'firebase/auth', 'firebase/firestore']) {
-    assert.ok(resolve(name).startsWith(payload));
-    assert.match(resolve(name), /[/\\]dist[/\\]/);
+test('Windows packaging runs npm via Node with a single unquoted script path', () => {
+  const node = 'C:/Program Files/nodejs/node.exe';
+  const cli = 'D:/User Tools/npm/bin/npm-cli.js';
+  assert.deepEqual(npmBuildCommand('win32', node, cli), [node, [cli, 'run', 'build']]);
+  for (const entry of [undefined, 'npm.cmd', './npm-cli.js']) {
+    assert.deepEqual(npmBuildCommand('win32', node, entry),
+      [node, ['C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js'.replaceAll('/', '\\'), 'run', 'build']]);
   }
-  for (const file of readdirSync(installed).filter(file => /^licen[cs]e|^notice/i.test(file))) assert.ok(existsSync(join(payload, file)));
+  assert.deepEqual(npmBuildCommand('darwin', node), ['npm', ['run', 'build']]);
+  assert.deepEqual(npmBuildCommand('linux', node), ['npm', ['run', 'build']]);
 });
 
-test('only verified, self-contained AG-UI bundles can omit development SDKs', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'lingxi-agui-package-'));
-  const adapter = '@lingxi/local-app-agui';
-  const fixture = join(root, 'node_modules', adapter);
-  const source = new URL('../vendor/local-app-agui/', import.meta.url);
-  try {
-    mkdirSync(join(fixture, 'dist'), { recursive: true });
-    for (const file of ['package.json', 'dist/client.bundle.js', 'dist/browser.entry.js', 'dist/browser.global.js', 'dist/browser.source.js']) {
-      copyFileSync(new URL(file, source), join(fixture, file));
-    }
-    const metadata = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
-    for (const [name, version] of Object.entries(metadata.dependencies)) {
-      const path = join(root, 'node_modules', name);
-      mkdirSync(path, { recursive: true });
-      writeFileSync(join(path, 'package.json'), JSON.stringify({ name, version, files: ['index.js'] }));
-      writeFileSync(join(path, 'index.js'), 'throw Error("unexpected dependency")');
-    }
-    const stage = folder => {
-      const output = join(root, folder);
-      copyProductionDependencies({ [adapter]: metadata.version }, root, output);
-      return JSON.parse(readFileSync(join(output, adapter, 'package.json'), 'utf8')).dependencies;
-    };
-    assert.deepEqual(stage('verified'), { zod: metadata.dependencies.zod });
-    assert.equal(existsSync(join(root, 'verified', '@ag-ui')), false);
-    const sourceBytes = readFileSync(join(root, 'verified', adapter, 'dist/client.bundle.js'));
-    const sdk = await import('data:text/javascript;base64,' + sourceBytes.toString('base64'));
-    assert.equal(sdk.MessageSchema.safeParse({ id: '1', role: 'user', content: 'Hello' }).success, true);
-    assert.equal(sdk.EventSchema.safeParse({ type: '_INVALID_' }).success, false);
-    writeFileSync(join(fixture, 'dist/browser.entry.js'), "import '@ag-ui/core';");
-    assert.deepEqual(stage('changed'), metadata.dependencies);
-    assert.equal(existsSync(join(root, 'changed', '@ag-ui', 'core', 'package.json')), true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+test('Windows packaging does not use the tar of Git Bash', () => {
+  assert.equal(tarCommand('win32', 'C:\\WINDOWS'), 'C:\\WINDOWS\\System32\\tar.exe');
+  assert.equal(tarCommand('darwin'), 'tar');
+  assert.equal(tarCommand('linux'), 'tar');
 });

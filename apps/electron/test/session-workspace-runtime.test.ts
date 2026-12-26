@@ -4,10 +4,11 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { BridgeClient, BridgeEventValidationError, SessionMetadataUnconfirmedError } from '@lingxi/bridge-client';
+import { BridgeClient, BridgeEventValidationError, SessionMetadataUnconfirmedError, TurnFileUnconfirmedError } from '@lingxi/bridge-client';
 import type { ClientEvent, SetWorkingDirectoryRequest } from '@lingxi/bridge-client';
 
 import { SessionRuntime } from '../src/main/bridge';
+import { GitService } from '../src/main/git';
 import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
 import { isRuntimeRemovedState } from '../src/renderer/bridge/bridgeRuntimeState';
 import type { WorkspaceLaunchSettings } from '../src/main/bridgeTypes';
@@ -1341,6 +1342,100 @@ test('a replaced runtime releases a metadata receipt returned by its old capture
   assert.equal(releases, 3, 'a lost release acknowledgement is retried on the captured owner');
 });
 
+test('file restores keep the workspace lease until a reconnect proves the original writer drained', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  const started = deferred<void>(), reconnect = deferred<void>();
+  let writes = 0;
+  internal.adoptedPid = process.pid;
+  Object.assign(client, { turnFiles: async () => {
+    writes++;
+    internal.setState({ status: 'disconnected' });
+    throw new TurnFileUnconfirmedError();
+  } });
+  internal.start = async (options: { metadataDrain?: boolean }) => {
+    assert.equal(options.metadataDrain, true);
+    started.resolve(undefined);
+    await reconnect.promise;
+    internal.client = new WorkspaceClient();
+    internal.generation++;
+    internal.liveConnectionRecovered = true;
+    internal.setState({ status: 'connected' });
+  };
+  internal.processIsAlive = () => true;
+  const pending = runtime.turnFiles({ kind: 'turnFiles', action: 'undo', ids: ['tool'], snapshot: sessionId });
+  await started.promise;
+  assert.equal(runtime.hasWorkspaceActivity, true);
+  assert.throws(() => runtime.beginWorkspaceChange(), /active work/);
+  reconnect.resolve(undefined);
+  await assert.rejects(pending, /file restore result is unknown/);
+  internal.adoptedPid = undefined;
+  assert.equal(writes, 1);
+  assert.equal(runtime.hasWorkspaceActivity, false);
+});
+
+test('shutdown waits for an admitted file restore and fences new Undo and Redo writes', async t => {
+  const manager = new SessionRuntimeManager({
+    launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }),
+  });
+  const runtime = await manager.ensure({ projectPath: '/project', sessionId, mode: 'code' }, false);
+  const internal = runtime as any;
+  const write = deferred<{ turnAction: 'redo' }>();
+  let writes = 0;
+  Object.assign(internal, {
+    adoptedPid: process.pid, activeWorkspace: '/project', activeWorkspaceTrusted: true,
+    client: Object.assign(new WorkspaceClient(), { turnFiles: () => { writes++; return write.promise; } }),
+  });
+  internal.setState({ status: 'connected' });
+  t.after(async () => { internal.adoptedPid = undefined; await manager.dispose(); });
+  const restore = (action: 'undo' | 'redo') => runtime.turnFiles({ kind: 'turnFiles', snapshot: sessionId, ids: ['tool'], action });
+  const first = restore('undo');
+  assert.equal(manager.hasActiveMetadata, true);
+  const drained = manager.waitForMetadataIdle();
+  write.resolve({ turnAction: 'redo' });
+  assert.deepEqual(await first, { turnAction: 'redo' });
+  assert.equal(await drained, true);
+  manager.closeMetadataAdmission();
+  await assert.rejects(restore('undo'), /runtime is changing/);
+  await assert.rejects(restore('redo'), /runtime is changing/);
+  assert.equal(writes, 1);
+  assert.equal(manager.hasActiveMetadata, false);
+});
+
+test('a queued composer prompt blocks another session from restoring between two engine turns', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  internal.wireClient(client, internal.generation);
+  const projectPath = mkdtempSync(join(tmpdir(), 'turn-queue-'));
+  const git = new GitService({ activeWorkspaces: () => runtime.hasWorkspaceActivity ? [projectPath] : [] });
+  t.after(() => { git.dispose(); rmSync(projectPath, { recursive: true, force: true }); });
+  const end = () => client.emit('event', { type: 'turn_ended', outcome: { type: 'end_turn' }, cost: { total_usd: 0 } });
+  const restore = () => git.changeTurnFiles({ projectPath, sessionId: secondId }, async () => 'restored');
+  await runtime.sendComposerPrompt(Promise.resolve(), 'one', [], 71, undefined);
+  client.emit('event', { type: 'turn_started', turn_id: 71 });
+  await runtime.sendComposerPrompt(Promise.resolve(), 'two', [], 72, undefined);
+  end();
+  assert.equal(runtime.turnActive, false);
+  await assert.rejects(restore(), /busy/);
+  client.emit('event', { type: 'turn_started', turn_id: 72 });
+  end();
+  assert.equal(await restore(), 'restored');
+});
+
+test('prompt and slash command admission check the live engine workspace before sending', async t => {
+  const { runtime, client } = connectedRuntime(t);
+  const internal = runtime as any;
+  internal.activeWorkspace = '/engine';
+  internal.opts.assertTurnStartAllowed = (cwd: string) => {
+    assert.equal(cwd, '/engine');
+    throw new Error('Workspace is restoring files');
+  };
+  await assert.rejects(async () => runtime.sendPrompt('blocked', [], 71), /restoring/);
+  assert.throws(() => internal.sendTrackedSlashCommand(client, { type: 'run_slash_command', raw: '/help', turn_id: 72 }), /restoring/);
+  assert.equal(runtime.hasWorkspaceActivity, false);
+  assert.equal(client.calls.length, 0);
+});
+
 for (const outcome of ['same-process reconnect', 'process exit'] as const) {
   test(`unconfirmed metadata keeps its runtime through ${outcome}`, async (t) => {
     const manager = new SessionRuntimeManager({ maxCachedRuntimes: 1,
@@ -1392,6 +1487,83 @@ for (const outcome of ['same-process reconnect', 'process exit'] as const) {
     assert.equal(writes, 1, 'an uncertain mutation must never be replayed');
     assert.equal(manager.get(sessionId), undefined);
     assert.equal(disposals, 1, 'the owner becomes evictable only after the drain boundary');
+  });
+}
+
+for (const state of ['pending response', 'stalled reconnect', 'repeated reconnect failure']) {
+  test(`metadata quit deadline preserves the live owner during a ${state}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const manager = new SessionRuntimeManager({
+      launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }),
+    });
+    const ref = { projectPath: '/project', sessionId, mode: 'code' as const };
+    const runtime = await manager.ensure(ref, false);
+    const internal = runtime as any;
+    const write = deferred<void>(), reconnect = deferred<void>();
+    let writes = 0, stops = 0, attempts = 0, alive = true;
+    Object.assign(internal, {
+      ...(state === 'repeated reconnect failure' ? { adoptedPid: process.pid }
+        : { child: { pid: process.pid, exitCode: null, signalCode: null } }),
+      activeWorkspace: ref.projectPath, activeWorkspaceTrusted: true, desiredRunning: true,
+      processIsAlive: () => alive,
+      client: { captureSessionMetadataOwner: async () => ({
+        apply: () => { writes++; return write.promise; }, release: async () => {},
+      }) },
+      stopBridge: async () => { stops++; },
+      start: async () => {
+        attempts++;
+        if (state === 'repeated reconnect failure') throw new Error('endpoint unavailable');
+        await reconnect.promise;
+        internal.client = {}; internal.generation++; internal.liveConnectionRecovered = true;
+        internal.setState({ status: 'connected' });
+      },
+    });
+    internal.setState({ status: 'connected' });
+    const owner = await runtime.captureSessionMetadataOwner('/saved/selected.jsonl', 'code');
+    const mutation = owner.apply('rename', 'title');
+    const result = state === 'pending response' ? mutation : assert.rejects(mutation, /metadata result is unknown/);
+    if (state !== 'pending response') {
+      internal.setState({ status: 'disconnected' });
+      write.reject(new SessionMetadataUnconfirmedError());
+      await nextTurn();
+    }
+    assert.equal(manager.hasActiveMetadata, true);
+    const quit = assert.rejects(manager.dispose(), /metadata is still being saved/);
+    for (let elapsed = 0; elapsed < 5_000; elapsed += 250) {
+      t.mock.timers.tick(250);
+      await nextTurn();
+    }
+    await quit;
+    assert.equal(manager.require(ref), runtime);
+    assert.equal(await manager.ensure(ref, false), runtime, 'a retry cannot create a competing owner');
+    assert.equal(internal.metadataDrainWaiters.size, 0);
+    const direct = assert.rejects(runtime.dispose(), /writer is still active/);
+    await assert.rejects(owner.apply('touch'), /runtime is changing|owner changed/);
+    t.mock.timers.tick(5_000);
+    await direct;
+    assert.equal(internal.metadataDrainWaiters.size, 0);
+    assert.equal(internal.disposing, false);
+    assert.equal(internal.desiredRunning, true);
+    assert.equal(runtime.hasActiveMetadata, true);
+    assert.equal(stops, 0);
+    await assert.rejects(manager.closeSession(ref), /active work/);
+    const retry = manager.waitForMetadataIdle();
+    if (state === 'pending response') write.resolve(undefined);
+    else if (state === 'repeated reconnect failure') {
+      assert.ok(attempts > 3 && attempts < 10, 'the owner survives ordinary retry exhaustion and backs off');
+      alive = false;
+      t.mock.timers.tick(2_000);
+    }
+    else reconnect.resolve(undefined);
+    await result;
+    assert.equal(await retry, true);
+    assert.equal(manager.hasActiveMetadata, false);
+    if (state !== 'repeated reconnect failure') assert.equal(attempts, state === 'pending response' ? 0 : 1);
+    manager.closeMetadataAdmission();
+    await assert.rejects(owner.apply('touch'), /runtime is changing|owner changed/);
+    await manager.dispose();
+    assert.equal(writes, 1, 'a timed-out quit must never replay a mutation');
+    assert.equal(stops, 1);
   });
 }
 

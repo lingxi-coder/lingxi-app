@@ -112,7 +112,7 @@ pub struct Cli {
     pub model: Option<String>,
 
     /// Default permission mode for sessions dispatched from agent view
-    #[arg(long = "permission-mode", value_name = "mode")]
+    #[arg(long = "permission-mode", value_name = "mode", value_parser = crate::argv::permission_mode_parser())]
     pub permission_mode: Option<String>,
 
     /// Load plugins from specified directory for the agent view and dispatched
@@ -1236,7 +1236,7 @@ mod tests {
         assert!(parse(&["--dangerously-skip-permissions"]).bypass_requested());
         assert!(parse(&["--allow-dangerously-skip-permissions"]).bypass_requested());
         assert!(parse(&["--permission-mode", "bypassPermissions"]).bypass_requested());
-        assert!(!parse(&["--permission-mode", "plan"]).bypass_requested());
+        assert!(!parse(&["--permission-mode", "acceptEdits"]).bypass_requested());
         assert!(!parse(&["--json"]).bypass_requested());
     }
 

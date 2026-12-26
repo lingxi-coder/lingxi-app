@@ -33,6 +33,10 @@ final class AppNotificationDelegate: NSObject, UIApplicationDelegate, UNUserNoti
         if !IsolatedSimulatorTesting.enabled {
             LegacyNotificationCleanup.remove()
             PushRegistration.shared.start()
+        }
+        // Isolated tests may supply their own bridge and registrar. Never
+        // register the process-wide background scheduler in that mode.
+        if !IsolatedSimulatorTesting.enabled || Self.cronBackgroundBridge !== CronBackgroundTaskBridge.shared {
             Self.cronBackgroundBridge.registerAtLaunch(
                 taskIdentifier: cronBackgroundTaskIdentifier,
                 registrar: Self.cronBackgroundRegistrarFactory()

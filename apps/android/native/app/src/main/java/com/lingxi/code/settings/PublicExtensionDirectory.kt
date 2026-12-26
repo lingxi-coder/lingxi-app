@@ -127,6 +127,7 @@ private val directoryCategories = mapOf(
 internal fun readPublicExtensionDirectory(context: Context): List<PublicExtensionEntry> =
     context.assets.open("public-directory.json").bufferedReader().use { input ->
         parsePublicExtensionDirectory(input.readText(), platform = "android")
+            .filter { com.lingxi.code.distribution.allowsExtension(it.id) }
     }
 
 internal fun parsePublicExtensionDirectory(rawJson: String, platform: String = "android"): List<PublicExtensionEntry> {

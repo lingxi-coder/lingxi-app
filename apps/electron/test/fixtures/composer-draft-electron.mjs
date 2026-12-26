@@ -59,6 +59,32 @@ async function main() {
 
     webContents.debugger.attach('1.3');
     await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (new URL(url).searchParams.has('flow-now')) {
+      const run = expression => webContents.executeJavaScript(expression);
+      const fixture = 'window.__composerDraftTest';
+      const send = 'document.querySelector(".composer-send-presence button")';
+      const type = async (text, count) => {
+        await setPrompt(webContents, text);
+        await waitFor(webContents, `!${send}.disabled`);
+        await run(`${send}.click()`);
+        await waitFor(webContents, `${fixture}.flowPrompts().length === ${count}`);
+      };
+      await run(`document.querySelector('[aria-label="Turn On Flow Mode"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+      const id = await run(`${fixture}.audioOwnerEvents().find(e => e.action === 'retain').leaseId`);
+      assert.ok(id);
+      await run(`${fixture}.finishSpeech()`);
+      await waitFor(webContents, `${fixture}.flowPrompts().length === 1`);
+      await type('typed follow-up', 2);
+      await run(`document.querySelector('[aria-label="Close Flow Mode"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOwnerEvents().some(e => e.action === 'release')`);
+      await type('normal message', 3);
+      const messages = await run(`${fixture}.flowPrompts()`);
+      assert.deepEqual(messages.map(m => m.text), ['spoken follow-up', 'typed follow-up', 'normal message']);
+      assert.deepEqual(messages.map(m => m.flowLeaseId), [id, id, undefined]);
+      process.stdout.write(JSON.stringify({ flowNow: true }) + '\n');
+      return;
+    }
     if (new URL(url).searchParams.has('flow-retry')) {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';

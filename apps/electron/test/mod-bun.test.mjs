@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { test } from 'node:test';
-import { MOD_BUN_VERSION, MOD_BUN_REVISION, inspectModBun, stageModBun, verifyModBun } from '../scripts/mod-bun.mjs';
+import { MOD_BUN_VERSION, MOD_BUN_REVISION, inspectModBun, prepareModBun, stageModBun, verifyModBun } from '../scripts/mod-bun.mjs';
 import { DEFAULT_SECRET_CANARY, scanTreeForForbiddenContent } from '../scripts/package-support.mjs';
 
 const configured = process.env.LINGXI_MOD_BUN_EXECUTABLE || 'bun';
@@ -15,13 +16,14 @@ try {
   if (process.env.CI || process.env.LINGXI_MOD_BUN_EXECUTABLE) throw error;
 }
 
-test('staged Bun compiler executes classic JSX with its recorded identity', { skip: !compiler && 'Bun is not installed' }, () => {
+test('staged Bun compiler executes classic JSX with its recorded identity', { skip: !compiler && 'Bun is not installed' }, async () => {
   const resources = mkdtempSync(join(tmpdir(), 'lingxi-mod-bun-'));
   try {
-    const executable = stageModBun(resources, {
-      ...compiler, noticesUrl: 'https://example.test/test-fixture-notices',
-      notices: 'Test fixture for Bun MIT and JavaScriptCore notices identity.\n',
-    });
+    const prepared = await prepareModBun({ platform: process.platform, arch: process.arch, configuredPath: configured });
+    assert.equal(prepared.noticesUrl, `https://raw.githubusercontent.com/oven-sh/bun/bun-v${MOD_BUN_VERSION}/LICENSE.md`);
+    assert.match(prepared.notices, /MIT/);
+    assert.match(prepared.notices, /JavaScriptCore/);
+    const executable = stageModBun(resources, prepared);
     const manifest = verifyModBun(resources, process.platform, process.arch);
     assert.doesNotThrow(() => scanTreeForForbiddenContent(resources));
     assert.equal(manifest.version, compiler.version);
@@ -42,6 +44,10 @@ test('staged Bun compiler executes classic JSX with its recorded identity', { sk
     assert.throws(() => verifyModBun(resources, process.platform, process.arch), /recorded identity/);
     writeFileSync(executable, original);
     appendFileSync(join(resources, 'Bun-LICENSE.md'), 'changed');
+    assert.throws(() => verifyModBun(resources, process.platform, process.arch), /recorded identity/);
+    // Rewriting the manifest to agree with a modified notice must also fail.
+    manifest.noticesSha256 = createHash('sha256').update(prepared.notices + 'changed').digest('hex');
+    writeFileSync(join(resources, 'mod-bun.json'), JSON.stringify(manifest));
     assert.throws(() => verifyModBun(resources, process.platform, process.arch), /recorded identity/);
   } finally {
     rmSync(resources, { recursive: true, force: true });

@@ -181,6 +181,11 @@ export class VoiceFlowController {
     this.publish();
   }
 
+  isActive(): boolean {
+    const { phase } = this.getState();
+    return !this.disposed && phase !== 'failed' && phase !== 'configurationRequired' && phase !== 'paused';
+  }
+
   getState(): VoiceFlowState {
     return this.state;
   }
@@ -332,6 +337,7 @@ export class VoiceFlowController {
     if (!this.isCurrent(generation)) return;
     this.listeningActive = false;
     this.listeningFinalizeRequested = false;
+    // Native silence and an empty transcript both mean there is no replacement.
     if (this.interruptContext && (result.type === 'failed' || result.type === 'failed_without_resource')
         && result.error.kind === 'no_speech') {
       this.resumeAfterEmptyInterrupt();
@@ -556,7 +562,7 @@ export class VoiceFlowController {
       this.playback = undefined;
       const detail = errorDetail(result);
       if (detail) {
-        this.handleFailure(result, detail, 'speech');
+        this.handleFailure(result, detail);
         return;
       }
       if (result.type !== 'playback_completed') {
@@ -635,7 +641,8 @@ export class VoiceFlowController {
       return;
     }
     if (this.currentToken || this.replyObservers.size) {
-      this.update({ phase: 'thinking', ...flowDetail(flowMessage('desktop_flow_no_interruption')) });
+      // Preserve the original turn and let its reply own playback/relistening.
+      this.update({ phase: 'thinking', ...flowDetail(flowMessage('desktop_flow_continuing_reply')) });
       return;
     }
     this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_no_interruption')) });
@@ -663,22 +670,26 @@ export class VoiceFlowController {
     // to the failed question, so it must not resume playback or the mic.
     if (this.interruptContext) {
       this.interruptContext.modelError = terminal;
-      this.update(flowDetail(flowMessage(terminal === 'quota_exhausted' ? 'desktop_flow_model_quota' : 'desktop_flow_model_error')));
       return true;
     }
     if (this.playback || this.listeningActive) void this.options.audio.cancel().catch(() => undefined);
     this.bumpGeneration();
     this.clearTimers();
     this.listeningActive = false;
-    // The API failure marker may arrive before turn_ended. Keep the cancellation
-    // handle until that terminal event arrives or an explicit Stop succeeds.
-    const pending = this.currentToken;
     this.resetTurnState();
-    this.currentToken = pending;
     this.update({ phase: 'paused', ...flowDetail(flowMessage(
       terminal === 'quota_exhausted' ? 'desktop_flow_model_quota' : 'desktop_flow_model_error',
     )) });
     return true;
+  }
+
+  private handleFailure(result: AudioOperationResultDto, detail: string): void {
+    if ((result.type === 'failed' || result.type === 'failed_without_resource') && result.error.kind === 'unavailable'
+        && /cleanup .*unconfirmed/.test(result.error.message)) {
+      this.fail(flowMessage('desktop_flow_audio_close_pending'));
+      return;
+    }
+    this.fail(detail, requiresConfiguration(result) ? 'configurationRequired' : 'failed');
   }
 
   private handleFailure(result: AudioOperationResultDto, detail: string, operation: 'recognition' | 'speech'): void {

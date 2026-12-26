@@ -71,6 +71,11 @@ data class DeepLink(val route: String, val params: Map<String, String>, val payl
                     json.get(key)
                 }
             } else emptyMap()
+            if (route in setOf("import/plugin", "import/mcp", "import/skill")) {
+                require(listOf("plugin", "source", "name").all { key ->
+                    com.lingxi.code.distribution.allowsExtension(payload[key] as? String ?: "")
+                })
+            }
             DeepLink(route, params, payload)
         }.getOrNull()
         fun build(route: String, params: Map<String, String> = emptyMap(), payload: Map<String, Any?> = emptyMap()): String {

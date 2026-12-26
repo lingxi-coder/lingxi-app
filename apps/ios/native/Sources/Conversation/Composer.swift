@@ -42,6 +42,7 @@ struct Composer: View {
     var permissionMode: String = "auto"
     var effectivePermissionMode: String = "auto"
     var permissionOptions: [ConversationPermissionOption] = []
+    var planMode: Binding<Bool>?
     var fastModeEnabled: Bool = false
     var fastModePending: Bool = false
     var fastModeError: String? = nil
@@ -152,6 +153,7 @@ struct Composer: View {
         permissionMode: String = "auto",
         effectivePermissionMode: String = "auto",
         permissionOptions: [ConversationPermissionOption] = [],
+        planMode: Binding<Bool>? = nil,
         fastModeEnabled: Bool = false,
         fastModePending: Bool = false,
         fastModeError: String? = nil,
@@ -221,6 +223,7 @@ struct Composer: View {
         self.permissionMode = permissionMode
         self.effectivePermissionMode = effectivePermissionMode
         self.permissionOptions = permissionOptions
+        self.planMode = planMode
         self.fastModeEnabled = fastModeEnabled
         self.fastModePending = fastModePending
         self.fastModeError = fastModeError
@@ -433,6 +436,8 @@ struct Composer: View {
                 permissionMode: permissionMode,
                 effectivePermissionMode: effectivePermissionMode,
                 permissionOptions: permissionOptions,
+                planMode: planMode,
+                planModeDisabled: streaming || !sendEnabled,
                 controlsPending: controlsPending,
                 controlsError: controlsError,
                 bypassWarningSuppressed: bypassWarningSuppressed,
@@ -711,12 +716,21 @@ struct Composer: View {
                 .labelStyle(.iconOnly)
                 .font(.system(size: 18, weight: .regular))
                 .foregroundStyle(effectivePermissionMode == "bypassPermissions" ? .orange : t.text2)
+                .overlay(alignment: .topTrailing) {
+                    if planMode?.wrappedValue == true {
+                        Image(systemName: "lightbulb.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(t.accent)
+                            .background(t.composerBg, in: Circle())
+                            .offset(x: 6, y: -3)
+                    }
+                }
                 .frame(width: 44, height: 44)
         }
         .buttonStyle(ComposerActionButtonStyle())
         .disabled(controlsPending)
         .accessibilityLabel(String(localized: "settings_permission_mode_title"))
-        .accessibilityValue(permissionLabel)
+        .accessibilityValue(permissionLabel + (planMode?.wrappedValue == true ? ", " + String(localized: "chat_plan_title") : ""))
         .accessibilityIdentifier("composer.controls")
     }
 

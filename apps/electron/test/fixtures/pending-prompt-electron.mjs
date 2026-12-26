@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow } from 'electron';
+import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 app.commandLine.appendSwitch('disable-gpu');
@@ -8,7 +9,9 @@ async function runTests() {
   await app.whenReady();
   const window = new BrowserWindow({ show: false, width: 1440, height: 940, webPreferences: { sandbox: true, backgroundThrottling: false } });
   const web = window.webContents;
-  const run = script => web.executeJavaScript(script);
+  const run = script => web.executeJavaScript(script).catch(error => {
+    throw new Error(`Renderer script failed: ${script}`, { cause: error });
+  });
   const main = '.beta-composer:not(.side-chat-composer) .beta-rich-prompt';
   const side = '.side-chat-panel .beta-rich-prompt';
   const value = (selector = main) => run(`document.querySelector('${selector}').textContent`);
@@ -111,7 +114,10 @@ async function runTests() {
   assert.equal(await run('sideFixture.mic.listens'), 1);
   await run('sideFixture.incorporate([...sideFixture.parentQueue.keys()][0])');
   await wait('!' + pending);
-  await run("document.querySelector('[aria-label=\"Close Flow Mode\"]').click()");
+  // The composer hides the mode toggle during a turn. Close via the host overlay.
+  await wait("sideFixture.mic.overlay?.closeLabel === 'Close Flow Mode'");
+  await run("sideFixture.mic.press('close')");
+  await wait('sideFixture.mic.overlay === null && sideFixture.mic.releases === 1');
   await run("sideFixture.mic.say('停止后', 2, true)");
   assert.equal(await run('sideFixture.state.parentPrompts.length'), 2);
 
@@ -223,9 +229,7 @@ async function runTests() {
   assert.equal(await value(side), 'waiting');
   assert.equal(await value(), '');
   window.destroy();
+  return { passed: true };
 }
 
-runTests().then(() => app.exit(0), error => {
-  console.error(error);
-  app.exit(1);
-});
+void runFixture(app, runTests);

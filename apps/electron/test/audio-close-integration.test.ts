@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { BridgeClient, validateClientEvent } from '@lingxi/bridge-client';
-import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
+import { MAX_BRIDGE_FRAME_BYTES } from '@lingxi/bridge-client/protocol';
 import { NativeAudioManager } from '../src/main/audio/nativeAudioManager';
 import { SessionRuntime } from '../src/main/bridge';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
@@ -31,12 +31,15 @@ class Helper extends EventEmitter {
     return true;
   }) as typeof this.stdin.write; }
   kill() { this.killCount += 1; this.emit('exit', 0, null); return true; }
-  respond(request: any, result: any, extra: Record<string, unknown> = {}) {
+  respond(request: any, result: any, extra: Record<string, unknown> = {}, chunkBytes?: number) {
     if (result.type === 'recording_started') this.captures.set(result.handle, { identity: request.request.identity, owner: request.request.owner, context: request.closeContext });
     const origin = request.request?.operation?.type === 'stop_recording' ? this.captures.get(request.request.operation.handle) : undefined;
     const closeReceipt = origin && result.type === 'status' && result.status.recording === false
       ? { disposition: 'closed', ...origin, handle: request.request.operation.handle } : undefined;
-    this.stdout.write(`${JSON.stringify({ id: request.id, type: 'response', result: { type: 'engine_result', snapshot: snapshot(), result, ...(closeReceipt ? { closeReceipt } : {}), ...extra } })}\n`);
+    const line = `${JSON.stringify({ id: request.id, type: 'response', result: { type: 'engine_result', snapshot: snapshot(), result, ...(closeReceipt ? { closeReceipt } : {}), ...extra } })}\n`;
+    if (!chunkBytes) { this.stdout.write(line); return; }
+    const bytes = Buffer.from(line);
+    for (let i = 0; i < bytes.length; i += chunkBytes) this.stdout.write(bytes.subarray(i, i + chunkBytes));
   }
 }
 const capabilities = { service_epoch: 9, support_revision: 1, supported_operations: ['record', 'listen', 'synthesize', 'speak'], readiness: [], max_payload_bytes: 8_000_000 };
@@ -67,21 +70,65 @@ async function uiOwnerFixture(audio: NativeAudioManager) {
   const bridge = { registerWindow() {}, registerIpc() {}, get: (id: string) => id === sessionId ? runtime : undefined,
     isProjectClosing: () => false, retainBackgroundSession: () => () => {} };
   const handlers = new Map<string, (...args: any[]) => any>();
-  const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
+  const diagnostics = new DiagnosticBuffer();
+  const host = new HostController(settings, bridge as any, diagnostics, {} as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any, undefined, undefined, audio);
   const frame = { url: 'http://127.0.0.1:4242' }, sender = { id: 7, mainFrame: frame, isDestroyed: () => false, once() {}, send() {} };
   host.registerWindow(sender as any, frame.url); host.registerIpc();
   const event = { sender, senderFrame: frame };
   const lease = (retain: boolean) => handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, sessionId, leaseId, retain);
-  const listen = (agentFlow = false) => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined,
-    { sessionId, leaseId, ...(agentFlow ? { agentFlow: true } : {}) });
-  return { runtime, lease, listen, host, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
+  const listen = () => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined, { sessionId, leaseId });
+  return { runtime, lease, listen, host, settings, diagnostics, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 function answerClose(helper: Helper, command: any, overrides: Record<string, unknown> = {}) {
   const closeReceipt = { disposition: 'closed', context: command.command.closeContext, identity: command.command.identity,
     owner: command.command.owner, ...overrides };
   helper.stdout.write(`${JSON.stringify({ id: command.id, type: 'response', result: { type: 'close_receipt', snapshot: snapshot(), closeReceipt } })}\n`);
+}
+
+test('helper stdout accepts a full-size JSON frame and another response in one read', async () => {
+  const f = await fixture();
+  try {
+    const first = f.manager.request({ type: 'get_snapshot' });
+    const second = f.manager.request({ type: 'get_snapshot' });
+    const line = (id: string) => JSON.stringify({ id, type: 'response', result: { type: 'snapshot', snapshot: snapshot() } });
+    const a = line((await envelope(f.helper, 1)).id);
+    const b = line((await envelope(f.helper, 2)).id);
+    const bytes = Buffer.alloc(MAX_BRIDGE_FRAME_BYTES + Buffer.byteLength(b) + 2, 0x20);
+    bytes.write(a);
+    bytes.write('\n' + b + '\n', MAX_BRIDGE_FRAME_BYTES);
+    f.helper.stdout.write(bytes);
+    assert.equal((await first).type, 'snapshot');
+    assert.equal((await second).type, 'snapshot');
+    assert.equal(f.helper.killCount, 0);
+  } finally { await f.close(); }
+});
+
+for (const terminated of [true, false]) {
+  test(`helper stdout rejects a one-byte overflow ${terminated ? 'with' : 'without'} a newline`, async () => {
+    const f = await fixture();
+    try {
+      const pending = f.manager.request({ type: 'get_snapshot' });
+      const { id } = await envelope(f.helper, 1);
+      // Including a three-byte character keeps the UTF-16 length below the limit.
+      const bytes = Buffer.alloc(MAX_BRIDGE_FRAME_BYTES + 1 + Number(terminated), 0x20);
+      bytes.write(JSON.stringify({ id, type: 'error', error: { message: '音' } }));
+      if (terminated) {
+        bytes[bytes.length - 1] = 0x0a;
+        f.helper.stdout.write(bytes);
+      } else {
+        f.helper.stdout.write(bytes.subarray(0, MAX_BRIDGE_FRAME_BYTES));
+        assert.equal(f.helper.killCount, 0);
+        f.helper.stdout.write(bytes.subarray(MAX_BRIDGE_FRAME_BYTES));
+      }
+      const response = await pending;
+      assert.equal(response.type, 'error');
+      assert.match(response.error.message, /stdout frame exceeded/);
+      assert.equal(f.helper.killCount, 1);
+      assert.equal(f.manager.getSnapshot().helper.state, 'failed');
+    } finally { await f.close(); }
+  });
 }
 
 test('authorized segment goes only to the local helper without acquiring a microphone or returning after cancellation', async () => {
@@ -110,6 +157,28 @@ test('authorized segment goes only to the local helper without acquiring a micro
     await assert.rejects(f.manager.request(job.command));
     assert.ok(f.helper.writes.every(item => !item.request?.operation));
   } finally { await f.close(); }
+});
+
+test('realtime preflight keeps private provider diagnostics out of IPC and the log', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    ui.settings.update({ voice: config, voiceRevision: 0 });
+    Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
+    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
+      ...f.manager.getSnapshot(),
+      realtimeReadiness: { supported: true, ready: false, profileId: 'private-account', reason: 'private-provider-error' },
+    } });
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    await assert.rejects(live(ui.event, 'start'), { message: 'realtime_audio/configuration' });
+    const diagnostics = ui.diagnostics.snapshot().filter(d => d.message.includes('"realtime_audio"'));
+    assert.deepEqual(diagnostics.map(d => JSON.parse(d.message)), [
+      { event: 'realtime_audio', stage: 'preflight' },
+      { event: 'realtime_audio', stage: 'preflight_failed', reason: 'configuration' },
+    ]);
+    assert.equal(f.helper.writes.length, 1);
+  } finally { await ui.close(); await f.close(); }
 });
 
 test('Bot audio IPC rejects unapproved PCM, non-main frames and unbound native starts', async () => {
@@ -232,6 +301,69 @@ test('UI audio keeps the original runtime after an admitted timeout until the ex
     assert.equal(ui.runtime.hasActiveAudio, false);
     const endChange = ui.runtime.beginWorkspaceChange(); endChange();
   } finally { await ui.close(); await f.close(); }
+});
+
+test('a native speech interruption waits for the exact close before reopening the microphone', async () => {
+  for (const confirmed of [true, false]) {
+    const f = await fixture();
+    try {
+      const speech = f.manager.executeUiAudioOperation({ type: 'speak', text: 'hello' }, '7');
+      const request = await envelope(f.helper, 1);
+      const failure = { type: 'failed', error: { kind: 'cancelled', message: 'speech playback was interrupted' } };
+      f.helper.respond(request, failure);
+      const close = await envelope(f.helper, 2);
+      assert.deepEqual(close.command.identity, request.request.identity);
+      assert.deepEqual(close.command.closeContext, request.closeContext);
+      const listen = () => f.manager.executeUiAudioOperation({ type: 'listen' }, '7');
+      assert.equal((await listen()).result.type, 'failed_without_resource');
+      answerClose(f.helper, close, confirmed ? {} : { context: { ...close.command.closeContext, flight_id: 'wrong' } });
+      const { result } = await speech;
+      if (!confirmed) {
+        assert.equal(result.type, 'failed');
+        if (result.type === 'failed') assert.equal(result.error.kind, 'unavailable');
+        assert.equal((await listen()).result.type, 'failed_without_resource');
+        assert.equal(f.helper.ackWrites.length, 0);
+      } else {
+        assert.deepEqual(result, failure);
+        const next = listen();
+        f.helper.respond(await envelope(f.helper, 3), { type: 'transcript', text: 'ready' });
+        assert.equal((await next).result.type, 'transcript');
+        assert.deepEqual((await ackEnvelope(f.helper, 0)).command.identity, request.request.identity);
+      }
+    } finally { await f.close(); }
+  }
+});
+
+test('interrupting provider speech after synthesis joins its local playback before starting another listen', async () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.speech.source = 'provider';
+  const f = await fixture({ getAudioConfiguration: () => configuration,
+    providerAudio: { execute: async () => ({ type: 'synthesized', pcm_base64: 'AAA=', sample_rate_hz: 24_000 }) } });
+  try {
+    let released = false;
+    const speech = f.manager.executeUiAudioOperation({ type: 'speak', text: 'hello' }, '7', undefined, undefined, undefined, () => { released = true; });
+    const play = await envelope(f.helper, 1);
+    assert.equal(play.request.operation.type, 'play');
+    const stopping = f.manager.cancelUiAudioOperations('7');
+    const close = await envelope(f.helper, 2);
+    assert.deepEqual(close.command.identity, play.request.identity);
+    f.helper.respond(play, { type: 'failed', error: { kind: 'cancelled', message: 'interrupted' } });
+    await tick();
+    assert.equal(released, false);
+    answerClose(f.helper, close);
+    const end = await envelope(f.helper, 3);
+    assert.equal(end.request.operation.type, 'end_owner');
+    f.helper.respond(end, { type: 'owner_ended' });
+    await stopping;
+    const { result } = await speech;
+    assert.equal(result.type, 'failed');
+    if (result.type === 'failed') assert.equal(result.error.kind, 'cancelled');
+    assert.equal(released, true);
+    const listen = f.manager.executeUiAudioOperation({ type: 'listen' }, '7');
+    f.helper.respond(await envelope(f.helper, 4), { type: 'transcript', text: 'ready' });
+    assert.equal((await listen).result.type, 'transcript');
+    assert.equal(f.helper.killCount, 0);
+  } finally { await f.close(); }
 });
 
 test('silent Flow waits for the exact microphone close, then Retry can listen on the same lease', async () => {
@@ -579,6 +711,53 @@ test('provider UI listening releases its owner on normal child and provider comp
   } finally { await ui.close(); await f.close(); }
 });
 
+function dictationWav(seconds: number) {
+  const size = seconds * 16_000 * 2;
+  const bytes = Buffer.alloc(44 + size);
+  bytes.write('RIFF'); bytes.writeUInt32LE(size + 36, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(16_000, 24); bytes.writeUInt32LE(32_000, 28);
+  bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(size, 40);
+  return bytes.toString('base64');
+}
+
+for (const [seconds, chunkBytes] of [[25, undefined], [30, 64 * 1024]] as const) {
+  test(`provider UI sends a ${seconds}s WAV once and acknowledges the exact recording close`, async () => {
+    const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+    const audio = dictationWav(seconds);
+    const uploads: string[] = [];
+    const f = await fixture({ getAudioConfiguration: () => configuration, providerAudio: {
+      probeOperation: readyRecognition,
+      execute: async (_kind: string, _config: unknown, media: { audioBase64: string }) => {
+        uploads.push(media.audioBase64);
+        return { type: 'transcript', text: 'heard' };
+      },
+    } });
+    const ui = await uiOwnerFixture(f.manager);
+    try {
+      ui.lease(true);
+      const listening = ui.listen(), start = await envelope(f.helper, 1);
+      const handle = 'provider-recording';
+      f.helper.respond(start, started(handle)); await tick();
+      await f.manager.finishUiAudioListen('7');
+      const stop = await envelope(f.helper, 2);
+      const origin = f.helper.captures.get(handle); assert.ok(origin);
+      f.helper.respond(stop, { type: 'recording', audio_base64: audio, mime_type: 'audio/wav' },
+        { closeReceipt: { disposition: 'closed', ...origin, handle } }, chunkBytes);
+      assert.equal((await listening).result.type, 'transcript');
+      assert.equal(uploads.length, 1);
+      assert.ok(uploads[0] === audio, 'the original WAV reached the provider intact');
+      const ack = await ackEnvelope(f.helper, 0);
+      assert.deepEqual(ack.command.identity, origin.identity);
+      assert.deepEqual(ack.command.closeContext, origin.context);
+      assert.equal(f.helper.killCount, 0);
+      ui.lease(false);
+      assert.equal(ui.runtime.hasActiveAudio, false);
+    } finally { await ui.close(); await f.close(); }
+  });
+}
+
 test('provider UI stop during capture releases the owner after the child close is confirmed', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   let providerCalls = 0;
@@ -776,9 +955,11 @@ test('a timed-out controller remains fenced after a late real-manager stop resul
     await controller.start(audioConfigurationDefaults());
     receive!(JSON.stringify({ type: 'session_ready', operationId: starts[0].operationId, inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 24_000 } }));
     const start = await envelope(f.helper, 1); f.helper.respond(start, started('h1')); await tick();
-    const rejected = assert.rejects(controller.commit(), /remains unconfirmed/);
+    // Attach the rejection observer before yielding to the helper. On a busy
+    // machine the intentional 15 ms timeout may fire before the next tick.
+    const committing = assert.rejects(controller.commit(), /remains unconfirmed/);
     const stop = await envelope(f.helper, 2);
-    await rejected;
+    await committing;
     f.helper.respond(stop, stopped); await tick();
     await controller.start(audioConfigurationDefaults());
     assert.deepEqual(inputs, []); assert.equal(f.helper.writes.length, 3);
@@ -1586,42 +1767,65 @@ test('provider dictation automatically finishes before the model duration limit'
   } finally { t.mock.timers.reset(); await f.close(); }
 });
 
-
-test('realtime admission rechecks the replacement identity before starting and surfaces its quota', async () => {
-  for (const exhausted of [true, false]) {
-    const f = await fixture(), ui = await uiOwnerFixture(f.manager);
-    const cfg = audioConfigurationDefaults();
-    cfg.conversation.mode = 'realtime';
-    const settings = (ui.host as any).settings;
-    const getPublic = settings.getPublic.bind(settings);
-    settings.getPublic = () => ({ ...getPublic(), voice: cfg });
-    const rt = ui.runtime as any;
-    Object.defineProperty(rt, 'realtimeAudioSupported', { get: () => true });
-    const select = (id: string) => { rt.cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'openai', accountScope: id }; };
-    const checks: string[] = [], starts: string[] = [];
-    rt.startRealtimeAudio = () => starts.push(rt.audioSessionContext.accountScope);
-    rt.stopRealtimeAudio = () => {};
-    let resume!: () => void;
-    const gate = new Promise<void>(resolve => { resume = resolve; });
-    f.manager.checkRealtime = async (_config, context) => {
-      checks.push(context!.accountScope!);
-      if (checks.length === 1) await gate;
-      if (context?.accountScope === 'B' && exhausted) throw new Error('Cloud audio quota exhausted');
-      return { supported: true, ready: true, profileId: 'openai', providerId: 'openai', models: [], modelIds: [] };
-    };
-    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+test('cloud audio diagnostics record only fixed phases and exact provider status codes', async () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.speech.source = 'provider';
+  for (const message of ['audio provider returned HTTP 429', 'audio provider returned HTTP 429 private-canary']) {
+    const diagnostics = new DiagnosticBuffer();
+    const f = await fixture({ diagnostics, getAudioConfiguration: () => configuration,
+      providerAudio: { execute: async (_kind: string, _config: unknown, payload: { onAccountPrefix?: (id: string) => void }) => {
+        if (message.endsWith('429')) payload.onAccountPrefix?.('abcd1234');
+        return { type: 'failed', error: { kind: 'unavailable', message } };
+      } } });
     try {
-      select('A');
-      const pending = live(ui.event, 'start');
-      await tick();
-      select('B');
-      resume();
-      if (exhausted) await assert.rejects(pending, /quota exhausted/);
-      else await pending;
-      assert.deepEqual(checks, ['A', 'B']);
-      assert.deepEqual(starts, exhausted ? [] : ['B']);
-      assert.equal(f.helper.writes.length, 1);
-      if (!exhausted) await live(ui.event, 'stop');
-    } finally { resume(); await ui.close(); await f.close(); }
+      const { result } = await f.manager.executeUiAudioOperation({ type: 'speak', text: 'private-canary' }, '7');
+      assert.equal(result.type, 'failed');
+      const rows = diagnostics.snapshot().filter(row => row.message.includes('hosted_audio'));
+      assert.equal(rows.length, 1);
+      const row = JSON.parse(rows[0].message);
+      assert.equal(row.stage, 'synthesize');
+      assert.equal(row.httpStatus, message.endsWith('429') ? 429 : undefined);
+      assert.equal(row.accountPrefix, message.endsWith('429') ? 'abcd1234' : undefined);
+      assert.ok(row.durationMs >= 0);
+      assert.doesNotMatch(JSON.stringify(rows), /private-canary/);
+    } finally { await f.close(); }
   }
+});
+
+test('live IPC binds preflight profile, concrete scope and implicit model through the ready event', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    ui.settings.update({ voice: config, voiceRevision: 0 });
+    const context = { sessionId: ui.sessionId, profileId: 'logical-pool', accountScope: 'explicit-service.pinned' };
+    Object.defineProperty(ui.runtime, 'audioSessionContext', { value: context });
+    Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
+    const capabilities = { supported: true, ready: true, profileId: context.profileId, providerId: 'openai', defaultModelId: 'probed' };
+    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
+      ...f.manager.getSnapshot(), sessionContext: { ...context }, realtimeReadiness: { ...capabilities },
+    } });
+    let receive: ((json: string) => void) | undefined, operationId: string | undefined;
+    let starts = 0, stops = 0;
+    ui.runtime.onRealtimeAudioEvent = callback => { receive = callback; return () => { receive = undefined; }; };
+    ui.runtime.startRealtimeAudio = request => { starts++; operationId = JSON.parse(request).operationId; };
+    ui.runtime.stopRealtimeAudio = () => { stops++; };
+    const start = () => ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!(ui.event, 'start');
+    capabilities.profileId = 'different-pool';
+    await assert.rejects(start(), { message: 'realtime_audio/session' });
+    assert.equal(starts, 0);
+    capabilities.profileId = context.profileId;
+    for (const change of [{ requestedProfileId: 'other' }, { model: 'changed' }, { accountScope: 'explicit-service.other' }]) {
+      await start();
+      assert.ok(receive);
+      receive(JSON.stringify({ type: 'session_ready', operationId, sessionId: ui.sessionId, model: 'probed',
+        profileId: 'account.real', requestedProfileId: context.profileId, accountScope: context.accountScope,
+        inputFormat: { encoding: 'pcm16', sampleRateHz: 24000, channels: 1 }, ...change }));
+      await tick();
+    }
+    assert.equal(starts, 3);
+    assert.equal(stops, 3);
+    assert.equal(f.helper.writes.length, 1, 'the priming snapshot is the only device request');
+    assert.deepEqual(f.manager.getAudioUsageLedger(), []);
+  } finally { await ui.close(); await f.close(); }
 });

@@ -113,7 +113,7 @@
                 android:value="User-started LLM inference and agent tool execution" />
         </service>
 
-        <service android:name=".apps.LocalAppProcessService" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
+        <service android:name=".apps.LocalAppProcessService" android:enabled="${localAppServiceEnabled}" android:exported="false" android:foregroundServiceType="specialUse" android:stopWithTask="false">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-authorized local application services" />
         </service>
 

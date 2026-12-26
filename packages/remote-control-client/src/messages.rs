@@ -1059,9 +1059,6 @@ pub enum PermissionModeId {
     /// Accept edits automatically.
     #[serde(rename = "acceptEdits")]
     AcceptEdits,
-    /// Plan only.
-    #[serde(rename = "plan")]
-    Plan,
     /// Engine-decided automatic mode.
     #[serde(rename = "auto")]
     Auto,

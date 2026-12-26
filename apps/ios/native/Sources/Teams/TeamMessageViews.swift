@@ -233,7 +233,7 @@ struct TeamMessageCell: View {
         .padding(.top, grouped ? 1 : 8)
         .padding(.bottom, 1)
         .sheet(isPresented: $openedDataset) {
-            if !recalled, let reference = message.resourceRef, let grant = message.resourceGrant {
+            if DistributionFeatures.datasetManagement, !recalled, let reference = message.resourceRef, let grant = message.resourceGrant {
                 TeamDatasetSheet(reference: reference, grant: grant, conversation: context.conversation.id, model: context.model)
             }
         }
@@ -284,7 +284,7 @@ struct TeamMessageCell: View {
                                           destinations: context.model.visualizationDestinations(), person: context.userName)
                 }
             }
-            if !recalled, case let .pageVersion(page, version)? = message.resourceRef {
+            if DistributionFeatures.datasetManagement, !recalled, case let .pageVersion(page, version)? = message.resourceRef {
                 GridRow {
                     if let url = DatasetResourceRef.pageURL(origin: LocalAppDatasetAccess.origin, page: page, version: version) {
                         Link("teams_dataset_open_page", destination: url)
@@ -294,7 +294,7 @@ struct TeamMessageCell: View {
                     }
                 }
             }
-            if !recalled, let reference = message.resourceRef, message.resourceGrant != nil {
+            if DistributionFeatures.datasetManagement, !recalled, let reference = message.resourceRef, message.resourceGrant != nil {
                 switch reference {
                 case .pageVersion, .provider:
                     // A page opens in the browser; a provider is not something a message opens, and mobile never reads one.

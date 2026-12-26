@@ -92,8 +92,6 @@ test('only typed API failures suppress autoplay and Flow without dropping turn o
       if (terminal !== 'turn_ended') {
         h.emit({ type: 'terminal_api_error', api_error_status: 500, terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
       }
-      assert.equal(h.speech.filter(e => e.type === 'api_error').length, purpose === 'flow' && terminal === 'api_error' ? 1 : 0);
-      assert.equal(h.speech.filter(e => e.type === 'quota_exhausted').length, purpose === 'flow' && terminal === 'quota_exhausted' ? 1 : 0);
       h.emit({ type: 'message_complete', stop_reason: 'stop_sequence' });
       assert.equal(h.context.activeTrackedTurns.current.size, 1);
       h.emit({ type: 'turn_ended', outcome: { type: purpose === 'flow' && terminal === 'api_error' ? 'cancelled' : 'end_turn' } });
@@ -189,12 +187,34 @@ function composerHarness() {
     evaluate(`globalThis.${name} = ${declaration(composerSource, name)};`, context);
   }
   evaluate('globalThis.clearComposer = ' + declaration(composerSource, 'clearComposer'), context);
-  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0 });
+  Object.assign(context, { sideChat: undefined, child: undefined, imageReads: 0, activeSessionId: 'A',
+    standardFlow: { current: null }, closingAudio: { current: false }, flowControllerRef: { current: null } });
   evaluate('globalThis.canSubmit = ' + declaration(composerSource, 'canSubmit'), context);
   evaluate('globalThis.submit = ' + declaration(composerSource, 'submit'), context);
   return { queued, context, editor, notices, revoked, dispatches, images: () => images,
     changeImages(next: any[]) { images = next; context.imageAttachmentsRef.current = next; } };
 }
+
+test('typed Flow prompts use only the active conversation lease and never start a second audio player', async () => {
+  for (const state of ['enabled', 'disabled', 'paused', 'closing', 'other-session']) {
+    const h = composerHarness();
+    const c = h.context;
+    c.flowModeRef.current = true;
+    c.bridge.running = true;
+    c.bridge.bootstrap = { settings: { voiceFlowUseNow: state !== 'disabled' } };
+    c.audio = {};
+    c.voicePrefs.autoPlayReplies = true;
+    c.standardFlow.current = { retained: true, owner: { sessionId: state === 'other-session' ? 'B' : 'A', leaseId: 'flow-A' } };
+    c.closingAudio.current = state === 'closing';
+    c.flowControllerRef.current = { isActive: () => state !== 'paused' };
+    evaluate('globalThis.canTypeDuringFlow = ' + declaration(composerSource, 'canTypeDuringFlow'), c);
+    h.queued.resolve();
+    await c.submit();
+    assert.equal(h.dispatches.length, state === 'enabled' || state === 'paused' ? 1 : 0, state);
+    assert.equal(h.dispatches[0]?.[4]?.flowLeaseId, state === 'enabled' ? 'flow-A' : undefined);
+    assert.equal(c.autoplayOwner.current, null);
+  }
+});
 
 function autoplayComposerHarness() {
   const composer = composerHarness(), events = eventHarness('composer'), cleanup = deferred<void>();

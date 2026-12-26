@@ -1,5 +1,5 @@
-import { coalescedRefresh } from './localAppRefresh';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopLocalApp, LocalAppAuthoringSession } from '../../shared/localApps';
 import type { UseBridge } from './bridgeTypes';
 import { localAppWorkspaceGroups } from './localAppWorkspace';
@@ -7,7 +7,7 @@ import { desktopHost } from './bridgeConnection';
 import { localAppErrorMessage } from './localAppErrors';
 
 export function useLocalAppWorkspace(bridge: UseBridge) {
-  const api = desktopHost()?.localApps;
+  const api = desktopFeatures.localApps ? desktopHost()?.localApps : undefined;
   const [apps, setApps] = useState<DesktopLocalApp[]>([]);
   const [sources, setSources] = useState<LocalAppAuthoringSession[]>([]);
   const [error, setError] = useState('');
@@ -24,6 +24,7 @@ export function useLocalAppWorkspace(bridge: UseBridge) {
     finally { if (generation.current === current) setLoading(false); }
   }, () => generation.current), [api]);
   useEffect(() => {
+    if (!api) { setLoading(false); return; }
     void refresh();
     const off = api?.onChanged(() => { void refresh(); });
     window.addEventListener('focus', refresh);

@@ -122,8 +122,7 @@ export type ProviderSignInProgress =
   | { phase: 'saved'; snapshot: ProviderAccountSnapshot };
 export interface ProviderAccountsApi {
   onSignInProgress?(callback: (event: ProviderSignInProgress & { operationId: number }) => void): () => void;
-  sessionAccount?(sessionId: string, change?: import('./sessionModelAccount.js').SessionAccountRequest): Promise<import('./sessionModelAccount.js').SessionAccountState>;
-  displayIdentities?(providerId: string, scope: string, revision: number, mode?: IdentityRead): Promise<ProviderDisplayIdentity[]>;
+  displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;
   accountLimits?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountLimitWindows | { status: 'needs_auth' }>;
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   onDailyUsageChanged?(callback: () => void): () => void;

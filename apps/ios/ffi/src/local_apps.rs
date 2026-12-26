@@ -9,6 +9,11 @@ pub fn build_ios_local_app_service(
     config_home: String,
     runtime: Option<std::sync::Arc<super::linux_runtime::IosMobileLinuxRuntimeHandle>>,
 ) -> Result<std::sync::Arc<MobileLocalAppServiceHandle>, MobileLocalAppError> {
+    if !super::distribution::local_apps_enabled() {
+        return Err(MobileLocalAppError::Initialization {
+            message: "Local apps are disabled in this build.".into(),
+        });
+    }
     MobileLocalAppServiceHandle::new(
         config_home.into(),
         runtime.map(|handle| handle.runtime.clone()),

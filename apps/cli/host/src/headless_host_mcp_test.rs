@@ -243,7 +243,6 @@ for line in sys.stdin:
         background_forker: background_forker.clone(),
         live: live.clone(),
         name: None,
-        bypass_available: false,
         auto_connect_ide: false,
     });
     let mut desktop = DesktopConfig::default();

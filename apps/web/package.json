@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:internal": "vite build --mode internal --outDir dist-internal",
     "test:hosting": "firebase emulators:exec --config firebase.hosting.json --project demo-lingxi-hosting --only hosting \"node test/hosting.emulator.mjs\"",
     "deploy:hosting": "npm run build && firebase deploy --config firebase.hosting.json --only hosting --project lingxi-5e4b2",
     "docs:sync": "node scripts/sync-docs.mjs",

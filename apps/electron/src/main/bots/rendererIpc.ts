@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 /**
  * What the desktop window can do with Bots. Free of Electron; `HostController`
  * registers the handlers, after checking the sender of every call. Whatever
@@ -437,7 +438,7 @@ export class BotsUi {
         return loginItem.status();
       },
       [CH_BOTS_LOGIN_ITEMS_OPEN]: (): Promise<void> => loginItem.openSettings(),
-      [CH_BOTS_REACH_LOCAL_APP]: (appId): BotReachUi[] => service.botsReachingLocalApp(reference(appId, 'Local App id')),
+      ...(desktopFeatures.localApps ? { [CH_BOTS_REACH_LOCAL_APP]: (appId: unknown): BotReachUi[] => service.botsReachingLocalApp(reference(appId, 'Local App id')) } : {}),
       [CH_BOTS_REACH_DATASET]: (dataset): BotReachUi[] => service.botsReachingDataset(reference(dataset, 'dataset')),
     };
     // Stopping or revoking a previously admitted task must remain possible

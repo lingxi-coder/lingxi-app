@@ -1,3 +1,4 @@
+import { teamsFeatures } from './releaseFeatures.js';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { DATA_PROTOCOL_VERSION, type ResourceRef } from './dataset-resource.js';
 import { messageErrorText } from './errors.js';
@@ -248,6 +249,7 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
         return;
       }
       const desc = await api.datasets!<Description>(describeRequest);
+      if (!teamsFeatures.localProviders && desc.mode === 'live' && desc.provider?.plane !== 'cloud') throw new Error('DATA_ACCESS_REQUIRED');
       if (reference.kind === 'dataset' && desc.mode === 'live') {
         // A live dataset has no stored rows to list: its records are read through the owner's host.
         if (current === sequence.current) { describe(desc); setEditing(undefined); }
@@ -325,7 +327,7 @@ export function SharedDatasetCard({ api, reference, via, locale }: {
             onClick={() => go((page ? (page.cursor ?? page.nextBlock) : report?.cursor)!, [...back, at.current])}>{t('tw_dataset_next')}</button>}
         </div>}
         {!busy && !editing && reference.kind === 'dataset' && desc?.mode !== 'live' && <button type="button" className="tw-link" onClick={() => go(undefined, [])}>{t('tw_dataset_refresh')}</button>}
-        {reference.kind === 'dataset' && desc && <DatasetActivity api={api} dataset={reference.dataset} via={via} locale={locale} lazy />}
+        {teamsFeatures.datasetManagement && reference.kind === 'dataset' && desc && <DatasetActivity api={api} dataset={reference.dataset} via={via} locale={locale} lazy />}
         <form method="dialog"><button type="submit" className="tw-btn">{t('common_close')}</button></form>
       </div>
     </dialog>

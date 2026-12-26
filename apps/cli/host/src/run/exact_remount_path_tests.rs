@@ -40,17 +40,18 @@ async fn empty_anchor_is_selectable_and_resumable_on_foreground_and_remount_path
 }
 
 fn state(path: PathBuf, persistent: bool) -> crate::mode::RemountState {
+    let owner = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| uuid::Uuid::parse_str(stem).ok());
     let transcript_authority = path
         .ancestors()
         .nth(3)
-        .zip(
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| uuid::Uuid::parse_str(stem).ok()),
-        )
+        .zip(owner)
         .and_then(|(home, id)| crate::init::capture_selected_cli_source(home, id, &path, None).ok())
         .map(|source| source.authority);
     crate::mode::RemountState {
+        plan_owner: owner.unwrap_or_default(),
         draft_store: Default::default(),
         cwd: std::env::current_dir().unwrap(),
         transcript_path: Some(path),
@@ -63,6 +64,18 @@ fn state(path: PathBuf, persistent: bool) -> crate::mode::RemountState {
         plan_mode: false,
         permission_mode: None,
         notice: None,
+    }
+}
+
+#[test]
+fn remount_only_carries_plan_for_the_outgoing_session() {
+    let owner = uuid::Uuid::new_v4();
+    let target = uuid::Uuid::new_v4();
+    let mut outgoing = state(PathBuf::from(format!("{owner}.jsonl")), false);
+    for active in [true, false] {
+        outgoing.plan_mode = active;
+        assert_eq!(outgoing.plan_mode_for(owner), Some(active));
+        assert_eq!(outgoing.plan_mode_for(target), None);
     }
 }
 

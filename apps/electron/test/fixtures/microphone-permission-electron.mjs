@@ -15,6 +15,7 @@
 import { app, BrowserWindow, ipcMain, session, systemPreferences } from 'electron';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 
 const url = process.argv.find((argument) => argument.startsWith('http://'));
 const modulePath = process.env.LINGXI_TEST_MICROPHONE_MODULE;
@@ -108,13 +109,12 @@ async function main() {
     // while the window sits open. Coming back to the window is the only signal.
     const rowTextBeforeRefocus = await webContents.executeJavaScript('window.__microphonePermissionTest.rowText()');
     await webContents.executeJavaScript('window.__microphonePermissionTest.refocus()');
-    await waitFor(webContents, 'window.__microphonePermissionTest.rowText().includes("已拒绝") || null', 4000)
-      .catch(() => undefined);
+    await waitFor(webContents, 'window.__microphonePermissionTest.rowText().includes("当前状态：已拒绝")');
     const rowTextAfterRefocus = await webContents.executeJavaScript('window.__microphonePermissionTest.rowText()');
+    const pageTextAfterRefocus = await webContents.executeJavaScript('document.body.innerText');
 
     // The remedy the denied state exists to offer.
     const clickedOpenSystemSettings = await webContents.executeJavaScript('window.__microphonePermissionTest.clickOpenSystemSettings()');
-    await delay(50);
     const openedSystemSettingsPanes = await webContents.executeJavaScript('window.__microphonePermissionTest.openedSystemSettingsPanes()');
 
     // Third pass: the user grants the permission and comes back. The row has
@@ -123,12 +123,11 @@ async function main() {
     ipcMain.removeHandler('lingxi:microphone-access:get');
     ipcMain.handle('lingxi:microphone-access:get', () => 'granted');
     await webContents.executeJavaScript('window.__microphonePermissionTest.refocus()');
-    await waitFor(webContents, 'window.__microphonePermissionTest.rowText().includes("已授权") || null', 4000)
-      .catch(() => undefined);
+    await waitFor(webContents, 'window.__microphonePermissionTest.rowText().includes("当前状态：已授权")');
     const rowTextAfterGrant = await webContents.executeJavaScript('window.__microphonePermissionTest.rowText()');
     const openSystemSettingsAfterGrant = await webContents.executeJavaScript('window.__microphonePermissionTest.clickOpenSystemSettings()');
 
-    process.stdout.write(`${JSON.stringify({
+    return {
       mediaAccessStatus,
       mainProcessRead,
       rendererProbe,
@@ -137,18 +136,15 @@ async function main() {
       rendererProbeWhenOsDenies,
       rowTextBeforeRefocus,
       rowTextAfterRefocus,
+      pageTextAfterRefocus,
       clickedOpenSystemSettings,
       openedSystemSettingsPanes,
       rowTextAfterGrant,
       openSystemSettingsAfterGrant,
-    })}\n`);
+    };
+  } finally {
     window.destroy();
-    app.exit(0);
-  } catch (error) {
-    process.stderr.write(`${error?.stack ?? String(error)}\n`);
-    window.destroy();
-    app.exit(1);
   }
 }
 
-void main();
+void runSettingsFixture(app, main);

@@ -529,8 +529,8 @@ import UIKit
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                if !suppressAlwaysAllowRule, let autoModePrompt {
-                    promptButton(autoModeApprovalLabel(autoModePrompt)) {
+                if !suppressAlwaysAllowRule, autoModePrompt != nil {
+                    promptButton("Yes, and switch to auto mode") {
                         onApprove(requestId, .allowAuto)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,15 +557,6 @@ import UIKit
                 onApprove(requestId, .allowOnce)
             }
             .accessibilityIdentifier("permission.allowOnce")
-        }
-
-        private func autoModeApprovalLabel(_ prompt: AutoModePromptDto) -> String {
-            switch prompt {
-            case .workflowBash:
-                return "Yes, and switch to auto mode"
-            case .exitPlanMode:
-                return "Yes, and use auto mode"
-            }
         }
 
         private func promptButton(

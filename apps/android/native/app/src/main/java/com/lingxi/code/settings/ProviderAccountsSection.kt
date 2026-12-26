@@ -520,15 +520,15 @@ internal fun accountDropIndex(heights: List<Int>, start: Int, offset: Float): In
 private fun LimitMeter(window: LimitWindow) {
     val palette = LingXiTheme.palette
     val number = java.text.NumberFormat.getNumberInstance()
-    val title = window.minutes?.let { stringResource(R.string.provider_account_usage_hours, number.format(it / 60.0)) }
+    val title = window.minutes?.let { stringResource(R.string.provider_account_usage_hours_fmt, number.format(it / 60.0)) }
         ?: stringResource(R.string.provider_account_usage_week)
-    val used = stringResource(R.string.provider_account_usage_used, number.format(window.used) + "%")
+    val used = stringResource(R.string.provider_account_usage_used_fmt, number.format(window.used) + "%")
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text("$title · $used", color = palette.text, style = MaterialTheme.typography.labelMedium)
         LinearProgressIndicator(progress = { window.used.toFloat() / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
             color = if (window.used == 100.0) palette.danger else palette.accent, trackColor = palette.border)
         window.reset?.let {
-            Text(stringResource(R.string.provider_account_usage_reset, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))),
+            Text(stringResource(R.string.provider_account_usage_reset_fmt, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))),
                 style = MaterialTheme.typography.bodySmall, color = palette.text2)
         }
     }

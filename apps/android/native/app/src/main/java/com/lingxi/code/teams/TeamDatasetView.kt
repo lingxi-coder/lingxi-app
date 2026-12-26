@@ -39,7 +39,32 @@ internal fun TeamDatasetButton(reference: DatasetResourceRef, grant: String, con
 }
 
 private data class DatasetRead(val dataset: String, val command: JSONObject)
-private data class EditableDatasetRow(val reference: DatasetResourceRef.Record, val partition: String, val value: String)
+// A listed record's reference identifies its immutable historical revision. The
+// current value is projected through the active schema from describe; a write
+// must use that schema version without changing the historical reference.
+internal data class TeamDatasetWriteTarget(val reference: DatasetResourceRef.Record, val activeSchemaVersion: Long, val partition: String) {
+    init {
+        if (activeSchemaVersion !in 1..9_007_199_254_740_991L || reference.schemaVersion > activeSchemaVersion) {
+            throw TeamMessageFailure("DATA_CONFLICT")
+        }
+    }
+
+    fun command(value: JSONObject): JSONObject = JSONObject().put("action", "put").put("record", reference.record)
+        .put("partition", partition).put("expectedRevision", reference.revision)
+        .put("schemaVersion", activeSchemaVersion).put("value", value)
+
+    companion object {
+        fun activeVersion(value: Any?): Long {
+            val valid = (value as? Number)?.let { runCatching { BigDecimal(it.toString()).longValueExact() }.getOrNull() }
+                ?.takeIf { it in 1..9_007_199_254_740_991L }
+            return valid ?: throw TeamMessageFailure("INVALID_DATA")
+        }
+    }
+}
+
+private data class EditableDatasetRow(val target: TeamDatasetWriteTarget, val value: String) {
+    val reference get() = target.reference
+}
 /** The provider of a live dataset, as `describe` names it, and how its rows are read. */
 private data class LiveProvider(val name: String?, val online: Boolean?, val access: LiveAccess)
 private sealed interface LiveAccess {
@@ -68,7 +93,7 @@ private fun readRequest(reference: DatasetResourceRef, next: Any?): DatasetRead 
 private fun rows(values: JSONArray, display: (JSONObject) -> String): String =
     (0 until values.length()).joinToString("\n\n") { display(values.getJSONObject(it)) }
 
-private fun readPage(reference: DatasetResourceRef, dataset: String, result: JSONObject, editable: Boolean): DatasetPage {
+private fun readPage(reference: DatasetResourceRef, dataset: String, result: JSONObject, activeEditSchema: Long?): DatasetPage {
     if (reference is DatasetResourceRef.ReportRelease) {
         val metric = result.getJSONObject("metric")
         val scale = if (metric.getString("kind") == "sum") metric.getInt("scale") else 0
@@ -87,11 +112,11 @@ private fun readPage(reference: DatasetResourceRef, dataset: String, result: JSO
     val text = rows(records) {
         val key = it.getJSONObject("reference").getString("record")
         val value = it.getJSONObject("value").toString(2)
-        if (editable && !it.optBoolean("archived")) {
+        if (activeEditSchema != null && !it.optBoolean("archived")) {
             val record = DatasetResourceRef.parse(it.getJSONObject("reference")) as? DatasetResourceRef.Record
                 ?: throw TeamMessageFailure("INVALID_DATA")
             if (record.dataset != dataset) throw TeamMessageFailure("INVALID_DATA")
-            changes.add(EditableDatasetRow(record, it.getString("partition"), value))
+            changes.add(EditableDatasetRow(TeamDatasetWriteTarget(record, activeEditSchema, it.getString("partition")), value))
         }
         key + "\n" + value
     }
@@ -135,8 +160,9 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
                     live = LiveProvider(provider?.optString("name")?.takeIf { it.isNotEmpty() }, provider?.takeIf { it.has("online") }?.optBoolean("online"), access))
                 return@LaunchedEffect
             }
-            val editable = description?.optString("access") == "edit"
-            page = readPage(reference, read.dataset, model.dataset(conversation, request(read.dataset, read.command)), editable)
+            val activeEditSchema = description?.takeIf { it.optString("access") == "edit" }
+                ?.let { TeamDatasetWriteTarget.activeVersion(it.opt("schemaVersion")) }
+            page = readPage(reference, read.dataset, model.dataset(conversation, request(read.dataset, read.command)), activeEditSchema)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (failure: Exception) {
@@ -151,8 +177,7 @@ private fun TeamDatasetDialog(reference: DatasetResourceRef, grant: String, conv
             return
         }
         val row = change.row.reference
-        val put = JSONObject().put("action", "put").put("record", row.record).put("partition", change.row.partition)
-            .put("expectedRevision", row.revision).put("schemaVersion", row.schemaVersion).put("value", value)
+        val put = change.row.target.command(value)
         saving = true
         problem = null
         coroutine.launch {

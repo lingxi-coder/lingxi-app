@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MediaCaptureStopError } from '../src/main/audio/nativeAudioManager';
+import type { AudioOperationResultDto } from '@lingxi/bridge-client';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { NativeAudioEvent } from '../src/shared/nativeAudio';
@@ -16,20 +16,21 @@ function setup(options: {
 } = {}) {
   let event: ((eventJson: string) => void) | undefined;
   let device: ((event: NativeAudioEvent) => void) | undefined;
+  const diagnostics: Array<{ stage: string; reason?: string }> = [];
   const inputs: any[] = []; const starts: any[] = []; const states: NativeRealtimeAudioState[] = []; const usage: any[] = [];
-  const playback = deferred<{ type: 'playback_completed'; duration_ms: number }>();
+  const playback = deferred<AudioOperationResultDto>();
   const runtime: RealtimeAudioRuntime = { sessionId: 's', realtimeAudioSupported: true,
     onRealtimeAudioEvent: (callback) => { event = callback; return () => { event = undefined; }; },
     startRealtimeAudio: (json) => starts.push(JSON.parse(json)), realtimeAudioInput: (json) => inputs.push(JSON.parse(json)), stopRealtimeAudio: () => undefined };
   let current: RealtimeAudioRuntime | undefined = runtime;
   let captureCount = 0; let stopCount = 0; const played: string[] = [];
-  const controller = new RealtimeAudioController({ currentRuntime: () => current, publish: (state) => states.push(state), audio: {
+  const controller = new RealtimeAudioController({ diagnostic: (stage, reason) => diagnostics.push({ stage, reason }), currentRuntime: () => current, publish: (state) => states.push(state), audio: {
     onEvent: (callback) => { device = callback; return () => { device = undefined; }; },
     startRealtimeCapture: async () => { captureCount++; return options.startCapture ? options.startCapture() : { type: 'recording_started', handle: 'h' }; },
     stopRealtimeCapture: async () => { stopCount++; return options.stopCapture?.(); },
     playRealtimeAudio: async (_session, pcm) => { played.push(pcm); return playback.promise; },
   }, inputCloseObserverMs: options.inputCloseObserverMs, retainRuntime: options.retainRuntime, recordUsage: (metadata, value) => usage.push({ metadata, value }) });
-  return { controller, runtime, inputs, starts, states, played, playback, usage, send: (item: unknown) => event?.(JSON.stringify({ operationId: starts.at(-1)?.operationId, ...(item as object) })), capture: (item: NativeAudioEvent) => device?.(item), setCurrent: (value?: RealtimeAudioRuntime) => { current = value; }, captures: () => captureCount, stops: () => stopCount };
+  return { controller, runtime, inputs, starts, states, played, playback, usage, diagnostics, send: (item: unknown) => event?.(JSON.stringify({ operationId: starts.at(-1)?.operationId, ...(item as object) })), capture: (item: NativeAudioEvent) => device?.(item), setCurrent: (value?: RealtimeAudioRuntime) => { current = value; }, captures: () => captureCount, stops: () => stopCount };
 }
 const ready = { type: 'session_ready', model: 'realtime', inputFormat: { encoding: 'pcm16', sampleRateHz: 24_000, channels: 1 }, outputFormat: { encoding: 'pcm16', sampleRateHz: 24_000, channels: 1 }, capabilities: {} };
 const delta = { type: 'audio_delta', audioBase64: 'AAA=', sampleRateHz: 24_000, channels: 1, encoding: 'pcm16', itemId: 'item' };
@@ -46,6 +47,20 @@ test('realtime playback completion is acknowledged only after device playback, t
   assert.deepEqual(f.inputs[1], { type: 'playback_completed', operationId: f.starts[0].operationId, itemId: 'item' }); assert.equal(f.captures(), 2);
   assert.equal(f.starts[0].cloud.binding, 'follow_session'); assert.equal(f.starts[0].session, undefined);
   await f.controller.stop();
+});
+
+test('unexpected device result cannot acknowledge a voice reply or resume capture', async () => {
+  const f = setup();
+  await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+  await f.controller.commit();
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  f.send({ type: 'turn_completed' });
+  f.playback.resolve({ type: 'owner_ended' });
+  await tick();
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.captures(), 1);
+  assert.deepEqual(f.inputs.map(i => i.type), ['commit']);
+  assert.equal(f.diagnostics.some(d => d.stage === 'reply_played'), false);
 });
 
 test('navigation keeps realtime audio on its captured owner until explicitly stopped', async () => {
@@ -130,6 +145,7 @@ test('transport backpressure ends input and releases capture even when the socke
   f.capture({ type: 'capture_chunk', owner: { kind: 'session', id: 's' }, identity: { id: '00000000-0000-4000-8000-000000000099', generation: 1, service_epoch: 2 }, sequence: 0, pcmBase64: 'AAA=', sampleRateHz: 24_000 });
   await tick(); assert.equal(f.states.at(-1)?.phase, 'failed'); assert.match(f.states.at(-1)?.detail ?? '', /queue is full/);
   assert.deepEqual(f.inputs, []);
+  assert.equal(f.diagnostics.some(d => d.stage.startsWith('input_')), false);
 });
 
 test('commit closes the input gate before a held native stop and dispatches only once', async () => {
@@ -513,9 +529,11 @@ test('continuous playback waits for the pinned microphone and combines small fra
   f.send({ ...delta, audioBase64: 'AQI=' }); f.send({ ...delta, audioBase64: 'AwQ=' });
   assert.equal(f.captures(), 1);
   assert.deepEqual(f.played, []);
+  assert.equal(f.states.some(s => s.phase === 'speaking'), false);
   started.resolve({ type: 'recording_started', handle: 'microphone' });
   await tick();
   assert.deepEqual(f.played, ['AQIDBA==']);
+  assert.equal(f.states.at(-1)?.phase, 'speaking');
   f.capture(chunk); await f.controller.commit();
   assert.deepEqual(f.inputs.map(i => i.type), ['audio']);
   f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
@@ -551,10 +569,13 @@ test('continuous silence cannot fill the playback queue while a native play requ
   await tick();
   const silent = { ...delta, audioBase64: Buffer.alloc(960, Buffer.from([1, 0, 255, 255])).toString('base64') };
   f.send(silent);
+  f.send({ ...delta, audioBase64: Buffer.alloc(960, Buffer.from([2, 0, 254, 255])).toString('base64') });
   assert.equal(f.played.length, 0);
+  assert.equal(f.diagnostics.some(d => d.stage === 'reply_audio'), false);
   f.send({ ...delta, audioBase64: 'AQI=' });
   for (let i = 0; i < 180; ++i) f.send(silent);
   assert.equal(f.controller.pendingPlayback.durationMs, 200);
+  assert.equal(f.states.filter(s => s.phase === 'speaking').length, 1);
   f.capture(chunk);
   assert.equal(f.inputs[0].type, 'audio');
   f.send({ ...delta, audioBase64: 'AwQ=' });
@@ -564,6 +585,56 @@ test('continuous silence cannot fill the playback queue while a native play requ
   assert.equal(f.states.at(-1)?.phase, 'listening');
   assert.equal(f.stops(), 0);
   await f.controller.stop();
+});
+
+test('continuous interruption ignores silence while the aborted playback settles and plays the next reply', async () => {
+  const f = setup();
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  await f.controller.start(config);
+  f.send({ ...ready, continuousAudio: true, isolated: true });
+  await tick();
+  const silent = { ...delta, audioBase64: Buffer.alloc(960, Buffer.from([1, 0, 255, 255])).toString('base64') };
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  f.send({ ...delta, audioBase64: Buffer.alloc(24_000).toString('base64') });
+  assert.ok(f.controller.pendingPlayback.durationMs <= 200);
+  f.send({ type: 'interrupted' });
+  for (let i = 0; i < 20; ++i) f.send(silent);
+  assert.equal(f.controller.pendingPlayback.chunks, 0);
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  f.send({ ...delta, audioBase64: 'AwQ=' });
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await tick();
+  assert.deepEqual(f.played, ['AQI=', 'AwQ=']);
+  assert.equal(f.diagnostics.filter(d => d.stage === 'reply_played').length, 1);
+  assert.equal(f.captures(), 1);
+  assert.equal(f.stops(), 0);
+  await f.controller.stop();
+});
+
+test('continuous diagnostics distinguish forwarded microphone data and speech-level signal without gating silence', async () => {
+  const f = setup();
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  const quiet = Buffer.alloc(960, Buffer.from([1, 0, 255, 255]));
+  const impulse = Buffer.from(quiet);
+  impulse.writeInt16LE(4096);
+  const signal = Buffer.alloc(960, Buffer.from([0, 2, 0, 254]));
+  for (let call = 1; call <= 2; ++call) {
+    await f.controller.start(config);
+    f.send({ ...ready, continuousAudio: true, isolated: true });
+    await tick();
+    f.capture({ ...chunk, owner: { kind: 'session', id: 'other' }, pcmBase64: signal.toString('base64') });
+    f.capture({ ...chunk, pcmBase64: quiet.toString('base64') });
+    f.capture({ ...chunk, sequence: 1, pcmBase64: impulse.toString('base64') });
+    assert.equal(f.diagnostics.at(-1)?.stage, 'input_audio');
+    for (const sequence of [2, 3]) f.capture({ ...chunk, sequence, pcmBase64: signal.toString('base64') });
+    assert.equal(f.inputs.length, 4 * call);
+    assert.deepEqual(f.diagnostics.filter(d => d.stage.startsWith('input_')).map(d => d.stage),
+      Array(call).fill(['input_audio', 'input_signal']).flat());
+    await f.controller.stop();
+  }
+  assert.doesNotMatch(JSON.stringify(f.diagnostics), /sessionId|account|operationId|pcmBase64|identity|sequence|rms/i);
 });
 
 test('an interruptible greeting waits for the microphone handle even on a turn-oriented provider', async () => {
@@ -583,60 +654,117 @@ test('an interruptible greeting waits for the microphone handle even on a turn-o
   assert.equal(f.stops(), 1);
 });
 
-test('error with an exact close receipt releases the realtime owner exactly once, even across repeated stop', async () => {
-  for (const confirmed of [true, false]) {
-    const closed = deferred<void>();
-    let releases = 0;
-    const f = setup({ retainRuntime: () => () => { releases++; }, stopCapture: async () => {
-      throw new MediaCaptureStopError('recording failed', confirmed, closed.promise);
-    } });
-    await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
-    await assert.rejects(f.controller.stop(), /recording failed/);
-    assert.equal(releases, confirmed ? 1 : 0);
-    closed.resolve(); await tick();
-    await f.controller.stop();
-    assert.equal(releases, 1);
-    assert.equal(f.stops(), 1);
+test('realtime provider errors expose only fixed reasons and stale events cannot fail a new call', async () => {
+  for (const [kind, reason] of [
+    ['realtime_configuration', 'configuration'], ['realtime_connection', 'connection'], ['timeout', 'timeout'],
+    ['needs_configuration', 'account'], ['all_accounts_unavailable', 'account'], ['stale_session', 'session'],
+    ['realtime_session', 'session'], ['unsupported', 'configuration'], ['busy', 'busy'],
+    ['provider_error', 'provider'], ['unavailable', 'provider'], ['secret-kind', 'provider'],
+  ] as const) {
+    const f = setup();
+    await f.controller.start(audioConfigurationDefaults());
+    f.send({ type: 'error', kind, operationId: 'old', message: 'secret-message' });
+    assert.equal(f.controller.sessionId, 's');
+    f.send({ type: 'error', kind, message: 'secret-message' });
+    await tick();
+    assert.equal(f.controller.sessionId, undefined);
+    assert.equal(f.captures(), 0);
+    assert.equal(f.states.at(-1)?.phase, 'failed');
+    assert.equal(f.states.at(-1)?.detail, 'realtime_audio/' + reason);
+    assert.deepEqual(f.diagnostics.filter(d => d.stage === 'failed'), [{ stage: 'failed', reason }]);
+    assert.doesNotMatch(JSON.stringify([f.states, f.diagnostics]), /secret-/);
   }
 });
 
-test('played PCM buffers are released while remaining packets stay queued', () => {
-  const f = setup();
-  const c = f.controller as any;
-  c.queue = [1, 2, 3].map(id => ({ data: Buffer.from([id, 0]), bytes: 2, sampleRateHz: 24000 }));
-  assert.equal(c.dequeuePlayback().data[0], 1);
-  assert.equal(c.queue[0], undefined);
-  assert.equal(c.dequeuePlayback().data[0], 2);
-  assert.equal(c.dequeuePlayback().data[0], 3);
-  assert.equal(c.queue.length, 0);
-});
-
-
-test('a realtime quota event is visible before delayed device close and cannot be overwritten by it', async () => {
-  const gate = deferred<void>();
-  let releases = 0;
-  const f = setup({ stopCapture: () => gate.promise, retainRuntime: () => () => { releases++; } });
-  await f.controller.start(audioConfigurationDefaults());
-  f.send(ready); await tick();
-  f.send({ type: 'error', reasonCode: 'quota_exhausted', message: 'private diagnostic' });
-  assert.equal(f.states.at(-1)?.phase, 'failed');
-  assert.equal(f.states.at(-1)?.detail, 'Cloud audio quota exhausted');
-  assert.equal(releases, 0);
-  gate.resolve(); await tick();
-  assert.equal(releases, 1);
-  assert.equal(f.states.at(-1)?.phase, 'failed');
-});
-
-test('account changes during teardown revoke the pending realtime start', async () => {
-  const gate = deferred<void>();
-  const f = setup({ stopCapture: () => gate.promise });
-  await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
-  let current = true;
-  const replacement = f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, undefined, () => current);
+test('realtime diagnostics record the first non-silent reply once and close only after device release', async () => {
+  const closing = deferred<void>();
+  const f = setup({ stopCapture: () => closing.promise });
+  const config = audioConfigurationDefaults();
+  config.conversation.mode = 'realtime';
+  config.conversation.interaction = 'interruptible';
+  await f.controller.start(config);
+  f.send({ ...ready, continuousAudio: true, isolated: true });
   await tick();
-  current = false;
-  gate.resolve();
-  await assert.rejects(replacement, /context changed/);
-  assert.equal(f.starts.length, 1);
-  assert.equal(f.captures(), 1);
+  f.send(delta);
+  assert.deepEqual(f.diagnostics.map(d => d.stage), ['connecting', 'session_ready', 'capture_started']);
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  f.send({ ...delta, audioBase64: 'AwQ=' });
+  assert.equal(f.diagnostics.at(-1)?.stage, 'reply_audio');
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await tick();
+  const stop = f.controller.stop();
+  await tick();
+  assert.equal(f.diagnostics.at(-1)?.stage, 'reply_played');
+  closing.resolve();
+  await stop;
+  assert.deepEqual(f.diagnostics.map(d => d.stage), ['connecting', 'session_ready', 'capture_started', 'reply_audio', 'reply_played', 'closed']);
+  assert.doesNotMatch(JSON.stringify(f.diagnostics), /AQI=|AwQ=|audioBase64|sessionId|account|operationId/);
+});
+
+test('a synchronous bridge failure releases the session and sanitizes the IPC rejection', async () => {
+  const f = setup();
+  f.runtime.startRealtimeAudio = () => { throw new Error('private-bridge-error'); };
+  await assert.rejects(f.controller.start(audioConfigurationDefaults()), { message: 'realtime_audio/session' });
+  assert.equal(f.controller.sessionId, undefined);
+  assert.deepEqual(f.diagnostics.map(d => d.stage), ['connecting', 'failed', 'closed']);
+  assert.doesNotMatch(JSON.stringify([f.states, f.diagnostics]), /private-/);
+});
+
+const pinnedScope = '{"store_scope":"store","account_id":"chosen","identity_generation":2}';
+const admitted = { kind: 'realtime' as const, configurationRevision: 4, sessionId: 's', profileId: 'openai-chatgpt',
+  providerId: 'openai', modelId: 'gpt-live-1.1-codex', accountScope: pinnedScope };
+const negotiated = { ...ready, requestedProfileId: admitted.profileId, model: admitted.modelId,
+  profileId: 'account.chosen', accountScope: '{"identity_generation":2,"account_id":"chosen","store_scope":"store"}' };
+
+test('live follow-session checks the probed logical profile, account and default model before capture', async () => {
+  for (const [mismatch, reason] of [
+    [{ requestedProfileId: 'openai' }, 'session'],
+    [{ model: 'gpt-live-1.2' }, 'configuration'],
+    [{ accountScope: undefined }, 'session'],
+    [{ accountScope: 'unbound' }, 'session'],
+    [{ accountScope: pinnedScope.replace('chosen', 'other') }, 'session'],
+    [{ accountScope: pinnedScope.replace(':2}', ':3}') }, 'session'],
+    [{ accountScope: pinnedScope.replace('"store"', '"other"') }, 'session'],
+  ] as const) {
+    const f = setup();
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    assert.equal(config.conversation.cloud.modelId, null);
+    let stops = 0;
+    f.runtime.stopRealtimeAudio = () => { stops++; };
+    await f.controller.start(config, admitted);
+    f.send({ ...negotiated, ...mismatch });
+    await tick();
+    assert.equal(f.captures(), 0);
+    assert.equal(stops, 1);
+    assert.equal(f.controller.sessionId, undefined);
+    assert.equal(f.states.at(-1)?.detail, 'realtime_audio/' + reason);
+    assert.equal(f.usage.length, 0);
+  }
+});
+
+test('live admission accepts managed logical or concrete profiles and ignores unbound or explicit chat scopes', async () => {
+  for (const [profileId, accountScope, explicit] of [
+    [admitted.profileId, pinnedScope, false],
+    ['account.chosen', pinnedScope, false],
+    [admitted.profileId, 'unbound', false],
+    [admitted.profileId, 'different-chat-scope', true],
+  ] as const) {
+    const f = setup();
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    if (explicit) config.conversation.cloud = { binding: 'explicit_profile', profileId, modelId: null };
+    await f.controller.start(config, { ...admitted, accountScope, profileId });
+    f.send({ ...negotiated, sessionId: 'old-session', model: 'incorrect' });
+    f.send(negotiated);
+    await tick();
+    assert.equal(f.captures(), 1);
+    assert.equal(f.states.at(-1)?.phase, 'listening');
+    const operationId = f.starts[0].operationId;
+    f.send({ type: 'usage', usageContext: { operationId, profileId: 'account.chosen', providerId: 'reported' } });
+    assert.equal(f.usage[0].metadata.providerId, 'reported');
+    assert.equal(f.usage[0].metadata.modelId, null);
+    assert.equal('accountScope' in f.usage[0].metadata, false);
+    await f.controller.stop();
+  }
 });

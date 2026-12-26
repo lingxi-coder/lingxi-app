@@ -44,10 +44,10 @@ const typesOf = (commands: ClientCommand[]) => commands.filter((command) => comm
 test('the hooks give the owner\'s sessions the owner\'s choices and a Bot\'s sessions none', () => {
   const calls: unknown[][] = [];
   const hooks = ownerPreferenceHooks({
-    getLastPermissionMode: () => 'plan', setLastPermissionMode: (mode) => { calls.push(['mode', mode]); },
+    getLastPermissionMode: () => 'acceptEdits', setLastPermissionMode: (mode) => { calls.push(['mode', mode]); },
     getLastFastMode: () => true, setLastFastMode: (enabled) => { calls.push(['fast', enabled]); },
   }, isBot);
-  assert.equal(hooks.getSavedPermissionMode(OWNER_REF), 'plan');
+  assert.equal(hooks.getSavedPermissionMode(OWNER_REF), 'acceptEdits');
   assert.equal(hooks.getSavedFastMode(OWNER_REF), true);
   assert.equal(hooks.getSavedPermissionMode(BOT_REF), undefined);
   assert.equal(hooks.getSavedFastMode(BOT_REF), undefined);

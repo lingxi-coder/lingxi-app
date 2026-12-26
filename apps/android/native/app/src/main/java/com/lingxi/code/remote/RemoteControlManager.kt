@@ -769,9 +769,14 @@ class RemoteControlManager(
     suspend fun decisionSettings(hostId: String, requestJson: String, credential: String?): String =
         appRequest(hostId) { it.decisionSettings(requestJson, credential) }
 
-    suspend fun listApps(hostId: String): List<RemoteLocalAppFfi> = appRequest(hostId) { it.listApps() }
+    private suspend fun <T> localAppRequest(hostId: String, action: suspend (RemoteClientPort) -> T): T {
+        com.lingxi.code.distribution.requireLocalApps()
+        return appRequest(hostId, action)
+    }
 
-    suspend fun openApp(hostId: String, appId: String, revision: ULong): String = appRequest(hostId) { client ->
+    suspend fun listApps(hostId: String): List<RemoteLocalAppFfi> = localAppRequest(hostId) { it.listApps() }
+
+    suspend fun openApp(hostId: String, appId: String, revision: ULong): String = localAppRequest(hostId) { client ->
         val result = client.openApp(appId)
         val uri = runCatching { java.net.URI(result.url) }.getOrNull()
         check(result.appId == appId && result.revision == revision && result.expiresAt > System.currentTimeMillis().toULong() &&

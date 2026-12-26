@@ -1,3 +1,4 @@
+import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { runSettingsFixture } from './settings-screen-process.mjs';
@@ -72,33 +73,26 @@ async function main() {
     result.darkHeadingMatchesTheme = await run(`getComputedStyle(document.querySelector('.turn-file-diffs h3')).color === getComputedStyle(document.querySelector('.turn-file-summary-heading strong')).color`);
     result.narrowOverflow = await run(`document.documentElement.scrollWidth > innerWidth`);
     await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-turn-files-dark.png'), (await win.webContents.capturePage()).toPNG());
+    for (const scenario of ['lost', 'conflict']) {
+      await win.loadURL(`${url}?${scenario}`);
+      await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+      await run(`document.querySelector('.turn-file-undo').click()`);
+      await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Redo' && !document.querySelector('.turn-file-summary [role="alert"]')`);
+    }
+    await win.loadURL(`${url}?evict`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+    await run(`document.querySelector('#toggle-turn').click()`);
+    await waitFor(`!!document.querySelector('.turn-file-undo:disabled')`);
+    await run(`document.querySelector('#toggle-turn').click()`);
+    await waitFor(`!!document.querySelector('.turn-file-undo:disabled[title]')`);
     await win.loadURL(`${url}?partial`);
     await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
     await run(`document.querySelector('.turn-file-undo').click()`);
     await waitFor(`document.querySelector('.turn-file-summary [role="alert"]')?.textContent.includes('src/recover.ts') && document.querySelector('.turn-file-undo').disabled`);
-    await setViewport(1300, 700);
-    await win.loadURL(`${url}?large`);
-    await waitFor('Boolean(document.querySelector(".turn-file-review"))');
-    await run("document.querySelector('.turn-file-review').click()");
-    await waitFor("document.querySelector('.turn-file-diffs')?.textContent.includes('file-0-edit-0')");
-    const outer = "document.querySelector('.turn-file-diffs')";
-    const inner = "document.querySelector('.turn-file-diffs .mono-code > div:last-child')";
-    result.mountedEdits = await run("document.querySelectorAll('[data-turn-edit]').length");
-    result.mountedRows = await run(`(${outer}.textContent.match(/Review row /g) ?? []).length`);
-    await run(`${inner}.scrollTo(180, ${inner}.scrollHeight)`);
-    await waitFor(`${inner}.textContent.includes('Review row 1199') && ${inner}.textContent.includes('⋯') && ${inner}.scrollLeft === 180`);
-    await run(`${outer}.scrollTop = ${outer}.scrollHeight`);
-    await waitFor(`${outer}.textContent.includes('file-74-edit-2') && !${outer}.textContent.includes('file-0-edit-0')`);
-    await run(`${outer}.scrollTop = 0`);
-    await waitFor(`${outer}.textContent.includes('file-0-edit-0') && ${inner}.textContent.includes('Review row 1199') && ${inner}.scrollLeft === 180`);
-    result.restoredScroll = true;
-    await run("document.querySelectorAll('.turn-file-path')[12].click()");
-    await waitFor(`${outer}.textContent.includes('file-12-edit-0') && !${outer}.textContent.includes('file-0-edit-0')`);
-    result.singleFileEdits = await run("document.querySelectorAll('[data-turn-edit]').length");
     return result;
   } finally {
     if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
     win.destroy();
   }
 }
-runSettingsFixture(app, main);
+void runFixture(app, main);

@@ -5,7 +5,7 @@ import { runSettingsScreenProcess, SETTINGS_QUIT } from './fixtures/settings-scr
 // Exercise real pipes and exit statuses without launching the desktop application.
 function run(source, timeoutMs = 5000) {
   return runSettingsScreenProcess(process.execPath, ['--input-type=module', '--eval', source], {
-    scenario: 'shutdown-test', timeoutMs, shutdownMs: 100,
+    scenario: 'shutdown-test', timeoutMs,
   });
 }
 

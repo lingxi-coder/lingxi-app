@@ -36,6 +36,7 @@ class UnifiedAppMarket(private val context: Context, private val apps: UnifiedLo
         }
     }
     suspend fun install(remoteId: String, existing: AppRecord? = null, selected: JSONObject? = null): AppRecord = installMutex.withLock {
+        com.lingxi.code.distribution.requireLocalApps()
         withContext(Dispatchers.IO) {
             require(existing == null || existing.marketOrigin?.let { it.appId == remoteId && it.remixedFrom == null } == true) { "Author updates cannot replace a customized application" }
             apps.refresh()

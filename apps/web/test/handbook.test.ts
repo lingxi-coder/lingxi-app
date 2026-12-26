@@ -154,6 +154,11 @@ test('product questions open the right section in both languages', () => {
     ['zh', '怎么邀请好友加入团队', 'friends', 'team-offer'],
     ['zh', '如何转让团队', 'teams', 'roles'],
     ['zh', '如何创建数据集？', 'datasets', 'personal-data'],
+    ['zh', '频道建表由谁批准？', 'datasets', 'team-approval'],
+    ['en', 'Who can approve a team table?', 'datasets', 'team-approval'],
+    ['zh', '在哪里管理数据权限？', 'datasets', 'share-data'],
+    ['en', 'How do I edit a record on a card?', 'datasets', 'conversation-data'],
+    ['zh', '本地应用不见了怎么办？', 'local-apps', 'publish-local'],
     ['en', 'How do I share a dataset in a group?', 'datasets', 'share-data'],
   ] as const) {
     const first = searchDocs(query, locale)[0];
@@ -175,23 +180,28 @@ test('product questions open the right section in both languages', () => {
   }
 });
 
-test('Local App sharing guidance distinguishes public releases, source copies and remote storage in both languages', () => {
-  const page = docPages.find(item => item.id === 'local-apps')!;
+test('public guidance leads to the conversation and preserves the authorization boundary in both languages', () => {
   for (const locale of ['en', 'zh'] as const) {
-    const sectionText = (id: string) => {
-      const section = page.sections.find(item => item.id === id)!;
-      return [...(section.paragraphs ?? []), ...(section.steps ?? []), ...(section.bullets ?? [])]
-        .map(paragraph => paragraph[locale]).join('\n');
+    const page = (id: string) => docPages.find(item => item.id === id)!;
+    const section = (id: string, key: string) => {
+      const item = page(id).sections.find(value => value.id === key)!;
+      return [...(item.steps ?? []), ...(item.bullets ?? []), ...(item.paragraphs ?? [])]
+        .map(value => value[locale]).join('\n');
     };
-    const market = sectionText('market');
-    const hidden = market.indexOf(locale === 'en' ? 'hidden' : '隐藏');
-    const makePublic = market.indexOf(locale === 'en' ? 'Make public' : '上架应用');
-    assert.ok(hidden >= 0 && makePublic > hidden, locale);
-    for (const platform of ['iOS', 'Android']) assert.ok(market.includes(platform), locale);
-    assert.match(sectionText('source-zip'), locale === 'en' ? /available only on iOS and Android/u : /仅在 iOS 和 Android 提供/u);
-    const remote = sectionText('paired-devices');
-    for (const storage of ['localStorage', 'IndexedDB', locale === 'en' ? 'backend' : '后端']) {
-      assert.ok(remote.includes(storage), locale + ' ' + storage);
-    }
+    const en = locale === 'en';
+    const channel = section('datasets', 'team-approval');
+    assert.match(channel, en ? /team owner/i : /团队所有者/u);
+    assert.match(channel, en ? /View only \(the default\)/ : /仅查看.*默认/u);
+    assert.match(channel, en ? /Edit together/ : /共同编辑/u);
+    const changes = section('datasets', 'conversation-data');
+    assert.match(changes, en ? /Save once/ : /只点一次「保存」/u);
+    assert.match(changes, en ? /approval/ : /发起人确认/u);
+    assert.match(section('datasets', 'share-data'), en ? /Data permissions/ : /数据权限/u);
+    assert.match(section('local-apps', 'publish-local'), en ? /do not offer/ : /停用/u);
+    assert.match(section('remote-control', 'remote-data'), en ? /disable remote/ : /停用/u);
+    const card = section('runtime-visualization', 'conversation-cards');
+    for (const key of ['TeamDataset', 'lingxi.data.form', 'canInsert', 'expectedRevision']) assert.ok(card.includes(key), key);
+    const start = page('overview').sections.find(s => s.id === 'start-here')!;
+    assert.ok(start.links?.some(link => link.href === '/docs/datasets'));
   }
 });

@@ -18,10 +18,11 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.isolateSimulatorServices()
         app.launch()
         dismissSystemOpenConfirmation()
         let composer = app.textViews["composer.input"]
-        XCTAssertTrue(composer.waitForExistence(timeout: 15))
+        XCTAssertTrue(composer.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
         composer.tap()
         if let value = composer.value as? String, !value.isEmpty {
             composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))

@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -81,8 +82,7 @@ async function main() {
       await confirmTrust();
       await wait(`!document.querySelector('[aria-label="Create project"]') && !!document.querySelector('button[title="/Users/tester/Projects/Hanzi Play"]')`);
       await check(`window.projectCreationFixture.projects.length === 2 && JSON.stringify(window.projectCreationFixture.additionalFolders) === JSON.stringify(['/Users/tester/Projects/Shared assets'])`, 'Creation must submit the additional folder under the primary project');
-      console.log(JSON.stringify({ multipleSourceFolders: true }));
-      return;
+      return { multipleSourceFolders: true };
     }
     await window.loadURL(`${url}?mode=chat`);
     await wait(`!!document.querySelector('button[aria-label="Apps"]')`);
@@ -327,8 +327,7 @@ async function main() {
     await run(`document.querySelector('.create-project-submit').click()`);
     await wait(`!!document.querySelector('.trust-folder-dialog')`);
     await screenshot('trust-folder-dark');
-    console.log(JSON.stringify({ toolCodeRequired: true, chatRequiresCode: true, chatActionsBlocked: true, codeSessionRecovery: true, opening: true, stagedSelection: true, cancel: true, retry: true, busy: true, sidebarRefresh: true, refreshFailure: true, settingsEntry: true, appProject: true, canceledLookup: true, sourceRecovery: true, startupRecovery: true, nativePaths: true, focusAndEscape: true, narrow: true }));
-  } catch (error) { console.error(error); process.exitCode = 1; }
-  finally { window.destroy(); app.exit(process.exitCode ?? 0); }
+    return { toolCodeRequired: true, chatRequiresCode: true, chatActionsBlocked: true, codeSessionRecovery: true, opening: true, stagedSelection: true, cancel: true, retry: true, busy: true, sidebarRefresh: true, refreshFailure: true, settingsEntry: true, appProject: true, canceledLookup: true, sourceRecovery: true, startupRecovery: true, nativePaths: true, focusAndEscape: true, narrow: true };
+  } finally { window.destroy(); }
 }
-void main().catch(error => { console.error(error); app.exit(1); });
+void runSettingsFixture(app, main);

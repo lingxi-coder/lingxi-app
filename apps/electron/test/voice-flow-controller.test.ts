@@ -11,7 +11,6 @@ import {
 } from '../src/renderer/audio/flow/controller';
 import { audioConfigurationDefaults, type AudioConfigurationV4 } from '../src/shared/generatedAudioConfiguration';
 import type { AudioOperationDto, AudioOperationResultDto } from '@lingxi/bridge-client';
-import { canvasColorWithAlpha } from '../src/renderer/components/voice/VoiceOrbCanvas';
 import { shouldAutoplayTrackedReply } from '../src/renderer/audio/autoplay';
 
 function flush(): Promise<void> { return new Promise((resolve) => setImmediate(resolve)); }
@@ -20,12 +19,6 @@ test('ordinary autoplay rejects hidden or stale-session completions', () => {
   assert.equal(shouldAutoplayTrackedReply('session-1', 'session-1', false), true);
   assert.equal(shouldAutoplayTrackedReply('session-2', 'session-1', false), false);
   assert.equal(shouldAutoplayTrackedReply('session-1', 'session-1', true), false);
-});
-
-test('the flow orb adds alpha without corrupting modern theme colors', () => {
-  assert.equal(canvasColorWithAlpha('oklch(72% 0.18 268)', 0.27), 'oklch(72% 0.18 268 / 0.27)');
-  assert.equal(canvasColorWithAlpha('oklch(72% 0.18 268 / 0.8)', 0.2), 'oklch(72% 0.18 268 / 0.2)');
-  assert.equal(canvasColorWithAlpha('#336699', 0.5), '#33669980');
 });
 
 class FakeTimers {
@@ -176,9 +169,11 @@ test('a model failure pauses both local and provider speech without speaking or 
     audio.queue({ type: 'transcript', text: 'question' }, { type: 'transcript', text: 'retry' });
     const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1, config), onStateChange() {} });
     await controller.start();
+    assert.equal(controller.isActive(), true);
     bridge.emit(bridge.sent[0]!.token, { type: 'completion', terminal: 'quota_exhausted', text: '500 You have no credits remaining.' });
     timers.advance(5000);
     assert.equal(controller.getState().phase, 'paused');
+    assert.equal(controller.isActive(), false);
     assert.match(controller.getState().detail, /credits/i);
     assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen']);
     await controller.retry();
@@ -578,6 +573,34 @@ test('cleanup uncertainty is retryable without asking for audio configuration', 
   controller.dispose();
 });
 
+test('a silent interruption keeps the original Agent turn and waits for its reply', async () => {
+  for (const silence of [
+    { type: 'transcript', text: '' },
+    { type: 'failed', error: { kind: 'no_speech', message: 'silence' } },
+    { type: 'failed_without_resource', error: { kind: 'no_speech', message: 'silence' } },
+  ] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: '原问题' }, silence, { type: 'playback_completed', duration_ms: 200 });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'started', text: '', turnId: 91 });
+    await controller.orb();
+    timers.advance(2000);
+    await flush();
+    assert.deepEqual(bridge.cancelCalls, []);
+    assert.deepEqual(bridge.sent.map(entry => entry.text), ['原问题']);
+    assert.equal(controller.getState().phase, 'thinking');
+    assert.equal(audio.operations.length, 2);
+    bridge.emit(token, { type: 'completion', text: '原回答。', terminal: 'turn_ended' });
+    await flush();
+    const spoken = audio.operations[2]?.operation;
+    assert.equal(spoken?.type, 'speak');
+    assert.equal(spoken?.type === 'speak' && spoken.text, '原回答。');
+    controller.dispose();
+  }
+});
+
 test('an API error during interruption pauses an empty replacement but allows a new question', async () => {
   for (const replacement of [null, '', 'new question']) {
     const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
@@ -591,7 +614,6 @@ test('an API error during interruption pauses an empty replacement but allows a 
     await flush();
     bridge.emit(token, { type: 'completion', terminal: 'quota_exhausted', text: '' });
     assert.equal(controller.getState().phase, 'interrupting');
-    assert.match(voiceFlowDetail(controller.getState()), /credits/i);
     listen.resolve(replacement === null
       ? { type: 'failed', error: { kind: 'no_speech', message: 'silence' } }
       : { type: 'transcript', text: replacement });

@@ -65,6 +65,7 @@ async function runFixture(fixtureEnv = {}) {
   const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-teams-sidebar-vite-'));
   const userData = mkdtempSync(join(tmpdir(), 'lingxi-teams-sidebar-electron-'));
   const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
+    define: { __LINGXI_INTERNAL_BUILD__: 'true' },
     server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [resolve(root, '../..')] } }, plugins: [react()],
     optimizeDeps: { entries: ['teams-sidebar-fixture.html'] },
     resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] } });

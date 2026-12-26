@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events';
 import { test, type TestContext } from 'node:test';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { SessionRuntime } from '../src/main/bridge.js';
-import { ipcMain, CH_COMMAND, CH_APPROVE, CH_CANCEL } from '../src/main/bridgeIpc.js';
+import { ipcMain, CH_COMMAND, CH_APPROVE, CH_CANCEL, CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION } from '../src/main/bridgeIpc.js';
+import { SessionInterruptedError, unwrapSessionReply } from '../src/shared/sessionIpc.js';
 import { RemoteCommands } from '../src/main/remoteControl/remoteCommands.js';
 import { newClock, permissionRequest, questionRequest } from './remote-session-helpers.js';
 
@@ -32,10 +33,32 @@ async function fixture(t: TestContext, maxCachedRuntimes?: number) {
   runtime.approvePermission = (...args) => { interactions.push(['approve', ...args]); };
   runtime.cancelTurn = turn => { interactions.push(['cancel', turn]); };
   return { manager, runtime, ref, event, sent, interactions,
-    command: () => handlers.get(CH_COMMAND)!(event, ref.sessionId, { type: 'list_models' }),
+    invoke: (channel: string, id = ref.sessionId) => handlers.get(channel)!(event, id, { type: 'list_models' }),
+    command: () => handlers.get(CH_COMMAND)!(event, ref.sessionId, { type: 'list_models' }).then(unwrapSessionReply),
     approve: () => handlers.get(CH_APPROVE)!(event, ref.sessionId, 42, { behavior: 'allow' }),
     cancel: () => handlers.get(CH_CANCEL)!(event, ref.sessionId, 7) };
 }
+
+test('IPC reports lifecycle cancellation to the caller without failing Electron handlers', async t => {
+  const h = await fixture(t);
+  h.runtime.dispatchModUiControl = h.runtime.dispatchModUiOperation = async () => {
+    throw new SessionInterruptedError('Mod UI request interrupted.');
+  };
+  for (const channel of [CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION]) {
+    const reply = structuredClone(await h.invoke(channel));
+    assert.throws(() => unwrapSessionReply(reply), /Mod UI request interrupted/);
+  }
+  h.runtime.dispatchModUiControl = async () => { throw new Error('Mod UI request interrupted.'); };
+  await assert.rejects(h.invoke(CH_MOD_UI_CONTROL), /Mod UI request interrupted/);
+  await assert.rejects(h.invoke(CH_COMMAND, 'invalid'), /invalid session id/);
+  (h.manager as any).runtimes.delete(h.ref.sessionId);
+  for (const channel of [CH_COMMAND, CH_MOD_UI_CONTROL, CH_MOD_UI_OPERATION]) {
+    const reply = structuredClone(await h.invoke(channel));
+    assert.throws(() => unwrapSessionReply(reply), /session runtime is not open/);
+  }
+  assert.deepEqual(h.sent, []);
+  await h.runtime.dispose();
+});
 
 test('normal IPC commands wait for startup and owned resume while approval and cancel remain available', async t => {
   const h = await fixture(t), start = deferred(), resume = deferred();

@@ -5,6 +5,7 @@ The pinned manifests describe other people's attestations; this check neither
 performs a source audit nor grants publisher-wide trust. It constrains the original three
 curated imports and the December snapshot; legacy peers retain their existing lock data, including any
 publisher or wildcard records, which this guard does not certify or eliminate.
+Exemptions may only name versions that had no review on 2026-12-24.
 Updating the pins or adding an import requires a new review of the sources and
 their provenance.
 """
@@ -32,9 +33,11 @@ SNAPSHOT_HASHES = {
 }
 KNOWN_GIT_FORKS = {
     "askama_derive", "askama_parser", "git2", "libgit2-sys", "libssh2-sys",
-    "icu_collator", "lingxi-hyper", "lingxi-hyper-rustls", "lingxi-hyper-util",
+    "enigo", "icu_collator", "lingxi-hyper", "lingxi-hyper-rustls", "lingxi-hyper-util",
     "lingxi-reqwest", "mbedtls-sys", "platform-pty", "syntect", "xcap",
 }
+UNREVIEWED = Path("supply-chain/reviews/2026-12-24/unreviewed.txt")
+UNREVIEWED_SHA256 = "a916b85c26b065235b6e4a4de1efd55f87208e4392e2b3211d0dcd406063b781"
 RECORD_COUNTS = {"embark-studios.toml": 3, "isrg.toml": 6, "zcash.toml": 4}
 CURATED_IMPORTS = {
     "curated-embark-studios": "embark-studios.toml",
@@ -171,10 +174,26 @@ def safe_criteria(value: object) -> bool:
     return value == "safe-to-deploy" or value == ["safe-to-deploy"]
 
 
+def validate_exemptions(root: Path, exemptions: object) -> None:
+    """Accept the listed versions only, so the list can get shorter but not longer."""
+    data = read_file(root / UNREVIEWED)
+    require(digest(data) == UNREVIEWED_SHA256, "the list of unreviewed versions changed")
+    listed = set(data.decode("utf-8").splitlines())
+    require(isinstance(exemptions, dict), "exemptions must be a table")
+    for crate, rows in exemptions.items():
+        require(isinstance(rows, list), f"{crate}: exemptions must be an array")
+        for row in rows:
+            require(isinstance(row, dict) and set(row) == {"version", "criteria"}, f"{crate}: unexpected exemption field")
+            # The list names forks without a commit, because our pins move often.
+            version = re.sub(r"@git:[0-9a-f]{40}$", "@git", str(row["version"]))
+            require(f"{crate} {version} {row['criteria']}" in listed, f"{crate} {row['version']}: not on the list of unreviewed versions")
+
+
 def validate_config(root: Path, anchors: Anchors) -> dict:
     require(re.fullmatch(r"[0-9a-f]{40}", anchors.commit) is not None, "snapshot commit must be a full Git SHA")
     config = tomllib.loads(read_file(root / "supply-chain/config.toml").decode("utf-8"))
-    require(set(config) <= {"cargo-vet", "imports", "policy", "default-criteria"}, "unsupported config section or exemption")
+    require(set(config) <= {"cargo-vet", "imports", "policy", "default-criteria", "exemptions"}, "unsupported config section")
+    validate_exemptions(root, config.get("exemptions", {}))
     if "default-criteria" in config:
         require(safe_criteria(config["default-criteria"]), "default criterion cannot be lowered")
     imports = config.get("imports")

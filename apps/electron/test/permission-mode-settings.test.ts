@@ -15,7 +15,7 @@ async function directory(t: TestContext) {
 
 test('last permission selection survives restarting and replaces the previous selection', async (t) => {
   const path = await directory(t);
-  for (const mode of ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk'] as const) {
+  for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk'] as const) {
     new SettingsStore(path).setLastPermissionMode(mode);
     const reopened = new SettingsStore(path);
     assert.equal(reopened.getLastPermissionMode(), mode);
@@ -33,13 +33,13 @@ test('old settings retain no permission preference', async (t) => {
 test('invalid persisted and runtime permission modes are rejected', async (t) => {
   const path = await directory(t);
   const settings = new SettingsStore(path);
-  settings.setLastPermissionMode('plan');
-  for (const invalid of ['unknown', 'PLAN', '', ' plan', null, 1, {}, true]) {
+  settings.setLastPermissionMode('auto');
+  for (const invalid of ['unknown', '', 'invalid', null, 1, {}, true]) {
     assert.equal(parseSettings({ version: 1, lastPermissionMode: invalid }).lastPermissionMode, undefined);
     assert.throws(() => settings.setLastPermissionMode(invalid as PermissionModeId), /invalid permission mode/);
-    assert.equal(settings.getLastPermissionMode(), 'plan');
+    assert.equal(settings.getLastPermissionMode(), 'auto');
   }
-  assert.equal(new SettingsStore(path).getLastPermissionMode(), 'plan');
+  assert.equal(new SettingsStore(path).getLastPermissionMode(), 'auto');
 });
 
 test('bypass restores only when the one-time acknowledgement is persisted', async (t) => {
@@ -60,7 +60,7 @@ test('failed persistence rolls back the in-memory preference and retains the sav
   settings.setLastPermissionMode('acceptEdits');
   const previousFile = await readFile(settings.settingsPath, 'utf8');
   await mkdir(`${settings.settingsPath}.tmp`);
-  assert.throws(() => settings.setLastPermissionMode('plan'));
+  assert.throws(() => settings.setLastPermissionMode('auto'));
   assert.equal(settings.getLastPermissionMode(), 'acceptEdits');
   assert.equal(await readFile(settings.settingsPath, 'utf8'), previousFile);
   assert.equal(new SettingsStore(path).getLastPermissionMode(), 'acceptEdits');
@@ -68,7 +68,7 @@ test('failed persistence rolls back the in-memory preference and retains the sav
 
 test('generic settings updates cannot change the permission preference', async (t) => {
   const settings = new SettingsStore(await directory(t));
-  settings.setLastPermissionMode('plan');
+  settings.setLastPermissionMode('auto');
   settings.update({ lastPermissionMode: 'bypassPermissions', theme: 'dark' } as Parameters<SettingsStore['update']>[0]);
-  assert.equal(settings.getLastPermissionMode(), 'plan');
+  assert.equal(settings.getLastPermissionMode(), 'auto');
 });

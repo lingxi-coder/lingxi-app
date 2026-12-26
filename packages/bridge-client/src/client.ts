@@ -701,6 +701,23 @@ export class BridgeClient extends EventEmitter {
     }
   }
 
+  /** Runtime-issued identity only. Neither file paths nor bytes are accepted. */
+  async turnFiles(sessionId: string, snapshot: string, ids: string[], action: 'state' | 'undo' | 'redo'): Promise<{
+    turnAction: 'undo' | 'redo' | 'unavailable' | 'conflict' | 'partial'; paths?: string[];
+  }> {
+    const socket = this.ws;
+    if (!socket || socket.readyState !== WebSocket.OPEN) throw new Error('Turn files require a connected owner');
+    const response = await this.request('desktop_turn_files', { session_id: sessionId, snapshot, ids, action },
+      action === 'state' ? 30_000 : null);
+    if (socket !== this.ws || !response || typeof response !== 'object') throw new Error('Turn file owner changed');
+    const { turnAction, paths } = response as Record<string, unknown>;
+    if (turnAction === 'undo' || turnAction === 'redo' || turnAction === 'unavailable' || turnAction === 'conflict') return { turnAction };
+    if (turnAction === 'partial' && Array.isArray(paths) && paths.length && paths.every(path => typeof path === 'string')) {
+      return { turnAction, paths };
+    }
+    throw new Error('Invalid turn file response');
+  }
+
   async restoreWorkspaceControls(snapshot: string): Promise<void> {
     if (typeof snapshot !== 'string' || snapshot.length === 0 || snapshot.length > 16_384) throw new Error('invalid runtime controls snapshot');
     const result = await this.request('restore_workspace_controls', { snapshot });

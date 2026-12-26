@@ -130,6 +130,7 @@ import type {
 import {
   configuredCredentialProviderIds,
 } from './credential-broker.js';
+import type { TurnFileRequest } from '../shared/git.js';
 import { GitActivityTracker } from './git-activity.js';
 import { scheduledRunIdentity } from './scheduled-run-identity.js';
 import { NativeMediaDevices } from './media/nativeMediaDevices.js';
@@ -1545,6 +1546,10 @@ export class SessionRuntime {
   private currentResumeOwner(): PendingSessionResume | null {
     const pending = this.pendingSessionResume;
     return pending?.generation === this.generation && pending.client === this.client && !this.disposed ? pending : null;
+  }
+
+  turnFiles({ snapshot, ids, action }: TurnFileRequest) {
+    return this.requireClient().turnFiles(this.sessionId, snapshot, ids, action);
   }
 
   private readonly gitActivity = new GitActivityTracker();

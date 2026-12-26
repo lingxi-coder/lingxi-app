@@ -1272,10 +1272,10 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     for (const summary of bridge?.runtimeSummaries ?? []) {
       if (!summary.turnActive && !summary.pendingInteractions && !bridge?.get(summary.sessionId)?.hasActiveAgents) continue;
       // A session whose project directory was deleted or renamed makes
-      // `resolveRoot` throw, and this callback runs at the head of EVERY git
+      // `workspaceRoot` throw, and this callback runs at the head of EVERY git
       // request — an unrelated, healthy repository would stop working.
       try {
-        if (await git?.resolveRoot(summary.projectPath) === root) return true;
+        if (await git?.workspaceRoot(bridge?.get(summary.sessionId)?.engineWorkspacePath || summary.projectPath) === root) return true;
       } catch { /* A stale runtime cannot make a live repository busy. */ }
     }
     return false;

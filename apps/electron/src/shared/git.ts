@@ -75,6 +75,7 @@ export interface GitConflict {
     binary: boolean;
     token: string;
 }
+export type TurnFileRequest = { kind: 'turnFiles'; snapshot: string; action: 'state' | 'undo' | 'redo'; ids: string[] };
 export type GitRequest = {
     kind: 'status' | 'stashList' | 'init';
 } | {
@@ -150,6 +151,8 @@ export type GitRequest = {
     token: string;
 };
 export interface GitResult {
+    turnAction?: 'undo' | 'redo' | 'unavailable' | 'conflict' | 'partial';
+    paths?: string[];
     status?: GitStatus;
     branches?: GitBranch[];
     branchError?: string;
@@ -163,6 +166,6 @@ export interface GitEvent {
     root: string;
 }
 export interface GitApi {
-    request(scope: GitScope, request: GitRequest): Promise<GitResult>;
+    request(scope: GitScope, request: GitRequest | TurnFileRequest): Promise<GitResult>;
     onChanged(callback: (event: GitEvent) => void): () => void;
 }

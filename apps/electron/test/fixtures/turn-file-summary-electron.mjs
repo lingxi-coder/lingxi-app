@@ -4,6 +4,7 @@ import { app, BrowserWindow } from 'electron';
 import { writeFile } from 'node:fs/promises';
 const url = process.argv.find(arg => arg.startsWith('http://'));
 if (!url || !process.env.LINGXI_TEST_USER_DATA) throw new Error('fixture URL and isolated user data required');
+app.disableHardwareAcceleration();
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function main() {
@@ -30,6 +31,17 @@ async function main() {
     await setViewport(1300, 700);
     await waitFor('Boolean(document.querySelector(".turn-file-review"))');
     const result = await run(`({ files: document.querySelectorAll('.turn-file-summary li').length, initiallyClosed: !document.querySelector('#runtime-inspector'), inlineDiffs: document.querySelectorAll('main .turn-file-diffs').length })`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+    if (process.env.LINGXI_TURN_PREVIEW) {
+      await settleFixtureAnimations(win.webContents, '.turn-file-summary');
+      const rect = await run(`document.querySelector('.turn-file-summary').getBoundingClientRect().toJSON()`);
+      const bounds = Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, Math.round(rect[key])]));
+      await writeFile(process.env.LINGXI_TURN_PREVIEW, (await win.webContents.capturePage(bounds)).toPNG());
+    }
+    await run(`document.querySelector('.turn-file-undo').click()`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Redo'`);
+    await run(`document.querySelector('.turn-file-undo').click()`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
     await run(`document.querySelector('.turn-file-review').click()`);
     await waitFor(`document.querySelector('#runtime-inspector-panel')?.textContent.includes('Historical stylesheet change')`);
     await settleFixtureAnimations(win.webContents, '#runtime-inspector');
@@ -59,7 +71,11 @@ async function main() {
     result.darkHeadingMatchesTheme = await run(`getComputedStyle(document.querySelector('.turn-file-diffs h3')).color === getComputedStyle(document.querySelector('.turn-file-summary-heading strong')).color`);
     result.narrowOverflow = await run(`document.documentElement.scrollWidth > innerWidth`);
     await writeFile(join(process.env.LINGXI_TEST_USER_DATA, 'lingxi-turn-files-dark.png'), (await win.webContents.capturePage()).toPNG());
-    process.stdout.write(`${JSON.stringify(result)}\n`);
-  } finally { win.destroy(); app.quit(); }
+    await win.loadURL(`${url}?partial`);
+    await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
+    await run(`document.querySelector('.turn-file-undo').click()`);
+    await waitFor(`document.querySelector('.turn-file-summary [role="alert"]')?.textContent.includes('src/recover.ts') && document.querySelector('.turn-file-undo').disabled`);
+    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+  } finally { win.destroy(); }
 }
-main().catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });

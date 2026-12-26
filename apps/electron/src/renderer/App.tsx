@@ -1176,6 +1176,7 @@ export function App() {
                   onReadingPosition={bridge.sessionLoading ? undefined : inboxReading.onReadingPosition}
                   onMessageLocated={onMessageLocated}
                   activityView={activityView && !pickerPreview}
+                  turnFileScope={bridge.sessionLoading || botChat ? undefined : settledSession}
                   onReviewFiles={bridge.sessionLoading ? undefined : (id, files, path) => bridge.openRuntimeItem({ kind: 'turn-review', id, files, path })}
                   submittedPlans={bridge.sessionLoading ? [] : planCalls}
                   onOpenPlan={bridge.sessionLoading ? undefined : (id) => bridge.openRuntimeItem({ kind: 'plan-document', id })}

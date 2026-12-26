@@ -2580,6 +2580,7 @@ pub async fn assemble_with_account_credentials(
         result
     };
     let runtime = assembly.await?;
+    connection.bind_turn_files(&runtime).await;
     if cold_resume.is_some() {
         tracing::info!(
             duration_ms = assembly_started_at.elapsed().as_millis(),

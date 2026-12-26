@@ -34,7 +34,7 @@ import { CH_SCHEDULED } from '../shared/scheduled.js';
 import type { ScheduledTaskService } from './scheduled.js';
 import type { HostNotifier } from './notifications.js';
 import type { GitService } from './git.js';
-import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest } from '../shared/git.js';
+import { CH_GIT_REQUEST, CH_GIT_EVENT, type GitRequest, type TurnFileRequest } from '../shared/git.js';
 import type { RemoteControlUi } from './remoteControl/rendererIpc.js';
 import { audioConfigurationDefaults, resolveAudioLanguage } from '../shared/generatedAudioConfiguration.js';
 import { defaultBotVoice, resolveBotVoice } from '../shared/botVoice.js';
@@ -1111,6 +1111,24 @@ export class HostController {
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
+      if ((request as TurnFileRequest).kind === 'turnFiles') {
+        const operation = request as TurnFileRequest;
+        const { snapshot, action, ids } = operation;
+        const runtime = this.bridge.get(scope.sessionId);
+        if (!runtime || typeof snapshot !== 'string' || !/^[0-9a-f-]{36}$/.test(snapshot)
+          || !Array.isArray(ids) || !ids.length || !ids.every(id => typeof id === 'string')) return { turnAction: 'unavailable' };
+        if (action === 'state') return runtime.turnFiles(operation);
+        if (action !== 'undo' && action !== 'redo') throw new Error('Invalid turn file action');
+        const workspace = runtime.engineWorkspacePath || scope.projectPath;
+        return this.git.changeTurnFiles({ ...scope, projectPath: workspace }, () => {
+          this.assertSender(event);
+          const active = this.settings.getPublic().activeSession;
+          if (active?.sessionId !== scope.sessionId || active.projectPath !== scope.projectPath ||
+              this.isProjectClosing(scope.projectPath) || this.bridge.get(scope.sessionId) !== runtime ||
+              (runtime.engineWorkspacePath || scope.projectPath) !== workspace || runtime.turnActive || runtime.hasActiveAgents) throw new Error('Session changed or busy');
+          return runtime.turnFiles(operation);
+        });
+      }
       let watches = this.gitWatches.get(event.sender);
       if (!watches) { watches = new Map(); this.gitWatches.set(event.sender, watches); }
       if (!watches.has(scope.projectPath)) {

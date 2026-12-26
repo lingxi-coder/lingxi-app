@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 mod desktop_assistance;
+mod turn_files;
 
 use crate::audio_bridge::{AudioRequestSink, AudioResponder};
 use crate::media_bridge::{
@@ -419,6 +420,7 @@ impl MidTurnClaims {
 /// A [`ClientEventSink`] that forwards each lowered [`ClientEvent`] out as a
 /// [`Frame::Event`] on the connection's outbound channel.
 struct FrameEventSink {
+    turn_files: turn_files::Binding,
     out: SharedFrameSink,
     cron_requests: Arc<crate::cron_host::HostCronRequests>,
     handshaken: Arc<AtomicBool>,
@@ -568,6 +570,7 @@ impl ClientEventSink for FrameEventSink {
                 *turn_id = self.active_turn.turn_id();
             }
         }
+        turn_files::observe(&self.turn_files, &mut event);
         forward_event(&self.out, event).await;
     }
 }
@@ -788,6 +791,7 @@ impl AudioRequestSink for FrameAudioSink {
 /// it builds; then [`BridgeConnection::bind`] attaches the resulting gate +
 /// [`TurnDriver`] and yields the pump.
 pub struct BridgeConnection {
+    turn_files: turn_files::Binding,
     out: SharedFrameSink,
     /// Serialize socket admission with teardown without holding the send lock
     /// across brokers whose cleanup emits an event back through that lock.
@@ -3184,6 +3188,7 @@ impl BridgeConnection {
     pub fn new() -> Self {
         Self {
             out: Arc::new(Mutex::new(None)),
+            turn_files: Default::default(),
             connection_admission: Mutex::new(()),
             metadata_receipts: Arc::new(StdMutex::new(SessionMetadataReceipts::default())),
             metadata_work: Arc::new(MetadataWork::default()),
@@ -3537,6 +3542,7 @@ impl BridgeConnection {
     #[must_use]
     pub fn event_sink(&self) -> Arc<dyn ClientEventSink> {
         Arc::new(FrameEventSink {
+            turn_files: self.turn_files.clone(),
             out: self.out.clone(),
             cron_requests: self.cron_requests.clone(),
             handshaken: self.handshaken.clone(),
@@ -6415,6 +6421,14 @@ impl FramePump for BridgeConnection {
                             });
                         }
                     }
+                    return;
+                }
+                if method == "desktop_turn_files" {
+                    let response = match self.turn_file_request(&params).await {
+                        Ok(result) => Frame::Response(BridgeResponse { id, result: Some(result), error: None }),
+                        Err(message) => Self::error_response(id, message),
+                    };
+                    let _ = out.send(response);
                     return;
                 }
                 if method == "desktop_transcript_checkpoint" {

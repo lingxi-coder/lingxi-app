@@ -264,18 +264,39 @@ export class GitService {
             this.events.emit('change', { root: selected.root }); return result; };
         if (!writing.has(request.kind))
             return run();
-        const previous = this.queues.get(repo.commonDir) || Promise.resolve();
+        return this.serialize(repo.commonDir, run);
+    }
+    private async workspace(scope: GitScope) {
+        const cwd = await realpath(scope.projectPath);
+        const repo = await this.resolve(scope).catch(error => {
+            if (error.code !== 'ENOENT') throw error;
+            return null; // No Git binary. The runtime can still restore a folder.
+        });
+        return { root: repo?.root ?? cwd, queue: repo?.commonDir ?? cwd };
+    }
+    async changeTurnFiles<T>(scope: GitScope, run: () => Promise<T>): Promise<T> {
+        const { root, queue } = await this.workspace(scope);
+        return this.serialize(queue, async () => {
+            if (await this.options.isBusy?.(root)) throw new Error('Workspace is busy');
+            this.assertActive();
+            const result = await run();
+            this.events.emit('change', { root });
+            return result;
+        });
+    }
+    private async serialize<T>(key: string, run: () => Promise<T>) {
+        const previous = this.queues.get(key) || Promise.resolve();
         const next = previous.catch(() => { }).then(run);
-        this.queues.set(repo.commonDir, next);
+        this.queues.set(key, next);
         try {
             return await next;
         }
         finally {
-            if (this.queues.get(repo.commonDir) === next)
-                this.queues.delete(repo.commonDir);
+            if (this.queues.get(key) === next)
+                this.queues.delete(key);
         }
     }
-    async resolveRoot(projectPath: string): Promise<string | null> { return (await this.resolve({ projectPath, sessionId: '' }))?.root ?? null; }
+    async workspaceRoot(projectPath: string): Promise<string> { return (await this.workspace({ projectPath, sessionId: '' })).root; }
     private async branches(cwd: string, branch: string) {
         const occupied = new Map<string, string>();
         let location = '';

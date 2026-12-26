@@ -142,6 +142,8 @@ export interface TurnFileChange {
   readonly path: string;
   readonly additions: number;
   readonly removals: number;
+  readonly toolIds?: string[];
+  readonly snapshot?: string;
   readonly diffs: StructuredDiffDto[];
 }
 

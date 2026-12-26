@@ -98,10 +98,10 @@ fn ultrareview_unsupported_is_stable() {
 }
 
 #[test]
-fn chrome_flag_is_explicitly_unavailable() {
+fn interactive_chrome_setup_is_still_unavailable() {
     Command::cargo_bin("lingxi-cli")
         .unwrap()
-        .args(["--chrome", "hi"])
+        .arg("--chrome")
         .assert()
         .code(64) // exit_codes::NOT_IMPLEMENTED
         .stderr(predicate::str::contains(

@@ -340,6 +340,40 @@ test('Chrome tab calls keep empty and approved tabs inside the owning session gr
   assert.equal((await w.command({ action:'tabs', sessionId })).result.tabs.length,0,'returning a transferred tab does not restore access');
 });
 
+test('a new session tab is visible as soon as creation resolves, even with a delayed blank commit', async () => {
+  const w = worker();
+  const sessionId = 'new-tab';
+  const gate = w.holdSetup('create');
+  const create = w.command({ action:'tabs_create_mcp',sessionId });
+  await gate.held;
+  const tab = w.tabs.get(1);
+  tab.url = '';
+  tab.pendingUrl = 'about:blank';
+  gate.release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await w.command({ action:'tabs',sessionId })).result.tabs.length,0);
+  tab.url = 'about:blank';
+  delete tab.pendingUrl;
+  const { result } = await create;
+  const listed = (await w.command({ action:'tabs',sessionId })).result.tabs;
+  assert.equal(listed.length,1);
+  assert.equal(listed[0].id,result.tabId);
+  assert.equal(listed[0].url,'about:blank');
+});
+
+test('creation never adopts or closes a new tab that has begun navigating elsewhere', async () => {
+  const w = worker();
+  const sessionId = 'changed-tab';
+  const gate = w.holdSetup('create');
+  const pending = w.command({ action:'tabs_create_mcp',sessionId });
+  await gate.held;
+  w.tabs.get(1).pendingUrl = 'https://example.test/';
+  gate.release();
+  assert.match((await pending).error,/no longer empty/);
+  assert.ok(w.tabs.has(1));
+  assert.equal((await w.command({ action:'tabs',sessionId })).result.tabs.length,0);
+});
+
 test('cancelled tab creation cleans only the untouched blank tab', async () => {
   for (const userOpenedPage of [false,true]) {
     const w = worker();

@@ -873,12 +873,12 @@ pub struct Argv {
     #[arg(long = "disable-slash-commands")]
     pub disable_slash_commands: bool,
 
-    /// Enable Claude in Chrome integration
-    #[arg(long = "chrome", conflicts_with = "no_chrome")]
+    /// Turn on Claude in Chrome
+    #[arg(long = "chrome", overrides_with_all = ["chrome", "no_chrome"])]
     pub chrome: bool,
 
-    /// Disable Claude in Chrome integration
-    #[arg(long = "no-chrome", conflicts_with = "chrome")]
+    /// Turn off Claude in Chrome
+    #[arg(long = "no-chrome", overrides_with_all = ["chrome", "no_chrome"])]
     pub no_chrome: bool,
 
     /// Render screen-reader friendly output (flat text, no decorative borders

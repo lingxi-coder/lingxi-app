@@ -68,12 +68,27 @@ async function createTab(state,sessionId,check) {
   check();
   const tab = await chrome.tabs.create({ url:'about:blank',active:false });
   if (!Number.isSafeInteger(tab.id)) throw new Error('The browser did not create a tab');
+  let groupId;
   try {
     check();
-    const groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
+    groupId = await chrome.tabs.group({ tabIds:[tab.id],...(state.groupId !== undefined ? { groupId:state.groupId } : {}) });
     check();
     await chrome.tabGroups.update(groupId,{ title:`LingXi · ${sessionId.slice(0,8)}`,color:'blue' });
     check();
+    // Chrome can return an empty URL until the first about:blank commits.
+    // Publishing the ID early makes a following createIfEmpty miss this tab.
+    for (let attempt = 0; ; attempt++) {
+      const current = await chrome.tabs.get(tab.id);
+      check();
+      if (current.groupId !== groupId) throw new Error('Tab is no longer in the session group');
+      if ((current.url && current.url !== 'about:blank') || (current.pendingUrl && current.pendingUrl !== 'about:blank')) {
+        throw new Error('The new tab is no longer empty');
+      }
+      if (current.url === 'about:blank' && !current.pendingUrl) break;
+      if (attempt >= 100) throw new Error('The browser did not finish opening the empty tab');
+      await new Promise(resolve => setTimeout(resolve,50));
+      check();
+    }
     state.groupId = groupId;
     state.tabs.add(tab.id);
     state.activeTab = tab.id;
@@ -82,7 +97,7 @@ async function createTab(state,sessionId,check) {
   } catch (error) {
     // A late creation can race cancellation. Clean up only an untouched blank.
     const current = await chrome.tabs.get(tab.id).catch(() => undefined);
-    if (current?.url === 'about:blank' && !current.pendingUrl && !current.active && !current.pinned) {
+    if (current?.url === 'about:blank' && current.groupId === (groupId ?? tab.groupId) && !current.pendingUrl && !current.active && !current.pinned) {
       await chrome.tabs.remove(tab.id).catch(() => undefined);
     }
     throw error;

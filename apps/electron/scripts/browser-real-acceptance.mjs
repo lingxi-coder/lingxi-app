@@ -101,7 +101,7 @@ async function run(opts) {
     sourceSha256:Object.fromEntries(sources.map(path => [path,hash(readFileSync(join(sourceRoot,path)))])),
     checks:[],
     signedPackageAcceptance:false,
-    alignmentScope:'Desktop host and extension behavior for the Claude Code 2.1.347 browser adapter',
+    alignmentScope:'Desktop host and extension behavior for the Claude Code 2.1.358 browser adapter',
     limitations:[
       'Downloads requested through LingXi are bounded same-origin downloads; autonomous website blob/data downloads are not controlled browser-wide.',
       'This acceptance uses a real browser extension and native relay, not a signed Desktop package.',
@@ -136,7 +136,11 @@ async function run(opts) {
   try {
     const agent = await service.start(); await service.install(); ownManifest = readFileSync(manifest);
     stage = 'native_handshake';
-    browser = spawn(opts.chrome,[`--user-data-dir=${profile}`,`--disable-extensions-except=${extension}`,`--load-extension=${extension}`,`--force-device-scale-factor=${opts.scale}`,'--site-per-process','--headless','--no-first-run','--no-default-browser-check','--disable-background-networking','--password-store=basic','--use-mock-keychain','about:blank'],{ detached:true,stdio:['ignore','ignore','pipe'],env:privateEnvironment() });
+    // Headless macOS can lack a working display link. Keep background tabs
+    // painting without changing the extension's command deadlines.
+    const renderingFlags = ['--disable-gpu','--disable-gpu-vsync','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding'];
+    receipt.renderingFlags = renderingFlags;
+    browser = spawn(opts.chrome,[`--user-data-dir=${profile}`,`--disable-extensions-except=${extension}`,`--load-extension=${extension}`,`--force-device-scale-factor=${opts.scale}`,'--site-per-process','--headless',...renderingFlags,'--no-first-run','--no-default-browser-check','--disable-background-networking','--password-store=basic','--use-mock-keychain','about:blank'],{ detached:true,stdio:['ignore','ignore','pipe'],env:privateEnvironment() });
     browser.stderr.on('data',chunk => { stderrBytes += chunk.length; stderrHash.update(chunk); });
     const launchFailure = new Promise((_,reject) => browser.once('error',() => reject(new Error('Chrome failed to launch'))));
     await Promise.race([launchFailure,(async()=>{ for (let index=0;index<100&&!service.status().connected;index++) await wait(200); assert.equal(service.status().connected,true,'The real extension did not complete its native handshake'); })()]);
@@ -164,9 +168,9 @@ async function run(opts) {
     const imagePoint = { x:80*receipt.screenshot.imageWidth/viewport.width,y:40*receipt.screenshot.imageHeight/viewport.height };
     const click = await call({ action:'click',x:imagePoint.x*viewport.width/receipt.screenshot.imageWidth+viewport.offsetX,y:imagePoint.y*viewport.height/receipt.screenshot.imageHeight+viewport.offsetY });
     assert.equal(click.status,200,click.data.error);
-    const typed = await call({ action:'type',text:'Aligned 2.1.347' }); assert.equal(typed.status,200,typed.data.error);
+    const typed = await call({ action:'type',text:'Aligned 2.1.358' }); assert.equal(typed.status,200,typed.data.error);
     const actual = await call({ action:'cdp',method:'Runtime.evaluate',params:{ expression:"document.getElementById('entry').value",returnByValue:true } });
-    assert.equal(actual.status,200,actual.data.error); assert.equal(actual.data.result.result.value,'Aligned 2.1.347');
+    assert.equal(actual.status,200,actual.data.error); assert.equal(actual.data.result.result.value,'Aligned 2.1.358');
     receipt.checks.push('actual_click_and_type_with_image_to_css_mapping');
     stage = 'browser_mcp';
     async function approved(input) {

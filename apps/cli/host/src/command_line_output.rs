@@ -313,6 +313,15 @@ pub(super) fn reorder_help_sections(help: &str) -> String {
 
 pub(super) fn commander_help(e: &clap::Error) -> String {
     let mut help = e.to_string();
+    // Commander prints both browser switches inline at the same description
+    // column. Keep the wording in Argv so the two help paths cannot drift.
+    for flag in ["--chrome", "--no-chrome"] {
+        help = help.replacen(
+            &format!("\n      {flag}\n          "),
+            &format!("\n  {flag:<38}"),
+            1,
+        );
+    }
     for (canonical, alias) in [
         ("--allowedTools", "--allowed-tools"),
         ("--disallowedTools", "--disallowed-tools"),

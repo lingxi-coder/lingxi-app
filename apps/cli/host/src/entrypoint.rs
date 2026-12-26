@@ -376,16 +376,22 @@ async fn dispatch_cli(
         return exit_codes::RUNTIME_ERROR;
     }
 
-    // These public flags depend on Anthropic-private services/protocols. Never
-    // accept them as inert success and never route them to LingXi's unrelated
-    // local desktop bridge.
-    if parsed.no_chrome {
-        // This flag is an explicit negative capability, not an accepted no-op.
-        // The setting is inherited by background/session children and is the
-        // single gate future optional browser integrations must consult.
+    // Drop the host capability before dispatch so children cannot rediscover
+    // it. An inherited opt-out takes precedence over a nested --chrome.
+    if parsed.no_chrome
+        || lingxi_core::host::env::is_env_truthy(
+            std::env::var("LINGXI_DISABLE_CHROME").ok().as_deref(),
+        )
+    {
         std::env::set_var("LINGXI_DISABLE_CHROME", "1");
+        std::env::remove_var(branding::DESKTOP_BROWSER_DESCRIPTOR_ENV);
     }
-    if parsed.chrome {
+    // Print mode can use the host-provided browser. With no eligible host
+    // 2.1.358 still runs the turn, with no Chrome tools or instructions.
+    let chosen = mode::decide_mode(&parsed);
+    let headless =
+        parsed.print || parsed.is_stream_json() || matches!(chosen, mode::Mode::Print(_));
+    if parsed.chrome && (parsed.command.is_some() || !headless) {
         eprintln!(
             "lingxi-cli: --chrome requires the unavailable Anthropic Chrome extension protocol."
         );
@@ -723,9 +729,6 @@ async fn dispatch_cli(
 
     // All non-interactive formats and session sources enter the same runner.
     // Rewind is a standalone operation and precedes the stream verbosity gate.
-    let chosen = mode::decide_mode(&parsed);
-    let headless =
-        parsed.print || parsed.is_stream_json() || matches!(chosen, mode::Mode::Print(_));
     if headless {
         if parsed.rewind_files.is_none()
             && parsed.is_stream_json()

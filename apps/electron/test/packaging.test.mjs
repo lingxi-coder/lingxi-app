@@ -29,6 +29,7 @@ import {
   validateZipEntries,
 } from '../scripts/package-support.mjs';
 import { runningAppCommands, waitForPackagedAppExit } from '../scripts/packaged-app-smoke.mjs';
+import { isImBuildInput } from '../scripts/stage-im.mjs';
 import {
   BROKER_ALLOWED_CALLERS,
   brokerIdentifiers,
@@ -492,6 +493,30 @@ test('ZIP validation rejects traversal and entries outside the app', () => {
   ]));
   assert.throws(() => validateZipEntries(['../payload']), /unsafe ZIP entry/);
   assert.throws(() => validateZipEntries(['unrelated.txt']), /outside LingXi Code.app/);
+});
+
+test('Connect staging preserves runtime entries, manifests and license notices', () => {
+  for (const path of ['zod/src/v4/classic/tests/array.test.ts', 'undici/docs/docs/api/Agent.md',
+    '@modelcontextprotocol/sdk/dist/esm/examples/client/basic.js', 'sdk/types.d.cts', 'lib/index.js.map'])
+    assert.ok(isImBuildInput(path), path);
+  for (const path of ['zod/src/v4/index.ts', 'undici/docs/LICENSE', 'undici/lib/api/index.js',
+    '@modelcontextprotocol/sdk/dist/esm/client/stdio.js', '@modelcontextprotocol/sdk/dist/esm/examples/LICENSE',
+    'other/examples/client.js', '@larksuiteoapi/node-sdk/lib/index.js', 'zod/package.json'])
+    assert.equal(isImBuildInput(path), false, path);
+});
+
+test('package scanning isolates files but detects content crossing the read buffer boundary', () => {
+  const root = mkdtempSync(join(tmpdir(), 'connect-scan-'));
+  try {
+    const rules = [{ label: 'fixture', pattern: /left-right/g }];
+    writeFileSync(join(root, 'a'), 'x'.repeat(1024 * 1024 - 5) + 'left-');
+    writeFileSync(join(root, 'b'), 'right');
+    assert.doesNotThrow(() => scanTreeForForbiddenContent(root, rules));
+    writeFileSync(join(root, 'a'), 'right', { flag: 'a' });
+    assert.throws(() => scanTreeForForbiddenContent(root, rules), /fixture found/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('package scanning rejects developer paths and an obvious secret canary', () => {

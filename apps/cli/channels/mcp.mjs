@@ -35,7 +35,10 @@ export async function startMcp(name, allow, receive, token, port = '8787', statu
     join(dir, 'access.json'),
     JSON.stringify({ dmPolicy: 'allowlist', allowFrom: allow, groups: {}, pending: {} }),
   )
-  const env = { [prefix + '_STATE_DIR']: dir, [prefix + '_ACCESS_MODE']: 'static', FAKECHAT_PORT: port }
+  const env = {
+    [prefix + '_STATE_DIR']: dir, [prefix + '_ACCESS_MODE']: 'static', FAKECHAT_PORT: port,
+    LINGXI_IM_TEXT_ONLY: '1',
+  }
   if (name === 'fakechat' && process.env.LINGXI_IM_INSTANCE)
     env.LINGXI_IM_INSTANCE = process.env.LINGXI_IM_INSTANCE
   if (token) env[prefix + '_BOT_TOKEN'] = token
@@ -48,7 +51,7 @@ export async function startMcp(name, allow, receive, token, port = '8787', statu
   client.setNotificationHandler(
     z.object({
       method: z.literal('notifications/lingxi/im_status'),
-      params: z.object({ state: z.enum(['connected', 'retrying']) }),
+      params: z.object({ state: z.enum(['connected', 'retrying', 'running']) }),
     }),
     ({ params }) => status(params.state),
   )

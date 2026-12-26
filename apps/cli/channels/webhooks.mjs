@@ -10,7 +10,18 @@ function equal(a, b) {
   )
 }
 
-export function webhook(name, get, receive, send = post) {
+const full = Symbol('busy')
+function retryLater() { throw full }
+function rejected(error) {
+  return error === full
+    ? new Response(null, { status: 503, headers: { 'Retry-After': '5' } })
+    : new Response(null, { status: 400 })
+}
+
+export function webhook(name, get, enqueue, send = post) {
+  // Admit synchronously, without waiting for a model turn. Already accepted
+  // IDs in a partially admitted batch are deduplicated on redelivery.
+  const receive = event => enqueue(event, retryLater)
   if (name === 'viber') return viber(get('BOT_TOKEN'), receive, send)
   const ig = name === 'instagram'
   const line = name === 'line',
@@ -121,8 +132,8 @@ export function webhook(name, get, receive, send = post) {
           }
       }
       return new Response('OK')
-    } catch {
-      return new Response(null, { status: 400 })
+    } catch (error) {
+      return rejected(error)
     }
   }
 }
@@ -162,8 +173,8 @@ function viber(token, receive, send) {
         })
       }
       return new Response('OK')
-    } catch {
-      return new Response(null, { status: 400 })
+    } catch (error) {
+      return rejected(error)
     }
   }
 }

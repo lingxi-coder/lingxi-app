@@ -27,6 +27,34 @@ function configFixture(t: TestContext) {
   return { dir, list, service };
 }
 
+test('incremental Connect polls coalesce and notice external edits, deletion and concurrent writes', async t => {
+  const { dir, list, service } = configFixture(t);
+  const file = join(dir, 'telegram.json');
+  const revision = randomUUID();
+  const write = (ALLOW: string) => writeFileSync(file, JSON.stringify({ revision, values: { ALLOW, BOT_TOKEN: 'private' } }));
+  write('12');
+  const first = await list();
+  const scope = first[0]!.scope;
+  const known = Object.fromEntries(first.map(row => [row.id, row.version!]));
+  const poll = () => service.execute({ action: 'list', scope, known });
+  assert.deepEqual(await Promise.all([poll(), poll()]), [[], []]);
+  write('234');
+  const delta = await poll();
+  assert.deepEqual(delta.map(r => r.id), ['telegram']);
+  assert.deepEqual(delta[0]!.values, { ALLOW: '234' });
+  assert.deepEqual(delta[0]!.saved, ['BOT_TOKEN']);
+  assert.equal(JSON.stringify(delta).includes('private'), false);
+  known.telegram = delta[0]!.version!;
+  rmSync(file);
+  const [removed] = await poll();
+  assert.equal(removed?.revision, '');
+  known.telegram = removed!.version!;
+  const pending = poll();
+  await service.execute({ action: 'save', id: 'fakechat', scope, revision: '', values: { PORT: '8787' } });
+  assert.deepEqual((await pending).map(r => r.values.PORT), ['8787']);
+  assert.equal((await service.execute({ action: 'list', scope: 'other', known })).length, channels.length);
+});
+
 test('an unreadable or damaged file cannot poison other channels or be silently overwritten', async t => {
   const { dir, list, service } = configFixture(t);
   const path = join(dir, 'telegram.json');

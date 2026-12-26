@@ -13,6 +13,8 @@ Anthropic's [claude-plugins-official, revision 03ee161](https://github.com/anthr
 
 Tencent [openclaw-weixin](https://github.com/Tencent/openclaw-weixin/tree/ffc7ae1686e84da944579af37f4fbef522183688), Copyright (C) 2026 Tencent. [MIT terms](vendor/WEIXIN-LICENSE). polling.mjs copies randomWechatUin and adapts the authenticated request headers and outbound message builder from src/api/api.ts and src/messaging/send.ts. LingXi supplies its own version, transport, cursor store and allowlist. No OpenClaw runtime, QR login or credential store was imported.
 
+The LingXi text bridge also uses indexed static sender checks, skips unused attachment metadata, and bounds Fakechat browser history. The iMessage adaptation includes paged SQLite queries in vendor/imessage/queries.ts and ordered asynchronous AppleScript sends.
+
 ## SDK dependencies and independent adapters
 
 These are dependencies, not vendored implementations. When distributing node_modules retain dependency copyright and license files, including transitive packages. The lockfile pins resolved versions. Upstream service terms and account approvals apply separately.

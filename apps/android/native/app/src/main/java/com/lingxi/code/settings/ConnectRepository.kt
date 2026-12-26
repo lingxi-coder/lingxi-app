@@ -32,6 +32,7 @@ internal fun connectSecret(field: String) =
 internal val numericSenderChannels = setOf("telegram", "discord", "zulip")
 private val serverOrigin = Regex("https://(?:[A-Za-z0-9.-]+|\\[[A-Fa-f0-9:.]+])(?::[1-9][0-9]{0,4})?/?")
 private val numericLabel = Regex("(?:[0-9]+|0[xX][0-9A-Fa-f]*)")
+private val graphVersion = Regex("v[0-9]+\\.[0-9]+")
 
 // Some URL parsers expand shortened, octal or hexadecimal IPv4 literals.
 // Require the displayed address to match the four decimal octets used on the wire.
@@ -55,7 +56,7 @@ internal fun connectValueValid(field: String, value: String, channel: String = "
                 (field != "ALLOW" || channel !in numericSenderChannels || id.all { ch -> ch in '0'..'9' })
         }
         "PAGE_ID", "ACCOUNT_ID", "PHONE_ID" -> text.all { it in '0'..'9' }
-        "GRAPH_VERSION" -> text.matches(Regex("v[0-9]+\\.[0-9]+"))
+        "GRAPH_VERSION" -> graphVersion.matches(text)
         "SERVER" -> runCatching {
             val url = URI(text)
             serverOrigin.matches(text) && url.host != null && canonicalHost(url.host) && url.userInfo == null &&
@@ -69,7 +70,8 @@ internal fun connectValueValid(field: String, value: String, channel: String = "
 // value only for the same server, matching the desktop channel editor.
 internal data class ConnectRecord(val fields: Map<String, String>, val saved: Set<String>) {
     fun hasChanges(draft: Map<String, String>): Boolean =
-        (fields.keys + draft.keys).any { fields[it].orEmpty() != draft[it].orEmpty() }
+        fields.any { (key, value) -> value != draft[key].orEmpty() } ||
+            draft.any { (key, value) -> key !in fields && value.isNotEmpty() }
 
     fun canKeep(field: String, draft: Map<String, String>): Boolean =
         field in saved && fields["SERVER"] == draft["SERVER"]?.trim()

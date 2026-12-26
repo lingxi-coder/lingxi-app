@@ -24,7 +24,8 @@ import {
   CallToolRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js'
 import { Database } from 'bun:sqlite'
-import { spawnSync } from 'child_process'
+import { chatAccess, pageSize, pollSQL } from './queries'
+import { execFile, type ChildProcess } from 'child_process'
 import { randomBytes } from 'crypto'
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, statSync, renameSync, realpathSync } from 'fs'
 import { homedir } from 'os'
@@ -112,16 +113,7 @@ type Row = {
 
 const qWatermark = db.query<{ max: number | null }, []>('SELECT MAX(ROWID) AS max FROM message')
 
-const qPoll = db.query<Row, [number]>(`
-  SELECT m.ROWID AS rowid, m.guid, m.text, m.attributedBody, m.date, m.is_from_me,
-         m.cache_has_attachments, m.service, h.id AS handle_id, c.guid AS chat_guid, c.style AS chat_style
-  FROM message m
-  JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-  JOIN chat c ON c.ROWID = cmj.chat_id
-  LEFT JOIN handle h ON h.ROWID = m.handle_id
-  WHERE m.ROWID > ?
-  ORDER BY m.ROWID ASC
-`)
+const qPoll = db.query<Row, [number]>(pollSQL)
 
 const qHistory = db.query<Row, [string, number]>(`
   SELECT m.ROWID AS rowid, m.guid, m.text, m.attributedBody, m.date, m.is_from_me,
@@ -135,12 +127,7 @@ const qHistory = db.query<Row, [string, number]>(`
   LIMIT ?
 `)
 
-const qChatsForHandle = db.query<{ guid: string }, [string]>(`
-  SELECT DISTINCT c.guid FROM chat c
-  JOIN chat_handle_join chj ON chj.chat_id = c.ROWID
-  JOIN handle h ON h.ROWID = chj.handle_id
-  WHERE c.style = 45 AND LOWER(h.id) = ?
-`)
+const chats = chatAccess(db)
 
 // Participants of a chat (other than yourself). For DMs this is one handle;
 // for groups it's everyone in chat_handle_join.
@@ -178,7 +165,6 @@ const SELF = new Set<string>()
     `SELECT DISTINCT account AS addr FROM message WHERE is_from_me = 1 AND account IS NOT NULL AND account != '' LIMIT 50`,
   ).all()) SELF.add(norm(addr))
 }
-process.stderr.write(`imessage channel: self-chat addresses: ${[...SELF].join(', ') || '(none)'}\n`)
 
 // --- access control ----------------------------------------------------------
 
@@ -285,15 +271,11 @@ function saveAccess(a: Access): void {
 
 // chat.db has every text macOS received, gated or not. chat_messages scopes
 // reads to chats you've opened: self-chat, allowlisted DMs, configured groups.
-function allowedChatGuids(): Set<string> {
-  const access = loadAccess()
-  const out = new Set<string>(Object.keys(access.groups))
-  const handles = new Set([...access.allowFrom.map(h => h.toLowerCase()), ...SELF])
-  for (const h of handles) {
-    for (const { guid } of qChatsForHandle.all(h)) out.add(guid)
-  }
-  return out
+function allowedHandles(access: Access) {
+  return new Set([...access.allowFrom.map(h => h.toLowerCase()), ...SELF])
 }
+const staticHandles = BOOT_ACCESS && allowedHandles(BOOT_ACCESS)
+const staticSenders = BOOT_ACCESS && new Set(BOOT_ACCESS.allowFrom)
 
 function pruneExpired(a: Access): boolean {
   const now = Date.now()
@@ -327,7 +309,7 @@ function gate(input: GateInput): GateResult {
   if (access.dmPolicy === 'disabled') return { action: 'drop' }
 
   if (!input.isGroup) {
-    if (access.allowFrom.includes(input.senderId)) return { action: 'deliver' }
+    if (staticSenders?.has(input.senderId) ?? access.allowFrom.includes(input.senderId)) return { action: 'deliver' }
     if (access.dmPolicy === 'allowlist') return { action: 'drop' }
 
     for (const [code, p] of Object.entries(access.pending)) {
@@ -399,8 +381,9 @@ function checkApprovals(): void {
       rmSync(file, { force: true })
       continue
     }
-    const err = sendText(chatGuid, "Paired! Say hi to Claude.")
-    if (err) process.stderr.write(`imessage channel: approval confirm failed: ${err}\n`)
+    void sendText(chatGuid, "Paired! Say hi to Claude.").then(err => {
+      if (err) process.stderr.write('imessage channel: approval confirm failed\n')
+    })
     rmSync(file, { force: true })
   }
 }
@@ -438,12 +421,6 @@ function echoKey(raw: string): string {
     .slice(0, 120)
 }
 
-function trackEcho(chatGuid: string, key: string): void {
-  const now = Date.now()
-  for (const [k, t] of echo) if (now - t > ECHO_WINDOW_MS) echo.delete(k)
-  echo.set(`${chatGuid}\x00${echoKey(key)}`, now)
-}
-
 function consumeEcho(chatGuid: string, key: string): boolean {
   const k = `${chatGuid}\x00${echoKey(key)}`
   const t = echo.get(k)
@@ -452,24 +429,36 @@ function consumeEcho(chatGuid: string, key: string): boolean {
   return true
 }
 
-function sendText(chatGuid: string, text: string): string | null {
-  const res = spawnSync('osascript', ['-', text, chatGuid], {
-    input: SEND_SCRIPT,
-    encoding: 'utf8',
+const scripts = new Set<ChildProcess>()
+function sendScript(chatGuid: string, value: string, script: string, echoValue: string) {
+  return new Promise<string | null>(resolve => {
+    const now = Date.now()
+    for (const [k, t] of echo) if (now - t > ECHO_WINDOW_MS) echo.delete(k)
+    const key = chatGuid + '\x00' + echoKey(echoValue)
+    const child = execFile('osascript', ['-', value, chatGuid], {
+      timeout: 30000, killSignal: 'SIGKILL', maxBuffer: 65536,
+    }, error => {
+      scripts.delete(child)
+      // Polling may have already consumed the echo before osascript exited.
+      if (echo.get(key) === Infinity) {
+        if (error) echo.delete(key)
+        else echo.set(key, Date.now())
+      }
+      resolve(error ? 'osascript failed or timed out' : null)
+    })
+    scripts.add(child)
+    echo.set(key, Infinity)
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(script)
   })
-  if (res.status !== 0) return res.stderr.trim() || `osascript exit ${res.status}`
-  trackEcho(chatGuid, text)
-  return null
 }
 
-function sendAttachment(chatGuid: string, filePath: string): string | null {
-  const res = spawnSync('osascript', ['-', filePath, chatGuid], {
-    input: SEND_FILE_SCRIPT,
-    encoding: 'utf8',
-  })
-  if (res.status !== 0) return res.stderr.trim() || `osascript exit ${res.status}`
-  trackEcho(chatGuid, '\x00att')
-  return null
+function sendText(chatGuid: string, text: string) {
+  return sendScript(chatGuid, text, SEND_SCRIPT, text)
+}
+
+function sendAttachment(chatGuid: string, filePath: string) {
+  return sendScript(chatGuid, filePath, SEND_FILE_SCRIPT, '\x00att')
 }
 
 function chunk(text: string, limit: number, mode: 'length' | 'newline'): string[] {
@@ -591,7 +580,8 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         const text = args.text as string
         const files = (args.files as string[] | undefined) ?? []
 
-        if (!allowedChatGuids().has(chat_id)) {
+        const access = loadAccess()
+        if (typeof chat_id !== 'string' || !chats.allows(chat_id, access.groups, staticHandles ?? allowedHandles(access))) {
           throw new Error(`chat ${chat_id} is not allowlisted — add via /imessage:access`)
         }
 
@@ -603,7 +593,6 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
           }
         }
 
-        const access = loadAccess()
         const limit = Math.max(1, Math.min(access.textChunkLimit ?? MAX_CHUNK_LIMIT, MAX_CHUNK_LIMIT))
         const mode = access.chunkMode ?? 'length'
         const chunks = chunk(text, limit, mode)
@@ -611,12 +600,12 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
         let sent = 0
 
         for (let i = 0; i < chunks.length; i++) {
-          const err = sendText(chat_id, chunks[i])
+          const err = await sendText(chat_id, chunks[i])
           if (err) throw new Error(`chunk ${i + 1}/${chunks.length} failed (${sent} sent ok): ${err}`)
           sent++
         }
         for (const f of files) {
-          const err = sendAttachment(chat_id, f)
+          const err = await sendAttachment(chat_id, f)
           if (err) throw new Error(`attachment ${basename(f)} failed (${sent} sent ok): ${err}`)
           sent++
         }
@@ -625,12 +614,13 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
       }
       case 'chat_messages': {
         const guid = args.chat_guid as string | undefined
-        const limit = Math.min((args.limit as number) ?? 100, 500)
-        const allowed = allowedChatGuids()
-        const targets = guid == null ? [...allowed] : [guid]
-        if (guid != null && !allowed.has(guid)) {
+        const limit = Number.isSafeInteger(args.limit) ? Math.max(1, Math.min(args.limit as number, 500)) : 100
+        const access = loadAccess()
+        const handles = staticHandles ?? allowedHandles(access)
+        if (guid != null && (typeof guid !== 'string' || !chats.allows(guid, access.groups, handles))) {
           throw new Error(`chat ${guid} is not allowlisted — add via /imessage:access`)
         }
+        const targets = guid == null ? chats.all(access.groups, handles) : [guid]
         if (targets.length === 0) {
           return { content: [{ type: 'text', text: '(no allowlisted chats — configure via /imessage:access)' }] }
         }
@@ -669,6 +659,7 @@ let shuttingDown = false
 function shutdown(): void {
   if (shuttingDown) return
   shuttingDown = true
+  for (const child of scripts) child.kill('SIGKILL')
   process.stderr.write('imessage channel: shutting down\n')
   try { db.close() } catch {}
   process.exit(0)
@@ -684,21 +675,37 @@ process.on('SIGINT', shutdown)
 let watermark = qWatermark.get()?.max ?? 0
 process.stderr.write(`imessage channel: watching chat.db (watermark=${watermark})\n`)
 
+let retryDelay = 0
 function poll(): void {
   let rows: Row[]
   try {
     rows = qPoll.all(watermark)
-  } catch (err) {
-    process.stderr.write(`imessage channel: poll query failed: ${err}\n`)
+  } catch {
+    if (!retryDelay) {
+      process.stderr.write('imessage channel: poll query failed, retrying\n')
+      void mcp.notification({ method: 'notifications/lingxi/im_status', params: { state: 'retrying' } })
+    }
+    retryDelay = Math.min(30000, 2 * retryDelay || 1000)
+    setTimeout(poll, retryDelay).unref()
     return
+  }
+  if (retryDelay) {
+    retryDelay = 0
+    void mcp.notification({ method: 'notifications/lingxi/im_status', params: { state: 'running' } })
   }
   for (const r of rows) {
     watermark = r.rowid
-    handleInbound(r)
+    try {
+      handleInbound(r)
+    } catch {
+      // A malformed row must not interrupt later messages or the next page.
+      process.stderr.write('imessage channel: invalid message skipped\n')
+    }
   }
+  setTimeout(poll, rows.length >= pageSize ? 0 : 1000).unref()
 }
 
-setInterval(poll, 1000).unref()
+setTimeout(poll, 1000).unref()
 
 function expandTilde(p: string): string {
   return p.startsWith('~/') ? join(homedir(), p.slice(2)) : p
@@ -715,6 +722,14 @@ function handleInbound(r: Row): void {
     return
   }
   const isGroup = r.chat_style === 43
+  if (r.is_from_me || !r.handle_id) return
+  const sender = r.handle_id
+  const isSelfChat = !isGroup && SELF.has(sender.toLowerCase())
+  // Static mode has no pairing or mutable policy. Skip body decoding for
+  // ineligible traffic, preserving the normal gate and self-chat echo filter.
+  if (BOOT_ACCESS && !isSelfChat && (isGroup
+    ? !Object.hasOwn(BOOT_ACCESS.groups, r.chat_guid)
+    : !staticSenders?.has(sender))) return
 
   const text = messageText(r)
   const hasAttachments = r.cache_has_attachments === 1
@@ -722,17 +737,11 @@ function handleInbound(r: Row): void {
   // as whitespace-only rows.
   if (!text.trim() && !hasAttachments) return
 
-  // Never deliver our own sends. In self-chat the is_from_me=1 rows are empty
-  // sent-receipts anyway — the content lands on the is_from_me=0 copy below.
-  if (r.is_from_me) return
-  if (!r.handle_id) return
-  const sender = r.handle_id
-
   // Self-chat: in a DM to yourself, both your typed input and our osascript
   // echoes arrive as is_from_me=0 with handle_id = your own address. Filter
   // echoes by recently-sent text; bypass the gate for what's left.
-  const isSelfChat = !isGroup && SELF.has(sender.toLowerCase())
   if (isSelfChat && consumeEcho(r.chat_guid, text || '\x00att')) return
+  if (!text.trim()) return
 
   // Self-chat bypasses access control — you're the owner.
   if (!isSelfChat) {
@@ -747,11 +756,12 @@ function handleInbound(r: Row): void {
 
     if (result.action === 'pair') {
       const lead = result.isResend ? 'Still pending' : 'Pairing required'
-      const err = sendText(
+      void sendText(
         r.chat_guid,
         `${lead} — run in Claude Code:\n\n/imessage:access pair ${result.code}`,
-      )
-      if (err) process.stderr.write(`imessage channel: pairing code send failed: ${err}\n`)
+      ).then(err => {
+        if (err) process.stderr.write('imessage channel: pairing code send failed\n')
+      })
       return
     }
   }
@@ -759,7 +769,7 @@ function handleInbound(r: Row): void {
   // attachment.filename is an absolute path (sometimes tilde-prefixed) —
   // already on disk, no download. Collect every image, in attachment ROWID order.
   const imagePaths: string[] = []
-  if (hasAttachments) {
+  if (hasAttachments && !process.env.LINGXI_IM_TEXT_ONLY) {
     for (const att of qAttachments.all(r.rowid)) {
       if (!att.filename) continue
       if (att.mime_type && !att.mime_type.startsWith('image/')) continue
@@ -775,7 +785,6 @@ function handleInbound(r: Row): void {
   imagePaths.forEach((p, i) => {
     imageMeta[i === 0 ? 'image_path' : `image_path_${i + 1}`] = p
   })
-  if (!text.trim()) return
   const content = text
 
   void mcp.notification({

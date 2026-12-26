@@ -156,7 +156,19 @@ runSettingsFixture(app, async () => {
     await wait('Array.from(document.querySelectorAll("button")).some(b=>!b.disabled && /暂停|Pause/.test(b.textContent))');
     await send(3);
     await wait('answers[1]?.replyTo === "3"', chatJS);
+    await wait('/2 replies/.test(document.querySelector(".im-session p")?.textContent)');
     const replyIds = await chatJS('answers.map(answer => answer.replyTo)');
+    const bounded = await chatJS(`(() => {
+      const url = URL.createObjectURL(new Blob(['local']))
+      let released = false
+      const revoke = URL.revokeObjectURL
+      URL.revokeObjectURL = value => { if (value === url) released = true; revoke(value) }
+      add({id:'upload', from:'user', text:'caption', file:{url, name:'demo'}})
+      for (let i = 0; i < 512; i++) add({ id:'fixture' + i, from:'assistant', text:'reply' })
+      URL.revokeObjectURL = revoke
+      return textOnly && released && !msgs.has('upload') && msgs.size === 512 && log.children.length === 512
+    })()`);
+    if (!bounded) throw Error('Fakechat preview retention');
     await chatJS('input.value="x".repeat(16001); form.requestSubmit()');
     await wait('input.value.length===16001 && statusText.textContent.includes("16,000")', chatJS);
     await chatJS('ws.close()');

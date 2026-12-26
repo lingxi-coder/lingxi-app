@@ -639,6 +639,7 @@ export function forbiddenContentRules(root = packageRoot) {
 }
 
 export function scanTreeForForbiddenContent(root, rules = forbiddenContentRules()) {
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
   for (const path of walkTree(root)) {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) {
@@ -650,7 +651,6 @@ export function scanTreeForForbiddenContent(root, rules = forbiddenContentRules(
     }
     if (!stat.isFile()) continue;
     const fd = openSync(path, 'r');
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
     let carry = '';
     try {
       for (;;) {

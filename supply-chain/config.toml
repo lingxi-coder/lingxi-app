@@ -278,7 +278,7 @@ version = "0.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.enigo]]
-version = "0.3.0-harness.1@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "0.3.0-harness.1@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.error-code]]
@@ -358,7 +358,7 @@ version = "0.22.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.git2]]
-version = "0.21.0@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "0.21.0@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.glib]]
@@ -442,7 +442,7 @@ version = "0.27.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_collator]]
-version = "2.3.1@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "2.3.1@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.icu_locale]]
@@ -506,7 +506,7 @@ version = "2.0.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.libgit2-sys]]
-version = "0.18.5+1.9.4@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "0.18.5+1.9.4@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libredox]]
@@ -514,7 +514,7 @@ version = "0.1.16"
 criteria = "safe-to-deploy"
 
 [[exemptions.libssh2-sys]]
-version = "0.3.1@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "0.3.1@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libyaml-rs]]
@@ -526,19 +526,19 @@ version = "1.1.33"
 criteria = "safe-to-deploy"
 
 [[exemptions.lingxi-hyper]]
-version = "1.9.0@git:0fc6016f4a65fb8c9cbbbe9ec4e5ce4970aa6626"
+version = "1.9.0@git:1f61bec550ffaca5960c353bc29243384d1433f9"
 criteria = "safe-to-deploy"
 
 [[exemptions.lingxi-hyper-rustls]]
-version = "0.27.5@git:0fc6016f4a65fb8c9cbbbe9ec4e5ce4970aa6626"
+version = "0.27.5@git:1f61bec550ffaca5960c353bc29243384d1433f9"
 criteria = "safe-to-deploy"
 
 [[exemptions.lingxi-hyper-util]]
-version = "0.1.21@git:0fc6016f4a65fb8c9cbbbe9ec4e5ce4970aa6626"
+version = "0.1.21@git:1f61bec550ffaca5960c353bc29243384d1433f9"
 criteria = "safe-to-deploy"
 
 [[exemptions.lingxi-reqwest]]
-version = "0.12.29@git:0fc6016f4a65fb8c9cbbbe9ec4e5ce4970aa6626"
+version = "0.12.29@git:1f61bec550ffaca5960c353bc29243384d1433f9"
 criteria = "safe-to-deploy"
 
 [[exemptions.litrs]]
@@ -570,7 +570,7 @@ version = "0.3.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.mbedtls-sys]]
-version = "3.6.7@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "3.6.7@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.md-5]]
@@ -998,7 +998,7 @@ version = "0.28.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.syntect]]
-version = "5.3.0-harness.1@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "5.3.0-harness.1@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.system-deps]]
@@ -1154,7 +1154,7 @@ version = "0.18.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.xcap]]
-version = "0.9.8@git:6b96d576aaf79d6a3dfb2a3aa566672ef5785669"
+version = "0.9.8@git:85c14ace58c90307a1fefc67299c8a6612c56aa1"
 criteria = "safe-to-deploy"
 
 [[exemptions.xml5ever]]

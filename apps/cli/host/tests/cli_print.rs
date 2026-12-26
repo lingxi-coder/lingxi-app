@@ -154,15 +154,31 @@ fn headless_chrome_follows_host_availability_and_explicit_opt_out() {
             .unwrap();
         let requests = stub.finish();
         assert!(output.status.success(), "{flags:?}: {output:?}");
-        native_fallback::assert_loopback_request(&requests, PROMPT);
-        let request = std::str::from_utf8(&requests[0]).unwrap();
+        let body = native_fallback::assert_loopback_request(&requests, PROMPT);
+        let names = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(
-            request.contains(r#""name":"mcp__claude-in-chrome__navigate""#),
-            expected,
+            names
+                .iter()
+                .filter(|name| name.starts_with("mcp__claude-in-chrome__"))
+                .count(),
+            if expected { 15 } else { 0 },
             "{flags:?}, host={host}, inherited_off={inherited_off}"
         );
-        assert_eq!(request.contains("## claude-in-chrome\\n"), expected);
-        assert!(!request.contains(r#""name":"browser""#));
+        assert!(!names.contains(&"browser"));
+        let instructions = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|message| message["content"].as_array().into_iter().flatten())
+            .filter_map(|block| block["text"].as_str())
+            .filter(|text| text.contains("## claude-in-chrome\n"))
+            .count();
+        assert_eq!(instructions, usize::from(expected));
     }
 }
 

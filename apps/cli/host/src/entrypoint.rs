@@ -389,9 +389,13 @@ async fn dispatch_cli(
     // Print mode can use the host-provided browser. With no eligible host
     // 2.1.358 still runs the turn, with no Chrome tools or instructions.
     let chosen = mode::decide_mode(&parsed);
-    let headless =
-        parsed.print || parsed.is_stream_json() || matches!(chosen, mode::Mode::Print(_));
-    if parsed.chrome && (parsed.command.is_some() || !headless) {
+    // Background PTYs and teammate workers dispatch before the print runner,
+    // even when a positional prompt would otherwise select print mode.
+    let headless = parsed.command.is_none()
+        && !parsed.background
+        && parsed.teammate_launch_file.is_none()
+        && (parsed.print || parsed.is_stream_json() || matches!(chosen, mode::Mode::Print(_)));
+    if parsed.chrome && !headless {
         eprintln!(
             "lingxi-cli: --chrome requires the unavailable Anthropic Chrome extension protocol."
         );

@@ -115,7 +115,7 @@ impl Drop for LocalMessagesStub {
     }
 }
 
-pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) {
+pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) -> Value {
     assert_eq!(
         requests.len(),
         1,
@@ -154,6 +154,7 @@ pub(crate) fn assert_loopback_request(requests: &[Vec<u8>], prompt: &str) {
         prompt.starts_with('/'),
         "only an unknown slash prompt carries the fallback reminder: {user_texts:?}"
     );
+    body
 }
 
 fn response_for_request(request: &[u8]) -> (&'static str, &'static [u8]) {

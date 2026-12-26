@@ -24,7 +24,15 @@ test('extension identity distinguishes supported browsers and never assumes Chro
 });
 import { originOf, permitsNavigation, permittedCdpMethod, keyDescription } from '../browser-extension/policy.js';
 
-function event() { const listeners: Function[] = []; return { listeners,addListener:(listener:Function) => listeners.push(listener),emit:(...args:unknown[]) => listeners.forEach(listener => listener(...args)) }; }
+function event() {
+  const listeners: Function[] = [];
+  return {
+    listeners,
+    addListener:(listener:Function) => listeners.push(listener),
+    removeListener:(listener:Function) => { const index = listeners.indexOf(listener); if (index >= 0) listeners.splice(index,1); },
+    emit:(...args:unknown[]) => listeners.forEach(listener => listener(...args)),
+  };
+}
 function worker() {
   const incoming = event(); const disconnected = event(); const debuggerEvents = event();
   const tabs = new Map<number,any>(); const contexts = new Map<number,vm.Context>(); const replies = new Map<string,(message:any)=>void>();
@@ -65,11 +73,21 @@ function worker() {
   const chrome:any = {
     runtime:{ id:'nciganheacfkdbpdfdnjnjdkcabfbkmg',onStartup:event(),onInstalled:event(),connectNative:() => ({ onMessage:incoming,onDisconnect:disconnected,disconnect:()=>disconnected.emit(),postMessage:(message:any) => { if (message.id) { replies.get(message.id)?.(message); replies.delete(message.id); } } }) },
     alarms:{ create:()=>undefined,onAlarm:event() },action:{ onClicked:event() },
-    tabs:{ onRemoved:event(),onUpdated:event(),create:async({url}:any) => { const tab = { id:++tabIndex,url,status:'complete',loaderId:'initial',entries:[],currentIndex:-1 }; tabs.set(tab.id,tab); await pauseSetup('create'); return tab; },
-      get:async(id:number) => { if (!tabs.has(id)) throw new Error('Missing tab'); return { ...tabs.get(id) }; },
+    tabs:{ onRemoved:event(),onUpdated:event(),onActivated:event(),create:async({url}:any) => {
+        const tab = { id:++tabIndex,url,groupId:-1,windowId:1,status:'complete',loaderId:'initial',entries:[],currentIndex:-1 };
+        tabs.set(tab.id,{ ...tab });
+        await pauseSetup('create');
+        return tab;
+      },
+      get:async(id:number) => {
+        if (!tabs.has(id)) throw new Error('Missing tab');
+        const snapshot = { ...tabs.get(id) };
+        await pauseSetup('get');
+        return snapshot;
+      },
       group:async({ tabIds,groupId }:any) => { const id = groupId ?? tabIds[0]; for (const tabId of tabIds) tabs.get(tabId).groupId = id; return id; },
       remove:async(id:number) => { tabs.delete(id);chrome.tabs.onRemoved.emit(id); } },
-    tabGroups:{ update:async()=>undefined },
+    tabGroups:{ TAB_GROUP_ID_NONE:-1,update:async()=>undefined },
     downloads:{ download:async(input:any) => { effects.push(input); return 71; } },
     debugger:{ onEvent:debuggerEvents,onDetach:event(),attach:async(target:any)=>{ attachCalls.push(target.tabId); await pauseSetup('attach'); debuggerAttached.add(target.tabId); },detach:async(target:any)=>{ await pauseSetup('detach'); debuggerAttached.delete(target.tabId); },
       sendCommand:async(target:any,method:string,params:any = {}) => {
@@ -129,6 +147,7 @@ function worker() {
     setupGate = { method,arrived,wait }; return { held,release };
   };
   return { command,policy,tabs,fields,holdSetup,debuggerAttached,attachCalls,
+    activated:chrome.tabs.onActivated,
     updated:(tabId:number) => chrome.tabs.onUpdated.emit(tabId,{},tabs.get(tabId)),
     timeoutDownloads:()=>{ evaluationTimeout = true; },abortedDownloads:()=>abortedDownloads,viewport:(value:typeof cssViewport)=>{ cssViewport = value; },nativeEvent:(source:any,method:string,params:any)=>debuggerEvents.emit(source,method,params),controls:(value:any)=>incoming.emit(value),reconnect:()=>chrome.action.onClicked.emit(),effects,commands,hold:(tabId:number)=>{ holdTab = tabId; return heldPromise; },release:()=>release?.() };
 }
@@ -372,6 +391,55 @@ test('creation never adopts or closes a new tab that has begun navigating elsewh
   assert.match((await pending).error,/no longer empty/);
   assert.ok(w.tabs.has(1));
   assert.equal((await w.command({ action:'tabs',sessionId })).result.tabs.length,0);
+});
+
+test('creation leaves a tab moved, activated or pinned before grouping alone', async () => {
+  for (const change of [{ groupId:99 },{ windowId:2 },{ active:true },{ pinned:true }]) {
+    const w = worker();
+    const sessionId = 'moved';
+    const gate = w.holdSetup('create');
+    const pending = w.command({ action:'tabs_create_mcp',sessionId });
+    await gate.held;
+    Object.assign(w.tabs.get(1),change);
+    gate.release();
+    assert.match((await pending).error,/no longer/);
+    assert.equal(w.tabs.get(1).groupId,change.groupId ?? -1);
+    assert.equal((await w.command({ action:'tabs',sessionId })).result.tabs.length,0);
+    assert.equal(w.activated.listeners.length,0);
+  }
+});
+
+test('a pending blank is cleaned on cancellation but never after a user takeover', async () => {
+  for (const action of ['cancel','activate','pin','move','cancel-then-navigate']) {
+    const w = worker();
+    const sessionId = 'delayed';
+    const gate = w.holdSetup('create');
+    const pending = w.command({ action:'tabs_create_mcp',sessionId });
+    await gate.held;
+    const tab = w.tabs.get(1);
+    tab.url = '';
+    tab.pendingUrl = 'about:blank';
+    gate.release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(tab.groupId,1);
+    if (action.startsWith('cancel')) {
+      // The first cleanup read sees an uncommitted tab. Only the next
+      // snapshot can distinguish the blank from a user navigation.
+      const cleanup = w.holdSetup('get');
+      w.controls({ type:'cancel',sessionId });
+      await cleanup.held;
+      cleanup.release();
+    }
+    if (action === 'activate') w.activated.emit({ tabId:1 });
+    if (action === 'pin') tab.pinned = true;
+    if (action === 'move') tab.groupId = 99;
+    tab.url = action === 'cancel-then-navigate' ? 'https://example.test/' : 'about:blank';
+    delete tab.pendingUrl;
+    assert.match((await pending).error,action.startsWith('cancel') ? /cancelled/ : /no longer/);
+    assert.equal(w.tabs.has(1),action !== 'cancel');
+    assert.equal((await w.command({ action:'tabs',sessionId })).result.tabs.length,0);
+    assert.equal(w.activated.listeners.length,0);
+  }
 });
 
 test('cancelled tab creation cleans only the untouched blank tab', async () => {

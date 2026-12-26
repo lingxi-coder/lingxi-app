@@ -5434,7 +5434,9 @@ export class SessionRuntime {
   }
 
   private sendToWindow(webContents: WebContents, channel: string, payload: unknown): void {
-    const value = this.opts.envelopeEvents
+    // Prompt receipts already carry sessionId. Preload forwards them directly
+    // and the renderer matches the pending row by the top-level turnId.
+    const value = this.opts.envelopeEvents && channel !== CH_PROMPT_INCORPORATED
       ? { sessionId: this.sessionId, event: payload }
       : payload;
     webContents.send(channel, value);

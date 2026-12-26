@@ -80,6 +80,30 @@ test('the main composer snapshots priority at submission, and Next consumption r
   assert.deepEqual(h.cancels, []);
 });
 
+test('a Next receipt reaches the desktop window with a top-level turnId during an active turn', async t => {
+  const h = fixture(); t.after(() => h.runtime.dispose());
+  // SessionRuntimeManager enables envelopes. Exercise the real IPC serialization
+  // since preload forwards this channel unchanged to onPromptIncorporated.
+  h.internal.opts.envelopeEvents = true;
+  h.internal.opts.getPendingMessagePriority = () => 'next';
+  const receipts: unknown[] = [];
+  h.runtime.registerWindow({
+    isDestroyed: () => false,
+    send(channel: string, payload: unknown) {
+      if (channel === 'lingxi:promptIncorporated') receipts.push(payload);
+    },
+  } as Parameters<SessionRuntime['registerWindow']>[0], 'http://localhost:5173');
+  h.runtime.sendPrompt('start', [], 20);
+  h.client.emit('event', { type: 'turn_started', turn_id: 20 });
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'follow up', [], 21, undefined);
+  await h.runtime.sendComposerPrompt(Promise.resolve(), 'follow up', [], 22, undefined);
+  assert.deepEqual(receipts, []);
+  h.client.emit('promptIncorporated', 21);
+  assert.deepEqual(receipts, [{ sessionId: h.runtime.sessionId, turnId: 21 }]);
+  assert.equal(h.internal.activeTurnId, 20);
+  assert.deepEqual([...h.internal.unconsumedReplayPrompts.values()].map(p => p.turnId), [22]);
+});
+
 test('targeted cancel during credential hydration drops only the matching prompt', async (t) => {
   let complete!: (value: string | undefined) => void;
   const credentials = new Promise<string | undefined>((resolve) => { complete = resolve; });

@@ -2551,7 +2551,12 @@ struct RootView: View {
                 guard source === current, generation == sourceGeneration else { throw CancellationError() }
                 return try await current.providerAccountCommand(requestJSON: request, credential: credential)
             }, oauthSupported: !(current is RemoteConversationSource),
-               localStoreID: current is EngineConversationSource ? MobileUserStorage.directories().configHome : nil)
+               localStoreID: current is EngineConversationSource ? MobileUserStorage.directories().configHome : nil,
+               limits: { scope, account in
+                   guard source === current, generation == sourceGeneration,
+                         let engine = current as? EngineConversationSource else { throw CancellationError() }
+                   return try await engine.readAccountLimits(scope: scope, account: account)
+               })
             ProviderAccountRepository.shared.setForeground(scenePhase == .active)
             providerRepository.configure(
                 submitCommand: { command in

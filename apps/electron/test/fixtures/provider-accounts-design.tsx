@@ -13,6 +13,10 @@ import type { ProviderAccountCommand, ProviderAccountsApi, ProviderSignInProgres
 await setLanguagePreference('zh-Hans');
 let state = fixtureAccountSnapshot(['openai-chatgpt', 'openai']);
 state.accounts[0].displayName = '日常使用'; state.accounts[1].displayName = '备用 API';
+state.scopedHealth = [
+  { accountId: state.accounts[1].accountId, identityGeneration: 1, scopeKind: 'model', scopeId: 'fixture-live', reason: 'rate_limited', unavailableUntilMs: Date.now() + 3600000 },
+  { accountId: state.accounts[1].accountId, identityGeneration: 1, scopeKind: 'model', scopeId: 'fixture-stale', reason: 'rate_limited', unavailableUntilMs: 1 },
+];
 state.modelEntitlements = [{ accountId: state.accounts[0].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'confirmed', observedAtMs: 0 }, { accountId: state.accounts[1].accountId, identityGeneration: 1, modelId: 'gpt-5', status: 'forbidden', observedAtMs: 0 }];
 let pending: { request: ProviderAccountCommand; resolve: () => void; reject: (error: Error) => void } | undefined;
 const signInListeners = new Set<(event: ProviderSignInProgress & { operationId: number }) => void>();
@@ -22,7 +26,15 @@ let calls: ProviderAccountCommand[] = [];
 let lastCredential: string | undefined;
 let failSnapshot = false;
 let identityReads = 0;
+const queried = new Set<string>();
 const api: ProviderAccountsApi = {
+  accountLimits: async key => {
+    queried.add(key.id);
+    if (key.id === state.accounts[3]?.accountId) return { status: 'needs_auth' };
+    if (key.id !== state.accounts[0].accountId || key.scope !== state.storeScope || key.generation !== 1) throw new Error('Wrong quota identity');
+    return { shortWindow: { durationMins: 300, usedPercent: 0, resetsAt: null },
+      week: { usedPercent: 68, resetsAt: Date.now() + 3600000 }, month: null };
+  },
   onSignInProgress: callback => {
     signInListeners.add(callback);
     return () => { signInListeners.delete(callback); };
@@ -119,6 +131,9 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     if (enabled) {
       const extra = fixtureAccountSnapshot(['openai-chatgpt', 'openai', 'openai', 'openai-chatgpt', 'openai-chatgpt']);
       extra.accounts.slice(2).forEach(account => { account.displayName = 'OpenAI'; state.accounts.push(account); });
+      extra.health[2].status = 'needs_auth';
+      extra.health[4].status = 'disabled';
+      extra.health[4].reason = 'execution_binding_unavailable';
       state.health.push(...extra.health.slice(2));
     } else {
       state.accounts.splice(2);
@@ -131,6 +146,14 @@ const click = (selector: string) => { const element = document.querySelector<HTM
       && document.querySelector('.pa-identity span')?.textContent === 'lin@example.org');
     if (enabled) {
       const rows = Array.from(document.querySelectorAll('.pa-account'));
+      await until(() => Boolean(rows[3].textContent?.includes('授权已过期或无效')));
+      if (!rows[2].textContent?.includes('API Key 无效或已过期') || !rows[4].textContent?.includes('已停用') || queried.has(state.accounts[4].accountId)) throw new Error('Missing credential status');
+      const inactive = state.health.find(row => row.accountId === state.accounts[4].accountId)!;
+      inactive.status = 'ready';
+      inactive.reason = 'account_inactive';
+      click('.pa-toolbar .pa-icon-button');
+      await until(() => Boolean(rows[4].textContent?.includes('未激活')));
+      if (queried.has(inactive.accountId)) throw new Error('Inactive account queried limits');
       const labels = rows.map(row => row.querySelector('.pa-identity')!.textContent);
       if (!labels[3]?.includes('lin.work@example.org') || labels[4] !== 'ChatGPT 订阅') throw new Error('Incorrect fixture identities ' + JSON.stringify(labels));
       if (rows.some(row => row.scrollWidth > row.clientWidth)) throw new Error('Provider rows overflowed');
@@ -161,6 +184,11 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(!document.querySelector('.pa-permissions'), 'Account cards omit model access');
     await until(() => document.querySelectorAll('.pa-identity').length === 2);
     const identityRows = document.querySelectorAll('.pa-account');
+    const quota = identityRows[1].querySelector('.pa-meta')!.textContent!;
+    assert(identityRows[1].querySelectorAll('.pa-window').length === 2 && identityRows[1].querySelector<HTMLElement>('.pa-window:last-child .pa-track span')?.style.width === '68%', 'Window tracks match reported usage');
+    assert(quota.includes('5 小时 · 已用 0%') && quota.includes('每周 · 已用 68%') && quota.includes('重置'), 'Both limits follow the subscription ' + quota);
+    assert(identityRows[0].textContent!.includes('fixture-live · 暂时限流') && !identityRows[0].textContent!.includes('fixture-stale'), 'Only live model restrictions appear');
+    assert(!identityRows[0].textContent!.includes('每周'), 'API key does not inherit subscription limits');
     assert(identityRows[0].querySelector('.pa-identity strong')?.textContent === 'research@example.org', 'Email alone identifies an API key after reorder');
     assert(identityRows[1].querySelector('.pa-identity strong')?.textContent === '林晓' &&
       identityRows[1].querySelector('.pa-identity span')?.textContent === 'lin@example.org' &&
@@ -182,7 +210,7 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     })) };
     bridge.running = true;
     await (window as any).accountDesign.show(true);
-    const restored = Array.from(document.querySelectorAll('.pa-usage > p:first-child'), node => node.textContent);
+    const restored = Array.from(document.querySelectorAll('.pa-usage > summary'), node => node.textContent);
     assert(restored.length === 2 && restored[0]?.includes('102') && restored[0]?.includes('31') &&
       restored[1]?.includes('101') && restored[1]?.includes('30'), 'Restored usage follows account identity after reordering');
     click('.pa-toolbar .pa-primary');

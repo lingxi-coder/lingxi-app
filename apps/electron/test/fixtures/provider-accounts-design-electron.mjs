@@ -118,7 +118,7 @@ async function main() {
     if (await first() !== '备用 API') throw new Error('Keyboard reorder failed');
     if (await js('window.accountDesign.identityReads()') !== reads) throw new Error('Reordering repeated the profile lookup');
     await js('window.accountDesign.run()');
-    await dragAccount(window.webContents, 2, 0);
+    await dragAccount(window.webContents, 2, 0, undefined, true);
     await waitForFixture(window.webContents, '!document.querySelector("button.pa-rank").disabled');
     const names = await js("Array.from(document.querySelectorAll('.pa-name'), input => input.value)");
     if (names.join('|') !== 'OpenAI|备用 API|日常使用') throw new Error('Multi-row drag changed intervening priorities: ' + names);

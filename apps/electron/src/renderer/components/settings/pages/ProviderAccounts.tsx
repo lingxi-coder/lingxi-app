@@ -1,7 +1,7 @@
 import { DragDropProvider } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
-import { tr } from '../../../i18n/locale';
+import { currentLocale, tr } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { AccountUsageRowDto } from '@lingxi/bridge-client';
@@ -20,17 +20,119 @@ import { vaultSyncResult, watchVaultSyncs } from '../../../bridge/vaultSync';
 
 export function providerAccountHealthLabel(health?: ProviderAccountHealth): string {
   if (!health) return tr('provider_accounts_health_unknown');
-  const recovery = health.cooldownUntilMs ? ` · ${tr('provider_accounts_retry_after', new Date(health.cooldownUntilMs).toLocaleTimeString())}` : '';
+  const recovery = health.cooldownUntilMs && health.cooldownUntilMs > Date.now() ? ` · ${tr('provider_accounts_retry_after', formatReset(health.cooldownUntilMs))}` : '';
   return `${tr(`provider_accounts_health_${health.status}`)}${recovery}`;
+}
+
+function formatReset(ms: number) {
+  return new Date(ms).toLocaleString(currentLocale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+type Limits = Awaited<ReturnType<NonNullable<ProviderAccountsApi['accountLimits']>>>;
+
+function AccountStatus({ api, account, health, refresh }: {
+  api: ProviderAccountsApi; account: ProviderAccountMetadata; health?: ProviderAccountHealth; refresh: number;
+}) {
+  const { accountId: id, identityGeneration: generation, credentialRef: { storeScope: scope } } = account;
+  const inactive = health?.reason === 'account_inactive' || health?.reason === 'inactive';
+  const read = account.enabled && !inactive && health?.reason !== 'credential_missing' && account.executionBindingId === 'openai-chatgpt' && account.authKind === 'oauth'
+    && health?.status !== 'storage_unavailable' && health?.status !== 'disabled' ? api.accountLimits : undefined;
+  const [limits, setLimits] = useState<Limits | null>();
+  useEffect(() => {
+    if (!read) { setLimits(undefined); return; }
+    let disposed = false;
+    let timer: number | undefined;
+    let loading = false;
+    const load = async () => {
+      window.clearTimeout(timer);
+      if (loading || document.hidden) return;
+      loading = true;
+      const result = await read({ id, generation, scope }).catch(() => null);
+      loading = false;
+      if (disposed) return;
+      setLimits(result);
+      if (document.hidden || (result && 'status' in result)) return;
+      const now = Date.now();
+      const next = [result?.shortWindow, result?.week].reduce((delay, row) =>
+        row?.resetsAt && row.resetsAt > now ? Math.min(delay, row.resetsAt - now) : delay, 60_000);
+      timer = window.setTimeout(load, Math.max(1000, next));
+    };
+    document.addEventListener('visibilitychange', load);
+    void load();
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [read, id, generation, scope, refresh]);
+
+  let status = health?.status;
+  let label = providerAccountHealthLabel(health);
+  const windows: ReactNode[] = [];
+  if (!account.enabled) {
+    status = 'disabled';
+    label = tr('provider_accounts_health_disabled');
+  } else if (inactive) {
+    status = 'disabled';
+    label = tr('provider_accounts_limit_inactive');
+  } else if ((read && limits && 'status' in limits) || (status === 'needs_auth' && health?.reason !== 'credential_missing')) {
+    status = 'needs_auth';
+    label = tr(account.authKind === 'oauth' ? 'provider_accounts_limit_auth' : 'provider_accounts_limit_invalid');
+  } else if (read && limits && !('status' in limits)) {
+    const short = limits.shortWindow && Number.isInteger(limits.shortWindow.durationMins) &&
+      limits.shortWindow.durationMins > 0 && limits.shortWindow.durationMins < 1440 ? limits.shortWindow : undefined;
+    for (const [name, quota] of [
+      [short && tr('provider_accounts_limit_hours', (short.durationMins / 60).toLocaleString(currentLocale())), short],
+      [tr('provider_accounts_limit_week'), limits.week],
+    ] as const) {
+      if (!name || !quota || !Number.isFinite(quota.usedPercent) || quota.usedPercent < 0 || quota.usedPercent > 100 ||
+          (quota.resetsAt !== null && !(quota.resetsAt > Date.now()))) continue;
+      if (quota.usedPercent === 100 && status === 'ready') {
+        status = 'quota_exhausted';
+        label = tr('provider_accounts_health_quota_exhausted');
+      }
+      const used = tr('provider_accounts_limit_used', quota.usedPercent + '%');
+      windows.push(<span className="pa-window" key={name} data-full={quota.usedPercent === 100}>
+        <strong>{name} · {used}</strong>
+        <span className="pa-track" aria-hidden="true"><span style={{ width: quota.usedPercent + '%' }} /></span>
+        {quota.resetsAt && <span>{tr('provider_accounts_limit_reset', formatReset(quota.resetsAt))}</span>}
+      </span>);
+    }
+  }
+  return <>
+    <span className="pa-health" data-status={status} role="status"><i />{label}</span>
+    {windows.length > 0 && <span className="pa-windows">{windows}</span>}
+    {read && limits !== undefined && !windows.length && status !== 'needs_auth' && status !== 'disabled' &&
+      <span>{tr('provider_accounts_limit_unavailable')}</span>}
+  </>;
+}
+
+function ScopedLimits({ account, rows }: { account: ProviderAccountMetadata; rows: ProviderAccountSnapshot['scopedHealth'] }) {
+  if (!account.enabled || !rows?.length) return null;
+  const lines = new Set<string>();
+  for (const row of rows) {
+    if (row.accountId !== account.accountId || row.identityGeneration !== account.identityGeneration ||
+        (row.unavailableUntilMs ?? Infinity) <= Date.now()) continue;
+    const reason = row.reason === 'rate_limited' ? 'provider_accounts_health_cooling_down'
+      : row.reason === 'quota_exhausted' ? 'provider_accounts_health_quota_exhausted'
+      : row.reason === 'model_permission_denied' ? 'provider_accounts_model_forbidden'
+      : 'provider_accounts_temporarily_unavailable';
+    // Only display model IDs, never raw endpoint URLs or provider errors.
+    const model = row.scopeKind === 'model' ? row.scopeId : undefined;
+    const retry = row.unavailableUntilMs && tr('provider_accounts_retry_after', formatReset(row.unavailableUntilMs));
+    lines.add([model, tr(reason), retry].filter(Boolean).join(' · '));
+  }
+  return Array.from(lines, line => <span key={line}>{line}</span>);
 }
 
 function AccountSessionUsageLines({ usage }: { usage: AccountSessionUsage }) {
   if (!usage.current.models.length && !usage.earlier.length) return null;
-  return <div className="pa-usage">
-    {usage.current.models.length > 0 && <p className="pa-caption">{tr('provider_accounts_session_usage_current', formatSessionTokens(usage.current.inputTokens), formatSessionTokens(usage.current.outputTokens), formatSessionUsd(usage.current.nanoUsd))}</p>}
+  return <details className="pa-usage">
+    <summary>{tr('su_session_usage')}
+    {usage.current.models.length > 0 && <span> · {tr('provider_accounts_session_usage_current', formatSessionTokens(usage.current.inputTokens), formatSessionTokens(usage.current.outputTokens), formatSessionUsd(usage.current.nanoUsd))}</span>}</summary>
     {usage.current.models.map(model => <p className="pa-caption" key={model.model}>{tr('provider_accounts_session_usage_model', model.model, formatSessionTokens(model.inputTokens), formatSessionTokens(model.outputTokens), formatSessionTokens(model.cacheReadTokens), formatSessionTokens(model.cacheCreationTokens), formatSessionUsd(model.nanoUsd), model.requestCount)}</p>)}
     {usage.earlier.map(item => <p className="pa-caption" key={item.generation}>{tr('provider_accounts_session_usage_earlier', item.generation, formatSessionTokens(item.usage.inputTokens), formatSessionTokens(item.usage.outputTokens), formatSessionUsd(item.usage.nanoUsd))}</p>)}
-  </div>;
+  </details>;
 }
 
 const rowControls = 'button:not(.pa-rank), input, label, details, a, .pa-account-actions';
@@ -134,6 +236,9 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const confirmation = useRef<HTMLDialogElement>(null);
   const accountDialog = useRef<HTMLDialogElement>(null);
   const addButton = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const firstHeight = useRef(0);
+  const dragStart = useRef<{ scope?: string; revision?: number }>();
   // A read started before a command must never replace its newer result.
   const refreshId = useRef(0);
   const refresh = useCallback((reloadIdentity = false) => {
@@ -222,7 +327,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     const map = new Map<string, ProviderAccountHealth>();
     for (const health of snapshot?.health ?? []) {
       const key = `${health.accountId}:${health.identityGeneration}`;
-      if (!map.has(key)) map.set(key, health);
+      if (health.healthRevision > (map.get(key)?.healthRevision ?? -1)) map.set(key, health);
     }
     return map;
   }, [snapshot]);
@@ -383,11 +488,23 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     {running && <p className="pa-dialog-note" role="status">{tr(sortable ? 'provider_accounts_running_sortable' : 'provider_accounts_running')}</p>}
     <DragDropProvider
       sensors={defaults => defaults.map(sensor => sensor === PointerSensor ? accountPointer : sensor)}
-      onDragEnd={({ canceled, operation: { source, target } }) => {
-        if (canceled || !target || !isSortable(source)) return;
-        move(accounts.findIndex(item => item.accountId === source.id), source.index);
+      onDragStart={() => { dragStart.current = { scope, revision }; }}
+      onDragEnd={({ canceled, operation: { source, target, position, activatorEvent } }) => {
+        const start = dragStart.current;
+        dragStart.current = undefined;
+        if (canceled || !isSortable(source) || !start || scope !== start.scope || revision !== start.revision) return;
+        const from = accounts.findIndex(item => item.accountId === source.id);
+        // Rows vary in height. The dragged rectangle can miss the first row
+        // even with the pointer over it, or just above the list after scrolling.
+        const bounds = list.current?.getBoundingClientRect();
+        const { x, y } = position.current;
+        const atTop = from > 0 && activatorEvent instanceof PointerEvent && bounds &&
+          x >= bounds.left && x <= bounds.right && y >= bounds.top - 40 && y <= bounds.top + firstHeight.current;
+        if (atTop || target) move(from, atTop ? 0 : source.index);
       }}>
-    <div className="pa-list" aria-busy={busy}>
+    <div className="pa-list" ref={list} aria-busy={busy} onPointerDownCapture={event => {
+      firstHeight.current = event.currentTarget.firstElementChild?.getBoundingClientRect().height ?? 0;
+    }}>
       {!snapshot ? <div className="pa-empty" role="status"><span className="pa-spinner" />{tr('provider_accounts_loading')}</div>
         : accounts.length === 0 ? <div className="pa-empty"><span className="pa-empty-icon"><Icon name="user" size={24} /></span><h4>{tr('provider_accounts_empty')}</h4></div>
         : accounts.map((account, index) => {
@@ -413,9 +530,9 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
                 onKeyDown={event => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { event.currentTarget.value = account.displayName; event.currentTarget.blur(); event.stopPropagation(); } }}
                 onBlur={event => { if (editing) setEditingAlias(undefined); const displayName = event.currentTarget.value.trim(); if (!displayName) event.currentTarget.value = account.displayName; else if (displayName !== account.displayName) void perform({ action: 'update', accountId: account.accountId, displayName }); }} />
               <div className="pa-meta">{(primary || !generic) && <span>{authLabel(account)}</span>}
-                <span className="pa-health" data-status={testing ? undefined : health?.status} role="status">
-                  {testing ? <><span className="pa-spinner" />{tr('provider_accounts_testing')}</> : <><i />{providerAccountHealthLabel(health)}</>}
-                </span>
+                {testing ? <span className="pa-health" role="status"><span className="pa-spinner" />{tr('provider_accounts_testing')}</span>
+                  : <AccountStatus key={JSON.stringify([scope, account.identityGeneration])} api={api} account={account} health={health} refresh={identityRefresh} />}
+                <ScopedLimits account={account} rows={snapshot.scopedHealth} />
               </div>
               {account.providerId === 'openai' && account.executionBindingId === 'openai' && account.authKind === 'api_key' && (
                 <div className="pa-account-models">
@@ -427,7 +544,9 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
                     </span>
                     {tr('provider_accounts_additional_openai_models')}
                   </label>
-                  <p className="pa-caption">{tr('provider_accounts_additional_openai_models_desc')}</p>
+                  <ProviderInfo label={tr('provider_accounts_additional_openai_models')}>
+                    <p>{tr('provider_accounts_additional_openai_models_desc')}</p>
+                  </ProviderInfo>
                 </div>
               )}
               <AccountSessionUsageLines usage={sessionUsageFromIndex(usageByAccount, account)} />

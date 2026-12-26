@@ -32,6 +32,7 @@ crate-type = ["staticlib", "cdylib", "lib"]
 # own `setup_scaffolding!`. `uniffi` is offline-clear since F3-00.
 default = ["uniffi"]
 uniffi = [
+    "dep:provider-usage",
     "dep:uniffi",
     "dep:async-trait",
     "dep:client",
@@ -46,6 +47,7 @@ uniffi = [
     "harness-runtime/uniffi",
 ]
 [dependencies]
+provider-usage = { path = "../../../packages/provider-usage", default-features = false, features = ["native-accounts"], optional = true }
 audio-provider = { path = "../../audio-provider" }
 media-api = { workspace = true, optional = true }
 core = { workspace = true }

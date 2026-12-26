@@ -29,6 +29,7 @@ crate-type = ["lib", "cdylib"]
 default = ["uniffi"]
 android-computer-use = ["harness-runtime/android-computer-use"]
 uniffi = [
+    "dep:provider-usage",
     "dep:uniffi",
     "dep:async-trait",
     "dep:client",
@@ -49,6 +50,7 @@ uniffi = [
 ]
 
 [dependencies]
+provider-usage = { path = "../../../packages/provider-usage", default-features = false, features = ["native-accounts"], optional = true }
 audio-provider = { path = "../../audio-provider" }
 core = { workspace = true }
 mobile-linux-api.workspace = true

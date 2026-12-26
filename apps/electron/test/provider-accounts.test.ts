@@ -104,9 +104,11 @@ test('chat weekly limits share one selected credential read under the mutation l
   await assert.rejects(f.service.accountWeek({ ...key, scope: 'another-store' }));
   const first = f.service.accountWeek(key);
   const second = f.service.accountWeek({ ...key });
+  const windows = f.service.accountLimits(key);
   await started.promise;
   release.resolve();
   assert.deepEqual(await Promise.all([first, second]), [0, 0].map(usedPercent => ({ usedPercent, resetsAt: null })));
+  assert.deepEqual(await windows, { week: { usedPercent: 0, resetsAt: null }, month: null });
   assert.equal(queryLimits.mock.callCount(), 1);
   const refs = reads.mock.calls.map(call => call.arguments[0]);
   assert.equal(refs.filter(ref => ref === reference).length, 1);
@@ -237,6 +239,26 @@ test('two API accounts have independent Broker slots; ordering and deletion pres
   assert.equal(storage.values.has(a.credentialRef.secretRef), false);
   assert.equal(JSON.parse(storage.values.get(b.credentialRef.secretRef)!).kind.key, 'key-b');
   assert.equal(snapshot.accounts.length, 1);
+});
+
+test('reordering commits while runtime delivery is still pending', { timeout: 3000 }, async () => {
+  const f = fixture();
+  const add = (expectedRevision: number, displayName: string) => f.service.command({
+    action: 'add', expectedRevision, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key', displayName,
+  }, 'key-' + displayName);
+  const first = await add(0, 'A');
+  const second = await add(first.configRevision, 'B');
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  let started = false;
+  f.changed = async () => { started = true; await pending; };
+  try {
+    const accountIds = second.accounts.map(row => row.accountId).reverse();
+    const saved = await f.service.command({ action: 'reorder', expectedRevision: second.configRevision, providerId: 'openai', accountIds });
+    assert.ok(started);
+    assert.equal(saved.accounts.find(row => row.accountId === accountIds[0])?.userPriority, 0);
+    assert.equal((await f.service.snapshot()).configRevision, saved.configRevision);
+  } finally { finish(); }
 });
 
 test('status reads do not write Broker credentials and snapshots contain no secrets', async () => {

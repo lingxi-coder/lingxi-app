@@ -17,6 +17,63 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProviderAccountsTest {
+    @Test fun limitsKeepZeroUsageAndRejectExpiredOrInvalidWindows() {
+        val report = decodeAccountLimits("""{"shortWindow":{"durationMins":300,"usedPercent":0},"week":{"usedPercent":68,"resetsAt":1000}}""", 1000)
+        assertEquals(LimitWindow(0.0, null, 300), report.hours)
+        assertNull(report.week)
+        assertEquals(AccountLimits(), decodeAccountLimits("""{"shortWindow":{"durationMins":0,"usedPercent":0},"week":{"usedPercent":101}}"""))
+        assertEquals(AccountLimits(needsAuth = true), decodeAccountLimits("""{"status":"needs_auth"}"""))
+    }
+
+    @Test fun reorderUsesCommittedDirectoryWithoutBlockingOnASecondRead() = runTest {
+        val source = Source()
+        val repository = ProviderAccountsRepository()
+        repository.bindSource(source)
+        repository.refresh()
+        val committed = JSONObject(snapshot()).put("configRevision", 10)
+        committed.getJSONArray("accounts").getJSONObject(0).put("userPriority", 0)
+        committed.getJSONArray("health").getJSONObject(1).put("identityGeneration", 2)
+        source.reorderResponse = committed.toString()
+        val fields = JSONObject().put("providerId", "openai").put("accountIds", org.json.JSONArray(listOf("B", "A")))
+        assertNull(repository.command("reorder", fields))
+        assertEquals(1, source.readCount)
+        assertEquals(listOf("B", "A"), repository.state.value.accounts.map { it.accountId })
+    }
+
+    @Test fun staleDragCannotWriteToAReplacementHostOrNewRevision() = runTest {
+        val repository = ProviderAccountsRepository()
+        repository.bindSource(Source())
+        repository.refresh()
+        val original = repository.state.value
+        val replacement = Source()
+        repository.bindSource(replacement)
+        repository.refresh()
+        assertNotNull(repository.command("reorder", expected = original))
+        val current = repository.state.value
+        assertNotNull(repository.command("reorder", expected = current.copy(configRevision = current.configRevision - 1)))
+        assertTrue(replacement.requests.isEmpty())
+    }
+
+    @Test fun disabledBindingsNeverQueryLimitsAndResetExpiresOnlyOneWindow() {
+        val account = decodeProviderAccounts(snapshot()).accounts.first()
+        assertTrue(account.canQueryLimits())
+        assertFalse(account.copy(status = "disabled").canQueryLimits())
+        assertFalse(account.copy(reason = "credential_commit_pending").canQueryLimits())
+        val report = AccountLimits(LimitWindow(100.0, 5000, 300), LimitWindow(72.0, 90000, null))
+        assertEquals(4000L, report.refreshDelay(1000))
+        assertNull(report.live(5000).hours)
+        assertEquals(report.week, report.live(5000).week)
+    }
+
+    @Test fun variableHeightDragReachesFirstAndLastAndCanReverse() {
+        val heights = listOf(80, 160, 100)
+        assertEquals(0, accountDropIndex(heights, 2, -201f))
+        assertEquals(1, accountDropIndex(heights, 2, -81f))
+        assertEquals(2, accountDropIndex(heights, 2, -70f))
+        assertEquals(2, accountDropIndex(heights, 0, 211f))
+        assertEquals(0, accountDropIndex(heights, 0, -200f))
+    }
+
     @Test fun configurationGroupsOAuthWithOpenAIAndKeepsEntitlementsSeparate() {
         val state = decodeProviderAccounts(snapshot())
         val oauth = state.accounts.first().copy(providerId = "openai", executionBindingId = "openai-chatgpt", status = "ready")
@@ -324,6 +381,7 @@ class ProviderAccountsTest {
         var secret: String? = null
         var gate: CompletableDeferred<Unit>? = null
         var allowMetered = false
+        var reorderResponse: String? = null
         var readCount = 0
         var snapshotFactory: (() -> String)? = null
         var pendingPolls = 0
@@ -335,6 +393,7 @@ class ProviderAccountsTest {
             request = requestJson; requests += requestJson; secret = credential
             if (JSONObject(requestJson).getString("action") == "set_policy") allowMetered = JSONObject(requestJson).getBoolean("allowSubscriptionToMetered")
             return when (JSONObject(requestJson).getString("action")) {
+                "reorder" -> reorderResponse ?: snapshot(scope, allowMetered)
                 "begin_oauth" -> JSONObject().put("mode", "device_code").put("flow_id", "flow-A")
                     .put("account_id", oauthAccountId).put("verification_url", verificationUrl)
                     .put("user_code", "ABCD-EFGH").put("interval_seconds", 1).put("expires_in_seconds", 900).toString()

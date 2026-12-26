@@ -4,6 +4,23 @@ import XCTest
 
 @MainActor
 final class ProviderAccountRepositoryTests: XCTestCase {
+    func testAccountLimitsKeepZeroUsageAndDiscardStaleOrMalformedWindows() throws {
+        let json = #"{"shortWindow":{"durationMins":300,"usedPercent":0},"week":{"usedPercent":68,"resetsAt":1000}}"#
+        let report = try JSONDecoder().decode(AccountLimitReport.self, from: Data(json.utf8))
+        XCTAssertEqual(report.hours?.usedPercent, 0)
+        XCTAssertEqual(report.hours?.durationMins, 300)
+        XCTAssertNil(report.weekly)
+        XCTAssertEqual(report.refreshDelay(now: 0), 1)
+        XCTAssertEqual(report.refreshDelay(now: 1000), 60)
+        let disabled = ProviderAccountHealth(accountId: "a", identityGeneration: 1, status: "disabled",
+            reason: "execution_binding_unavailable", cooldownUntilMs: nil, healthRevision: 1)
+        XCTAssertTrue(disabled.blocksLimits)
+        let invalid = #"{"shortWindow":{"durationMins":0,"usedPercent":0},"week":{"usedPercent":101}}"#
+        let rejected = try JSONDecoder().decode(AccountLimitReport.self, from: Data(invalid.utf8))
+        XCTAssertNil(rejected.hours)
+        XCTAssertNil(rejected.weekly)
+    }
+
     func testConfigurationUsesLogicalOAuthProviderAndReadErrorsStayDistinct() async throws {
         let repository = ProviderAccountRepository()
         let raw = try snapshot(1)
@@ -465,6 +482,20 @@ final class ProviderAccountRepositoryTests: XCTestCase {
         XCTAssertFalse(succeeded)
         XCTAssertEqual(repository.snapshot.accounts.map(\.accountId), ["new-host-account"])
         XCTAssertFalse(repository.busy)
+    }
+
+    func testCompleteReorderDoesNotRaceANewRead() async throws {
+        let repository = ProviderAccountRepository()
+        let original = try snapshot(4)
+        let updated = try snapshot(5, accounts: ["b", "a"])
+        var loads = 0
+        repository.configure(load: { loads += 1; return original }, command: { _, _ in updated })
+        await repository.refresh()
+        let success = await repository.perform(.init(action: "reorder", providerId: "openai", accountIds: ["b", "a"]))
+        await Task.yield()
+        XCTAssertTrue(success)
+        XCTAssertEqual(loads, 1)
+        XCTAssertEqual(repository.accounts(providerId: "openai").map(\.id), ["b", "a"])
     }
 
     func testLateReadCannotOverwriteCommittedReorder() async throws {

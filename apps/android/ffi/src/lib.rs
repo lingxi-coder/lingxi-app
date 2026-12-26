@@ -69,6 +69,12 @@
 #![allow(dead_code)]
 
 #[cfg(feature = "uniffi")]
+#[path = "../../../../packages/mobile-ffi/src/account_limits.rs"]
+mod account_limits;
+#[cfg(feature = "uniffi")]
+pub use account_limits::provider_account_limits;
+
+#[cfg(feature = "uniffi")]
 mod audio_provider;
 #[cfg(feature = "uniffi")]
 pub use audio_provider::{

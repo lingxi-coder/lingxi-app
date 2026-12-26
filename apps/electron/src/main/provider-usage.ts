@@ -106,7 +106,7 @@ export class DesktopProviderUsage {
     }));
   }
 
-  private accountLimits(key: UsageAccountKey): Promise<AccountLimitsReply> {
+  accountLimits(key: UsageAccountKey): Promise<AccountLimitsReply> {
     if (!key || typeof key.id !== 'string' || !key.id || typeof key.scope !== 'string' || !key.scope
       || !Number.isSafeInteger(key.generation) || key.generation < 1) return Promise.reject(new Error('Invalid quota selection.'));
     const { id, scope, generation } = key;

@@ -1,6 +1,8 @@
 //! Identity-fenced weekly and monthly reports using the native credential authority.
 use crate::codex::{self, Grant, LimitsError};
-use lingxi_core::host::provider_accounts::{AccountAuthKind, AccountMetadata, AccountSnapshot};
+use lingxi_core::host::provider_accounts::{
+    AccountAuthKind, AccountHealthStatus, AccountMetadata, AccountSnapshot,
+};
 use lingxi_llm_client::Transport;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -54,10 +56,20 @@ pub fn selected(
                 && row.execution_binding_id == "openai-chatgpt"
                 && !snapshot.health.iter().any(|h| {
                     h.account_id == row.account_id
-                        && matches!(
+                        && h.identity_generation == row.identity_generation
+                        && (matches!(
+                            h.status,
+                            AccountHealthStatus::Disabled | AccountHealthStatus::StorageUnavailable
+                        ) || matches!(
                             h.reason.as_deref(),
-                            Some("credential_commit_pending" | "credential_update_pending")
-                        )
+                            Some(
+                                "credential_commit_pending"
+                                    | "credential_update_pending"
+                                    | "credential_missing"
+                                    | "account_inactive"
+                                    | "inactive"
+                            )
+                        ))
                 })
         })
         .cloned()
@@ -92,11 +104,21 @@ pub async fn read_limits_with_transport(
     }
     if matches!(&record.kind, secret::AccountCredentialKind::OAuth { expires_at, .. } if *expires_at <= SystemTime::now() + Duration::from_secs(15))
     {
-        record = credentials
+        // The same rejection can happen before the first request or after a 401.
+        // Keep transport/storage errors distinct from a terminal refresh rejection.
+        record = match credentials
             .refresh_account_credential(account.clone(), record.credential_revision)
             .await
-            .map_err(|_| "Credential unavailable")?
-            .ok_or("Credential unavailable")?;
+        {
+            Ok(Some(next)) if next.identity_generation != account.identity_generation => {
+                return Err("Account changed")
+            }
+            Ok(Some(next)) if next.credential_revision > record.credential_revision => next,
+            Ok(_) | Err(secret::CredentialError::RefreshFailed(_)) => {
+                return Ok(json!({ "status": "needs_auth" }))
+            }
+            Err(_) => return Err("Credential unavailable"),
+        };
     }
     let rejected_revision = record.credential_revision;
     match codex::limits(grant(record, account)?, Arc::clone(&http)).await {
@@ -187,6 +209,12 @@ mod tests {
         assert!(selected(&snapshot, &request).is_ok());
         snapshot.health.push(serde_json::from_value(json!({"accountId":ACCOUNT_ID,"identityGeneration":1,"status":"storage_unavailable","healthRevision":1,"reason":"credential_commit_pending"})).unwrap());
         assert!(selected(&snapshot, &request).is_err());
+        snapshot.health[0].identity_generation = 2;
+        assert!(selected(&snapshot, &request).is_ok());
+        snapshot.health[0].identity_generation = 1;
+        snapshot.health[0].status = AccountHealthStatus::Disabled;
+        snapshot.health[0].reason = Some("execution_binding_unavailable".into());
+        assert!(selected(&snapshot, &request).is_err());
         snapshot.health.clear();
         snapshot.accounts[0].identity_generation += 1;
         assert!(selected(&snapshot, &request).is_err());
@@ -272,6 +300,15 @@ mod tests {
         refresh: Option<Result<Option<AccountCredential>, CredentialError>>,
         expected: Result<Value, &'static str>,
     ) {
+        check_record(record(4, 1), steps, refresh, expected).await;
+    }
+
+    async fn check_record(
+        initial: AccountCredential,
+        steps: &[(u16, u64)],
+        refresh: Option<Result<Option<AccountCredential>, CredentialError>>,
+        expected: Result<Value, &'static str>,
+    ) {
         let account = &snapshot().accounts[0];
         let credentials = CredentialManager::new(
             Arc::new(InMemorySecureStorage::new()),
@@ -279,7 +316,7 @@ mod tests {
             Arc::new(OfflineHost),
         );
         credentials
-            .set_account_credential_ephemeral(&account.credential_ref, Some(record(4, 1)))
+            .set_account_credential_ephemeral(&account.credential_ref, Some(initial))
             .await
             .unwrap();
         let refresh = Arc::new(Refresh(Mutex::new(refresh)));
@@ -291,6 +328,38 @@ mod tests {
         );
         assert!(quota.0.lock().unwrap().is_empty());
         assert!(refresh.0.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn expired_grant_distinguishes_reconnection_from_unavailable_storage() {
+        let expired = || {
+            let mut value = record(4, 1);
+            if let secret::AccountCredentialKind::OAuth { expires_at, .. } = &mut value.kind {
+                *expires_at = SystemTime::now() - Duration::from_secs(1);
+            }
+            value
+        };
+        check_record(
+            expired(),
+            &[],
+            Some(Err(CredentialError::RefreshFailed("revoked".into()))),
+            Ok(json!({"status":"needs_auth"})),
+        )
+        .await;
+        check_record(
+            expired(),
+            &[],
+            Some(Err(CredentialError::Unavailable)),
+            Err("Credential unavailable"),
+        )
+        .await;
+        check_record(
+            expired(),
+            &[(200, 5)],
+            Some(Ok(Some(record(5, 1)))),
+            Ok(json!({"week":{"usedPercent":17.0,"resetsAt":null},"month":null})),
+        )
+        .await;
     }
 
     #[tokio::test]

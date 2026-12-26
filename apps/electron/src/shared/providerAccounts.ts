@@ -95,6 +95,7 @@ export function parseProviderAccountRouting(input: unknown): ProviderAccountRout
     selectedAccountId: row.selectedAccountId as string | null, identityGeneration: row.identityGeneration as number | null, configRevision: row.configRevision as number | null };
 }
 export const CH_USAGE_REPORT = 'lingxi:usage:report';
+export const CH_USAGE_LIMITS = 'lingxi:usage:account-limits';
 export const CH_USAGE_WEEK = 'lingxi:usage:account-week';
 export const CH_USAGE_QUERY = 'lingxi:usage:query';
 export const CH_USAGE_SYNC = 'lingxi:usage:sync';
@@ -121,6 +122,7 @@ export type ProviderSignInProgress =
 export interface ProviderAccountsApi {
   onSignInProgress?(callback: (event: ProviderSignInProgress & { operationId: number }) => void): () => void;
   displayIdentities?(providerId: string, scope: string, revision: number): Promise<ProviderDisplayIdentity[]>;
+  accountLimits?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountLimitWindows | { status: 'needs_auth' }>;
   accountWeek?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').AccountWeekResult>;
   onDailyUsageChanged?(callback: () => void): () => void;
   dailyUsage?(key: import('../../../../packages/usage/model.js').UsageAccountKey): Promise<import('../../../../packages/usage/model.js').ProviderDay[]>;

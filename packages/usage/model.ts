@@ -48,6 +48,7 @@ export interface QuotaWindow {
 }
 export type AccountWeekResult = QuotaWindow | null | { status: 'needs_auth' | 'expired' };
 export interface AccountLimitWindows {
+  shortWindow?: QuotaWindow & { durationMins: number };
   week: QuotaWindow | null;
   month: QuotaWindow | null;
   monthlyCredits?: QuotaWindow | null;

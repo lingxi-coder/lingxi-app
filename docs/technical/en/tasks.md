@@ -6,12 +6,13 @@ Read a repository, change a bug, or run tests, and choose how much LingXi may do
 
 ## Read the code
 
-Open the project and ask for an explanation of the path you care about. Plan mode keeps the turn on reading and planning. Pass it for one launch with --permission-mode plan, or switch with /plan and Shift+Tab.
+Open a session in the project and enter /plan. Ask LingXi to explain the code path you care about. Tool approvals follow your current permission mode throughout planning.
 
-### Read-only launch
+### In the terminal session
 
-```shell
-lingxi --permission-mode plan "Explain how this repository starts a session"
+```text
+/plan
+Explain how this repository starts a session
 ```
 
 - [Permission modes](permissions.md#modes)

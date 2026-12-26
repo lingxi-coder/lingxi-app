@@ -6,12 +6,13 @@
 
 ## 看代码
 
-打开项目，让灵犀解释你关心的路径。计划模式把这一轮限制在阅读和计划。单次启动可以传 --permission-mode plan，会话里可以用 /plan 和 Shift+Tab 切换。
+在项目中打开会话，输入 /plan，再请灵犀解释你关心的代码路径。规划期间，工具审批始终遵循你当前选择的权限模式。
 
-### 只读启动
+### 在终端会话中输入
 
-```shell
-lingxi --permission-mode plan "Explain how this repository starts a session"
+```text
+/plan
+Explain how this repository starts a session
 ```
 
 - [权限模式](permissions.md#modes)

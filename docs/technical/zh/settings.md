@@ -25,11 +25,11 @@ LINGXI_CONFIG_DIR 未设置时，配置目录是 ~/.lingxi，全局文件是 ~/.
 
 --settings FILE_OR_JSON 在这些文件之后生效，加上 --restricted 时也仍然生效。--setting-sources user,project,local 选择这个读取器要打开哪些环境中的文件。不写这个参数时，它读取 user 和 project。--restricted 两者都不读。这个读取器不会打开 settings.local.json。其他键，包括 hooks，有各自的文件，并不按这同一条规则合并。
 
-### 在用户设置里使用计划模式
+### 默认在未匹配规则的工具调用前询问
 
 ```json
 {
-  "permissions": { "defaultMode": "plan" }
+  "permissions": { "defaultMode": "default" }
 }
 ```
 

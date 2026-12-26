@@ -29,7 +29,7 @@ Flags for everyday launches. lingxi --help lists everything this build accepts, 
 
 | Flag | Effect |
 | --- | --- |
-| --permission-mode MODE | manual, acceptEdits, plan, dontAsk, bypassPermissions, or auto. default is a hidden alias of manual. |
+| --permission-mode MODE | manual, acceptEdits, dontAsk, bypassPermissions, or auto. default is a hidden alias of manual. |
 | --dangerously-skip-permissions | Select bypassPermissions for this launch. |
 | --allow-dangerously-skip-permissions | Offer bypass as a choice without selecting it now. |
 | --settings FILE_OR_JSON | Settings applied after the user and project files. |

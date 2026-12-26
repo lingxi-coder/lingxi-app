@@ -53,6 +53,28 @@ class AndroidFailureTests(unittest.TestCase):
         detail.set("message", "Browser fixture timed out at private")
         self.assertEqual(android_failure_location(detail, case), "failure")
 
+    def test_picker_observations_are_fixed_and_only_for_documents_select(self):
+        case = "com.example.UnifiedLocalAppsAcceptanceTest"
+        detail = Element("failure", message="Browser fixture timed out at documents-select "
+                         "picker-observed=111111111 picker-window=documents PRIVATE_UI_SENTINEL")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=documents-select, "
+                         "picker-observed=permission-prompt+deny-tap+documents-window+drawer-node+drawer-click+"
+                         "root-node+root-click+file-node+tile-tap, picker-window=documents")
+        for index, label in enumerate(("permission-prompt", "deny-tap", "documents-window", "drawer-node",
+                                        "drawer-click", "root-node", "root-click", "file-node", "tile-tap")):
+            bits = "0" * index + "1" + "0" * (8 - index)
+            detail.set("message", f"Browser fixture timed out at documents-select picker-observed={bits} picker-window=browser")
+            self.assertEqual(android_failure_location(detail, case), f"failure, phase=documents-select, picker-observed={label}, picker-window=browser")
+        detail.set("message", "Browser fixture timed out at documents-select picker-observed=000000000 picker-window=none")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=documents-select, picker-observed=none, picker-window=none")
+        for malformed in ("picker-observed=11111111 picker-window=browser", "picker-observed=1111111111 picker-window=browser",
+                          "picker-observed=11111111X picker-window=browser", "picker-observed=111111111 picker-window=PRIVATE_UI_SENTINEL",
+                          "picker-observed=111111111 picker-window=browser.private"):
+            detail.set("message", "Browser fixture timed out at documents-select " + malformed)
+            self.assertEqual(android_failure_location(detail, case), "failure, phase=documents-select")
+        detail.set("message", "Browser fixture timed out at file-return picker-observed=111111111 picker-window=other")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=file-return")
+
     def test_guest_step_redacts_stderr_and_keeps_the_code(self):
         case = "com.example.MobileLinuxProductAcceptanceTest"
         detail = Element("failure", message="guest-stage=identity guest-reason=fork private expected:<0> but was:<2>")

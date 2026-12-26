@@ -93,8 +93,8 @@ function AccountRow({ account, title, index, locked, single, sortable, onTest, c
 }
 
 /** User priority stays stable; observed availability is shown independently. */
-export function ProviderAccounts({ api, provider, running, onConfigured, onModelsChanged, usageRows, cloudSyncable = false, account }: {
-  api: ProviderAccountsApi; provider: ProviderDefinition; running: boolean; onConfigured?: () => Promise<unknown>;
+export function ProviderAccounts({ api, provider, running, providerBusy = false, onConfigured, onModelsChanged, usageRows, cloudSyncable = false, account }: {
+  api: ProviderAccountsApi; provider: ProviderDefinition; running: boolean; providerBusy?: boolean; onConfigured?: () => Promise<unknown>;
   onModelsChanged?: () => Promise<unknown>;
   usageRows?: readonly AccountUsageRowDto[];
   /** Offer "sync to my LingXi account" for a key: a provider the cloud vault can hold. Shown only while signed in. */
@@ -217,7 +217,8 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     }
     return map;
   }, [snapshot]);
-  const locked = busy || running || !snapshot;
+  const locked = busy || providerBusy || running || !snapshot;
+  const formLocked = busy || providerBusy || !snapshot || (running && Boolean(replacementId));
   const supportsKey = provider.authMethods.includes('api_key') || provider.authMethods.includes('token');
   const supportsOAuth = provider.authMethods.includes('oauth');
   const showForm = Boolean(snapshot) && provider.available && formOpen && (!replacementId || Boolean(selected));
@@ -260,7 +261,11 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
       if (command.action === 'test') setNotice(tr('provider_accounts_test_success'));
     } catch (cause) {
       if (generation.current === current) {
-        setError(cause instanceof Error ? cause.message : tr('provider_accounts_error'));
+        const message = cause instanceof Error
+          ? cause.message.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '')
+          : '';
+        setError(message.includes('cancel the active turn before changing engine settings')
+          ? tr('provider_accounts_running') : message || tr('provider_accounts_error'));
         const latest = await api.snapshot().catch(() => undefined);
         if (latest && generation.current === current) setSnapshot(latest);
       }
@@ -306,7 +311,7 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
       </div>
       <div className="pa-toolbar">
         <button className="pa-icon-button" aria-label={tr('provider_accounts_refresh')} disabled={busy} onClick={() => { setError(undefined); refresh(true); }}><Icon name="refresh" size={16} /></button>
-        {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
+        {provider.available && <button ref={addButton} className="pa-button pa-primary" disabled={busy || providerBusy || !snapshot} onClick={() => openForm()}><Icon name="plus" size={15} />{tr('provider_accounts_add')}</button>}
       </div>
     </header>
     {running && <p className="pa-dialog-note" role="status">{tr(sortable ? 'provider_accounts_running_sortable' : 'provider_accounts_running')}</p>}
@@ -381,23 +386,31 @@ export function ProviderAccounts({ api, provider, running, onConfigured, onModel
     {logicalProviderId(provider.id) === 'openai' && snapshot && accounts.length > 0 && <div className="pa-billing"><div className="pa-heading-with-info"><h4>{tr('provider_accounts_billing')}</h4><ProviderInfo label={tr('provider_accounts_billing')}><p>{tr('provider_accounts_billing_desc')}</p></ProviderInfo></div><label className="pa-switch"><input type="checkbox" role="switch" aria-label={tr('provider_accounts_billing_allow')} checked={snapshot.providerPolicies?.openai?.allowSubscriptionToMetered === true} disabled={locked} onChange={event => void perform({ action: 'set_policy', providerId: 'openai', allowSubscriptionToMetered: event.currentTarget.checked })} /><span /></label></div>}
     <ProviderFeedback error={showForm || removalId ? undefined : [error, syncWarning].filter(Boolean).join('\n')} notice={showForm || removalId ? undefined : notice} />
     <dialog ref={accountDialog} className="pa-dialog pa-account-dialog" aria-labelledby="pa-form-title" onCancel={event => { event.preventDefault(); if (busy && oauthBusy) cancelLogin(); else closeForm(); }}>
-    {showForm && <form ref={form} aria-labelledby="pa-form-title" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (busy && oauthBusy) cancelLogin(); else closeForm(); } }} onSubmit={event => { event.preventDefault(); if (!locked && (authKind === 'oauth' || key.trim())) { setFormOpen(true); void perform({ action: replacementId ? 'reconnect' : 'add', accountId: replacementId, providerId: logicalProviderId(provider.id), displayName: name.trim() || provider.label, authKind, executionBindingId: authKind === 'oauth' ? 'openai-chatgpt' : logicalProviderId(provider.id), ...(offerCloudSync && cloudSync ? { cloudSync: true } : {}) }, authKind === 'api_key' ? key : undefined); } }}>
-        <header><h3 id="pa-form-title">{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_replace' : 'provider_accounts_add')}</h3>
-          {replacementId && <p>{targetLabel}</p>}
+    {showForm && <form ref={form} aria-labelledby="pa-form-title" onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (busy && oauthBusy) cancelLogin(); else closeForm(); } }} onSubmit={event => { event.preventDefault(); if (!formLocked && (authKind === 'oauth' || key.trim())) { setFormOpen(true); void perform({ action: replacementId ? 'reconnect' : 'add', accountId: replacementId, providerId: logicalProviderId(provider.id), displayName: name.trim() || provider.label, authKind, executionBindingId: authKind === 'oauth' ? 'openai-chatgpt' : logicalProviderId(provider.id), ...(offerCloudSync && cloudSync ? { cloudSync: true } : {}) }, authKind === 'api_key' ? key : undefined); } }}>
+        <header>
+          <ProviderBrandIcon provider={provider} className="pa-dialog-icon" />
+          <div><h3 id="pa-form-title">{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_replace' : 'provider_accounts_add')}</h3>
+            <p>{replacementId ? targetLabel : provider.label}</p>
+          </div>
         </header>
-        {supportsKey && supportsOAuth && !replacementId && <div className="pa-segment" aria-label={tr('provider_accounts_method')}><button type="button" aria-pressed={authKind === 'oauth'} disabled={busy} onClick={() => setAuthKind('oauth')}>ChatGPT</button><button type="button" aria-pressed={authKind === 'api_key'} disabled={busy} onClick={() => setAuthKind('api_key')}>{tr('provider_accounts_key')}</button></div>}
+        {supportsKey && supportsOAuth && !replacementId && <div className="pa-segment" role="group" aria-label={tr('provider_accounts_method')}><button type="button" aria-pressed={authKind === 'oauth'} disabled={busy} onClick={() => { setError(undefined); setAuthKind('oauth'); }}>ChatGPT</button><button type="button" aria-pressed={authKind === 'api_key'} disabled={busy} onClick={() => { setError(undefined); setAuthKind('api_key'); }}>{tr('provider_accounts_key')}</button></div>}
 
         {authKind === 'api_key' && <label className="pa-field">{tr('provider_accounts_key')}<input type="password" autoComplete="new-password" value={key} onChange={event => setKey(event.target.value)} disabled={busy} required /></label>}
         {authKind === 'api_key' && provider.credentialManagementUrl && <p className="pa-key-link"><a href={provider.credentialManagementUrl} target="_blank" rel="noopener noreferrer">{tr('desktop_settings_aab39b9ba5')}</a></p>}
         {offerCloudSync && <label className="pa-check"><input type="checkbox" checked={cloudSync} disabled={busy} onChange={event => { setCloudSync(event.target.checked); writeVaultSyncPreference(event.target.checked); }} /><span>{tr('provider_vault_sync')}<small>{tr('provider_vault_sync_hint')}</small></span></label>}
-        <details className="pa-form-options"><summary>{tr('desktop_advanced')}</summary>
-        <label className="pa-field">{tr('provider_accounts_optional_name')}<input autoComplete="off" value={name} onChange={event => setName(event.target.value)} disabled={busy || Boolean(replacementId)} maxLength={128} placeholder={provider.label} /></label>
-        </details>
-        <p className="pa-dialog-note">{tr(authKind === 'oauth' ? 'provider_accounts_browser_hint' : 'provider_accounts_storage')}</p>
-        {running && !busy && <p className="pa-dialog-note" role="status">{tr('provider_accounts_running')}</p>}
-        {busy && <p className="pa-progress" role="status"><span className="pa-spinner" />{tr(oauthBusy ? 'provider_accounts_browser_wait' : 'provider_accounts_saving')}</p>}
+        {busy
+          ? <p className="pa-progress" role="status"><span className="pa-spinner" />{tr(oauthBusy ? 'provider_accounts_browser_wait' : 'provider_accounts_saving')}</p>
+          : <p className="pa-dialog-note">{tr(authKind === 'oauth' ? 'provider_accounts_browser_hint' : 'provider_accounts_storage')}</p>}
+        {!replacementId && <details className="pa-form-options">
+          <summary>{tr('desktop_advanced')}</summary>
+          <label className="pa-field">{tr('provider_accounts_optional_name')}<input autoComplete="off" value={name} onChange={event => setName(event.target.value)} disabled={busy} maxLength={128} placeholder={provider.label} /></label>
+        </details>}
+        {running && replacementId && !busy && <p className="pa-dialog-note" role="status">{tr('provider_accounts_running')}</p>}
         {error && <p className="pa-feedback pa-error" role="alert">{error}</p>}
-        <footer>{(accounts.length > 0 || formOpen || (busy && oauthBusy)) && <button type="button" className="pa-button" disabled={busy && !oauthBusy} onClick={() => busy && oauthBusy ? cancelLogin() : closeForm()}>{tr(busy && oauthBusy ? 'provider_accounts_cancel_login' : 'provider_accounts_cancel')}</button>}<button type="submit" className="pa-button pa-primary" disabled={locked || (authKind === 'api_key' && !key.trim())}>{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_save' : authKind === 'oauth' ? 'provider_accounts_add_oauth' : 'provider_accounts_add_key')}</button></footer>
+        <footer>
+          <button type="button" className="pa-button" disabled={busy && !oauthBusy} onClick={() => busy && oauthBusy ? cancelLogin() : closeForm()}>{tr(busy && oauthBusy ? 'provider_accounts_cancel_login' : 'provider_accounts_cancel')}</button>
+          <button type="submit" className="pa-button pa-primary" disabled={formLocked || (authKind === 'api_key' && !key.trim())}>{tr(replacementId ? authKind === 'oauth' ? 'provider_accounts_reconnect' : 'provider_accounts_save' : authKind === 'oauth' ? 'provider_accounts_add_oauth' : 'provider_accounts_add_key')}</button>
+        </footer>
     </form>}
     </dialog>
     <dialog ref={confirmation} className="pa-dialog" aria-labelledby="pa-remove-title" onCancel={event => { event.preventDefault(); if (!busy) { setError(undefined); setTarget(undefined); } }} onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}><h3 id="pa-remove-title">{tr('provider_accounts_remove')} {targetLabel}?</h3><p className="pa-dialog-note">{tr('provider_accounts_remove_hint')}</p>{error && <p className="pa-feedback pa-error" role="alert">{error}</p>}<footer><button className="pa-button" disabled={busy} onClick={() => { setError(undefined); setTarget(undefined); }}>{tr('provider_accounts_cancel')}</button><button className="pa-button pa-danger-button" disabled={locked || !selected} onClick={() => removalId && selected && void perform({ action: 'remove', accountId: removalId })}>{tr('provider_accounts_remove')}</button></footer></dialog>

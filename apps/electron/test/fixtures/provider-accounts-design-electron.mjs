@@ -24,6 +24,12 @@ async function main() {
       window.setContentSize(660, 900); await capture('accounts-narrow'); window.setContentSize(1024, 900);
       await js('window.accountDesign.show(false)'); await js('window.accountDesign.open()'); await capture('add-account');
       await js("document.querySelector('.pa-account-dialog[open] form footer button[type=button]').click()");
+      await js("window.accountDesign.setLanguagePreference('en')");
+      await js('window.accountDesign.show(false)'); await js('window.accountDesign.open()'); await capture('add-account-en');
+      await js('window.accountDesign.show(true)'); await capture('add-account-dark');
+      await js("document.querySelector('.pa-segment button:last-child').click()"); await capture('add-key-dark');
+      await js("document.querySelector('.pa-account-dialog[open] form footer button[type=button]').click()");
+      await js("window.accountDesign.setLanguagePreference('zh-Hans')");
       await js('window.accountDesign.show(false, true)'); await capture('providers');
       await js('window.accountDesign.show(true, true)');
       window.setContentSize(545, 900); await capture('providers-narrow-dark'); window.setContentSize(1024, 900);

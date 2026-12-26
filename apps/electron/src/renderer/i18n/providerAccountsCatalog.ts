@@ -253,18 +253,18 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ko": "계정 추가"
   },
   "provider_accounts_running": {
-    "en": "Wait until the current request finishes to change accounts.",
-    "zh-Hans": "请等待当前请求完成后修改账号。",
-    "zh-Hant": "請等待目前請求完成後修改帳號。",
-    "ja": "現在のリクエストが完了してから変更してください。",
-    "ko": "현재 요청이 끝난 후 계정을 변경하세요."
+    "en": "Wait for the current request to finish before editing existing accounts.",
+    "zh-Hans": "请等待当前请求完成后再修改已有账号。",
+    "zh-Hant": "請等待目前請求完成後再修改現有帳號。",
+    "ja": "既存のアカウントの編集は、現在のリクエストが完了するまでお待ちください。",
+    "ko": "기존 계정은 현재 요청이 끝난 후에 수정할 수 있습니다."
   },
   "provider_accounts_running_sortable": {
-    "en": "Drag to change priority. Other account changes are available when the request finishes.",
-    "zh-Hans": "可拖动账号调整优先级。其他修改请等当前请求完成后再进行。",
-    "zh-Hant": "可拖曳帳號調整優先順序。其他修改請等目前請求完成後再進行。",
-    "ja": "ドラッグで優先順位を変更できます。その他の変更はリクエスト完了後に行えます。",
-    "ko": "드래그하여 우선순위를 변경할 수 있습니다. 다른 변경은 현재 요청이 끝난 후 가능합니다."
+    "en": "You can add accounts and drag to reorder them while a request is running.",
+    "zh-Hans": "请求期间可添加账号或拖动调整优先级。",
+    "zh-Hant": "請求期間可新增帳號或拖曳調整優先順序。",
+    "ja": "リクエスト中もアカウントの追加やドラッグによる並べ替えができます。",
+    "ko": "요청 중에도 계정을 추가하거나 드래그하여 순서를 변경할 수 있습니다."
   },
   "provider_accounts_storage": {
     "en": "Names and priority are saved on this Host. Credentials stay in secure storage.",
@@ -288,11 +288,11 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ko": "API 키 추가"
   },
   "provider_accounts_add_oauth": {
-    "en": "Add ChatGPT account",
-    "zh-Hans": "添加 ChatGPT 账号",
-    "zh-Hant": "新增 ChatGPT 帳號",
-    "ja": "ChatGPT アカウントを追加",
-    "ko": "ChatGPT 계정 추가"
+    "en": "Sign in with ChatGPT",
+    "zh-Hans": "使用 ChatGPT 登录",
+    "zh-Hant": "使用 ChatGPT 登入",
+    "ja": "ChatGPT でログイン",
+    "ko": "ChatGPT로 로그인"
   },
   "provider_accounts_cancel_login": {
     "en": "Cancel sign-in",
@@ -407,11 +407,11 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ko": "인증 방법"
   },
   "provider_accounts_browser_hint": {
-    "en": "Continue in your default browser to connect your ChatGPT account.",
-    "zh-Hans": "在默认浏览器中完成授权，连接你的 ChatGPT 账号。",
-    "zh-Hant": "在預設瀏覽器中完成授權，連接你的 ChatGPT 帳號。",
-    "ja": "既定のブラウザーで ChatGPT アカウントの認証を完了してください。",
-    "ko": "기본 브라우저에서 ChatGPT 계정 인증을 완료하세요."
+    "en": "Your default browser will open for sign-in.",
+    "zh-Hans": "将在默认浏览器中打开登录页面。",
+    "zh-Hant": "將在預設瀏覽器中開啟登入頁面。",
+    "ja": "既定のブラウザーでログイン画面が開きます。",
+    "ko": "기본 브라우저에서 로그인 페이지가 열립니다."
   },
   "provider_accounts_browser_wait": {
     "en": "Complete sign-in in your browser…",

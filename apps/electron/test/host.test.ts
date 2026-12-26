@@ -1103,7 +1103,7 @@ test('display identities require a trusted local main frame and are detached on 
   assert.equal(handlers.has(CH_PROVIDER_IDENTITIES), false);
 });
 
-test('a live turn allows account priority changes while protecting credential edits', async () => {
+test('a live turn allows adding accounts and changing priority while protecting credential edits', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   const ipc = {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => handlers.set(channel, handler),
@@ -1124,7 +1124,13 @@ test('a live turn allows account priority changes while protecting credential ed
     const reorder = { action: 'reorder', expectedRevision: 4, providerId: 'openai', accountIds: ['b', 'a'] };
     await invoke(event, reorder);
     await assert.rejects(async () => invoke(event, { action: 'remove', accountId: 'a', expectedRevision: 5 }), /active turn/);
-    assert.deepEqual(calls, [reorder]);
+    const oauth = { action: 'add', expectedRevision: 5, providerId: 'openai', executionBindingId: 'openai-chatgpt', authKind: 'oauth' };
+    const key = { ...oauth, expectedRevision: 6, executionBindingId: 'openai', authKind: 'api_key' };
+    await invoke(event, oauth);
+    await invoke(event, key, 'fixture-key');
+    await assert.rejects(async () => invoke(event, { ...oauth, executionBindingId: 'openai' }), /Authentication method/);
+    await assert.rejects(async () => invoke(event, { ...oauth, action: 'reconnect', accountId: 'a' }), /active turn/);
+    assert.deepEqual(calls, [reorder, oauth, key]);
   } finally { host.dispose(); }
 });
 

@@ -31,7 +31,7 @@ const api: ProviderAccountsApi = {
     ];
   },
   snapshot: async () => { if (failSnapshot) throw new Error('Synthetic status failure'); return structuredClone(state); },
-  cancel: async () => { pending?.reject(new Error('已取消登录')); pending = undefined; },
+  cancel: async () => { pending?.reject(new Error("Error invoking remote method 'lingxi:provider-accounts': Error: 已取消登录")); pending = undefined; },
   command: async (request, credential) => {
     calls.push(request); lastCredential = credential;
     if (request.action === 'add' || request.action === 'reconnect' || request.action === 'test') await new Promise<void>((resolve, reject) => { pending = { request, resolve, reject }; });
@@ -69,6 +69,7 @@ const until = async (predicate: () => boolean) => {
 };
 const click = (selector: string) => { const element = document.querySelector<HTMLElement>(selector); if (!element) throw new Error(`Missing ${selector}`); element.click(); };
 (window as any).accountDesign = {
+  setLanguagePreference,
   ready: () => document.querySelectorAll('.pa-account').length === 2,
   show: async (dark: boolean, directory = false) => { show(dark, directory); await new Promise(resolve => setTimeout(resolve, 80)); },
   open: async () => { click('.pa-toolbar .pa-primary'); await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form'))); },
@@ -143,17 +144,10 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(restored.length === 2 && restored[0]?.includes('102') && restored[0]?.includes('31') &&
       restored[1]?.includes('101') && restored[1]?.includes('30'), 'Restored usage follows account identity after reordering');
     click('.pa-toolbar .pa-primary');
-    await until(() => Boolean(document.querySelector('.pa-account-dialog[open] [role=status]')));
-    assert(document.activeElement?.matches('.pa-segment [aria-pressed=true]'), 'Locked form focuses the current method');
-    assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled, 'Active request protects credential writes');
-    assert(!document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Priority stays available during a request');
-    bridge.running = false;
-    await (window as any).accountDesign.show(false);
-    await until(() => !document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled);
-    click('.pa-account-dialog[open] form footer button[type=button]');
-    await until(() => !document.querySelector('.pa-account-dialog[open] form'));
-    click('.pa-toolbar .pa-primary');
     await until(() => Boolean(document.querySelector('.pa-account-dialog[open] form')));
+    assert(!document.querySelector<HTMLButtonElement>('.pa-account-dialog button[type=submit]')!.disabled, 'New accounts remain available during a request');
+    assert(document.querySelector<HTMLInputElement>('.pa-account .pa-switch input')!.disabled, 'Existing accounts remain protected');
+    assert(!document.querySelector<HTMLButtonElement>('.pa-account .pa-rank')!.disabled, 'Priority stays available during a request');
     assert(document.activeElement === document.querySelector('.pa-account-dialog[open] form button[type=submit]'), 'The primary authentication action receives focus');
     const bounds = document.querySelector('.pa-account-dialog[open] form')!.getBoundingClientRect();
     assert(bounds.width <= 640 && bounds.x >= 0 && bounds.right <= innerWidth && document.querySelector('.pa-account-dialog[open]'), 'Account entry uses a centered modal within the viewport');
@@ -163,7 +157,7 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(document.querySelector<HTMLButtonElement>('.pa-account-dialog[open] form button[type=submit]')!.disabled, 'Duplicate login prevented');
     click('.pa-account-dialog[open] form footer button[type=button]');
     await until(() => !document.querySelector('.pa-progress'));
-    assert(document.querySelector('.pa-account-dialog[open] form [role=alert]'), 'Cancellation feedback visible');
+    assert(document.querySelector('.pa-account-dialog[open] form [role=alert]')?.textContent === '已取消登录', 'Cancellation hides Electron transport details');
     click('.pa-account-dialog[open] form footer button[type=button]');
     await until(() => !document.querySelector('.pa-account-dialog[open] form'));
     assert(document.activeElement === document.querySelector('.pa-toolbar .pa-primary'), 'Focus returns to Add');
@@ -179,6 +173,8 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     assert(lastCredential === 'synthetic-test-key' && pending?.request.authKind === 'api_key', 'Key uses credential channel');
     pending!.resolve(); pending = undefined;
     await until(() => !document.querySelector('.pa-account-dialog[open] form'));
+    bridge.running = false;
+    await (window as any).accountDesign.show(false);
     assert(!document.querySelector('input[type=password]'), 'Secret field unmounted after save');
     assert(state.accounts.length === 3 && state.accounts.filter(a => a.authKind === 'oauth').length === 1 && state.accounts.filter(a => a.authKind === 'api_key').length === 2, 'Adding a key preserves existing OAuth and key accounts');
     assert(state.accounts[2].displayName === 'OpenAI', 'Optional name defaults to the provider');

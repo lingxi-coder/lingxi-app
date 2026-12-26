@@ -501,3 +501,62 @@ button.pa-rank:active:enabled{cursor:grabbing}
 .pa-account-models { margin-top: 8px; }
 .pa-account-model-toggle { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; }
 .pa-account-model-toggle .pa-switch input:focus-visible + span { background: color-mix(in srgb, var(--pa-accent) 64%, var(--pa-text)); }
+
+.pa-account-dialog { padding: 22px; width: min(404px, calc(100vw - 32px)); }
+.pa-account-dialog header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: start;
+  margin-bottom: 18px;
+}
+.pa-account-dialog header > div { min-width: 0; }
+.pa-account-dialog .pa-dialog-icon {
+  width: 42px;
+  height: 42px;
+  margin: 0;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--pa-text) 6%, var(--pa-bg));
+}
+.pa-account-dialog h3 { font-size: 1.0625rem; margin: 0 0 2px; letter-spacing: -.015em; }
+.pa-account-dialog .pa-segment { margin-bottom: 14px; }
+.pa-segment button[aria-pressed=true] { font-weight: 600; }
+.pa-segment button:disabled { cursor: default; }
+.pa-account-dialog :is(.pa-progress, .pa-dialog-note) {
+  margin: 0 0 8px;
+  font-size: .8125rem;
+  line-height: 1.5;
+}
+.pa-form-options summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  font-size: .8125rem;
+  font-weight: 500;
+  cursor: pointer;
+  color: var(--pa-secondary);
+}
+.pa-form-options summary::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin: 0 3px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  transition: transform .14s ease-out;
+}
+.pa-form-options[open] summary::before { transform: rotate(135deg); }
+.pa-form-options .pa-field { margin: 8px 0 0; }
+.pa-account-dialog .pa-feedback { margin: 10px 0 0; padding: 9px 11px; }
+.pa-account-dialog footer { margin-top: 18px; flex-wrap: wrap; }
+.pa-account-dialog footer button { font-size: .8125rem; max-width: 100%; }
+.pa-account-dialog :is(summary:hover, summary:focus-visible, .pa-segment button:focus-visible, .pa-segment button:enabled:active) { color: var(--pa-accent); }
+.pa-account-dialog :is(input:focus-visible, .pa-button:not(.pa-primary):focus-visible, a:focus-visible) {
+  background: color-mix(in srgb, var(--pa-accent) 10%, var(--pa-bg));
+}
+.pa-account-dialog .pa-primary:focus-visible { background: color-mix(in srgb, var(--pa-accent) 88%, black); }
+@media (prefers-contrast: more) {
+  .pa-account-dialog :is(.pa-dialog-note, summary, header p) { color: var(--pa-text); }
+}

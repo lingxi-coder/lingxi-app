@@ -22,7 +22,7 @@ import { fixtureAccountSnapshot } from './provider-accounts-mock';
  * was invisible to unit tests precisely because "the page permission" and "the
  * OS grant" are only distinguishable against a real machine's real TCC state.
  */
-import { StrictMode } from 'react';
+import { StrictMode, useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { hostMicrophonePermissionReader } from '../../src/shared/microphoneAccess';
@@ -69,11 +69,6 @@ async function microphoneSnapshot() {
   return snapshot;
 }
 
-async function audioRequest(command: NativeAudioCommand): Promise<NativeAudioResponse> {
-  if (command.type !== 'get_snapshot') throw new Error(`unsupported microphone fixture audio request: ${command.type}`);
-  return { type: 'snapshot', snapshot: await microphoneSnapshot() };
-}
-
 const bridge = {
   bootstrap: {
     settings: {
@@ -83,12 +78,23 @@ const bridge = {
     },
     providerAccountSnapshot: fixtureAccountSnapshot(['anthropic']),
   },
-  audioSnapshot: defaultNativeAudioSnapshot(),
-  audioRequest,
   setVoicePreferences: async () => undefined,
   openSystemSettings: async (pane: string) => { openedPanes.push(pane); },
   microphonePermission,
 };
+
+function MicrophoneFixture() {
+  // The mounted page reads committed snapshots from the bridge prop. Its
+  // request result is only applied directly for unsaved settings previews.
+  const [audioSnapshot, setAudioSnapshot] = useState(defaultNativeAudioSnapshot);
+  const audioRequest = useCallback(async (command: NativeAudioCommand): Promise<NativeAudioResponse> => {
+    if (command.type !== 'get_snapshot' || command.configuration) throw new Error(`unsupported microphone fixture audio request: ${command.type}`);
+    const snapshot = await microphoneSnapshot();
+    setAudioSnapshot(snapshot);
+    return { type: 'snapshot', snapshot };
+  }, []);
+  return <Voice {...({ bridge: { ...bridge, audioSnapshot, audioRequest } } as unknown as PageContentProps)} />;
+}
 
 function findOpenSystemSettingsButton(): HTMLButtonElement | null {
   return [...document.querySelectorAll('button')]
@@ -119,7 +125,7 @@ window.__microphonePermissionTest = {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Theme.Provider value={tokens(true)}>
-      <Voice {...({ bridge } as unknown as PageContentProps)} />
+      <MicrophoneFixture />
     </Theme.Provider>
   </StrictMode>,
 );

@@ -56,10 +56,10 @@ G1	apps/cli/host/src/background_dispatch.rs	LINGXI
 G1	apps/cli/host/src/background_dispatch.rs	\.lingxi
 G1	apps/cli/host/src/background_launch.rs	LINGXI
 G1	apps/cli/host/src/bg_attach.rs	LINGXI
-G1	apps/cli/host/src/commands/auto_mode.rs	CLAUDE\.local\.md
-G1	apps/cli/host/src/commands/auto_mode.rs	CLAUDE\.md
-G1	apps/cli/host/src/commands/auto_mode.rs	\.claude(?![A-Za-z0-9_.\-])
-G1	apps/cli/host/src/commands/auto_mode.rs	\.claude\.json
+G1	apps/cli/host/src/commands/auto_mode_defaults_358.json	CLAUDE\.local\.md
+G1	apps/cli/host/src/commands/auto_mode_defaults_358.json	CLAUDE\.md
+G1	apps/cli/host/src/commands/auto_mode_defaults_358.json	\.claude(?![A-Za-z0-9_.\-])
+G1	apps/cli/host/src/commands/auto_mode_defaults_358.json	\.claude\.json
 G1	apps/cli/host/src/commands/auto_mode_setup.rs	\.lingxi
 G1	apps/cli/host/src/commands/bg_worker.rs	LINGXI
 G1	apps/cli/host/src/commands/daemon.rs	LINGXI

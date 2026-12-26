@@ -162,8 +162,12 @@ test('snapshot previews forward the saved language or a UI override without chan
       const pending = manager.request({ type: 'get_snapshot', ...(override ? { configuration: override } : {}) });
       const envelope = await nextEnvelope(helper);
       assert.deepEqual(JSON.parse(helper.writes.at(-1)!).command.configuration, override ?? saved);
-      helper.stdout.write(`${JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: snapshot() } })}\n`);
-      assert.equal((await pending).type, 'snapshot');
+      const native = snapshot({ activeRecordingCount: override ? 1 : 0 });
+      helper.stdout.write(`${JSON.stringify({ id: envelope.id, type: 'response', result: { type: 'snapshot', snapshot: native } })}\n`);
+      const response = await pending;
+      assert.equal(response.type, 'snapshot');
+      assert.equal(response.snapshot.activeRecordingCount, native.activeRecordingCount);
+      assert.equal(manager.getSnapshot().activeRecordingCount, 0, 'a draft response stays local to the caller');
       assert.equal(saved.language, 'zh-CN');
     }
   } finally {
@@ -2998,4 +3002,73 @@ test('helper events preserve audio destination only while the account still matc
     await manager.dispose();
     helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
   }
+});
+
+
+test('a late saved voice snapshot returns the current revision and drafts cannot replace it', async () => {
+  const session = { sessionId: 'session', profileId: 'openai' };
+  let revision = 1;
+  let resume!: () => void;
+  const gate = new Promise<void>(resolve => { resume = resolve; });
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
+    diagnostics: new DiagnosticBuffer(), getAudioConfigurationRevision: () => revision,
+    getAudioSessionContext: () => session,
+    providerAudio: { capabilities: async (configuration: ReturnType<typeof audioConfigurationDefaults>) => {
+      const profileId = configuration.rate === 1.25 ? 'draft' : 'revision-' + revision;
+      if (revision === 1) await gate;
+      return { sessionContext: session, providerCatalog: [{ profileId }] };
+    } } as any,
+  });
+  const get = async (configuration?: ReturnType<typeof audioConfigurationDefaults>) => {
+    const response = await manager.request({ type: 'get_snapshot', ...(configuration ? { configuration } : {}) });
+    return response.snapshot.providerCatalog?.[0]?.profileId;
+  };
+  try {
+    const first = get();
+    revision++;
+    assert.equal(await get(), 'revision-2');
+    resume();
+    assert.equal(await first, 'revision-2');
+    assert.equal(await get({ ...audioConfigurationDefaults(), rate: 1.25 }), 'draft');
+    assert.equal(manager.getSnapshot().providerCatalog?.[0]?.profileId, 'revision-2');
+    revision++;
+    assert.equal(manager.getSnapshot().providerCatalog?.[0]?.profileId, undefined);
+  } finally {
+    resume();
+    await manager.dispose();
+  }
+});
+
+test('draft audio progress is private to its request and a superseded draft cannot publish', async () => {
+  const session = { sessionId: 's', profileId: 'openai' };
+  const previews: ((value: Partial<NativeAudioSnapshot>) => void)[] = [];
+  const finish: (() => void)[] = [];
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp/lingxi-audio-tests',
+    diagnostics: new DiagnosticBuffer(), getAudioSessionContext: () => session,
+    providerAudio: { capabilities: async (_config: unknown, _session: unknown,
+      options: { onProgress: (value: Partial<NativeAudioSnapshot>) => void }) => {
+      previews.push(options.onProgress);
+      await new Promise<void>(resolve => finish.push(resolve));
+      return { sessionContext: session, providerCatalog: [{ profileId: 'healthy' }], providerIssues: { speech: 'quota_exhausted' } };
+    } } as any,
+  });
+  const early: NativeAudioSnapshot[] = [];
+  const draft = () => manager.request({ type: 'get_snapshot', configuration: audioConfigurationDefaults() },
+    snapshot => early.push(snapshot));
+  try {
+    const old = draft();
+    const current = draft();
+    previews[0]({ providerIssues: { recognition: 'needs_auth' } });
+    previews[1]({ providerIssues: { speech: 'quota_exhausted' } });
+    assert.equal(early.length, 1);
+    assert.equal(early[0].providerIssues?.speech, 'quota_exhausted');
+    finish[1]();
+    assert.equal((await current).snapshot.providerCatalog?.[0].profileId, 'healthy');
+    finish[0]();
+    assert.equal((await old).snapshot.providerCatalog, undefined);
+    assert.equal(manager.getSnapshot().providerIssues, undefined);
+    assert.equal(manager.getSnapshot().providerCatalog, undefined);
+  } finally { finish.forEach(resolve => resolve()); await manager.dispose(); }
 });

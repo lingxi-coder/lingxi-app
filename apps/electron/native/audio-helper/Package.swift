@@ -27,6 +27,8 @@ let package = Package(
       ],
       sources: [
         "AudioHelperMain.swift",
+        "OfflineModelCache.swift",
+        "ModelArchiveDownload.swift",
         "FlowTranscriber.swift",
         "BotSpeech.swift",
         "MediaDeviceSession.swift",

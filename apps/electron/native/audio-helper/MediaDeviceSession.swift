@@ -437,9 +437,48 @@ private enum HelperMediaInputPop {
     case failed(HelperError)
 }
 
+/// Snapshot before inspecting the queue. A signal between inspection and
+/// registration advances the revision so the task never sleeps past an event.
+final class HelperMediaChange: @unchecked Sendable {
+    private let lock = NSLock()
+    private var revision: UInt64 = 0
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    var current: UInt64 { lock.withLock { revision } }
+
+    func signal() {
+        let waiting = lock.withLock {
+            revision &+= 1
+            let waiting = waiters
+            waiters = [:]
+            return waiting
+        }
+        for waiter in waiting.values { waiter.resume() }
+    }
+
+    func wait(after observed: UInt64) async throws {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let registered = lock.withLock {
+                    guard revision == observed, !Task.isCancelled else { return false }
+                    waiters[id] = continuation
+                    return true
+                }
+                if !registered { continuation.resume() }
+            }
+        } onCancel: {
+            let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
+            waiter?.resume()
+        }
+        try Task.checkCancellation()
+    }
+}
+
 /// Lock-protected, bounded queue shared with AVAudioEngine's real-time tap.
 /// The lock protects only a 32-entry value queue; it is never held across await.
-private final class HelperMediaInputQueue: @unchecked Sendable {
+final class HelperMediaInputQueue: @unchecked Sendable {
+    private let change = HelperMediaChange()
     private let lock = NSLock()
     private let sourceID: String
     private let maximumFrameBytes: Int
@@ -456,7 +495,7 @@ private final class HelperMediaInputQueue: @unchecked Sendable {
 
     func append(pcm: Data, sampleRate: Int, capturedAtUnixMs: UInt64) {
         lock.lock()
-        defer { lock.unlock() }
+        defer { lock.unlock(); change.signal() }
         guard enabled, !ended, failure == nil else { return }
         guard !pcm.isEmpty, pcm.count.isMultiple(of: 2), pcm.count <= maximumFrameBytes else {
             failure = .mediaTooLarge("captured media frame exceeds its byte limit")
@@ -483,7 +522,7 @@ private final class HelperMediaInputQueue: @unchecked Sendable {
 
     func fail(_ error: HelperError) {
         lock.lock()
-        defer { lock.unlock() }
+        defer { lock.unlock(); change.signal() }
         guard !ended else { return }
         failure = error
         frames.removeAll(keepingCapacity: true)
@@ -497,7 +536,20 @@ private final class HelperMediaInputQueue: @unchecked Sendable {
         if !value { frames.removeAll(keepingCapacity: true) }
     }
 
-    func pop() -> HelperMediaInputPop {
+    func next() async throws -> HelperMediaFrameDto? {
+        while true {
+            try Task.checkCancellation()
+            let observed = change.current
+            switch pop() {
+            case let .frame(frame): return frame
+            case .ended: return nil
+            case let .failed(error): throw error
+            case .empty: try await change.wait(after: observed)
+            }
+        }
+    }
+
+    private func pop() -> HelperMediaInputPop {
         lock.lock()
         defer { lock.unlock() }
         if let failure { return .failed(failure) }
@@ -507,7 +559,7 @@ private final class HelperMediaInputQueue: @unchecked Sendable {
 
     func finish() {
         lock.lock()
-        defer { lock.unlock() }
+        defer { lock.unlock(); change.signal() }
         ended = true
         frames.removeAll(keepingCapacity: false)
     }
@@ -612,6 +664,7 @@ final class HelperMediaDeviceSession {
     private var playbackGain: Float = 1
     private var playbackGeneration: UInt64 = 1
     private var nextChunkID: UInt64 = 1
+    private let playbackChange = HelperMediaChange()
     private var pendingChunks: [PlaybackChunk] = []
     private var totalAcceptedInputFrames: UInt64 = 0
     private var totalPlayedInputFrames: UInt64 = 0
@@ -680,15 +733,7 @@ final class HelperMediaDeviceSession {
     }
 
     func nextInput() async throws -> HelperMediaFrameDto? {
-        while true {
-            try Task.checkCancellation()
-            switch inputQueue.pop() {
-            case let .frame(frame): return frame
-            case .ended: return nil
-            case let .failed(error): throw error
-            case .empty: try await Task.sleep(nanoseconds: 8_000_000)
-            }
-        }
+        try await inputQueue.next()
     }
 
     func writeAudio(_ input: HelperMediaPcmInput) throws -> HelperMediaRenderReceiptDto {
@@ -779,8 +824,13 @@ final class HelperMediaDeviceSession {
             try Task.checkCancellation()
             guard isOpen else { throw HelperError.cancelled("native audio playback was interrupted") }
             if playbackGeneration != generation { break }
-            try await Task.sleep(nanoseconds: 8_000_000)
+            // Checks and registration start on MainActor. The change counter
+            // also covers a playback callback before the suspension is installed.
+            let observed = playbackChange.current
+            try await playbackChange.wait(after: observed)
         }
+        try Task.checkCancellation()
+        guard isOpen else { throw HelperError.cancelled("native audio playback was interrupted") }
         let receipt = takeBarrierReceipt(generation: generation)
         if playbackGeneration == generation { playbackGeneration &+= 1 }
         return HelperMediaRenderReceiptDto(
@@ -956,6 +1006,7 @@ final class HelperMediaDeviceSession {
             renderedAtUnixMs: currentUnixMilliseconds()
         )
         queuedOutputFrames = max(0, queuedOutputFrames - Int(chunk.outputFrames))
+        if pendingChunks.isEmpty && activeFlushGeneration != nil { playbackChange.signal() }
     }
 
     private func currentPlayerSampleTime() -> Int64? {
@@ -990,6 +1041,7 @@ final class HelperMediaDeviceSession {
         player.stop()
         player.reset()
         pendingChunks.removeAll(keepingCapacity: false)
+        playbackChange.signal()
         queuedOutputFrames = 0
         totalOutputFramesScheduled = 0
         playerSampleTimeBase = nil

@@ -5,7 +5,7 @@ import {
   type VoiceFlowBridge, type VoiceFlowState,
 } from '../src/renderer/audio/flow/controller';
 import { voiceOverlayView } from '../src/renderer/components/voice/voiceOverlayView';
-import { parseVoiceOverlayView } from '../src/shared/voiceOverlay';
+import { isVoiceOverlayAction, parseVoiceOverlayView } from '../src/shared/voiceOverlay';
 import { DESKTOP_LOCALES, LANGUAGE_STORAGE_KEY, invalidateLanguagePreference, translate, type DesktopLocale } from '../src/renderer/i18n/locale';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { AudioOperationResultDto } from '@lingxi/bridge-client';
@@ -30,15 +30,22 @@ test('Flow overlay translates controls and saved status for all five languages w
       select(locale);
       const render = (state: VoiceFlowState) => Object.values(parseVoiceOverlayView(voiceOverlayView({ state }))).join('\n');
       const html = render(DEFAULT_VOICE_FLOW_STATE);
-      for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'audio_guide_settings', 'voice_close_flow_mode_a11y']) {
+      for (const key of ['voice_flow_mode_label', 'desktop_flow_idle', 'desktop_flow_orb_start', 'voice_close_flow_mode_a11y']) {
         assert.ok(html.includes(translate(key, locale)), `${locale}: ${key}`);
       }
+      const failed = voiceOverlayView({ state: { phase: 'failed', detail: 'failed', generation: 1 } });
+      assert.equal(failed.orbEnabled, true);
+      assert.equal(failed.orbLabel, translate('desktop_flow_orb_retry', locale));
       const raw = 'User transcript: 心流模式 %1$s <untouched>';
       assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(raw), locale);
       assert.equal(voiceFlowDetail({ ...DEFAULT_VOICE_FLOW_STATE, detail: raw }), raw, 'external adapters can replace the default detail');
       assert.doesNotMatch(html, /desktop_flow_|voice_flow_mode_label|audio_guide_settings/);
     }
   });
+});
+
+test('only orb and close actions are accepted from the overlay', () => {
+  assert.deepEqual(['orb', 'retry', 'settings', 'close'].filter(isVoiceOverlayAction), ['orb', 'close']);
 });
 
 test('stored controller prompts change language while transcripts and backend errors keep their original text', async () => {
@@ -56,6 +63,13 @@ test('stored controller prompts change language while transcripts and backend er
       timers: { setTimeout: () => 0, clearTimeout() {} }, onStateChange() {},
     });
     const started = controller.start();
+    const checking = controller.getState();
+    assert.equal(checking.phase, 'checking');
+    assert.equal(voiceFlowDetail(checking), translate('desktop_flow_checking_detail', 'en'));
+    const view = parseVoiceOverlayView(voiceOverlayView({ state: checking }));
+    assert.equal(view.status, 'Checking voice service');
+    assert.equal(view.orbEnabled, false);
+    controller.noteCaptureStarted();
     const listening = controller.getState();
     assert.equal(voiceFlowDetail(listening), translate('voice_listening', 'en'));
     select('ja');

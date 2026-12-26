@@ -3,8 +3,9 @@ import { useT } from '../theme/ThemeContext';
 import { useI18n } from '../i18n/useI18n';
 import { Icon } from './Icon';
 
-export function AudioSetupGuide({ guidance, onOpenSettings, onDismiss }: {
+export function AudioSetupGuide({ guidance, accountName, onOpenSettings, onDismiss }: {
   guidance: AudioSetupGuidance;
+  accountName?: string;
   onOpenSettings(): void;
   onDismiss(): void;
 }) {
@@ -17,7 +18,7 @@ export function AudioSetupGuide({ guidance, onOpenSettings, onDismiss }: {
   }}>
     <Icon name="mic" size={18} color={t.warn} />
     <div style={{ flex: '1 1 240px', minWidth: 0 }}>
-      <div style={{ color: t.text, fontSize: 13, fontWeight: 600, lineHeight: 1.4 }}>{tr(guidance.titleKey)}</div>
+      <div style={{ color: t.text, fontSize: 13, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{guidance.operationKey && `${tr(guidance.operationKey)} · `}{tr(guidance.titleKey)}{accountName && <> · <bdi>{accountName}</bdi></>}</div>
       <div style={{ marginTop: 3, color: t.text3, fontSize: 12, lineHeight: 1.5 }}>{tr(guidance.descriptionKey)}</div>
     </div>
     <button type="button" onClick={onOpenSettings} style={{

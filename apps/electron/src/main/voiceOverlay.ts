@@ -19,7 +19,6 @@ export interface VoiceOverlayOptions {
   load(window: BrowserWindow): Promise<void>;
   /** Only the app's main windows may open the overlay. */
   isOwner(window: BrowserWindow): boolean;
-  present(window: BrowserWindow): void;
   /** Stops all native audio at once, whatever the renderer does. */
   releaseAudio(): void;
 }
@@ -91,7 +90,13 @@ export class VoiceOverlay {
     }
     this.view = view;
     if (this.window) this.send();
-    else void this.open().catch(() => this.lost());
+    else {
+      const loading = this.open();
+      const openingWindow = this.window;
+      void loading.catch(() => {
+        if (this.window === openingWindow && this.owner === sender) this.lost();
+      });
+    }
   };
 
   private readonly onPress = (event: IpcMainEvent, action: unknown): void => {
@@ -102,7 +107,6 @@ export class VoiceOverlay {
   private act(action: VoiceOverlayAction): void {
     const owner = this.owner;
     if (!owner || owner.isDestroyed()) return;
-    if (action === 'settings') this.options.present(owner);
     if (action === 'close') {
       clearTimeout(this.stopTimer);
       this.stopTimer = setTimeout(() => this.options.releaseAudio(), STOP_CONFIRM_MS);
@@ -137,7 +141,7 @@ export class VoiceOverlay {
    * and voice could not start there any more.
    */
   private restoreThrottling(owner: BrowserWindow): void {
-    if (!this.unthrottled.has(owner)) return;
+    if (!this.unthrottled.has(owner) || owner.isDestroyed() || owner.isMinimized() || !owner.isVisible()) return;
     setTimeout(() => {
       if (this.owner === owner || owner.isDestroyed() || !this.unthrottled.has(owner)) return;
       if (!owner.isVisible() || owner.isMinimized()) return;

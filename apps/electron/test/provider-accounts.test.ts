@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DesktopProviderAccounts, providerAccountRenewFailureCode, providerAccountSessionStore, runtimeAccountCredential, withFileRefreshIntents, withProviderAccountLock } from '../src/main/provider-accounts.ts';
+import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
+import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { CodexTokenManager } from '../src/main/codex-tokens.ts';
 import type { ProviderCredentialBroker } from '../src/main/credential-broker.ts';
 import type { ProviderAccountCommand, ProviderAccountSnapshot } from '../src/shared/providerAccounts.ts';
@@ -997,4 +999,70 @@ test('a slow profile cannot expose another row replaced while waiting for the ba
   assert.deepEqual(await f.service.displayIdentities('openai', next.storeScope, next.configRevision), [
     { accountId: next.accounts[1].accountId, identityGeneration: 1, name: 'Second' },
   ]);
+});
+
+test('a voice preflight can reject a blocked account before the first broker access', async () => {
+  const f = fixture();
+  let listCalls = 0;
+  f.storage.listStatus = async () => { listCalls++; return []; };
+  await assert.rejects(f.service.launch(undefined, snapshot => {
+    assert.equal(snapshot.storeScope, 'mock-broker');
+    throw new Error('account blocked');
+  }), /account blocked/);
+  assert.equal(listCalls, 0);
+});
+
+test('cancel while reading the initial directory prevents later broker and registry work', async () => {
+  const f = fixture();
+  const control = new AbortController();
+  const calls: string[] = [];
+  const options = (f.service as any).options;
+  options.registry = async () => {
+    calls.push('list');
+    control.abort();
+    return { storeScope: 'test', configRevision: 1, accounts: [{ accountId: 'a', enabled: true, credentialRef: { secretRef: 'a' } }], health: [] };
+  };
+  f.storage.listStatus = async () => { calls.push('broker'); return []; };
+  await assert.rejects(f.service.launch(control.signal), { name: 'AbortError' });
+  assert.deepEqual(calls, ['list']);
+});
+
+test('voice preflight rechecks health at unchanged revision and reads only the routed credentials', async () => {
+  for (const lateQuota of [true, false]) {
+    const f = fixture();
+    const make = (id: string, providerId: string) => ({
+      accountId: id, providerId, executionBindingId: providerId, authKind: 'api_key',
+      credentialRef: { storeScope: 'test', secretRef: id }, identityGeneration: 1, enabled: true,
+    });
+    let lists = 0;
+    const reads: string[] = [];
+    (f.service as any).options.registry = async () => ({
+      storeScope: 'test', configRevision: 1, accounts: [make('A', 'openai'), make('B', 'other')],
+      health: [{ accountId: 'A', identityGeneration: 1, healthRevision: 1, status: ++lists > 1 && lateQuota ? 'quota_exhausted' : 'ready' }],
+    });
+    f.storage.listStatus = async refs => {
+      assert.deepEqual(refs, ['A', 'A.mutation']);
+      return [{ providerId: 'A', configured: true }];
+    };
+    f.storage.resolve = async id => { reads.push(id); return undefined; };
+    let children = 0;
+    const service = new ProviderAudioHost({
+      resolveProviderAccounts: (signal, select) => f.service.launch(signal, select),
+      isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+      spawnProcess: () => { children++; return assert.fail('no dispatch'); },
+    });
+    const config = audioConfigurationDefaults();
+    config.recognition.source = 'provider';
+    config.recognition.cloud = { binding: 'explicit_profile', profileId: 'openai', modelId: null };
+    if (lateQuota) {
+      await assert.rejects(service.probeOperation('recognition', config, undefined), /quota exhausted/);
+      assert.deepEqual(reads, ['A.intent']); // Pending-commit metadata only, never A's API key.
+      assert.equal(children, 0);
+    } else {
+      await f.service.launch(undefined, () => new Set(['A']));
+      assert.ok(reads.includes('A'));
+      assert.equal(reads.some(id => id.startsWith('B')), false);
+    }
+    assert.equal(lists, 2);
+  }
 });

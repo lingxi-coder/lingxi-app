@@ -92,6 +92,8 @@ test('only typed API failures suppress autoplay and Flow without dropping turn o
       if (terminal !== 'turn_ended') {
         h.emit({ type: 'terminal_api_error', api_error_status: 500, terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
       }
+      assert.equal(h.speech.filter(e => e.type === 'api_error').length, purpose === 'flow' && terminal === 'api_error' ? 1 : 0);
+      assert.equal(h.speech.filter(e => e.type === 'quota_exhausted').length, purpose === 'flow' && terminal === 'quota_exhausted' ? 1 : 0);
       h.emit({ type: 'message_complete', stop_reason: 'stop_sequence' });
       assert.equal(h.context.activeTrackedTurns.current.size, 1);
       h.emit({ type: 'turn_ended', outcome: { type: purpose === 'flow' && terminal === 'api_error' ? 'cancelled' : 'end_turn' } });
@@ -482,4 +484,17 @@ test('failed owned cancellation does not submit a competing replacement Flow pro
   await controller.start(); await controller.orb();
   assert.deepEqual(sent, ['Original']); assert.equal(controller.getState().phase, 'failed');
   controller.dispose();
+});
+
+test('Flow reports an explicit quota diagnostic before turn end, while a rate limit stays distinct', () => {
+  for (const [text, exhausted] of [['429 insufficient_quota', true], ['429 rate_limit_exceeded', false], ['账户余额不足', true]] as const) {
+    const h = eventHarness('flow');
+    h.emit({ type: 'turn_started', turn_id: 123 });
+    h.emit({ type: 'text_delta', text });
+    assert.equal(h.speech.some(e => e.type === 'quota_exhausted'), false);
+    h.emit({ type: 'terminal_api_error', api_error_status: 429, terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
+    assert.equal(h.speech.some(e => e.type === 'quota_exhausted'), exhausted);
+    assert.equal(h.speech.some(e => e.type === 'completion'), false);
+    assert.equal(h.context.activeTrackedTurns.current.size, 1);
+  }
 });

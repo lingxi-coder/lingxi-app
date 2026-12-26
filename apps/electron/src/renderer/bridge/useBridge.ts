@@ -41,6 +41,7 @@ import type {
   MicrophonePermissionStatus as VoicePermissionStatus,
 } from '../../shared/microphoneAccess.js';
 import { defaultNativeAudioSnapshot } from '../../shared/nativeAudio.js';
+import { voiceDirectoryKey } from '../audio/voiceAccounts';
 import type {
   NativeAudioCommand,
   NativeAudioFlowLease,
@@ -396,6 +397,13 @@ export function useBridge(): UseBridge {
   sessionLoadingRef.current = sessionLoading;
   bootstrapRef.current = bootstrap;
 
+  const voiceDirectory = useMemo(() => voiceDirectoryKey(bootstrap?.providerAccountSnapshot), [bootstrap?.providerAccountSnapshot]);
+  useEffect(() => {
+    // An unrelated health refresh must not unmount a recording under review.
+    // Invalidate the previous route only when the user changes their selection.
+    setAudioSnapshot(current => ({ ...current, sessionContext: undefined, providerIssues: undefined, quotaScopes: undefined,
+      realtimeReadiness: undefined, providerCatalog: undefined, providerCapabilities: undefined }));
+  }, [activeSessionId, bootstrap?.settings.voiceRevision]);
   useEffect(() => {
     let cancelled = false;
     if (!host?.audio) {
@@ -418,7 +426,7 @@ export function useBridge(): UseBridge {
     // Draft settings only preview a route. Refresh the committed capability
     // snapshot before the next Flow gesture, including after session changes.
     return () => { cancelled = true; };
-  }, [host, activeSessionId, bootstrap?.settings.voiceRevision]);
+  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, voiceDirectory]);
 
   useEffect(() => {
     if (!host?.audio) return;
@@ -1086,6 +1094,14 @@ export function useBridge(): UseBridge {
         // The runtime appends a synthetic text delta followed by this marker.
         // Keep the transcript intact and wait for turn_ended to release its owner.
         markTrackedApiFailure(activeTrackedTurns.current, sessionId, event);
+        const failedTurn = activeTrackedTurns.current.get(sessionId);
+        const listener = failedTurn?.speechToken ?? failedTurn?.token;
+        if (failedTurn?.apiFailure && listener?.purpose === 'flow') {
+          // Surface the failure immediately. Only turn_ended releases the tracked owner.
+          emitTrackedSpeech(trackedSpeechListeners.current, {
+            type: failedTurn.apiFailure, token: listener, text: '', sequence: failedTurn.sequence, turnId: failedTurn.turnId,
+          });
+        }
       }
       if (event.type === 'text_delta' || event.type === 'tool_use_started' || event.type === 'tool_use_result'
         || event.type === 'tool_heartbeat' || event.type === 'turn_ended') {
@@ -2506,7 +2522,7 @@ export function useBridge(): UseBridge {
     try { return await host.exportDiagnostics(); } catch (cause) { return capture(cause); }
   }, [capture, host]);
 
-  const audioRequest = useCallback(async (value: NativeAudioCommand): Promise<NativeAudioResponse> => {
+  const audioRequest = useCallback(async (value: NativeAudioCommand, onPreview?: (snapshot: NativeAudioSnapshot) => void): Promise<NativeAudioResponse> => {
     if (!host?.audio) {
       return {
         type: 'error',
@@ -2516,7 +2532,9 @@ export function useBridge(): UseBridge {
     }
     try {
       const sessionId = activeSessionIdRef.current;
-      const response = await host.audio.request(value);
+      const response = await host.audio.request(value, onPreview && (snapshot => {
+        if (sessionId === activeSessionIdRef.current) onPreview(snapshot);
+      }));
       if (sessionId === activeSessionIdRef.current && !(value.type === 'get_snapshot' && value.configuration)) setAudioSnapshot(response.snapshot);
       return response;
     } catch (cause) {
@@ -2563,7 +2581,8 @@ export function useBridge(): UseBridge {
     try { if (!host?.audio) throw new Error('native realtime audio is unavailable'); await host.audio.realtime(command); }
     catch (error) {
       if (sessionId) setAudioRealtimeStates((current) => new Map(current).set(sessionId, {
-        ...(current.get(sessionId) ?? { generation: 0 }), sessionId, phase: 'configurationRequired', detail: messageFrom(error),
+        generation: current.get(sessionId)?.generation ?? 0, sessionId, phase: 'configurationRequired', detail: messageFrom(error),
+        ...(typeof command === 'object' && command.reviewId ? { rejectedReviewId: command.reviewId } : {}),
       }));
       throw error;
     }

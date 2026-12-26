@@ -115,6 +115,7 @@ import {
   CH_NATIVE_AUDIO_FINISH_LISTEN,
   CH_NATIVE_AUDIO_FLOW_LEASE,
   CH_NATIVE_AUDIO_OPERATION,
+  CH_NATIVE_AUDIO_PREVIEW,
   CH_NATIVE_AUDIO_REQUEST,
 } from '../shared/nativeAudio.js';
 import type {
@@ -264,7 +265,7 @@ export interface NativeAudioApi {
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
   realtime(command: NativeRealtimeAudioCommand): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
-  request(command: NativeAudioCommand): Promise<NativeAudioCommandResult>;
+  request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioCommandResult>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
   cancel(flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<void>;
   finishListen(flow?: NativeAudioFlowLease | 'settings'): Promise<void>;
@@ -910,7 +911,18 @@ const api: LingxiApi = {
     } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
     realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
-    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),    request: (command) => ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command) as Promise<NativeAudioCommandResult>,
+    onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),
+    request: async (command, onPreview) => {
+      if (command.type !== 'get_snapshot' || !command.configuration || !onPreview) {
+        return ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command);
+      }
+      const previewId = crypto.randomUUID();
+      const off = subscribe<{ previewId: string; snapshot: NativeAudioResponse['snapshot'] }>(CH_NATIVE_AUDIO_PREVIEW, value => {
+        if (value.previewId === previewId) onPreview(value.snapshot);
+      });
+      try { return await ipcRenderer.invoke(CH_NATIVE_AUDIO_REQUEST, command, previewId); }
+      finally { off(); }
+    },
     execute: (operation, configurationRevision, configurationOverride, flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_OPERATION, operation, configurationRevision, configurationOverride, flow) as Promise<NativeAudioOperationResponse>,
     cancel: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_CANCEL, flow) as Promise<void>,
     finishListen: (flow) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FINISH_LISTEN, flow) as Promise<void>,

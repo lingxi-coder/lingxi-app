@@ -66,11 +66,14 @@ function supportedAudioSnapshot() {
   return snapshot;
 }
 
+const inputListeners = new Set<(event: import('../../src/shared/nativeAudio').NativeAudioEvent) => void>();
+
 function executeAudioOperation(operation: AudioOperationDto, _revision?: number, _configuration?: unknown, owner?: AudioOwner): Promise<NativeAudioOperationResponse> {
   if (owner && audioLeases.get(owner.sessionId) !== owner.leaseId) throw new Error('Fixture audio execution has no owner');
   if (owner) audioOwnerEvents.push({ action: operation.type, ...owner });
   audioOperationTypes.push(operation.type);
   if (operation.type === 'listen') {
+    for (const listener of inputListeners) listener({ type: 'input_level', owner: { kind: 'ui', id: '7' }, level: 0 });
     return new Promise((resolve) => {
       settlePendingAudioListen = (result) => {
         settlePendingAudioListen = undefined;
@@ -159,15 +162,13 @@ const voiceOverlay = {
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', view.label);
     group.append(view.title, view.status, view.detail);
-    const add = (action: VoiceOverlayAction, name: string, text = '') => {
+    const add = (action: VoiceOverlayAction, name: string) => {
       const button = document.createElement('button');
       button.setAttribute('aria-label', name);
-      button.textContent = text;
       button.onclick = () => overlayAction?.(action);
       group.append(button);
     };
     add('orb', view.orbLabel);
-    if (view.retryVisible) add('retry', view.retryLabel, view.retryLabel);
     add('close', view.closeLabel);
     overlayStandIn.append(group);
   },
@@ -186,7 +187,10 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown; voiceOverl
     },
     execute: executeAudioOperation,
     cancel: cancelAudioOperation,
-    onEvent: () => () => undefined,
+    onEvent: (listener: (event: import('../../src/shared/nativeAudio').NativeAudioEvent) => void) => {
+      inputListeners.add(listener);
+      return () => inputListeners.delete(listener);
+    },
   },
 };
 
@@ -355,6 +359,7 @@ function Fixture() {
       audioCancelCount: () => audioCancelCount,
       audioFinishCount: () => audioFinishCount,
       audioOwnerEvents: () => [...audioOwnerEvents],
+      failQuota: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'unavailable', message: 'Cloud audio quota exhausted' } }),
       failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
       savedMode: (mode, ready) => {
         setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
@@ -457,6 +462,7 @@ declare global {
       audioCancelCount(): number;
       audioFinishCount(): number;
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
+      failQuota(): void;
       failSilentListen(): void;
       savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
       holdClose(): void;

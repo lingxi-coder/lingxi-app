@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { VOICE_SECONDS, voiceWav } from '../../../../../packages/teams/voice-capture.js';
+import { VOICE_SECONDS, pcm16VoiceWave } from '../../../../../packages/teams/voice-capture.js';
 import { isTeamVoiceWav } from '../../../../../packages/teams/attachments.js';
 import { defaultBotVoice, resolveBotVoice, type BotVoice } from '../../shared/botVoice.js';
 import { resolveAudioLanguage, type AudioConfigurationV4 } from '../../shared/generatedAudioConfiguration.js';
@@ -21,12 +21,7 @@ export async function teamVoiceWave(base64: string, hz: number) {
   }
   const pcm = Buffer.from(base64, 'base64');
   if (pcm.length % 2 || pcm.length > hz * VOICE_SECONDS * 2 || pcm.toString('base64') !== base64) throw new Error('INVALID_SPEECH');
-  const samples = new Float32Array(pcm.length / 2);
-  for (let i = 0; i < samples.length; i++) {
-    const sample = pcm.readInt16LE(i * 2);
-    samples[i] = sample / (sample < 0 ? 32768 : 32767);
-  }
-  const data = Buffer.from(await voiceWav([samples], hz).arrayBuffer());
+  const data = Buffer.from(pcm16VoiceWave(pcm, hz));
   if (!isTeamVoiceWav(data)) throw new Error('INVALID_SPEECH');
   return data.toString('base64');
 }

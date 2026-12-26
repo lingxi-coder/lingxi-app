@@ -2,11 +2,14 @@
 //! Profiles and secrets arrive only from trusted native/main-process code.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
+use lingxi_core::host::provider_accounts::{
+    AccountHealthStatus, AccountSnapshot, UNBOUND_ACCOUNT_SCOPE,
+};
 use llm_runtime::services::sdk::{self, audio};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -369,13 +372,33 @@ impl AudioProviderHost {
     /// The result describes the selected profile, supported operation, model/voice
     /// choices, and credential readiness without exposing credential material.
     pub async fn capabilities(&self, input: &str) -> String {
+        self.capabilities_with_accounts(input, None).await
+    }
+
+    /// Desktop supplies the same redacted account snapshot as its one-shot
+    /// service. A temporary account block must not remove models from Settings.
+    pub async fn capabilities_with_accounts(
+        &self,
+        input: &str,
+        accounts: Option<&AccountSnapshot>,
+    ) -> String {
+        self.capability_value(input, accounts).await.to_string()
+    }
+
+    /// Used by desktop to check the current account and dispatch in one process.
+    pub async fn capability_value(&self, input: &str, accounts: Option<&AccountSnapshot>) -> Value {
         let result = async {
             let request = self.parse(input)?;
             let route = self.resolve(&request)?;
             let operation = operation(&request.kind)?;
             let services = &self.bound_services;
-            let (caps, account_credential_error) = {
+            let (caps, account_credential_error, account_issue) = {
                 let candidates = self.audio_capability_preview(&route.profile_name, operation, request.cloud.model_id.as_deref()).await?;
+                let issue = accounts.and_then(|snapshot| {
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+                    account_block(snapshot, &route.account_scope,
+                        candidates.iter().map(|candidate| candidate.profile_name.as_str()), now.as_millis() as u64)
+                });
                 let mut ready = None;
                 let mut credential_error = None;
                 for candidate in &candidates {
@@ -388,7 +411,7 @@ impl AudioProviderHost {
                 let present = ready.is_some();
                 let caps = ready.or_else(|| candidates.into_iter().next()).or_else(|| self.client.audio().capabilities(&route).ok())
                     .ok_or_else(|| failure("unsupported", "the selected audio provider profile is unsupported"))?;
-                (caps, if present { None } else { Some(credential_error.unwrap_or_else(|| failure("needs_configuration", "configure an eligible audio account credential"))) })
+                (caps, if present { None } else { Some(credential_error.unwrap_or_else(|| failure("needs_configuration", "configure an eligible audio account credential"))) }, issue)
             };
             let descriptor = caps.operation(operation);
             let adapter_supported = if operation == audio::AudioOperation::NativeRealtime { caps.native_realtime_contract.is_some() } else { caps.supports(operation) };
@@ -440,15 +463,37 @@ impl AudioProviderHost {
                 }
                 entry
             }).collect::<Vec<_>>()).unwrap_or_default();
-            Ok::<_,Value>(json!({"supported":supported,"readiness":readiness,
+            let mut result = json!({"supported":supported,"readiness":readiness,
                 "reason":reason,
                 "credentialId":self.credential_ids.get(&route.profile_name),
                 "profileId":route.profile_name,"providerId":caps.provider_id,"modelId":model_id,
                 "maxDurationSeconds":model.ok().and_then(|m| m.max_duration_seconds),
                 "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":agent_supported,
-                "capabilities":caps.native_realtime_contract.map(|mut c|{if !agent_supported{c.tools=false;c.history_import=false;c.audio_truncation=false;}c})}))
+                "capabilities":caps.native_realtime_contract.map(|mut c|{if !agent_supported{c.tools=false;c.history_import=false;c.audio_truncation=false;}c})});
+            if supported && configuration_reason.is_none() {
+                if let Some(issue) = account_issue {
+                    result["accountIssue"] = json!(issue);
+                }
+            }
+            // Recording consent is tied to the credential generation behind
+            // the preview. Do not acquire a lease or dispatch a provider call.
+            if operation == audio::AudioOperation::NativeRealtime && readiness == "ready" {
+                if let (Some(directory), Some(id)) = (accounts, caps.profile_name.strip_prefix("account.")) {
+                    if let Some(account) = directory.accounts.iter().find(|row| row.enabled
+                        && row.account_id == id && row.credential_ref.store_scope == directory.store_scope)
+                    {
+                        let scope = llm_runtime::accounts::AccountResourceScope {
+                            store_scope: directory.store_scope.clone(),
+                            account_id: account.account_id.clone(),
+                            identity_generation: account.identity_generation,
+                        };
+                        result["accountScope"] = json!(serde_json::to_string(&scope).expect("account scope"));
+                    }
+                }
+            }
+            Ok::<_,Value>(result)
         }.await;
-        result.unwrap_or_else(|error| error).to_string()
+        result.unwrap_or_else(|error| error)
     }
 
     /// Transcribe bounded recorded audio and return the operation result as JSON.
@@ -519,7 +564,9 @@ impl AudioProviderHost {
             if audio.metadata.format != audio::AudioFormat::Pcm16Le || audio.metadata.channels != Some(1)
                 || audio.bytes.is_empty() || audio.bytes.len()%2!=0 { return Err(AudioCallFailure::local("unsupported", "provider did not return PCM16 mono audio")); }
             let rate=audio.metadata.sample_rate_hz.filter(|rate| *rate>0).ok_or_else(|| AudioCallFailure::local("unavailable", "provider PCM audio is missing its sample rate"))?;
-            Ok(json!({"pcmBase64":STANDARD.encode(audio.bytes),"sampleRateHz":rate,"usage":audio.usage,"usageContext":{"operationId":request.operation_id,"profileId":audio.metadata.route.profile_name,"accountScope":audio.metadata.route.account_scope,"modelId":audio.metadata.model,"providerId":audio.metadata.provider_id}}))
+            let mut result = json!({"sampleRateHz":rate,"usage":audio.usage,"usageContext":{"operationId":request.operation_id,"profileId":audio.metadata.route.profile_name,"accountScope":audio.metadata.route.account_scope,"modelId":audio.metadata.model,"providerId":audio.metadata.provider_id}});
+            result["pcmBase64"] = Value::String(STANDARD.encode(audio.bytes));
+            Ok(result)
         }).await
     }
 
@@ -612,6 +659,69 @@ impl AudioProviderHost {
     }
 }
 
+// Check only candidates eligible for this SDK operation. Never acquire a
+// recovery lease during preview or confuse an expired cooldown with a block.
+fn account_block<'a>(
+    snapshot: &AccountSnapshot,
+    scope: &str,
+    profiles: impl Iterator<Item = &'a str>,
+    now_ms: u64,
+) -> Option<&'static str> {
+    let pinned = if scope == UNBOUND_ACCOUNT_SCOPE {
+        None
+    } else {
+        Some(serde_json::from_str::<llm_runtime::accounts::AccountResourceScope>(scope).ok()?)
+    };
+    // Index this snapshot only. Never reuse health across account generations or attempts.
+    let accounts: HashMap<_, _> = snapshot
+        .accounts
+        .iter()
+        .map(|a| (a.account_id.as_str(), a))
+        .collect();
+    let health_by_identity: HashMap<_, _> = snapshot
+        .health
+        .iter()
+        .map(|h| ((h.account_id.as_str(), h.identity_generation), h))
+        .collect();
+    let mut issue = None;
+    for profile in profiles {
+        let id = profile.strip_prefix("account.")?;
+        let account = accounts.get(id)?;
+        if !account.enabled
+            || pinned.as_ref().is_some_and(|p| {
+                p.account_id != id
+                    || p.identity_generation != account.identity_generation
+                    || p.store_scope != account.credential_ref.store_scope
+            })
+        {
+            continue;
+        }
+        let health = health_by_identity.get(&(id, account.identity_generation))?;
+        if health
+            .cooldown_until_ms
+            .is_some_and(|until| until <= now_ms)
+        {
+            return None;
+        }
+        let reason = match health.status {
+            AccountHealthStatus::QuotaExhausted => "quota_exhausted",
+            AccountHealthStatus::NeedsAuth => "needs_auth",
+            AccountHealthStatus::CoolingDown
+                if health.reason.as_deref() == Some("rate_limited") =>
+            {
+                "rate_limited"
+            }
+            AccountHealthStatus::Ready => return None,
+            _ => "accounts_unavailable",
+        };
+        issue = Some(match issue {
+            Some(previous) if previous != reason => "accounts_unavailable",
+            _ => reason,
+        });
+    }
+    issue
+}
+
 fn validate_audio_controls(
     request: &AudioRequest,
     operation: audio::AudioOperation,
@@ -701,20 +811,38 @@ fn service_failure(error: llm_runtime::LlmError) -> Value {
 }
 
 fn provider_failure(error: audio::AudioError) -> Value {
+    use sdk::protocol::LlmErrorKind;
     use sdk::providers::openai::audio::AudioError as OpenAiError;
     // Preserve a useful status without returning provider bodies, identifiers,
     // or error messages that could echo credentials supplied in a request.
+    let mut classification = None;
     let status = error
         .source
         .as_deref()
         .and_then(|source| source.downcast_ref::<OpenAiError>())
         .and_then(|source| match source {
-            OpenAiError::Provider { status, .. }
-            | OpenAiError::Llm(sdk::protocol::LlmError::ProviderResponse { status, .. }) => {
+            OpenAiError::Provider { status, body, .. } => {
+                classification = Some(
+                    sdk::codecs::openai::chat::classify_error(*status, body, None, false).kind(),
+                );
                 Some(*status)
+            }
+            OpenAiError::Llm(source) => {
+                classification = Some(source.kind());
+                match source.classification_source() {
+                    sdk::protocol::LlmError::ProviderResponse { status, .. } => Some(*status),
+                    _ => None,
+                }
             }
             _ => None,
         });
+    let reason = match classification {
+        Some(LlmErrorKind::QuotaExceeded) => Some("quota_exhausted"),
+        Some(LlmErrorKind::RateLimited) => Some("rate_limited"),
+        Some(LlmErrorKind::Authentication) => Some("needs_auth"),
+        Some(LlmErrorKind::PermissionDenied) => Some("access_denied"),
+        _ => None,
+    };
     let (kind, message) = match error.kind {
         audio::AudioErrorKind::InvalidRequest => {
             ("invalid_request", "audio request validation failed")
@@ -736,7 +864,11 @@ fn provider_failure(error: audio::AudioError) -> Value {
     let message = status
         .map(|status| format!("audio provider returned HTTP {status}"))
         .unwrap_or_else(|| message.to_owned());
-    json!({"error":{"kind":kind,"message":message,"dispatch":error.dispatch}})
+    let mut result = json!({"error":{"kind":kind,"message":message,"dispatch":error.dispatch}});
+    if let Some(reason) = reason {
+        result["error"]["reasonCode"] = json!(reason);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -841,6 +973,140 @@ mod tests {
         let multipart = String::from_utf8_lossy(&sent[1].1);
         assert!(multipart.contains("name=\"language\"\r\n\r\nen\r\n"));
         assert!(!multipart.contains("en-US"));
+    }
+
+    #[test]
+    fn audio_preflight_respects_the_pinned_identity_eligible_profiles_and_recovery() {
+        let account = |id: &str| {
+            json!({
+                "accountId": id, "providerId": "openai", "displayName": "Fixture",
+                "authKind": "api_key", "executionBindingId": "openai",
+                "credentialRef": {"storeScope":"fixture","secretRef":format!("acct.{id}")},
+                "enabled":true,"userPriority":0,"configRevision":1,"identityGeneration":1
+            })
+        };
+        let mut snapshot: AccountSnapshot = serde_json::from_value(json!({
+            "accounts":[account("a"), account("b")], "configRevision":1, "storeScope":"fixture",
+            "health":[{"accountId":"a","identityGeneration":1,"status":"quota_exhausted",
+                "cooldownUntilMs":1000,"healthRevision":1},
+                {"accountId":"b","identityGeneration":1,"status":"ready","healthRevision":1}]
+        }))
+        .unwrap();
+        let pinned =
+            json!({"store_scope":"fixture","account_id":"a","identity_generation":1}).to_string();
+        let profiles = ["account.a", "account.b"];
+        assert_eq!(
+            account_block(&snapshot, UNBOUND_ACCOUNT_SCOPE, profiles.into_iter(), 1),
+            None
+        );
+        assert_eq!(
+            account_block(&snapshot, &pinned, profiles.into_iter(), 1),
+            Some("quota_exhausted")
+        );
+        assert_eq!(
+            account_block(&snapshot, &pinned, profiles.into_iter(), 1000),
+            None
+        );
+        assert_eq!(
+            account_block(
+                &snapshot,
+                UNBOUND_ACCOUNT_SCOPE,
+                ["account.a"].into_iter(),
+                1
+            ),
+            Some("quota_exhausted")
+        );
+        snapshot.health[1].status = AccountHealthStatus::QuotaExhausted;
+        assert_eq!(
+            account_block(&snapshot, UNBOUND_ACCOUNT_SCOPE, profiles.into_iter(), 1),
+            Some("quota_exhausted")
+        );
+        snapshot.health[1].identity_generation = 2;
+        assert_eq!(
+            account_block(&snapshot, UNBOUND_ACCOUNT_SCOPE, profiles.into_iter(), 1),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn realtime_preview_identifies_the_managed_account_without_sending_media() {
+        let wire = Arc::new(NativeWireCapture::default());
+        let host = AudioProviderHost::test_with_transport(wire.clone(), Some("host-test-key"));
+        let id = "00000000-0000-4000-8000-000000000001";
+        let accounts: AccountSnapshot = serde_json::from_value(json!({
+            "storeScope":"fixture", "configRevision":1,
+            "accounts":[{"accountId":id,"providerId":"openai","authKind":"api_key",
+                "executionBindingId":"openai","displayName":"Fixture","enabled":true,
+                "credentialRef":{"storeScope":"fixture","secretRef":format!("acct.{id}")},
+                "identityGeneration":1,"configRevision":1,"userPriority":0}]
+        })).unwrap();
+        for profile in ["openai".to_owned(), format!("account.{id}")] {
+            let mut query = request("realtime");
+            query["cloud"]["profileId"] = json!(profile);
+            query["cloud"]["modelId"] = json!("gpt-realtime-2.1");
+            let preview = host.capability_value(&query.to_string(), Some(&accounts)).await;
+            assert_eq!(preview["readiness"], "ready", "{preview}");
+            assert_eq!(preview["profileId"], profile);
+            let scope: llm_runtime::accounts::AccountResourceScope =
+                serde_json::from_str(preview["accountScope"].as_str().unwrap()).unwrap();
+            assert_eq!(scope.account_id, id);
+            assert_eq!(scope.store_scope, "fixture");
+            assert_eq!(scope.identity_generation, 1);
+            assert!(!preview.to_string().contains("host-test-key"));
+        }
+        assert!(wire.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn desktop_preflight_reports_exhausted_keys_without_calling_the_provider() {
+        let wire = Arc::new(NativeWireCapture::default());
+        let host = AudioProviderHost::test_with_transport(wire.clone(), Some("host-test-key"));
+        let id = "00000000-0000-4000-8000-000000000001";
+        let accounts: AccountSnapshot = serde_json::from_value(json!({
+            "storeScope":"fixture", "configRevision":1,
+            "accounts":[{"accountId":id,"providerId":"openai","authKind":"api_key",
+                "executionBindingId":"openai","displayName":"Fixture","enabled":true,
+                "credentialRef":{"storeScope":"fixture","secretRef":format!("acct.{id}")},
+                "identityGeneration":1,"configRevision":1,"userPriority":0}],
+            "health":[{"accountId":id,"identityGeneration":1,"status":"quota_exhausted","healthRevision":1}]
+        })).unwrap();
+        let mut query = request("recognition");
+        query["cloud"] = json!({"binding":"follow_session"});
+        query["session"] =
+            json!({"sessionId":"s","profileId":"openai","accountScope":UNBOUND_ACCOUNT_SCOPE});
+        let response = host
+            .capabilities_with_accounts(&query.to_string(), Some(&accounts))
+            .await;
+        let parsed: Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["accountIssue"], "quota_exhausted", "{response}");
+        assert_eq!(parsed["supported"], true);
+        assert!(!response.contains("host-test-key"));
+        assert!(wire.sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn audio_provider_classification_distinguishes_quota_and_throttling_without_body_text() {
+        for (status, code, expected) in [
+            (429, "insufficient_quota", "quota_exhausted"),
+            (429, "rate_limit_exceeded", "rate_limited"),
+            (401, "invalid_api_key", "needs_auth"),
+            (403, "forbidden", "access_denied"),
+        ] {
+            let result = provider_failure(audio::AudioError {
+                kind: audio::AudioErrorKind::Provider,
+                dispatch: audio::AudioDispatch::Rejected,
+                message: "private-canary".into(),
+                source: Some(Box::new(
+                    sdk::providers::openai::audio::AudioError::Provider {
+                        status,
+                        request_id: None,
+                        body: json!({"error":{"code":code,"message":"private-canary"}}),
+                    },
+                )),
+            });
+            assert_eq!(result["error"]["reasonCode"], expected);
+            assert!(!result.to_string().contains("private-canary"));
+        }
     }
 
     #[test]

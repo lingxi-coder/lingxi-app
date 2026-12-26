@@ -681,6 +681,7 @@ export class SessionRuntime {
   }
   startRealtimeAudio(requestJson: string): void {
     const client = this.requireClient();
+    if (this.pendingModelSwitch) throw new Error('Realtime audio context changed');
     if (this.releaseRealtime) throw new Error('A realtime call is active.');
     this.releaseRealtime = this.retainAudioOperation();
     try { client.sendCommand({ type: 'start_realtime_audio', request_json: requestJson }); }
@@ -747,6 +748,8 @@ export class SessionRuntime {
     this.pendingAudioSessionContext = undefined;
     if (pending) { clearTimeout(pending.timer); pending.controller.abort(); pending.resolve(); }
     this.cachedAudioSessionContext = undefined;
+    this.audioContextLifetime.abort();
+    this.audioContextLifetime = new AbortController();
     const audioOwner = this.attachedAudioBinding;
     this.attachedAudioBinding = undefined;
     if (audioOwner) this.retiringAttachedAudioOwners.set(audioOwnerKey(audioOwner), audioOwner);
@@ -926,6 +929,8 @@ export class SessionRuntime {
 
   private cachedAudioSessionContext?: { sessionId: string; profileId: string; accountScope: string };
 
+  private audioContextLifetime = new AbortController();
+  get audioSessionSignal() { return this.audioContextLifetime.signal; }
   get audioSessionContext() { return this.cachedAudioSessionContext ? { ...this.cachedAudioSessionContext } : undefined; }
 
   private selectedModelReference: string | undefined;

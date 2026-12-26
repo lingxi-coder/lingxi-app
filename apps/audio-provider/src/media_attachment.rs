@@ -1050,7 +1050,7 @@ impl MediaConversationAttachment for AppMediaConversationAttachment {
             if let Some(registration) = registration {
                 registration.unregister();
             }
-            if !matches!(&output_result, Some(Ok(Ok(())))) {
+            if matches!(&output_result, Some(Err(_) | Ok(Err(_)))) {
                 tracing::debug!("media Agent realtime output pump ended with an error");
             }
         });
@@ -1412,7 +1412,7 @@ async fn render_agent_output(
                         &audio,
                         &playback,
                         &io_gate,
-                        chunk.to_vec(),
+                        chunk,
                         sample_rate_hz,
                         max_chunk_bytes,
                         &cancel,
@@ -1522,7 +1522,7 @@ async fn write_audio_chunk(
     audio: &Arc<dyn MediaAudioChannel>,
     playback: &Arc<Mutex<PlaybackState>>,
     io_gate: &Arc<AsyncMutex<()>>,
-    bytes: Vec<u8>,
+    bytes: &[u8],
     sample_rate_hz: u32,
     max_bytes: usize,
     cancel: &CancellationToken,

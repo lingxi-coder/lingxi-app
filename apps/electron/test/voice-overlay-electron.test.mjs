@@ -16,7 +16,7 @@ const node = (entry, out) => build({ entryPoints: [join(root, entry)], outfile: 
 // The production window, preload and page; only the main window's page is a stand-in.
 test('real Electron voice overlay: top of the screen, above every app, and the conversation ends with it', { timeout: 60_000 }, async (t) => {
   const temp = await mkdtemp(join(tmpdir(), 'lingxi-voice-overlay-'));
-  let child;
+  let child, closed;
   try {
     await Promise.all([
       node('test/fixtures/voice-overlay-electron.ts', join(temp, 'main.cjs')),
@@ -30,38 +30,38 @@ test('real Electron voice overlay: top of the screen, above every app, and the c
     await writeFile(join(temp, 'page.html'), html.replace('./voiceOverlay/main.ts', './page.js'));
     await writeFile(join(temp, 'owner.html'), '<!doctype html><title>Owner</title>');
 
-    let electron;
-    try { electron = createRequire(import.meta.url)('electron'); }
-    catch (error) { t.skip(`Electron is not installed: ${error.message}`); return; }
+    if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+      t.skip('Electron needs a display');
+      return;
+    }
+    const electron = createRequire(import.meta.url)('electron');
     const env = { ...process.env, VOICE_OVERLAY_TEST_ROOT: temp };
     delete env.ELECTRON_RUN_AS_NODE;
     child = spawn(electron, [join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    closed = new Promise(done => child.once('close', done));
     let out = '', err = '';
-    child.stderr.on('data', chunk => { err += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; if (env.VOICE_OVERLAY_TRACE) process.stderr.write(chunk); });
     const result = await new Promise((done, reject) => {
-      const timer = setTimeout(() => out.includes('READY') ? reject(new Error(`Timed out: ${err}\n${out}`))
-        : done({ skipped: `Electron did not start: ${err.slice(0, 500)}` }), 50_000);
+      const timer = setTimeout(() => reject(new Error(`Electron stalled ${out.includes('READY') ? 'after' : 'before'} READY: ${err}\n${out}`)), 50_000);
       child.stdout.on('data', chunk => {
         out += chunk;
         const line = out.split('\n').find(item => item.startsWith('{') && item.endsWith('}'));
         if (line) { clearTimeout(timer); done(JSON.parse(line)); }
       });
-      child.once('error', error => { clearTimeout(timer); done({ skipped: error.message }); });
-      child.once('exit', code => {
+      child.once('error', error => { clearTimeout(timer); reject(error); });
+      child.once('close', (code, signal) => {
         clearTimeout(timer);
-        if (out.includes('READY')) reject(new Error(`Electron exited ${code}: ${err}\n${out}`));
-        else done({ skipped: `Electron exited ${code} before it was ready: ${err.slice(0, 500)}` });
+        reject(new Error(`Electron exited ${code ?? signal} without a result: ${err}\n${out}`));
       });
     });
-    if (result.skipped) { t.skip(result.skipped); return; }
     assert.equal(result.passed, true, result.error);
     t.diagnostic(JSON.stringify(result));
   } finally {
-    if (child && child.exitCode === null) {
-      const exited = new Promise(done => child.once('exit', done));
-      child.kill('SIGKILL');
-      await exited;
-    }
+    if (child?.pid && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    // Descendant utility processes can inherit these descriptors and outlive Electron.
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
+    await closed;
     await rm(temp, { recursive: true, force: true });
   }
 });

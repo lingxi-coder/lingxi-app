@@ -74,3 +74,16 @@ for (const chunkSize of [1, 7, 1000]) {
     assert.equal(output.join(''), '请查看 官方文档。之后继续介绍。');
   });
 }
+
+test('long speech preserves Unicode boundaries and the final tail', () => {
+  const phrase = '这是一段测试😀。';
+  const parts = new StreamingSpeechSegmenter().finish(phrase.repeat(2000) + '结束');
+  assert.equal(parts.length, 2001);
+  assert.ok(parts.slice(0, -1).every(part => part === phrase));
+  assert.equal(parts.at(-1), '结束');
+});
+
+test('long whitespace and Markdown runs collapse before punctuation handling', () => {
+  const gap = ' _ '.repeat(8192);
+  assert.equal(sanitizeSpeakableText('first' + gap + 'second' + gap + '，' + gap + '中文'), 'first second，中文');
+});

@@ -354,8 +354,8 @@ export class TeamsService {
     return ()=>this.uid===uid && this.epoch===epoch && this.account.snapshot().user?.uid===uid &&
       this.authenticationEpoch===(this.account.sessionEpoch?.()??0);
   }
-  async voiceSeat<T>(uid: string, command: Record<string, unknown>): Promise<T> {
-    return this.checked<T>(uid, '/voice', command);
+  async voiceSeat<T>(uid: string, command: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    return this.checked<T>(uid, '/voice', command, signal);
   }
 
   async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {

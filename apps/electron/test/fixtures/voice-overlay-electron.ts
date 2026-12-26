@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import { VoiceOverlay } from '../../src/main/voiceOverlay.js';
 import type { VoiceOverlayPhase, VoiceOverlayView } from '../../src/shared/voiceOverlay.js';
 
@@ -10,22 +10,28 @@ const shots = process.env['VOICE_OVERLAY_TEST_SHOTS'];
 app.setPath('userData', join(root, 'user-data'));
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(what: string, check: () => unknown | Promise<unknown>): Promise<void> {
+  if (process.env['VOICE_OVERLAY_TRACE']) process.stderr.write(`waiting: ${what}\n`);
   for (let tries = 0; tries < 160; tries += 1) { if (await check()) return; await delay(25); }
   throw new Error(`timed out: ${what}`);
 }
 const view = (phase: VoiceOverlayPhase, detail: string, more: Partial<VoiceOverlayView> = {}): VoiceOverlayView => ({
   phase, detail, language: 'en', label: 'Flow Mode', title: 'Current Agent conversation', status: phase, orbLabel: 'Finish',
-  orbEnabled: true, retryVisible: false, retryLabel: 'Retry', settingsLabel: 'Audio settings', closeLabel: 'Close Flow Mode', ...more,
+  orbEnabled: true, closeLabel: 'Close Flow Mode', ...more,
 });
 
 async function main(): Promise<unknown> {
   await app.whenReady();
   process.stdout.write('READY\n');
-  let released = 0, presented = 0;
+  let released = 0;
   const owners = new Set<BrowserWindow>();
+  let holdLoad = true;
+  let rejectOldLoad: ((error: Error) => void) | undefined;
   const overlay = new VoiceOverlay({
-    preload: join(root, 'voiceOverlay.cjs'), load: window => window.loadFile(join(root, 'page.html')),
-    isOwner: window => owners.has(window), present: () => { presented += 1; }, releaseAudio: () => { released += 1; },
+    preload: join(root, 'voiceOverlay.cjs'), load: window => {
+      if (holdLoad) return new Promise<void>((_, reject) => { rejectOldLoad = reject; });
+      return window.loadFile(join(root, 'page.html'));
+    },
+    isOwner: window => owners.has(window), releaseAudio: () => { released += 1; },
   });
   // The page of a real main window, reduced to the two channels it uses.
   const make = async () => {
@@ -35,7 +41,44 @@ async function main(): Promise<unknown> {
   };
   const owner = await make();
   owners.add(owner);
-  const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
+  let hidden = false;
+  let hiddenCount = 0;
+  const state = (w: BrowserWindow) => w.isDestroyed() ? 'destroyed' : JSON.stringify({
+    hidden, visible: w.isVisible(), minimized: w.isMinimized(), throttling: w.webContents.getBackgroundThrottling(),
+  });
+  const run = async (window: BrowserWindow, code: string) => {
+    let timeout: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([window.webContents.executeJavaScript(code), new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(`renderer query stalled: ${code.slice(0, 50)} ${state(window)}`)), 4_000);
+      })]);
+    } finally { clearTimeout(timeout); }
+  };
+  ipcMain.on('test:visibility', (event, value: boolean) => {
+    if (event.sender !== owner.webContents) return;
+    hidden = value;
+    if (value) hiddenCount++;
+    if (process.env['VOICE_OVERLAY_TRACE']) process.stderr.write(`visibility: ${state(owner)}\n`);
+  });
+  const hideAndRestore = async (what: string) => {
+    owner.show();
+    owner.focus();
+    await waitForWindow('owner ready before hide', () => restored() && !hidden);
+    assert.equal(await run(owner, 'document.hidden'), false);
+    const before = hiddenCount;
+    owner.hide();
+    await waitForWindow('native window hidden', () => !owner.isVisible());
+    // A throttled renderer may deliver its queued visibility IPC only on show.
+    // Check that both transitions occurred, without evaluating JS while hidden.
+    owner.show();
+    await waitForWindow(what, () => hiddenCount > before && owner.isVisible() && !hidden);
+    assert.equal(await run(owner, 'document.hidden'), false);
+  };
+  const restored = () => owner.isVisible() && !owner.isMinimized() && owner.webContents.getBackgroundThrottling();
+  const waitForWindow = async (what: string, check: () => boolean) => {
+    try { await until(what, check); }
+    catch { throw new Error(`${what}: ${state(owner)}`); }
+  };
   const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
   const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
   const find = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/page.html'));
@@ -46,9 +89,25 @@ async function main(): Promise<unknown> {
   assert.equal(find(), undefined, 'only a main window opens the overlay');
   stranger.destroy();
 
+  // The old window is closed while its page is still loading. Its late
+  // rejection must not take a different owner's new conversation with it.
+  const oldOwner = await make();
+  owners.add(oldOwner);
+  await update(oldOwner, view('checking', 'Checking'));
+  await until('first load pending', () => !!rejectOldLoad);
+  holdLoad = false;
+  const oldWindow = BrowserWindow.getAllWindows().find(w => w !== oldOwner && w !== owner)!;
+  await update(oldOwner, null);
+  await until('old overlay closed', () => oldWindow.isDestroyed());
+  oldOwner.destroy();
   await update(owner, view('listening', 'Say something, I am listening'));
   await until('overlay shown', () => overlay.visible());
   const window = find()!;
+  rejectOldLoad!(new Error('old navigation aborted'));
+  await delay(50);
+  assert.ok(overlay.covers(owner) && !window.isDestroyed());
+  assert.equal(released, 0);
+  assert.deepEqual(await actions(), []);
   const area = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
   const bounds = window.getBounds();
   assert.equal(bounds.y, area.y, 'right below the menu bar');
@@ -71,28 +130,28 @@ async function main(): Promise<unknown> {
     const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, b = 0, hash = 0;
     for (let i = 0; i < d.length; i += 4) { r += d[i]; b += d[i + 2]; hash = (hash * 31 + d[i] + d[i + 2]) | 0; } return { r, b, hash }; })()`) as Promise<{ r: number; b: number; hash: number }>;
   const shows: [VoiceOverlayPhase, string, Partial<VoiceOverlayView>][] = [
-    ['listening', 'Say something, I am listening', { status: 'Listening' }],
+    ['checking', 'Wait for Listening before you speak.', { status: 'Checking voice service', orbEnabled: false }],
+    ['listening', 'Listening…', { status: 'Listening' }],
+    ['recognizing', 'Transcribing…', { status: 'Recognizing' }],
     ['thinking', 'Summarise the review comments and list what is still open', { status: 'Thinking' }],
     ['speaking', 'Two comments are open. The first asks for a test of the retry path, the second is about naming, and neither blocks the merge today.', { status: 'Speaking' }],
-    ['failed', 'This turn has stopped. Retry or open voice settings', { status: 'Retry needed', retryVisible: true }],
+    ['failed', 'Out of audio credits. Switch accounts.', { status: 'Retry needed', orbLabel: 'Retry Flow mode' }],
   ];
   for (const [phase, detail, more] of shows) {
     await update(owner, view(phase, detail, more));
     await until(phase, () => run(window, `document.getElementById('detail').textContent === ${JSON.stringify(detail)}`));
     for (let tick = 0; tick < 12; tick += 1) { overlay.level(phase === 'listening' ? 0.08 : 0); await delay(60); }
     const first = await painted();
-    await delay(120);
-    assert.notEqual((await painted()).hash, first.hash, `${phase} moves`);
+    await until(`${phase} moves`, async () => (await painted()).hash !== first.hash);
     if (phase !== 'failed') assert.ok(first.b > first.r * 1.15, `${phase} is blue: ${JSON.stringify(first)}`);
-    assert.equal(await run(window, `document.getElementById('retry').hidden`), phase !== 'failed');
+    assert.deepEqual(await run(window, `[...document.querySelectorAll('#panel button')].map(button => button.id)`), ['orb', 'close']);
     assert.equal(await run(window, `document.documentElement.scrollWidth <= innerWidth && document.getElementById('text').getBoundingClientRect().bottom <= document.getElementById('panel').getBoundingClientRect().bottom`), true, 'fits');
     if (shots) writeFileSync(join(shots, `${phase}.png`), (await window.webContents.capturePage()).toPNG());
   }
 
-  for (const id of ['orb', 'retry', 'settings']) await run(window, `document.getElementById('${id}').click()`);
-  await until('actions', async () => (await actions()).length === 3);
-  assert.deepEqual(await actions(), ['orb', 'retry', 'settings']);
-  assert.equal(presented, 1, 'settings brings the main window forward');
+  await run(window, `document.querySelector('[aria-label="Retry Flow mode"]').click()`);
+  await until('retry via orb', async () => (await actions()).length === 1);
+  assert.deepEqual(await actions(), ['orb']);
 
   // Retry stops and starts again: the same window stays.
   await update(owner, null);
@@ -108,27 +167,22 @@ async function main(): Promise<unknown> {
   await update(owner, null);
   await until('overlay gone', () => window.isDestroyed());
   assert.equal(released, 0, 'a confirmed Stop needs no forced release');
-  await delay(900);
-  owner.hide();
-  await until('normal visibility rules are back', () => run(owner, 'document.hidden'));
-  owner.show();
-  await until('owner back', async () => !await run(owner, 'document.hidden'));
+  await hideAndRestore('normal visibility rules are back');
 
   // The same when the conversation ends while its window is minimized.
   await update(owner, view('listening', ''));
   await until('overlay over a minimized window', () => overlay.visible());
   owner.minimize();
-  await delay(700);
+  await waitForWindow('owner minimized', () => owner.isMinimized());
   await update(owner, null);
   await until('overlay gone again', () => !overlay.visible());
-  await delay(800);
   owner.restore();
-  await delay(1500);
-  assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
-  owner.hide();
-  await until('hidden after a restore', () => run(owner, 'document.hidden'));
   owner.show();
-  await until('owner back again', async () => !await run(owner, 'document.hidden'));
+  owner.focus();
+  // Chromium reports document visibility after the native restore event.
+  await waitForWindow('restored page visible with background throttling', () => restored() && !hidden);
+  assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
+  await hideAndRestore('hidden after a restore');
 
   // Without its overlay a conversation ends.
   await update(owner, view('listening', ''));
@@ -140,11 +194,12 @@ async function main(): Promise<unknown> {
   // So does one whose page reloads.
   await update(owner, view('listening', ''));
   await until('third overlay', () => overlay.visible());
+  const reloaded = new Promise<void>(resolve => owner.webContents.once('did-finish-load', () => resolve()));
   owner.webContents.reload();
   await until('reload ends it', () => released === 2 && !find());
 
   if (process.platform === 'darwin') {
-    await delay(300);
+    await reloaded;
     await update(owner, view('listening', ''));
     await until('fourth overlay', () => overlay.visible());
     app.hide();
@@ -152,6 +207,7 @@ async function main(): Promise<unknown> {
     assert.equal(overlay.visible(), false);
     assert.equal((await actions()).at(-1), 'close', 'hiding the app ends the conversation');
   }
+  if (process.env['VOICE_OVERLAY_TRACE']) process.stderr.write('disposing overlay\n');
   overlay.dispose();
   return { passed: true };
 }

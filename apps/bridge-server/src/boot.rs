@@ -598,6 +598,11 @@ pub fn read_credential_envelope<R: BufRead>(reader: &mut R) -> Result<Credential
         .map_err(|_| "failed to read credentials from stdin".to_string())?;
     let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
+    parse_credential_envelope(line)
+}
+
+/// Apply the same size and credential validation to an embedded private envelope.
+pub(crate) fn parse_credential_envelope(line: &[u8]) -> Result<CredentialEnvelope, String> {
     if line.is_empty() || line.len() > MAX_STDIN_CREDENTIAL_BYTES {
         return Err(format!(
             "credential envelope exceeds the {MAX_STDIN_CREDENTIAL_BYTES}-byte limit"

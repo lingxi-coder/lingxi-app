@@ -9,6 +9,8 @@ function phaseLabel(phase: VoiceFlowPhase): string {
       return tr('permission_request_title');
     case 'configurationRequired':
       return tr('voice_status_config_required');
+    case 'checking':
+      return tr('desktop_flow_checking');
     case 'listening':
       return tr('voice_status_listening');
     case 'recognizing':
@@ -89,10 +91,7 @@ export function voiceOverlayView({ state, duplex = false, realtimeTurnBased = fa
     detail: voiceFlowDetail(state) || hint,
     orbLabel: handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording')
       : processing ? tr('desktop_flow_turn_based_processing') : orbLabel(phase),
-    orbEnabled: !recordedTurn && !handsFree && !processing,
-    retryVisible: stopped && !recordedTurn,
-    retryLabel: tr('common_retry'),
-    settingsLabel: tr('audio_guide_settings'),
+    orbEnabled: phase !== 'checking' && !recordedTurn && !handsFree && !processing,
     closeLabel: tr('voice_close_flow_mode_a11y'),
   };
 }

@@ -6,10 +6,12 @@ import { resolveAudioLanguage } from '../../../shared/generatedAudioConfiguratio
 import { offlineVoiceModelById } from '../../../shared/voiceModelCatalog.js';
 import { sanitizeSpeakableText, StreamingSpeechSegmenter } from './segmenter.js';
 import { tr } from '../../i18n/locale.js';
+import { audioAccountIssue } from '../../../shared/audioAccountIssue.js';
 
 export type VoiceFlowPhase =
   | 'requestingPermission'
   | 'configurationRequired'
+  | 'checking'
   | 'listening'
   | 'recognizing'
   | 'thinking'
@@ -20,6 +22,7 @@ export type VoiceFlowPhase =
 
 export interface VoiceFlowState {
   phase: VoiceFlowPhase;
+  failedOperation?: 'recognition' | 'speech';
   detail: string;
   detailTranslation?: { message: VoiceFlowMessage; value: string };
   generation: number;
@@ -47,6 +50,11 @@ function flowDetail(message: string | VoiceFlowMessage): Pick<VoiceFlowState, 'd
 
 /** Re-resolve app copy when the UI language changes; backend and user text stay intact. */
 export function voiceFlowDetail(state: VoiceFlowState): string {
+  if (state.phase === 'configurationRequired' || state.phase === 'failed') {
+    const issue = audioAccountIssue(state.detail);
+    if (issue) return tr(`desktop_flow_cloud_${issue}`);
+    if (state.detail.startsWith('no_speech: ')) return tr('voice_no_speech_recognized');
+  }
   const translation = state.detailTranslation;
   // External state adapters may spread the default state and replace its detail.
   return translation && state.detail === translation.value ? resolveFlowMessage(translation.message) : state.detail;
@@ -72,7 +80,7 @@ export interface VoiceFlowTurnToken {
 }
 
 export interface VoiceFlowTrackedSpeechEvent {
-  type: 'started' | 'delta' | 'message' | 'completion';
+  type: 'started' | 'delta' | 'message' | 'quota_exhausted' | 'api_error' | 'completion';
   token: VoiceFlowTurnToken;
   text: string;
   turnId?: number;
@@ -131,6 +139,8 @@ function errorDetail(result: AudioOperationResultDto): string | null {
 
 function requiresConfiguration(result: AudioOperationResultDto): boolean {
   if (result.type !== 'failed' && result.type !== 'failed_without_resource') return false;
+  const issue = audioAccountIssue(result.error.message);
+  if (issue === 'rate_limited' || issue === 'quota_exhausted' || issue === 'service_error') return false;
   return ['permission_denied', 'model_missing', 'voice_missing', 'unavailable', 'unsupported', 'invalid_request'].includes(result.error.kind);
 }
 
@@ -175,11 +185,25 @@ export class VoiceFlowController {
     return this.state;
   }
 
+  /** The first input level (including silence) confirms that the microphone is live. */
+  noteCaptureStarted(): void {
+    if (this.state.phase !== 'checking' || !this.listeningActive || this.listeningFinalizeRequested || this.disposed) return;
+    this.update({ phase: 'listening', ...flowDetail(flowMessage('voice_listening')) });
+  }
+
   /** The first syllable may precede the decoder's first token. Defer playback
    * until quiet, with a separate deadline for persistent background noise. */
   noteInputActivity(): void {
     if (this.playbackHandoff === null || !this.stream) return;
     this.resumePlayback(this.generation);
+  }
+
+  /** The recorder has released the microphone. The transcription request
+   * may still be in flight. Do not finish the same recording again. */
+  noteCaptureEnded(): void {
+    if (!this.listeningActive || this.listeningFinalizeRequested || this.disposed || this.stream) return;
+    this.listeningFinalizeRequested = true;
+    this.showFinalizing();
   }
 
   async start(): Promise<void> {
@@ -275,8 +299,8 @@ export class VoiceFlowController {
     this.listeningActive = true;
     this.listeningFinalizeRequested = false;
     this.update({
-      phase: interrupting ? 'interrupting' : 'listening',
-      ...flowDetail(flowMessage(interrupting ? 'desktop_flow_replacement_question' : 'voice_listening')),
+      phase: interrupting ? 'interrupting' : 'checking',
+      ...flowDetail(flowMessage(interrupting ? 'desktop_flow_replacement_question' : 'desktop_flow_checking_detail')),
     });
     const configuration = this.turnPreferences.configuration;
     const stream = !interrupting && configuration.conversation.mode === 'agent' && configuration.recognition.source === 'offline'
@@ -308,14 +332,14 @@ export class VoiceFlowController {
     if (!this.isCurrent(generation)) return;
     this.listeningActive = false;
     this.listeningFinalizeRequested = false;
-    if (this.interruptContext?.modelError && (result.type === 'failed' || result.type === 'failed_without_resource')
+    if (this.interruptContext && (result.type === 'failed' || result.type === 'failed_without_resource')
         && result.error.kind === 'no_speech') {
       this.resumeAfterEmptyInterrupt();
       return;
     }
     const detail = errorDetail(result);
     if (detail) {
-      this.handleFailure(result, detail);
+      this.handleFailure(result, detail, 'recognition');
       return;
     }
     if (result.type !== 'transcript') {
@@ -364,6 +388,10 @@ export class VoiceFlowController {
     this.update({ phase: this.listeningActive ? 'listening' : 'thinking', ...flowDetail(text) });
     const off = this.options.bridge.subscribeTrackedSpeech(prompt.token, event => {
       if (!this.isCurrent(generation)) return;
+      if (event.type === 'quota_exhausted' || event.type === 'api_error') {
+        this.pauseForModelError(event.type);
+        return;
+      }
       if (event.type === 'started') this.activeStreamTurn = prompt.token;
       if (event.type !== 'completion' || !this.replyObservers.delete(off)) return;
       if (this.activeStreamTurn === prompt.token) this.activeStreamTurn = undefined;
@@ -417,9 +445,7 @@ export class VoiceFlowController {
     if (!this.listeningActive || this.listeningFinalizeRequested || !this.isCurrent(generation)) return;
     this.clearPlaybackHandoff();
     this.listeningFinalizeRequested = true;
-    this.update(this.interruptContext
-      ? { phase: 'interrupting', ...flowDetail(flowMessage('desktop_flow_wait_interruption')) }
-      : { phase: 'recognizing', ...flowDetail(flowMessage('voice_flow_finalizing_hint')) });
+    this.showFinalizing();
     try {
       await this.options.audio.finishListen();
     } catch (cause) {
@@ -430,6 +456,12 @@ export class VoiceFlowController {
         ? { phase: 'interrupting', ...flowDetail(flowMessage('desktop_flow_wait_interruption_failed', error)) }
         : { phase: 'recognizing', ...flowDetail(flowMessage('desktop_flow_wait_recognition_failed', error)) });
     }
+  }
+
+  private showFinalizing(): void {
+    this.update(this.interruptContext
+      ? { phase: 'interrupting', ...flowDetail(flowMessage('desktop_flow_wait_interruption')) }
+      : { phase: 'recognizing', ...flowDetail(flowMessage('voice_flow_finalizing_hint')) });
   }
 
   private async beginTrackedPrompt(text: string): Promise<void> {
@@ -467,7 +499,11 @@ export class VoiceFlowController {
       this.releaseOwnedTurn(event.token);
     }
     if (!this.isCurrent(generation)) return;
-    if (event.turnId !== undefined) {
+    if (event.type === 'quota_exhausted' || event.type === 'api_error') {
+      this.pauseForModelError(event.type);
+      return;
+    }
+    if (event.turnId !== undefined && event.turnId !== this.currentTurnId) {
       this.currentTurnId = event.turnId;
       this.update({ activeTurnId: event.turnId });
     }
@@ -520,7 +556,7 @@ export class VoiceFlowController {
       this.playback = undefined;
       const detail = errorDetail(result);
       if (detail) {
-        this.handleFailure(result, detail);
+        this.handleFailure(result, detail, 'speech');
         return;
       }
       if (result.type !== 'playback_completed') {
@@ -598,6 +634,10 @@ export class VoiceFlowController {
       }, 0);
       return;
     }
+    if (this.currentToken || this.replyObservers.size) {
+      this.update({ phase: 'thinking', ...flowDetail(flowMessage('desktop_flow_no_interruption')) });
+      return;
+    }
     this.update({ phase: 'paused', ...flowDetail(flowMessage('desktop_flow_no_interruption')) });
     this.scheduleRelisten();
   }
@@ -623,29 +663,35 @@ export class VoiceFlowController {
     // to the failed question, so it must not resume playback or the mic.
     if (this.interruptContext) {
       this.interruptContext.modelError = terminal;
+      this.update(flowDetail(flowMessage(terminal === 'quota_exhausted' ? 'desktop_flow_model_quota' : 'desktop_flow_model_error')));
       return true;
     }
     if (this.playback || this.listeningActive) void this.options.audio.cancel().catch(() => undefined);
     this.bumpGeneration();
     this.clearTimers();
     this.listeningActive = false;
+    // The API failure marker may arrive before turn_ended. Keep the cancellation
+    // handle until that terminal event arrives or an explicit Stop succeeds.
+    const pending = this.currentToken;
     this.resetTurnState();
+    this.currentToken = pending;
     this.update({ phase: 'paused', ...flowDetail(flowMessage(
       terminal === 'quota_exhausted' ? 'desktop_flow_model_quota' : 'desktop_flow_model_error',
     )) });
     return true;
   }
 
-  private handleFailure(result: AudioOperationResultDto, detail: string): void {
+  private handleFailure(result: AudioOperationResultDto, detail: string, operation: 'recognition' | 'speech'): void {
     if ((result.type === 'failed' || result.type === 'failed_without_resource') && result.error.kind === 'unavailable'
         && /cleanup .*unconfirmed/.test(result.error.message)) {
       this.fail(flowMessage('desktop_flow_audio_close_pending'));
       return;
     }
-    this.fail(detail, requiresConfiguration(result) ? 'configurationRequired' : 'failed');
+    this.fail(detail, requiresConfiguration(result) ? 'configurationRequired' : 'failed', operation);
   }
 
-  private fail(detail: string | VoiceFlowMessage, phase: 'failed' | 'configurationRequired' = 'failed'): void {
+  private fail(detail: string | VoiceFlowMessage, phase: 'failed' | 'configurationRequired' = 'failed',
+    failedOperation?: VoiceFlowState['failedOperation']): void {
     const token = this.currentToken;
     if (this.listeningActive && this.stream) void this.options.audio.cancel().catch(() => undefined);
     this.bumpGeneration();
@@ -658,7 +704,7 @@ export class VoiceFlowController {
     this.listeningActive = false;
     this.listeningFinalizeRequested = false;
     this.turnPreferences = null;
-    this.update({ phase, ...flowDetail(detail) });
+    this.update({ phase, ...flowDetail(detail), failedOperation });
     if (token) void this.cancelOwnedTurn(token, detail);
     else this.cleanupTrackedSpeech();
   }
@@ -737,7 +783,7 @@ export class VoiceFlowController {
   private update(patch: Partial<VoiceFlowState>): void {
     this.state = {
       ...this.state,
-      ...(Object.prototype.hasOwnProperty.call(patch, 'detail') ? { detailTranslation: undefined } : {}),
+      ...(Object.prototype.hasOwnProperty.call(patch, 'detail') ? { detailTranslation: undefined, failedOperation: undefined } : {}),
       ...patch,
       generation: this.generation,
     };

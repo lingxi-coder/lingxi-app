@@ -5,20 +5,18 @@ export const CH_VOICE_OVERLAY_UPDATE = 'lingxi:voice-overlay:update';
 /** Main → main renderer: a button of the overlay was pressed. */
 export const CH_VOICE_OVERLAY_ACTION = 'lingxi:voice-overlay:action';
 
-export type VoiceOverlayPhase = NativeRealtimeAudioState['phase'];
-const PHASES: readonly VoiceOverlayPhase[] = ['requestingPermission', 'configurationRequired', 'listening',
+export type VoiceOverlayPhase = NativeRealtimeAudioState['phase'] | 'checking';
+const PHASES: readonly VoiceOverlayPhase[] = ['requestingPermission', 'checking', 'configurationRequired', 'listening',
   'recognizing', 'thinking', 'speaking', 'interrupting', 'paused', 'failed'];
 
-export type VoiceOverlayAction = 'orb' | 'retry' | 'settings' | 'close';
-const ACTIONS: readonly VoiceOverlayAction[] = ['orb', 'retry', 'settings', 'close'];
+export type VoiceOverlayAction = 'orb' | 'close';
 
-const TEXT_FIELDS = ['language', 'label', 'title', 'status', 'detail', 'orbLabel', 'retryLabel', 'settingsLabel', 'closeLabel'] as const;
+const TEXT_FIELDS = ['language', 'label', 'title', 'status', 'detail', 'orbLabel', 'closeLabel'] as const;
 
 /** Everything the overlay shows, already translated: its page holds no catalog and no app state. */
 export type VoiceOverlayView = Record<typeof TEXT_FIELDS[number], string> & {
   phase: VoiceOverlayPhase;
   orbEnabled: boolean;
-  retryVisible: boolean;
 };
 
 const MAX_TEXT = 600;
@@ -26,7 +24,7 @@ const MAX_TEXT = 600;
 export function parseVoiceOverlayView(value: unknown): VoiceOverlayView {
   const input = value && typeof value === 'object' ? value as Record<string, unknown> : {};
   const phase = PHASES.find(item => item === input['phase']);
-  if (!phase || typeof input['orbEnabled'] !== 'boolean' || typeof input['retryVisible'] !== 'boolean') {
+  if (!phase || typeof input['orbEnabled'] !== 'boolean') {
     throw new Error('Invalid voice overlay state');
   }
   const text = Object.fromEntries(TEXT_FIELDS.map(field => {
@@ -34,9 +32,9 @@ export function parseVoiceOverlayView(value: unknown): VoiceOverlayView {
     if (typeof item !== 'string') throw new Error('Invalid voice overlay state');
     return [field, item.slice(0, MAX_TEXT)];
   })) as Record<typeof TEXT_FIELDS[number], string>;
-  return { ...text, phase, orbEnabled: input['orbEnabled'], retryVisible: input['retryVisible'] };
+  return { ...text, phase, orbEnabled: input['orbEnabled'] };
 }
 
 export function isVoiceOverlayAction(value: unknown): value is VoiceOverlayAction {
-  return ACTIONS.some(action => action === value);
+  return value === 'orb' || value === 'close';
 }

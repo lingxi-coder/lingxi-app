@@ -19,6 +19,30 @@ use std::{
 use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
+// Emit only a fixed, public reason. A bare 429 or a transient rate limit
+// is not evidence that the selected account has run out of credits.
+const QUOTA_MESSAGE: &str = "Cloud audio quota exhausted";
+
+fn quota_error(code: Option<&str>, detail: &str) -> bool {
+    if let Some(code) = code.filter(|value| !value.is_empty()) {
+        return matches!(
+            code,
+            "insufficient_quota" | "quota_exhausted" | "billing_hard_limit_reached"
+        );
+    }
+    let normalized = detail.to_ascii_lowercase();
+    normalized.contains("insufficient_quota")
+        || normalized.contains("quota_exhausted")
+        || normalized.contains("exceeded your current quota")
+        || normalized.contains("cloud audio quota exhausted")
+        || normalized.contains("billing_hard_limit_reached")
+}
+
+fn isolated_quota(event: &RealtimeEvent) -> bool {
+    matches!(event, RealtimeEvent::ProviderError { code, message }
+        if quota_error(code.as_deref(), message))
+}
+
 const INPUT_CAPACITY: usize = 32;
 const EVENT_CAPACITY: usize = 32;
 const MAX_PCM_CHUNK_BYTES: usize = 256 * 1024;
@@ -538,6 +562,9 @@ async fn run_isolated(
         let Some(event) = event else {
             return Ok(End::Closed);
         };
+        if isolated_quota(&event) {
+            return Err(OrchestratorError::Internal(QUOTA_MESSAGE.into()));
+        }
         for event in isolated_events(model, event).map_err(|_| invalid())? {
             if cancelling {
                 match event {
@@ -743,7 +770,7 @@ impl NativeRealtimeSession {
                 control: provider_control,
                 events: provider_events,
                 inputs: input_rx,
-                output: events_tx,
+                output: events_tx.clone(),
                 limits: RealtimeAgentLimits {
                     completion_boundary,
                     ..Default::default()
@@ -759,12 +786,30 @@ impl NativeRealtimeSession {
             } else {
                 runner(run).await
             };
+            // Deliver the terminal reason in event order before the provider's
+            // transport and device cleanup, which may itself take seconds.
+            let quota = result.as_ref().err().is_some_and(|error| {
+                let detail = error.to_string();
+                (detail.contains("native realtime provider failed:")
+                    || detail.contains(QUOTA_MESSAGE))
+                    && quota_error(None, &detail)
+            });
+            if quota {
+                let _ = events_tx.try_send(RealtimeAgentOutput::Provider(
+                    RealtimeEvent::ProviderError {
+                        code: Some("quota_exhausted".into()),
+                        message: QUOTA_MESSAGE.into(),
+                    },
+                ));
+            }
+            drop(events_tx);
             task_cancel.cancel();
             let _ = control
                 .abort(RealtimeClose::normal("native Agent session ended"))
                 .await;
             let driver = driver.await;
             match (result, driver) {
+                _ if quota => Err(QUOTA_MESSAGE),
                 (Err(error), _)
                     if error
                         .to_string()
@@ -1032,6 +1077,7 @@ async fn forward_realtime_events(
 ) {
     // Keep operation-id cancellation available while terminal output drains.
     let _registration = registration;
+    let mut quota_reported = false;
     loop {
         let event = tokio::select! {
             biased;
@@ -1048,6 +1094,7 @@ async fn forward_realtime_events(
                 error
             }
         };
+        quota_reported |= event["reasonCode"] == "quota_exhausted";
         if event["type"] == "usage" {
             event["usageContext"] = usage_context.clone();
         }
@@ -1070,7 +1117,7 @@ async fn forward_realtime_events(
         _ = output.closed() => { agent_cancel.cancel(); return; },
         result = agent => result,
     };
-    if !matches!(result, Ok(Ok(_))) {
+    if !quota_reported && !matches!(result, Ok(Ok(_))) {
         let message = match &result {
             Ok(Err(message)) => *message,
             _ => "native realtime session ended with an error",
@@ -1172,6 +1219,11 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
         }
         RealtimeEvent::UserSpeechStarted => json!({"type":"user_speech_started"}),
         RealtimeEvent::Interrupted => json!({"type":"interrupted"}),
+        RealtimeEvent::ProviderError { code, message }
+            if quota_error(code.as_deref(), &message) =>
+        {
+            json!({"type":"error","kind":"provider_error","reasonCode":"quota_exhausted","message":QUOTA_MESSAGE})
+        }
         RealtimeEvent::ProviderError { .. } | RealtimeEvent::ConnectionInterrupted { .. } => {
             json!({"type":"error","kind":"provider_error","message":"native realtime provider failed"})
         }
@@ -1822,6 +1874,29 @@ mod tests {
         let mut same = request("current-session", "account.b");
         same.session.as_mut().unwrap().account_scope = scope;
         bind_session(&mut same, &concrete).unwrap();
+    }
+
+    #[test]
+    fn quota_events_are_immediate_and_do_not_expose_provider_diagnostics() {
+        for (code, is_quota) in [
+            ("insufficient_quota", true),
+            ("quota_exhausted", true),
+            ("rate_limit_exceeded", false),
+        ] {
+            let event = RealtimeEvent::ProviderError {
+                code: Some(code.into()),
+                message: "private account diagnostic".into(),
+            };
+            assert_eq!(isolated_quota(&event), is_quota);
+            let output = canonical_event(event, &Value::Null).unwrap().unwrap();
+            assert_eq!(output["reasonCode"] == "quota_exhausted", is_quota);
+            assert!(!output.to_string().contains("private"));
+        }
+        assert!(!quota_error(None, "429 rate limit"));
+        assert!(quota_error(
+            None,
+            "native realtime provider failed: exceeded your current quota"
+        ));
     }
 
     #[test]

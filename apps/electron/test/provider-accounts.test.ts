@@ -1175,3 +1175,47 @@ test('voice preflight rechecks health at unchanged revision and reads only the r
     assert.equal(lists, 2);
   }
 });
+
+test('two transient profile failures recover on opening settings without fetching the other three again', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'provider-profile-recovery-'));
+  let calls = 0;
+  const f = fixture(dir, undefined, { customProfiles: async () => ({}), identityFetch: async () => {
+    if (++calls <= 2) return new Response(null, { status: 503 });
+    return Response.json({ object: 'user', name: 'Fixture' });
+  } });
+  t.after(async () => { await f.service.dispose(); await rm(dir, { recursive: true, force: true }); });
+  for (let i = 0; i < 5; i++) await f.service.command({ action: 'add', expectedRevision: i, providerId: 'openai',
+    executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-synthetic-' + i);
+  const { storeScope, configRevision } = await f.service.snapshot();
+  const read = () => f.service.displayIdentities('openai', storeScope, configRevision);
+  assert.equal((await read()).length, 5);
+  assert.equal((await read()).length, 5);
+  assert.equal(calls, 7);
+});
+
+test('legacy keys retry one failed settings lookup, skip throttled keys and recheck mutation markers', async t => {
+  const attempts = new Map<string, number>();
+  const f = fixture(undefined, undefined, { customProfiles: async () => ({}), identityFetch: async (_, init) => {
+    const key = new Headers(init?.headers).get('authorization')!;
+    const count = (attempts.get(key) ?? 0) + 1;
+    attempts.set(key, count);
+    if (count === 1) return new Response(null, { status: 503 });
+    if (key.endsWith('limited')) return new Response(null, { status: 429 });
+    if (count === 2) {
+      if (key.endsWith('changed')) f.storage.values.set(ref + '.mutation', 'pending');
+      throw new DOMException('Timed out', 'TimeoutError');
+    }
+    return Response.json({ object: 'user', name: 'Fixture' });
+  } });
+  t.after(() => f.service.dispose());
+  for (const [i, suffix] of ['first', 'second', 'limited', 'changed'].entries()) {
+    await f.service.command({ action: 'add', expectedRevision: i, providerId: 'openai',
+      executionBindingId: 'openai', authKind: 'api_key', displayName: 'Local' }, 'sk-synthetic-' + suffix);
+  }
+  const d = await f.service.snapshot();
+  const ref = d.accounts[3].credentialRef.secretRef;
+  const read = (mode?: 'saved') => f.service.displayIdentities('openai', d.storeScope, d.configRevision, mode);
+  assert.deepEqual(await read('saved'), []);
+  assert.deepEqual((await read()).map(r => r.accountId), d.accounts.slice(0, 2).map(a => a.accountId));
+  assert.deepEqual([...attempts.values()], [3, 3, 2, 2]);
+});

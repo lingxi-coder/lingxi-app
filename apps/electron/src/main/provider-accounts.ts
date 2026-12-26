@@ -1,4 +1,4 @@
-import { readKeyProfile, savedKeyProfile, type Profile } from './provider-identity.js';
+import { ProfileRetryLater, readKeyProfile, savedKeyProfile, type Profile } from './provider-identity.js';
 import { providerById, type ProviderDefinition } from '../shared/providers.js';
 import type { ProviderHistory, ReportQuery, UsageAccountKey, UsageReport } from '../../../../packages/usage/model.js';
 import { DesktopProviderUsage, type AccountLimitsReply, type ProviderLimitsReply } from './provider-usage.js';
@@ -331,13 +331,17 @@ export class DesktopProviderAccounts {
     return profiles == null || (typeof profiles === 'object' && !Array.isArray(profiles) && !Object.hasOwn(profiles, providerId));
   }
 
-  private async profileForNewKey(providerId: string, key: string): Promise<Profile | null> {
+  private async profileForNewKey(providerId: string, key: string): Promise<Profile | null | undefined> {
     try {
       if (this.options.identityFetch && await this.officialProfileEndpoint(providerId)) {
         const profile = await readKeyProfile(providerId, key, this.options.identityFetch);
         if (profile.name || profile.email || profile.login) return profile;
       }
-    } catch { /* A restricted profile or transient failure must not block saving a key. */ }
+    } catch {
+      // Leave transient failures unqueried so Settings can recover on open.
+      // A null profile is reserved for keys we should not automatically query.
+      return undefined;
+    }
     return null;
   }
 
@@ -376,8 +380,21 @@ export class DesktopProviderAccounts {
         }
         let profile = savedKeyProfile(providerId, record.kind.key, record.profile);
         if (fetcher && (mode === 'refresh' || (mode !== 'saved' && record.profile === undefined))) {
-          const updated = await readKeyProfile(providerId, record.kind.key, fetcher).catch(() => ({} as Profile));
-          if (updated.name || updated.email || updated.login) {
+          let updated: Profile | undefined;
+          try {
+            updated = await readKeyProfile(providerId, record.kind.key, fetcher);
+          } catch (error) {
+            // Only retry a transient failure for a missing identity. Before
+            // sending another request, revalidate both the endpoint and slot.
+            if (!(error instanceof ProfileRetryLater) && !profile.name && !profile.email && !profile.login && isCurrent(account)) {
+              await new Promise(resolve => setTimeout(resolve, 350));
+              if (!isCurrent(account) || !(await this.officialProfileEndpoint(providerId))
+                || await this.options.broker.resolve(ref) !== value
+                || await this.options.broker.resolve(ref + '.mutation') || !isCurrent(account)) return [];
+              updated = await readKeyProfile(providerId, record.kind.key, fetcher).catch(() => undefined);
+            }
+          }
+          if (updated?.name || updated?.email || updated?.login) {
             profile = updated;
             const persist = async () => {
               if (!isCurrent(account) || await this.options.broker.resolve(ref) !== value

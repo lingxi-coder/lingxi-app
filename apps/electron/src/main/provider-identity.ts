@@ -1,5 +1,7 @@
 import type { ProviderDisplayIdentity } from '../shared/providerAccounts.js';
 
+export class ProfileRetryLater extends Error {}
+
 export type Profile = Omit<ProviderDisplayIdentity, 'accountId' | 'identityGeneration'>;
 
 function safeField(value: unknown, privateValues: readonly unknown[], limit: number): string | undefined {
@@ -40,6 +42,12 @@ export async function readKeyProfile(provider: string, key: string, fetcher: typ
     headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': 'LingXi-Desktop' },
     credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000),
   });
+  // Preserve the distinction between temporary unavailability and a key
+  // without access to a personal profile. Never propagate the response body.
+  if (response.status === 429 || (!response.ok && response.headers.has('retry-after'))) throw new ProfileRetryLater();
+  if (response.status === 408 || response.status >= 500) {
+    throw new Error('Provider profile temporarily unavailable');
+  }
   if (!response.ok) return {};
   const data = await response.json() as Record<string, unknown>;
   if (!data || typeof data !== 'object') return {};

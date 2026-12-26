@@ -177,6 +177,30 @@ const click = (selector: string) => { const element = document.querySelector<HTM
     if (calls.length !== before + 1 || calls[before].action !== 'remove' || calls[before].accountId !== first.accountId)
       throw new Error('Wrong account removed during a request');
   },
+  refreshDuringDrag: async (replace = false) => {
+    if (replace) {
+      state.accounts[4].identityGeneration++;
+      state.health[4].identityGeneration++;
+    }
+    state.configRevision++;
+    const before = identityReads;
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => identityReads > before);
+  },
+  pendingIdentityRefresh: async () => {
+    const lookup = api.displayIdentities!;
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    let started = false;
+    api.displayIdentities = async (...args) => { started = true; await wait; return lookup(...args); };
+    click('.pa-toolbar .pa-icon-button');
+    await until(() => started);
+    const retained = document.querySelectorAll('.pa-account')[1].querySelector('.pa-identity strong')?.textContent === 'research@example.org';
+    api.displayIdentities = lookup;
+    release();
+    if (!retained) throw new Error('Refreshing temporarily hid a validated key identity');
+  },
+  priority: () => state.accounts.map(account => account.userPriority).join(','),
   identityReads: () => identityReads,
   reorderPending: () => Boolean(releaseReorder),
   finishReorder: () => {

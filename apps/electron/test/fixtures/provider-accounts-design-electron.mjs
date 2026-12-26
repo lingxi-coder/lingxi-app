@@ -63,6 +63,24 @@ async function main() {
     await js('window.accountDesign.show(false)');
     await js('window.accountDesign.fiveAccounts(false)');
     await js('window.accountDesign.fiveAccounts(true)');
+    await js(`(() => {
+      const rows = document.querySelectorAll('.pa-account');
+      rows[3].style.minHeight = '215px';
+      rows[4].scrollIntoView({block:'end'}); window.scrollBy(0, 130);
+    })()`);
+    await dragAccount(window.webContents, 3, 4, undefined, 'bottom', () => js('window.accountDesign.refreshDuringDrag()'));
+    await waitForFixture(window.webContents, '!document.querySelector("button.pa-rank").disabled');
+    const order = await js('window.accountDesign.priority()');
+    if (order !== '0,1,2,4,3') throw new Error('Bottom drop was not committed: ' + order + ' visual ranks: ' + await js("Array.from(document.querySelectorAll('button.pa-rank'), b=>b.textContent).join(',')"));
+    await js("document.querySelectorAll('.pa-account')[4].scrollIntoView({block:'end'})");
+    await dragAccount(window.webContents, 4, 3);
+    if (await js('window.accountDesign.priority()') !== '0,1,2,3,4') throw new Error('Upward drop was not committed');
+    await js("document.querySelectorAll('.pa-account')[4].scrollIntoView({block:'end'}); window.scrollBy(0, 130)");
+    await dragAccount(window.webContents, 3, 4, undefined, 'bottom', () => js('window.accountDesign.refreshDuringDrag(true)'));
+    const ranks = await js("Array.from(document.querySelectorAll('button.pa-rank'), b => b.textContent).join(',')");
+    if (ranks !== '1,2,3,4,5' || await js('window.accountDesign.priority()') !== '0,1,2,3,4') throw new Error('A replacement must discard both the gesture and its visual preview');
+    await js("document.querySelectorAll('.pa-account')[3].style.minHeight = ''; window.scrollTo(0,0)");
+    await js('window.accountDesign.pendingIdentityRefresh()');
     if (process.env.LINGXI_DESIGN_SCREENSHOTS) {
       const { writeFile } = await import('node:fs/promises');
       const directory = process.env.LINGXI_DESIGN_SCREENSHOTS; await mkdir(directory, { recursive: true });

@@ -213,9 +213,8 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const [syncWarning, setSyncWarning] = useState<string>();
   const [routing, setRouting] = useState<ProviderAccountRouting>();
   const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot>();
-  const [identities, setIdentities] = useState<{ key: string; rows: ProviderDisplayIdentity[] }>();
+  const [identities, setIdentities] = useState<{ key: string; refresh: number; rows: ProviderDisplayIdentity[] }>();
   const [identityRefresh, setIdentityRefresh] = useState(0);
-  const refreshedIdentity = useRef(0);
   const [editingAlias, setEditingAlias] = useState<string>();
   const [name, setName] = useState('');
   const [showName, setShowName] = useState(false);
@@ -241,7 +240,8 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const addButton = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const firstHeight = useRef(0);
-  const dragStart = useRef<{ scope?: string; revision?: number }>();
+  const dragStart = useRef<string>();
+  const [listVersion, setListVersion] = useState(0);
   const poll = useRef<ReturnType<typeof providerAccountPoll>>();
   useEffect(() => {
     const current = ++generation.current;
@@ -274,20 +274,21 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const identityProvider = logicalProviderId(provider.id);
   // Renaming and reordering advance the directory revision but do not
   // change who owns a credential. Avoid new profile requests on those edits.
-  const identityKey = JSON.stringify([scope, identityProvider, identityRefresh,
-    accounts.map(a => [a.accountId, a.identityGeneration, a.enabled, a.executionBindingId,
+  const identityKey = JSON.stringify([scope, identityProvider,
+    accounts.map(a => [a.accountId, a.identityGeneration, a.authKind, a.enabled, a.executionBindingId,
       snapshot && canDisplayProviderIdentity(snapshot, a)]).sort()]);
   useEffect(() => {
-    if (identities?.key === identityKey || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
+    if ((identities?.key === identityKey && identities.refresh === identityRefresh) || !accounts.length || !api.displayIdentities || !scope || revision === undefined ||
       (identityProvider !== 'openai' && identityProvider !== 'github-copilot')) return;
     let cancelled = false;
-    const force = refreshedIdentity.current !== identityRefresh;
-    refreshedIdentity.current = identityRefresh;
+    // A refresh is a request, not a credential change. Keep the validated
+    // labels visible until this read settles, but never across a slot change.
+    const force = identityRefresh > 0 && identities?.refresh !== identityRefresh;
     void api.displayIdentities(identityProvider, scope, revision, force ? 'refresh' : undefined).then(rows => {
-      if (!cancelled) setIdentities({ key: identityKey, rows });
-    }).catch(() => { if (!cancelled) setIdentities(undefined); });
+      if (!cancelled) setIdentities({ key: identityKey, refresh: identityRefresh, rows });
+    }).catch(() => { if (!cancelled) setIdentities({ key: identityKey, refresh: identityRefresh, rows: [] }); });
     return () => { cancelled = true; };
-  }, [api, identityProvider, scope, revision, identityKey, identityRefresh, identities?.key, accounts.length]);
+  }, [api, identityProvider, scope, revision, identityKey, identityRefresh, identities?.key, identities?.refresh, accounts.length]);
   function identityFor(account: ProviderAccountMetadata) {
     if (identities?.key !== identityKey || account.providerId !== identityProvider ||
         !snapshot || !canDisplayProviderIdentity(snapshot, account)) return;
@@ -320,6 +321,9 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   const priorities = pending?.accountIds;
   if (priorities) accounts.sort((a, b) => priorities.indexOf(a.accountId) - priorities.indexOf(b.accountId));
   const sortable = accounts.length > 1 && !busy;
+  // A poll may advance the global revision for another provider. Only the
+  // ordered slots in this scope determine whether the gesture is still valid.
+  const dragOrder = JSON.stringify([scope, provider.id, accounts.map(a => [a.accountId, a.identityGeneration, a.executionBindingId])]);
   const usageByAccount = useMemo(() => accountUsageByAccount(usageRows, provider.id), [usageRows, provider.id]);
   const healthByAccount = useMemo(() => {
     const map = new Map<string, ProviderAccountHealth>();
@@ -486,11 +490,17 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     {running && <p className="pa-dialog-note" role="status">{tr(sortable ? 'provider_accounts_running_sortable' : 'provider_accounts_running')}</p>}
     <DragDropProvider
       sensors={defaults => defaults.map(sensor => sensor === PointerSensor ? accountPointer : sensor)}
-      onDragStart={() => { dragStart.current = { scope, revision }; }}
+      onDragStart={() => { dragStart.current = dragOrder; }}
       onDragEnd={({ canceled, operation: { source, target, position, activatorEvent } }) => {
         const start = dragStart.current;
         dragStart.current = undefined;
-        if (canceled || !isSortable(source) || !start || scope !== start.scope || revision !== start.revision) return;
+        if (canceled || !isSortable(source)) return;
+        // The sortable plugin has already moved DOM nodes. A rejected drop
+        // needs a fresh list even if React sees no change to the account data.
+        if (start !== dragOrder || !sortable) {
+          setListVersion(n => n + 1);
+          return;
+        }
         const from = accounts.findIndex(item => item.accountId === source.id);
         // Rows vary in height. The dragged rectangle can miss the first row
         // even with the pointer over it, or just above the list after scrolling.
@@ -498,9 +508,12 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
         const { x, y } = position.current;
         const atTop = from > 0 && activatorEvent instanceof PointerEvent && bounds &&
           x >= bounds.left && x <= bounds.right && y >= bounds.top - 40 && y <= bounds.top + firstHeight.current;
-        if (atTop || target) move(from, atTop ? 0 : source.index);
+        const inside = bounds && x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom + 40;
+        const to = atTop ? 0 : source.index;
+        if (from >= 0 && to >= 0 && to < accounts.length && from !== to && (target || inside)) move(from, to);
+        else if (from !== source.index) setListVersion(n => n + 1);
       }}>
-    <div className="pa-list" ref={list} aria-busy={busy} onPointerDownCapture={event => {
+    <div key={listVersion} className="pa-list" ref={list} aria-busy={busy} onPointerDownCapture={event => {
       firstHeight.current = event.currentTarget.firstElementChild?.getBoundingClientRect().height ?? 0;
     }}>
       {!snapshot ? <div className="pa-empty" role="status"><span className="pa-spinner" />{tr('provider_accounts_loading')}</div>

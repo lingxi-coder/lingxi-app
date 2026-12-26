@@ -137,6 +137,7 @@ async function main(): Promise<unknown> {
   await until('overlay gone', () => window.isDestroyed());
   assert.equal(released, 0, 'a confirmed Stop needs no forced release');
   await delay(900);
+  assert.equal(owner.webContents.getBackgroundThrottling(), true, 'Stop restores normal scheduling for the visible owner');
   owner.hide();
   await until('normal visibility rules are back', () => hidden);
   owner.show();
@@ -153,6 +154,7 @@ async function main(): Promise<unknown> {
   owner.restore();
   await delay(1500);
   assert.equal(await run(owner, 'document.hidden'), false, 'a restored page knows it is visible');
+  assert.equal(owner.webContents.getBackgroundThrottling(), true, 'restoring the minimized owner restores normal scheduling');
   owner.hide();
   await until('hidden after a restore', () => hidden);
   owner.show();

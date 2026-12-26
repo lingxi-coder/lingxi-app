@@ -34,7 +34,9 @@ test('real Electron voice overlay: top of the screen, above every app, and the c
     catch (error) { t.skip(`Electron is not installed: ${error.message}`); return; }
     const env = { ...process.env, VOICE_OVERLAY_TEST_ROOT: temp };
     delete env.ELECTRON_RUN_AS_NODE;
-    const result = await runFixture(electron, [join(temp, 'main.cjs')], {
+    // Keep the renderer scheduled to deliver visibility IPC after owner.hide().
+    // The overlay still controls backgroundThrottling and actual visibility.
+    const result = await runFixture(electron, ['--disable-renderer-backgrounding', join(temp, 'main.cjs')], {
       cwd: root, env, scenario: 'voice-overlay', timeoutMs: 50_000,
     });
     assert.equal(result.passed, true, result.error);

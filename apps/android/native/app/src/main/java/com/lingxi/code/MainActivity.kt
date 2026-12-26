@@ -735,7 +735,6 @@ class MainActivity : ComponentActivity() {
                                     onOpenWorkspace = { inboxOpen = false; workspaceRequest++ },
                                     onNewChat = { if (pendingNewChat == null) pendingNewChat = tabState.selectionRevision },
                                     newChatEnabled = pendingNewChat == null,
-                                    onTeams = { tabState.openTeamsHome(fromMessages = true) },
                                 )
                             }
                         },

@@ -75,7 +75,7 @@ final class NativeStyleUITests: XCTestCase {
             XCTAssertTrue(app.descendants(matching: .any)["cron.root"].firstMatch.waitForExistence(timeout: 10))
             capture(app, "cron.root-\(theme)")
             app.selectTab(.chats)
-            XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 10))
             app.terminate()
         }
     }
@@ -136,7 +136,7 @@ final class NativeStyleUITests: XCTestCase {
         let closeSearch = app.buttons["关闭"].firstMatch
         if closeSearch.exists && closeSearch.isHittable { closeSearch.tap() }
         app.selectTab(.chats)
-        XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 8))
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {

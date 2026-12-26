@@ -6,26 +6,15 @@ struct UnifiedInboxView: View {
     let open: (InboxRow) -> Void
     let openWorkspace: () -> Void
     let newConversation: () -> Void
-    let openTeams: () -> Void
 
     @State private var selection: Set<String> = []
     @State private var selecting = false
     @State private var options = false
     @State private var confirmingReadAll = false
-    @State private var searchOpen = false
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         @Bindable var inbox = inbox
         List {
-            if searchOpen {
-                TextField("inbox_search", text: $inbox.search)
-                    .textFieldStyle(.roundedBorder)
-                    .submitLabel(.search)
-                    .focused($searchFocused)
-                    .accessibilityIdentifier("inbox.search")
-                    .onAppear { searchFocused = true }
-            }
             if let issue = inbox.issue {
                 Button(issueTitle(issue), systemImage: "exclamationmark.circle") { inbox.clearIssue(); inbox.refreshNow() }
             }
@@ -77,7 +66,7 @@ struct UnifiedInboxView: View {
         .navigationTitle(AppTab.chats.title)
         .refreshable { inbox.refreshNow() }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu("inbox_options", systemImage: "ellipsis.circle") {
                     Picker("inbox_filter", selection: $inbox.filter) {
                         Text("inbox_all").tag(InboxFilter.all)
@@ -87,11 +76,8 @@ struct UnifiedInboxView: View {
                     .accessibilityIdentifier("inbox.filter")
                     Button("chat_new_conversation", systemImage: "square.and.pencil", action: newConversation)
                         .accessibilityIdentifier("inbox.new-conversation")
-                    Button("session_details_workspace", systemImage: "folder") {
-                        closeSearch()
-                        openWorkspace()
-                    }
-                    .accessibilityIdentifier("inbox.workspace")
+                    Button("session_details_workspace", systemImage: "folder", action: openWorkspace)
+                        .accessibilityIdentifier("inbox.workspace")
                     Button(selecting ? "inbox_select_done" : "inbox_select") {
                         selecting.toggle()
                         selection = []
@@ -106,22 +92,6 @@ struct UnifiedInboxView: View {
                     if inbox.uid != nil { Button("inbox_settings", systemImage: "gearshape") { options = true } }
                 }
                 .accessibilityIdentifier("inbox.options")
-                Button(action: openTeams) {
-                    HStack(spacing: 4) {
-                        Text("teams_title")
-                        if let count = TabLogic.tabBadgeText(teams.totalUnread.count) { Text(count).font(.caption) }
-                        else if teams.totalUnread.manual { Image(systemName: "circle.fill").font(.caption2) }
-                    }
-                }
-                .accessibilityIdentifier("inbox.teams")
-                Button {
-                    if searchOpen { closeSearch() }
-                    else { searchOpen = true }
-                } label: {
-                    Label(searchOpen ? LocalizedStringKey("common_close") : "inbox_search",
-                          systemImage: searchOpen ? "xmark" : "magnifyingglass")
-                }
-                .accessibilityIdentifier("inbox.toggle-search")
             }
         }
         .sheet(isPresented: $options) { UnifiedInboxSettings() }
@@ -134,15 +104,7 @@ struct UnifiedInboxView: View {
         }
         .onChange(of: inbox.uid) { _, _ in
             options = false; confirmingReadAll = false; selecting = false; selection = []
-            closeSearch()
         }
-        .onDisappear { closeSearch() }
-    }
-
-    private func closeSearch() {
-        searchFocused = false
-        searchOpen = false
-        inbox.search = ""
     }
 
     private var batchMenu: some View {

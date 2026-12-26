@@ -1,7 +1,6 @@
 package com.lingxi.code.inbox
 
 import androidx.compose.foundation.clickable
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,9 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -30,7 +27,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Switch
@@ -39,17 +35,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -65,12 +59,11 @@ import com.lingxi.code.teams.ConversationPreview
 import com.lingxi.code.teams.listTimeText
 import com.lingxi.code.teams.rememberNowState
 import com.lingxi.code.theme.PersonAvatar
-import com.lingxi.code.theme.lingxiOutlinedColors
 
-/** Keep each account's search when switching sections. Replacing the account drops its holder. */
+/** Keep the list position and filter when switching sections, scoped to one account. */
 @Composable
 internal fun AccountInboxViewState(uid: String?, visible: Boolean, content: @Composable () -> Unit) {
-    androidx.compose.runtime.key(uid) {
+    key(uid) {
         val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         if (visible) holder.SaveableStateProvider(uid?.let { "user:" + it } ?: "signed-out", content)
     }
@@ -83,11 +76,10 @@ internal fun InboxScreen(
     onOpenWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
     onNewChat: () -> Unit = {},
-    onTeams: () -> Unit = {},
     newChatEnabled: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, onTeams, newChatEnabled)
+    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, newChatEnabled)
 }
 
 @Composable
@@ -98,55 +90,19 @@ internal fun InboxScreenContent(
     onOpenWorkspace: () -> Unit,
     modifier: Modifier = Modifier,
     onNewChat: () -> Unit = {},
-    onTeams: () -> Unit = {},
     newChatEnabled: Boolean = true,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
-    var search by rememberSaveable(state.uid) { mutableStateOf("") }
-    var searchOpen by rememberSaveable(state.uid) { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    val searchFocus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val closeSearch = {
-        keyboard?.hide()
-        search = ""
-        searchOpen = false
-    }
-    BackHandler(enabled = searchOpen, onBack = closeSearch)
-    LaunchedEffect(searchOpen) {
-        if (searchOpen) {
-            searchFocus.requestFocus()
-            keyboard?.show()
-        }
-    }
-    val query = InboxQuery(filter, category = "messages", search = search)
-    val listState = rememberLazyListState()
-    var lastQuery by rememberSaveable(state.uid) { mutableStateOf("") }
-    LaunchedEffect(controller, filter, query.searchPrefix) {
-        if (query.searchPrefix.isNotEmpty()) kotlinx.coroutines.delay(250)
-        controller.show(query)
-        val key = filter.name + ":" + query.searchPrefix
-        if (lastQuery != key) {
-            listState.scrollToItem(0)
-            lastQuery = key
-        }
-    }
-    val rows = remember(state.rows, query) {
-        val matching = state.rows.filter { it.matches(query) }
-        if (query.searchPrefix.isEmpty()) matching else matching.sortedWith(compareBy<InboxItem> { inboxTitleSort(it.title) }.thenBy { it.key })
-    }
+    val query = InboxQuery(filter, category = "messages")
+    val listState = key(filter) { rememberLazyListState() }
+    LaunchedEffect(controller, query) { controller.show(query) }
+    val rows = remember(state.rows, query) { state.rows.filter { it.matches(query) } }
 
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 MainDrawerTitle(stringResource(AppTab.Chats.titleRes), Modifier.weight(1f))
-                val teamsUnread by com.lingxi.code.teams.TeamsBadge.unread.collectAsStateWithLifecycle()
-                androidx.compose.material3.TextButton(onClick = onTeams, modifier = Modifier.testTag("inbox.teams")) {
-                    Text(stringResource(R.string.teams_title))
-                    if (teamsUnread.active) androidx.compose.material3.Badge {
-                        com.lingxi.code.tabs.TabLogic.tabBadgeText(teamsUnread.count)?.let { Text(it) }
-                    }
-                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -197,21 +153,6 @@ internal fun InboxScreenContent(
                         }
                     }
                 }
-                IconButton(onClick = { if (searchOpen) closeSearch() else searchOpen = true }) {
-                    Icon(
-                        if (searchOpen) Icons.Default.Close else Icons.Default.Search,
-                        stringResource(if (searchOpen) R.string.common_close else R.string.inbox_search),
-                    )
-                }
-            }
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = search, onValueChange = { search = it }, singleLine = true,
-                    label = { Text(stringResource(R.string.inbox_search)) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-                        .focusRequester(searchFocus).testTag("inbox.search"),
-                        colors = lingxiOutlinedColors(),
-                )
             }
             if (filter == InboxFilter.Archived) Text(stringResource(R.string.inbox_archived), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.labelLarge)
             if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())

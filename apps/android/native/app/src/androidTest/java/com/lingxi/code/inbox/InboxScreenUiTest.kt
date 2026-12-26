@@ -2,13 +2,11 @@ package com.lingxi.code.inbox
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
@@ -18,7 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
-class InboxSearchUiTest {
+class InboxScreenUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     @Test fun exactNoticeDoesNotOfferAConversationWideReadAction() {
@@ -39,38 +37,44 @@ class InboxSearchUiTest {
         compose.runOnIdle { assertEquals(target, opened) }
     }
 
-    @Test fun searchSurvivesSectionChangesOnlyForTheSameSignedInAccount() {
+    @Test fun filterSurvivesSectionChangesOnlyForTheSameSignedInAccount() {
         val owner = androidx.compose.runtime.mutableStateOf<String?>("account-a")
         val visible = androidx.compose.runtime.mutableStateOf(true)
         val controller = InboxController.get(compose.activity)
+        val read = InboxItem(InboxRef("team", "alpha", "friend_chat", 1), category = "friend", title = "Alpha review")
         compose.setContent {
             LingXiTheme(darkTheme = false) {
                 AccountInboxViewState(uid = owner.value, visible = visible.value) {
-                    InboxScreenContent(InboxState(uid = owner.value), controller, onOpen = {}, onOpenWorkspace = {})
+                    InboxScreenContent(InboxState(uid = owner.value, rows = listOf(read)), controller, onOpen = {}, onOpenWorkspace = {})
                 }
             }
         }
-        compose.onNodeWithContentDescription(compose.activity.getString(R.string.inbox_search)).performClick()
-        compose.onNodeWithTag("inbox.search").performTextInput("private search")
+        val row = compose.onNodeWithText(read.title)
+        val empty = compose.onNodeWithText(compose.activity.getString(R.string.inbox_empty))
+        row.assertIsDisplayed()
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.inbox_options)).performClick()
+        compose.onNodeWithText(compose.activity.getString(R.string.inbox_unread)).performClick()
+        empty.assertIsDisplayed()
         compose.runOnIdle { visible.value = false }
-        compose.onNodeWithTag("inbox.search").assertDoesNotExist()
+        empty.assertDoesNotExist()
         compose.runOnIdle { visible.value = true }
-        compose.onNodeWithText("private search").assertIsDisplayed()
+        empty.assertIsDisplayed()
         compose.runOnIdle { visible.value = false }
         compose.runOnIdle { owner.value = null }
         compose.runOnIdle { owner.value = "account-b" }
         compose.runOnIdle { visible.value = true }
-        compose.onNodeWithTag("inbox.search").assertDoesNotExist()
+        row.assertIsDisplayed()
         compose.runOnIdle { owner.value = "account-a" }
-        compose.onNodeWithTag("inbox.search").assertDoesNotExist()
+        row.assertIsDisplayed()
     }
 
-    @Test fun searchOpensOnTapAndClosingRestoresAllMessages() {
+    @Test fun privateChatsKeepsMoreWithoutTeamsOrSearch() {
         val activity = compose.activity
         val controller = InboxController.get(activity)
         val state = InboxState(rows = listOf(
-            InboxItem(InboxRef("team", "alpha", "friend_chat", 1), category = "friend", title = "Alpha review"),
+            InboxItem(InboxRef("team", "alpha", "friend_chat", 1), category = "friend", title = "Alpha review", unreadCount = 1),
             InboxItem(InboxRef("team", "beta", "friend_chat", 1), category = "friend", title = "Beta planning"),
+            InboxItem(InboxRef("team", "qa", "channel", 1), category = "team", title = "Alpha channel"),
         ))
         compose.setContent {
             LingXiTheme(darkTheme = false) {
@@ -78,20 +82,24 @@ class InboxSearchUiTest {
             }
         }
 
-        val search = compose.onNodeWithTag("inbox.search")
+        compose.onNodeWithText(activity.getString(R.string.inbox_title)).assertIsDisplayed()
+        compose.onNodeWithText(activity.getString(R.string.teams_title)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(activity.getString(R.string.inbox_search)).assertDoesNotExist()
+        compose.onNodeWithTag("inbox.search").assertDoesNotExist()
+        compose.onNodeWithText("Alpha channel").assertDoesNotExist()
+        val more = compose.onNodeWithContentDescription(activity.getString(R.string.inbox_options))
         val alpha = compose.onNodeWithText("Alpha review")
         val beta = compose.onNodeWithText("Beta planning")
-        search.assertDoesNotExist()
         alpha.assertIsDisplayed()
         beta.assertIsDisplayed()
 
-        compose.onNodeWithContentDescription(activity.getString(R.string.inbox_search)).performClick()
-        search.assertIsFocused().performTextInput("Alpha")
+        more.assertIsDisplayed().performClick()
+        compose.onNodeWithText(activity.getString(R.string.inbox_unread)).performClick()
         alpha.assertIsDisplayed()
         beta.assertDoesNotExist()
 
-        compose.onNodeWithContentDescription(activity.getString(R.string.common_close)).performClick()
-        search.assertDoesNotExist()
+        more.performClick()
+        compose.onNodeWithText(activity.getString(R.string.inbox_all)).performClick()
         alpha.assertIsDisplayed()
         beta.assertIsDisplayed()
     }

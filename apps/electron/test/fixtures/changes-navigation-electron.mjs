@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -76,8 +77,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify(result));
-  win.destroy(); app.exit(0);
-} catch (error) { console.error(error); win.destroy(); app.exit(1); }
+  return result;
+} finally { win.destroy(); }
 }
-void main().catch(error => { console.error(error); app.exit(1); });
+void runSettingsFixture(app, main);

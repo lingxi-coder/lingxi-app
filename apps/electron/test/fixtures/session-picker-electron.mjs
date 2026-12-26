@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
@@ -140,7 +141,7 @@ async function main() {
     await setDraft('Ready after resume acknowledgement'); await press('Enter');
     await wait(`${fixture}.state().promptCalls.length === 1`);
     assert.deepEqual(await js(`${fixture}.state().promptCalls`), [{ sessionId: sessionA, text: 'Ready after resume acknowledgement' }]);
-    process.stdout.write(JSON.stringify({ imeEscape: true, ordinaryEscapeFocus: true, tabTrap: true, navigationFence: true, resumeApproval: true }) + '\n');
-  } finally { win.destroy(); app.quit(); }
+    return { imeEscape: true, ordinaryEscapeFocus: true, tabTrap: true, navigationFence: true, resumeApproval: true };
+  } finally { win.destroy(); }
 }
-main().catch(error => { process.stderr.write(String(error.stack) + '\n'); app.exit(1); });
+void runSettingsFixture(app, main);

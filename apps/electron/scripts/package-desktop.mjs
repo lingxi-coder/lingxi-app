@@ -210,6 +210,7 @@ async function assembleDarwin(paths, metadata, electronDist, sidecar, modCompile
     '--force', '--sign', '-', '--timestamp=none', paths.payloadRoot,
   ], { stdio: 'inherit' });
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), packagedSidecar);
+  return packagedSidecar;
 }
 
 async function assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, gstreamerPlan) {
@@ -240,6 +241,7 @@ async function assemblePortable(paths, metadata, electronDist, sidecar, modCompi
   writeProtocolRegistration(paths.payloadRoot, paths.platform);
   assertBinaryArchitecture(executable, paths, `${APP_NAME} executable`);
   assertBinaryArchitecture(packagedSidecar, paths, 'packaged bridge-server sidecar');
+  return packagedSidecar;
 }
 
 async function main() {
@@ -273,11 +275,10 @@ async function main() {
   unlinkIfPresent(paths.checksumPath);
   unlinkIfPresent(paths.metadataPath);
 
-  if (target.platform === 'darwin') await assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler);
-  else await assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, portableGStreamerPlan);
-
-  const resources = paths.platform === 'darwin' ? join(paths.payloadRoot, 'Contents', 'Resources') : join(paths.payloadRoot, 'resources');
-  assertBridgeEdition(join(resources, 'bin', sidecarName));
+  const packagedSidecar = target.platform === 'darwin'
+    ? await assembleDarwin(paths, metadata, electronDist, sidecar, modCompiler)
+    : await assemblePortable(paths, metadata, electronDist, sidecar, modCompiler, portableGStreamerPlan);
+  assertBridgeEdition(packagedSidecar);
   scanTreeForForbiddenContent(paths.payloadRoot);
   normalizeTimestamps(paths.payloadRoot);
   createArchive(paths);
@@ -290,7 +291,7 @@ async function main() {
     bundleId: BUNDLE_ID,
     platform: target.platform,
     sha256: checksum,
-    sidecar: target.platform === 'win32' ? 'bridge-server.exe' : 'bridge-server',
+    sidecar: basename(packagedSidecar),
     version: metadata.version,
   });
   log(`artifact: ${paths.artifactPath}`);

@@ -215,7 +215,8 @@ export type NativeAudioEvent =
   | { type: 'error'; snapshot: NativeAudioSnapshot; owner?: NativeAudioOwner; error: NativeAudioError };
 
 export type NativeAudioCommand =
-  | { type: 'get_snapshot'; configuration?: AudioConfigurationV4 }
+  | { type: 'get_snapshot'; configuration?: AudioConfigurationV4; settingsProbeId?: string }
+  | { type: 'cancel_settings_probe'; settingsProbeId: string }
   | { type: 'cancel_operation' | 'ack_close_receipt'; identity: AudioOperationIdDto; owner: AudioOwnerDto; closeContext: NativeAudioCloseContext }
   | { type: 'request_authorization'; permissions: Array<'microphone' | 'speech'> }
   | { type: 'list_models' }
@@ -607,10 +608,15 @@ export function validateNativeAudioCommand(value: unknown): NativeAudioCommand {
   const input = object(value, 'audio command');
   const type = boundedString(input['type'], 'audio command type', 32);
   switch (type) {
+    case 'cancel_settings_probe':
+      exactKeys(input, ['type', 'settingsProbeId'], 'audio command');
+      return { type, settingsProbeId: boundedString(input['settingsProbeId'], 'settings probe id', 64) };
     case 'get_snapshot':
-      exactKeys(input, ['type', 'configuration'], 'audio command');
+      exactKeys(input, ['type', 'configuration', 'settingsProbeId'], 'audio command');
+      if (input['settingsProbeId'] !== undefined && input['configuration'] === undefined) throw new Error('invalid audio preview context');
       if (input['configuration'] !== undefined && object(input['configuration'], 'audio preview configuration')['schemaVersion'] !== 4) throw new Error('invalid audio preview configuration version');
-      return { type, ...(input['configuration'] === undefined ? {} : { configuration: normalizeAudioConfiguration(input['configuration']) }) };
+      return { type, ...(input['configuration'] === undefined ? {} : { configuration: normalizeAudioConfiguration(input['configuration']) }),
+        ...(input['settingsProbeId'] === undefined ? {} : { settingsProbeId: boundedString(input['settingsProbeId'], 'settings probe id', 64) }) };
     case 'list_models':
       exactKeys(input, ['type'], 'audio command');
       return { type };

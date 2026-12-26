@@ -29,6 +29,26 @@ test('sanitizeSpeakableText strips markdown noise while preserving readable text
   );
 });
 
+test('long whitespace runs collapse before trimming spaces around punctuation', () => {
+  const spaces = ' '.repeat(16_000);
+  assert.deepEqual(new StreamingSpeechSegmenter().finish(spaces + 'X'), ['X']);
+  assert.equal(sanitizeSpeakableText('甲' + spaces + '乙\n\t，\u3000！  丙 \r\n: \t 丁'), '甲 乙，！丙:丁');
+});
+
+test('incomplete links remain literal even with many opening delimiters', () => {
+  const brackets = '['.repeat(16_000) + 'X';
+  assert.equal(new StreamingSpeechSegmenter().finish(brackets).join(''), brackets);
+  const incomplete = '[a]('.repeat(4096) + 'X';
+  assert.equal(sanitizeSpeakableText(incomplete), incomplete);
+});
+
+test('only links with a nonempty label and URL lose their URL', () => {
+  assert.equal(
+    sanitizeSpeakableText('[a]() [](url) [备注][[条目](url)[下一个](url) []([内部](url)) [未完'),
+    '[a]() [](url) [备注][条目下一个 [](内部) [未完',
+  );
+});
+
 for (const markdown of ['**这句话已经说完了。**', '# 这句话已经说完了。', '[这句话已经说完了](https://example.com)。']) {
   test(`streaming Markdown is spoken once: ${markdown}`, () => {
     const segmenter = new StreamingSpeechSegmenter();
@@ -74,3 +94,58 @@ for (const chunkSize of [1, 7, 1000]) {
     assert.equal(output.join(''), '请查看 官方文档。之后继续介绍。');
   });
 }
+
+test('each cut restarts the minimum length and prefers the first strong or last soft boundary', () => {
+  const segmenter = new StreamingSpeechSegmenter({
+    minimumSegmentLength: 3, softBoundaryThreshold: 6, hardBoundaryThreshold: 10,
+  });
+  const text = 'ab，cd！？ef，gh：ijklmn';
+  assert.deepEqual(segmenter.append(text), ['ab，cd！', '？ef，gh：']);
+  assert.deepEqual(segmenter.finish(text), ['ijklmn']);
+});
+
+test('hard cuts use the last eligible whitespace, then the full code point limit', () => {
+  const segmenter = new StreamingSpeechSegmenter({
+    minimumSegmentLength: 3, softBoundaryThreshold: 6, hardBoundaryThreshold: 10,
+  });
+  const text = 'ab cd\t😀abcdefghi。尾';
+  assert.deepEqual(segmenter.append(text), ['ab cd', '😀abcdefghi']);
+  assert.deepEqual(segmenter.finish(text), ['。尾']);
+});
+
+test('a UTF-16 chunk split at the hard limit never emits half a surrogate pair', () => {
+  const segmenter = new StreamingSpeechSegmenter();
+  const first = 'a'.repeat(63) + '😀';
+  assert.deepEqual(segmenter.append(first.slice(0, -1)), []);
+  assert.deepEqual(segmenter.append(first.slice(-1) + '结束。'), [first]);
+  assert.deepEqual(segmenter.finish(first + '结束。'), ['结束。']);
+});
+
+test('literal brackets and links survive all UTF-16 split positions without replaying the prefix', () => {
+  const text = '请看[备注][完整😀说明](https://example.com/docs)。未完';
+  for (let index = 0; index <= text.length; index += 1) {
+    const segmenter = new StreamingSpeechSegmenter();
+    const segments = [...segmenter.append(text.slice(0, index)), ...segmenter.append(text.slice(index))];
+    assert.deepEqual(segments, ['请看[备注]完整😀说明。']);
+    assert.deepEqual(segmenter.finish(text + '待续。'), ['未完待续。']);
+  }
+});
+
+test('a long URL streamed one character at a time stays silent through its closing delimiter', () => {
+  const segmenter = new StreamingSpeechSegmenter();
+  const link = '[这句话已经说完了。](https://example.com/' + 'a/?'.repeat(4096);
+  for (const character of link) assert.equal(segmenter.append(character).length, 0);
+  assert.deepEqual(segmenter.append(')'), ['这句话已经说完了。']);
+  assert.deepEqual(segmenter.finish(link + ')'), []);
+});
+
+test('long completed replies and single-batch streams preserve every segment and the final tail', () => {
+  const sentence = '这是第😀段文字。';
+  const count = 4096;
+  const text = sentence.repeat(count) + '尾声';
+  const expected = Array<string>(count).fill(sentence);
+  const streaming = new StreamingSpeechSegmenter();
+  assert.deepEqual(streaming.append(text), expected);
+  assert.deepEqual(streaming.finish(text), ['尾声']);
+  assert.deepEqual(new StreamingSpeechSegmenter().finish(text), [...expected, '尾声']);
+});

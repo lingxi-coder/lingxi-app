@@ -1746,6 +1746,7 @@ test('helper restart refreshes capabilities and rejects a request carrying the o
   });
   try {
     await primeEngineCapabilities(manager, firstHelper);
+    firstHelper.stdout.write('{"type":"event","event":');
     firstHelper.kill();
 
     const nextCapabilities = { ...AUDIO_CAPABILITIES, service_epoch: 10 };
@@ -2998,4 +2999,93 @@ test('helper events preserve audio destination only while the account still matc
     await manager.dispose();
     helper.stdin.end(); helper.stdout.end(); helper.stderr.end();
   }
+});
+
+test('settings probes cancel only superseded drafts of the same window and stop on disposal', async () => {
+  const configuration = audioConfigurationDefaults();
+  const preview = { type: 'get_snapshot', configuration, settingsProbeId: 'initial' };
+  assert.throws(() => validateNativeAudioCommand({ type: 'get_snapshot', settingsProbeId: 'a' }), /preview context/);
+  assert.throws(() => validateNativeAudioCommand({ ...preview, settingsProbeId: 12 }), /probe id/);
+  const flights: { signal: AbortSignal; revision: number; ready: () => void }[] = [];
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfigurationRevision: () => 17,
+    providerAudio: { capabilities: async (_: unknown, _session: unknown, signal: AbortSignal, revision: number) => {
+      await new Promise<void>((ready, reject) => {
+        flights.push({ signal, revision, ready });
+        signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
+      });
+      return { realtimeReadiness: { supported: true, ready: true } };
+    } } as any,
+  });
+  try {
+    const first = manager.request(preview, 1);
+    const other = manager.request(preview, 2);
+    const bot = manager.request({ type: 'get_snapshot', configuration }, 1);
+    const current = manager.request({ ...preview, settingsProbeId: 'newer', configuration: { ...configuration, rate: 1.1 } }, 1);
+    assert.deepEqual(flights.map(x => x.signal.aborted), [true, false, false, false]);
+    assert.ok(flights.every(x => x.revision === 17));
+    await manager.request({ type: 'cancel_settings_probe', settingsProbeId: 'initial' }, 1);
+    assert.equal(flights[3].signal.aborted, false, 'late cancellation must not affect a replacement');
+    await manager.request({ type: 'cancel_settings_probe', settingsProbeId: 'initial' }, 2);
+    assert.equal(flights[1].signal.aborted, true);
+    const detached = manager.request(preview, 3);
+    manager.cancelSettingsProbe(3);
+    assert.equal(flights[4].signal.aborted, true);
+    await detached;
+    await first;
+    flights[3].ready();
+    assert.equal((await current).snapshot.realtimeReadiness?.ready, true);
+    assert.equal(manager.getSnapshot().realtimeReadiness?.ready, undefined);
+    await manager.dispose();
+    await Promise.all([other, bot]);
+    assert.deepEqual(flights.map(x => x.signal.aborted), [true, true, true, false, true]);
+  } finally { await manager.dispose(); }
+});
+
+test('a late capability response cannot roll back a newer account refresh with the same voice revision', async () => {
+  const first = hostedDeferred<void>();
+  let count = 0;
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfigurationRevision: () => 3,
+    providerAudio: { capabilities: async () => {
+      const stale = count++ === 0;
+      if (stale) await first.promise;
+      return { realtimeReadiness: { supported: true, ready: !stale } };
+    } } as any,
+  });
+  try {
+    const old = manager.request({ type: 'get_snapshot' });
+    const current = await manager.request({ type: 'get_snapshot' });
+    assert.equal(current.snapshot.realtimeReadiness?.ready, true);
+    first.resolve();
+    assert.equal((await old).snapshot.realtimeReadiness?.ready, true);
+    assert.equal(manager.getSnapshot().realtimeReadiness?.ready, true);
+  } finally { first.resolve(); await manager.dispose(); }
+});
+
+test('invalid saved configuration clears prior readiness and fences pending probes', async () => {
+  const gate = hostedDeferred<void>();
+  let calls = 0, invalid = false;
+  const manager = new NativeAudioManager({
+    isPackaged: true, resourcesPath: '/missing', userDataPath: '/tmp', diagnostics: new DiagnosticBuffer(),
+    getAudioConfiguration: () => {
+      if (invalid) throw new Error('invalid saved settings');
+      return audioConfigurationDefaults();
+    },
+    providerAudio: { capabilities: async () => {
+      if (++calls === 2) await gate.promise;
+      return { realtimeReadiness: { supported: true, ready: true } };
+    } } as any,
+  });
+  try {
+    const refresh = () => manager.request({ type: 'get_snapshot' });
+    assert.equal((await refresh()).snapshot.realtimeReadiness?.ready, true);
+    const stale = refresh();
+    invalid = true;
+    assert.equal((await refresh()).snapshot.realtimeReadiness?.ready, undefined);
+    gate.resolve();
+    assert.equal((await stale).snapshot.realtimeReadiness?.ready, undefined);
+  } finally { gate.resolve(); await manager.dispose(); }
 });

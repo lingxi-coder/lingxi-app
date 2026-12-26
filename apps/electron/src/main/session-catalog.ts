@@ -20,6 +20,7 @@ import { buildBridgeArguments, buildBridgeEnvironment } from './host-utils.js';
 import { resolveServerBin } from './bridgeDiscovery.js';
 import type { BridgeManagerOptions, WorkspaceLaunchSettings } from './bridgeTypes.js';
 import { isSessionId } from './sessionIdentity.js';
+import { observeMetadataDrain } from './sessionMetadataDrain.js';
 import { sessionCatalogScope, type SessionCatalogScope, type SessionOpenSelection } from '../shared/sessionWorkspace.js';
 
 const MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
@@ -489,6 +490,9 @@ export class ProjectSessionCatalog {
   private catalogQueued = 0;
   private disposed = false;
   private readonly durableWrites = new Set<Promise<void>>();
+  private metadataAdmissionClosed = false;
+  private metadataWrites = 0;
+  private readonly metadataDrainWaiters = new Set<() => void>();
   private shutdown?: Promise<void>;
 
   constructor(private readonly options: ProjectSessionCatalogOptions = {}) {}
@@ -582,7 +586,7 @@ export class ProjectSessionCatalog {
   private async metadataRequest(projectPath: string, input: Record<string, unknown>): Promise<Record<string, unknown>> {
     const args = ['--session-metadata-json', ...(this.options.configHome ? ['--session-config-home', this.options.configHome] : [])];
     const output = await this.runOutput(realpathSync.native(projectPath), args, `${JSON.stringify(input)}\n`,
-      input.action === 'rename' || input.action === 'touch' ? 'durable-write' : 'default');
+      input.action === 'rename' || input.action === 'touch' ? 'metadata-write' : 'default');
     const result: unknown = JSON.parse(boundedOutput(output));
     if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Invalid session metadata response.');
     return result as Record<string, unknown>;
@@ -972,6 +976,20 @@ export class ProjectSessionCatalog {
     for (const callback of this.invalidated) callback();
   }
 
+  get hasActiveMetadata(): boolean { return this.metadataWrites > 0; }
+
+  waitForMetadataIdle(): Promise<boolean> {
+    return this.hasActiveMetadata ? observeMetadataDrain(this.metadataDrainWaiters) : Promise.resolve(true);
+  }
+
+  closeMetadataAdmission(): void { this.metadataAdmissionClosed = true; }
+
+  private finishMetadataWrite(): void {
+    if (--this.metadataWrites > 0) return;
+    for (const resolve of this.metadataDrainWaiters) resolve();
+    this.metadataDrainWaiters.clear();
+  }
+
   dispose(): Promise<void> {
     if (this.shutdown) return this.shutdown;
     this.disposed = true;
@@ -1131,7 +1149,7 @@ export class ProjectSessionCatalog {
     canonical: string,
     args: string[],
     input?: string,
-    kind: 'default' | 'durable-write' | 'provider-list' | 'selection' = 'default',
+    kind: 'default' | 'durable-write' | 'metadata-write' | 'provider-list' | 'selection' = 'default',
     timeoutMs = this.options.timeoutMs ?? 15_000,
     admission = catalogChildren,
     marketplaceSeedSignal?: AbortSignal,
@@ -1144,7 +1162,8 @@ export class ProjectSessionCatalog {
       resourcesPath: this.options.resourcesPath,
     } as Omit<BridgeManagerOptions, 'launchConfig'>);
     const env = this.childEnvironment();
-    const killOnTimeout = kind !== 'durable-write';
+    const killOnTimeout = kind !== 'durable-write' && kind !== 'metadata-write';
+    let metadataChildStarted = false;
     const launch = () => admission.start((release) => new Promise<string>((resolve, reject) => {
       if (this.disposed) { release(); reject(new Error('session catalog is disposed')); return; }
       if (marketplaceSeedSignal?.aborted) { release(); reject(marketplaceSeedSignal.reason); return; }
@@ -1162,6 +1181,10 @@ export class ProjectSessionCatalog {
         const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
         this.durableWrites.add(closed);
         void closed.then(() => this.durableWrites.delete(closed));
+        if (kind === 'metadata-write') {
+          metadataChildStarted = true;
+          void closed.then(() => this.finishMetadataWrite());
+        }
       }
       const termination = new CatalogChildTermination(child, release, admission);
       const cancelMarketplaceSeed = () => child.stdin?.end();
@@ -1249,6 +1272,15 @@ export class ProjectSessionCatalog {
         }
       });
     }), this.options.timeoutMs, kind === 'selection' ? 'selection' : 'default');
+    if (kind === 'metadata-write') {
+      if (this.metadataAdmissionClosed) return Promise.reject(new Error('Session metadata is closing.'));
+      // Include queue admission. Once spawned, only close can release this
+      // writer, even if the request has already timed out and detached.
+      this.metadataWrites++;
+      return launch().finally(() => {
+        if (!metadataChildStarted) this.finishMetadataWrite();
+      });
+    }
     return kind === 'provider-list' ? this.readProviderList(JSON.stringify([bin, canonical, env, input]), launch) : launch();
   }
 }

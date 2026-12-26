@@ -5,6 +5,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionRuntime } from './bridge.js';
+import type { ProjectSessionCatalog } from './session-catalog.js';
 import { urlOrigin } from './bridgeEvents.js';
 import {
   CH_ANSWER_ASK_USER_QUESTION,
@@ -120,6 +121,7 @@ interface OpeningSessionPreview {
  * cannot accidentally restart another session.
  */
 export class SessionRuntimeManager {
+  private readonly metadataShutdown = new AbortController();
   private readonly runtimes = new Map<string, SessionRuntime>();
   private readonly openingSessions = new Map<string, {
     projectPath: string; transcriptPath?: string; mode?: RuntimeSessionMode;
@@ -191,7 +193,8 @@ export class SessionRuntimeManager {
     for (const runtime of this.runtimes.values()) runtime.refreshProviderCatalog(trigger);
   }
 
-  constructor(private readonly opts: SessionRuntimeManagerOptions) {
+  constructor(private readonly opts: SessionRuntimeManagerOptions,
+    private readonly catalog?: Pick<ProjectSessionCatalog, 'hasActiveMetadata' | 'waitForMetadataIdle' | 'closeMetadataAdmission'>) {
     const requestedLimit = opts.maxCachedRuntimes ?? DEFAULT_MAX_CACHED_RUNTIMES;
     if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > MAX_CONFIGURED_CACHED_RUNTIMES) {
       throw new Error(`maxCachedRuntimes must be between 1 and ${MAX_CONFIGURED_CACHED_RUNTIMES}`);
@@ -473,6 +476,7 @@ export class SessionRuntimeManager {
 
   /** Create, validate, and optionally start one session-owned runtime. */
   async ensure(ref: SessionRef, start = true, resumeModel?: string, remountControls?: string, sessionMode?: RuntimeSessionMode, durableDraftTitle?: string, freshOwnedSession = false): Promise<SessionRuntime> {
+    if (this.metadataShutdown.signal.aborted) throw new Error('Session runtime manager is closing.');
     assertSessionRef(ref);
     this.assertProjectNotClosing(ref.projectPath);
     const eviction = this.evictingSessions.get(ref.sessionId);
@@ -494,7 +498,7 @@ export class SessionRuntimeManager {
     const runtimeOptions = this.runtimeOptions(ref);
     const draft = this.findDraft(ref);
     const draftMode = draft?.sessionId === ref.sessionId ? draft.mode : sessionMode;
-    const runtime = new SessionRuntime({ ...runtimeOptions, remountControls }, draftMode, durableDraftTitle, freshOwnedSession);
+    const runtime = new SessionRuntime({ ...runtimeOptions, remountControls }, draftMode, durableDraftTitle, freshOwnedSession, this.metadataShutdown.signal);
     this.runtimes.set(ref.sessionId, runtime);
     this.touch(ref.sessionId);
     for (const listener of [...this.runtimeCreatedListeners]) this.announceRuntime(listener, runtime);
@@ -509,6 +513,8 @@ export class SessionRuntimeManager {
       if (start) await runtime.start();
       return runtime;
     } catch (error) {
+      // A late failure cannot unroute a replacement or an admitted writer.
+      if (this.runtimes.get(ref.sessionId) !== runtime || runtime.hasActiveMetadata) throw error;
       this.runtimes.delete(ref.sessionId);
       this.sourceCaptureWanted.delete(ref.sessionId);
       this.visualizations.forgetSession(ref.sessionId);
@@ -680,7 +686,7 @@ export class SessionRuntimeManager {
         else this.sessionTranscriptPaths.delete(ref.sessionId);
         existing?.rememberTranscriptSelection(previousTranscriptPath);
       }
-      if (!existing && runtime) {
+      if (!existing && runtime && !runtime.hasActiveMetadata) {
         if (this.runtimes.get(ref.sessionId) === runtime) {
           this.runtimes.delete(ref.sessionId);
           this.sourceCaptureWanted.delete(ref.sessionId);
@@ -822,7 +828,7 @@ export class SessionRuntimeManager {
     } catch (error) {
       this.clearDraftSession(ref);
       const failedRuntime = this.runtimes.get(ref.sessionId);
-      if (failedRuntime) {
+      if (failedRuntime && !failedRuntime.hasActiveMetadata) {
         this.runtimes.delete(ref.sessionId);
         this.sourceCaptureWanted.delete(ref.sessionId);
         this.visualizations.forgetSession(ref.sessionId);
@@ -950,7 +956,31 @@ export class SessionRuntimeManager {
     if (failure?.status === 'rejected') throw new Error('Some running chats could not confirm diagnostics were disabled.');
   }
 
+  get hasActiveMetadata(): boolean {
+    return this.catalog?.hasActiveMetadata || [...this.runtimes.values(), ...this.retiring].some(runtime => runtime.hasActiveMetadata);
+  }
+
+  async waitForMetadataIdle(): Promise<boolean> {
+    const writers = [...this.runtimes.values(), ...this.retiring].filter(runtime => runtime.hasActiveMetadata);
+    await Promise.all([this.catalog?.waitForMetadataIdle(), ...writers.map(runtime => runtime.waitForMetadataIdle())]);
+    // A window may have admitted another operation while we waited.
+    return !this.hasActiveMetadata;
+  }
+
+  /** Fence both live and unopened sessions before shutdown callbacks run. */
+  closeMetadataAdmission(): void {
+    this.catalog?.closeMetadataAdmission();
+    this.metadataShutdown.abort();
+  }
+
   async dispose(): Promise<void> {
+    // Even callers outside Electron's quit handler must keep the manager and
+    // its routing table intact when a living writer cannot be confirmed.
+    if (this.hasActiveMetadata) {
+      await this.waitForMetadataIdle();
+      if (this.hasActiveMetadata) throw new Error('Session metadata is still being saved. Try quitting again later.');
+    }
+    this.closeMetadataAdmission();
     const runtimes = [...this.runtimes.values()];
     this.runtimes.clear();
     this.sourceCaptureWanted.clear();

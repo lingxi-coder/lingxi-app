@@ -986,6 +986,7 @@ export class HostController {
       this.terminalDeliveries.delete(webContents);
     };
     const detachAudio = () => {
+      this.nativeAudio?.cancelSettingsProbe(webContents.id);
       this.botSpeechGrants.close(webContents.id);
       this.liveVoice.close('desktop-' + webContents.id);
       this.decision?.cancelOwner(webContents.id);
@@ -2158,7 +2159,7 @@ export class HostController {
     this.ipc.handle(CH_NATIVE_AUDIO_REQUEST, async (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
-      return this.nativeAudio.request(command);
+      return this.nativeAudio.request(command, event.sender.id);
     });
     this.ipc.handle('lingxi:audio:bot-live', async (event: IpcMainInvokeEvent, session: string, command: unknown) => {
       this.assertSender(event);

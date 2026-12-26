@@ -1395,6 +1395,83 @@ for (const outcome of ['same-process reconnect', 'process exit'] as const) {
   });
 }
 
+for (const state of ['pending response', 'stalled reconnect', 'repeated reconnect failure']) {
+  test(`metadata quit deadline preserves the live owner during a ${state}`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const manager = new SessionRuntimeManager({
+      launchConfig: ref => ({ workspace: ref.projectPath, sessionId: ref.sessionId, trusted: true }),
+    });
+    const ref = { projectPath: '/project', sessionId, mode: 'code' as const };
+    const runtime = await manager.ensure(ref, false);
+    const internal = runtime as any;
+    const write = deferred<void>(), reconnect = deferred<void>();
+    let writes = 0, stops = 0, attempts = 0, alive = true;
+    Object.assign(internal, {
+      ...(state === 'repeated reconnect failure' ? { adoptedPid: process.pid }
+        : { child: { pid: process.pid, exitCode: null, signalCode: null } }),
+      activeWorkspace: ref.projectPath, activeWorkspaceTrusted: true, desiredRunning: true,
+      processIsAlive: () => alive,
+      client: { captureSessionMetadataOwner: async () => ({
+        apply: () => { writes++; return write.promise; }, release: async () => {},
+      }) },
+      stopBridge: async () => { stops++; },
+      start: async () => {
+        attempts++;
+        if (state === 'repeated reconnect failure') throw new Error('endpoint unavailable');
+        await reconnect.promise;
+        internal.client = {}; internal.generation++; internal.liveConnectionRecovered = true;
+        internal.setState({ status: 'connected' });
+      },
+    });
+    internal.setState({ status: 'connected' });
+    const owner = await runtime.captureSessionMetadataOwner('/saved/selected.jsonl', 'code');
+    const mutation = owner.apply('rename', 'title');
+    const result = state === 'pending response' ? mutation : assert.rejects(mutation, /metadata result is unknown/);
+    if (state !== 'pending response') {
+      internal.setState({ status: 'disconnected' });
+      write.reject(new SessionMetadataUnconfirmedError());
+      await nextTurn();
+    }
+    assert.equal(manager.hasActiveMetadata, true);
+    const quit = assert.rejects(manager.dispose(), /metadata is still being saved/);
+    for (let elapsed = 0; elapsed < 5_000; elapsed += 250) {
+      t.mock.timers.tick(250);
+      await nextTurn();
+    }
+    await quit;
+    assert.equal(manager.require(ref), runtime);
+    assert.equal(await manager.ensure(ref, false), runtime, 'a retry cannot create a competing owner');
+    assert.equal(internal.metadataDrainWaiters.size, 0);
+    const direct = assert.rejects(runtime.dispose(), /writer is still active/);
+    await assert.rejects(owner.apply('touch'), /runtime is changing|owner changed/);
+    t.mock.timers.tick(5_000);
+    await direct;
+    assert.equal(internal.metadataDrainWaiters.size, 0);
+    assert.equal(internal.disposing, false);
+    assert.equal(internal.desiredRunning, true);
+    assert.equal(runtime.hasActiveMetadata, true);
+    assert.equal(stops, 0);
+    await assert.rejects(manager.closeSession(ref), /active work/);
+    const retry = manager.waitForMetadataIdle();
+    if (state === 'pending response') write.resolve(undefined);
+    else if (state === 'repeated reconnect failure') {
+      assert.ok(attempts > 3 && attempts < 10, 'the owner survives ordinary retry exhaustion and backs off');
+      alive = false;
+      t.mock.timers.tick(2_000);
+    }
+    else reconnect.resolve(undefined);
+    await result;
+    assert.equal(await retry, true);
+    assert.equal(manager.hasActiveMetadata, false);
+    if (state !== 'repeated reconnect failure') assert.equal(attempts, state === 'pending response' ? 0 : 1);
+    manager.closeMetadataAdmission();
+    await assert.rejects(owner.apply('touch'), /runtime is changing|owner changed/);
+    await manager.dispose();
+    assert.equal(writes, 1, 'a timed-out quit must never replay a mutation');
+    assert.equal(stops, 1);
+  });
+}
+
 test('application shutdown waits for an unconfirmed metadata writer to drain', async () => {
   const runtime = new SessionRuntime({ sessionId, projectPath: '/project',
     launchConfig: () => ({ workspace: '/project', trusted: true, sessionId }) }, 'code');

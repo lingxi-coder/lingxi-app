@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { BridgeClient, validateClientEvent } from '@lingxi/bridge-client';
+import { MAX_BRIDGE_FRAME_BYTES } from '@lingxi/bridge-client/protocol';
 import { NativeAudioManager } from '../src/main/audio/nativeAudioManager';
 import { SessionRuntime } from '../src/main/bridge';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
@@ -30,12 +31,15 @@ class Helper extends EventEmitter {
     return true;
   }) as typeof this.stdin.write; }
   kill() { this.killCount += 1; this.emit('exit', 0, null); return true; }
-  respond(request: any, result: any, extra: Record<string, unknown> = {}) {
+  respond(request: any, result: any, extra: Record<string, unknown> = {}, chunkBytes?: number) {
     if (result.type === 'recording_started') this.captures.set(result.handle, { identity: request.request.identity, owner: request.request.owner, context: request.closeContext });
     const origin = request.request?.operation?.type === 'stop_recording' ? this.captures.get(request.request.operation.handle) : undefined;
     const closeReceipt = origin && result.type === 'status' && result.status.recording === false
       ? { disposition: 'closed', ...origin, handle: request.request.operation.handle } : undefined;
-    this.stdout.write(`${JSON.stringify({ id: request.id, type: 'response', result: { type: 'engine_result', snapshot: snapshot(), result, ...(closeReceipt ? { closeReceipt } : {}), ...extra } })}\n`);
+    const line = `${JSON.stringify({ id: request.id, type: 'response', result: { type: 'engine_result', snapshot: snapshot(), result, ...(closeReceipt ? { closeReceipt } : {}), ...extra } })}\n`;
+    if (!chunkBytes) { this.stdout.write(line); return; }
+    const bytes = Buffer.from(line);
+    for (let i = 0; i < bytes.length; i += chunkBytes) this.stdout.write(bytes.subarray(i, i + chunkBytes));
   }
 }
 const capabilities = { service_epoch: 9, support_revision: 1, supported_operations: ['record', 'listen', 'synthesize', 'speak'], readiness: [], max_payload_bytes: 8_000_000 };
@@ -80,6 +84,50 @@ function answerClose(helper: Helper, command: any, overrides: Record<string, unk
   const closeReceipt = { disposition: 'closed', context: command.command.closeContext, identity: command.command.identity,
     owner: command.command.owner, ...overrides };
   helper.stdout.write(`${JSON.stringify({ id: command.id, type: 'response', result: { type: 'close_receipt', snapshot: snapshot(), closeReceipt } })}\n`);
+}
+
+test('helper stdout accepts a full-size JSON frame and another response in one read', async () => {
+  const f = await fixture();
+  try {
+    const first = f.manager.request({ type: 'get_snapshot' });
+    const second = f.manager.request({ type: 'get_snapshot' });
+    const line = (id: string) => JSON.stringify({ id, type: 'response', result: { type: 'snapshot', snapshot: snapshot() } });
+    const a = line((await envelope(f.helper, 1)).id);
+    const b = line((await envelope(f.helper, 2)).id);
+    const bytes = Buffer.alloc(MAX_BRIDGE_FRAME_BYTES + Buffer.byteLength(b) + 2, 0x20);
+    bytes.write(a);
+    bytes.write('\n' + b + '\n', MAX_BRIDGE_FRAME_BYTES);
+    f.helper.stdout.write(bytes);
+    assert.equal((await first).type, 'snapshot');
+    assert.equal((await second).type, 'snapshot');
+    assert.equal(f.helper.killCount, 0);
+  } finally { await f.close(); }
+});
+
+for (const terminated of [true, false]) {
+  test(`helper stdout rejects a one-byte overflow ${terminated ? 'with' : 'without'} a newline`, async () => {
+    const f = await fixture();
+    try {
+      const pending = f.manager.request({ type: 'get_snapshot' });
+      const { id } = await envelope(f.helper, 1);
+      // Including a three-byte character keeps the UTF-16 length below the limit.
+      const bytes = Buffer.alloc(MAX_BRIDGE_FRAME_BYTES + 1 + Number(terminated), 0x20);
+      bytes.write(JSON.stringify({ id, type: 'error', error: { message: '音' } }));
+      if (terminated) {
+        bytes[bytes.length - 1] = 0x0a;
+        f.helper.stdout.write(bytes);
+      } else {
+        f.helper.stdout.write(bytes.subarray(0, MAX_BRIDGE_FRAME_BYTES));
+        assert.equal(f.helper.killCount, 0);
+        f.helper.stdout.write(bytes.subarray(MAX_BRIDGE_FRAME_BYTES));
+      }
+      const response = await pending;
+      assert.equal(response.type, 'error');
+      assert.match(response.error.message, /stdout frame exceeded/);
+      assert.equal(f.helper.killCount, 1);
+      assert.equal(f.manager.getSnapshot().helper.state, 'failed');
+    } finally { await f.close(); }
+  });
 }
 
 test('authorized segment goes only to the local helper without acquiring a microphone or returning after cancellation', async () => {
@@ -413,6 +461,53 @@ test('provider UI listening releases its owner on normal child and provider comp
   } finally { await ui.close(); await f.close(); }
 });
 
+function dictationWav(seconds: number) {
+  const size = seconds * 16_000 * 2;
+  const bytes = Buffer.alloc(44 + size);
+  bytes.write('RIFF'); bytes.writeUInt32LE(size + 36, 4); bytes.write('WAVEfmt ', 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(16_000, 24); bytes.writeUInt32LE(32_000, 28);
+  bytes.writeUInt16LE(2, 32); bytes.writeUInt16LE(16, 34);
+  bytes.write('data', 36); bytes.writeUInt32LE(size, 40);
+  return bytes.toString('base64');
+}
+
+for (const [seconds, chunkBytes] of [[25, undefined], [30, 64 * 1024]] as const) {
+  test(`provider UI sends a ${seconds}s WAV once and acknowledges the exact recording close`, async () => {
+    const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
+    const audio = dictationWav(seconds);
+    const uploads: string[] = [];
+    const f = await fixture({ getAudioConfiguration: () => configuration, providerAudio: {
+      probeOperation: readyRecognition,
+      execute: async (_kind: string, _config: unknown, media: { audioBase64: string }) => {
+        uploads.push(media.audioBase64);
+        return { type: 'transcript', text: 'heard' };
+      },
+    } });
+    const ui = await uiOwnerFixture(f.manager);
+    try {
+      ui.lease(true);
+      const listening = ui.listen(), start = await envelope(f.helper, 1);
+      const handle = 'provider-recording';
+      f.helper.respond(start, started(handle)); await tick();
+      await f.manager.finishUiAudioListen('7');
+      const stop = await envelope(f.helper, 2);
+      const origin = f.helper.captures.get(handle); assert.ok(origin);
+      f.helper.respond(stop, { type: 'recording', audio_base64: audio, mime_type: 'audio/wav' },
+        { closeReceipt: { disposition: 'closed', ...origin, handle } }, chunkBytes);
+      assert.equal((await listening).result.type, 'transcript');
+      assert.equal(uploads.length, 1);
+      assert.ok(uploads[0] === audio, 'the original WAV reached the provider intact');
+      const ack = await ackEnvelope(f.helper, 0);
+      assert.deepEqual(ack.command.identity, origin.identity);
+      assert.deepEqual(ack.command.closeContext, origin.context);
+      assert.equal(f.helper.killCount, 0);
+      ui.lease(false);
+      assert.equal(ui.runtime.hasActiveAudio, false);
+    } finally { await ui.close(); await f.close(); }
+  });
+}
+
 test('provider UI stop during capture releases the owner after the child close is confirmed', async () => {
   const configuration = audioConfigurationDefaults(); configuration.recognition.source = 'provider';
   let providerCalls = 0;
@@ -608,8 +703,11 @@ test('a timed-out controller remains fenced after a late real-manager stop resul
     await controller.start(audioConfigurationDefaults());
     receive!(JSON.stringify({ type: 'session_ready', operationId: starts[0].operationId, inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 24_000 } }));
     const start = await envelope(f.helper, 1); f.helper.respond(start, started('h1')); await tick();
-    const committing = controller.commit(); const stop = await envelope(f.helper, 2);
-    await assert.rejects(committing, /remains unconfirmed/);
+    // Attach the rejection observer before yielding to the helper. On a busy
+    // machine the intentional 15 ms timeout may fire before the next tick.
+    const committing = assert.rejects(controller.commit(), /remains unconfirmed/);
+    const stop = await envelope(f.helper, 2);
+    await committing;
     f.helper.respond(stop, stopped); await tick();
     await controller.start(audioConfigurationDefaults());
     assert.deepEqual(inputs, []); assert.equal(f.helper.writes.length, 3);
@@ -1415,4 +1513,25 @@ test('provider dictation automatically finishes before the model duration limit'
       { closeReceipt: { disposition: 'closed', ...f.helper.captures.get('bounded-recording'), handle: 'bounded-recording' } });
     assert.equal((await work).result.type, 'transcript');
   } finally { t.mock.timers.reset(); await f.close(); }
+});
+
+test('cloud audio diagnostics record only fixed phases and exact provider status codes', async () => {
+  const configuration = audioConfigurationDefaults();
+  configuration.speech.source = 'provider';
+  for (const message of ['audio provider returned HTTP 429', 'audio provider returned HTTP 429 private-canary']) {
+    const diagnostics = new DiagnosticBuffer();
+    const f = await fixture({ diagnostics, getAudioConfiguration: () => configuration,
+      providerAudio: { execute: async () => ({ type: 'failed', error: { kind: 'unavailable', message } }) } });
+    try {
+      const { result } = await f.manager.executeUiAudioOperation({ type: 'speak', text: 'private-canary' }, '7');
+      assert.equal(result.type, 'failed');
+      const rows = diagnostics.snapshot().filter(row => row.message.includes('hosted_audio'));
+      assert.equal(rows.length, 1);
+      const row = JSON.parse(rows[0].message);
+      assert.equal(row.stage, 'synthesize');
+      assert.equal(row.httpStatus, message.endsWith('429') ? 429 : undefined);
+      assert.ok(row.durationMs >= 0);
+      assert.doesNotMatch(JSON.stringify(rows), /private-canary/);
+    } finally { await f.close(); }
+  }
 });

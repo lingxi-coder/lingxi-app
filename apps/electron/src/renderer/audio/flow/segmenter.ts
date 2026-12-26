@@ -1,17 +1,16 @@
 const STRONG_BOUNDARIES = new Set(['。', '！', '？', '!', '?', '；', ';', '\n']);
 const SOFT_BOUNDARIES = new Set(['，', ',', '：', ':', '、']);
-const FALLBACK_BOUNDARIES = new Set([...STRONG_BOUNDARIES, ...SOFT_BOUNDARIES, ' ', '\t']);
 
 export class StreamingSpeechSegmenter {
   private readonly minimumSegmentLength: number;
   private readonly softBoundaryThreshold: number;
   private readonly hardBoundaryThreshold: number;
 
-  private receivedText = '';
   private pendingText = '';
   private emittedText = '';
   private markdownCarry = '';
-  private linkCarry = '';
+  private linkState: 'text' | 'label' | 'afterLabel' | 'url' = 'text';
+  private linkLabel = '';
   private insideFencedCode = false;
   private inlineCodeDelimiterLength: number | null = null;
   private finished = false;
@@ -28,8 +27,9 @@ export class StreamingSpeechSegmenter {
 
   append(delta: string): string[] {
     if (this.finished || !delta) return [];
-    this.receivedText += delta;
-    this.pendingText += this.consumeMarkdown(delta, false);
+    const text = this.consumeMarkdown(delta);
+    if (!text) return [];
+    this.pendingText += text;
     return this.drainSegments();
   }
 
@@ -44,19 +44,21 @@ export class StreamingSpeechSegmenter {
       ? spokenFinal.slice(spokenPrefix.length)
       : spokenFinal;
     this.markdownCarry = '';
+    this.linkLabel = '';
+    this.emittedText = '';
     this.insideFencedCode = false;
 
     const segments = this.drainSegments();
     const tail = this.pendingText.trim();
     this.pendingText = '';
-    if (tail) {
-      segments.push(tail);
-      this.emittedText += tail;
-    }
+    if (tail) segments.push(tail);
     return segments;
   }
 
-  private consumeMarkdown(delta: string, isFinal: boolean): string {
+  private consumeMarkdown(delta: string): string {
+    if (!this.markdownCarry && !delta.includes('`')) {
+      return this.insideFencedCode || this.inlineCodeDelimiterLength !== null ? '' : this.consumeLinks(delta);
+    }
     const characters = [...this.markdownCarry, ...delta];
     this.markdownCarry = '';
     let output = '';
@@ -67,7 +69,7 @@ export class StreamingSpeechSegmenter {
         let runEnd = index;
         while (runEnd < characters.length && characters[runEnd] === '`') runEnd += 1;
         const count = runEnd - index;
-        if (!isFinal && runEnd === characters.length && count < 3) {
+        if (runEnd === characters.length && count < 3) {
           this.markdownCarry = '`'.repeat(count);
           break;
         }
@@ -85,86 +87,118 @@ export class StreamingSpeechSegmenter {
       if (!this.insideFencedCode && this.inlineCodeDelimiterLength === null) output += character;
     }
 
-    if (isFinal && this.markdownCarry && !this.insideFencedCode) this.markdownCarry = '';
     return this.consumeLinks(output);
   }
 
   private consumeLinks(text: string): string {
-    let remaining = this.linkCarry + text;
-    this.linkCarry = '';
+    if (this.linkState === 'text' && !text.includes('[')) return text;
+    // A label is provisional until the next character after ']'. Discard URL
+    // characters as they arrive so a split link never rescans its entire URL.
     let output = '';
-    while (remaining) {
-      const start = remaining.indexOf('[');
-      if (start < 0) return output + remaining;
-      output += remaining.slice(0, start);
-      remaining = remaining.slice(start);
-      const labelEnd = remaining.indexOf(']');
-      if (labelEnd < 0 || labelEnd + 1 === remaining.length) break;
-      if (remaining[labelEnd + 1] !== '(') {
-        output += remaining.slice(0, labelEnd + 1);
-        remaining = remaining.slice(labelEnd + 1);
+    for (const character of text) {
+      if (this.linkState === 'url') {
+        if (character === ')') {
+          output += this.linkLabel;
+          this.linkLabel = '';
+          this.linkState = 'text';
+        }
         continue;
       }
-      const urlEnd = remaining.indexOf(')', labelEnd + 2);
-      if (urlEnd < 0) break;
-      output += remaining.slice(1, labelEnd);
-      remaining = remaining.slice(urlEnd + 1);
+      if (this.linkState === 'label') {
+        if (character === ']') this.linkState = 'afterLabel';
+        else this.linkLabel += character;
+        continue;
+      }
+      if (this.linkState === 'afterLabel') {
+        if (character === '(') {
+          this.linkState = 'url';
+          continue;
+        }
+        output += '[' + this.linkLabel + ']';
+        this.linkLabel = '';
+        this.linkState = 'text';
+      }
+      if (character === '[') this.linkState = 'label';
+      else output += character;
     }
-    this.linkCarry = remaining;
     return output;
   }
 
   private drainSegments(): string[] {
     const segments: string[] = [];
-    for (;;) {
-      const length = this.nextBoundaryLength();
-      if (length === null) return segments;
-      const characters = [...this.pendingText];
-      const rawSegment = characters.slice(0, length).join('');
-      this.pendingText = characters.slice(length).join('');
-      this.emittedText += rawSegment;
+    // Expand the batch into code points once. Rebuilding the entire unspoken
+    // suffix after each sentence makes a long completed reply quadratic.
+    const characters = [...this.pendingText];
+    let start = 0;
+    while (start < characters.length) {
+      const end = this.nextBoundaryEnd(characters, start);
+      if (end === null || end <= start) break;
+      // A delta may stop halfway through the last code point at a hard cut.
+      if (!this.finished && end === characters.length && /[\uD800-\uDBFF]$/.test(characters[end - 1]!)) break;
+      const rawSegment = characters.slice(start, end).join('');
+      if (!this.finished) this.emittedText += rawSegment;
       const segment = sanitizeSpeakableText(rawSegment);
       if (segment) segments.push(segment);
+      start = end;
     }
+    if (start > 0) this.pendingText = characters.slice(start).join('');
+    return segments;
   }
 
-  private nextBoundaryLength(): number | null {
-    const characters = [...this.pendingText];
-    if (characters.length < this.minimumSegmentLength) return null;
-    const scanLimit = Math.min(characters.length, this.hardBoundaryThreshold);
-
-    for (let index = 0; index < scanLimit; index += 1) {
-      if (index + 1 >= this.minimumSegmentLength && STRONG_BOUNDARIES.has(characters[index]!)) {
-        return index + 1;
+  private nextBoundaryEnd(characters: readonly string[], start: number): number | null {
+    const remaining = characters.length - start;
+    if (remaining < this.minimumSegmentLength) return null;
+    const limit = Math.min(characters.length, start + this.hardBoundaryThreshold);
+    let softEnd: number | null = null;
+    let fallbackEnd: number | null = null;
+    for (let index = start; index < limit; index += 1) {
+      if (index - start + 1 < this.minimumSegmentLength) continue;
+      const character = characters[index]!;
+      if (STRONG_BOUNDARIES.has(character)) return index + 1;
+      if (SOFT_BOUNDARIES.has(character)) {
+        softEnd = index + 1;
+        fallbackEnd = index + 1;
+      } else if (character === ' ' || character === '\t') {
+        fallbackEnd = index + 1;
       }
     }
-
-    if (characters.length >= this.softBoundaryThreshold) {
-      let softLength: number | null = null;
-      for (let index = 0; index < scanLimit; index += 1) {
-        if (index + 1 >= this.minimumSegmentLength && SOFT_BOUNDARIES.has(characters[index]!)) softLength = index + 1;
-      }
-      if (softLength !== null) return softLength;
-    }
-
-    if (characters.length < this.hardBoundaryThreshold) return null;
-    let fallbackLength: number | null = null;
-    for (let index = 0; index < scanLimit; index += 1) {
-      if (index + 1 >= this.minimumSegmentLength && FALLBACK_BOUNDARIES.has(characters[index]!)) fallbackLength = index + 1;
-    }
-    return fallbackLength ?? this.hardBoundaryThreshold;
+    if (remaining >= this.softBoundaryThreshold && softEnd !== null) return softEnd;
+    if (remaining < this.hardBoundaryThreshold) return null;
+    return fallbackEnd ?? limit;
   }
 }
 
+function stripLinkUrls(text: string): string {
+  let output = '';
+  let copyFrom = 0;
+  let start = text.indexOf('[');
+  while (start !== -1) {
+    // All opening brackets before the first ']' share that same label end.
+    // Skip them together, even if the link is malformed or incomplete.
+    const labelEnd = text.indexOf(']', start + 1);
+    if (labelEnd === -1) break;
+    if (labelEnd === start + 1 || text[labelEnd + 1] !== '(' || text[labelEnd + 2] === ')') {
+      start = text.indexOf('[', labelEnd + 1);
+      continue;
+    }
+    const urlEnd = text.indexOf(')', labelEnd + 2);
+    if (urlEnd === -1) break;
+    output += text.slice(copyFrom, start) + text.slice(start + 1, labelEnd);
+    copyFrom = urlEnd + 1;
+    start = text.indexOf('[', copyFrom);
+  }
+  return output + text.slice(copyFrom);
+}
+
 export function sanitizeSpeakableText(markdown: string): string {
-  return markdown
+  const withoutCode = markdown
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/(`{1,2})(?!`)[\s\S]*?\1(?!`)/g, ' ')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    .replace(/(`{1,2})(?!`)[\s\S]*?\1(?!`)/g, ' ');
+  return stripLinkUrls(withoutCode)
     .replace(/^[#>*-]+\s*/gm, '')
     .replace(/[*_~]/g, ' ')
-    .replace(/\s+([，。！？；：、,.!?;:])/g, '$1')
-    .replace(/([，。！？；：、,.!?;:])\s+/g, '$1')
     .replace(/\s+/g, ' ')
+    .replace(/ ([，。！？；：、,.!?;:])/g, '$1')
+    .replace(/([，。！？；：、,.!?;:]) /g, '$1')
     .trim();
 }

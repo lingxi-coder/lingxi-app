@@ -2522,7 +2522,8 @@ export function useBridge(): UseBridge {
     try {
       const sessionId = activeSessionIdRef.current;
       const response = await host.audio.request(value);
-      if (sessionId === activeSessionIdRef.current && !(value.type === 'get_snapshot' && value.configuration)) setAudioSnapshot(response.snapshot);
+      if (sessionId === activeSessionIdRef.current && value.type !== 'cancel_settings_probe'
+        && !(value.type === 'get_snapshot' && value.configuration)) setAudioSnapshot(response.snapshot);
       return response;
     } catch (cause) {
       capture(cause);

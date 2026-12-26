@@ -10,7 +10,7 @@ import { CH_DECISION_CHANGED } from '../shared/decision.js';
 import { providerById, providersFromCatalog } from '../shared/providers.js';
 import { DesktopProviderAccounts, providerAccountSessionStore, runtimeAccountCredential, withFileRefreshIntents, withProviderAccountLock } from './provider-accounts.js';
 import { loginCodex } from './codex-auth.js';
-import { promises as fs } from 'node:fs';
+import { promises as fs, writeSync } from 'node:fs';
 import { LocalAppCoreClient } from './local-apps/coreClient.js';
 import { RemoteFileStore } from './remoteControl/fileStore.js';
 import { parseVisualizationActionScopes, startVisualizationActions } from './teams/visualizationActions.js';
@@ -178,7 +178,8 @@ let shutdownDiagnostics: DiagnosticBuffer | undefined;
 let disposeProviderAccounts: (() => Promise<void>) | undefined;
 let dailyUsageStore: DailyUsage | undefined;
 let flushConversationSpaces: (() => Promise<void>) | undefined;
-const marketplaceSeed = new AbortController();
+// Only abort once the windows and pending metadata writers both permit quit.
+const shutdownController = new AbortController();
 let marketplaceSeedStopped: Promise<void> | undefined;
 let localApps: LocalAppHost | null = null;
 let remoteControl: RemoteControlService | null = null;
@@ -444,6 +445,13 @@ async function offlineImWindow(): Promise<void> {
   await window.loadURL(expected);
 }
 
+if (app.isPackaged && process.argv.includes('--lingxi-host-diagnostics')) {
+  // The JS quit event precedes native Chromium teardown. This is diagnostic
+  // evidence only. The verifier still requires the actual process exit.
+  app.once('quit', (_event, code) => {
+    try { writeSync(2, `[desktop] quit pid=${process.pid} code=${code}\n`); } catch { /* parent pipe closed */ }
+  });
+}
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 
@@ -656,7 +664,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     }
   }, 5_000);
   catalogConnectivity.unref();
-  app.once('will-quit', () => clearInterval(catalogConnectivity));
+  shutdownController.signal.addEventListener('abort', () => clearInterval(catalogConnectivity), { once: true });
   powerMonitor.on('resume', () => {
     codexTokens?.check();
     bridge?.refreshProviderCatalog('foreground');
@@ -900,7 +908,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         return {};
       }
     } : undefined,
-  });
+  }, sessionCatalog);
   host = new HostController(
     settings,
     bridge,
@@ -963,11 +971,11 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     powerMonitor.on('unlock-screen', retryRestore);
     powerMonitor.on('resume', retryRestore);
     app.on('browser-window-focus', retryRestore);
-    app.once('will-quit', () => {
+    shutdownController.signal.addEventListener('abort', () => {
       powerMonitor.off('unlock-screen', retryRestore);
       powerMonitor.off('resume', retryRestore);
       app.off('browser-window-focus', retryRestore);
-    });
+    }, { once: true });
     void account.execute({ type: 'status' }).then(state => {
       if (!state.storageLocked) return;
       diagnostics.add('info', 'host', 'Account restore waiting for protected storage');
@@ -994,7 +1002,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     createWindow: () => createRtcWindow({preload:join(moduleDirectory,'../preload/remoteRtc.cjs'),load:rendererPage('remote-rtc.html')}),
   });
   host.liveVoice.bind(new VoiceExchange(teamsService,callPeers));
-  app.once('will-quit',()=>callPeers.dispose());
+  shutdownController.signal.addEventListener('abort', () => callPeers.dispose(), { once: true });
   const datasetOrigin = process.env.LINGXI_DATASET_PRODUCT_ORIGIN ?? (staged ? teamsOrigin : undefined);
   if (credentialBroker?.datasetTaskVault && datasetOrigin) {
     datasetTasks = new DatasetTaskHost(join(userData, 'dataset-task-bindings'), datasetOrigin, account,
@@ -1100,6 +1108,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   remotePolicy = policy;
   const runtimes = bridge;
   const desktop = desktopHost({
+    shutdownSignal: shutdownController.signal,
     parentWindow: getMainWindow,
     diagnostic: (stage, turn) => diagnostics.add('warn','host', 'Desktop assistance ' + stage + ' failed for turn ' + turn),
     foreground: (remote = false) => {
@@ -1536,7 +1545,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           },
           command: (uid, request, signal) => teamsService.datasets(uid, request, signal),
         }, () => diagnostics.add('warn', 'host', 'Visualization action needs retry'));
-        app.once('will-quit', dispose);
+        shutdownController.signal.addEventListener('abort', dispose, { once: true });
       } catch {
         diagnostics.add('error', 'host', 'Visualization action configuration is invalid');
       }
@@ -1593,8 +1602,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   if (!loginItem.openedInBackground()) createWindow();
   marketplaceSeedStopped = seedDefaultPluginMarketplaces({
     brandHome: productPaths.brandHome,
-    signal: marketplaceSeed.signal,
-    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }, marketplaceSeed.signal),
+    signal: shutdownController.signal,
+    pluginAdmin: command => sessionCatalog.projectSettings(app.getPath('home'), { type: 'plugin_admin', command }, shutdownController.signal),
     onAdded: () => {
       const active = settings.getPublic().activeSession;
       const runtime = active && bridge?.get(active.sessionId);
@@ -1604,7 +1613,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     },
     onError: (source, error) => diagnostics.add('warn', 'host', `Could not register the default marketplace ${source}: ${sanitizeDiagnostic(error)}`),
   }).catch(error => {
-    if (!marketplaceSeed.signal.aborted) diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`);
+    if (!shutdownController.signal.aborted) diagnostics.add('warn', 'host', `Default plugin marketplaces could not be loaded: ${sanitizeDiagnostic(error)}`);
   });
   if (app.isPackaged) {
     desktopUpdates.start();
@@ -1650,14 +1659,52 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
 
   app.on('window-all-closed', quitIfNothingNeedsTheApp);
 
+  let metadataQuitPending = false;
+  function deferQuitForMetadata(event: { preventDefault(): void }): boolean {
+    if (metadataQuitPending) { event.preventDefault(); return true; }
+    const manager = bridge;
+    if (shutdownState !== 'running' || !manager?.hasActiveMetadata) return false;
+    event.preventDefault();
+    metadataQuitPending = true;
+    void (async () => {
+      try {
+        if (!await manager.waitForMetadataIdle()) {
+          shutdownDiagnostics?.add('warn', 'host', 'Quit deferred while a session metadata writer is still active.');
+          // A late write can reach will-quit after the last window closed.
+          const window = getMainWindow() ?? createWindow();
+          if (window) presentMainWindow(window);
+          const options = {
+            type: 'warning' as const,
+            message: nativeTr('native_quit_pending_message'),
+            detail: nativeTr('native_quit_pending_detail'),
+            buttons: [nativeTr('common_cancel'), nativeTr('native_quit_retry')],
+            cancelId: 0, defaultId: 0, noLink: true,
+          };
+          const result = window ? await dialog.showMessageBox(window, options) : await dialog.showMessageBox(options);
+          if (result.response !== 1) return;
+        }
+      } catch (error) {
+        shutdownDiagnostics?.add('error', 'host', `Quit deferred: ${sanitizeDiagnostic(error)}`);
+        return;
+      } finally {
+        metadataQuitPending = false;
+      }
+      // Re-enter Electron so new writes and window vetoes are checked again.
+      app.quit();
+    })();
+    return true;
+  }
+  app.on('before-quit', deferQuitForMetadata);
+
   // Renderers can still invoke IPC or cancel the quit while their windows close.
   // Electron emits will-quit only after those windows have finished closing.
   app.on('will-quit', (event) => {
-  if (shutdownState === 'drained') return;
+  if (shutdownState === 'drained' || deferQuitForMetadata(event)) return;
   event.preventDefault();
   if (shutdownState === 'draining') return;
   shutdownState = 'draining';
-  marketplaceSeed.abort();
+  bridge?.closeMetadataAdmission();
+  shutdownController.abort();
   // Quitting ends the service, unlike closing the window: the published Bots are said to be offline first, then Teams stops.
   const currentStopTeams = stopTeams, currentTeamConnector = teamConnector;
   stopTeams = undefined; teamConnector = undefined;

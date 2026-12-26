@@ -235,6 +235,55 @@ export async function saveVoiceDraftIfUnchanged(
 }
 
 const AUDIO_DEFAULTS = audioConfigurationDefaults();
+const RATE_IDLE_MS = 200;
+const PREVIEW_SECONDS = 30;
+
+export function voiceTrialError(error: string | null) {
+  switch (error) {
+    case 'model': return tr('desktop_voice_model_failed');
+    case 'no_speech': return tr('voice_no_speech_recognized');
+    case 'permission_denied': return tr('voice_needs_permission_setup');
+    case 'busy': return tr('voice_session_busy_retry');
+    case 'preview_timeout': return [tr('voice_preview'), tr('chat_status_timed_out'), tr('settings_cu_seconds_fmt', PREVIEW_SECONDS)].join(' · ');
+    case 'timeout': return tr('chat_status_timed_out');
+    default: return error ? tr('audio_test_error') : tr('desktop_voice_unavailable_hint');
+  }
+}
+
+// Committed preferences refresh through useBridge on every voice revision.
+// Page/account changes, refocus, unapplied drafts and explicit discards need a separate read.
+export function watchVoiceSnapshot(
+  target: EventTarget,
+  state: { adjustingRate: boolean; saving: boolean; dirty: boolean; showSaveBar: boolean; authorityChanged: boolean },
+  request: (settingsProbeId: string) => Promise<NativeAudioSnapshot>,
+  apply: (snapshot: NativeAudioSnapshot) => void,
+  failed: () => void,
+  cancel?: (settingsProbeId: string) => void,
+) {
+  if (state.adjustingRate || state.saving || (state.dirty && !state.showSaveBar)) return;
+  let disposed = false;
+  let pending: string | undefined;
+  const refresh = async () => {
+    if (disposed || pending) return;
+    clearTimeout(timer);
+    pending = crypto.randomUUID();
+    try {
+      const snapshot = await request(pending);
+      if (!disposed) apply(snapshot);
+    } catch {
+      if (!disposed) failed();
+    } finally { pending = undefined; }
+  };
+  const timer = state.dirty ? setTimeout(refresh, 180) : state.authorityChanged ? setTimeout(refresh, 0) : undefined;
+  target.addEventListener('focus', refresh);
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    clearTimeout(timer);
+    target.removeEventListener('focus', refresh);
+    if (pending) cancel?.(pending);
+  };
+}
 
 export function Voice({ bridge }: PageContentProps) {
   const { locale } = useI18n();
@@ -245,7 +294,8 @@ export function Voice({ bridge }: PageContentProps) {
   const durationSeconds = bridge.bootstrap?.settings?.audioDurationSeconds ?? defaultAudioDurationSeconds;
   const revision = bridge.bootstrap?.settings?.voiceRevision ?? 0;
   const baseRevision = useRef(revision);
-  const [adjustingRate, setAdjustingRate] = useState(false);
+  const [rateInput, setRateInput] = useState<'pointer' | 'keyboard' | null>(null);
+  const adjustingRate = rateInput !== null;
   const [groupEdit, setGroupEdit] = useState(false);
   const [trial, setTrial] = useState<'listen' | 'speak' | null>(null);
   const [transcript, setTranscript] = useState('');
@@ -313,21 +363,45 @@ export function Voice({ bridge }: PageContentProps) {
     };
   }, [bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId, revision]);
   useEffect(() => {
-    let cancelled = false;
-    let sequence = 0;
-    const refresh = () => {
-      const current = ++sequence;
-      if (typeof bridge.audioRequest !== 'function') return;
-      void bridge.audioRequest({ type: 'get_snapshot', configuration: draft }).then((response) => {
-        if (!cancelled && current === sequence) setSnapshot(response.snapshot);
-      }).catch((error) => {
-        if (!cancelled && current === sequence) setOperationError(error instanceof Error ? error.message : tr("desktop_voice_read_failed"));
-      });
-    };
-    refresh();
-    window.addEventListener('focus', refresh);
-    return () => { cancelled = true; sequence += 1; window.removeEventListener('focus', refresh); };
-  }, [bridge.audioRequest, bridge.bootstrap?.activeSession?.sessionId, draft]);
+    if (rateInput !== 'keyboard') return;
+    const timer = setTimeout(() => setRateInput(null), RATE_IDLE_MS);
+    return () => clearTimeout(timer);
+  }, [rateInput, draft.rate]);
+  const directory = bridge.bootstrap?.providerAccountSnapshot;
+  const authority = JSON.stringify([
+    bridge.bootstrap?.activeSession?.sessionId, snapshotFromBridge.sessionContext?.profileId,
+    snapshotFromBridge.sessionContext?.accountScope, directory?.storeScope, directory?.configRevision,
+    bridge.bootstrap?.credentialBrokerAvailable,
+    directory?.health.map(row => [row.accountId, row.identityGeneration, row.healthRevision, row.status, row.reason]),
+  ]);
+  const lastAuthority = useRef<string | null>(null);
+  const previewConfiguration = dirty ? draft : saved;
+  const previewKey = JSON.stringify(previewConfiguration);
+  useEffect(() => {
+    if (typeof bridge.audioRequest !== 'function') return;
+    return watchVoiceSnapshot(window, { dirty, showSaveBar, adjustingRate, saving, authorityChanged: lastAuthority.current !== authority }, async settingsProbeId => {
+      lastAuthority.current = authority;
+      const response = await bridge.audioRequest({ type: 'get_snapshot', configuration: previewConfiguration, settingsProbeId });
+      if (response.type === 'error') throw new Error('Voice settings preview failed');
+      return response.snapshot;
+    }, setSnapshot, () => setOperationError('unavailable'), settingsProbeId => {
+      void bridge.audioRequest({ type: 'cancel_settings_probe', settingsProbeId }).catch(() => {});
+    });
+  }, [bridge.audioRequest, authority, previewKey, dirty, showSaveBar, adjustingRate, saving, revision]);
+
+  const discardDraft = () => {
+    stopTrial();
+    // Focus can refresh permissions while editing, without updating the shared
+    // bridge snapshot. Read saved settings once even if its revision is unchanged.
+    lastAuthority.current = null;
+    // Drop the draft route immediately but keep permissions refreshed on focus.
+    setSnapshot(current => ({ ...snapshotFromBridge, permissions: current.permissions }));
+    setRateInput(null);
+    setDraft(saved);
+    setDirty(false);
+    setSaveError(null);
+    setOperationError(null);
+  };
 
   const updateDraft = (change: (previous: AudioConfigurationV4) => AudioConfigurationV4) => {
     stopTrial();
@@ -378,8 +452,10 @@ export function Voice({ bridge }: PageContentProps) {
     controller.signal.addEventListener('abort', cancel, { once: true });
     // Bound a device that never reports capture readiness or completion.
     const timer = window.setTimeout(() => {
-      if (!controller.signal.aborted) cancel();
-    }, operation.type === 'listen' ? durationSeconds * 1000 + listenCompletionAllowanceMs : 30_000);
+      if (controller.signal.aborted) return;
+      setOperationError(operation.type === 'listen' ? 'timeout' : 'preview_timeout');
+      controller.abort();
+    }, operation.type === 'listen' ? durationSeconds * 1000 + listenCompletionAllowanceMs : PREVIEW_SECONDS * 1000);
     try {
       const response = await bridge.audioExecute(operation, undefined, configurationOverride, 'settings');
       if (controller.signal.aborted) return;
@@ -630,10 +706,13 @@ export function Voice({ bridge }: PageContentProps) {
             <div className="voice-rate">
               <input type="range" min={0.5} max={2} step={0.05} value={displayDraft.rate}
                 aria-label={tr("desktop_voice_speech_rate")} aria-valuetext={`${displayDraft.rate.toFixed(2)}×`}
-                onPointerDown={() => setAdjustingRate(true)} onLostPointerCapture={() => setAdjustingRate(false)}
-                onPointerUp={() => setAdjustingRate(false)} onPointerCancel={() => setAdjustingRate(false)}
-                onBlur={() => setAdjustingRate(false)}
-                onChange={(event) => updateDraft((current) => ({ ...current, rate: Number(event.target.value) }))} />
+                onPointerDown={() => setRateInput('pointer')} onLostPointerCapture={() => setRateInput(null)}
+                onPointerUp={() => setRateInput(null)} onPointerCancel={() => setRateInput(null)}
+                onBlur={() => setRateInput(null)}
+                onChange={(event) => {
+                  setRateInput(current => current ?? 'keyboard');
+                  updateDraft((current) => ({ ...current, rate: Number(event.target.value) }));
+                }} />
               <span aria-hidden="true">{displayDraft.rate.toFixed(2)}×</span>
             </div>
           </Row>
@@ -653,7 +732,7 @@ export function Voice({ bridge }: PageContentProps) {
       </VoiceSection>
 
       {(audioConfigurationError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
-        {audioConfigurationError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
+        {audioConfigurationError || voiceTrialError(operationError)}
       </div>}
       <VoiceSection icon="chat" title={tr("audio_conversation_section")}>
         <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
@@ -707,7 +786,7 @@ export function Voice({ bridge }: PageContentProps) {
             {conflict ? tr('audio_settings_changed') : saving ? tr('audio_settings_saving') : saveError || tr('desktop_voice_unsaved')}
           </span>} align="center">
             {!saving && <div style={{ display: 'flex', gap: 10 }}>
-              <button type="button" style={ghostButtonStyle(t)} onClick={() => { stopTrial(); setDirty(false); setSaveError(null); }}>
+              <button type="button" style={ghostButtonStyle(t)} onClick={discardDraft}>
                 {conflict ? tr('audio_reload') : tr('common_cancel')}
               </button>
               {!conflict && <button type="button" className="voice-apply" disabled={!!trial} onClick={() => void save()} style={ghostButtonStyle(t)}>{tr('audio_apply_selection')}</button>}

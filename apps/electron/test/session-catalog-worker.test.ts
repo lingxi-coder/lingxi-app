@@ -9,6 +9,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 
 import { ProjectSessionCatalog } from '../src/main/session-catalog.js';
+import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager.js';
 import { conversationFromMessages, prependHistory } from '../src/renderer/bridge/conversation.js';
 
 const uuid = '11111111-2222-4333-8444-555555555555';
@@ -762,13 +763,57 @@ test('a queued writer expires before launch when both child leases remain busy',
   const pending = readers.map(reader => reader.find(cwd, uuid));
   await nextTurn();
   const keepAlive = setTimeout(() => {}, 2_000);
-  try { await assert.rejects(writer.mutateMetadataSource(cwd, 'not-yet-written', 'touch'), /busy/); }
+  try {
+    const queued = assert.rejects(writer.mutateMetadataSource(cwd, 'not-yet-written', 'touch'), /busy/);
+    assert.equal(writer.hasActiveMetadata, true, 'quit must see an admitted writer before it acquires a process slot');
+    const drained = writer.waitForMetadataIdle();
+    await queued;
+    assert.equal(await drained, true);
+    assert.equal(writer.hasActiveMetadata, false);
+  }
   finally { clearTimeout(keepAlive); }
   assert.equal(process.calls.length, 2, 'the queued write never acquired a child');
   for (const call of process.calls) call.reply();
   await Promise.all(pending);
   await nextTurn();
   assert.equal(process.calls.length, 2, 'expired admission cannot start a late durable write');
+});
+
+test('a detached cold rename defers quit until close without retiring the manager on timeout', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cwd = project(t), children = processes();
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess, timeoutMs: 25 });
+  const manager = new SessionRuntimeManager({ launchConfig: ref => ({ workspace: ref.projectPath, trusted: true }) }, catalog);
+  t.after(async () => { children.calls.forEach(call => call.close()); await manager.dispose(); await catalog.dispose(); });
+  const ref = { projectPath: cwd, sessionId: uuid };
+  const runtime = await manager.ensure(ref, false);
+  const write = assert.rejects(catalog.mutateMetadataSource(cwd, 'unopened chat', 'rename', 'Title'), /writer is still completing/);
+  const writer = children.calls[0];
+  assert.equal(writer.options.detached, true);
+  assert.equal(manager.hasActiveMetadata, true);
+  t.mock.timers.tick(25);
+  await write;
+  const observer = manager.waitForMetadataIdle();
+  const disposing = assert.rejects(manager.dispose(), /metadata is still being saved/);
+  t.mock.timers.tick(5_000);
+  assert.equal(await observer, false);
+  await disposing;
+  assert.equal(await manager.ensure(ref, false), runtime);
+  assert.equal(writer.kills, 0);
+  assert.equal(children.calls.length, 1);
+  writer.process.emit('exit', 0, null);
+  await nextTurn();
+  assert.equal(manager.hasActiveMetadata, true, 'a detached child with undrained pipes still owns its write');
+  const retry = manager.waitForMetadataIdle();
+  writer.close();
+  assert.equal(await retry, true);
+  assert.equal(manager.hasActiveMetadata, false);
+  manager.closeMetadataAdmission();
+  await assert.rejects(catalog.mutateMetadataSource(cwd, 'late write', 'touch'), /metadata is closing/);
+  await assert.rejects(manager.ensure(ref, false), /manager is closing/);
+  assert.equal(children.calls.length, 1);
+  await manager.dispose();
+  await catalog.dispose();
 });
 
 test('quit keeps a timed-out settings writer until its process closes', async (t) => {
@@ -781,6 +826,7 @@ test('quit keeps a timed-out settings writer until its process closes', async (t
   const writer = children.calls[0];
   assert.deepEqual(writer.args, ['--project-settings-command']);
   assert.equal(writer.options.detached, true);
+  assert.equal(catalog.hasActiveMetadata, false);
 
   const keepAlive = setTimeout(() => {}, 2_000);
   try { await write; } finally { clearTimeout(keepAlive); }
@@ -811,6 +857,8 @@ test('quit cancels automatic marketplace initialization through its private pipe
   const worker = children.calls[0];
   assert.deepEqual(worker.args, ['--default-marketplace-seed']);
   assert.equal(worker.process.stdin.writableEnded, false);
+  assert.equal(catalog.hasActiveMetadata, false);
+  assert.equal(await catalog.waitForMetadataIdle(), true, 'marketplace initialization needs shutdown to cancel it');
 
   controller.abort();
   const stopping = catalog.dispose();

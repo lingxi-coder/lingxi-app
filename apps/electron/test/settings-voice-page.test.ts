@@ -16,6 +16,8 @@ import {
   voicePreviewRequest,
   voiceSelectionFromValue,
   voiceSelectionOptionValue,
+  voiceTrialError,
+  watchVoiceSnapshot,
 } from '../src/renderer/components/settings/pages/Voice';
 import { audioConfigurationDefaults, type AudioConfigurationV4 } from '../src/shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot, type NativeAudioSnapshot } from '../src/shared/nativeAudio';
@@ -47,6 +49,135 @@ function deferred<T>() {
   const promise = new Promise<T>((resolvePromise) => { resolve = resolvePromise; });
   return { promise, resolve };
 }
+
+const idle = { dirty: false, showSaveBar: false, saving: false, adjustingRate: false, authorityChanged: false };
+
+test('rate gestures suspend draft probes through autosave and leave committed refresh to the bridge', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const focus = new EventTarget();
+  let requests = 0;
+  const watch = (state: typeof idle) => watchVoiceSnapshot(focus, state, async () => {
+    requests++;
+    return snapshot();
+  }, () => {}, assert.fail);
+  for (let change = 0; change < 25; change++) {
+    const dispose = watch({ ...idle, dirty: true, adjustingRate: true });
+    focus.dispatchEvent(new Event('focus'));
+    t.mock.timers.tick(250);
+    dispose?.();
+  }
+  for (const state of [{ ...idle, dirty: true }, { ...idle, dirty: true, saving: true }, idle]) {
+    const dispose = watch(state);
+    t.mock.timers.tick(500);
+    dispose?.();
+  }
+  assert.equal(requests, 0);
+  const dispose = watch({ ...idle, authorityChanged: true });
+  t.mock.timers.tick(1);
+  focus.dispatchEvent(new Event('focus'));
+  assert.equal(requests, 1, 'an account refresh in flight absorbs a focus event');
+  await Promise.resolve();
+  focus.dispatchEvent(new Event('focus'));
+  assert.equal(requests, 2, 'later focus can still recheck permission changes');
+  dispose?.();
+});
+
+test('continuous grouped edits issue one latest draft request and ignore a late result after navigation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const focus = new EventTarget();
+  const response = deferred<NativeAudioSnapshot>();
+  const submitted: number[] = [];
+  const applied: NativeAudioSnapshot[] = [];
+  let dispose: (() => void) | undefined;
+  for (let edit = 0; edit < 25; edit++) {
+    dispose?.();
+    dispose = watchVoiceSnapshot(focus, { ...idle, dirty: true, showSaveBar: true },
+      () => { submitted.push(edit); return response.promise; }, value => applied.push(value), assert.fail);
+    t.mock.timers.tick(50);
+  }
+  assert.deepEqual(submitted, []);
+  t.mock.timers.tick(200);
+  assert.deepEqual(submitted, [24]);
+  dispose?.();
+  response.resolve(snapshot());
+  await Promise.resolve();
+  assert.deepEqual(applied, []);
+  focus.dispatchEvent(new Event('focus'));
+  assert.deepEqual(submitted, [24]);
+});
+
+test('explicit discard rechecks saved settings once even after a focus refresh during an edit or conflict', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const focus = new EventTarget();
+  const oldBridge = snapshot({ permissions: { microphone: 'denied', speech: 'denied' } });
+  const updated = snapshot();
+  const saved = snapshot({ recognizerAvailable: false });
+  let current = oldBridge;
+  let reads = 0;
+  const apply = (value: NativeAudioSnapshot) => { current = value; };
+  const edit = watchVoiceSnapshot(focus, { ...idle, dirty: true, showSaveBar: true },
+    async () => updated, apply, assert.fail);
+  focus.dispatchEvent(new Event('focus'));
+  await Promise.resolve();
+  assert.equal(current, updated);
+  edit?.();
+  const clean = watchVoiceSnapshot(focus, { ...idle, authorityChanged: true },
+    async () => { reads++; return saved; }, apply, assert.fail);
+  t.mock.timers.tick(500);
+  await Promise.resolve();
+  assert.equal(reads, 1);
+  assert.equal(current, saved);
+  assert.equal(current.permissions.microphone, 'granted');
+  clean?.();
+
+  // Static rendering doesn't run component effects. Check that both discard
+  // actions invalidate the key and don't overwrite newer permissions on click.
+  const source = readFileSync(new URL('../src/renderer/components/settings/pages/Voice.tsx', import.meta.url), 'utf8');
+  const discard = source.slice(source.indexOf('const discardDraft ='), source.indexOf('const updateDraft ='));
+  assert.match(source, /onClick=\{discardDraft\}/);
+  assert.match(discard, /lastAuthority\.current = null/);
+  assert.match(discard, /setRateInput\(null\)/);
+  assert.match(discard, /\.\.\.snapshotFromBridge, permissions: current\.permissions/);
+});
+
+test('cleanup cancels only the outstanding settings probe and suppresses its late response', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const focus = new EventTarget();
+  const ids: string[] = [];
+  const cancelled: string[] = [];
+  const applied: NativeAudioSnapshot[] = [];
+  const response = deferred<NativeAudioSnapshot>();
+  const watch = () => watchVoiceSnapshot(focus, { ...idle, authorityChanged: true }, id => {
+    ids.push(id);
+    return ids.length === 1 ? Promise.resolve(snapshot()) : response.promise;
+  }, value => applied.push(value), assert.fail, id => cancelled.push(id));
+  watch()?.(); // unmounted before the timer ever fires
+  const first = watch();
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  first?.();
+  assert.deepEqual(cancelled, []);
+  const next = watch();
+  t.mock.timers.tick(1);
+  focus.dispatchEvent(new Event('focus'));
+  next?.();
+  next?.();
+  assert.equal(ids.length, 2);
+  assert.notEqual(ids[0], ids[1]);
+  assert.match(ids[1], /^[a-f\d-]{36}$/);
+  assert.deepEqual(cancelled, [ids[1]]);
+  response.resolve(snapshot());
+  await Promise.resolve();
+  assert.equal(applied.length, 1);
+});
+
+test('preview timeout is localized, distinguished from cancellation and never renders raw provider text', () => {
+  const message = voiceTrialError('preview_timeout');
+  assert.ok(message.includes(tr('chat_status_timed_out')));
+  assert.ok(message.includes(tr('settings_cu_seconds_fmt', 30)));
+  assert.notEqual(message, voiceTrialError('cancelled'));
+  assert.equal(voiceTrialError('provider secret'), tr('audio_test_error'));
+});
 
 test('automatic recognition preview resolves the available system backend and locale', () => {
   const model = voicePageModel(prefs(), snapshot({

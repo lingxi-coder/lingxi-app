@@ -1,6 +1,6 @@
 import { parseAudioUsageContext } from '../../shared/audioUsage.js';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { resolveServerBin } from '../bridgeDiscovery.js';
 import type { ProviderAccountLaunch } from '../provider-accounts.js';
 import { buildBridgeEnvironment, buildCredentialEnvelope } from '../host-utils.js';
@@ -25,6 +25,27 @@ interface ProviderAudioCapabilityResponse {
 }
 interface ProviderAudioFailure { error: { kind: string; message: string } }
 type Kind = 'recognition' | 'speech' | 'realtime';
+const PROVIDER_TIMEOUT_MS = 120_000;
+
+interface ProbeContext { cwd: string; authority: string; credentials: unknown }
+interface CapabilityFlight {
+  controller: AbortController;
+  result: Promise<ProviderAudioCapabilityResponse>;
+  subscribers: number;
+}
+
+// An OS credential prompt can outlive an abort. Detach just this waiter, even
+// when another snapshot still needs the same capability subprocess.
+async function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(new Error('Audio operation cancelled'));
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, { once: true });
+  });
+  try { return await Promise.race([pending, cancelled]); }
+  finally { signal.removeEventListener('abort', abort); }
+}
 
 export interface ProviderAudioHostOptions {
   isPackaged: boolean;
@@ -56,47 +77,54 @@ function parseCapability(value: unknown): ProviderAudioCapabilityResponse {
 
 /** Credentials, configuration loading, transport, and model admission stay in the Rust host. */
 export class ProviderAudioHost {
+  private readonly probes = new Map<string, CapabilityFlight>();
+
   constructor(private readonly options: ProviderAudioHostOptions) {}
 
-  private async loadAccounts(signal?: AbortSignal): Promise<ProviderAccountLaunch | undefined> {
-    if (!signal) return this.options.resolveProviderAccounts();
-    // The OS credential prompt can outlive a cancellation. Ignore a late account result.
-    let abort!: () => void;
-    const cancelled = new Promise<never>((_, reject) => {
-      abort = () => reject(new Error('Audio operation cancelled'));
-      signal.addEventListener('abort', abort, { once: true });
-    });
-    try { return await Promise.race([this.options.resolveProviderAccounts(signal), cancelled]); }
-    finally { signal.removeEventListener('abort', abort); }
+  private async loadAccounts(signal: AbortSignal): Promise<string> {
+    if (signal.aborted) throw new Error('Audio operation cancelled');
+    const accounts = await waitFor(this.options.resolveProviderAccounts(signal), signal);
+    if (signal.aborted) throw new Error('Audio operation cancelled');
+    if (!accounts) throw new Error('Provider account storage is unavailable.');
+    return buildCredentialEnvelope(accounts);
   }
 
-  private async run(kind: string, request: Record<string, unknown>, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<unknown> {
-    if (signal?.aborted) return Promise.reject(new Error('Audio operation cancelled'));
+  private async probeContext(signal: AbortSignal): Promise<ProbeContext> {
+    const cwd = this.options.cwd();
+    const envelope = await this.loadAccounts(signal);
+    // Resolve authority before joining a flight. A credential rotation may not
+    // change the directory revision. Never put the envelope itself in a key.
+    const authority = createHash('sha256').update(envelope).digest('hex');
+    return { cwd, authority, credentials: JSON.parse(envelope) };
+  }
+
+  private async run(kind: string, request: Record<string, unknown>, payload: Record<string, unknown>, signal: AbortSignal, context?: ProbeContext): Promise<unknown> {
+    // Paid execution and explicit admission each resolve their own authority.
+    const credentials = context?.credentials ?? JSON.parse(await this.loadAccounts(signal));
+    if (signal.aborted) throw new Error('Audio operation cancelled');
     const media = { ...(payload['text'] === undefined ? {} : { text: payload['text'] }), ...(payload['audioBase64'] === undefined ? {} : { audioBase64: payload['audioBase64'] }), ...(payload['mimeType'] === undefined ? {} : { mimeType: payload['mimeType'] }) };
-    const accounts = await this.loadAccounts(signal);
-    if (signal?.aborted) throw new Error('Audio operation cancelled');
-    if (!accounts) throw new Error('Provider account storage is unavailable.');
-    const input = JSON.stringify({ profilesJson: null, kind, request, ...media, credentials: JSON.parse(buildCredentialEnvelope(accounts)) });
+    const input = JSON.stringify({ profilesJson: null, kind, request, ...media, credentials });
     if (Buffer.byteLength(input) > 2 * MAX_AUDIO_PAYLOAD_BYTES) return Promise.reject(new Error('Audio request exceeds the host payload limit'));
     const binary = resolveServerBin({ isPackaged: this.options.isPackaged, resourcesPath: this.options.resourcesPath });
     return new Promise((resolve, reject) => {
       const child = (this.options.spawnProcess ?? spawn)(binary, ['--audio-service-json'], {
-        cwd: this.options.cwd(), env: buildBridgeEnvironment(process.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+        cwd: context?.cwd ?? this.options.cwd(), env: buildBridgeEnvironment(process.env), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       });
       let settled = false;
       const chunks: Buffer[] = [];
       let bytes = 0;
       const finish = (error?: Error, value?: unknown) => {
         if (settled) return;
-        settled = true; clearTimeout(timer); signal?.removeEventListener('abort', abort);
+        settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort);
         if (error) reject(error); else resolve(value);
       };
-      const abort = () => { child.kill(); finish(new Error('Audio operation cancelled')); };
-      const timer = setTimeout(() => { child.kill(); finish(new Error('Provider audio request timed out')); }, 120_000);
-      signal?.addEventListener('abort', abort, { once: true });
+      const abort = () => { finish(new Error('Audio operation cancelled')); child.kill(); };
+      const timer = setTimeout(() => { finish(new Error('Provider audio request timed out')); child.kill(); }, PROVIDER_TIMEOUT_MS);
+      signal.addEventListener('abort', abort, { once: true });
       child.stdout.on('data', (chunk: Buffer) => {
+        if (settled) return;
         bytes += chunk.length;
-        if (bytes > 2 * MAX_AUDIO_PAYLOAD_BYTES) { child.kill(); finish(new Error('Provider audio response exceeds the host payload limit')); return; }
+        if (bytes > 2 * MAX_AUDIO_PAYLOAD_BYTES) { finish(new Error('Provider audio response exceeds the host payload limit')); child.kill(); return; }
         chunks.push(chunk);
       });
       // Drain stderr without exposing credential-bearing provider diagnostics.
@@ -109,21 +137,50 @@ export class ProviderAudioHost {
         try { finish(undefined, JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
         catch { finish(new Error('Provider audio host returned invalid JSON')); }
       });
-      child.stdin.end(input);
+      if (signal.aborted) abort();
+      else child.stdin.end(input);
     });
   }
 
   private request(kind: Kind, cloud: AudioCloudBinding, session: ProviderAudioSession | undefined) {
-    return { operationId: randomUUID(), kind, cloud, ...(session ? { session } : {}), timeoutMs: 120_000, maxPayloadBytes: MAX_AUDIO_PAYLOAD_BYTES };
+    return { operationId: randomUUID(), kind, cloud: { ...cloud }, ...(session ? { session: { ...session } } : {}), timeoutMs: PROVIDER_TIMEOUT_MS, maxPayloadBytes: MAX_AUDIO_PAYLOAD_BYTES };
   }
 
-  async probeOperation(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined, signal?: AbortSignal) {
+  private async probe(request: { operationId: string }, context: ProbeContext, signal: AbortSignal, revision?: number) {
+    if (signal.aborted) throw new Error('Audio operation cancelled');
+    const { operationId: _id, ...query } = request;
+    const key = JSON.stringify([context.cwd, context.authority, revision, query]);
+    let flight = this.probes.get(key);
+    if (!flight) {
+      const controller = new AbortController();
+      const result = this.run('capabilities', request, {}, controller.signal, context).then(parseCapability);
+      flight = { controller, result, subscribers: 0 };
+      this.probes.set(key, flight);
+      const remove = () => { if (this.probes.get(key) === flight) this.probes.delete(key); };
+      void result.then(remove, remove);
+    }
+    flight.subscribers++;
+    try {
+      const result = await waitFor(flight.result, signal);
+      return structuredClone(result);
+    } finally {
+      if (--flight.subscribers === 0 && this.probes.get(key) === flight) {
+        this.probes.delete(key);
+        flight.controller.abort();
+      }
+    }
+  }
+
+  private operationRequest(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined) {
     const preference = configuration[kind];
     const cloud = preference.source === 'automatic'
       ? { binding: 'follow_session', profileId: null, modelId: null } : preference.cloud;
     if (cloud.binding === 'follow_session' && !session?.profileId) return undefined;
-    const request = { ...this.request(kind, cloud, session), language: configuration.language, ...(kind === 'speech' ? { rate: configuration.rate } : {}) };
-    const result = parseCapability(await this.run('capabilities', request, {}, signal));
+    return { ...this.request(kind, cloud, session), kind, language: configuration.language, ...(kind === 'speech' ? { rate: configuration.rate } : {}) };
+  }
+
+  private operationResult(request: NonNullable<ReturnType<ProviderAudioHost['operationRequest']>>, result: ProviderAudioCapabilityResponse) {
+    const { cloud, session, kind } = request;
     const profileId = result.profileId ?? (cloud.binding === 'explicit_profile' ? cloud.profileId : session?.profileId);
     if (!profileId) return undefined;
     const capability: AudioProviderCapability = {
@@ -134,25 +191,56 @@ export class ProviderAudioHost {
     return { capability, models: result.models, maxDurationSeconds: result.maxDurationSeconds ?? undefined, reason: result.reason };
   }
 
-  async capabilities(configuration: AudioConfigurationV4, session = this.options.session()): Promise<Pick<NativeAudioSnapshot, 'providerCapabilities' | 'providerCatalog' | 'sessionContext' | 'realtimeReadiness'>> {
+  async probeOperation(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, session: ProviderAudioSession | undefined, signal?: AbortSignal, revision?: number) {
+    const request = this.operationRequest(kind, configuration, session);
+    if (!request) return undefined;
+    // NativeAudioManager already supplies the live operation's remaining budget.
+    const deadline = signal ?? AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+    const context = await this.probeContext(deadline);
+    return this.operationResult(request, await this.probe(request, context, deadline, revision));
+  }
+
+  async capabilities(configuration: AudioConfigurationV4, session = this.options.session(), signal?: AbortSignal, revision?: number): Promise<Pick<NativeAudioSnapshot, 'providerCapabilities' | 'providerCatalog' | 'sessionContext' | 'realtimeReadiness'>> {
+    if (session) session = { ...session };
+    const operations = (['recognition', 'speech'] as const).map(kind => this.operationRequest(kind, configuration, session));
+    const realtime = session && this.options.realtimeSupported?.()
+      ? { ...this.request('realtime', configuration.conversation.cloud, session), interaction: configuration.conversation.interaction, language: configuration.language, rate: configuration.rate, ...(configuration.conversation.voice ? { voice: configuration.conversation.voice.id } : {}) }
+      : undefined;
+    const requests = [...operations, realtime];
+    // One budget includes account resolution and all (at most three) checks.
+    // Only a pending check is lost at the deadline, independent of input order.
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), PROVIDER_TIMEOUT_MS);
+    const deadline = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+    let results: (ProviderAudioCapabilityResponse | undefined)[] = [];
+    try {
+      if (requests.some(Boolean)) {
+        const context = await this.probeContext(deadline).catch(() => undefined);
+        if (context) {
+          results = await Promise.all(requests.map(request =>
+            request && this.probe(request, context, deadline, revision).catch(() => undefined)));
+        }
+      }
+      if (signal?.aborted) throw new Error('Audio operation cancelled');
+    } finally { clearTimeout(timer); }
+
     const providerCapabilities: AudioProviderCapability[] = [];
     const providerCatalog: NonNullable<NativeAudioSnapshot['providerCatalog']> = [];
-    for (const kind of ['recognition', 'speech'] as const) {
-      try {
-        const probe = await this.probeOperation(kind, configuration, session);
-        if (!probe) continue;
-        providerCatalog.push({ profileId: probe.capability.profileId, kind, models: probe.models });
-        providerCapabilities.push(probe.capability);
-      } catch { /* No usable provider for this operation. Explicit routes remain unavailable. */ }
+    for (const [i, request] of operations.entries()) {
+      const result = results[i];
+      if (!request || !result) continue;
+      const probe = this.operationResult(request, result);
+      if (!probe) continue;
+      providerCatalog.push({ profileId: probe.capability.profileId, kind: request.kind, models: probe.models });
+      providerCapabilities.push(probe.capability);
     }
     let realtimeReadiness: NonNullable<NativeAudioSnapshot['realtimeReadiness']> = { supported: false, ready: false, reason: '实时会话需要当前 Agent 的已验证历史、工具与权限契约。' };
-    if (session && this.options.realtimeSupported?.()) {
-      try {
-        const request = { ...this.request('realtime', configuration.conversation.cloud, session), interaction: configuration.conversation.interaction, language: configuration.language, rate: configuration.rate, ...(configuration.conversation.voice ? { voice: configuration.conversation.voice.id } : {}) };
-        let result = parseCapability(await this.run('capabilities', request));
-        realtimeReadiness = { supported: result.supported, ready: result.readiness === 'ready', reason: result.reason,
-          ...(result.profileId ? { profileId: result.profileId } : {}), ...(result.providerId ? { providerId: result.providerId } : {}), ...(result.modelId ? { defaultModelId: result.modelId } : {}), modelIds: result.models.map((entry) => entry.id), models: result.models };
-      } catch { realtimeReadiness = { supported: true, ready: false, reason: '实时音频服务无法连接，请检查 profile 与凭据。' }; }
+    if (realtime) {
+      const result = results[operations.length];
+      realtimeReadiness = result
+        ? { supported: result.supported, ready: result.readiness === 'ready', reason: result.reason,
+          ...(result.profileId ? { profileId: result.profileId } : {}), ...(result.providerId ? { providerId: result.providerId } : {}), ...(result.modelId ? { defaultModelId: result.modelId } : {}), modelIds: result.models.map((entry) => entry.id), models: result.models }
+        : { supported: true, ready: false, reason: '实时音频服务无法连接，请检查 profile 与凭据。' };
     }
     return { providerCapabilities, providerCatalog, ...(session ? { sessionContext: session } : {}), realtimeReadiness };
   }

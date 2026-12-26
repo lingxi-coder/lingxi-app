@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -678,20 +679,19 @@ export async function waitForPackagedAppExit(child, requestQuit) {
     child.once('exit', onExit);
   });
   try {
-    // Subscribe before requesting quit: CDP may close its socket only after
-    // the process has already exited. Listening afterwards loses that event.
-    await requestQuit();
-    if (child.exitCode !== null || child.signalCode !== null) { assertCleanExit(); return; }
-    const result = await Promise.race([
-      exited,
-      new Promise((_, rejectPromise) => {
-        // macOS Chromium can finish its native profile fsync after `quit` and
-        // all application drains. An observed clean exit took 18.3 seconds;
-        // keep a finite deadline without terminating those durable writes.
-        timer = setTimeout(() => rejectPromise(new Error('packaged app did not exit after Browser.close within 30000ms')), 30_000);
-      }),
-    ]);
-    assertCleanExit(result);
+    // Cover both dispatch and native shutdown with a single deadline. An exit
+    // may arrive before the sender (Apple Events or CDP) acknowledges quit.
+    let phase = 'request pending';
+    const deadline = new Promise((_, rejectPromise) => {
+      timer = setTimeout(() => rejectPromise(new Error(
+        `packaged app did not exit within 30000ms (pid=${child.pid ?? 'unknown'}, ${phase})`,
+      )), 30_000);
+    });
+    const requested = Promise.resolve(requestQuit()).then(() => {
+      phase = 'waiting for process exit';
+      return child.exitCode !== null || child.signalCode !== null ? child : exited;
+    });
+    assertCleanExit(await Promise.race([exited, requested, deadline]));
   } finally {
     clearTimeout(timer);
     child.removeListener('exit', onExit);
@@ -699,21 +699,26 @@ export async function waitForPackagedAppExit(child, requestQuit) {
 }
 
 async function closePackagedApp(browser, child, bundleId) {
+  const started = Date.now();
+  const report = message => log(`quit pid=${child.pid} elapsed=${Date.now() - started}ms ${message}`);
   try {
     await waitForPackagedAppExit(child, async () => {
-    try {
-      execFileSync('/usr/bin/osascript', ['-e', `tell application id "${bundleId}" to quit`], { stdio: 'pipe' });
-    } catch {
-      try {
-        await Promise.race([
-          browser.send('Browser.close'),
-          delay(2_000).then(() => { throw new Error('Browser.close timed out'); }),
-        ]);
-      } catch {
-        // Best effort fallback when Apple Events are unavailable.
+      if (process.platform === 'darwin') {
+        report('sending Apple Event');
+        try {
+          await promisify(execFile)('/usr/bin/osascript', ['-e', `tell application id "${bundleId}" to quit`], { timeout: 5_000 });
+          report('Apple Event acknowledged');
+          return;
+        } catch {
+          if (child.exitCode !== null || child.signalCode !== null) return;
+          report('Apple Event was not acknowledged');
+        }
       }
-    }
+      report('sending CDP Browser.close');
+      // The socket can close before the acknowledgement. Only exit(0) is success.
+      await browser.send('Browser.close', {}, 2_000).catch(() => report('CDP closed or timed out'));
     });
+    report('clean process exit');
   } catch (error) {
     if (process.platform === 'darwin' && child.exitCode === null && child.signalCode === null) {
       const samplePath = join(tmpdir(), `lingxi-smoke-shutdown-${child.pid}-${Date.now()}.sample.txt`);

@@ -314,6 +314,23 @@ test('packaged exit waits for the observed slow native profile flush and still r
   assert.equal(child.listenerCount('exit'), 0);
 });
 
+test('packaged quit deadline covers a hung request and still recognizes an independent exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const exits of [true, false]) {
+    const child = Object.assign(new EventEmitter(), { pid: 123, exitCode: null, signalCode: null });
+    const waiting = waitForPackagedAppExit(child, () => new Promise(() => {}));
+    if (exits) {
+      child.emit('exit', 0, null);
+      await waiting;
+    } else {
+      const rejected = assert.rejects(waiting, /did not exit within 30000ms .*pid=123, request pending/);
+      t.mock.timers.tick(30_001);
+      await rejected;
+    }
+    assert.equal(child.listenerCount('exit'), 0);
+  }
+});
+
 test('packaged exit rejects a process that stays alive beyond the bounded deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const child = Object.assign(new EventEmitter(), { exitCode: null, signalCode: null });

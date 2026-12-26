@@ -145,6 +145,7 @@ import {
   sanitizeDiagnostic,
 } from './host-utils.js';
 import { isSessionId } from './sessionIdentity.js';
+import { observeMetadataDrain } from './sessionMetadataDrain.js';
 import { parseVisualizationReference, type VisualizationReference } from '../shared/visualization.js';
 import {
   assertCommandAllowedDuringTurn,
@@ -1044,7 +1045,8 @@ export class SessionRuntime {
   private draftModeRestorationRequired: boolean;
   private freshOwnedReplay?: { client: BridgeClient; generation: number };
   constructor(private readonly opts: BridgeManagerOptions, sessionMode?: RuntimeSessionMode,
-    private readonly durableDraftTitle?: string, private readonly freshOwnedSession = false) {
+    private readonly durableDraftTitle?: string, private readonly freshOwnedSession = false,
+    private readonly metadataShutdown?: AbortSignal) {
     this.sessionMode = sessionMode ?? opts.expectedSessionMode;
     this.draftSessionMode = sessionMode;
     this.draftModeRestorationRequired = sessionMode !== undefined;
@@ -1528,6 +1530,10 @@ export class SessionRuntime {
 
   get hasActiveAudio(): boolean { return this.audioOperations > 0; }
   get hasActiveMetadata(): boolean { return this.metadataOperations > 0; }
+
+  waitForMetadataIdle(): Promise<boolean> {
+    return this.hasActiveMetadata ? observeMetadataDrain(this.metadataDrainWaiters) : Promise.resolve(true);
+  }
 
   private get hasNonTurnWork(): boolean {
     return this.liveSideChats.size > 0 || this.hasWorkBeyondSideChats;
@@ -4611,7 +4617,8 @@ export class SessionRuntime {
         if (this.client !== client || this.generation !== generation || this.disposed || this.sessionMode !== mode) {
           throw new Error('The metadata runtime owner changed.');
         }
-        if (this.metadataAdmissionBlocked || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
+        if (this.disposing || this.metadataShutdown?.aborted || this.metadataAdmissionBlocked
+          || this.changingWorkspace || this.isStarting || this.state.status !== 'connected') {
           throw new Error('The metadata runtime is changing.');
         }
         const child = this.child;
@@ -4647,8 +4654,11 @@ export class SessionRuntime {
   /** Retain this sidecar until its old metadata writes have a drain proof. */
   private async waitForMetadataDrain(pid: number, child: ChildProcess | null, generation: number, client: BridgeClient): Promise<void> {
     const alive = () => (child === null || (child.exitCode === null && child.signalCode === null)) && this.processIsAlive(pid);
-    const recovered = () => this.client !== client && this.generation !== generation
+    const recovered = () => (this.child?.pid ?? this.adoptedPid) === pid && this.client !== client && this.generation !== generation
       && this.state.status === 'connected' && this.liveConnectionRecovered;
+    // Recovery outlives a cancelled quit. Back off on a persistently broken
+    // endpoint, but do not release the lease on a retry count or a timeout.
+    let delay = 250;
     while (!this.disposed && alive()) {
       const currentPid = this.child?.pid ?? this.adoptedPid;
       if (currentPid === pid) {
@@ -4659,7 +4669,8 @@ export class SessionRuntime {
           if (recovered()) return;
         }
       }
-      if (!this.disposed && alive()) await new Promise<void>(resolve => setTimeout(resolve, 250));
+      if (!this.disposed && alive()) await new Promise<void>(resolve => setTimeout(resolve, delay));
+      delay = Math.min(delay * 2, 2_000);
     }
   }
 
@@ -5686,15 +5697,18 @@ export class SessionRuntime {
   dispose(options?: { replacing?: boolean }): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposing = true;
-    clearTimeout(this.accountRetry);
-    this.finishRealtime();
-    this.clearSavedSides();
-    this.desiredRunning = false;
-    this.cancelAutomaticRecovery();
-    this.metadataAdmissionBlocked = true;
     const operation = (async () => {
-      if (this.hasActiveMetadata) await new Promise<void>(resolve => this.metadataDrainWaiters.add(resolve));
+      if (this.hasActiveMetadata && !await this.waitForMetadataIdle()) {
+        this.disposing = false;
+        this.disposePromise = undefined;
+        throw new Error('The session metadata writer is still active. Try closing again later.');
+      }
       if (this.disposed) return;
+      clearTimeout(this.accountRetry);
+      this.finishRealtime();
+      this.clearSavedSides();
+      this.desiredRunning = false;
+      this.cancelAutomaticRecovery();
       this.disposed = true;
       await this.restartChain.catch(() => undefined);
       if (this.opts.envelopeEvents) {

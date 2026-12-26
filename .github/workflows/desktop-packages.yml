@@ -58,6 +58,8 @@ jobs:
     # The Intel runner can spend over 150 minutes in the cold Rust build alone.
     timeout-minutes: ${{ (matrix.runner == 'macos-15-intel' || matrix.platform == 'win32') && 300 || 150 }}
     env:
+      # Use the runner's Git TLS implementation for locked Git dependencies.
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
       RUST_MIN_STACK: "16777216"
 
     steps:

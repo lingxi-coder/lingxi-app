@@ -1,3 +1,4 @@
+import { runSettingsFixture as runFixture } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { app, BrowserWindow } from 'electron';
@@ -87,10 +88,10 @@ async function main() {
     await waitFor(`document.querySelector('.turn-file-undo:enabled')?.textContent === 'Undo'`);
     await run(`document.querySelector('.turn-file-undo').click()`);
     await waitFor(`document.querySelector('.turn-file-summary [role="alert"]')?.textContent.includes('src/recover.ts') && document.querySelector('.turn-file-undo').disabled`);
-    await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
+    return result;
   } finally {
     if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
     win.destroy();
   }
 }
-main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+void runFixture(app, main);

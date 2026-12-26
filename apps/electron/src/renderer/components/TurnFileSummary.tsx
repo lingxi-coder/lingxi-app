@@ -1,5 +1,6 @@
 import { tr } from '../i18n/locale';
 import { useI18n } from '../i18n/useI18n';
+import { desktopHost } from '../bridge/bridgeConnection';
 import { turnFileState } from '../model/turnFileState';
 import type { TurnFileState } from '@lingxi/bridge-client/protocol';
 import type { GitScope } from '../../shared/git';
@@ -29,7 +30,7 @@ export const TurnFileSummary = memo(function TurnFileSummary({ files, scope, run
   const generation = useRef(0);
   const projectPath = scope?.projectPath;
   const sessionId = scope?.sessionId;
-  const git = typeof window === 'undefined' ? undefined : window.lingxi?.git;
+  const git = desktopHost()?.git;
   const action = result?.turnAction;
   const canRestore = git && projectPath && sessionId && snapshot && !running && !busy
     && (action === 'undo' || action === 'redo');

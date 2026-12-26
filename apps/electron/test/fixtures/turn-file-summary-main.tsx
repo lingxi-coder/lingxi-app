@@ -1,3 +1,4 @@
+import type { GitApi } from '../../src/shared/git';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Stage } from '../../src/renderer/components/Stage';
@@ -22,7 +23,7 @@ setLanguagePreference('en');
 const snapshot = 'b8b00575-1199-41ae-a48b-63bb944c878d';
 let undone = false;
 let evicted = false;
-window.lingxi = { git: {
+const git: GitApi = {
   onChanged: () => () => {},
   async request(scope, request) {
     if (request.kind !== 'turnFiles' || scope.sessionId !== 'turn-review-fixture' || request.snapshot !== snapshot || request.ids.join() !== '0,1') throw new Error('Unexpected request');
@@ -40,7 +41,8 @@ window.lingxi = { git: {
     if (request.action === 'redo') undone = false;
     return { turnAction: undone ? 'redo' : 'undo' };
   },
-} } as typeof window.lingxi;
+};
+Object.assign(window, { lingxi: { git } });
 
 const files = ['apps/electron/src/renderer/components/Stage.tsx', 'apps/electron/src/renderer/global.css'].map((path, index) => ({
   path, snapshot, toolIds: [String(index)], additions: index ? 2 : 44, removals: index ? 0 : 10,

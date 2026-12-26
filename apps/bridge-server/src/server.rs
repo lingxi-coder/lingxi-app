@@ -6440,7 +6440,11 @@ impl FramePump for BridgeConnection {
                 }
                 if method == "desktop_turn_files" {
                     let response = match self.turn_file_request(&params, &out).await {
-                        Ok(result) => Frame::Response(BridgeResponse { id, result: Some(result), error: None }),
+                        Ok(result) => Frame::Response(BridgeResponse {
+                            id,
+                            result: Some(result),
+                            error: None,
+                        }),
                         Err(message) => Self::error_response(id, message),
                     };
                     let _ = out.send(response);

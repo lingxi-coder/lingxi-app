@@ -41,12 +41,12 @@ Bilingual system and SDK documentation for the current working tree. Generated f
 - [Teams, chats and messages](teams.md) — Create a team, start a conversation, send a message or work with a shared Bot.
 - [Personal and shared Bots](bots.md) — Create a persistent assistant, choose who can use it and check a missing reply.
 - [Friends](friends.md) — Add a friend, chat one-to-one, share a Bot with a friend or invite a friend to a team.
-- [Datasets](datasets.md) — Create a Dataset, share it into a conversation with fixed, latest or editable access, connect a data source and bind data to apps, pages, Bots and tasks.
-- [Publish and share Local Apps](local-apps.md) — Release to your Apps library, share an installable copy or use your running desktop app from a paired device.
+- [Cloud tables in conversations](datasets.md) — Keep a record with a shared Bot, approve a table in a team channel and edit a Visualize card. Access follows the conversation and the table.
+- [Local App availability](local-apps.md) — Public builds keep Local Apps disabled. Existing projects and data stay on the original host. Use a shared Bot and a cloud table to collect records in a conversation.
 - [Models](models.md) — Pick a model for this session. LingXi keeps the choice in your config directory.
 - [Remote control](remote-control.md) — Open a session on your own computer from a signed-in browser. The computer has to approve the browser first.
 - [On-device execution](mobile-execution.md) — On iPhone and Android, commands run in a Linux environment on that phone.
-- [Remote, bots, and apps](related-products.md) — A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.
+- [Remote sessions and Bots](related-products.md) — Open authorized sessions and Bots on your own computer from a paired browser.
 - [Help](help.md) — Check the local setup, then write to LingXi support. Privacy requests use the same address.
 
 ## API

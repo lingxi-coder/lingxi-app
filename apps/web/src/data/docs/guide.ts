@@ -261,6 +261,10 @@ export const productPages: DocPage[] = [
         t('On the phone or another computer, open the remote page and sign in with that same account.', '在手机或另一台电脑上打开远控页面，用同一个账号登录。'),
         t('Choose the computer. The first time, compare the pairing code in the browser with the code on that computer, then allow it there.', '选择这台电脑。第一次连接时，对照浏览器和电脑上的配对码，然后在电脑上允许。'),
       ], links: [{ label: t('Open remote control', '打开远控'), href: '/remote' }] },
+      { id: 'remote-data', title: t('Sessions, Bots and data permissions', '远程会话、Bot 与数据权限'), paragraphs: [
+        t('Pairing lets you use the sessions and Bots that the computer exposes. Table ownership and edit rights still depend on the account and conversation. Open the original chat to check Data permissions.', '配对后，你可以使用电脑已开放的会话和 Bot。表的归属与编辑权限仍取决于账号和会话。请回到原会话查看「数据权限」。'),
+        t('Public releases disable remote Local App launch and local data sources. You do not need to pair again to use a shared cloud card.', '正式版停用本地应用的远程启动和本地数据源。使用已经共享的云端卡片无需重新配对。'),
+      ], links: [{ label: t('Check table access', '检查表格权限'), href: '/docs/datasets#share-data' }] },
       { id: 'direct', title: t('The browser talks to your computer', '浏览器直接连接你的电脑'), paragraphs: [
         t('If the computer is missing, check the signed-in account, the computer’s internet connection and its Remote Control setting. If the computer appears but a session or Bot is missing, check the remote-access switch for that particular session or Bot on Desktop.', '如果看不到电脑，先检查登录账号、电脑网络和桌面版的远控总开关。如果能看到电脑却找不到会话或 Bot，检查桌面版上该会话或 Bot 自己的远程访问开关。'),
         t('Remote control lists your computers and opens one session at a time. The browser connects to the desktop app. The computer must be on, online, and running LingXi with remote control enabled.', '远控列出你的电脑，一次打开一个会话。浏览器连接的是桌面应用。电脑需要开机、在线，并且灵犀正在运行且已开启远程控制。'),

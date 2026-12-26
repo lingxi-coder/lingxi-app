@@ -116,7 +116,7 @@ export const customizePages: DocPage[] = [
     ],
     sections: [
       { id: 'layout', title: t('Where to put one', '放在哪里'), paragraphs: [
-        t('In Chat or Code, ask LingXi how to use the product or enter /lingxi-api with a topic such as teams, bots, remote-control or local-app. For a personal Bot draft, use /create-bot.', '在 Chat 或 Code 中可以直接问灵犀如何使用产品，也可以输入 /lingxi-api，加上 teams、bots、remote-control 或 local-app 主题。想起草个人 Bot 时可用 /create-bot。'),
+        t('In Chat or Code, enter /lingxi-api datasets for cloud tables or /lingxi-api remote-control for pairing. Use /create-bot to draft a personal Bot. A Skill cannot grant access to a table.', '在 Chat 或 Code 输入 /lingxi-api datasets 查看云端表指南，输入 /lingxi-api remote-control 查看配对方法。用 /create-bot 起草个人 Bot。Skill 本身不会授予表格权限。'),
         t('Each skill is a directory that contains SKILL.md. The name you see is the directory name. The short text comes from the file’s description, and an optional when_to_use field can add a longer hint.', '每个 skill 是一个含有 SKILL.md 的目录。你看到的名字是目录名。简短说明来自文件里的 description，可选的 when_to_use 可以再加一段使用提示。'),
         t('Project skills are every existing .lingxi/skills directory from the current directory up to the nearest git root. The walk stops at your home directory. The directory closest to the current folder is listed first. Your skills for every project live in ~/.lingxi/skills. When a managed directory is configured, LingXi also reads <managed>/.lingxi/skills. Extra roots passed into the session appear after those.', '项目 skill 来自当前目录往上、直到最近的 git 根目录之间每一个存在的 .lingxi/skills。走到你的主目录就停止。离当前文件夹最近的目录排在前面。对所有项目生效的 skill 在 ~/.lingxi/skills。配置了托管目录时，灵犀还会读取 <managed>/.lingxi/skills。会话额外收到的根目录排在这些之后。'),
       ], code: [{
@@ -394,7 +394,7 @@ export const handbookReferencePages: DocPage[] = [
           [t('/init', '/init'), t('Create a project LINGXI.md.', '创建项目的 LINGXI.md。')],
           [t('/memory', '/memory'), t('Show the loaded instruction files.', '显示已加载的说明文件。')],
           [t('/model', '/model'), t('Choose the model.', '选择模型。')],
-          [t('/lingxi-api', '/lingxi-api'), t('Ask a product question, such as how to create a team or share a Local App.', '询问产品用法，例如如何创建团队或共享 Local App。')],
+          [t('/lingxi-api', '/lingxi-api'), t('Ask how to create a team, approve a table or change a record in a card.', '询问如何创建团队、审批建表或在卡片中修改记录。')],
           [t('/create-bot', '/create-bot'), t('Draft a personal Bot for review on Desktop.', '起草个人 Bot，在桌面版审核并创建。')],
           [t('/permissions', '/permissions'), t('Manage allow and deny rules.', '管理允许和拒绝规则。')],
           [t('/plan', '/plan'), t('Enter planning or view the current plan. Use /plan off to exit without changing permissions.', '进入规划或查看当前计划。输入 /plan off 退出，保留当前权限。')],
@@ -463,8 +463,8 @@ export const extraProductPages: DocPage[] = [
   },
   {
     id: 'related-products', group: 'product',
-    title: t('Remote, bots, and apps', '远控、Bot 和应用'),
-    description: t('A signed-in browser can open a computer that is already running LingXi, including its bots, sessions, and local apps.', '已登录的浏览器可以打开一台已经在运行灵犀的电脑，包括它的 Bot、会话和本地应用。'),
+    title: t('Remote sessions and Bots', '远程会话与 Bot'),
+    description: t('Open authorized sessions and Bots on your own computer from a paired browser.', '从已配对的浏览器打开自己电脑上已授权的会话和 Bot。'),
     sourceUrl: app,
     sources: [
       { repo: 'lingxi-app', path: 'apps/web/src/pages/RemotePage.tsx' },
@@ -482,10 +482,10 @@ export const extraProductPages: DocPage[] = [
         { label: t('Open remote control', '打开远控'), href: '/remote' },
         { label: t('Teams and messages', '团队和消息'), href: '/docs/teams' },
         { label: t('Personal and shared Bots', '个人与共享 Bot'), href: '/docs/bots' },
-        { label: t('Publish and share Local Apps', '发布和共享 Local App'), href: '/docs/local-apps' },
+        { label: t('Cloud tables in conversations', '会话中的云端数据表'), href: '/docs/datasets' },
       ] },
-      { id: 'apps', title: t('Apps on the computer', '电脑上的应用'), paragraphs: [
-        t('The Apps view lists local apps that run on the connected desktop and open in this browser. An app appears there after remote access is enabled for it on the desktop. The row says it runs on the desktop. Long-running work belongs on that computer; the phone apps also run work on the phone itself.', '应用视图列出在已连接的桌面电脑上运行、并在这个浏览器里打开的本地应用。在桌面版里为某个应用打开远程访问之后，它会出现在这里。这一行会标明它运行在桌面电脑上。长时间的工作适合放在那台电脑上；手机应用也会把工作放在手机自己上面运行。'),
+      { id: 'apps', title: t('Local App availability', '本地应用可用范围'), paragraphs: [
+        t('Public builds disable Local Apps and local data sources, including remote launch. Existing projects and data stay on their host. For a shared cloud table, open its original conversation.', '正式版停用本地应用及本地数据源，包括远程启动。原有项目与数据保留在原设备。查看已共享的云端表，请打开原会话。'),
       ], links: [{ label: t('On-device execution', '在手机上执行'), href: '/docs/mobile-execution' }] },
     ],
   },

@@ -328,6 +328,7 @@ export interface LingxiApi {
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
     pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
+    voiceFlowUseNow?: boolean;
     audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
@@ -384,7 +385,7 @@ export interface LingxiApi {
   touchSession(projectPath: string, sessionId: string, selection?: SessionOpenSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   renameSession(projectPath: string, sessionId: string, title: string, selection: SessionMetadataSelection): Promise<ProjectSessionCatalogState & { projectPath: string }>;
   clearSession(sessionId: string, name?: string): Promise<void>;
-  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording): Promise<void | 'withdrawn'>;
+  sendPrompt(sessionId: string, text: string, images?: ImageRefDto[], turnId?: number, visualizationContext?: VisualizationReference, recording?: ChatRecording, flowLeaseId?: string): Promise<void | 'withdrawn'>;
   withdrawPendingPrompt(sessionId: string, turnId: number): Promise<{ foregroundActive: boolean } | null>;
   approve(sessionId: string, requestId: number, response?: PermissionResponseDto): Promise<void>;
   deny(sessionId: string, requestId: number): Promise<void>;
@@ -847,7 +848,7 @@ const api: LingxiApi = {
   touchSession: (projectPath, sessionId, selection) => ipcRenderer.invoke(CH_SESSION_TOUCH, projectPath, sessionId, selection) as Promise<ProjectSessionCatalogState & { projectPath: string }>,
   renameSession: (projectPath, sessionId, title, selection) => ipcRenderer.invoke(CH_SESSION_RENAME, projectPath, sessionId, title, selection) as Promise<ProjectSessionCatalogState & { projectPath: string }>,
   clearSession: (sessionId, name) => ipcRenderer.invoke(CH_SESSION_CLEAR, sessionId, name) as Promise<void>,
-  sendPrompt: (sessionId, text, images, turnId, visualizationContext, recording) => ipcRenderer.invoke(CH_SEND_PROMPT, sessionId, text, images ?? [], turnId, visualizationContext, recording) as Promise<void | 'withdrawn'>,
+  sendPrompt: (sessionId, text, images, turnId, visualizationContext, recording, flowLeaseId) => ipcRenderer.invoke(CH_SEND_PROMPT, sessionId, text, images ?? [], turnId, visualizationContext, recording, flowLeaseId) as Promise<void | 'withdrawn'>,
   withdrawPendingPrompt: (sessionId, turnId) => ipcRenderer.invoke(CH_WITHDRAW_PROMPT, sessionId, turnId),
   approve: (sessionId, requestId, response) => ipcRenderer.invoke(CH_APPROVE, sessionId, requestId, response) as Promise<void>,
   deny: (sessionId, requestId) => ipcRenderer.invoke(CH_DENY, sessionId, requestId) as Promise<void>,

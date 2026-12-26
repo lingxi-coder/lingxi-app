@@ -171,6 +171,11 @@ export class VoiceFlowController {
     this.publish();
   }
 
+  isActive(): boolean {
+    const { phase } = this.getState();
+    return !this.disposed && phase !== 'failed' && phase !== 'configurationRequired' && phase !== 'paused';
+  }
+
   getState(): VoiceFlowState {
     return this.state;
   }

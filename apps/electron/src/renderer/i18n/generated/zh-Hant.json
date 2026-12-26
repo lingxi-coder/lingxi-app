@@ -2953,6 +2953,8 @@
   "desktop_voice_save": "儲存設定",
   "desktop_voice_unsaved": "修改尚未儲存。",
   "desktop_voice_saved_locally": "僅儲存在此裝置。",
+  "desktop_voice_flow_use_now": "語音對話期間使用 Now",
+  "desktop_voice_flow_use_now_hint": "此對話中的新語音和文字會中斷目前的工作。暫停或結束語音後，恢復待傳送訊息的優先順序設定。",
   "desktop_voice_conversation_mode": "對話模式",
   "desktop_voice_realtime_host_unavailable": "目前宿主尚未提供透過 Agent 工具與權限流程的即時對話。",
   "desktop_voice_agent_conversation_hint": "辨識輸入後交給目前 Agent，按輸出設定朗讀回覆。",

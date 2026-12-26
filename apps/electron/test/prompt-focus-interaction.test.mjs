@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import electronBinary from 'electron';
+import { runSettingsScreenProcess as runFixture } from './fixtures/settings-screen-process.mjs';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -11,10 +12,9 @@ import { createServer } from 'vite';
 
 const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
-const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const composerDraftDriver = join(fixtureRoot, 'composer-draft-electron.mjs');
 
-async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
+async function checkComposerDraft(scenario = '') {
   const rendererHtml = readFileSync(join(electronRoot, 'src/renderer/index.html'), 'utf8');
   const imagePolicy = rendererHtml.match(/\bimg-src [^;]+/)?.[0];
   assert.ok(imagePolicy, 'Desktop renderer must define its image policy');
@@ -34,51 +34,28 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
       dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'],
     },
   });
-  const childOutput = [];
-  const childError = [];
-  let child;
 
   try {
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
-    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${loadingCaret ? '?loading-caret' : flowRetry ? '?flow-retry' : ''}`;
-    child = spawn(process.execPath, [electronBinary, composerDraftDriver, fixtureUrl], {
-      cwd: electronRoot,
-      env: {
-        ...process.env,
-        ELECTRON_ENABLE_LOGGING: '0',
-        ELECTRON_IS_DEV: '0',
-        LINGXI_TEST_USER_DATA: temporaryUserData,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', (chunk) => childOutput.push(String(chunk)));
-    child.stderr.on('data', (chunk) => childError.push(String(chunk)));
-
-    const result = await new Promise((resolveResult, rejectResult) => {
-      const timeout = setTimeout(() => {
-        child.kill('SIGTERM');
-        rejectResult(new Error(`Electron composer draft fixture timed out\n${childError.join('')}`));
-      }, loadingCaret ? 45_000 : 20_000);
-      child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
-      child.once('exit', (code, signal) => {
-        clearTimeout(timeout);
-        const output = childOutput.join('').trim().split('\n').at(-1);
-        if (code !== 0 || !output) {
-          rejectResult(new Error(`Electron composer draft fixture exited ${code ?? signal}\n${childError.join('')}`));
-          return;
-        }
-        try { resolveResult(JSON.parse(output)); }
-        catch (error) { rejectResult(new Error(`Invalid Electron composer draft output: ${output}`, { cause: error })); }
-      });
+    const fixtureUrl = `http://127.0.0.1:${address.port}/composer-draft-fixture.html${scenario ? '?' + scenario : ''}`;
+    const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
+      LINGXI_TEST_USER_DATA: temporaryUserData, LINGXI_PROMPT_TEST_QUIT: '1' };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const result = await runFixture(electronBinary, [composerDraftDriver, fixtureUrl], {
+      cwd: electronRoot, env, scenario: scenario || 'composer-draft',
     });
 
-    if (flowRetry) {
+    if (scenario === 'flow-now') {
+      assert.deepEqual(result, { flowNow: true });
+      return;
+    }
+    if (scenario === 'flow-retry') {
       assert.deepEqual(result, { flowRetry: true });
       return;
     }
-    if (loadingCaret) {
+    if (scenario === 'loading-caret') {
       assert.deepEqual(result, { loadingSelection: true });
       return;
     }
@@ -123,18 +100,12 @@ async function checkComposerDraft(loadingCaret = false, flowRetry = false) {
       sentPending: 'pending follow-up',
     });
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill('SIGTERM');
-      await new Promise((resolveExit) => {
-        const timeout = setTimeout(resolveExit, 2000);
-        child.once('exit', () => { clearTimeout(timeout); resolveExit(); });
-      });
-    }
     await vite.close();
     rmSync(temporaryUserData, { recursive: true, force: true });
   }
 }
 
 test('real Electron restores an independent unsent composer draft for each session', () => checkComposerDraft());
-test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft(true));
-test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft(false, true));
+test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft('loading-caret'));
+test('real Electron tags spoken and typed follow-ups only during the active voice conversation', () => checkComposerDraft('flow-now'));
+test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft('flow-retry'));

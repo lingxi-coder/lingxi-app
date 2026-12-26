@@ -2790,7 +2790,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
         sendTrackedPrompt: (text, images, imageNames, filePaths, options) => {
           const owner = flowLease();
           return owner && ownsFlow(owner) ? bridge.sendTrackedPrompt(text, images, imageNames, filePaths,
-            { ...options, sessionId: owner.sessionId }) : null;
+            { ...options, sessionId: owner.sessionId, flowLeaseId: owner.leaseId }) : null;
         },
         subscribeTrackedSpeech: bridge.subscribeTrackedSpeech,
         cancelTrackedPrompt: bridge.cancelTrackedPrompt,
@@ -3064,6 +3064,11 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   // The native child admits one prompt at a time, but the editor may
   // already accept more text while an earlier prompt awaits its ACK.
   const canSubmit = imageReads === 0 && (ready || Boolean(child?.queued.length && !child.closing && !child.restoring));
+  // The retained Agent conversation owns the microphone. Typed follow-ups go
+  // through the same queue, without starting a competing autoplay operation.
+  const canTypeDuringFlow = !!bridge.bootstrap?.settings.voiceFlowUseNow && !bot && !sideChat
+    && standardFlow.current?.retained === true && standardFlow.current.owner.sessionId === activeSessionId
+    && !closingAudio.current && !visualizationChip && !imageAttachments.length;
   const sideCreationPending = useRef(false);
   const notifySendFailure = (message = tr('remote_send_failed'), sessionId = draftSessionId.current) => {
     if (sessionId === draftSessionId.current) setSendFailure({ sessionId, message });
@@ -3071,7 +3076,8 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
   const submit = async () => {
     const snapshot = input.current ? richPromptSnapshot(input.current) : { text, files: selectedFiles };
     const value = promptWithFileMentions(snapshot.text, snapshot.files);
-    if (!canSubmit || flowModeRef.current) return;
+    if (!canSubmit || (flowModeRef.current && (!canTypeDuringFlow || closingAudio.current
+        || standardFlow.current?.owner.sessionId !== draftSessionId.current))) return;
     setSendFailure(null);
     if (!value) {
       if (imageAttachments.length) notifySendFailure('请先输入问题，再发送图片。');
@@ -3273,15 +3279,19 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
       const supportsTrackedSend = typeof bridge.sendTrackedPrompt === 'function';
       // Start retiring old playback before dispatch, but register this turn's
       // listener without awaiting native cleanup: a fast reply can end meanwhile.
-      const previousAutoplayStopped = voicePrefs.autoPlayReplies && audio && supportsTrackedSend
+      const previousAutoplayStopped = !flowModeRef.current && voicePrefs.autoPlayReplies && audio && supportsTrackedSend
         ? cancelAutoplay() : Promise.resolve();
+      // A failed or paused Flow can still hold the microphone lease for safe cleanup.
+      const lease = standardFlow.current;
+      const flowLeaseId = !bot && !closingAudio.current && lease?.retained && lease.owner.sessionId === submittingSessionId
+        && flowControllerRef.current?.isActive() ? lease.owner.leaseId : undefined;
       const tracked = supportsTrackedSend
         ? bridge.sendTrackedPrompt(
             value,
             images,
             imageAttachments.map((attachment) => attachment.name),
             snapshot.files,
-            visualizationChip ? { visualizationContext: visualizationChip } : undefined,
+            visualizationChip ? { visualizationContext: visualizationChip } : flowLeaseId ? { flowLeaseId } : undefined,
           )
         : null;
       if (supportsTrackedSend && !tracked) {
@@ -3295,7 +3305,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
         snapshot.files,
       );
       if (bot && tracked) replyPlayer.current?.track(tracked, 'text');
-      if (!bot && bridge.activeBotId === undefined && voicePrefs.autoPlayReplies && audio && tracked) {
+      if (!flowModeRef.current && !bot && bridge.activeBotId === undefined && voicePrefs.autoPlayReplies && audio && tracked) {
         const autoplayTokenOwner = { kind: 'autoplay', id: tracked.token.clientTurnId } satisfies NativeAudioOwner;
         submittedAutoplayOwner = autoplayTokenOwner;
         autoplayOwner.current = autoplayTokenOwner;
@@ -4271,7 +4281,7 @@ export function BetaComposer({ bot, sideChat, localAppDraft, onLocalAppDraftCons
               <button
                 type="button"
                 className="composer-submit-button"
-                disabled={!canSubmit || !hasPrompt || flowMode}
+                disabled={!canSubmit || !hasPrompt || (flowMode && !canTypeDuringFlow)}
                 tabIndex={hasPrompt ? 0 : -1}
                 onClick={() => { void submit(); }}
                 aria-label={bridge.running ? tr('desktop_send_pending') : sideChat ? tr('desktop_navigation_send_side') : tr('desktop_send_prompt')}

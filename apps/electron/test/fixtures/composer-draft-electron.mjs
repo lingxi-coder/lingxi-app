@@ -1,11 +1,14 @@
 import { app, BrowserWindow } from 'electron';
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { writeSync } from 'node:fs';
+import { SETTINGS_QUIT } from './settings-screen-process.mjs';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://') || argument.startsWith('https://'));
 if (!url) throw new Error('fixture URL is required');
 
+if (process.env.LINGXI_PROMPT_TEST_QUIT) app.once('quit', (_event, code) => writeSync(1, `${SETTINGS_QUIT}${code}\n`));
 const testUserData = process.env.LINGXI_TEST_USER_DATA;
 if (testUserData) app.setPath('userData', testUserData);
 
@@ -55,6 +58,32 @@ async function main() {
 
     webContents.debugger.attach('1.3');
     await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    if (new URL(url).searchParams.has('flow-now')) {
+      const run = expression => webContents.executeJavaScript(expression);
+      const fixture = 'window.__composerDraftTest';
+      const send = 'document.querySelector(".composer-send-presence button")';
+      const type = async (text, count) => {
+        await setPrompt(webContents, text);
+        await waitFor(webContents, `!${send}.disabled`);
+        await run(`${send}.click()`);
+        await waitFor(webContents, `${fixture}.flowPrompts().length === ${count}`);
+      };
+      await run(`document.querySelector('[aria-label="Turn On Flow Mode"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+      const id = await run(`${fixture}.audioOwnerEvents().find(e => e.action === 'retain').leaseId`);
+      assert.ok(id);
+      await run(`${fixture}.finishSpeech()`);
+      await waitFor(webContents, `${fixture}.flowPrompts().length === 1`);
+      await type('typed follow-up', 2);
+      await run(`document.querySelector('[aria-label="Close Flow Mode"]').click()`);
+      await waitFor(webContents, `${fixture}.audioOwnerEvents().some(e => e.action === 'release')`);
+      await type('normal message', 3);
+      const messages = await run(`${fixture}.flowPrompts()`);
+      assert.deepEqual(messages.map(m => m.text), ['spoken follow-up', 'typed follow-up', 'normal message']);
+      assert.deepEqual(messages.map(m => m.flowLeaseId), [id, id, undefined]);
+      process.stdout.write(JSON.stringify({ flowNow: true }) + '\n');
+      return;
+    }
     if (new URL(url).searchParams.has('flow-retry')) {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';

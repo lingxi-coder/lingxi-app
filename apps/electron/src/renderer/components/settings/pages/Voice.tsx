@@ -662,6 +662,12 @@ export function Voice({ bridge }: PageContentProps) {
             <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
           </VoicePicker>
         </Row>
+        {displayDraft.conversation.mode === 'agent' && (
+          <Row title={tr('desktop_voice_flow_use_now')} desc={tr('desktop_voice_flow_use_now_hint')} align="center">
+            <Toggle label={tr('desktop_voice_flow_use_now')} value={bridge.bootstrap?.settings?.voiceFlowUseNow === true}
+              onChange={enabled => void bridge.setVoiceFlowUseNow(enabled)} />
+          </Row>
+        )}
         {displayDraft.conversation.mode === 'realtime' && <><Row title={tr('audio_independent')} desc={tr('audio_independent_guide')}>{null}</Row><Row title={tr("desktop_voice_interaction")} desc={tr(displayDraft.conversation.interaction === "interruptible" ? "audio_duplex_hint" : "desktop_voice_turn_hint")} align="center"><VoicePicker aria-label={tr("desktop_voice_realtime_interaction")} value={displayDraft.conversation.interaction} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, interaction: event.target.value } }))}><option value="turn_based">{tr("audio_realtime_turn_based")}</option><option value="interruptible">{tr("audio_realtime_interruptible")}</option></VoicePicker></Row>{cloudFields('conversation', displayDraft.conversation.cloud)}</>}
         {recordingTarget && !dirty && <Row title={tr('audio_send_recording')} desc={tr('audio_recording_disclosure')}>
           <span style={{ color: t.text2 }}>{recordingTarget.model}</span>

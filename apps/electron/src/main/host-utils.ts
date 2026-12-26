@@ -124,6 +124,7 @@ export interface PersistedSettings {
   pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
   /** Keep the computer awake while Bots work; see `PublicSettings`. */
   botsKeepAwake?: boolean;
+  voiceFlowUseNow?: boolean;
   audioDurationSeconds?: number;
   model?: string;
   /** Explicit model selections are scoped to their owning session. */
@@ -236,6 +237,7 @@ export function parseSettings(value: unknown): PersistedSettings {
     settings.collapseThoughtsByDefault = value['collapseThoughtsByDefault'];
   }
   if (isPendingMessagePriority(value['pendingMessagePriority'])) settings.pendingMessagePriority = value['pendingMessagePriority'];
+  if (typeof value['voiceFlowUseNow'] === 'boolean') settings.voiceFlowUseNow = value['voiceFlowUseNow'];
   if (isAudioDuration(value['audioDurationSeconds'])) settings.audioDurationSeconds = value['audioDurationSeconds'];
   if (typeof value['botsKeepAwake'] === 'boolean') {
     settings.botsKeepAwake = value['botsKeepAwake'];
@@ -401,6 +403,7 @@ export function publicSettings(settings: PersistedSettings): PublicSettings {
     ...(typeof telemetryEnabled === 'boolean' ? { telemetryEnabled } : {}),
     ...(typeof collapseThoughtsByDefault === 'boolean' ? { collapseThoughtsByDefault } : {}),
     ...(settings.pendingMessagePriority ? { pendingMessagePriority: settings.pendingMessagePriority } : {}),
+    ...(settings.voiceFlowUseNow !== undefined ? { voiceFlowUseNow: settings.voiceFlowUseNow } : {}),
     ...(settings.audioDurationSeconds !== undefined ? { audioDurationSeconds: settings.audioDurationSeconds } : {}),
     ...(typeof botsKeepAwake === 'boolean' ? { botsKeepAwake } : {}),
     ...(bypassPermissionsModeAccepted ? { bypassPermissionsModeAccepted: true } : {}),

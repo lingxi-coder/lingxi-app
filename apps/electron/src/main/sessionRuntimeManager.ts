@@ -1013,7 +1013,7 @@ export class SessionRuntimeManager {
       }
       return replay;
     });
-    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown) => {
+    ipcMain.handle(CH_SEND_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, text: unknown, images: unknown, turnId?: unknown, visualizationContext?: unknown, recording?: unknown, flowLeaseId?: unknown) => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
       const ready = this.waitForRuntimeReadiness(runtime, event, sessionId);
@@ -1025,7 +1025,8 @@ export class SessionRuntimeManager {
         return runtime.sendPrompt(text, [], turnId, undefined, undefined,
           { requireIdleFor: 'audio', recording: { ...recording, question: recording.question } });
       }
-      return runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext);
+      return runtime.sendComposerPrompt(ready, text, images, turnId, visualizationContext,
+        typeof flowLeaseId === 'string' ? { sender: event.sender, leaseId: flowLeaseId } : undefined);
     });
     ipcMain.handle(CH_WITHDRAW_PROMPT, async (event: IpcMainInvokeEvent, sessionId: unknown, turnId: unknown) => {
       this.assertSender(event);

@@ -503,6 +503,7 @@ export class SettingsStore {
     collapseThoughtsByDefault?: boolean;
     botsKeepAwake?: boolean;
     pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
+    voiceFlowUseNow?: boolean;
     audioDurationSeconds?: number;
     model?: string | null;
     apiBaseUrl?: string | null;
@@ -525,6 +526,15 @@ export class SettingsStore {
       }
       const previous = this.settings;
       this.settings = { ...previous, pendingMessagePriority: patch.pendingMessagePriority };
+      try { this.persist(); } catch (error) { this.settings = previous; throw error; }
+      return this.getPublic();
+    }
+    if ('voiceFlowUseNow' in patch) {
+      if (Object.keys(patch).length !== 1 || typeof patch.voiceFlowUseNow !== 'boolean') {
+        throw new Error('invalid voice flow priority preference');
+      }
+      const previous = this.settings;
+      this.settings = { ...previous, voiceFlowUseNow: patch.voiceFlowUseNow };
       try { this.persist(); } catch (error) { this.settings = previous; throw error; }
       return this.getPublic();
     }

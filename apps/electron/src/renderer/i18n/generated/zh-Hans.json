@@ -2953,6 +2953,8 @@
   "desktop_voice_save": "保存设置",
   "desktop_voice_unsaved": "修改尚未保存。",
   "desktop_voice_saved_locally": "仅保存在此设备。",
+  "desktop_voice_flow_use_now": "语音对话期间使用 Now",
+  "desktop_voice_flow_use_now_hint": "此对话中的新语音和文字会打断当前任务。暂停或结束语音后，恢复待发送消息的优先级设置。",
   "desktop_voice_conversation_mode": "会话模式",
   "desktop_voice_realtime_host_unavailable": "当前宿主尚未提供通过 Agent 工具与权限链路的实时会话。",
   "desktop_voice_agent_conversation_hint": "识别输入后交给当前 Agent，按输出设置朗读回复。",

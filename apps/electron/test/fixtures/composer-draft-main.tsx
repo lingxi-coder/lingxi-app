@@ -28,6 +28,8 @@ const openaiOAuthFixture = new URLSearchParams(location.search).has('openai-oaut
 const creditRecoveryFixture = new URLSearchParams(location.search).has('credit-recovery');
 const mentionsFixture = new URLSearchParams(location.search).has('mentions');
 const slashHintsFixture = new URLSearchParams(location.search).has('slash-hints');
+const flowNowFixture = new URLSearchParams(location.search).has('flow-now');
+const flowPrompts: Array<{ text: string; flowLeaseId?: string }> = [];
 const flowRetryFixture = new URLSearchParams(location.search).has('flow-retry');
 const suggestionFeedback: Array<{ sessionId: string; uuid: string; action: string }> = [];
 const suggestionContexts: Array<Record<string, unknown>> = [];
@@ -355,6 +357,8 @@ function Fixture() {
       audioCancelCount: () => audioCancelCount,
       audioFinishCount: () => audioFinishCount,
       audioOwnerEvents: () => [...audioOwnerEvents],
+      flowPrompts: () => [...flowPrompts],
+      finishSpeech: () => settlePendingAudioListen?.({ type: 'transcript', text: 'spoken follow-up', language: 'en-US' }),
       failSilentListen: () => settlePendingAudioListen?.({ type: 'failed', error: { kind: 'no_speech', message: 'no speech was recognized' } }),
       savedMode: (mode, ready) => {
         setVoice(current => ({ ...current, conversation: { ...current.conversation, mode } }));
@@ -376,6 +380,17 @@ function Fixture() {
   }, []);
 
   const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive);
+  if (flowNowFixture) {
+    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision, voiceFlowUseNow: true });
+    Object.assign(bridge, {
+      sendTrackedPrompt: (text: string, _images: unknown, _names: unknown, _files: unknown, options?: { flowLeaseId?: string }) => {
+        flowPrompts.push({ text, flowLeaseId: options?.flowLeaseId });
+        return { token: { sessionId, clientTurnId: String(flowPrompts.length) }, queued: Promise.resolve() };
+      },
+      subscribeTrackedSpeech: () => () => {},
+      cancelTrackedPrompt: async () => {},
+    });
+  }
   if (flowRetryFixture) {
     Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
     bridge.audioSnapshot.realtimeReadiness = { supported: true, ready: realtimeReady };
@@ -457,6 +472,8 @@ declare global {
       audioCancelCount(): number;
       audioFinishCount(): number;
       audioOwnerEvents(): Array<{ action: string; sessionId?: string; leaseId?: string }>;
+      flowPrompts(): typeof flowPrompts;
+      finishSpeech(): void;
       failSilentListen(): void;
       savedMode(mode: 'agent' | 'realtime', ready: boolean): void;
       holdClose(): void;

@@ -1200,7 +1200,7 @@ export class HostController {
       this.assertSender(event);
       if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('invalid settings patch');
       const keys = Object.keys(patch);
-      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'pendingMessagePriority' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
+      if (keys.some((key) => key !== 'telemetryEnabled' && key !== 'theme' && key !== 'collapseThoughtsByDefault' && key !== 'botsKeepAwake' && key !== 'pendingMessagePriority' && key !== 'voiceFlowUseNow' && key !== 'audioDurationSeconds' && key !== 'model' && key !== 'apiBaseUrl' && key !== 'voice' && key !== 'voiceRevision' && key !== 'notifications' && key !== 'modelPickerVisibility' && key !== 'sidebar')) throw new Error('unsupported setting');
       const restartsBridge = 'apiBaseUrl' in patch || ('telemetryEnabled' in patch && patch.telemetryEnabled === true);
       if (restartsBridge) this.assertNoActiveTurn();
       // `model` is applied to a live session through `set_model`, then mirrored
@@ -1217,6 +1217,7 @@ export class HostController {
         collapseThoughtsByDefault?: boolean;
         botsKeepAwake?: boolean;
         pendingMessagePriority?: PublicSettings['pendingMessagePriority'];
+        voiceFlowUseNow?: boolean;
         audioDurationSeconds?: number;
         model?: string | null;
         apiBaseUrl?: string | null;
@@ -2395,6 +2396,17 @@ export class HostController {
     if (input['sessionId'] !== owner.sessionId || input['leaseId'] !== owner.leaseId) throw new Error('another conversation owns audio flow');
     if (this.bridge.get(owner.sessionId) !== owner.runtime) throw new Error('The audio session owner changed.');
     return owner;
+  }
+
+  /** Sample priority once at submission. Never change the user's queue preference or existing turns. */
+  pendingMessagePriority(sessionId: string, flow?: { sender: WebContents; leaseId: string }): PublicSettings['pendingMessagePriority'] {
+    const settings = this.settings.getPublic();
+    const owner = flow && this.audioFlowLeases.get(flow.sender);
+    if (settings.voiceFlowUseNow && settings.activeSession?.sessionId === sessionId && owner && flow
+        && owner.sessionId === sessionId && owner.leaseId === flow.leaseId && this.bridge.get(sessionId) === owner.runtime) {
+      return 'now';
+    }
+    return settings.pendingMessagePriority;
   }
 
   private retainAudioRuntime(runtime: SessionRuntime): () => void {

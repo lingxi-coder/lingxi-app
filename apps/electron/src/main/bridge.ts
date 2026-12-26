@@ -4248,12 +4248,13 @@ export class SessionRuntime {
   }
 
   /** Keep the prompt withdrawable through session startup, compact and credential loading. */
-  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown): Promise<void | 'withdrawn'> {
+  async sendComposerPrompt(ready: Promise<void>, text: unknown, images: unknown, turnId: unknown, context: unknown,
+    flow?: { sender: WebContents; leaseId: string }): Promise<void | 'withdrawn'> {
     if (typeof turnId !== 'number' || !Number.isSafeInteger(turnId) || turnId <= 0) {
       await ready;
       return this.sendPrompt(text, images, turnId, context);
     }
-    const queuePriority = this.opts.getPendingMessagePriority?.();
+    const queuePriority = this.opts.getPendingMessagePriority?.(this.sessionId, flow);
     const pending = { withdrawn: false };
     const release = () => {
       if (this.preparingComposerPrompts.get(turnId) === pending) this.preparingComposerPrompts.delete(turnId);

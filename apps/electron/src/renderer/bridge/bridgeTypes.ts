@@ -180,7 +180,7 @@ export interface UseBridge {
     images?: ImageRefDto[],
     imageNames?: string[],
     filePaths?: string[],
-    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording },
+    options?: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string },
   ): { token: DesktopTurnToken; queued: Promise<void> } | null;
   /** A follow-up a widget in the active session drafted, until the composer takes it. */
   readonly visualizationFollowup: VisualizationFollowup | null;
@@ -253,6 +253,7 @@ export interface UseBridge {
   cleanupPluginSecretsAfterUninstall?(pluginId: string, lastScopeRemoved: true): Promise<PluginSecretCleanupResult>;
   setThemePreference(theme: 'dark' | 'light' | 'system'): Promise<void>;
   setPendingMessagePriority(priority: PendingMessagePriority): Promise<void>;
+  setVoiceFlowUseNow(enabled: boolean): Promise<void>;
   setCollapseThoughtsByDefault(collapseThoughtsByDefault: boolean): Promise<void>;
   /** Keep this computer awake while Bots work; the host holds the preference and acts on it. */
   setAudioDurationSeconds(seconds: number): Promise<void>;

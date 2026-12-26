@@ -2953,6 +2953,8 @@
   "desktop_voice_save": "Save settings",
   "desktop_voice_unsaved": "Changes have not been saved.",
   "desktop_voice_saved_locally": "Saved only on this device.",
+  "desktop_voice_flow_use_now": "Use Now during voice conversations",
+  "desktop_voice_flow_use_now_hint": "New voice and text messages in this chat interrupt the current task. Pausing or ending voice mode restores your pending message preference.",
   "desktop_voice_conversation_mode": "Conversation mode",
   "desktop_voice_realtime_host_unavailable": "This host does not yet provide realtime conversations with Agent tools and permissions.",
   "desktop_voice_agent_conversation_hint": "Send recognized input to the current Agent and read replies using output settings.",

@@ -163,8 +163,9 @@ export interface BridgeManagerOptions {
   onModelChanged?: (model: string) => void;
   /** Persist only an explicitly requested, engine-confirmed model selection. */
   onModelSelected?: (model: string, source?: PromptSource) => void;
+  getPendingMessagePriority?: (sessionId: string, flow?: { sender: import('electron').WebContents; leaseId: string }) =>
+    import('../shared/settings.js').PendingMessagePriority | undefined;
   /** This session’s explicit selection; never the default for new sessions. */
-  getPendingMessagePriority?: () => import('../shared/settings.js').PendingMessagePriority | undefined;
   getSavedModel?: () => string | undefined;
   getSavedPermissionMode?: () => PermissionModeId | undefined;
   onPermissionModeSelected?: (mode: PermissionModeId) => void;

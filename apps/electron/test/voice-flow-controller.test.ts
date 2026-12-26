@@ -168,9 +168,11 @@ test('a model failure pauses both local and provider speech without speaking or 
     audio.queue({ type: 'transcript', text: 'question' }, { type: 'transcript', text: 'retry' });
     const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1, config), onStateChange() {} });
     await controller.start();
+    assert.equal(controller.isActive(), true);
     bridge.emit(bridge.sent[0]!.token, { type: 'completion', terminal: 'quota_exhausted', text: '500 You have no credits remaining.' });
     timers.advance(5000);
     assert.equal(controller.getState().phase, 'paused');
+    assert.equal(controller.isActive(), false);
     assert.match(controller.getState().detail, /credits/i);
     assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen']);
     await controller.retry();

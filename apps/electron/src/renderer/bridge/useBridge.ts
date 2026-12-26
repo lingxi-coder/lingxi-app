@@ -1536,7 +1536,7 @@ export function useBridge(): UseBridge {
     images: ImageRefDto[] = [],
     imageNames: string[] = [],
     filePaths: string[] = [],
-    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording } = {},
+    options: { purpose?: TrackedPromptPurpose; visualizationContext?: VisualizationContextChip; sessionId?: string; recording?: ChatRecording; flowLeaseId?: string } = {},
   ): { token: DesktopTurnToken; queued: Promise<void> } | null => {
     const trimmed = text.trim();
     const boundFlow = options.purpose === 'flow' && Boolean(options.sessionId);
@@ -1582,7 +1582,7 @@ export function useBridge(): UseBridge {
     pendingTrackedDispatches.current.add(token.clientTurnId);
     const context = options.visualizationContext;
     const queued = host.sendPrompt(sessionId, trimmed, images, token.turnId,
-      context ? { id: context.id, revision: context.revision } : undefined, options.recording).then((result) => {
+      context ? { id: context.id, revision: context.revision } : undefined, options.recording, options.flowLeaseId).then((result) => {
       pendingTrackedDispatches.current.delete(token.clientTurnId);
       cancelledTrackedTokens.current.delete(token.clientTurnId);
       // A stop before admission has no engine turn_ended. An ordinary
@@ -2435,6 +2435,11 @@ export function useBridge(): UseBridge {
     try { patchBootstrap({ settings: await host.updateSettings({ pendingMessagePriority }) }); }
     catch (cause) { capture(cause); }
   }, [host, patchBootstrap, capture]);
+
+  const setVoiceFlowUseNow = useCallback(async (voiceFlowUseNow: boolean) => {
+    if (!host) return;
+    try { patchBootstrap({ settings: await host.updateSettings({ voiceFlowUseNow }) }); } catch (cause) { capture(cause); }
+  }, [capture, host, patchBootstrap]);
 
   const setAudioDurationSeconds = useCallback(async (audioDurationSeconds: number) => {
     if (!host) return;
@@ -3333,6 +3338,7 @@ export function useBridge(): UseBridge {
     setThemePreference,
     setPendingMessagePriority,
     setCollapseThoughtsByDefault,
+    setVoiceFlowUseNow,
     setAudioDurationSeconds,
     setBotsKeepAwake,
     setApiBaseUrl,

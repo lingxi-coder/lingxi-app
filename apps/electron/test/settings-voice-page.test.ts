@@ -253,6 +253,20 @@ test('voice controls expose the current rate, autoplay state and one automatic r
   }
 });
 
+test('the Now override is opt-in and exclusive to Agent conversations', () => {
+  for (const mode of ['agent', 'realtime'] as const) {
+    for (const voiceFlowUseNow of [true, false, undefined]) {
+      const voice = prefs();
+      voice.conversation.mode = mode;
+      const props = { bridge: { audioSnapshot: snapshot(), bootstrap: { settings: { voice, voiceFlowUseNow } } } } as ComponentProps<typeof Voice>;
+      const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(false) }, createElement(Voice, props)));
+      const label = tr('desktop_voice_flow_use_now');
+      assert.equal(html.includes(label), mode === 'agent');
+      if (mode === 'agent') assert.ok(html.includes(`aria-checked="${!!voiceFlowUseNow}" aria-label="${label}"`));
+    }
+  }
+});
+
 test('cloud model and voice have independent, wrapping labels and separate trial actions', () => {
   const voice = audioConfigurationDefaults();
   voice.recognition.source = 'provider';

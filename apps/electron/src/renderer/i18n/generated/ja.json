@@ -2920,6 +2920,8 @@
   "desktop_voice_save": "設定を保存",
   "desktop_voice_unsaved": "変更は未保存です。",
   "desktop_voice_saved_locally": "このデバイスにのみ保存されます。",
+  "desktop_voice_flow_use_now": "音声会話中は Now を使用",
+  "desktop_voice_flow_use_now_hint": "このチャットの新しい音声とテキストで現在のタスクを中断します。音声を一時停止または終了すると、保留メッセージの優先度設定に戻ります。",
   "desktop_voice_conversation_mode": "会話モード",
   "desktop_voice_realtime_host_unavailable": "このホストは Agent のツールと権限に対応するリアルタイム会話をまだ提供していません。",
   "desktop_voice_agent_conversation_hint": "認識した入力を現在の Agent に送り、出力設定に従って返信を読み上げます。",

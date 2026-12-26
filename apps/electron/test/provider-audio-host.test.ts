@@ -330,3 +330,38 @@ test('automatic preflight never replaces explicit model admission or retries pai
     ['capabilities', null], ['capabilities', 'tts'], ['synthesize', 'tts'],
   ]);
 });
+
+test('standalone automatic audio never revives a stored manual account at dispatch', async () => {
+  const config = audioConfigurationDefaults();
+  config.speech.cloud = { binding: 'explicit_profile', profileId: 'openai', modelId: 'gpt-4o-mini-tts' };
+  const { service, requests } = host(() => ({ ...capability, supported: false, readiness: 'unsupported' }));
+  const session = { sessionId: 'test-session', profileId: 'openai-chatgpt', accountScope: 'unbound' };
+  const result = await service.execute('speech', config, { text: 'test' }, session, new AbortController().signal);
+  assert.deepEqual(requests.map(r => r.kind), ['capabilities']);
+  assert.deepEqual(requests[0].request.cloud, { binding: 'follow_session', profileId: null, modelId: null });
+  assert.deepEqual(requests[0].request.session, session);
+  assert.equal(result.type, 'failed');
+});
+
+test('account hints come from the actual provider response and contain only a validated ID prefix', async () => {
+  const id = 'aaaabbbb-2222-4333-8abc-123456789abc';
+  const failure = { kind: 'provider_error', message: 'audio provider returned HTTP 429' };
+  const config = audioConfigurationDefaults();
+  config.speech.source = 'provider';
+  for (const [response, expected] of [
+    [{ error: failure, selectedAccountId: id }, ['aaaabbbb']],
+    [{ error: failure, selectedAccountId: id + '-canary' }, []],
+    [{ error: failure, selectedAccountId: 42 }, []],
+    [{ error: failure }, []],
+    [{ pcmBase64: 'AAA=', sampleRateHz: 24000, usageContext: {
+      profileId: 'account.' + id, operationId: 'test', providerId: 'openai', modelId: 'tts',
+    } }, ['aaaabbbb']],
+  ] as const) {
+    const selected: string[] = [];
+    const { service, requests } = host(request => request.kind === 'capabilities' ? capability : response);
+    const result = await service.execute('speech', config, { text: 'hello', onAccountPrefix: prefix => selected.push(prefix) }, owner, new AbortController().signal);
+    assert.deepEqual(selected, expected);
+    assert.equal(requests.length, 2);
+    assert.equal(JSON.stringify(result).includes(id), false);
+  }
+});

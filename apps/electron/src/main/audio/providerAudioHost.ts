@@ -23,7 +23,14 @@ interface ProviderAudioCapabilityResponse {
   streaming: boolean;
   realtime: boolean;
 }
-interface ProviderAudioFailure { error: { kind: string; message: string } }
+interface ProviderAudioFailure { error: { kind: string; message: string }; selectedAccountId?: unknown }
+
+// A logical profile or a capability probe is not proof of which managed
+// account actually dispatched. Never log the raw scope or a provider message.
+function dispatchedAccountPrefix(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return /^([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.exec(value)?.[1]?.toLowerCase();
+}
 type Kind = 'recognition' | 'speech' | 'realtime';
 const PROVIDER_TIMEOUT_MS = 120_000;
 
@@ -245,23 +252,35 @@ export class ProviderAudioHost {
     return { providerCapabilities, providerCatalog, ...(session ? { sessionContext: session } : {}), realtimeReadiness };
   }
 
-  async execute(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, payload: { text?: string; audioBase64?: string; mimeType?: string; language?: string; rate?: number; voice?: string; maxPayloadBytes?: number; timeoutMs?: number; onUsage?: (usage: unknown, route: { profileId: string; providerId: string; modelId: string | null; accountScope?: string }) => void; onResolvedRoute?: (route: { profileId: string; providerId: string; modelId: string | null; voiceId?: string }) => void }, session: ProviderAudioSession | undefined, signal: AbortSignal): Promise<AudioOperationResultDto> {
+  async execute(kind: 'recognition' | 'speech', configuration: AudioConfigurationV4, payload: { onAccountPrefix?: (prefix: string) => void; text?: string; audioBase64?: string; mimeType?: string; language?: string; rate?: number; voice?: string; maxPayloadBytes?: number; timeoutMs?: number; onUsage?: (usage: unknown, route: { profileId: string; providerId: string; modelId: string | null; accountScope?: string }) => void; onResolvedRoute?: (route: { profileId: string; providerId: string; modelId: string | null; voiceId?: string }) => void }, session: ProviderAudioSession | undefined, signal: AbortSignal): Promise<AudioOperationResultDto> {
     try {
       const preference = kind === 'recognition' ? configuration.recognition : configuration.speech;
-      const request = { ...this.request(kind, preference.cloud, session), language: payload.language ?? configuration.language, ...(kind === 'speech' ? { rate: payload.rate ?? configuration.rate } : {}), ...(payload.maxPayloadBytes === undefined ? {} : { maxPayloadBytes: payload.maxPayloadBytes }), ...(payload.timeoutMs === undefined ? {} : { timeoutMs: payload.timeoutMs }) };
+      // An inactive manual account can remain in saved Automatic settings.
+      // Only use a model pinned by the manager on the current session route.
+      const cloud = preference.source === 'automatic' && preference.cloud.binding !== 'follow_session'
+        ? { binding: 'follow_session', profileId: null, modelId: null } : preference.cloud;
+      const request = { ...this.request(kind, cloud, session), language: payload.language ?? configuration.language, ...(kind === 'speech' ? { rate: payload.rate ?? configuration.rate } : {}), ...(payload.maxPayloadBytes === undefined ? {} : { maxPayloadBytes: payload.maxPayloadBytes }), ...(payload.timeoutMs === undefined ? {} : { timeoutMs: payload.timeoutMs }) };
       const admission = parseCapability(await this.run('capabilities', request, {}, signal));
       if (!admission.supported) return failed(admission.reason ?? 'The selected profile does not support this audio operation', 'unsupported');
       if (admission.readiness !== 'ready') return failed(admission.reason ?? 'The audio provider is unavailable');
       const profileId = admission.profileId;
-      const modelId = preference.cloud.modelId ?? admission.modelId;
+      const modelId = cloud.modelId ?? admission.modelId;
       if (!profileId) return failed(admission.reason ?? 'Choose a configured audio profile and model');
       const voice = kind === 'speech' ? configuration.speech.voice : null;
       if (voice && (voice.source !== 'provider' || voice.profileId !== profileId || (voice.modelId ?? null) !== (modelId ?? null))) return failed('The selected voice belongs to a different audio profile or model', 'invalid_request');
       const result = await this.run(kind === 'recognition' ? 'transcribe' : 'synthesize', { ...request, ...(voice ? { voice: voice.id } : {}) }, payload, signal);
       if (signal.aborted) return failed('Audio operation cancelled', 'cancelled');
-      if (failure(result)) return failed(result.error.message, result.error.kind === 'unsupported' ? 'unsupported' : 'unavailable');
+      if (failure(result)) {
+        const prefix = dispatchedAccountPrefix(result.selectedAccountId);
+        if (prefix) payload.onAccountPrefix?.(prefix);
+        return failed(result.error.message, result.error.kind === 'unsupported' ? 'unsupported' : 'unavailable');
+      }
       if (!result || typeof result !== 'object') return failed('Invalid provider audio result', 'native_failure');
       const usageContext = parseAudioUsageContext((result as { usageContext?: unknown }).usageContext);
+      if (usageContext?.profileId.startsWith('account.')) {
+        const prefix = dispatchedAccountPrefix(usageContext.profileId.slice('account.'.length));
+        if (prefix) payload.onAccountPrefix?.(prefix);
+      }
       const actualRoute = usageContext ?? { profileId, providerId: admission.providerId ?? profileId, modelId: modelId ?? null };
       if (kind === 'recognition') {
         const transcript = result as { text: unknown; language?: string };

@@ -1521,7 +1521,10 @@ test('cloud audio diagnostics record only fixed phases and exact provider status
   for (const message of ['audio provider returned HTTP 429', 'audio provider returned HTTP 429 private-canary']) {
     const diagnostics = new DiagnosticBuffer();
     const f = await fixture({ diagnostics, getAudioConfiguration: () => configuration,
-      providerAudio: { execute: async () => ({ type: 'failed', error: { kind: 'unavailable', message } }) } });
+      providerAudio: { execute: async (_kind: string, _config: unknown, payload: { onAccountPrefix?: (id: string) => void }) => {
+        if (message.endsWith('429')) payload.onAccountPrefix?.('abcd1234');
+        return { type: 'failed', error: { kind: 'unavailable', message } };
+      } } });
     try {
       const { result } = await f.manager.executeUiAudioOperation({ type: 'speak', text: 'private-canary' }, '7');
       assert.equal(result.type, 'failed');
@@ -1530,6 +1533,7 @@ test('cloud audio diagnostics record only fixed phases and exact provider status
       const row = JSON.parse(rows[0].message);
       assert.equal(row.stage, 'synthesize');
       assert.equal(row.httpStatus, message.endsWith('429') ? 429 : undefined);
+      assert.equal(row.accountPrefix, message.endsWith('429') ? 'abcd1234' : undefined);
       assert.ok(row.durationMs >= 0);
       assert.doesNotMatch(JSON.stringify(rows), /private-canary/);
     } finally { await f.close(); }

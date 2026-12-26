@@ -545,6 +545,34 @@ test('cleanup uncertainty is retryable without asking for audio configuration', 
   controller.dispose();
 });
 
+test('a silent interruption keeps the original Agent turn and waits for its reply', async () => {
+  for (const silence of [
+    { type: 'transcript', text: '' },
+    { type: 'failed', error: { kind: 'no_speech', message: 'silence' } },
+    { type: 'failed_without_resource', error: { kind: 'no_speech', message: 'silence' } },
+  ] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    audio.queue({ type: 'transcript', text: '原问题' }, silence, { type: 'playback_completed', duration_ms: 200 });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    const token = bridge.sent[0]!.token;
+    bridge.emit(token, { type: 'started', text: '', turnId: 91 });
+    await controller.orb();
+    timers.advance(2000);
+    await flush();
+    assert.deepEqual(bridge.cancelCalls, []);
+    assert.deepEqual(bridge.sent.map(entry => entry.text), ['原问题']);
+    assert.equal(controller.getState().phase, 'thinking');
+    assert.equal(audio.operations.length, 2);
+    bridge.emit(token, { type: 'completion', text: '原回答。', terminal: 'turn_ended' });
+    await flush();
+    const spoken = audio.operations[2]?.operation;
+    assert.equal(spoken?.type, 'speak');
+    assert.equal(spoken?.type === 'speak' && spoken.text, '原回答。');
+    controller.dispose();
+  }
+});
+
 test('an API error during interruption pauses an empty replacement but allows a new question', async () => {
   for (const replacement of [null, '', 'new question']) {
     const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();

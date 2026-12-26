@@ -14,6 +14,7 @@ import { ConversationSpaceStore } from './conversationSpaceStore.js';
 import {
   MAX_REMOTE_SESSIONS,
   SETTINGS_VERSION,
+  archiveKey,
   canonicalWorkspace,
   defaultSettings,
   isPermissionModeId,
@@ -468,8 +469,16 @@ export class SettingsStore {
     this.persist();
   }
 
+  // Settings mutations replace the array, including relocation and rollback.
+  private archiveIndex?: { source: NonNullable<PersistedSettings['archivedSessions']>; keys: Set<string> };
+
   isSessionArchived(ref: SessionRef): boolean {
-    return this.settings.archivedSessions?.some((item) => item.projectPath === ref.projectPath && item.sessionId === ref.sessionId) ?? false;
+    const source = this.settings.archivedSessions;
+    if (!source?.length) return false;
+    if (this.archiveIndex?.source !== source) {
+      this.archiveIndex = { source, keys: new Set(source.map(archiveKey)) };
+    }
+    return this.archiveIndex.keys.has(archiveKey(ref));
   }
 
   setSessionArchived(ref: SessionRef, archived: boolean, title?: string): void {

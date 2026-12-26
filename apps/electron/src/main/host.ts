@@ -63,8 +63,8 @@ import {
   readSync,
   realpathSync,
   rmdirSync,
-  writeFileSync,
 } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -2221,7 +2221,7 @@ export class HostController {
       });
       if (result.canceled || !result.filePath) return null;
       await this.diagnostics.ready;
-      writeFileSync(result.filePath, this.diagnosticReport(), { encoding: 'utf8', mode: 0o600 });
+      await writeFile(result.filePath, this.diagnosticReport(), { encoding: 'utf8', mode: 0o600 });
       return result.filePath;
     });
     this.ipc.handle(CH_OPEN_SYSTEM_SETTINGS, async (event: IpcMainInvokeEvent, pane: unknown) => {
@@ -2372,7 +2372,16 @@ export class HostController {
           if (owned !== runtime) throw new Error('The realtime audio session is no longer available.');
           return this.retainAudioRuntime(owned);
         },
-        publish: (state) => { if (this.realtimeAudioWindow && !this.realtimeAudioWindow.isDestroyed()) this.realtimeAudioWindow.send(CH_REALTIME_AUDIO_STATE, state); },
+        publish: (state) => {
+          const owner = this.realtimeAudioWindow;
+          // start() also stops the previous lane. Keep its new owner through
+          // that pause, but release the window on an unsolicited terminal event.
+          if ((state.phase === 'failed' || state.phase === 'paused') &&
+              !this.realtimeAudioStartingSession && !this.realtimeAudioController?.sessionId) {
+            this.realtimeAudioWindow = undefined;
+          }
+          if (owner && !owner.isDestroyed()) owner.send(CH_REALTIME_AUDIO_STATE, state);
+        },
       });
       if (command === 'start' || recording) {
         if (this.liveVoice.active || this.botSpeechGrants.activeInput) throw new Error('Audio input busy');
@@ -2475,7 +2484,6 @@ export class HostController {
           this.realtimeAudioStartToken?.abort();
           this.realtimeAudioStartToken = undefined;
           await this.realtimeAudioController.stop();
-          this.realtimeAudioWindow = undefined;
         } else {
           if (this.realtimeAudioController.sessionId !== this.settings.getPublic().activeSession?.sessionId) {
             throw new Error('realtime audio belongs to another conversation');
@@ -3368,7 +3376,7 @@ export class HostController {
       const result = await this.sessionCatalog.list(projectPath, scope, (session) =>
         !this.scheduled?.isControllerSession(session.workspace_path ?? projectPath, session.uuid)
         && !this.settings.isSessionArchived({ projectPath, sessionId: session.uuid })
-        && !this.settings.isSessionArchived({ projectPath: session.workspace_path ?? projectPath, sessionId: session.uuid }),
+        && (session.workspace_path == null || session.workspace_path === projectPath || !this.settings.isSessionArchived({ projectPath: session.workspace_path, sessionId: session.uuid })),
       (session) => {
         const owner = this.settings.conversationSpaces.findBySessionId(session.uuid);
         return JSON.stringify([session.mode, owner?.projectId]);
@@ -3379,7 +3387,7 @@ export class HostController {
         sessions: result.sessions.filter((session) => this.settings.conversationSpaces.findBySessionId(session.uuid)?.mode === session.mode
           && !this.scheduled?.isControllerSession(session.workspace_path ?? projectPath, session.uuid)
           && !this.settings.isSessionArchived({ projectPath, sessionId: session.uuid })
-          && !this.settings.isSessionArchived({ projectPath: session.workspace_path ?? projectPath, sessionId: session.uuid })).map(({
+          && (session.workspace_path == null || session.workspace_path === projectPath || !this.settings.isSessionArchived({ projectPath: session.workspace_path, sessionId: session.uuid }))).map(({
           empty_session: _emptySession,
           resume_model: _resumeModel,
           workspace_path: _workspacePath,

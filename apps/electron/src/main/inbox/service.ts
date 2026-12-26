@@ -446,9 +446,10 @@ export class InboxService {
     return this.known.has(sessionId);
   }
   allowsNotifications(sessionId: string, kind?: NotificationKind) {
-    if (this.closed || !this.store.allowsNotifications(JSON.stringify(this.uid), sessionId)) return false;
+    if (this.closed) return false;
     const key = this.known.get(sessionId);
-    return !key || (kind !== 'agent_needs_input' && kind !== 'permission_prompt');
+    if (key && (kind === 'agent_needs_input' || kind === 'permission_prompt')) return false;
+    return this.store.allowsNotifications(JSON.stringify(this.uid), sessionId, key);
   }
   private queueLocalAlerts(delay = 150) {
     if (this.closed || !this.started) return;

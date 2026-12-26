@@ -581,6 +581,64 @@ class AndroidAudioServiceCoreTest {
         assertEquals(0, provider.transcriptions + provider.syntheses)
     }
 
+    @Test fun onlyCurrentSelectionCanPublishProviderReadinessAcrossOperationsAndEpochs() = runTest {
+        for (blocked in listOf(false, true)) {
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            fun capability(id: String, exhausted: Boolean) = ProviderAudioCapability(
+                true, "ready", null, "account.$id", "test", "model", listOf("model"),
+                accountIssue = if (exhausted) AudioAccountIssue.Quota else null, sessionId = id, sessionAccountScope = id,
+            )
+            val provider = object : ProviderAudioBridge by FakeProvider() {
+                override suspend fun capabilities(
+                    request: DeviceAudioRequest, configuration: AudioConfigurationV4, kind: String,
+                ): ProviderAudioCapability {
+                    entered.complete(Unit)
+                    release.await()
+                    return capability("A", !blocked)
+                }
+            }
+            val config = AudioConfigurationV4(recognition = AudioRecognitionPreference(AudioSource.PROVIDER))
+            val service = AndroidAudioServiceCore(FakeRuntime(savedConfiguration = config), FakeDriver(), 64, epoch, provider)
+            val old = AndroidAudioServiceCore.ProviderPreview(epoch, service.configurationSnapshot())
+            service.beginProviderPreview(old)
+            val operation = async {
+                service.execute(request("old-probe", DeviceAudioOperation.Transcribe(
+                    DeviceAudioCapture(byteArrayOf(1, 2), "audio/m4a"), null)))
+            }
+            entered.await()
+            val current = AndroidAudioServiceCore.ProviderPreview(epoch, service.configurationSnapshot())
+            service.beginProviderPreview(current)
+            service.publishProviderPreview(current, capability("B", blocked), null)
+            val before = service.capabilities()
+            val expected = if (blocked) DeviceAudioReadiness.UNAVAILABLE else DeviceAudioReadiness.READY
+            assertEquals(expected, before.readiness[DeviceAudioOperationKind.LISTEN])
+            service.publishProviderPreview(old, capability("A", !blocked), null)
+            service.endProviderPreview(old)
+            release.complete(Unit)
+            operation.await()
+            assertEquals(before.supportRevision, service.capabilities().supportRevision)
+            assertEquals(expected, service.capabilities().readiness[DeviceAudioOperationKind.TRANSCRIBE])
+            val stale = AndroidAudioServiceCore.ProviderPreview(epoch, VersionedAudioConfiguration(config, 99))
+            service.beginProviderPreview(stale)
+            service.publishProviderPreview(stale, capability("old-config", false), null)
+            assertEquals(DeviceAudioReadiness.UNAVAILABLE, service.capabilities().readiness[DeviceAudioOperationKind.LISTEN])
+            service.beginProviderPreview(current)
+            service.publishProviderPreview(current, capability("B", false), null)
+            service.invalidate()
+            assertEquals(epoch + 1, service.providerPreviewEpoch.value)
+            service.beginProviderPreview(current)
+            service.publishProviderPreview(current, capability("late", false), null)
+            assertEquals(DeviceAudioReadiness.UNAVAILABLE, service.capabilities().readiness[DeviceAudioOperationKind.LISTEN])
+            val refreshed = AndroidAudioServiceCore.ProviderPreview(epoch + 1, service.configurationSnapshot())
+            service.beginProviderPreview(refreshed)
+            service.publishProviderPreview(refreshed, capability("fresh", false), null)
+            assertEquals(DeviceAudioReadiness.READY, service.capabilities().readiness[DeviceAudioOperationKind.LISTEN])
+            service.endProviderPreview(refreshed)
+            assertEquals(DeviceAudioReadiness.UNAVAILABLE, service.capabilities().readiness[DeviceAudioOperationKind.LISTEN])
+        }
+    }
+
     private class FakeProvider(private val supported: Boolean = true) : ProviderAudioBridge {
         var transcriptions = 0
         var syntheses = 0

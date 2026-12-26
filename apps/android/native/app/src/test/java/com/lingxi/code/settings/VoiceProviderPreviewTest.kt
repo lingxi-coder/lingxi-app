@@ -113,6 +113,17 @@ class VoiceProviderPreviewTest {
         assertEquals(AudioSetupGuidance.Realtime, live.setupGuidance(cloud, realtime = true))
     }
 
+    @Test fun catalogIdentityExcludesHealthButSelectedQuotaAndDeadlineAreImmediate() {
+        val healthy = accounts.copy(accounts = listOf(a.copy(status = "ready", cooldownUntilMs = null), b))
+        assertEquals(healthy.voiceCatalogAccounts(), accounts.voiceCatalogAccounts())
+        assertNull(selection("account.a", healthy).pending(1))
+        assertEquals(AudioAccountIssue.Quota, selection("account.a", accounts).pending(1)?.accountIssue)
+        assertEquals(100L, selection("account.a", accounts).nextDeadline(1))
+        for (changed in listOf(a.copy(identityGeneration = 2), a.copy(enabled = false), a.copy(executionBindingId = "new"))) {
+            assertNotEquals(accounts.voiceCatalogAccounts(), accounts.copy(accounts = listOf(changed, b)).voiceCatalogAccounts())
+        }
+    }
+
     @Test fun catalogDiscoversOnlyFirstSupportUntilExpandedAndReusesCompletedEntries() = runBlocking {
         for (size in listOf(0, 1, 8, 20)) {
             val profiles = (0 until size).map { "p$it" to "P$it" }

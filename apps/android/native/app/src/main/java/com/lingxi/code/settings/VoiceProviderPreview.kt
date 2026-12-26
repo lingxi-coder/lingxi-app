@@ -94,6 +94,18 @@ internal data class VoiceProviderSelection(
     }
 }
 
+// Operation support can change with identity, credentials or provider configuration.
+// Health and cooldowns affect selected readiness only and must not flush the catalog.
+internal data class VoiceCatalogAccount(
+    val accountId: String, val providerId: String, val bindingId: String, val authKind: String,
+    val identityGeneration: Long, val enabled: Boolean, val additionalOpenaiModels: Boolean,
+)
+
+internal fun ProviderAccountsState.voiceCatalogAccounts() = accounts.map {
+    VoiceCatalogAccount(it.accountId, it.providerId, it.executionBindingId, it.authKind,
+        it.identityGeneration, it.enabled, it.additionalOpenaiModels)
+}
+
 // Only operation support is cached. Readiness, health, model choices and account scopes
 // always come from the selected probe. The owner replaces this cache on directory changes.
 internal class VoiceProfileCatalog(private val profiles: List<Pair<String, String>>) {

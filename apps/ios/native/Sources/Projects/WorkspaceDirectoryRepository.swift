@@ -309,12 +309,7 @@ actor WorkspaceDirectoryRepository {
         let nextPath = child(name, of: (path as NSString).deletingLastPathComponent)
         try verify(original, at: source)
         try WorkspaceMutation.perform {
-            try moveVerified(original, from: source, to: destination)
-            do { try updateLocations(from: path, to: nextPath, renameLabel: true) }
-            catch {
-                try? fm.moveItem(at: destination, to: source)
-                throw error
-            }
+            try moveVerified(original, from: source, to: destination, renameLabel: true)
         }
         return nextPath
     }
@@ -717,58 +712,101 @@ extension WorkspaceDirectoryRepository {
         return text
     }
 
+    func transferDestination(_ path: String) throws -> WorkspaceTransferDirectory {
+        let url = try resolve(path)
+        let directory = try WorkspaceTransferDirectory(url: url, guestPath: path)
+        try requireWritable(path)
+        try directory.validate()
+        return directory
+    }
+
+    func exportDestination(_ url: URL) throws -> WorkspaceTransferDirectory {
+        try WorkspaceTransferDirectory(url: url)
+    }
+
     func transfer(_ sources: [String], to destination: String, move: Bool, conflict: WorkspaceFileConflict,
                   protectedPaths: [String], progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        try await transfer(confirmed: targets(for: sources), to: destination, move: move, conflict: conflict,
+        let parent = try transferDestination(destination)
+        return try await transfer(confirmed: targets(for: sources), to: parent, move: move, conflict: conflict,
+                                  protectedPaths: protectedPaths, progress: progress)
+    }
+
+    func transfer(confirmed sources: [WorkspaceFileTarget], to destination: String, move: Bool, conflict: WorkspaceFileConflict,
+                  protectedPaths: [String], progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        try await transfer(confirmed: sources, to: transferDestination(destination), move: move, conflict: conflict,
                            protectedPaths: protectedPaths, progress: progress)
     }
 
     // A move can race a guest writer even under the native mutation lock. Only move
     // within the workspace volume and never replace a destination or rollback occupant.
-    private func moveVerified(_ item: WorkspaceFileTarget, from source: URL, to destination: URL) throws {
-        guard renameatx_np(AT_FDCWD, source.path, AT_FDCWD, destination.path, UInt32(RENAME_EXCL)) == 0 else {
+    private func moveVerified(_ item: WorkspaceFileTarget, from source: URL, to destination: URL,
+                              parent: WorkspaceTransferDirectory? = nil, renameLabel: Bool = false) throws {
+        let descriptor = parent?.descriptor ?? AT_FDCWD
+        let name = parent == nil ? destination.path : destination.lastPathComponent
+        try parent?.validate()
+        try Task.checkCancellation()
+        guard renameatx_np(AT_FDCWD, source.path, descriptor, name, UInt32(RENAME_EXCL)) == 0 else {
             throw WorkspaceDirectoryError.unavailable
         }
-        do { try verify(item, at: destination, moved: true) }
-        catch {
-            guard renameatx_np(AT_FDCWD, destination.path, AT_FDCWD, source.path, UInt32(RENAME_EXCL)) == 0 else {
+        do {
+            try parent?.validate()
+            try verify(item, at: destination, moved: true)
+            try parent?.validate()
+            try updateLocations(from: guestPath(for: source), to: guestPath(for: destination), renameLabel: renameLabel)
+        } catch {
+            guard renameatx_np(descriptor, name, AT_FDCWD, source.path, UInt32(RENAME_EXCL)) == 0 else {
                 throw FileBrowserError.message(FilesStrings.text("delete_recovery") + " " + guestPath(for: destination))
             }
             throw error
         }
     }
 
-    func transfer(confirmed sources: [WorkspaceFileTarget], to destination: String, move: Bool, conflict: WorkspaceFileConflict,
-                  protectedPaths: [String], progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        let parent = try resolve(destination)
-        try requireWritable(destination)
-        var failures: [WorkspaceFileFailure] = []
+    func transfer(confirmed sources: [WorkspaceFileTarget], to parent: WorkspaceTransferDirectory, move: Bool,
+                  conflict: WorkspaceFileConflict, protectedPaths: [String],
+                  progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        guard parent.guestPath != nil else { throw WorkspaceDirectoryError.outsideHome }
         // Parents cover their selected children; do not copy or delete children twice.
         let selected = try batch(sources)
-        for (index, item) in selected.enumerated() {
-            let path = item.path
+        return try await transferBatch(selected, into: parent, path: { $0.path }, progress: progress) { item in
+            let source = try resolve(item.path, directoryOnly: false)
+            try verify(item, at: source)
+            if move { try requireMutable(item.path, protectedPaths: protectedPaths) }
+            guard parent.url.path != source.path, !parent.url.path.hasPrefix(source.path + "/") else {
+                throw FileBrowserError.message(FilesStrings.text("self_move"))
+            }
+            guard !isLink(item.path) else { throw WorkspaceDirectoryError.protectedDirectory }
+            guard let name = try availableTarget(parent, name: source.lastPathComponent, conflict: conflict) else { return }
+            if move {
+                try WorkspaceMutation.perform {
+                    try moveVerified(item, from: source, to: parent.url.appendingPathComponent(name), parent: parent)
+                }
+            } else {
+                try stagedCopy(source, selected: item, into: parent, name: name)
+            }
+        }
+    }
+
+    // Progress callbacks can re-enter this actor. Stop the whole batch when the
+    // destination changes, even if its old name is subsequently restored.
+    private func transferBatch<Item>(_ items: [Item], into parent: WorkspaceTransferDirectory,
+                                     path: (Item) -> String, progress: @Sendable (WorkspaceFileProgress) async -> Void,
+                                     operation: (Item) throws -> Void) async throws -> [WorkspaceFileFailure] {
+        var failures: [WorkspaceFileFailure] = []
+        for (index, item) in items.enumerated() {
             try Task.checkCancellation()
+            let source = path(item)
             do {
-                let source = try resolve(path, directoryOnly: false)
-                try verify(item, at: source)
-                if move { try requireMutable(path, protectedPaths: protectedPaths) }
-                guard parent.path != source.path, !parent.path.hasPrefix(source.path + "/") else {
-                    throw FileBrowserError.message(FilesStrings.text("self_move"))
-                }
-                guard !isLink(path) else { throw WorkspaceDirectoryError.protectedDirectory }
-                let target = try availableTarget(parent, name: source.lastPathComponent, conflict: conflict)
-                if let target {
-                    if move {
-                        try WorkspaceMutation.perform {
-                            try moveVerified(item, from: source, to: target)
-                            do { try updateLocations(from: guestPath(for: source), to: guestPath(for: target)) }
-                            catch { try? fm.moveItem(at: target, to: source); throw error }
-                        }
-                    } else { try stagedCopy(source, to: target, selected: item) }
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { failures.append(.init(path: path, message: error.localizedDescription)) }
-            await progress(.init(completed: index + 1, total: selected.count, name: (path as NSString).lastPathComponent))
+                try parent.validate()
+                try operation(item)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch WorkspaceDirectoryError.destinationChanged {
+                failures.append(.init(path: parent.displayPath, message: WorkspaceDirectoryError.destinationChanged.localizedDescription))
+                break
+            } catch {
+                failures.append(.init(path: source, message: error.localizedDescription))
+            }
+            await progress(.init(completed: index + 1, total: items.count, name: (source as NSString).lastPathComponent))
         }
         return failures
     }
@@ -810,57 +848,62 @@ extension WorkspaceDirectoryRepository {
         return failures
     }
 
-    /// System URLs are only read inside their picker-granted scope. Reject links while importing.
     func importItems(_ urls: [URL], to destination: String, conflict: WorkspaceFileConflict,
                      progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        try requireWritable(destination)
-        let parent = try resolve(destination)
-        var failures: [WorkspaceFileFailure] = []
-        for (index, url) in urls.enumerated() {
-            try Task.checkCancellation()
+        try await importItems(urls, to: transferDestination(destination), conflict: conflict, progress: progress)
+    }
+
+    /// Hold the picker grant and the coordinated read across inspection, copy and
+    /// publication. Non-cooperating editors are detected by the recursive revision.
+    func importItems(_ urls: [URL], to parent: WorkspaceTransferDirectory, conflict: WorkspaceFileConflict,
+                     progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        guard parent.guestPath != nil else { throw WorkspaceDirectoryError.outsideHome }
+        return try await transferBatch(urls, into: parent, path: { $0.lastPathComponent }, progress: progress) { url in
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            do {
-                if let target = try availableTarget(parent, name: validName(url.lastPathComponent), conflict: conflict) {
-                    try stagedCopy(url, to: target)
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { failures.append(.init(path: url.lastPathComponent, message: error.localizedDescription)) }
-            await progress(.init(completed: index + 1, total: urls.count, name: url.lastPathComponent))
+            guard let name = try availableTarget(parent, name: validName(url.lastPathComponent), conflict: conflict) else { return }
+            try NSFileProjectCoordinator().coordinateRead(at: url) { source in
+                try Task.checkCancellation()
+                let version = try readVersion(source)
+                let children = version.mode & S_IFMT == S_IFDIR ? try descendants(of: source) : nil
+                let selected = WorkspaceFileTarget(path: source.path, version: version, children: children)
+                try stagedCopy(source, selected: selected, into: parent, name: name)
+            }
         }
-        return failures
     }
 
     func exportItems(_ paths: [String], to destination: URL, conflict: WorkspaceFileConflict,
                      progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        try await exportItems(confirmed: targets(for: paths), to: destination, conflict: conflict, progress: progress)
+        let parent = try exportDestination(destination)
+        return try await exportItems(confirmed: targets(for: paths), to: parent, conflict: conflict, progress: progress)
     }
 
     func exportItems(confirmed items: [WorkspaceFileTarget], to destination: URL, conflict: WorkspaceFileConflict,
                      progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
-        let scoped = destination.startAccessingSecurityScopedResource()
-        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
-        var failures: [WorkspaceFileFailure] = []
-        let selected = try batch(items)
-        for (index, item) in selected.enumerated() {
-            let path = item.path
-            try Task.checkCancellation()
-            do {
-                let source = try resolve(path, directoryOnly: false)
-                try verify(item, at: source)
-                if let target = try availableTarget(destination, name: source.lastPathComponent, conflict: conflict) {
-                    try stagedCopy(source, to: target, selected: item)
-                }
-            } catch is CancellationError { throw CancellationError() }
-            catch { failures.append(.init(path: path, message: error.localizedDescription)) }
-            await progress(.init(completed: index + 1, total: selected.count, name: (path as NSString).lastPathComponent))
-        }
-        return failures
+        try await exportItems(confirmed: items, to: exportDestination(destination), conflict: conflict, progress: progress)
     }
 
-    private func availableTarget(_ parent: URL, name: String, conflict: WorkspaceFileConflict) throws -> URL? {
-        var target = parent.appendingPathComponent(name)
-        guard fm.fileExists(atPath: target.path) || (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true else { return target }
+    func exportItems(confirmed items: [WorkspaceFileTarget], to parent: WorkspaceTransferDirectory, conflict: WorkspaceFileConflict,
+                     progress: @Sendable (WorkspaceFileProgress) async -> Void) async throws -> [WorkspaceFileFailure] {
+        let selected = try batch(items)
+        return try await transferBatch(selected, into: parent, path: { $0.path }, progress: progress) { item in
+            let source = try resolve(item.path, directoryOnly: false)
+            try verify(item, at: source)
+            if let name = try availableTarget(parent, name: source.lastPathComponent, conflict: conflict) {
+                try stagedCopy(source, selected: item, into: parent, name: name)
+            }
+        }
+    }
+
+    private func availableTarget(_ parent: WorkspaceTransferDirectory, name: String, conflict: WorkspaceFileConflict) throws -> String? {
+        try parent.validate()
+        func exists(_ name: String) throws -> Bool {
+            var info = stat()
+            if fstatat(parent.descriptor, name, &info, AT_SYMLINK_NOFOLLOW) == 0 { return true }
+            guard errno == ENOENT else { throw WorkspaceDirectoryError.unavailable }
+            return false
+        }
+        guard try exists(name) else { return name }
         switch conflict {
         case .skip: return nil
         case .cancel: throw CancellationError()
@@ -868,9 +911,12 @@ extension WorkspaceDirectoryRepository {
             let ext = (name as NSString).pathExtension
             let stem = ext.isEmpty ? name : (name as NSString).deletingPathExtension
             var index = 2
+            var target: String
             repeat {
-                target = parent.appendingPathComponent(stem + " (\(index))" + (ext.isEmpty ? "" : "." + ext)); index += 1
-            } while fm.fileExists(atPath: target.path) || (try? target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true
+                try Task.checkCancellation()
+                target = stem + " (\(index))" + (ext.isEmpty ? "" : "." + ext)
+                index += 1
+            } while try exists(target)
             return target
         }
     }

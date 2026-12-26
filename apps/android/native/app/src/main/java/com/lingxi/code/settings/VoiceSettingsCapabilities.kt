@@ -11,7 +11,9 @@ import android.speech.tts.TextToSpeech.Engine
 import android.speech.tts.Voice as AndroidTtsVoice
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +35,7 @@ import com.lingxi.code.voice.audio.ProviderAudioCapability
 import com.lingxi.code.voice.audio.AudioProviderCapability
 import com.lingxi.code.voice.audio.AudioProviderContext
 import com.lingxi.code.voice.audio.ProviderAudioProfileOption
+import com.lingxi.code.voice.audio.AndroidAudioServiceCore
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.resolveAudioLanguage
 import com.lingxi.code.voice.audio.resolveAudioRoute
@@ -295,14 +298,16 @@ internal fun rememberVoiceCapability(
     publishToService: Boolean = false,
 ): VoiceCapabilitySnapshot {
     val preferences = state.voice
+    val service = remember(context) { AndroidAudioServiceProvider.get(context) }
+    val epoch by service.providerPreviewEpoch.collectAsStateWithLifecycle()
     val ownerKey = remember(engine, sessionId, modelId, accounts.storeScope, accounts.bindingGeneration,
         accounts.lastSelectedAccountId, accounts.lastSelectedModel, accounts.allAccountsUnavailable) { Any() }
-    val scope = remember(ownerKey, state.llmProviders, accounts) { Any() }
+    val scope = remember(ownerKey, state.llmProviders, accounts, epoch) { Any() }
     // A health update for the same owner can project a known block before re-reading the session.
     var session by remember(ownerKey) { mutableStateOf<VoiceProbeSession?>(null) }
     LaunchedEffect(scope, resume, refresh) {
         session = try {
-            AndroidAudioSessionContext.snapshot(AudioOwnerKey.ui("audio-settings"))?.let { actual ->
+            AndroidAudioSessionContext.snapshot(AudioOwnerKey.ui("audio-settings"))?.value?.let { actual ->
                 VoiceProbeSession(actual.getString("sessionId"), actual.getString("profileId"), actual.getString("accountScope"))
                     .takeIf { sessionId.isNullOrBlank() || canonicalSessionId(it.id) == canonicalSessionId(sessionId) }
             }
@@ -343,12 +348,14 @@ internal fun rememberVoiceCapability(
     val output = selected("speech")
     val realtime = selected("realtime")
     if (publishToService) {
-        LaunchedEffect(preferences, input, output, scope) {
-            val service = AndroidAudioServiceProvider.get(context)
-            val pending = ProviderAudioCapability(false, "unavailable", null, null, null, null)
-            service.rememberProviderCapability(preferences, "recognition", input ?: pending)
-            service.rememberProviderCapability(preferences, "speech", output ?: pending)
+        val preview = remember(service, scope, session, preferences, state.voiceRevision) {
+            AndroidAudioServiceCore.ProviderPreview(epoch, VersionedAudioConfiguration(preferences, state.voiceRevision))
         }
+        DisposableEffect(service, preview) {
+            service.beginProviderPreview(preview)
+            onDispose { service.endProviderPreview(preview) }
+        }
+        SideEffect { service.publishProviderPreview(preview, input, output) }
     }
 
     val models by VoiceModelDownloader.states.collectAsStateWithLifecycle()
@@ -362,7 +369,8 @@ internal fun rememberVoiceCapability(
         VoiceSettingsCapabilityResolver.resolve(preferences, platform, input, output)
     }
 
-    val catalog = remember(state.llmProviders, engine, accounts.storeScope, accounts.configRevision, accounts.accounts) {
+    val identities = remember(accounts.accounts) { accounts.voiceCatalogAccounts() }
+    val catalog = remember(state.llmProviders, engine, accounts.storeScope, accounts.configRevision, identities) {
         VoiceProfileCatalog(state.llmProviders.map { ProviderSettingsRepository.profileNameFor(it) to it.name }.distinctBy { it.first })
     }
     @Composable

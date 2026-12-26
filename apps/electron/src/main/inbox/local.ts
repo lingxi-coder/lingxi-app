@@ -259,6 +259,8 @@ export class LocalInboxStore {
       CREATE TABLE IF NOT EXISTS read_entry (uid TEXT,id TEXT,key TEXT,cursor INTEGER,manual INTEGER,PRIMARY KEY(uid,id,key));
       CREATE TABLE IF NOT EXISTS publication (uid TEXT,key TEXT,generation INTEGER,revision INTEGER,signature TEXT,PRIMARY KEY(uid,key));
       CREATE TABLE IF NOT EXISTS personal (uid TEXT,key TEXT,state TEXT,PRIMARY KEY(uid,key));
+      CREATE INDEX IF NOT EXISTS personal_assistant_session
+        ON personal(uid, substr(key, 11 + instr(substr(key, 11), ':'))) WHERE key GLOB 'assistant:*';
       CREATE TABLE IF NOT EXISTS archive_request (uid TEXT,key TEXT,expected INTEGER,PRIMARY KEY(uid,key));
       CREATE TABLE IF NOT EXISTS legacy_archive (uid TEXT,key TEXT,value INTEGER,pending INTEGER,PRIMARY KEY(uid,key));
       CREATE TABLE IF NOT EXISTS manual (uid TEXT,key TEXT,id TEXT,time INTEGER,PRIMARY KEY(uid,key,id))`);
@@ -564,14 +566,18 @@ export class LocalInboxStore {
       .prepare('INSERT OR REPLACE INTO publication VALUES(?,?,?,?,?)')
       .run(uid, key, generation, revision, signature);
   }
-  allowsNotifications(uid: string, sessionId: string) {
+  allowsNotifications(uid: string, sessionId: string, knownKey?: string) {
     if (!safeId(sessionId)) return false;
-    const result = this.db
-      .prepare('SELECT state FROM personal WHERE uid=? AND key GLOB ? LIMIT 1')
-      .get(uid, 'assistant:*:' + sessionId);
-    if (!result) return true;
-    const personal: Personal = JSON.parse(String(result.state));
-    return !personal.archived && personal.notificationMode !== 'none';
+    const allowed = (state: Personal) => !state.archived && state.notificationMode !== 'none';
+    if (knownKey?.startsWith('assistant:') && knownKey.endsWith(':' + sessionId)) {
+      const saved = this.personal(uid, knownKey);
+      if (saved) return allowed(saved);
+    }
+    // Before discovery, seek the session portion of assistant:<source>:<session>.
+    // A missing or stale key must not bypass a stored mute.
+    const rows = this.db.prepare(`SELECT state FROM personal WHERE uid=? AND key GLOB 'assistant:*'
+      AND substr(key, 11 + instr(substr(key, 11), ':'))=?`).all(uid, sessionId);
+    return rows.every(row => allowed(JSON.parse(String(row.state))));
   }
   private personal(uid: string, key: string): SavedPersonal | undefined {
     const saved = this.db.prepare('SELECT state FROM personal WHERE uid=? AND key=?').get(uid, key);

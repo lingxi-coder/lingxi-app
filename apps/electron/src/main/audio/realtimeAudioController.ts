@@ -11,7 +11,7 @@ export interface RealtimeAudioRuntime {
   sessionId: string;
   realtimeAudioSupported: boolean;
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void;
-  startRealtimeAudio(requestJson: string): void;
+  startRealtimeAudio(requestJson: string, disconnected?: () => void): void;
   realtimeAudioInput(inputJson: string): void;
   stopRealtimeAudio(): void;
 }
@@ -36,6 +36,7 @@ interface InputCloseFlight {
 }
 const INPUT_CLOSE_OBSERVER_MS = 30_000;
 const INPUT_CLOSE_MAX_OBSERVERS = 64;
+const REALTIME_REQUEST_MS = 120_000;
 
 /** The authenticated current Agent owns provider realtime history, tools, and permissions. */
 export class RealtimeAudioController {
@@ -59,7 +60,7 @@ export class RealtimeAudioController {
   private recording?: RecordedTurn;
   private isolatedRecording = false;
   private receivedAudio = false;
-  private replyTimer?: ReturnType<typeof setTimeout>;
+  private responseTimer?: ReturnType<typeof setTimeout>;
   private singleTurn = false;
 
   // Excludes the chunk already handed to the device.
@@ -92,6 +93,13 @@ export class RealtimeAudioController {
   get sessionId(): string | undefined { return this.runtime?.sessionId; }
 
   private current(generation: number): boolean { return this.generation === generation && this.runtime !== undefined; }
+  private waitForResponse(generation: number): void {
+    clearTimeout(this.responseTimer);
+    this.responseTimer = setTimeout(() => {
+      if (this.current(generation)) void this.fail(audioAccountMessages.request_timeout);
+    }, REALTIME_REQUEST_MS);
+    this.responseTimer.unref?.();
+  }
   private publish(phase: NativeRealtimeAudioState['phase'], detail: string, sessionId = this.runtime?.sessionId, rejectedReviewId?: string) {
     this.options.publish({ phase, detail, generation: this.generation, ...(sessionId ? { sessionId } : {}),
       ...(rejectedReviewId ? { rejectedReviewId } : {}) });
@@ -141,18 +149,16 @@ export class RealtimeAudioController {
       catch (error) { void this.fail(error instanceof Error ? error.message : '实时事件无效'); }
     });
     this.offDevice = this.options.audio.onEvent((event) => this.deviceEvent(event, generation));
-    if (this.isolatedRecording) {
-      this.replyTimer = setTimeout(() => {
-        if (this.current(generation)) void this.fail('语音回复超时，请重新发送。');
-      }, 120_000);
-    }
+    this.waitForResponse(generation);
     this.publish('requestingPermission', '正在连接实时语音服务…');
     try {
       if (stillCurrent && !stillCurrent()) throw new Error('Realtime audio context changed');
       runtime.startRealtimeAudio(JSON.stringify({ operationId: this.operationId, kind: 'realtime', cloud: frozen.conversation.cloud,
-        language: frozen.language, rate: frozen.rate, ...(recording?.chatVoice ? { question: recording.question } : {}), interaction: recording?.chatVoice ? "chat_voice" : recording ? (recording.isolated ? "isolated" : "turn_based") : frozen.conversation.interaction, ...(frozen.conversation.voice ? { voice: frozen.conversation.voice.id } : {}), maxPayloadBytes: 8 * 1024 * 1024, timeoutMs: 120_000 }));
+        language: frozen.language, rate: frozen.rate, ...(recording?.chatVoice ? { question: recording.question } : {}), interaction: recording?.chatVoice ? "chat_voice" : recording ? (recording.isolated ? "isolated" : "turn_based") : frozen.conversation.interaction, ...(frozen.conversation.voice ? { voice: frozen.conversation.voice.id } : {}), maxPayloadBytes: 8 * 1024 * 1024, timeoutMs: REALTIME_REQUEST_MS }), () => {
+          if (this.current(generation)) void this.fail(audioAccountMessages.service_error);
+        });
     } catch (error) {
-      await this.stop().catch(() => undefined);
+      if (this.current(generation)) await this.fail(error instanceof Error ? error.message : audioAccountMessages.service_error);
       throw error;
     }
     } finally {
@@ -188,6 +194,9 @@ export class RealtimeAudioController {
         }
         break;
       case 'session_ready':
+        // A reviewed recording retains its end-to-end response budget.
+        // Ordinary listening is unlimited until the user commits a turn.
+        if (!this.singleTurn) clearTimeout(this.responseTimer);
         this.continuous = this.duplex && event.continuousAudio === true;
         {
           const format = event.inputFormat && typeof event.inputFormat === 'object' ? event.inputFormat as Record<string, unknown> : {};
@@ -215,7 +224,7 @@ export class RealtimeAudioController {
           }
           if (!this.current(generation)) return;
           this.runtime.realtimeAudioInput(JSON.stringify({ type: 'commit', operationId: this.operationId }));
-          this.publish('thinking', '正在处理录音');
+          if (this.current(generation)) this.publish('thinking', '正在处理录音');
           break;
         }
         void this.capture(generation);
@@ -255,9 +264,9 @@ export class RealtimeAudioController {
         break;
       }
       case 'turn_completed':
+        clearTimeout(this.responseTimer);
         if (this.isolatedRecording) {
           if (!this.receivedAudio) throw new Error('模型没有返回可播放的语音。');
-          clearTimeout(this.replyTimer);
         }
         this.completedTurn = true;
         this.drain(generation);
@@ -382,8 +391,14 @@ export class RealtimeAudioController {
       throw error;
     }
     if (!this.current(generation) || runtime !== this.runtime) return;
-    runtime.realtimeAudioInput(JSON.stringify({ type: 'commit', operationId: this.operationId }));
-    this.publish('thinking', '正在生成实时语音回复…');
+    this.waitForResponse(generation);
+    try {
+      runtime.realtimeAudioInput(JSON.stringify({ type: 'commit', operationId: this.operationId }));
+      if (this.current(generation)) this.publish('thinking', '正在生成实时语音回复…');
+    } catch (error) {
+      if (this.current(generation)) await this.fail(error instanceof Error ? error.message : audioAccountMessages.service_error);
+      throw error;
+    }
   }
 
   private dequeuePlayback(): AudioDelta {
@@ -480,8 +495,8 @@ export class RealtimeAudioController {
     this.outputAbort?.abort(); this.duplex = false;
     this.continuous = false; this.captureReady = false;
     this.recording = undefined; this.singleTurn = false;
-    clearTimeout(this.replyTimer);
-    this.replyTimer = undefined;
+    clearTimeout(this.responseTimer);
+    this.responseTimer = undefined;
     this.isolatedRecording = false;
     this.capturing = false; this.queue = []; this.queueHead = 0; this.queuedBytes = 0; this.trailingSilenceMs = 0; this.completedTurn = false; this.playedItems.clear(); this.playback = undefined;
     if (runtime) {

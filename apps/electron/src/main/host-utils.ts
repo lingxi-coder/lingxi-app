@@ -214,6 +214,10 @@ function boundedStringArray(value: unknown, maxItems: number): string[] {
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export function archiveKey(ref: SessionRef): string {
+  return ref.projectPath + '\0' + ref.sessionId;
+}
+
 export function parseSettings(value: unknown): PersistedSettings {
   if (!isPlainObject(value) || value['version'] !== SETTINGS_VERSION) {
     return defaultSettings();
@@ -343,17 +347,21 @@ export function parseSettings(value: unknown): PersistedSettings {
     settings.sessionTranscriptSelections = [...selections.values()];
   }
 
+  const archived = new Set<string>();
   if (Array.isArray(value['archivedSessions'])) {
+    const knownProjects = new Set(settings.projects);
     settings.archivedSessions = [];
     for (const item of value['archivedSessions']) {
       if (!isPlainObject(item)) continue;
       const projectPath = boundedString(item['projectPath'], 32_768);
       const sessionId = boundedString(item['sessionId'], 64);
-      if (!projectPath || !sessionId || !settings.projects.includes(projectPath) || !SESSION_ID_PATTERN.test(sessionId)) continue;
-      if (settings.archivedSessions.some((item) => item.projectPath === projectPath && item.sessionId === sessionId)) continue;
+      if (!projectPath || !sessionId || !knownProjects.has(projectPath) || !SESSION_ID_PATTERN.test(sessionId)) continue;
+      const key = archiveKey({ projectPath, sessionId });
+      if (archived.has(key)) continue;
+      archived.add(key);
       settings.archivedSessions.push({ projectPath, sessionId, title: boundedString(item['title'], 512), archivedAt: boundedString(item['archivedAt'], 64) });
     }
-    if (settings.activeSession && settings.archivedSessions.some((item) => item.projectPath === settings.activeSession?.projectPath && item.sessionId === settings.activeSession?.sessionId)) delete settings.activeSession;
+    if (settings.activeSession && archived.has(archiveKey(settings.activeSession))) delete settings.activeSession;
   }
   if (Array.isArray(value['pinnedSessions'])) {
     const seen = new Set<string>();
@@ -382,7 +390,7 @@ export function parseSettings(value: unknown): PersistedSettings {
       if (fingerprint && trustedAt) settings.trustedWorkspaces[workspace] = { fingerprint, trustedAt };
     }
   }
-  settings.pinnedSessions = settings.pinnedSessions.filter((pin) => !settings.archivedSessions?.some((item) => item.projectPath === pin.projectPath && item.sessionId === pin.sessionId));
+  settings.pinnedSessions = settings.pinnedSessions.filter((pin) => !archived.has(archiveKey(pin)));
   return settings;
 }
 

@@ -2788,6 +2788,41 @@ test('dataset offers are cut to this Bot\'s own scope as it is now, and a data o
  assert.deepEqual(dataCalls.map(call=>[call.operation.action,call.operation.dataset,call.version,call.stepId]),[['getReport','d1',1,undefined]]);
 });
 
+for (const [kind, supported, requester, enabled] of [
+  ['bot_dm', true, 'human1', true], ['channel', true, 'human1', true],
+  ['channel', false, 'human1', false], ['bot_dm', true, 'another', false], ['group', true, 'human1', false],
+] as const) test('conversation dataset offer checks ' + [kind, supported, requester].join(' '), async t => {
+  const outcomes: unknown[] = [];
+  const calls: unknown[] = [];
+  const f = durable(t, async run => {
+    if (run.bootstrap.type === 'inspect_task') return checkpoint();
+    await run.authorize();
+    if (run.bootstrap.teamDataset) outcomes.push(await run.operate!({
+      tool: 'team_dataset', logicalStepId: 'task00001/t1/c2',
+      arguments: { action: 'create', title: 'Costs', fields: [{ id: 'amount', type: 'number', label: 'Amount' }] },
+    }));
+    return done();
+  });
+  Object.assign((f.connector as any).options, { supportsTeamDataset: async () => supported });
+  const backend = f.mock.service.hostMessages.bind(f.mock.service);
+  f.mock.service.hostMessages = async (context, command) => {
+    const result: any = await backend(context, command);
+    return command.action === 'prepareTask' ? { ...result, teamDataset: true, visualizations: true, conversationKind: kind } : result;
+  };
+  f.mock.service.hostBotDataset = async (context, proof, operation, logicalStepId) => {
+    calls.push({ uid: context.uid, keys: Object.keys(proof).sort(), taskId: proof.taskId, action: operation.action, logicalStepId });
+    return { status: 'pending', id: 'proposal' };
+  };
+  await f.connector.publishLocalBot('owner', f.input);
+  f.mock.tasks.push({ ...queued(), requester: { uid: requester, generation: 1 } });
+  f.mock.wake();
+  await finished(f);
+  assert.equal(f.launches[0]?.bootstrap.teamDataset, enabled ? true : undefined);
+  assert.deepEqual(calls, enabled ? [{ uid: 'owner', taskId: 'task00001', action: 'create', logicalStepId: 'task00001/t1/c2',
+    keys: ['accountEpoch', 'deploymentId', 'expectedLastChangeSeq', 'generation', 'hostId', 'permitId', 'taskId', 'teamId'] }] : []);
+  assert.deepEqual(outcomes, enabled ? [{ established: true, succeeded: true, result: { status: 'pending', id: 'proposal' } }] : []);
+});
+
 test('a Chat narrowing is sent through the account session like every other member command',async t=>{
  const service=new TeamsService({snapshot:()=>({user:{uid:'owner'}}),getIdToken:async()=>'synthetic-token',onChanged:()=>()=>{}},{});t.after(()=>service.close());
  (service as any).connect=async()=>({db:{}});(service as any).sdk={};

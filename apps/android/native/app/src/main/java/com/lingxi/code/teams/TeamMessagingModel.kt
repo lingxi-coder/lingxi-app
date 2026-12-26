@@ -162,6 +162,8 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     private val acceptedOutbox = mutableSetOf<String>()
     private val mutable = MutableStateFlow(TeamMessagingState())
     val state = mutable.asStateFlow()
+    private val dataAccessRevision = MutableStateFlow(0L)
+    val dataPermissionsRevision = dataAccessRevision.asStateFlow()
     /** The signed-in member this model reads for. */
     var uid = ""
         private set
@@ -1547,8 +1549,20 @@ internal class TeamMessagingModel @JvmOverloads constructor(private val scope: C
     internal var uploadRetryMs = 500L
 
     private suspend fun execute(action: String, payload: JSONObject, life: Long) = call(executionCommand(action, payload), life)
-    suspend fun dataset(conversationId: String, body: JSONObject, from: String = conversationId): JSONObject =
-        call(body, lifecycle, dataConversation = conversationId, sourceConversation = from)
+    suspend fun dataset(conversationId: String, body: JSONObject, from: String = conversationId): JSONObject {
+        if (!com.lingxi.code.distribution.datasetManagement) throw TeamMessageFailure("DATA_ACCESS_REQUIRED")
+        return call(body, lifecycle, dataConversation = conversationId, sourceConversation = from)
+    }
+
+    /** Only native permission and proposal controls use this API. Never dispatch guest packets here. */
+    suspend fun conversationData(conversationId: String, request: JSONObject): JSONObject {
+        require(request.optString("action") in setOf("list", "decide", "access"))
+        val body = objectOf("action" to "conversationData", "teamId" to teamId, "generation" to generation,
+            "conversationId" to conversationId, "request" to request)
+        return call(body, lifecycle, dataConversation = conversationId).also {
+            if (request.optString("action") == "access") dataAccessRevision.value++
+        }
+    }
 
     suspend fun visualization(conversationId: String, body: JSONObject, from: String = conversationId): JSONObject =
         call(body, lifecycle, seconds = 45, dataConversation = conversationId, visualization = true, sourceConversation = from)

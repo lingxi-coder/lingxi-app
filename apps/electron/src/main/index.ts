@@ -1,3 +1,5 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
+import { TeamModelCatalog } from './teams/modelCatalog.js';
 import { desktopHost } from './bots/desktopHost.js';
 import { presentMainWindow, watchMacWindow } from './mainWindowRecovery.js';
 import { DailyUsage } from './dailyUsage.js';
@@ -37,7 +39,9 @@ import { installFriendsIpc } from './teams/friendsIpc.js';
 import { TeamConnector } from './teams/connector.js';
 import { TeamPrivateStore } from './teams/privateStore.js';
 import { DataProviders, dataBinary } from './teams/dataProviders.js';
-import { AgentDataError } from './teams/agentData.js';
+import { personalBotData } from './teams/personalBotData.js';
+import type { DesktopDataHost } from './dataToolBridge.js';
+import { AgentDataError, cloudAgentData } from './teams/agentData.js';
 import { cleanScheduledWork, resolveTeamBinaries } from './teams/process.js';
 import { accountSessionStore } from './account-storage.js';
 import { accountSessionDiagnosticScope, brokerAccountSessionStore } from './account-broker-storage.js';
@@ -145,10 +149,10 @@ if (!imDiagnostic) installCrashReporting();
 // Inline visualization guests load `lingxi-viz://visualization/...` only. The
 // scheme must be privileged before `app.ready` so its pages get a real origin
 // and secure context; its handler is installed on the dedicated partition.
-protocol.registerSchemesAsPrivileged([{
+protocol.registerSchemesAsPrivileged([...(desktopFeatures.localApps ? [{
   scheme: LOCAL_APP_SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, allowServiceWorkers: true },
-}, {
+}] : []), {
   scheme: VISUALIZATION_SCHEME,
   privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false },
 }, {
@@ -170,7 +174,7 @@ let voiceOverlay: VoiceOverlay | null = null;
 let notifier: HostNotifier | null = null;
 let inboxService: InboxService | null = null;
 /** The signed-in owner's data plane for the Agent data tools, once Teams is up. */
-let agentData: DataProviders | undefined;
+let agentData: DesktopDataHost | undefined;
 let notificationAccountUid: string | null = null;
 let notificationAccountEpoch = 0;
 let shutdownState: 'running' | 'draining' | 'drained' = 'running';
@@ -785,7 +789,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     diagnostics,
     audioService: nativeAudio ?? undefined,
     decisionService: decisionHost,
-    dataHost: { agent: call => agentData ? agentData.agent(call) : Promise.reject(new AgentDataError('DATA_UNAVAILABLE')) },
+    dataHost: { agent: (call, signal, runtime) => agentData ? agentData.agent(call, signal, runtime) : Promise.reject(new AgentDataError('DATA_UNAVAILABLE')) },
     getMediaAudioConfigurationJson: () => JSON.stringify(
       settings.getPublic().voice ?? audioConfigurationDefaults(),
     ),
@@ -927,16 +931,18 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     limits: key => sessionCatalog.engineAccountLimits(key),
     history: query => sessionCatalog.providerUsage(query),
   }));
-  host.attachLocalAppAuthoring((appId, ref, version) => {
-    if (!localApps) throw new Error('The Local App authoring host is unavailable');
-    return localApps.captureAuthoringSession(appId, ref, version);
-  });
-  host.attachLocalAppSessions({
-    begin: intent => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.beginAuthoringSession(intent); },
-    get: requestId => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.getAuthoringSession(requestId); },
-    recordSource: (requestId, source) => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.recordAuthoringSessionSource(requestId, source); },
-    finish: saved => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.finishAuthoringSession(saved); },
-  });
+  if (desktopFeatures.localApps) {
+    host.attachLocalAppAuthoring((appId, ref, version) => {
+      if (!localApps) throw new Error('The Local App authoring host is unavailable');
+      return localApps.captureAuthoringSession(appId, ref, version);
+    });
+    host.attachLocalAppSessions({
+      begin: intent => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.beginAuthoringSession(intent); },
+      get: requestId => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.getAuthoringSession(requestId); },
+      recordSource: (requestId, source) => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.recordAuthoringSessionSource(requestId, source); },
+      finish: saved => { if (!localApps) throw new Error('The Local App authoring host is unavailable'); return localApps.finishAuthoringSession(saved); },
+    });
+  }
   host.attachComputerSettings(computerSettings);
   // Whether the Mac may sleep while Bots work is the owner's to say; the switch is in the Bots page.
   const keepAwake = new KeepAwake({
@@ -1071,11 +1077,28 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
   const stopInboxInvalidation = sessionCatalog.onInvalidated(() => inboxService?.invalidateLocal());
   // Friends listens in the Teams service's Firestore session, so it stops first.
   const stopFriendsIpc = installFriendsIpc(new FriendsService(account, teamsService, teamsOrigin), () => [...mainWindows]);
-  const dataProviders = new DataProviders(account, teamsService, {
+  const dataProviders = desktopFeatures.localProviders ? new DataProviders(account, teamsService, {
     userData, endpoint: teamsService.datasetsUrl,
     binary: dataBinary(process.env, process.platform, { isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }),
+  }) : undefined;
+  agentData = personalBotData({
+    ordinary: dataProviders ?? cloudAgentData(teamsService),
+    teams: teamsService,
+    bot(runtime) {
+      const id = bots?.botIdForSession(runtime);
+      if (!id || !bots) return undefined;
+      if (bots.isDeleting(id)) throw new AgentDataError('DATA_ACCESS_REQUIRED');
+      return bots.get(id);
+    },
+    foreground: runtime => bridge?.foregroundRuntime === runtime && runtime.foregroundTurnActive,
+    zh: () => app.getLocale().toLowerCase().startsWith('zh'),
+    async confirm(options) {
+      const parent = BrowserWindow.getFocusedWindow();
+      if (!parent || !mainWindows.has(parent) || parent.isDestroyed()) return false;
+      const answer = await dialog.showMessageBox(parent, options);
+      return !parent.isDestroyed() && answer.response === 1;
+    },
   });
-  agentData = dataProviders;
   const stopTeamsIpc = installTeamsIpc(teamsService, () => [...mainWindows], dataProviders, datasetTasks, scheduled);
   stopTeams = () => {
     stopInboxInvalidation();
@@ -1083,7 +1106,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     stopInboxIpc();
     inboxService = null;
     agentData = undefined;
-    dataProviders.close();
+    dataProviders?.close();
     stopFriendsIpc();
     stopTeamsIpc();
   };
@@ -1195,14 +1218,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     const uid = account.snapshot().user?.uid;
     if (uid !== remoteAccountUid) { remoteAccountUid = uid; desktop.shutdown(); revokeRemoteAppAccess(); }
   });
-  const appsGateway = new LocalAppsGateway(gateway, createRemoteLocalAppsDelegate({
+  const appsGateway = desktopFeatures.localApps ? new LocalAppsGateway(gateway, createRemoteLocalAppsDelegate({
     host: () => localApps,
     accountUid: () => account.snapshot().user?.uid,
     hostId: () => remoteControl?.status().host_id,
     active: () => remoteControl?.status().state === 'online' && policy.allows(),
     generation: viewer => `${remoteAccessGeneration}:${remoteOwnerGenerations.get(remoteOwnerKey({ accountUid: viewer.account_uid!, deviceId: viewer.device_id, hostId: viewer.host_id })) ?? 0}`,
     approvedDevice: deviceId => remoteControl?.listDevices().some(device => device.device_id === deviceId) ?? false,
-  }));
+  })) : gateway;
   remoteControl = createRemoteControl({
     account,
     settings,
@@ -1356,7 +1379,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         router,
         delegation: tasks,
         // The Local Apps start below, after the Bots: what a Bot was given is passed on to them once they are there.
-        localApps: { publish: audience => localApps?.publishBot(audience) ?? Promise.resolve(), revoke: botId => localApps?.revokeBot(botId) ?? Promise.resolve() },
+        ...(desktopFeatures.localApps ? { localApps: { publish: audience => localApps?.publishBot(audience) ?? Promise.resolve(), revoke: botId => localApps?.revokeBot(botId) ?? Promise.resolve() } } : {}),
         // Remote devices reach a Bot's chats by session id, and its switch decides whether they may.
         openProject: (sessionId) => manager.get(sessionId)?.projectPath,
         changed: () => remotePolicy?.notifySessionsChanged(),
@@ -1380,29 +1403,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     } catch (error) {
       diagnostics.add('warn', 'host', `bots unavailable: ${sanitizeDiagnostic(error)}`);
     }
-    const agentRoot = join(productPaths.brandHome, 'local-apps', 'v2');
-    const agentExecutor = new LocalAppAgentExecutor({
+    const modelCatalogOptions = {
       configHome: productPaths.brandHome,
       globalConfigPath: productPaths.globalConfigPath,
-      root: agentRoot,
-      workspaceRoot: join(productPaths.workspaceRoot, 'app-agents'),
       isPackaged: app.isPackaged,
       resourcesPath: process.resourcesPath,
       catalogCredentials: async () => providerAccounts ? { providerAccounts: await providerAccounts.snapshot(), providerAccountCredentials: {}, providerAccountHome: productPaths.brandHome } : {},
-      credentials: async (providerId, refresh, accountRequest) => {
-        if (accountRequest) await renewProviderAccount(accountRequest.accountId, accountRequest.identityGeneration, accountRequest.credentialRevision);
-        if (providerAccounts) {
-          const launch = await providerAccounts.launch();
-          if (launch.providerAccounts.accounts.some(a => a.enabled && a.executionBindingId === providerId)) {
-            if (refresh && !accountRequest) throw new LocalAppAgentError('model_unavailable', 'The Agent host must request refresh for a specific account.');
-            return launch;
-          }
-        }
-        throw new LocalAppAgentError('model_unavailable', 'Configure an enabled account for the selected Agent model in settings.');
-      },
-      permission: (input, signal) => localApps!.promptAgentPermission(input, signal),
-      question: (input, signal) => localApps!.promptAgentQuestion(input, signal),
-    });
+    };
+    const teamModels = new TeamModelCatalog({ ...modelCatalogOptions, root: join(userData, 'team-model-catalog') });
     // Where this computer cannot isolate a Bot (Windows, or Linux without bubblewrap) the connector serves nobody and says why when asked.
     if (teamBotStore) {
       try {
@@ -1419,7 +1427,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           privateStore: new TeamPrivateStore(userData, async occurrence => cleanScheduledWork((await teamBinaries()).host, occurrence)),
           binaries: teamBinaries,
           defaultModel: () => settings.getPublic().model,
-          modelRoute: selected => agentExecutor.teamModelRoute(selected),
+          modelRoute: selected => teamModels.teamModelRoute(selected),
           probeModel: (binding, profiles, signal, context) =>
             providerAccounts?.probeTeamAccount(binding, profiles, signal, JSON.stringify([context.uid, context.epoch])) ?? Promise.resolve(false),
           modelAccounts: async (credentialId, bindingId, profiles, probeSignal) => {
@@ -1449,14 +1457,14 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
           // Whether a published Bot answers a message nobody asked it about is judged by this Desktop's Decision service.
           decision: decisionHost,
           // The Local Apps a run may use. The host is made below, so each use asks for it.
-          localApps: {
+          ...(desktopFeatures.localApps ? { localApps: {
             list: async () => (await localApps?.list()) ?? [],
             tools: allowed => localApps?.mcpTools(allowed) ?? [],
             call: (request, signal, discovered, allowed) => {
               if (!localApps) throw new Error('The Local App host is unavailable');
               return localApps.mcpCall(request, signal, discovered, allowed);
             },
-          },
+          } } : {}),
           chooseFiles: async () => {
             const parent = [...mainWindows].find(window => !window.isDestroyed());
             const options = { title: 'Choose files to share with Team members', properties: ['openFile', 'multiSelections'] as Array<'openFile' | 'multiSelections'>,
@@ -1473,93 +1481,114 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         powerMonitor.on('on-battery', () => { teamConnector?.powerChanged(); });
       } catch { diagnostics.add('warn', 'host', 'Team Bot host is unavailable'); }
     }
-    localApps = new LocalAppHost({
-      configHome: productPaths.brandHome,
-      appProjectsRoot: productPaths.appProjectsRoot,
-      bots: () => bots?.localAppAudiences() ?? [],
-      onRemoteAccessEnded: quitIfNothingNeedsTheApp,
-      accountToken: () => account.getIdToken(),
-      accountId: () => account.snapshot().user?.uid ?? undefined,
-      dataRequest: (input, uid) => teamsService.datasets(uid, input),
-      currentConversationMode: () => host?.currentConversationMode(),
-      core: new LocalAppCoreClient(resolveServerBin({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }), productPaths.brandHome, message => diagnostics.add('warn', 'host', message)),
-      resolveAuthoringBinding: async (_appId, session, source) => {
-        const activeSession = settings.getPublic().activeSession ?? undefined;
-        const liveDraft = bridge?.getActiveDraftSession(session, activeSession);
-        const remembered = settings.getSessionTranscriptSelection(session);
-        if (remembered && (remembered.catalogProjectPath !== session.projectPath
-          || (source && (source.scope !== remembered.scope || source.transcriptPath !== remembered.transcriptPath)))) {
-          throw new Error('The Local App session source changed');
-        }
-        const exact = source ?? (remembered && { scope: remembered.scope, transcriptPath: remembered.transcriptPath });
-        return resolveDesktopAuthoringBinding(sessionCatalog, session, liveDraft, exact);
-      },
-      preload: join(moduleDirectory, '../preload/localApp.cjs'),
-      nodeExecutable: process.execPath,
-      bunExecutable: resolveModBunExecutable({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, configuredPath: process.env.LINGXI_MOD_BUN_EXECUTABLE }),
-      mainWindow: () => getMainWindow() ?? createWindow(),
-      agentCatalog: () => agentExecutor.catalog(),
-      voice: nativeAudio ?? undefined,
-      onMcpChanged: () => agentExecutor.invalidateCatalog(),
-      edit: async request => {
-        const window = getMainWindow() ?? createWindow();
-        if (!window) throw new Error('Desktop is quitting');
-        presentMainWindow(window);
-        // The renderer owns navigation and must apply the selected chat's bootstrap
-        // before placing an edit request in its session-bound composer draft.
-        window.webContents.send('lingxi:local-app:edit', request);
-      },
-    });
-    const agentBroker = new LocalAppAgentBroker({
-      datasetTasks: () => datasetTasks,
-      root: agentRoot,
-      workspaceRoot: join(productPaths.workspaceRoot, 'app-agents'),
-      authorize: owner => localApps!.authorizeAgent(owner),
-      revalidate: (owner, authorization) => localApps!.revalidateAgent(owner, authorization),
-      execute: execution => agentExecutor.execute(execution),
-    });
-    try {
-      await agentBroker.initialize();
-      localApps.setAgentBroker(agentBroker);
-    } catch {
-      diagnostics.add('error', 'host', 'Application Agent task storage is unavailable. Existing task records were preserved.');
-    }
-    await localApps.initialize();
-    const actionScopes = process.env.TEAM_VISUALIZATION_ACTION_SCOPES;
-    if (staged && actionScopes) {
+    if (desktopFeatures.localApps) {
+      const agentRoot = join(productPaths.brandHome, 'local-apps', 'v2');
+      const agentExecutor = new LocalAppAgentExecutor({
+        ...modelCatalogOptions,
+        root: agentRoot,
+        workspaceRoot: join(productPaths.workspaceRoot, 'app-agents'),
+        credentials: async (providerId, refresh, accountRequest) => {
+          if (accountRequest) await renewProviderAccount(accountRequest.accountId, accountRequest.identityGeneration, accountRequest.credentialRevision);
+          if (providerAccounts) {
+            const launch = await providerAccounts.launch();
+            if (launch.providerAccounts.accounts.some(a => a.enabled && a.executionBindingId === providerId)) {
+              if (refresh && !accountRequest) throw new LocalAppAgentError('model_unavailable', 'The Agent host must request refresh for a specific account.');
+              return launch;
+            }
+          }
+          throw new LocalAppAgentError('model_unavailable', 'Configure an enabled account for the selected Agent model in settings.');
+        },
+        permission: (input, signal) => localApps!.promptAgentPermission(input, signal),
+        question: (input, signal) => localApps!.promptAgentQuestion(input, signal),
+      });
+      localApps = new LocalAppHost({
+        configHome: productPaths.brandHome,
+        appProjectsRoot: productPaths.appProjectsRoot,
+        bots: () => bots?.localAppAudiences() ?? [],
+        onRemoteAccessEnded: quitIfNothingNeedsTheApp,
+        accountToken: () => account.getIdToken(),
+        accountId: () => account.snapshot().user?.uid ?? undefined,
+        dataRequest: (input, uid) => teamsService.datasets(uid, input),
+        currentConversationMode: () => host?.currentConversationMode(),
+        core: new LocalAppCoreClient(resolveServerBin({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath }), productPaths.brandHome, message => diagnostics.add('warn', 'host', message)),
+        resolveAuthoringBinding: async (_appId, session, source) => {
+          const activeSession = settings.getPublic().activeSession ?? undefined;
+          const liveDraft = bridge?.getActiveDraftSession(session, activeSession);
+          const remembered = settings.getSessionTranscriptSelection(session);
+          if (remembered && (remembered.catalogProjectPath !== session.projectPath
+            || (source && (source.scope !== remembered.scope || source.transcriptPath !== remembered.transcriptPath)))) {
+            throw new Error('The Local App session source changed');
+          }
+          const exact = source ?? (remembered && { scope: remembered.scope, transcriptPath: remembered.transcriptPath });
+          return resolveDesktopAuthoringBinding(sessionCatalog, session, liveDraft, exact);
+        },
+        preload: join(moduleDirectory, '../preload/localApp.cjs'),
+        nodeExecutable: process.execPath,
+        bunExecutable: resolveModBunExecutable({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, configuredPath: process.env.LINGXI_MOD_BUN_EXECUTABLE }),
+        mainWindow: () => getMainWindow() ?? createWindow(),
+        agentCatalog: () => agentExecutor.catalog(),
+        voice: nativeAudio ?? undefined,
+        onMcpChanged: () => agentExecutor.invalidateCatalog(),
+        edit: async request => {
+          const window = getMainWindow() ?? createWindow();
+          if (!window) throw new Error('Desktop is quitting');
+          presentMainWindow(window);
+          // The renderer owns navigation and must apply the selected chat's bootstrap
+          // before placing an edit request in its session-bound composer draft.
+          window.webContents.send('lingxi:local-app:edit', request);
+        },
+      });
+      const agentBroker = new LocalAppAgentBroker({
+        datasetTasks: () => datasetTasks,
+        root: agentRoot,
+        workspaceRoot: join(productPaths.workspaceRoot, 'app-agents'),
+        authorize: owner => localApps!.authorizeAgent(owner),
+        revalidate: (owner, authorization) => localApps!.revalidateAgent(owner, authorization),
+        execute: execution => agentExecutor.execute(execution),
+      });
       try {
-        const dispose = startVisualizationActions(parseVisualizationActionScopes(actionScopes), {
-          apps: localApps,
-          account: () => {
-            const uid = account.snapshot().user?.uid;
-            return uid ? { uid, epoch: account.sessionEpoch?.() ?? 0 } : undefined;
-          },
-          command: (uid, request, signal) => teamsService.datasets(uid, request, signal),
-        }, () => diagnostics.add('warn', 'host', 'Visualization action needs retry'));
-        app.once('will-quit', dispose);
+        await agentBroker.initialize();
+        localApps.setAgentBroker(agentBroker);
       } catch {
-        diagnostics.add('error', 'host', 'Visualization action configuration is invalid');
+        diagnostics.add('error', 'host', 'Application Agent task storage is unavailable. Existing task records were preserved.');
       }
-    }
-    if (localApps.remoteConfiguration().configured) {
-      try {
-        const ice = parseRtcIceServers(process.env.LINGXI_LOCAL_APP_ICE_SERVERS
-          ? JSON.parse(process.env.LINGXI_LOCAL_APP_ICE_SERVERS)
-          : [...DEFAULT_STUN_URLS]);
-        if (!ice) throw new Error('Invalid ICE configuration');
-        const appHost = localApps;
-        const peers = new PeerHost({
-          createWindow: () => createRtcWindow({ preload: join(moduleDirectory, '../preload/remoteRtc.cjs'), load: rendererPage('remote-rtc.html') }),
-          diagnostics: remoteDiagnostics,
-        });
-        appHost.setRemoteRtc(new LocalAppRtc({
-          peerHost: peers,
-          current: run => appHost.remoteCurrent(run),
-          resource: (run, request) => appHost.remoteResource(run, request),
-          iceServers: ice,
-        }));
-      } catch {
-        diagnostics.add('warn', 'host', 'Local App WebRTC configuration is unavailable; HTTPS access remains available.');
+      await localApps.initialize();
+      const actionScopes = process.env.TEAM_VISUALIZATION_ACTION_SCOPES;
+      if (staged && actionScopes) {
+        try {
+          const dispose = startVisualizationActions(parseVisualizationActionScopes(actionScopes), {
+            apps: localApps,
+            account: () => {
+              const uid = account.snapshot().user?.uid;
+              return uid ? { uid, epoch: account.sessionEpoch?.() ?? 0 } : undefined;
+            },
+            command: (uid, request, signal) => teamsService.datasets(uid, request, signal),
+          }, () => diagnostics.add('warn', 'host', 'Visualization action needs retry'));
+          app.once('will-quit', dispose);
+        } catch {
+          diagnostics.add('error', 'host', 'Visualization action configuration is invalid');
+        }
+      }
+      if (localApps.remoteConfiguration().configured) {
+        try {
+          const ice = parseRtcIceServers(process.env.LINGXI_LOCAL_APP_ICE_SERVERS
+            ? JSON.parse(process.env.LINGXI_LOCAL_APP_ICE_SERVERS)
+            : [...DEFAULT_STUN_URLS]);
+          if (!ice) throw new Error('Invalid ICE configuration');
+          const appHost = localApps;
+          const peers = new PeerHost({
+            createWindow: () => createRtcWindow({ preload: join(moduleDirectory, '../preload/remoteRtc.cjs'), load: rendererPage('remote-rtc.html') }),
+            diagnostics: remoteDiagnostics,
+          });
+          appHost.setRemoteRtc(new LocalAppRtc({
+            peerHost: peers,
+            current: run => appHost.remoteCurrent(run),
+            resource: (run, request) => appHost.remoteResource(run, request),
+            iceServers: ice,
+          }));
+        } catch {
+          diagnostics.add('warn', 'host', 'Local App WebRTC configuration is unavailable; HTTPS access remains available.');
+        }
       }
     }
   }

@@ -184,6 +184,7 @@ final class TeamMessagingModel {
     /// The tasks whose reason was already looked for, found or not: a task is looked for once.
     @ObservationIgnored private var triageLooked: Set<String> = []
     var selected = ""
+    private(set) var conversationDataRevision = 0
     /// Called once when access to this team is lost (revoked membership, rejected session): the owner of the
     /// model re-reads the team list, which is the authority on what is left.
     @ObservationIgnored var onRevoked: (() -> Void)?
@@ -1609,7 +1610,23 @@ final class TeamMessagingModel {
     }
 
     func dataset(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> Data {
-        try await response(body, life: lifecycle, dataConversation: conversationId, sourceConversation: source)
+        // The visualization composer still needs remote discovery. Standalone
+        // management and provider commands never enter the public transport.
+        if !DistributionFeatures.datasetManagement || !DistributionFeatures.localDataSources {
+            guard (body["command"] as? [String: Any])?["action"] as? String == "discover",
+                  body["action"] == nil else { throw TeamMessageFailure(code: "FEATURE_DISABLED") }
+        }
+        return try await response(body, life: lifecycle, dataConversation: conversationId, sourceConversation: source)
+    }
+
+    func conversationData(_ conversationId: String, request: [String: Any]) async throws -> Data {
+        guard let action = request["action"] as? String, ["list", "decide", "access"].contains(action),
+              !offline, selected == conversationId else { throw TeamMessageFailure(code: "CONVERSATION_REQUIRED") }
+        let bytes = try await response(["action": "conversationData", "teamId": teamId, "generation": generation,
+                                        "conversationId": conversationId, "request": request],
+                                       life: lifecycle, dataConversation: conversationId)
+        if action != "list" { conversationDataRevision &+= 1 }
+        return bytes
     }
 
     func visualization(conversationId: String, body: [String: Any], from source: String? = nil) async throws -> [String: Any] {

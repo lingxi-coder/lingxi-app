@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import {desktopRoomSocket} from './roomMedia';
 import { isVisualizationRead } from '../../shared/teamVisualizationRead.js';
 import { channelNotification } from '../../../../../packages/teams/inbox-preferences';
@@ -153,7 +154,7 @@ export function desktopTeamsApi(
     },
     approveDatasetTask: (draft) => desktop.approveDatasetTask(uid, draft),
     revokeBotDatasetTask: (scope) => desktop.revokeBotDatasetTask(uid, scope),
-    providers: createDataProvidersApi(command => desktop.dataProviders(uid, command)),
+    ...(desktopFeatures.localProviders && desktop.dataProviders ? { providers: createDataProvidersApi(command => desktop.dataProviders!(uid, command)) } : {}),
     async messages<T>(command: Parameters<TeamsApi['messages']>[0], signal?: AbortSignal) {
       if (!signal || !desktop.cancelBotRead || command.action !== 'listSharedBots') return desktop.messages<T>(uid, command);
       signal.throwIfAborted();

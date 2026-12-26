@@ -264,7 +264,7 @@ enum LocalAppAgentEventPageReader {
 
 /// Shares the native Local App broker with browser runs. The intent carries the
 /// complete bounded input and never waits for an external browser handoff.
-#if compiler(>=6.4)
+#if compiler(>=6.4) && LINGXI_INTERNAL_FEATURES
 @available(iOS 27.0, *)
 struct RunLocalAppAgentIntent: AppIntent, LongRunningIntent, CancellableIntent {
     static let title: LocalizedStringResource = "Run Local App Agent"
@@ -283,6 +283,7 @@ struct RunLocalAppAgentIntent: AppIntent, LongRunningIntent, CancellableIntent {
     @Parameter(title: "AG-UI RunAgentInput JSON") var inputJSON: String
 
     func perform() async throws -> some ReturnsValue<String> & ProvidesDialog {
+        DistributionFeatures.configureRuntime()
         guard revision > 0, let revisionValue = UInt64(exactly: revision) else {
             throw LocalAppServiceFailure("INVALID_AGENT_INPUT", "Use a positive release revision.")
         }

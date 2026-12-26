@@ -12,6 +12,12 @@ npm run build
 
 入口为 `/`、`/docs` 和 `/docs/api-reference`。每个 SDK 文档页有独立 `/docs/<page-id>` 路由；部署 `dist/` 时须将页面请求回退到 `index.html`，同时正常提供静态资源与 `api-index.json`。
 
+## 构建范围
+
+`npm run build` 生成对外发布的 `dist/`。正式版不提供独立数据集管理、本地数据源与 Local App 的入口和远程命令。普通云端卡片和会话内的数据权限仍可用。个人 Chat 会将建表、记账等数据请求发给 `/dataset-turn`，提交写入前需要用户确认。设置 `VITE_LINGXI_DATASET_WEB_AGENT=0` 可单独停用该接口。
+
+`npm run dev` 和 `npm run build:internal` 用于内部开发和测试，保留完整功能。后者输出到独立的 `dist-internal/`，不使用正式 Hosting 的发布目录。构建范围由 Vite 在编译时确定。
+
 ## 发布到 Firebase Hosting
 
 官网使用项目 `lingxi-5e4b2` 的 Firebase Hosting。仓库根目录的 `firebase.json` 维护请求头和路由。`/v1/**` 按路径转发到对应的后端函数。`/assets` 及其子路径不回退到首页，缺失资源返回 404。

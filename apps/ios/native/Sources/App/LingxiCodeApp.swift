@@ -16,6 +16,7 @@ struct LingxiCodeApp: App {
     #endif
 
     init() {
+        DistributionFeatures.configureRuntime()
         FirebaseAccount.configure()
         LXISHRuntimeResourceBootstrap.prepare()
         #if canImport(harness_runtimeFFI)

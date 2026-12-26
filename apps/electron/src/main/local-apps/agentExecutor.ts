@@ -9,7 +9,6 @@ import { validChatCheckpoint } from './agentBroker.js';
 import { LocalAppAgentError, sameAgentGrant } from './agentPolicy.js';
 import { buildBridgeEnvironment, buildCredentialEnvelope } from '../host-utils.js';
 import { resolveServerBin } from '../bridgeDiscovery.js';
-import { validateTeamModelRoute, type TeamModelSelection } from '../teams/privateStore.js';
 
 type Credentials = Parameters<typeof buildCredentialEnvelope>[0];
 interface WireTool {
@@ -19,7 +18,6 @@ interface WireTool {
 interface WireModel {
   provider_id: string; request_model: string; display_model: string; canSelect: boolean;
   capabilities: { vision?: boolean; tools?: boolean; structured_output?: boolean };
-  team_route?: unknown;
 }
 interface WireCatalog {
   type: 'catalog'; protocolVersion: 1;
@@ -186,34 +184,6 @@ export class LocalAppAgentExecutor {
       canSelect: model.canSelect, supportsAttachments: true, supportsVision: model.capabilities.vision === true,
       // Harness validates StructuredOutput as a tool, independent of provider response_format support.
       supportsStructuredOutput: model.capabilities.tools === true })), tools, skills: [] };
-  }
-  /** Main-only immutable route projection; public Local App catalogs stay unchanged. */
-  async teamModelRoute(selected: string): Promise<TeamModelSelection> {
-    const catalog = await this.wireCatalog(true);
-    const version = this.cached?.wire === catalog ? this.cached.configVersion : undefined;
-    if (!version) throw new Error('TEAM_MODEL_UNAVAILABLE');
-    const assertCurrent = async () => { if (await this.configVersion() !== version) throw new Error('TEAM_MODEL_UNAVAILABLE'); };
-    const models = catalog.models.filter(model => selected === `${model.provider_id}/${model.request_model}` || selected === model.request_model);
-    if (models.length !== 1) throw new Error('TEAM_MODEL_UNAVAILABLE');
-    const model = models[0]!;
-    if (!model.team_route) throw new Error('TEAM_MODEL_UNSUPPORTED');
-    const route = structuredClone(model.team_route);
-    validateTeamModelRoute(route);
-    if (!model.canSelect) throw new Error('TEAM_MODEL_UNAVAILABLE');
-    const snapshot = (await this.options.catalogCredentials?.())?.providerAccounts;
-    const selectedProvider = snapshot?.accounts.find(account => account.executionBindingId === route.model_provider)?.providerId;
-    const bindings = new Set(snapshot?.accounts.filter(account => account.providerId === selectedProvider).map(account => account.executionBindingId) ?? []);
-    const profiles = [route.model_profile];
-    for (const candidate of catalog.models) {
-      if (!candidate.team_route) continue;
-      const related = structuredClone(candidate.team_route);
-      validateTeamModelRoute(related);
-      if (related.model_provider === route.model_provider || !bindings.has(related.model_provider)
-        || related.model_id !== route.model_id) continue;
-      if (!profiles.some(profile => JSON.stringify(profile) === JSON.stringify(related.model_profile))) profiles.push(related.model_profile);
-    }
-    await assertCurrent();
-    return { route, profiles, assertCurrent };
   }
   async execute(execution: LocalAppAgentExecution): Promise<LocalAppAgentExecutorResult> {
     const { owner, runId, authorization, input, signal } = execution;

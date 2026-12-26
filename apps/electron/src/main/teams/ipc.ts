@@ -1,3 +1,5 @@
+import { assertDesktopDatasetRequest } from './datasetAvailability.js';
+import { desktopFeatures, requireLocalApps } from '../../shared/releaseFeatures.js';
 import { isVisualizationRead } from '../../shared/teamVisualizationRead.js';
 import type { DatasetBindingDraft, DatasetBotScope } from '../../../../../packages/teams/dataset-run.js';
 import { app, dialog, ipcMain, type BrowserWindow } from 'electron';
@@ -60,7 +62,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
       let value: unknown;
       switch (command.type) {
         case 'dataProviders':
-          if (!providers) throw new Error('DATA_UNAVAILABLE');
+          if (!desktopFeatures.localProviders || !providers) throw new Error('DATA_UNAVAILABLE');
           value = await providers.execute(command.uid, command.request, window);
           break;
         case 'watchTeamRoster':
@@ -147,6 +149,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
         case 'datasets': {
           if (!command.request || typeof command.request !== 'object' || Array.isArray(command.request)) throw new Error('INVALID_INPUT');
           const request = command.request as Record<string, unknown>;
+          assertDesktopDatasetRequest(request);
           const action = (request.command as { action?: string } | undefined)?.action;
           if (action === 'approveTask' || action === 'revokeTask') throw new Error('NATIVE_APPROVAL_REQUIRED');
           if (command.readId === undefined) {
@@ -169,6 +172,7 @@ export function installTeamsIpc(service: TeamsService, windows: () => readonly B
         case 'approveDatasetTask': {
           if (!taskHost || !command.draft || typeof command.draft !== 'object') throw new Error('DATA_UNAVAILABLE');
           const d = command.draft as DatasetBindingDraft;
+          if (d.executor === 'localAppAgent') requireLocalApps();
           if (!['nativeSchedule', 'teamBot', 'localAppAgent'].includes(d.executor) ||
               typeof d.dataset !== 'string' || typeof d.operation !== 'string' || !d.plan ||
               typeof d.plan !== 'object' || Array.isArray(d.plan) ||

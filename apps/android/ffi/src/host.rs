@@ -753,8 +753,7 @@ pub fn build_mobile_engine(
             memory_provider: Some(orchestrator::prompt::real_provider()),
             // The native WebView host renders inline widgets.
             inline_visualization: true,
-            // The Apps page and the card under the tool call open local apps.
-            local_apps: true,
+            local_apps: super::local_apps::enabled(),
             ..MobileConfig::default()
         };
         let mobile_linux_config = impls.mobile_linux.as_ref().ok_or_else(|| {
@@ -906,6 +905,11 @@ pub fn build_android_engine(
         physical_memory_bytes,
         host_environment,
     } = config;
+    if app_agent_host && !super::local_apps::enabled() {
+        return Err(MobileEngineError::Internal(
+            "Local App Agent is disabled in this build".into(),
+        ));
+    }
     #[cfg(target_os = "android")]
     let device_control = device_control.map(|inner| Arc::new(AndroidDeviceControlBridge { inner }));
     // Everything after this point that only the `cfg(android)` arm consumes has
@@ -1024,8 +1028,7 @@ pub fn build_android_engine(
             memory_provider: Some(orchestrator::prompt::real_provider()),
             // The native WebView host renders inline widgets.
             inline_visualization: true,
-            // The Apps page and the card under the tool call open local apps.
-            local_apps: true,
+            local_apps: super::local_apps::enabled(),
             media_service: None,
             media_conversation_attachment: None,
             ..MobileConfig::default()

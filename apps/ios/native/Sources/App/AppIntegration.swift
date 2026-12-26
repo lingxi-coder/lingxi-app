@@ -207,7 +207,7 @@ struct LingxiAppShortcuts: AppShortcutsProvider {
             shortTitle: "settings_app_open_terminal",
             systemImageName: "terminal"
         )
-#if compiler(>=6.4)
+#if compiler(>=6.4) && LINGXI_INTERNAL_FEATURES
         if #available(iOS 27.0, *) {
             AppShortcut(
                 intent: RunLocalAppAgentIntent(),

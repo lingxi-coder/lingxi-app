@@ -878,8 +878,8 @@ pub fn build_mobile_engine(
             memory_provider: Some(orchestrator::prompt::real_provider()),
             // The native WebView host renders inline widgets.
             inline_visualization: true,
-            // The Apps page and the card under the tool call open local apps.
-            local_apps: true,
+            // Covers both interactive and scheduled session tool registration.
+            local_apps: super::distribution::local_apps_enabled(),
             ..MobileConfig::default()
         };
         let (workspace_host_path, stable_workspace_id) =
@@ -979,6 +979,28 @@ pub fn build_ios_engine_with_config(
     // conversation host passes one.
     location: Option<Box<dyn IosLocation>>,
 ) -> Result<Arc<MobileEngineHandle>, MobileEngineError> {
+    if !super::distribution::local_apps_enabled() {
+        if config.app_agent_host {
+            return Err(MobileEngineError::Internal(
+                "Local App agents are disabled in this build.".into(),
+            ));
+        }
+        if let Some(linux) = &config.mobile_linux {
+            let directories =
+                harness_runtime::mobile::mobile_user_directories(linux.managed_root.clone())?;
+            let apps = std::path::Path::new(&directories.apps_guest_path);
+            if config
+                .project_mount_grants
+                .iter()
+                .chain(config.project_additional_directories.iter())
+                .any(|path| std::path::Path::new(path).starts_with(apps))
+            {
+                return Err(MobileEngineError::Internal(
+                    "Local App mounts are disabled in this build.".into(),
+                ));
+            }
+        }
+    }
     with_engine_media_host(config.app_agent_host, media_host, |media_host| {
         #[cfg(target_os = "ios")]
         let route_scope = media_host

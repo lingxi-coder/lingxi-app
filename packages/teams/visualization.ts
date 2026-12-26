@@ -112,18 +112,28 @@ export function visualizationLabels(locale: string) {
   };
 }
 
-const visualScopes = new WeakMap<Pick<TeamsApi, 'datasets'>, Map<string, (card: CardObserver) => () => void>>();
+const visualScopes = new WeakMap<Pick<TeamsApi, 'datasets'>, Map<string, { add(card: CardObserver): () => void; observers: Set<CardObserver> }>>();
 const authErrors = new Set(['DATA_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'DATA_NOT_FOUND']);
 export const visualizationAccessLost = (error: unknown) => error instanceof Error && authErrors.has(error.message);
-type CardObserver = { message: string; version: string; close(error: string): void };
+type CardObserver = { message: string; version: string; grants: string[]; close(error: string): void };
+const scopeKey = (scope: VisualizationScope) => JSON.stringify([scope.teamId, scope.conversationId, scope.generation]);
+
+/** Retire this grant's visible cards immediately, even before the next
+ * watch poll. Other viewers still recheck their own server authority. */
+export function invalidateVisualizationGrant(api: Pick<TeamsApi, 'datasets'>, scope: VisualizationScope, grant: string) {
+  const group = visualScopes.get(api)?.get(scopeKey(scope));
+  for (const card of group?.observers ?? []) {
+    if (card.grants.includes(grant)) card.close('DATA_ACCESS_REQUIRED');
+  }
+}
 
 /** One membership check per group of visible cards, with no requests while the tab is hidden. */
 export function observeVisualization(api: Pick<TeamsApi, 'datasets'>, scope: VisualizationScope, card: CardObserver) {
   const scopes = visualScopes.get(api) ?? new Map();
   visualScopes.set(api, scopes);
-  const key = JSON.stringify([scope.teamId, scope.conversationId, scope.generation]);
+  const key = scopeKey(scope);
   const existing = scopes.get(key);
-  if (existing) return existing(card);
+  if (existing) return existing.add(card);
   const observers = new Set<CardObserver>();
   let running = false;
   async function refresh() {
@@ -162,6 +172,6 @@ export function observeVisualization(api: Pick<TeamsApi, 'datasets'>, scope: Vis
       window.clearInterval(timer);
     };
   }
-  scopes.set(key, add);
+  scopes.set(key, { add, observers });
   return add(card);
 }

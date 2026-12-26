@@ -4033,4 +4033,15 @@
     <string name="remote_decision_save">Save</string>
     <string name="remote_decision_separate_key">Use a separate API key</string>
     <string name="remote_decision_service">Service</string>
+    <string name="teams_data_permissions">Data permissions</string>
+    <string name="teams_data_create">Create table</string>
+    <string name="teams_data_insert">Add record</string>
+    <string name="teams_data_read_only">View only</string>
+    <string name="teams_data_stop">Stop sharing</string>
+    <string name="teams_data_bot_use">After approval, %1$s can continue using this table in this conversation.</string>
+    <string name="teams_data_retry_save">Save not confirmed. Save again to check the same submission.</string>
+    <string name="teams_data_requires_app">Edits require a Local App. This version can only display the card.</string>
+    <string name="teams_data_renew">Reauthorize for current channel participants</string>
+    <string name="teams_data_current_value">Current value: %1$s</string>
+    <string name="teams_data_invalid_field">Check this value.</string>
 </resources>

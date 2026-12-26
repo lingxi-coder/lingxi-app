@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   APP_NAME,
+  assertBridgeEdition,
   binaryArchitectures,
   macBinaryArchitecture,
   desktopArtifactPaths,
@@ -125,6 +126,10 @@ export function verifyDesktopPackage(root, platform, arch) {
   const extracted = mkdtempSync(join(tmpdir(), 'lingxi-desktop-asar-'));
   try {
     extractAll(asar, extracted);
+    if (existsSync(join(extracted, 'out', 'preload', 'localApp.cjs')) || ['lingxi-data', 'lingxi-data.exe'].some(file => existsSync(join(resources, 'bin', file)))) {
+      throw new Error('Direct release contains an internal-only preload or provider host');
+    }
+    assertBridgeEdition(sidecar);
     for (const path of [
       join(extracted, 'package.json'),
       join(extracted, 'out', 'main', 'index.js'),

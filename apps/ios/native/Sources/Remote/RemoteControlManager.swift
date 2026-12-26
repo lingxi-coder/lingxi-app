@@ -310,6 +310,7 @@ final class RemoteControlManager {
     }
 
     func listApps(hostID: String) async throws -> [RemoteLocalAppFfi] {
+        try DistributionFeatures.requireLocalApps()
         let (client, generation, epoch) = try appRequestContext(hostID: hostID)
         let apps = try await client.listApps()
         try checkAppRequest(hostID: hostID, generation: generation, epoch: epoch)
@@ -317,6 +318,7 @@ final class RemoteControlManager {
     }
 
     func openApp(hostID: String, app: RemoteLocalAppFfi) async throws -> URL {
+        try DistributionFeatures.requireLocalApps()
         let (client, generation, epoch) = try appRequestContext(hostID: hostID)
         let ticket = try await client.openApp(appId: app.appId)
         try checkAppRequest(hostID: hostID, generation: generation, epoch: epoch)

@@ -59,10 +59,10 @@ internal fun TeamBotScopeSummary(scope: TeamBotScope, limited: Boolean, modifier
     Column(modifier.fillMaxWidth().testTag(tag), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         // The tag stays on the line of the sentence when it fits and goes under it when it does not.
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(stringResource(if (scope.isEmpty) R.string.teams_bot_scope_none else R.string.teams_bot_scope_uses), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(if (scope.isEmpty || !com.lingxi.code.distribution.localApps && scope.datasets.isEmpty()) R.string.teams_bot_scope_none else R.string.teams_bot_scope_uses), style = MaterialTheme.typography.bodySmall)
             if (limited) TeamBotScopeTag(stringResource(R.string.teams_bot_scope_limited))
         }
-        if (scope.localApps.isNotEmpty()) {
+        if (com.lingxi.code.distribution.localApps && scope.localApps.isNotEmpty()) {
             Text(stringResource(R.string.teams_bot_scope_apps), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
             Text(scope.localApps.joinToString(separator) { it.name }, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodySmall)
         }
@@ -101,7 +101,7 @@ internal fun TeamBotScopeSheet(
 ) {
     TeamsSheet(stringResource(R.string.teams_bot_scope_title), onDismiss) {
         Text(stringResource(R.string.teams_bot_scope_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TeamBotScopeRules.limitable(conversation, bots, uid).forEach { bot ->
+        visibleBotScopes(conversation, bots, uid).forEach { bot ->
             key(bot.sharedBotId) { TeamBotScopeBotSection(bot, conversation.botScopes?.get(bot.sharedBotId), online, onSave, onRefreshBots) }
         }
     }
@@ -128,7 +128,13 @@ private fun TeamBotScopeBotSection(
         if (!enabled) return
         sending = true; result = null
         scope.launch {
-            try { written = onSave(bot.sharedBotId, basis.revision, narrowing); result = "" }
+            try {
+                // A reset of the visible dataset selection must not lift a hidden app restriction.
+                val visibleChange = if (com.lingxi.code.distribution.localApps) narrowing else
+                    TeamBotScopeNarrowing(entry?.localApps, narrowing?.datasets).takeIf { it.localApps != null || it.datasets != null }
+                written = onSave(bot.sharedBotId, basis.revision, visibleChange)
+                result = ""
+            }
             catch (failure: CancellationException) { throw failure }
             catch (failure: TeamMessageFailure) {
                 result = failure.code
@@ -141,7 +147,7 @@ private fun TeamBotScopeBotSection(
     }
     Column(Modifier.fillMaxWidth().testTag("teams.botscope.${bot.sharedBotId}"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(stringResource(R.string.teams_bot_scope_limit_title_fmt, bot.name), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        if (basis.published.localApps.isNotEmpty()) {
+        if (com.lingxi.code.distribution.localApps && basis.published.localApps.isNotEmpty()) {
             Text(stringResource(R.string.teams_bot_scope_apps), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             basis.published.localApps.forEach { app ->
                 TeamBotScopeCheckRow(app.name, false, app.id in choice.localApps, enabled, "teams.botscope.${bot.sharedBotId}.app.${app.id}") {
@@ -167,7 +173,7 @@ private fun TeamBotScopeBotSection(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Button(enabled = enabled && !TeamBotScopeRules.same(choice, basis.allowed), onClick = { send(TeamBotScopeRules.narrowing(choice, basis.published)) },
                 modifier = Modifier.testTag("teams.botscope.${bot.sharedBotId}.save")) { Text(stringResource(R.string.common_save)) }
-            TextButton(enabled = enabled && TeamBotScopeRules.limits(entry), onClick = { send(null) },
+            TextButton(enabled = enabled && (entry?.datasets != null || com.lingxi.code.distribution.localApps && entry?.localApps != null), onClick = { send(null) },
                 modifier = Modifier.testTag("teams.botscope.${bot.sharedBotId}.reset")) { Text(stringResource(R.string.teams_bot_scope_reset)) }
         }
     }
@@ -185,3 +191,8 @@ private fun TeamBotScopeCheckRow(label: String, canEdit: Boolean, checked: Boole
         if (canEdit) TeamBotScopeTag(stringResource(R.string.teams_bot_scope_edit))
     }
 }
+
+internal fun visibleBotScopes(conversation: TeamMessageConversation, bots: List<TeamBotCard>, uid: String) =
+    TeamBotScopeRules.limitable(conversation, bots, uid).filter {
+        com.lingxi.code.distribution.localApps || !it.scope?.datasets.isNullOrEmpty()
+    }

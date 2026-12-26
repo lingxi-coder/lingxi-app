@@ -1,3 +1,4 @@
+import { allowDatasetRequest } from '../teams/release';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { DatasetPageCard } from '../../../../packages/teams/DatasetPage.js';
@@ -37,7 +38,8 @@ function useSignedInDatasetApi(user: User) {
       if (auth.currentUser?.uid !== user.uid) throw new Error('INVALID_SESSION');
       return token;
     });
-    return { datasets: <T,>(body: Record<string, unknown>) => body.action === 'page' ? request<T>('/dataset-pages', body.request as Record<string, unknown>) : request<T>('/datasets', body) };
+    return { datasets: <T,>(body: Record<string, unknown>) => !allowDatasetRequest(body) ? Promise.reject(new Error('DATA_ACCESS_REQUIRED'))
+      : body.action === 'page' ? request<T>('/dataset-pages', body.request as Record<string, unknown>) : request<T>('/datasets', body) };
   }, [user]);
 }
 

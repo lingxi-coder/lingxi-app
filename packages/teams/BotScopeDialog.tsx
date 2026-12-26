@@ -1,3 +1,4 @@
+import { teamsFeatures } from './releaseFeatures.js';
 import { useState, type ReactElement } from 'react';
 import { inBotChat } from './AutoReplyDialog';
 import { botScopeLimits, choiceOf, effectiveBotScope, emptyBotScope, narrowingOf, type BotScopeChoice, type BotScopeNarrowing } from './bot-scope.js';
@@ -11,7 +12,7 @@ import type { TeamsSnapshot, TeamsWorkspace } from './workspace.js';
 /** The Bots of a Chat that share something of their maintainer's computer: these are the ones a person in the Chat can limit. */
 export function scopedBots(conversation: TeamConversation, snapshot: Pick<TeamsSnapshot, 'bots' | 'uid'>): SharedBotCard[] {
   return inBotChat(conversation, snapshot.uid)
-    ? snapshot.bots.filter(bot => conversation.participants.includes(`shared_bot:${bot.sharedBotId}`) && !!(bot.scope?.localApps.length || bot.scope?.datasets.length))
+    ? snapshot.bots.filter(bot => conversation.participants.includes(`shared_bot:${bot.sharedBotId}`) && !!((teamsFeatures.localApps && bot.scope?.localApps.length) || bot.scope?.datasets.length))
     : [];
 }
 
@@ -66,11 +67,16 @@ function BotScopeEditor({ bot, conversation, busy, locale, result, onEdit, onSen
   const now = JSON.stringify([entry?.revision ?? 0, published, allowed]);
   const [seen, setSeen] = useState(now), [choice, setChoice] = useState<BotScopeChoice>(allowed);
   if (seen !== now) { setSeen(now); setChoice(allowed); }
+  // Reset only the visible dimensions. On a mixed-version team, resetting
+  // dataset scope must never re-enable hidden app permissions on an older host.
+  const submit = (next: BotScopeNarrowing | null) => onSend(!teamsFeatures.localApps && entry?.localApps !== undefined
+    ? { ...next, localApps: allowed.localApps } : next);
+  const canReset = teamsFeatures.localApps ? botScopeLimits(entry) : entry?.datasets !== undefined;
   const changed = !sameIds(choice.localApps, allowed.localApps) || !sameIds(choice.datasets, allowed.datasets);
   const edit = (next: BotScopeChoice) => { setChoice(next); onEdit(); };
   return <fieldset className="tw-bot-scope-edit">
     <legend>{t('teams_bot_scope_limit_title_fmt', bot.name)}</legend>
-    {published.localApps.length ? <fieldset className="tw-bot-scope-group"><legend>{t('teams_bot_scope_apps')}</legend>
+    {teamsFeatures.localApps && published.localApps.length ? <fieldset className="tw-bot-scope-group"><legend>{t('teams_bot_scope_apps')}</legend>
       {published.localApps.map(app => <label key={app.id} className="tw-check">
         <input type="checkbox" checked={choice.localApps.includes(app.id)} disabled={busy} onChange={event => edit({ ...choice, localApps: toggled(choice.localApps, app.id, event.target.checked) })} />{app.name}
       </label>)}</fieldset> : null}
@@ -82,8 +88,8 @@ function BotScopeEditor({ bot, conversation, busy, locale, result, onEdit, onSen
     {result === '' ? <p role="status" className="tw-hint">{t('teams_bot_scope_saved')}</p> : null}
     {result ? <p role="alert" className="tw-error">{messageErrorText(result, locale)}</p> : null}
     <div className="tw-dialog-actions">
-      <button type="button" disabled={busy || !botScopeLimits(entry)} onClick={() => onSend(null)}>{t('teams_bot_scope_reset')}</button>
-      <button type="button" className="tw-primary" disabled={busy || !changed} onClick={() => onSend(narrowingOf(published, choice))}>{t('common_save')}</button>
+      <button type="button" disabled={busy || !canReset} onClick={() => submit(null)}>{t('teams_bot_scope_reset')}</button>
+      <button type="button" className="tw-primary" disabled={busy || !changed} onClick={() => submit(narrowingOf(published, choice))}>{t('common_save')}</button>
     </div>
   </fieldset>;
 }

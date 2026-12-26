@@ -393,6 +393,7 @@ final class AppNavigationModel {
 
     /// Runs an installed app full screen over everything else.
     func runApp(_ appID: String) {
+        guard DistributionFeatures.localApps else { return }
         closeSidebar()
         tabs.select(.chats)
         runningAppID = appID
@@ -403,6 +404,11 @@ final class AppNavigationModel {
     /// the projects list when it is already under the top (re-opening it from
     /// a project page).
     private func pushPage(_ route: AppRoute) {
+        switch route {
+        case .apps, .marketApp, .localApp:
+            guard DistributionFeatures.localApps else { return }
+        default: break
+        }
         closeSidebar()
         tabs.select(.chats)
         if let last = path.last, last.isSamePage(as: route) {

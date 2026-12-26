@@ -80,6 +80,7 @@ import { chmod, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import {
+  bridgeLaunchPrefix,
   discoverSessionBridge,
   ignorableLockfileError,
   lockfiles,
@@ -3078,7 +3079,7 @@ export class SessionRuntime {
     const root = this.opts.bridgeRoot ?? join(tmpdir(), 'lingxi-electron-bridge');
     await mkdir(root, { recursive: true, mode: 0o700 });
     await chmod(root, 0o700);
-    const directory = await mkdtemp(join(root, 'launch-'));
+    const directory = await mkdtemp(join(root, bridgeLaunchPrefix));
     await chmod(directory, 0o700);
     this.launchDir = directory;
     return directory;
@@ -3156,6 +3157,8 @@ export class SessionRuntime {
     }
     // These paths belong to Desktop main, never a workspace or a remembered
     // environment snapshot. Absence must also clear inherited integration flags.
+    delete environment.LINGXI_PERSONAL_DATASET_CREATE;
+    if (launch.botSkillProfile && this.opts.dataHost) environment.LINGXI_PERSONAL_DATASET_CREATE = '1';
     delete environment.LINGXI_BOT_LAUNCH_BASE;
     if (launch.botLaunchBase) environment.LINGXI_BOT_LAUNCH_BASE = launch.botLaunchBase;
     delete environment.LINGXI_DESKTOP_COMPUTER_POLICY;
@@ -3319,7 +3322,7 @@ export class SessionRuntime {
       this.dataToolBridge = this.opts.dataHost ? new DataToolBridge(this.opts.dataHost, command => {
         if (generation !== this.generation || client !== this.client || this.disposed) throw new Error('Data connection ended');
         client.sendCommand(command);
-      }) : undefined;
+      }, this) : undefined;
       this.nativeMediaClient = client;
     }
     // Restored usage is explicitly marked by the engine and may be separated

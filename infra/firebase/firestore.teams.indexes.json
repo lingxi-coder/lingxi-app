@@ -1009,6 +1009,9 @@
     }
   ],
   "fieldOverrides": [
+    { "collectionGroup": "datasetV2BotReads", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "datasetBotProposals", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
+    { "collectionGroup": "datasetAccessChanges", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "botHostProgress", "fieldPath": "*", "indexes": [] },
     { "collectionGroup": "retired", "fieldPath": "expiresAt", "ttl": true, "indexes": [] },
     { "collectionGroup": "signals", "fieldPath": "presenceExpiresAt", "ttl": true, "indexes": [] },

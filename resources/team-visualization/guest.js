@@ -138,6 +138,16 @@ const data = Object.freeze({
       }
     };
   },
+  // Only the trusted host knows the writable schema and handles Save.
+  form(alias, options) {
+    binding(alias);
+    return request('form', { alias, changes: options });
+  },
+  // Legacy cards may still propose a set of values for host review.
+  insert(alias, changes) {
+    binding(alias);
+    return request('insert', { alias, changes });
+  },
   patch(alias, changes) {
     binding(alias);
     return request('patch', { alias, changes });

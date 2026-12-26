@@ -1,3 +1,5 @@
+import { teamsFeatures } from '../../../../../packages/teams/releaseFeatures.js';
+import { wantsDataTools } from './dataIntent';
 import { useWebAudio } from './WebAudio';
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatEvent, VaultProvider } from '../../../../../packages/llm-vault/contracts';
@@ -221,7 +223,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     if (chatRef.current?.id === current.id) update(current);
   };
 
-  const requestDataTurn = async (base: AgentChat, answer: AgentMessage, request: DatasetTurnRequest) => {
+  const requestDataTurn = async (base: AgentChat, answer: AgentMessage, request: DatasetTurnRequest, fallback?: () => void) => {
     if (!client.datasetTurn || !answer.datasetTurn || !answer.model) return;
     const controller = new AbortController();
     live.current = controller;
@@ -235,10 +237,21 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
       let turn: DatasetTurn;
       try { turn = await client.datasetTurn(request, controller.signal); }
       catch (error) {
+        // A missing route means this old server never accepted a turn. Never
+        // replay an ambiguous timeout, resumed proposal or approval as chat.
+        if (fallback && request.action === 'start' && error instanceof LlmError && error.code === 'NOT_FOUND') {
+          if (!controller.signal.aborted && chatRef.current?.id === base.id) fallback();
+          return;
+        }
         if (request.action !== 'get' || !(error instanceof LlmError) || error.code !== 'AGENT_TURN_GONE') throw error;
         turn = await client.datasetTurn(start, controller.signal);
       }
-      if (turn.state === 'ready' || (request.action === 'get' && ['generating', 'executing'].includes(turn.state))) {
+      if (request.action === 'get' && ['generating', 'executing'].includes(turn.state)) {
+        turn = await client.datasetTurn({ action: 'advance', id: answer.id }, controller.signal);
+      }
+      // Catalog discovery and query can be consecutive tool rounds. Stop at
+      // the first approval, or when the server needs an explicit resume.
+      for (let round = 0; round < 6 && turn.state === 'ready' && !controller.signal.aborted; round++) {
         turn = await client.datasetTurn({ action: 'advance', id: answer.id }, controller.signal);
       }
       if (controller.signal.aborted) return;
@@ -270,7 +283,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     }
   };
 
-  const startDataTurn = (base: AgentChat, pick: { provider: VaultProvider; model: string }) => {
+  const startDataTurn = (base: AgentChat, pick: { provider: VaultProvider; model: string }, conversational = false) => {
     const dataset = base.messages.at(-1)?.datasetAttachment;
     const answer: AgentMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', model: pick.model,
       at: Date.now(), datasetTurn: { providerId: pick.provider.id, pending: true, attachment: dataset } };
@@ -279,7 +292,7 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     const request: DatasetTurnRequest = { action: 'start', id: answer.id,
       chat: { providerId: pick.provider.id, model: pick.model, messages: contextOf(base.messages) }, attachment: dataset };
     void persist(next);
-    void requestDataTurn(next, answer, request);
+    void requestDataTurn(next, answer, request, conversational ? () => void run(base, pick) : undefined);
   };
 
   const send = () => {
@@ -295,7 +308,8 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
     setAttachment(undefined);
     chatRef.current = base;
     if (!chat) open({ kind: 'agent', id: base.id }, true);
-    if ((useData || attachment) && client.datasetTurn) startDataTurn(base, selected);
+    const conversational = !teamsFeatures.datasetManagement && wantsDataTools(text, !!dataAnswer?.datasetTurn);
+    if ((useData || attachment || conversational) && client.datasetTurn) startDataTurn(base, selected, conversational);
     else void run(base, selected);
   };
   const retry = () => {
@@ -344,9 +358,9 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
         </select>
       </label> : providers.state === 'ready' ? <button type="button" className="agent-model-chip agent-model-setup" onClick={onSetup}><IconSliders width={15} height={15} />{t('Set up a model', '配置模型')}</button>
         : providers.state === 'loading' ? <span className="agent-model-chip agent-model-loading" role="status">{t('Loading models…', '正在加载模型…')}</span> : null}
-      {client.datasetTurn ? <button type="button" className="chat-button chat-button-quiet" aria-pressed={useData}
+      {teamsFeatures.datasetManagement && client.datasetTurn ? <button type="button" className="chat-button chat-button-quiet" aria-pressed={useData}
         disabled={!!streaming || !!pendingData} onClick={() => setUseData(current => !current)}>{t('Dataset', '数据集')}</button> : null}
-      {client.datasetTurn && datasetApi?.datasets && <PersonalDatasetPicker api={datasetApi} locale={locale}
+      {teamsFeatures.datasetManagement && client.datasetTurn && datasetApi?.datasets && <PersonalDatasetPicker api={datasetApi} locale={locale}
         disabled={!!streaming || !!pendingData} onPick={setAttachment} />}
       {attachment && <button type="button" className="chat-button chat-button-quiet agent-attachment" title={attachment.dataset}
         aria-label={t('Remove attached Dataset ', '移除已添加的数据集 ') + attachment.dataset}

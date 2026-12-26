@@ -318,6 +318,7 @@ private fun RemoteAppsSessionList(
     var busy by remember(hostId, attempt) { mutableStateOf(false) }
     var refresh by remember(hostId, attempt) { mutableStateOf(0) }
     LaunchedEffect(hostId, attempt, refresh) {
+        if (!com.lingxi.code.distribution.localApps) return@LaunchedEffect
         apps = null; appError = false
         try { apps = manager.listApps(hostId) }
         catch (cancelled: CancellationException) { throw cancelled }
@@ -336,12 +337,13 @@ private fun RemoteAppsSessionList(
     RemoteSessionList(
         transport, sessions, onOpenSession,
         sessionsTitle = stringResource(R.string.remote_sessions_title),
-        localApps = {
+        localApps = entries@{
             item(key = "decision") {
                 OutlinedButton(onClick = { showDecision = true }, modifier = Modifier.fillMaxWidth()) {
                     Text("Decision")
                 }
             }
+            if (!com.lingxi.code.distribution.localApps) return@entries
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

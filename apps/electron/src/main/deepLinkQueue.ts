@@ -1,5 +1,6 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { randomUUID } from 'node:crypto';
-import { buildDeepLink, parseDeepLink, type DeepLinkTarget } from '../../../../packages/deep-links/index';
+import { buildDeepLink, DeepLinkError, parseDeepLink, type DeepLinkTarget } from '../../../../packages/deep-links/index';
 
 export type DeepLinkDelivery = { id: string; target: DeepLinkTarget };
 /** The main process owns delivery until the renderer acknowledges navigation.
@@ -10,6 +11,11 @@ export class DeepLinkQueue {
   constructor(private readonly capacity = 32, private readonly inviteProjectId?: string) {}
   enqueue(raw: string): DeepLinkDelivery | null {
     const target = parseDeepLink(raw, this.inviteProjectId);
+    const route = target.route;
+    if ((!desktopFeatures.localApps && (route.startsWith('apps/') || route.startsWith('market/') && !route.startsWith('market/bot/') || route === 'settings/apps'))
+      || (!desktopFeatures.datasetManagement && route === 'settings/datasets')) {
+      throw new DeepLinkError('unsupported', 'This destination is unavailable in this edition.');
+    }
     const key = buildDeepLink(target, 'https', this.inviteProjectId);
     const existing = this.pending.find(item => item.key === key);
     if (existing) return null;

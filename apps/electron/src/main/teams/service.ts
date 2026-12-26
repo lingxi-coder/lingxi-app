@@ -1,3 +1,4 @@
+import { assertDesktopDatasetRequest } from './datasetAvailability.js';
 import { readHostSchedulePlan, type HostScheduleFeedUpdate } from './scheduleClock.js';
 import { validateHistoryPage } from './historyPage.js';
 import { EventEmitter } from 'node:events';
@@ -359,11 +360,12 @@ export class TeamsService {
   }
 
   async datasets<T>(expectedUid: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    assertDesktopDatasetRequest(request);
     if (request.action === 'teamVisualization') return this.checked<T>(expectedUid, teamVisualizationPath(request.request), request.request, signal);
     if (request.action === 'page') return this.checked<T>(expectedUid, '/dataset-pages', request.request);
     // A signed report is larger than a dataset command, so it has its own route.
     const command = request.command as { action?: unknown } | undefined;
-    return this.checked<T>(expectedUid, command?.action === 'publishCapture' ? '/dataset-captures' : '/datasets', request);
+    return this.checked<T>(expectedUid, command?.action === 'publishCapture' ? '/dataset-captures' : '/datasets', request, signal);
   }
   async list(expectedUid: string): Promise<{ teams: TeamSummary[] }> {
     this.syncAccount();
@@ -579,6 +581,15 @@ export class TeamsService {
     this.syncAccount();
     if (!this.uid || context.uid !== this.uid || context.epoch !== this.epoch || this.account.snapshot().user?.uid !== context.uid) throw new Error('INVALID_SESSION');
   }
+  async hostBotDataset(context: TeamAccountContext, proof: TeamDataProof,
+    operation: Record<string, unknown>, logicalStepId?: string): Promise<Record<string, unknown>> {
+    this.assertHostContext(context);
+    const result = await this.checked<Record<string, unknown>>(context.uid, '/datasets',
+      { action: 'botDataset', ...proof, operation, ...(logicalStepId ? { logicalStepId } : {}) });
+    this.assertHostContext(context);
+    return result;
+  }
+
   async hostDataOffers(context: TeamAccountContext, proof: TeamDataProof): Promise<TeamDatasetOffer[]> {
     if (process.env.LINGXI_DATA_BOT_TOOLS !== '1') return [];
     this.assertHostContext(context);

@@ -231,7 +231,7 @@ fun DrawerContent(
         SearchBar(query = query, onQueryChange = { query = it })
 
         if (!searching) {
-            EntryRow(
+            if (com.lingxi.code.distribution.localApps) EntryRow(
                 icon = LXIconName.Apps,
                 label = stringResource(R.string.apps_title),
                 tag = UiTags.DRAWER_ENTRY_APPS,
@@ -733,7 +733,7 @@ private fun SearchResults(
             )
         }
     }
-    if (apps.isNotEmpty()) {
+    if (com.lingxi.code.distribution.localApps && apps.isNotEmpty()) {
         SectionHeader(stringResource(R.string.apps_title))
         apps.forEach { app ->
             ResultRow(

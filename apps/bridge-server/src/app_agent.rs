@@ -1587,7 +1587,45 @@ fn project_team_model_routes(
         .map(Value::Array)
 }
 
-async fn catalog(request: CatalogRequest) -> Result<(), &'static str> {
+fn isolate_team_catalog(config: &mut DesktopConfig) {
+    config.cli_mcp_servers.clear();
+    config.mcp_paths.clear();
+    config.customization_gates = harness_runtime::desktop::CustomizationGates {
+        safe_mode: true,
+        bare: true,
+    };
+    config.session_persistence = false;
+    config.disable_slash_commands = true;
+    config.enable_automation_scheduler = false;
+    config.local_apps = false;
+    config.strict_mcp_config = true;
+    config.connect_mcp_in_background = false;
+    config.default_model_explicit = true;
+    config.routing = None;
+}
+
+/// Model discovery runs without a task, any application identity or MCP servers.
+pub async fn team_model_catalog() -> anyhow::Result<()> {
+    std::panic::set_hook(Box::new(|_| {
+        eprintln!("Model catalog unavailable.");
+    }));
+    platform_posix::http::prewarm_native_roots();
+    let mut reader = BufReader::new(tokio::io::stdin());
+    let bytes = read_frame(&mut reader, MAX_START_BYTES)
+        .await
+        .ok()
+        .flatten()
+        .ok_or_else(|| anyhow::anyhow!("Missing model catalog request"))?;
+    // Deserialize only the metadata frame. No task start or control frame is legal here.
+    let request: CatalogRequest = serde_json::from_slice(&bytes)
+        .map_err(|_| anyhow::anyhow!("Invalid model catalog request"))?;
+    tokio::time::timeout(Duration::from_secs(55), catalog(request, true))
+        .await
+        .map_err(|_| anyhow::anyhow!("Model catalog timed out"))?
+        .map_err(anyhow::Error::msg)
+}
+
+async fn catalog(request: CatalogRequest, models_only: bool) -> Result<(), &'static str> {
     if request.protocol_version != PROTOCOL_VERSION {
         return Err("protocol_version");
     }
@@ -1605,13 +1643,6 @@ async fn catalog(request: CatalogRequest) -> Result<(), &'static str> {
         ..Default::default()
     })
     .map_err(|_| "provider_settings_unavailable")?;
-    let global = request.global_config_path.unwrap_or_else(|| {
-        migrations::global_config::global_config_path()
-            .unwrap_or_else(|| PathBuf::from("/dev/null"))
-    });
-    let mut selected_mcp =
-        mcp::load_mcp_servers(&request.cwd.join(".mcp.json"), &global, &request.cwd);
-    mcp::local_apps::append(&mut selected_mcp, &request.config_home);
     let cancel = CancellationToken::new();
     let sink = Arc::new(EventSink::new(
         String::new(),
@@ -1630,6 +1661,9 @@ async fn catalog(request: CatalogRequest) -> Result<(), &'static str> {
         completed_model_turns: AtomicU32::new(0),
     });
     let envelope = credentials(request.credentials)?;
+    if models_only && !envelope.provider_account_credentials.is_empty() {
+        return Err("invalid_credentials");
+    }
     let mut config = base_config(
         request.cwd,
         request.config_home,
@@ -1638,19 +1672,30 @@ async fn catalog(request: CatalogRequest) -> Result<(), &'static str> {
         resolved.routing,
         state.clone(),
     );
-    config.cli_mcp_servers = selected_mcp;
-    config = prepare_app_config(
-        config,
-        AppInvocationProfile::new(
-            AppInvocationIdentity {
-                app_id: "host-catalog".into(),
-                version_id: "catalog".into(),
-                invocation_id: uuid::Uuid::new_v4().to_string(),
-            },
-            SessionToolPolicy::default(),
-        ),
-    )
-    .map_err(|_| "invalid_profile")?;
+    if models_only {
+        isolate_team_catalog(&mut config);
+    } else {
+        let global = request.global_config_path.unwrap_or_else(|| {
+            migrations::global_config::global_config_path()
+                .unwrap_or_else(|| PathBuf::from("/dev/null"))
+        });
+        let mut selected_mcp =
+            mcp::load_mcp_servers(&config.cwd.join(".mcp.json"), &global, &config.cwd);
+        mcp::local_apps::append(&mut selected_mcp, &config.lingxi_home);
+        config.cli_mcp_servers = selected_mcp;
+        config = prepare_app_config(
+            config,
+            AppInvocationProfile::new(
+                AppInvocationIdentity {
+                    app_id: "host-catalog".into(),
+                    version_id: "catalog".into(),
+                    invocation_id: uuid::Uuid::new_v4().to_string(),
+                },
+                SessionToolPolicy::default(),
+            ),
+        )
+        .map_err(|_| "invalid_profile")?;
+    }
     let provider_profiles = config.provider_profiles.clone();
     let routing = config.routing.clone();
     let shared = credential_stack(&config, envelope, &state).await?;
@@ -1675,6 +1720,9 @@ async fn catalog(request: CatalogRequest) -> Result<(), &'static str> {
                 catalog_accounts.as_ref(),
             )
         }).await?;
+        if models_only {
+            return Ok(json!({"type":"team_models","protocolVersion":PROTOCOL_VERSION,"models":models}));
+        }
         // Snapshot each descriptor and its exact source config under one lock.
         // The host must not reconstruct identities from model-facing aliases.
         let connections = runtime.mcp_registry.connections.read().await;
@@ -1768,9 +1816,10 @@ pub async fn run() -> anyhow::Result<()> {
     };
     match initial {
         Some(InitialRequest::Catalog(request)) => {
-            if let Err(code) = tokio::time::timeout(Duration::from_secs(90), catalog(request))
-                .await
-                .unwrap_or(Err("catalog_timeout"))
+            if let Err(code) =
+                tokio::time::timeout(Duration::from_secs(90), catalog(request, false))
+                    .await
+                    .unwrap_or(Err("catalog_timeout"))
             {
                 let mut stdout = tokio::io::stdout();
                 let line = format!(
@@ -1842,6 +1891,30 @@ pub async fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn team_model_catalog_rejects_tasks_and_ignores_all_application_discovery() {
+        let mut request =
+            json!({"type":"catalog","protocolVersion":1,"configHome":"/metadata","cwd":"/models"});
+        assert!(serde_json::from_value::<CatalogRequest>(request.clone()).is_ok());
+        request["type"] = json!("start");
+        assert!(serde_json::from_value::<CatalogRequest>(request.clone()).is_err());
+        request["type"] = json!("catalog");
+        request["mcpConfigs"] = json!([]);
+        assert!(serde_json::from_value::<CatalogRequest>(request).is_err());
+        let mut config = DesktopConfig::default();
+        config.local_apps = true;
+        config.mcp_paths.push("/legacy/.mcp.json".into());
+        isolate_team_catalog(&mut config);
+        assert!(!config.local_apps && config.app_invocation.is_none());
+        assert!(config.customization_gates.safe_mode && config.customization_gates.bare);
+        assert!(
+            config.strict_mcp_config
+                && config.mcp_paths.is_empty()
+                && config.cli_mcp_servers.is_empty()
+        );
+        assert!(!config.session_persistence && !config.enable_automation_scheduler);
+    }
 
     fn interaction() -> Arc<InteractionState> {
         let cancel = CancellationToken::new();

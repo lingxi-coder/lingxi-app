@@ -145,7 +145,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // Register process-owned app visibility before this Activity starts;
         // the first Compose composition can occur after onStart/onResume.
-        com.lingxi.code.apps.UnifiedLocalApps.get(applicationContext)
+        if (distribution.localApps) com.lingxi.code.apps.UnifiedLocalApps.get(applicationContext)
         // Register the camera/picker launchers before the Activity is STARTED and
         // hand them to the process-global CameraController, which the UniFFI
         // AndroidCamera adapter drives across the FFI seam (the device-vision
@@ -481,6 +481,7 @@ class MainActivity : ComponentActivity() {
                     // own handler then runs inside that tab.
                     val landingTab = TabLogic.tabForLink(link.route).tab
                     when {
+                        !distribution.allowsRoute(link.route) -> handled = false
                         link.route.startsWith("market/bot/") -> { botMarketHandoffRaw = raw; com.lingxi.code.apps.BotMarketHandoff(parts[2], link.params["versionId"], link.params["intentId"]).save(applicationContext) }
                         link.route in setOf("team/join", "team/inbox") -> tabState.requestTeams(link.params["code"])
                         link.route == "team/join-channel" -> tabState.requestChannelInvite(com.lingxi.code.teams.ChannelInviteIntent(

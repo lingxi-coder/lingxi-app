@@ -1,3 +1,4 @@
+import { allowRemoteMethod } from '../teams/release';
 import {
   CLIENT_PROTOCOL_MAJOR,
   DATA_CHANNEL_LABEL,
@@ -402,7 +403,8 @@ export class ViewerConnection {
     return {
       channel: a.files,
       scope: this.fileScope,
-      request: (method, params, options) => rpc.request(method, params, options),
+      request: (method, params, options) => allowRemoteMethod(method)
+        ? rpc.request(method, params, options) : Promise.reject(new RemoteRpcError('forbidden', 'Local apps unavailable')),
     };
   }
 
@@ -417,6 +419,7 @@ export class ViewerConnection {
     params: ViewerRequests[K]['params'],
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ViewerRequests[K]['result']> {
+    if (!allowRemoteMethod(method)) return Promise.reject(new RemoteRpcError('forbidden', 'Local apps unavailable'));
     if (this.deps.desktopOnly) return Promise.reject(new RemoteRpcError('forbidden', 'Desktop assistance only'));
     const rpc = this.live?.rpc;
     if (rpc === undefined || rpc.closed) return Promise.reject(new RemoteRpcError('closed', 'not connected'));

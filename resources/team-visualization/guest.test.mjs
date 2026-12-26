@@ -3,6 +3,25 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import vm from 'node:vm';
 import { setImmediate as tick } from 'node:timers/promises';
+import { resolveObjectURL } from 'node:buffer';
+import { loadCardWorker } from './worker-loader.js';
+
+test('a WebView can fetch the worker asynchronously before its first message or error', async () => {
+  for (const type of ['message', 'error']) {
+    const worker = loadCardWorker('postMessage(42)', class extends EventTarget {
+      constructor(url) { super(); this.url = url; }
+    });
+    await tick();
+    assert.equal(await resolveObjectURL(worker.url).text(), 'postMessage(42)');
+    worker.dispatchEvent(new Event(type));
+    assert.equal(resolveObjectURL(worker.url), undefined);
+  }
+  let failed;
+  assert.throws(() => loadCardWorker('', class {
+    constructor(url) { failed = url; throw new Error('cannot start'); }
+  }), /cannot start/);
+  assert.equal(resolveObjectURL(failed), undefined);
+});
 
 const script = (await build({ absWorkingDir: import.meta.dirname, entryPoints: ['guest.js'],
   bundle: true, write: false, platform: 'browser', format: 'iife' })).outputFiles[0].text;
@@ -241,4 +260,32 @@ test('QuickJS continues work without layout, defers hidden frames and only decod
   await send('visibility', { hidden: false });
   for (let i = 0; i < 100 && log.length < 2; i++) await delay(10);
   assert.deepEqual(log.map(m => m.type), ['request', 'frame']);
+});
+
+test('insert proposes a detached draft for the host and waits for the host result', async () => {
+  const { requests, api, surface } = mount();
+  assert.throws(() => api.data.insert('other', {}), /Unknown data binding/);
+  const changes = { amount: 18 };
+  const proposed = api.data.insert('stock', { changes, partition: 'default' });
+  changes.amount = 90;
+  const [{ id, ...message }] = requests;
+  assert.deepEqual(message, { type: 'request', action: 'insert', alias: 'stock',
+    changes: { changes: { amount: 18 }, partition: 'default' } });
+  surface.result({ id, error: 'DATA_CANCELLED' });
+  await assert.rejects(proposed, /DATA_CANCELLED/);
+  assert.equal(requests.length, 1);
+});
+
+test('form asks the trusted host to edit a target and emits no automatic write', async () => {
+  const { requests, surface, api } = mount();
+  assert.throws(() => api.data.form('other', { partition: 'default' }), /Unknown data binding/);
+  for (const options of [{ partition: 'default' }, { record: 'lunch', expectedRevision: 1 }]) {
+    const result = api.data.form('stock', options);
+    assert.equal(requests.length, 1);
+    const { id, ...message } = requests.shift();
+    assert.deepEqual(message, { type: 'request', action: 'form', alias: 'stock', changes: options });
+    surface.result({ id, value: { saved: true } });
+    assert.equal((await result).saved, true);
+    assert.equal(requests.length, 0);
+  }
 });

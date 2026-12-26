@@ -4033,4 +4033,15 @@
     <string name="remote_decision_save">保存</string>
     <string name="remote_decision_separate_key">専用 API キーを使用</string>
     <string name="remote_decision_service">サービス</string>
+    <string name="teams_data_permissions">データの権限</string>
+    <string name="teams_data_create">テーブルを作成</string>
+    <string name="teams_data_insert">レコードを追加</string>
+    <string name="teams_data_read_only">表示のみ</string>
+    <string name="teams_data_stop">共有を停止</string>
+    <string name="teams_data_bot_use">承認後、%1$s はこの会話で引き続きこのテーブルを使用できます。</string>
+    <string name="teams_data_retry_save">保存を確認できませんでした。再度保存すると同じ送信を確認します。</string>
+    <string name="teams_data_requires_app">編集にはローカルアプリが必要です。このバージョンでは表示のみ可能です。</string>
+    <string name="teams_data_renew">現在のチャンネル参加者にアクセスを再許可</string>
+    <string name="teams_data_current_value">現在の値：%1$s</string>
+    <string name="teams_data_invalid_field">入力値を確認してください。</string>
 </resources>

@@ -30,6 +30,7 @@ class LocalAppProcessService : Service() {
     @Volatile private var foregroundReady = false
     override fun onCreate() {
         super.onCreate()
+        if (!com.lingxi.code.distribution.localApps) { stopSelf(); return }
         synchronized(active) { instance = this }
         monitoring.launch {
             while (true) {
@@ -47,11 +48,12 @@ class LocalAppProcessService : Service() {
         monitoring.cancel()
         val abandoned = synchronized(active) { active.keys.toList().also { active.clear(); ready.clear() } }
         synchronized(active) { if (instance === this) instance = null }
-        UnifiedLocalApps.get(this).scope.launch { abandoned.forEach { id -> runCatching { UnifiedLocalApps.get(this@LocalAppProcessService).suspend(id) } } }
+        if (abandoned.isNotEmpty() && com.lingxi.code.distribution.localApps) UnifiedLocalApps.get(this).scope.launch { abandoned.forEach { id -> runCatching { UnifiedLocalApps.get(this@LocalAppProcessService).suspend(id) } } }
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!com.lingxi.code.distribution.localApps) { stopSelf(startId); return START_NOT_STICKY }
         if (intent?.action == STOP_APP) {
             val appId = intent.getStringExtra(APP_ID)
             if (appId == null || !owns(appId)) {
@@ -118,6 +120,7 @@ class LocalAppProcessService : Service() {
         }
         fun ready(appId: String) { synchronized(active) { if (appId in active) ready.add(appId) } }
         suspend fun acquire(context: Context, appId: String, appName: String = appId) {
+            com.lingxi.code.distribution.requireLocalApps()
             val generationBefore = synchronized(active) {
                 active[appId] = appName
                 ready.remove(appId)

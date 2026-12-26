@@ -96,7 +96,8 @@ mod linux_runtime;
 mod local_apps;
 #[cfg(feature = "uniffi")]
 pub use local_apps::{
-    build_android_local_app_service, MobileLocalAppError, MobileLocalAppServiceHandle,
+    build_android_local_app_service, configure_android_local_apps, MobileLocalAppError,
+    MobileLocalAppServiceHandle,
 };
 
 mod linux_types;

@@ -69,6 +69,7 @@ enum LocalAppDatasetAccess {
     }
 
     static func save(_ bindings: [String: LocalAppDatasetBinding], release: UnifiedAppRelease, expectedUID: String, sync: Bool) async throws {
+        try DistributionFeatures.requireLocalApps()
         if sync {
             guard let origin, let user = Auth.auth().currentUser, user.uid == expectedUID else {
                 throw unavailable("Dataset sign-in is unavailable.")
@@ -81,6 +82,7 @@ enum LocalAppDatasetAccess {
     }
 
     static func launch(_ release: UnifiedAppRelease, client: LocalAppServiceClient) async throws -> URL? {
+        try DistributionFeatures.requireLocalApps()
         let declarations = release.manifest.dataBindings ?? [:]
         if declarations.isEmpty { return nil }
         guard let origin, let user = Auth.auth().currentUser else { throw unavailable("Sign in to open the Dataset connection.") }
@@ -115,6 +117,7 @@ enum LocalAppDatasetAccess {
     }
 
     private static func command(_ origin: URL, user: User, body: [String: Any]) async throws -> Data {
+        try DistributionFeatures.requireLocalApps()
         let token = try await user.getIDToken()
         guard Auth.auth().currentUser?.uid == user.uid else { throw unavailable("The signed-in account changed.") }
         var request = URLRequest(url: URL(string: "/v1/dataset-browser/host", relativeTo: origin)!.absoluteURL, timeoutInterval: 15)

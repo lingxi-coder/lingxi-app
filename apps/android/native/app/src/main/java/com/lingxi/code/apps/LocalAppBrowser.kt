@@ -22,6 +22,14 @@ internal object LocalAppBrowser {
         handlers(context, intent(url)).mapNotNull { it.activityInfo?.packageName }.toSet()
 
     fun open(context: Context, url: String, chooseHandler: Boolean = false) {
+        com.lingxi.code.distribution.requireLocalApps()
+        launch(context, url, chooseHandler)
+    }
+
+    /** The Bot listing has an independent, validated identity. It never opens an installed app. */
+    fun openBotMarket(context: Context, handoff: BotMarketHandoff) = launch(context, handoff.marketUrl, false)
+
+    private fun launch(context: Context, url: String, chooseHandler: Boolean) {
         val request = intent(url)
         check(handlers(context, request).isNotEmpty()) {
             "No installed browser can open this application page. Install or enable a browser, then try again."

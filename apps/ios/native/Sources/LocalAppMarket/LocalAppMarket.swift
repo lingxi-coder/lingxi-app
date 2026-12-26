@@ -41,6 +41,7 @@ final class UnifiedAppMarket {
         api = endpoint.flatMap { try? MarketAPI(baseURL: $0) }
     }
     private func requireAPI() throws -> MarketAPI {
+        try DistributionFeatures.requireLocalApps()
         guard let api else { throw MarketFailure("MARKET_NOT_CONFIGURED", "The app market endpoint is unavailable.") }; return api
     }
     var managementURL: URL? {
@@ -49,6 +50,12 @@ final class UnifiedAppMarket {
         return parts.url
     }
     var browseURL: URL? { api?.browseURL }
+    var botBrowseURL: URL? {
+        guard let browseURL, var parts = URLComponents(url: browseURL, resolvingAgainstBaseURL: false) else { return nil }
+        parts.path = "/bots"
+        parts.queryItems = [.init(name: "platform", value: "macos")]
+        return parts.url
+    }
     static var targets: [UnifiedAppManifest.Target] {
         let supported = ["camera", "photos", "files", "microphone", "clipboard", "share", "network", "agent"]
         let runtimeVersion: String? = {
@@ -128,6 +135,7 @@ final class UnifiedAppMarket {
         _ = try await store.storeLocalAppRemixArchive(bytes, intent: intent, configHome: configHome)
     }
     func install(_ distribution: MarketDistribution, approved: Bool) async throws -> UnifiedAppRecord {
+        try DistributionFeatures.requireLocalApps()
         guard installTask == nil, !remixDownloading else { throw MarketFailure("INSTALL_IN_PROGRESS", "Wait for the current app installation to finish.") }
         let task = Task { try await performInstall(distribution, approved: approved) }
         installTask = task

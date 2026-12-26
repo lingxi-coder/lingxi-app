@@ -77,6 +77,7 @@ final class LocalAppBrowserDeliveryController {
 
     @discardableResult
     func begin(_ scope: LocalAppBrowserDeliveryScope) -> Acquisition {
+        guard DistributionFeatures.localApps else { return .unavailable }
         guard generations[scope] == nil, leases[scope] == nil else {
             return .alreadyActive
         }

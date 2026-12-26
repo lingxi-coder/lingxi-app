@@ -84,19 +84,19 @@ print("duplicate UUID count:", sum(count > 1 for count in uuids.values()))
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/session/src/jsonl/path.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/path.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/schema.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/schema.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/reader.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/reader.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/recovery.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/recovery.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/durable_writer.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/durable_writer.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/message_identity.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/message_identity.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/transcript_compact.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/transcript_compact.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/resumer.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/resumer.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/branch.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/branch.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/orchestrator/src/conversation/compaction.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/orchestrator/src/conversation/compaction.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/client/src/adapter/lowering/messages.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/client/src/adapter/lowering/messages.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/desktop/session_state/resume.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/desktop/session_state/resume.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [harness-runtime/crates/session/src/jsonl/path.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/path.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/schema.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/schema.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/reader.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/reader.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/recovery.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/recovery.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/durable_writer.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/durable_writer.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/message_identity.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/message_identity.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/transcript_compact.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/transcript_compact.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/resumer.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/resumer.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/branch.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/branch.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/orchestrator/src/conversation/compaction.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/orchestrator/src/conversation/compaction.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/client/src/adapter/lowering/messages.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/adapter/lowering/messages.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/desktop/session_state/resume.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/desktop/session_state/resume.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

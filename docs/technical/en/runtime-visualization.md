@@ -65,13 +65,13 @@ Publish stores an HTML fragment. The document shell, including the offline conte
 
 A personal Visualization preview takes no shared binding. Use synthetic samples in the package. For a shared card, obtain authorized bindings for its audience. Keep credentials and private rows out of the HTML.
 
-When offered, TeamDataset lists and queries tables for this Bot in this conversation. The create, insert and patch actions produce proposals. Wait for the decision and confirmed publication before using a new binding. The host selects the approver and handles row revisions for Bot proposals.
+When offered, TeamDataset lists up to 20 authorized table summaries per page in this conversation. Pass the returned cursor as after until absent. Use describe with the dataset ID for fields, then query records. The create, insert and patch actions produce proposals. Wait for the decision and confirmed publication before using a new binding. The host selects the approver and handles row revisions for Bot proposals.
 
 Use lingxi.data.read(alias) or subscribe with lingxi.data.watch(alias, onSnapshot). Replace the projected page on refresh, keep drafts separate and unsubscribe on suspension. Remove inaccessible data when permission ends.
 
-Check page.access === "edit" for changes and page.canInsert === true as well for new rows. The table opens a trusted form with lingxi.data.form. For a new row pass an allowed partition. For an edit pass record and expectedRevision from the selected reference.
+Check page.access === "edit" for changes and page.canInsert === true as well for new rows. Only the built-in records card with host-approved fields opens a trusted form with lingxi.data.form("records", { partition: "default" }). For an edit pass record and expectedRevision from the selected reference.
 
-Custom cards can stage typed changes with lingxi.data.insert(alias, { changes }) or lingxi.data.patch(alias, { record, expectedRevision, changes }). Only stage after a user gesture. The host owns the single Save action. On conflict, preserve the draft and compare the current row before resubmitting.
+Custom cards must ask users to choose a partition when several are allowed, even if one is default. Stage typed changes with lingxi.data.insert(alias, { changes, partition }) or lingxi.data.patch(alias, { record, expectedRevision, changes }). Only stage after a user gesture. The host owns the single Save action. On conflict, preserve the draft and compare the current row before resubmitting.
 
 - [Table ownership and approvals](datasets.md#team-approval)
 
@@ -104,23 +104,23 @@ Verification method: Environment validation
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/runtime/src/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/inline_visualization.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/desktop_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/desktop_visualization.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/mobile/visualization_host.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/mobile/visualization_host.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/tools/ui/src/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/tools/ui/src/inline_visualization.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/src/store.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/src/store.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/src/service.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/src/service.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/src/document.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/src/document.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/src/context.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/src/checks.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/src/checks.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/tests/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/tests/inline_visualization.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/tests/mobile/visualization_host.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/tests/mobile/visualization_host.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/resources/team-visualization/guest.js) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/VisualizationMessage.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/conversation-data.mjs) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/assets/skill/SKILL.md) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [harness-runtime/crates/runtime/src/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/inline_visualization.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/desktop_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/desktop_visualization.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/mobile/visualization_host.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/mobile/visualization_host.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/tools/ui/src/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/tools/ui/src/inline_visualization.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/src/store.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/src/store.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/src/service.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/src/service.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/src/document.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/src/document.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/src/context.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/src/context.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/src/checks.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/src/checks.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/tests/inline_visualization.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/tests/inline_visualization.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/tests/mobile/visualization_host.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/tests/mobile/visualization_host.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/resources/team-visualization/guest.js) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/VisualizationMessage.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/firebase/src/conversation-data.mjs) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/assets/skill/SKILL.md) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; Referenced input fingerprint sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; Referenced input fingerprint sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; Product pin eadd0f8641f14b9087b0f521a766d0dc97f01795
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; Referenced input fingerprint sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; Referenced input fingerprint sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; Product pin 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

@@ -204,12 +204,14 @@ struct TeamDataPermissions: View {
 
     private func mutate(_ make: () throws -> [String: Any]) {
         guard !busy, phase == .active, !model.offline else { return }
+        // Snapshot the user's decision before the asynchronous request starts.
+        let request = Result(catching: make)
         busy = true
         revision = UUID()
         Task {
             defer { busy = false }
             do {
-                let bytes = try await model.conversationData(conversation, request: make())
+                let bytes = try await model.conversationData(conversation, request: request.get())
                 guard let response = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
                       response["status"] is String else { throw TeamMessageFailure(code: "INVALID_DATA") }
                 if phase == .active { await load() }

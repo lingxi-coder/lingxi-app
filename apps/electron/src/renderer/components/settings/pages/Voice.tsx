@@ -1,6 +1,6 @@
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { audioDurationOptions, defaultAudioDurationSeconds, listenCompletionAllowanceMs } from '../../../../shared/audioDuration';
 import { recordingDestination } from '../../../../shared/realtimeAudio';
 import type { AudioOperationDto } from '@lingxi/bridge-client';
@@ -26,10 +26,30 @@ import {
 import { offlineVoiceModels } from '../../../../shared/voiceModelCatalog';
 import { useT } from '../../../theme/ThemeContext';
 import type { PageContentProps } from '../SettingsScreen';
+import { VoicePicker } from '../../../../../../../packages/chat-ui/VoicePicker';
+import { Icon } from '../../Icon';
 import './Voice.css';
 import { Toggle } from '../primitives';
 import { Card, Row } from '../rows';
 import { ghostButtonStyle, inputStyle } from './ghostButton';
+
+function VoiceSection({ title, icon, children }: { title: string; icon: string; children: ReactNode }) {
+  return (
+    <section aria-label={title}>
+      <h2 className="voice-heading"><Icon name={icon} size={17} />{title}</h2>
+      <Card>{children}</Card>
+    </section>
+  );
+}
+
+const PROFILE_LABELS = new Map([
+  ['openai', 'OpenAI'], ['openai-chatgpt', 'Codex Auth'], ['deepseek', 'DeepSeek'],
+  ['kimi', 'Kimi'], ['openrouter', 'OpenRouter'], ['zai', 'Z.ai'],
+]);
+
+function profileLabel(id: string) {
+  return PROFILE_LABELS.get(id) ?? id;
+}
 
 const EMPTY_NATIVE_AUDIO_SNAPSHOT = defaultNativeAudioSnapshot();
 const MODEL_STATE_LABELS: Record<NativeAudioModelSnapshot['state']['type'], string> = {
@@ -218,6 +238,8 @@ const AUDIO_DEFAULTS = audioConfigurationDefaults();
 
 export function Voice({ bridge }: PageContentProps) {
   const { locale } = useI18n();
+  const inputNoticeId = useId();
+  const outputNoticeId = useId();
   const t = useT();
   const saved = bridge.bootstrap?.settings?.voice ?? AUDIO_DEFAULTS;
   const durationSeconds = bridge.bootstrap?.settings?.audioDurationSeconds ?? defaultAudioDurationSeconds;
@@ -391,8 +413,7 @@ export function Voice({ bridge }: PageContentProps) {
   };
   const cloudSpeech = displayDraft.speech.source === 'provider' || model.speechRoute.effective?.source === 'provider';
   const cloudInput = displayDraft.recognition.source === 'provider' || model.recognitionRoute.effective?.source === 'provider';
-  const previewButton = <button type="button" disabled={trial === 'listen'} onClick={trial === 'speak' ? stopTrial : previewVoice}
-    style={ghostButtonStyle(t)}>{trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}</button>;
+  const offlineInput = model.recognitionRoute.effective?.source === 'offline' || displayDraft.recognition.source === 'offline';
   const requestPermissions = (permission: 'microphone' | 'speech') => {
     if (typeof bridge.audioRequest !== 'function') return;
     setOperationError(null);
@@ -448,33 +469,33 @@ export function Voice({ bridge }: PageContentProps) {
     };
     const selectedVoice = kind === 'conversation' ? displayDraft.conversation.voice : kind === 'speech' ? displayDraft.speech.voice : null;
     const voiceId = selectedVoice?.source === 'provider' ? selectedVoice.id : '';
-    const voiceSelect = <select aria-label={kind === 'conversation' ? tr("desktop_voice_realtime_voice") : tr("desktop_voice_cloud_voice")} value={voiceId} onChange={(event) => {
+    const voiceSelect = <VoicePicker aria-label={kind === 'conversation' ? tr("desktop_voice_realtime_voice") : tr("desktop_voice_cloud_voice")} value={voiceId} onChange={(event) => {
       const id = event.target.value;
       if (kind === 'recognition') return;
       updateDraft((current) => ({ ...current, [kind]: { ...current[kind], voice: id && resolvedProfile ? { source: 'provider', id, profileId: resolvedProfile, modelId: effectiveModel ?? null } : null } }));
-    }} style={inputStyle(t)}><option value="">{tr("desktop_voice_provider_voice")}</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label ?? voice.id}</option>)}{voiceId && !voices.some((voice) => voice.id === voiceId) && <option value={voiceId}>{voiceId}{tr("desktop_voice_check_suffix")}</option>}</select>;
+    }}><option value="">{tr("desktop_voice_provider_voice")}</option>{voices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label ?? voice.id}</option>)}{voiceId && !voices.some((voice) => voice.id === voiceId) && <option value={voiceId}>{voiceId}{tr("desktop_voice_check_suffix")}</option>}</VoicePicker>;
     return <>
-      <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? `${tr('audio_follow_session')} · ${resolvedProfile ?? tr("desktop_voice_no_account")}` : tr("desktop_voice_explicit_account_hint")} align="center">
-        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value, workspaceId: undefined })} style={inputStyle(t)}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></select>
+      <Row title={tr("desktop_voice_account_selection")} desc={cloud.binding === 'follow_session' ? (resolvedProfile ? profileLabel(resolvedProfile) : tr("desktop_voice_no_account")) : tr("desktop_voice_explicit_account_hint")} align="center">
+        <VoicePicker aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.binding} onChange={(event) => changeCloud({ binding: event.target.value, workspaceId: undefined })}><option value="follow_session">{tr('audio_follow_session')}</option><option value="explicit_profile">{tr("desktop_voice_explicit_account")}</option></VoicePicker>
       </Row>
       {kind === 'conversation' && effectiveModel?.startsWith('qwen') && <Row title={tr('audio_qwen_workspace')} align="center">
         <input aria-label={tr('audio_qwen_workspace')} style={inputStyle(t)} value={cloud.workspaceId ?? ''} onChange={event => changeCloud({ workspaceId: event.target.value.trim() || undefined })} />
       </Row>}
       {cloud.binding === 'explicit_profile' && <Row title={tr('audio_settings_account')} align="center">
-        <select aria-label={tr('desktop_voice_account_a11y', operationLabel(kind))} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: event.target.value || null, modelId: null })} style={inputStyle(t)}>
+        <VoicePicker aria-label={tr('audio_settings_account')} value={cloud.profileId ?? ''} onChange={(event) => changeCloud({ workspaceId: undefined, profileId: event.target.value || null, modelId: null })}>
           <option value="">{tr('audio_settings_select_account')}</option>
-          {[...new Set([...(bridge.bootstrap?.providerAccountSnapshot?.accounts.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []), ...(snapshot.providerCatalog?.map((entry) => entry.profileId) ?? []), ...(cloud.profileId ? [cloud.profileId] : [])])].map((id) => <option key={id} value={id}>{({ openai: 'OpenAI', 'openai-chatgpt': 'Codex Auth', deepseek: 'DeepSeek', kimi: 'Kimi', openrouter: 'OpenRouter', zai: 'Z.ai' } as Record<string, string>)[id] ?? id}</option>)}
-        </select>
+          {[...new Set([...(bridge.bootstrap?.providerAccountSnapshot?.accounts.filter(entry => entry.enabled).map(entry => entry.executionBindingId) ?? []), ...(snapshot.providerCatalog?.map((entry) => entry.profileId) ?? []), ...(cloud.profileId ? [cloud.profileId] : [])])].map((id) => <option key={id} value={id}>{profileLabel(id)}</option>)}
+        </VoicePicker>
       </Row>}
       <Row title={tr('audio_model')} desc={capabilityReadiness === 'ready' ? undefined : tr("desktop_voice_check_capability")} align="center">
-        <select aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))} value={cloud.modelId ?? ''} onChange={(event) => changeCloud({ modelId: event.target.value || null })} style={inputStyle(t)}>
-          <option value="">{capability?.modelIds?.includes(null) ? tr("desktop_voice_native_model") : tr("desktop_voice_provider_default")}{capability?.defaultModelId ? ` · ${capability.defaultModelId}` : ''}</option>
+        <VoicePicker aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))} value={cloud.modelId ?? ''} onChange={(event) => changeCloud({ modelId: event.target.value || null })}>
+          <option value="">{capability?.modelIds?.includes(null) ? tr("desktop_voice_native_model") : tr("desktop_voice_provider_default")}{capability?.defaultModelId ? ` · ${modelLabel(capability.defaultModelId)}` : ''}</option>
           {selectableModels.map((id) => <option key={id} value={id}>{modelLabel(id)}</option>)}
           {cloud.modelId && !capability?.modelIds?.includes(cloud.modelId) && <option value={cloud.modelId}>{cloud.modelId}{tr("desktop_voice_check_suffix")}</option>}
-        </select>
+        </VoicePicker>
       </Row>
       {kind === 'conversation' && <Row title={tr("desktop_voice_realtime_voice")} desc={tr("desktop_voice_realtime_voice_hint")} align="center">{voiceSelect}</Row>}
-      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} desc={tr("audio_cloud_output_notice")} align="center"><div className="voice-control">{voiceSelect}{previewButton}</div></Row>}
+      {kind === 'speech' && <Row title={tr("desktop_voice_cloud_voice")} align="center">{voiceSelect}</Row>}
     </>;
   };
 
@@ -493,107 +514,120 @@ export function Voice({ bridge }: PageContentProps) {
 
   const languageOptions = [...new Set(['auto', 'zh-CN', 'en-US', 'zh-TW', 'ja-JP', ...snapshot.voices.map((voice) => voice.languageTag), displayDraft.language])].filter(Boolean);
   const languageName = (value: string) => { try { return new Intl.DisplayNames([locale], { type: 'language' }).of(value) ?? value; } catch { return value; } };
-  const sourceDescription = (route: AudioRouteResolution, operation: string) => {
-    if (route.status !== 'ready') return tr("desktop_voice_source_unavailable");
-    if (route.effective?.source === 'system') return tr('desktop_voice_system_source', operation);
-    if (route.effective?.source === 'offline') return tr('desktop_voice_offline_source', model.models.find((entry) => entry.modelId === route.effective?.modelId)?.displayName ?? tr("audio_settings_offline_models"));
-    return [tr('desktop_voice_cloud_source', operation), route.effective?.profileId, route.effective?.modelId].filter(Boolean).join(' · ');
+  const sourceDescription = (route: AudioRouteResolution) => {
+    if (route.status === 'permissionRequired') return tr('voice_waiting_permission');
+    if (route.status !== 'ready' || !route.effective) {
+      switch (route.reason) {
+        case 'sessionProfileRequired': return tr('audio_session_required');
+        case 'providerProfileRequired':
+        case 'providerConfigurationRequired':
+        case 'providerBindingInvalid': return tr('audio_configuration_required');
+        case 'providerOperationUnsupported': return tr('audio_operation_unsupported');
+        case 'providerModelUnsupported': return tr('audio_model_unsupported');
+        case 'providerVoiceScopeMismatch': return tr('audio_voice_scope_mismatch');
+        default: return tr('desktop_voice_source_unavailable');
+      }
+    }
+    const automatic = route.requested.source === 'automatic';
+    const { source, profileId, modelId } = route.effective;
+    if (source === 'system') return automatic ? tr('audio_source_system') : undefined;
+    if (source === 'offline') return model.models.find(entry => entry.modelId === modelId)?.displayName ?? tr('audio_settings_offline_models');
+    if (!automatic) return tr('desktop_voice_cloud_source');
+    return [profileId ? profileLabel(profileId) : tr('audio_settings_cloud_source'), modelId].filter(Boolean).join(' · ');
   };
+  const automaticNotice = <div className="voice-notice">{tr('desktop_voice_automatic_hint')}</div>;
 
   return (
     <div className="voice-settings" style={{
-      '--voice-hover': t.surfaceHover,
+      '--voice-hover': t.surfaceHover, '--voice-detail': t.text3,
       '--voice-accent': t.accent, '--voice-tint': t.accentBg, '--voice-border': t.border,
+      '--voice-action': t.dark ? 'color-mix(in srgb, var(--voice-accent) 53%, white)' : t.accent,
       '--voice-surface': t.surface, '--voice-text': t.text, '--voice-secondary': t.text2,
     } as CSSProperties}>
       <fieldset disabled={saving} style={{ padding: 0, border: 0, margin: 0, minWidth: 0 }}>
-      <Card title={tr('settings_section_voice_input')}>
+      <VoiceSection icon="mic" title={tr('settings_section_voice_input')}>
         <Row title={tr('settings_language_title')} desc={displayDraft.language === 'auto' ? tr("audio_language_hint") : undefined} align="center">
-          <select aria-label={tr("settings_language_title")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value }))} style={inputStyle(t)}>
+          <VoicePicker aria-label={tr("settings_language_title")} value={displayDraft.language} onChange={(event) => updateDraft((current) => ({ ...current, language: event.target.value }))}>
             {languageOptions.map((value) => <option key={value} value={value}>{value === 'auto' ? tr('onboarding_voice_language_system') : languageName(value)}</option>)}
-          </select>
+          </VoicePicker>
         </Row>
 
-        <Row title={tr('desktop_audio_duration')} desc={tr('desktop_audio_duration_hint')} align="center">
-          <select aria-label={tr('desktop_audio_duration')} value={durationSeconds} disabled={!!trial}
-            onChange={event => void bridge.setAudioDurationSeconds(Number(event.currentTarget.value))} style={inputStyle(t)}>
+        <Row title={tr('desktop_audio_duration')} desc={tr('desktop_voice_duration_hint')} align="center">
+          <VoicePicker aria-label={tr('desktop_audio_duration')} value={durationSeconds} disabled={!!trial}
+            onChange={event => void bridge.setAudioDurationSeconds(Number(event.currentTarget.value))}>
             {audioDurationOptions.map(seconds => <option key={seconds} value={seconds}>
               {new Intl.NumberFormat(locale, { style: 'unit', unit: seconds < 60 ? 'second' : 'minute', unitDisplay: 'long' }).format(seconds < 60 ? seconds : seconds / 60)}
             </option>)}
-          </select>
+          </VoicePicker>
         </Row>
-        <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute, tr("desktop_voice_recognition"))} align="center">
-          <select aria-label={tr("desktop_voice_recognition_source")} value={displayDraft.recognition.source} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, source: event.target.value } }))} style={inputStyle(t)}>
+        <Row title={tr("desktop_voice_recognition_source")} desc={sourceDescription(model.recognitionRoute)} align="center">
+          <VoicePicker aria-label={tr("desktop_voice_recognition_source")} value={displayDraft.recognition.source} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, source: event.target.value } }))}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.recognition.source) && <option value={displayDraft.recognition.source}>{tr("desktop_voice_unknown_source")}</option>}
-          </select>
+          </VoicePicker>
         </Row>
-        {displayDraft.recognition.source === 'automatic' &&
-          <div className="voice-notice">{tr('settings_voice_mode_automatic_sub')}</div>}
+        {displayDraft.recognition.source === 'automatic' && automaticNotice}
         {displayDraft.recognition.source === 'offline' && (
         <Row title={tr('audio_offline_recognition_models')} desc={tr("audio_offline_recognition_hint")} align="center">
-          <select aria-label={tr('audio_offline_recognition_models')} value={recognitionModelValue} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, offlineModelId: event.target.value === 'language-default' ? null : event.target.value } }))} style={inputStyle(t)}>
+          <VoicePicker aria-label={tr('audio_offline_recognition_models')} value={recognitionModelValue} onChange={(event) => updateDraft((current) => ({ ...current, recognition: { ...current.recognition, offlineModelId: event.target.value === 'language-default' ? null : event.target.value } }))}>
             <option value="language-default">{tr('audio_language_default_model')}</option>
             {model.models.filter((entry) => entry.kind === 'stt').map((entry) => <option key={entry.modelId} value={entry.modelId}>{entry.displayName} · {entry.state.type === 'ready' ? tr('apps_installed') : entry.state.type === 'not-installed' ? tr('settings_linux_not_installed') : tr("desktop_voice_model_pending")}</option>)}
             {displayDraft.recognition.offlineModelId && !model.models.some((entry) => entry.modelId === displayDraft.recognition.offlineModelId) && <option value={displayDraft.recognition.offlineModelId}>{tr("desktop_voice_unknown_model")}</option>}
-          </select>
+          </VoicePicker>
         </Row>
         )}
         {displayDraft.recognition.source === 'provider' && cloudFields('recognition', displayDraft.recognition.cloud)}
-        <Row title={tr("desktop_voice_recognition")} desc={cloudInput ? tr('audio_cloud_input_notice') : displayDraft.recognition.source === 'offline' ? tr('audio_test_local') : tr('audio_system_notice')} align="center">
-          <button type="button" style={ghostButtonStyle(t)} disabled={trial === 'speak' || dirty || saving}
-            onClick={tryInput}>
+        <div className="voice-trial">
+          <span id={inputNoticeId}>{tr(cloudInput ? 'audio_cloud_input_notice' : offlineInput ? 'audio_test_local' : 'audio_system_notice')}</span>
+          <button type="button" aria-describedby={inputNoticeId} disabled={trial === 'speak' || dirty || saving} onClick={tryInput}>
+            <Icon name={trial === 'listen' ? 'stop' : 'mic'} size={15} />
             {trial === 'listen' ? tr('common_cancel') : cloudInput ? tr('audio_try_cloud') : tr('audio_try_input')}
           </button>
-        </Row>
-        {transcript && <div role="status" style={{ padding: 12, overflowWrap: 'anywhere', userSelect: 'text' }}>{transcript}</div>}
-      </Card>
-      <Card title={tr('settings_section_voice_output')}>
-        <Row title={tr("desktop_voice_speech_source")} desc={sourceDescription(model.speechRoute, tr("audio_settings_output"))} align="center">
-          <select aria-label={tr("desktop_voice_speech_source")} value={displayDraft.speech.source} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, source: event.target.value, voice: current.speech.voice?.source === event.target.value ? current.speech.voice : null } }))} style={inputStyle(t)}>
+        </div>
+        {transcript && <div role="status" className="voice-transcript">{transcript}</div>}
+      </VoiceSection>
+      <VoiceSection icon="waveform" title={tr('settings_section_voice_output')}>
+        <Row title={tr("desktop_voice_speech_source")} desc={sourceDescription(model.speechRoute)} align="center">
+          <VoicePicker aria-label={tr("desktop_voice_speech_source")} value={displayDraft.speech.source} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, source: event.target.value, voice: current.speech.voice?.source === event.target.value ? current.speech.voice : null } }))}>
             {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{tr(option.label)}</option>)}
             {!SOURCE_OPTIONS.some((option) => option.value === displayDraft.speech.source) && <option value={displayDraft.speech.source}>{tr("desktop_voice_unknown_source")}</option>}
-          </select>
+          </VoicePicker>
         </Row>
-        {displayDraft.recognition.source !== 'automatic' && displayDraft.speech.source === 'automatic' &&
-          <div className="voice-notice">{tr('settings_voice_mode_automatic_sub')}</div>}
+        {displayDraft.recognition.source !== 'automatic' && displayDraft.speech.source === 'automatic' && automaticNotice}
         {displayDraft.speech.source === 'offline' && (
         <Row title={tr('audio_offline_speech_models')} desc={tr("desktop_voice_offline_speech_hint")} align="center">
-          <select aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value, voice: null } }))} style={inputStyle(t)}>
+          <VoicePicker aria-label={tr('audio_offline_speech_models')} value={speechModelValue} onChange={(event) => updateDraft((current) => ({ ...current, speech: { ...current.speech, offlineModelId: event.target.value === 'language-default' ? null : event.target.value, voice: null } }))}>
             <option value="language-default">{tr('audio_language_default_model')}</option>
             {model.models.filter((entry) => entry.kind === 'tts').map((entry) => <option key={entry.modelId} value={entry.modelId}>{entry.displayName} · {entry.state.type === 'ready' ? tr('apps_installed') : entry.state.type === 'not-installed' ? tr('settings_linux_not_installed') : tr("desktop_voice_model_pending")}</option>)}
             {displayDraft.speech.offlineModelId && !model.models.some((entry) => entry.modelId === displayDraft.speech.offlineModelId) && <option value={displayDraft.speech.offlineModelId}>{tr("desktop_voice_unknown_model")}</option>}
-          </select>
+          </VoicePicker>
         </Row>
         )}
         {displayDraft.speech.source === 'provider' && cloudFields('speech', displayDraft.speech.cloud)}
         {displayDraft.speech.source !== 'provider' && (
-        <Row title={tr("desktop_voice_voice")} desc={cloudSpeech ? tr("audio_cloud_output_notice") : undefined} align="center">
-          <div className="voice-control">
-            <select aria-label={tr("desktop_voice_speech_voice")} value={speechVoiceValue} onChange={(event) => updateDraft((current) => {
+          <Row title={tr("desktop_voice_voice")} align="center">
+            <VoicePicker aria-label={tr("desktop_voice_speech_voice")} value={speechVoiceValue} onChange={(event) => updateDraft((current) => {
               const voice = voiceSelectionFromValue(event.target.value, model.voiceOptions);
               if (!voice) return { ...current, speech: { ...current.speech, voice: null } };
               return { ...current, speech: { ...current.speech, source: voice.source, offlineModelId: voice.source === 'offline' ? voice.modelId ?? null : current.speech.offlineModelId, voice } };
-            })} style={inputStyle(t)}>
+            })}>
               <option value="automatic">{tr("desktop_voice_automatic_voice")}</option>
               {unresolvedVoiceValue && <option value={unresolvedVoiceValue}>{tr("desktop_voice_unknown_voice")}{displayDraft.speech.voice?.id}</option>}
               {systemVoices.map((voice) => <option key={voice.id} value={`system:${voice.id.replace(/^system:/, '')}`}>{voice.label}</option>)}
               {offlineVoices.map((voice) => <option key={voice.id} value={voice.id}>{voice.label}{tr("desktop_voice_offline_suffix")}</option>)}
-            </select>
-            {previewButton}
-          </div>
-        </Row>
+            </VoicePicker>
+          </Row>
         )}
         {displayDraft.speech.source === 'provider' ? (
-          <Row title={tr('voice_speech_rate')} desc={displayDraft.rate === 1 ? tr("desktop_voice_cloud_rate") : tr('desktop_voice_cloud_rate_saved', displayDraft.rate.toFixed(2))} align="center">
+          <Row title={tr('desktop_voice_speech_rate')} desc={displayDraft.rate === 1 ? tr("desktop_voice_cloud_rate") : tr('desktop_voice_cloud_rate_saved', displayDraft.rate.toFixed(2))} align="center">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
               <span style={{ fontSize: 12.5, color: t.text3 }}>1.0×</span>
               {displayDraft.rate !== 1 && <button type="button" onClick={() => updateDraft((current) => ({ ...current, rate: 1 }))} style={ghostButtonStyle(t)}>{tr("audio_cloud_rate_reset")}</button>}
             </div>
           </Row>
         ) : (
-          <Row title={tr('voice_speech_rate')} align="center">
-            <div className="voice-control voice-rate">
+          <Row title={tr('desktop_voice_speech_rate')} align="center">
+            <div className="voice-rate">
               <input type="range" min={0.5} max={2} step={0.05} value={displayDraft.rate}
                 aria-label={tr("desktop_voice_speech_rate")} aria-valuetext={`${displayDraft.rate.toFixed(2)}×`}
                 onPointerDown={() => setAdjustingRate(true)} onLostPointerCapture={() => setAdjustingRate(false)}
@@ -608,19 +642,27 @@ export function Voice({ bridge }: PageContentProps) {
           <Toggle label={tr("desktop_voice_autoplay")} value={displayDraft.autoPlayReplies}
             onChange={(autoPlayReplies) => updateDraft((current) => ({ ...current, autoPlayReplies }))} />
         </Row>
-      </Card>
+        <div className="voice-trial">
+          {cloudSpeech && <span id={outputNoticeId}>{tr('audio_cloud_output_notice')}</span>}
+          <button type="button" aria-describedby={cloudSpeech ? outputNoticeId : undefined}
+            disabled={trial === 'listen'} onClick={trial === 'speak' ? stopTrial : previewVoice}>
+            <Icon name={trial === 'speak' ? 'stop' : 'play'} size={15} />
+            {trial === 'speak' ? tr('composer_stop') : cloudSpeech ? tr('audio_preview_cloud') : tr('voice_preview')}
+          </button>
+        </div>
+      </VoiceSection>
 
       {(audioConfigurationError || operationError || model.notices.length > 0) && <div role="status" aria-live="polite" style={{ padding: '0 0 16px', color: t.danger, fontSize: 12.5, lineHeight: 1.5 }}>
         {audioConfigurationError || (operationError === 'model' ? tr('desktop_voice_model_failed') : operationError === 'no_speech' ? tr('voice_no_speech_recognized') : operationError === 'permission_denied' ? tr('voice_needs_permission_setup') : operationError === 'busy' ? tr('voice_session_busy_retry') : operationError ? tr('audio_test_error') : tr("desktop_voice_unavailable_hint"))}
       </div>}
-      <Card title={tr("audio_conversation_section")}>
+      <VoiceSection icon="chat" title={tr("audio_conversation_section")}>
         <Row title={tr("desktop_voice_conversation_mode")} desc={displayDraft.conversation.mode === 'realtime' ? (snapshot.realtimeReadiness?.ready ? tr('settings_status_available') : snapshot.realtimeReadiness?.reason ?? tr("desktop_voice_realtime_host_unavailable")) : tr('audio_agent_explanation')} align="center">
-          <select aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))} style={inputStyle(t)}>
+          <VoicePicker aria-label={tr("desktop_voice_voice_mode")} value={displayDraft.conversation.mode} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, mode: event.target.value } }))}>
             <option value="agent">{tr("audio_agent_conversation")}</option>
             <option value="realtime">{tr("audio_realtime_conversation")}{snapshot.realtimeReadiness?.ready ? '' : tr("desktop_voice_realtime_suffix")}</option>
-          </select>
+          </VoicePicker>
         </Row>
-        {displayDraft.conversation.mode === 'realtime' && <><Row title={tr('audio_independent')} desc={tr('audio_independent_guide')}>{null}</Row><Row title={tr("desktop_voice_interaction")} desc={tr(displayDraft.conversation.interaction === "interruptible" ? "audio_duplex_hint" : "desktop_voice_turn_hint")} align="center"><select aria-label={tr("desktop_voice_realtime_interaction")} value={displayDraft.conversation.interaction} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, interaction: event.target.value } }))} style={inputStyle(t)}><option value="turn_based">{tr("audio_realtime_turn_based")}</option><option value="interruptible">{tr("audio_realtime_interruptible")}</option></select></Row>{cloudFields('conversation', displayDraft.conversation.cloud)}</>}
+        {displayDraft.conversation.mode === 'realtime' && <><Row title={tr('audio_independent')} desc={tr('audio_independent_guide')}>{null}</Row><Row title={tr("desktop_voice_interaction")} desc={tr(displayDraft.conversation.interaction === "interruptible" ? "audio_duplex_hint" : "desktop_voice_turn_hint")} align="center"><VoicePicker aria-label={tr("desktop_voice_realtime_interaction")} value={displayDraft.conversation.interaction} onChange={(event) => updateDraft((current) => ({ ...current, conversation: { ...current.conversation, interaction: event.target.value } }))}><option value="turn_based">{tr("audio_realtime_turn_based")}</option><option value="interruptible">{tr("audio_realtime_interruptible")}</option></VoicePicker></Row>{cloudFields('conversation', displayDraft.conversation.cloud)}</>}
         {recordingTarget && !dirty && <Row title={tr('audio_send_recording')} desc={tr('audio_recording_disclosure')}>
           <span style={{ color: t.text2 }}>{recordingTarget.model}</span>
         </Row>}
@@ -628,7 +670,7 @@ export function Voice({ bridge }: PageContentProps) {
           <summary>{tr('audio_send_chat')}</summary>
           <p>{tr('audio_chat_guide')}</p>
         </details>
-      </Card>
+      </VoiceSection>
       </fieldset>
       <VoiceSettingsDisclosure title={tr('audio_settings_offline_models')} detail={tr('desktop_voice_installed_count', model.models.filter((entry) => entry.state.type === 'ready').length)} initiallyOpen={displayDraft.recognition.source === 'offline' || displayDraft.speech.source === 'offline' || model.models.some((entry) => ['downloading', 'failed'].includes(entry.state.type))}>
       <Card>

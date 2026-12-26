@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { VoicePicker } from '../../../../../packages/chat-ui/VoicePicker';
 import { audioGlyphs } from '../../../../../packages/chat-ui/audioGlyphs';
 import type { VaultProvider } from '../../../../../packages/llm-vault/contracts';
 import { startBrowserTeamVoice, VOICE_SECONDS } from '../../../../../packages/teams/voice-capture';
@@ -86,6 +87,13 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'playing'>();
   const [playing, setPlaying] = useState<string>();
   const current = useRef<Operation>();
+  const settingsButton = useRef<HTMLButtonElement>(null);
+  const dictationButton = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const closePanel = () => {
+    setPanel(undefined);
+    (settingsButton.current ?? dictationButton.current)?.focus();
+  };
   const Recognition = browserRecognizer();
   const canRecord = typeof AudioContext !== 'undefined' && typeof AudioWorkletNode !== 'undefined' && !!globalThis.navigator?.mediaDevices?.getUserMedia;
   const route = (kind: AudioProviderKind) => webAudioRoute(kind, choices[kind], providers, active,
@@ -202,40 +210,58 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
 
   const label = phase === 'recording' ? t('Finish dictation', '结束听写') : phase ? t('Cancel audio', '取消语音') : t('Dictate', '听写');
   const input = providerFor('recognition');
-  const dictation = <button type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
+  const dictation = <button ref={dictationButton} type="button" className="web-voice-action" aria-label={label} title={input ? label + ' · ' + input.label : label}
       disabled={disabled} aria-pressed={!!phase} onClick={() => void dictate()}>{glyph(phase ? 'stop' : 'mic')}</button>;
   const controls = <>
     {dictation}
-    <button type="button" className="web-voice-action" aria-label={t('Realtime voice and settings', '实时语音与设置')}
-      title={t('Realtime voice and settings', '实时语音与设置')} aria-expanded={!!panel} disabled={!!phase || disabled}
+    <button ref={settingsButton} type="button" className="web-voice-action" aria-label={t('Realtime voice and settings', '实时语音与设置')}
+      title={t('Realtime voice and settings', '实时语音与设置')} aria-expanded={!!panel} aria-controls={panel ? panelId : undefined} disabled={!!phase || disabled}
       onClick={() => panel ? setPanel(undefined) : setup('realtime')}>{glyph('waveform')}</button>
   </>;
-  const notice = panel ? <div className="web-voice-panel">
-    <span role="status">{panel === 'realtime' ? t('Live voice is unavailable on this Web host. Check the configuration or use dictation.', '当前网页暂不支持实时语音。请检查配置或使用听写。')
+  const notice = panel ? <section id={panelId} className="web-voice-panel" aria-label={t('Voice & audio', '语音与音频')}
+    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closePanel(); } }}>
+    <header>
+      <strong>{t('Voice & audio', '语音与音频')}</strong>
+      <button type="button" autoFocus onClick={closePanel}>{t('Close', '关闭')}</button>
+    </header>
+    <span role="status">{panel === 'realtime' ? t('Live voice is unavailable in this browser.', '此浏览器暂不支持实时语音。')
       : panel === 'failed' ? t('Voice failed. Check permissions and the selected source.', '语音处理失败，请检查权限和所选来源。')
       : t('Voice unavailable. Refresh settings or choose another source.', '语音不可用，请刷新配置或更换语音来源。')}</span>
     {key && (['recognition', 'speech'] as const).map(kind => {
       const choicesForKind = providers.filter(p => p.webUsable && p.audio?.[kind]);
       const label = kind === 'recognition' ? t('Dictation', '听写') : t('Read aloud', '朗读');
       const selected = choices[kind];
-      return <label key={kind}>{label} <select aria-label={label} value={selected} onChange={event => {
-        const next = { ...choices, [kind]: event.currentTarget.value };
-        setChoices(next);
-        try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Session-only choice. */ }
-      }}>
-        <option value="automatic">{t('Current provider, then system', '当前服务商优先，其次系统')}</option>
-        <option value="system">{t('System', '系统')}</option>
-        {choicesForKind.map(p => <option key={p.id} value={'provider:' + p.id}>{p.label} · {p.audio?.[kind]}</option>)}
-        {selected.startsWith('provider:') && !choicesForKind.some(p => selected === 'provider:' + p.id) &&
-          <option value={selected}>{t('Unavailable', '不可用')} · {selected.slice(9)}</option>}
-      </select></label>;
+      const effective = route(kind);
+      const provider = choicesForKind.find(p => p.id === effective?.profileId);
+      const missing = selected.startsWith('provider:') && !choicesForKind.some(p => selected === 'provider:' + p.id);
+      const detail = !effective ? t('Unavailable', '不可用') : selected !== 'automatic' ? null
+        : provider ? [provider.label, effective.modelId].filter(Boolean).join(' · ') : t('System', '系统');
+      const detailId = detail ? panelId + '-' + kind : undefined;
+      return <label className="web-voice-source" data-automatic={selected === 'automatic'} key={kind}>
+        <span>{label}</span>
+        {detail && <small id={detailId}>{detail}</small>}
+        <VoicePicker aria-label={label} aria-describedby={detailId} value={selected} onChange={event => {
+          const next = { ...choices, [kind]: event.currentTarget.value };
+          setChoices(next);
+          try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Session-only choice. */ }
+        }}>
+          <option value="automatic">{t('Automatic', '自动')}</option>
+          <option value="system">{t('System', '系统')}</option>
+          {choicesForKind.map(p => <option key={p.id} value={'provider:' + p.id}>{p.label} · {p.audio?.[kind]}</option>)}
+          {missing && <option disabled value={selected}>{selected.slice(9) || t('Unavailable', '不可用')}</option>}
+        </VoicePicker>
+      </label>;
     })}
-    <small>{key ? t('Providers receive audio or text and may charge for it.', '服务商会收到录音或文本，可能产生费用。')
-      : t('Refresh voice settings on the connected device. This page uses browser dictation and needs microphone access.', '请在连接的设备上刷新语音配置。此页面使用浏览器听写，需要麦克风权限。')}</small>
-    {refresh && <button type="button" onClick={refresh}>{t('Refresh settings', '刷新配置')}</button>}
-    {configure && <button type="button" onClick={configure}>{t('Model services', '模型服务')}</button>}
-    <button type="button" onClick={() => setPanel(undefined)}>{t('Close', '关闭')}</button>
-  </div> : phase && phase !== 'playing' ? <div className="web-voice-panel" role="status">
+    <small>{key ? <>
+      {(choices.recognition === 'automatic' || choices.speech === 'automatic') &&
+        t('Automatic tries your current provider first, then the browser. ', '自动模式优先使用当前服务商，其次使用浏览器。')}
+      {t('Providers receive audio or text and may charge for it.', '服务商会收到录音或文本，可能产生费用。')}
+    </> : t('Refresh voice settings on the connected device. This page uses browser dictation and needs microphone access.', '请在连接的设备上刷新语音配置。此页面使用浏览器听写，需要麦克风权限。')}</small>
+    {(refresh || configure) && <footer>
+      {refresh && <button type="button" onClick={refresh}>{t('Refresh settings', '刷新配置')}</button>}
+      {configure && <button type="button" onClick={configure}>{t('Model services', '模型服务')}</button>}
+    </footer>}
+  </section> : phase && phase !== 'playing' ? <div className="web-voice-panel web-voice-progress" role="status">
     <span>{phase === 'recording' ? t('Listening', '正在听写') : phase === 'sending' ? t('Transcribing', '正在转写') : t('Starting microphone', '正在启动麦克风')}
       {' · '}{input?.label ?? t('System', '系统')}</span>
     <button type="button" onClick={stop}>{t('Cancel', '取消')}</button>

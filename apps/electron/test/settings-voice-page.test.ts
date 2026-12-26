@@ -252,3 +252,53 @@ test('voice controls expose the current rate, autoplay state and one automatic r
     assert.doesNotMatch(html, /class="voice-save"/);
   }
 });
+
+test('cloud model and voice have independent, wrapping labels and separate trial actions', () => {
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  const model = 'long-custom-transcription-model-with-a-version-suffix';
+  const audioSnapshot = snapshot({
+    sessionContext: { sessionId: 'test-session', profileId: 'openai-chatgpt' },
+    providerCapabilities: [{
+      kind: 'recognition', profileId: 'openai-chatgpt', providerId: 'openai',
+      supported: true, readiness: 'ready', defaultModelId: model, modelIds: [model],
+    }],
+  });
+  const props = { bridge: { audioSnapshot, bootstrap: { settings: { voice } } } } as ComponentProps<typeof Voice>;
+  const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(true) },
+    createElement(Voice, props)));
+  const displayed = Array.from(html.matchAll(/class="voice-picker"><span aria-hidden="true">([^<]+)<\/span>/g), match => match[1]);
+  assert.ok(displayed.includes(tr('desktop_voice_provider_default') + ' · ' + model));
+  assert.ok(displayed.includes(tr('desktop_voice_automatic_voice')));
+  assert.ok(html.includes('Codex Auth'));
+  assert.ok(html.includes(tr('audio_cloud_input_notice')));
+  assert.equal(html.match(/class="voice-trial"/g)?.length, 2);
+  assert.equal(html.match(/class="voice-notice"/g)?.length, 1);
+});
+
+test('preserved unknown selections agree with the native menu and show actionable setup details', () => {
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  voice.recognition.cloud.binding = 'future-binding';
+  voice.conversation.mode = 'future-mode';
+  const props = { bridge: { audioSnapshot: snapshot(), bootstrap: { settings: { voice } } } } as ComponentProps<typeof Voice>;
+  const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(false) },
+    createElement(Voice, props)));
+
+  for (const value of ['future-binding', 'future-mode']) {
+    assert.ok(html.includes(`aria-hidden="true">${value}</span>`));
+    assert.match(html, new RegExp(`<option (?=[^>]*value="${value}")(?=[^>]*disabled)(?=[^>]*selected)[^>]*>${value}</option>`));
+  }
+  assert.ok(html.includes(tr('audio_configuration_required')));
+});
+
+test('custom account IDs remain text even when they match object property names', () => {
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  const audioSnapshot = snapshot({ sessionContext: { sessionId: 'test-session', profileId: '__proto__' } });
+  const props = { bridge: { audioSnapshot, bootstrap: { settings: { voice } } } } as ComponentProps<typeof Voice>;
+  const html = renderToStaticMarkup(createElement(Theme.Provider, { value: tokens(false) },
+    createElement(Voice, props)));
+  assert.ok(html.includes('__proto__'));
+  assert.ok(html.includes(tr('audio_operation_unsupported')));
+});

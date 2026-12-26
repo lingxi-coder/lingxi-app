@@ -30,6 +30,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
@@ -108,10 +109,10 @@ fun VoicePage(
         // MARK: Input
         SettingsSection(
             label = stringResource(R.string.audio_settings_input),
-            footer = stringResource(R.string.audio_language_hint),
+            footer = if (voice.language == "auto") stringResource(R.string.audio_language_hint) else null,
         ) {
             VoiceChoiceRow(
-                label = stringResource(R.string.voice_recognition_language),
+                label = stringResource(R.string.settings_language_title),
                 options = listOf(
                     RadioOption("auto", stringResource(R.string.onboarding_voice_language_system)),
                     RadioOption("zh-CN", stringResource(R.string.onboarding_voice_language_zh)),
@@ -123,6 +124,7 @@ fun VoicePage(
                     emptyList()
                 },
                 selected = voice.language,
+                detail = capability.effectiveLanguage.takeIf { voice.language == "auto" },
                 onSelect = { language -> onChange { it.copy(language = language) } },
             )
             VoiceChoiceRow(
@@ -131,6 +133,10 @@ fun VoicePage(
                     capability.providerRecognition?.supported == true || capability.providerRecognitionProfiles.isNotEmpty(),
                 ),
                 selected = voice.recognition.source.value,
+                detail = if (capability.microphonePermission != VoicePermissionStatus.Granted) permissionLabel
+                    else routeSummary(capability.recognitionRoute, capability.recognitionReadiness),
+                needsAttention = capability.microphonePermission != VoicePermissionStatus.Granted ||
+                    capability.recognitionReadiness != AudioReadiness.AVAILABLE,
                 onSelect = { source ->
                     onChange { current ->
                         current.copy(
@@ -141,14 +147,6 @@ fun VoicePage(
                         )
                     }
                 },
-            )
-            SettingsRow(
-                label = stringResource(R.string.audio_availability),
-                value = readinessLabel(capability.recognitionReadiness),
-                valueColor = if (capability.recognitionReadiness == AudioReadiness.AVAILABLE) t.ok else t.text3,
-                sub = if (capability.microphonePermission != VoicePermissionStatus.Granted) permissionLabel
-                    else routeSummary(capability.recognitionRoute, capability.effectiveLanguage),
-                chevron = false,
             )
             if (voice.recognition.source == AudioSource.OFFLINE) {
                 VoiceChoiceRow(
@@ -169,11 +167,6 @@ fun VoicePage(
                 ) { cloud -> onChange { it.copy(recognition = it.recognition.copy(cloud = cloud)) } }
             }
             AudioTrialRow(trial, true, capability.recognitionRoute?.effective?.source ?: voice.recognition.source, saving || saveError != null)
-            SettingsRow(
-                label = stringResource(R.string.audio_send_chat),
-                sub = stringResource(R.string.audio_chat_guide),
-                chevron = false,
-            )
         }
 
         // MARK: Output
@@ -187,6 +180,8 @@ fun VoicePage(
                     capability.providerSpeech?.supported == true || capability.providerSpeechProfiles.isNotEmpty(),
                 ),
                 selected = voice.speech.source.value,
+                detail = routeSummary(capability.speechRoute, capability.speechReadiness),
+                needsAttention = capability.speechReadiness != AudioReadiness.AVAILABLE,
                 onSelect = { source ->
                     onChange { current ->
                         current.copy(
@@ -198,13 +193,6 @@ fun VoicePage(
                         )
                     }
                 },
-            )
-            SettingsRow(
-                label = stringResource(R.string.audio_availability),
-                value = readinessLabel(capability.speechReadiness),
-                valueColor = if (capability.speechReadiness == AudioReadiness.AVAILABLE) t.ok else t.text3,
-                sub = routeSummary(capability.speechRoute, capability.effectiveLanguage),
-                chevron = false,
             )
             if (voice.speech.source == AudioSource.OFFLINE) {
                 VoiceChoiceRow(
@@ -240,7 +228,11 @@ fun VoicePage(
             }
             VoiceChoiceRow(
                 label = stringResource(R.string.voice_voice_name),
-                options = listOf(RadioOption("", stringResource(R.string.settings_voice_system_default))) +
+                options = listOf(RadioOption("", when (voice.speech.source) {
+                    AudioSource.SYSTEM -> stringResource(R.string.settings_voice_system_default)
+                    AudioSource.PROVIDER -> catalogDefaultLabel
+                    else -> stringResource(R.string.audio_settings_default)
+                })) +
                     voiceChoices.map { option -> RadioOption(option.id, option.label, option.details) },
                 selected = voice.speech.voice?.let { requested ->
                     voiceChoices.firstOrNull { it.selection == requested }?.id ?: "unavailable"
@@ -271,14 +263,14 @@ fun VoicePage(
             if (voice.speech.source == AudioSource.PROVIDER) {
                 SettingsRow(
                     label = stringResource(R.string.voice_speech_rate),
-                    value = "1.0x",
+                    value = "1.0×",
                     sub = stringResource(R.string.audio_cloud_rate_fixed),
                     chevron = false,
                 )
                 if (voice.rate != 1.0) {
                     SettingsRow(
                         label = stringResource(R.string.audio_cloud_rate_reset),
-                        sub = String.format(Locale.US, "%.1fx", voice.rate),
+                        sub = String.format(Locale.US, "%.1f×", voice.rate),
                         onTap = { onChange { current -> current.copy(rate = 1.0) } },
                     )
                 }
@@ -287,13 +279,13 @@ fun VoicePage(
                     onChange { current -> current.copy(rate = rate.toDouble()) }
                 }
             }
-            AudioTrialRow(trial, false, capability.speechRoute?.effective?.source ?: voice.speech.source, saving || saveError != null)
-            SettingsRow(label = stringResource(R.string.voice_auto_play), chevron = false, isLast = true) {
+            SettingsRow(label = stringResource(R.string.voice_auto_play), chevron = false) {
                 LXToggle(
                     checked = voice.autoPlayReplies,
                     onCheckedChange = { enabled -> onChange { current -> current.copy(autoPlayReplies = enabled) } },
                 )
             }
+            AudioTrialRow(trial, false, capability.speechRoute?.effective?.source ?: voice.speech.source, saving || saveError != null)
         }
 
         if (saveError != null) {
@@ -370,6 +362,12 @@ fun VoicePage(
                         isLast = true,
                     )
                 }
+            }
+            var showGuide by rememberSaveable { mutableStateOf(false) }
+            VoiceDisclosureRow(stringResource(R.string.audio_send_chat), showGuide) { showGuide = !showGuide }
+            if (showGuide) {
+                Text(stringResource(R.string.audio_chat_guide), style = MaterialTheme.typography.bodySmall,
+                    color = t.text2, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp))
             }
         }
 
@@ -639,6 +637,9 @@ private fun ProviderAudioControls(
             RadioOption("explicit_profile", stringResource(R.string.audio_explicit_profile)),
         ),
         selected = cloud.binding,
+        detail = if (cloud.binding == "follow_session") capability?.profileId?.let { id ->
+            profiles.firstOrNull { it.profileId == id }?.label ?: id
+        } else null,
         onSelect = { onChange(cloud.copy(binding = it, modelId = null, workspaceId = null)) },
     )
     if (cloud.binding == "explicit_profile") {
@@ -657,6 +658,7 @@ private fun ProviderAudioControls(
             options = listOf(RadioOption("", stringResource(R.string.audio_catalog_default))) +
                 models.map { RadioOption(it, it) },
             selected = cloud.modelId.orEmpty(),
+            detail = capability?.modelId.takeIf { cloud.modelId == null },
             onSelect = { onChange(cloud.copy(modelId = it.ifBlank { null })) },
         )
     }
@@ -694,12 +696,14 @@ private fun permissionStatusLabel(status: VoicePermissionStatus): String = when 
 
 
 @Composable
-private fun routeSummary(route: AudioRouteResolution?, language: String): String {
+private fun routeSummary(route: AudioRouteResolution?, readiness: AudioReadiness): String {
+    if (readiness != AudioReadiness.AVAILABLE) return readinessLabel(readiness)
     val effective = route?.effective ?: return stringResource(R.string.audio_guide_configuration_detail)
+    if (route.requested.source != AudioSource.AUTOMATIC) return readinessLabel(readiness)
     val source = when (effective.source) {
         AudioSource.SYSTEM -> stringResource(R.string.audio_source_system)
         AudioSource.OFFLINE -> stringResource(R.string.voice_mode_on_device_title)
-        else -> effective.providerId ?: stringResource(R.string.audio_cloud_source)
+        else -> effective.profileId ?: effective.providerId ?: stringResource(R.string.audio_cloud_source)
     }
-    return listOfNotNull(source, effective.profileId, effective.modelId, language).joinToString(" · ")
+    return listOfNotNull(source, effective.modelId).joinToString(" · ")
 }

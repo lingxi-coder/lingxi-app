@@ -1,0 +1,41 @@
+.voice-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: .5rem;
+  min-width: 0;
+  min-height: 2rem;
+  box-sizing: border-box;
+  padding: .375rem .5rem;
+  border-radius: .5rem;
+  line-height: 1.4;
+  text-align: end;
+  overflow-wrap: anywhere;
+  color: var(--voice-secondary, inherit);
+}
+.voice-picker svg { flex: none; }
+.voice-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  font: inherit;
+  cursor: pointer;
+}
+.voice-picker:has(select:disabled) { opacity: .55; }
+.voice-picker select:disabled { cursor: default; }
+.voice-picker:has(select:enabled:hover) { background: var(--voice-hover); }
+.voice-picker:has(select:focus-visible, select:enabled:active) {
+  background: var(--voice-tint);
+  color: var(--voice-text, inherit);
+}
+@media (pointer: coarse) {
+  .voice-picker { min-height: 2.75rem; }
+  .voice-picker select { font-size: 1rem; }
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .voice-picker { border: 1px solid currentColor; }
+  .voice-picker:has(select:focus-visible) { color: HighlightText; background: Highlight; }
+}

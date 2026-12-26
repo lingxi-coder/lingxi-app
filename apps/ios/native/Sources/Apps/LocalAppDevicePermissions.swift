@@ -6,7 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class LocalAppDevicePermissions {
-    #if LINGXI_FULL
+    #if LINGXI_FULL && LINGXI_INTERNAL_FEATURES
     static let supported: Set<String> = ["clipboard", "files", "photos", "share", "camera", "microphone", "notifications"]
     #else
     // This channel has no approval to expose native APIs to downloaded mini apps.
@@ -20,7 +20,7 @@ final class LocalAppDevicePermissions {
         grants = defaults.dictionary(forKey: storageKey) as? [String: [String]] ?? [:]
     }
     func allows(_ capability: String, appID: String, digest: String) -> Bool {
-        grants[appID + ":" + digest]?.contains(capability) == true
+        DistributionFeatures.localApps && grants[appID + ":" + digest]?.contains(capability) == true
     }
     func set(_ capability: String, allowed: Bool, appID: String, digest: String) {
         guard Self.supported.contains(capability) else { return }

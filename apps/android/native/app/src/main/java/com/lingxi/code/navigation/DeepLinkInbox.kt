@@ -7,19 +7,23 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** One persisted, bounded FIFO for cold starts, warm intents and configuration changes. */
 class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
-    private val mutable = MutableStateFlow(saved.get<ArrayList<String>>("deepLinks")?.filter { DeepLink.parse(it) != null }.orEmpty().take(CAPACITY))
+    enum class Delivery { ACCEPTED, INVALID, UNAVAILABLE, FULL }
+
+    private val mutable = MutableStateFlow(saved.get<ArrayList<String>>("deepLinks")?.filter { rejection(it) == null }.orEmpty().take(CAPACITY))
     val links = mutable.asStateFlow()
-    fun deliver(raw: String?, restoringActivity: Boolean = false): Boolean {
-        if (raw != null && restoringActivity && saved.get<String>("lastLinkIntent") == raw) return true
-        val accepted = enqueue(raw)
-        if (accepted) saved["lastLinkIntent"] = raw
-        return accepted
+    fun deliver(raw: String, restoringActivity: Boolean = false): Delivery {
+        rejection(raw)?.let { return it }
+        if (restoringActivity && saved.get<String>("lastLinkIntent") == raw) return Delivery.ACCEPTED
+        if (!enqueueSupported(raw)) return Delivery.FULL
+        saved["lastLinkIntent"] = raw
+        return Delivery.ACCEPTED
     }
-    fun enqueue(raw: String?): Boolean {
-        if (DeepLink.parse(raw) == null) return false
+    fun enqueue(raw: String?): Boolean = raw != null && rejection(raw) == null && enqueueSupported(raw)
+
+    private fun enqueueSupported(raw: String): Boolean {
         if (raw in mutable.value) return true
         if (mutable.value.size >= CAPACITY) return false
-        update(mutable.value + raw!!)
+        update(mutable.value + raw)
         return true
     }
     fun next(readiness: DeepLinkReadiness): String? {
@@ -30,6 +34,11 @@ class DeepLinkInbox(private val saved: SavedStateHandle) : ViewModel() {
     fun complete(raw: String) {
         if (mutable.value.firstOrNull() == raw) update(mutable.value.drop(1))
     }
+    private fun rejection(raw: String): Delivery? {
+        val link = DeepLink.parse(raw) ?: return Delivery.INVALID
+        return if (com.lingxi.code.distribution.allowsRoute(link.route)) null else Delivery.UNAVAILABLE
+    }
+
     private fun update(value: List<String>) {
         saved["deepLinks"] = ArrayList(value)
         mutable.value = value

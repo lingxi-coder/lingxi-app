@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 /**
  * The `settings.json` of a Bot's configuration home, and with it what the Bot
  * may touch. LingXi generates it; the engine reads it as the user settings of
@@ -154,7 +155,7 @@ export function buildManagedSettings(store: BotStore, record: BotRecord, workspa
     autoMemoryDirectory: memory,
     sandbox: sandboxed,
     additionalDirectories: [workspace, ...workspaces.map((bound) => bound.path)],
-    allow: [pathRule('Read', memory), pathRule('Edit', memory), ...routerToolRules(), ...(record.scope.localApps.length > 0 ? [LOCAL_APP_RULE] : [])],
+    allow: [pathRule('Read', memory), pathRule('Edit', memory), ...routerToolRules(), ...(desktopFeatures.localApps && record.scope.localApps.length > 0 ? [LOCAL_APP_RULE] : [])],
     deny,
     denyRead: sandboxed ? isolated : [],
     allowedDomains: sandboxed ? [...record.sandbox.allowedDomains] : [],

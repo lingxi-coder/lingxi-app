@@ -434,8 +434,11 @@ class UnifiedLocalApps private constructor(private val context: Context) {
     }
     companion object {
         @Volatile private var instance: UnifiedLocalApps? = null
-        fun get(context: Context): UnifiedLocalApps = instance ?: synchronized(this) {
-            instance ?: UnifiedLocalApps(context.applicationContext).also { instance = it }
+        fun get(context: Context): UnifiedLocalApps {
+            com.lingxi.code.distribution.requireLocalApps()
+            return instance ?: synchronized(this) {
+                instance ?: UnifiedLocalApps(context.applicationContext).also { instance = it }
+            }
         }
     }
 }

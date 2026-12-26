@@ -1,3 +1,4 @@
+import { desktopFeatures, requireLocalApps } from '../shared/releaseFeatures.js';
 import { CH_BOT_DESKTOP_CHANGED } from '../shared/botDesktop.js';
 import { CH_DECISION } from '../shared/decision.js';
 import type { DecisionHost } from './decision.js';
@@ -1297,7 +1298,7 @@ export class HostController {
         return this.selectWorkspaceInternal(result.filePaths[0], true, true, undefined, generation);
       });
     });
-    this.ipc.handle(CH_PROJECT_APPS_DEFAULT, async (event: IpcMainInvokeEvent) => {
+    if (desktopFeatures.localApps) this.ipc.handle(CH_PROJECT_APPS_DEFAULT, async (event: IpcMainInvokeEvent) => {
       this.assertSender(event);
       if (this.currentConversationMode() !== 'code') throw new Error(nativeTr('local_app_development_requires_code'));
       const request = {};
@@ -1313,6 +1314,7 @@ export class HostController {
     this.ipc.handle(CH_PROJECT_FOLDER_PICK, async (event: IpcMainInvokeEvent, purpose: unknown = 'project', appendTo?: unknown) => {
       this.assertSender(event);
       if (purpose !== 'project' && purpose !== 'local-app') throw new Error('Invalid project purpose.');
+      if (purpose === 'local-app') requireLocalApps();
       if (purpose === 'local-app' && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
@@ -1350,6 +1352,7 @@ export class HostController {
         if (!folder) throw new Error('The source folder selection has changed.');
         return folder.path;
       });
+      if (staged.localApp) requireLocalApps();
       if (staged.localApp && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }
@@ -1493,6 +1496,7 @@ export class HostController {
         } else throw new Error('invalid new session purpose');
       }
       const space = this.modeNavigation?.mode ?? this.settings.conversationSpaces.activeMode;
+      if (purpose !== undefined && !botCreation) requireLocalApps();
       if (purpose !== undefined && !botCreation && this.currentConversationMode() !== 'code') throw new Error(nativeTr('local_app_development_requires_code'));
       if (purpose !== undefined && !botCreation && !this.localAppSession) throw new Error('The Local App authoring host is unavailable');
       // Reserve the per-App ordering at admission, not after a slow runtime boot.
@@ -1584,6 +1588,7 @@ export class HostController {
           || !Number.isSafeInteger(authoringVersion) || authoringVersion < 0))) {
         throw new Error('invalid Local App authoring session');
       }
+      if (authoringAppId !== undefined) requireLocalApps();
       if (authoringAppId !== undefined && this.currentConversationMode() !== 'code') {
         throw new Error(nativeTr('local_app_development_requires_code'));
       }

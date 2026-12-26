@@ -31,15 +31,25 @@ const fieldsOf = (rule, changes) => Object.keys(changes).length > 0 && Object.en
 export function createVisualizationActions({ db, policies, clock }) {
   const entries = z.array(policy).max(64).parse(policies ? JSON.parse(policies) : []);
   const rules = new Map(entries.map(entry => [key(entry), entry]));
-  const find = (input, binding) => {
+  const find = (input, binding, anyAlias = false) => {
     if (binding.mode !== 'edit' || binding.reference.kind !== 'dataset') return;
     return entries.find(rule => rule.teamId === input.teamId && rule.conversationId === input.conversationId
-      && rule.alias === binding.alias && rule.dataset === binding.reference.dataset && rule.grant === binding.grant);
+      && (anyAlias || rule.alias === binding.alias) && rule.dataset === binding.reference.dataset && rule.grant === binding.grant);
   };
   const pinned = (input, bindings) => Object.fromEntries(bindings.flatMap(binding => {
-    const rule = find(input, binding);
+    // Renaming a binding must not turn a managed grant into a direct write.
+    const rule = find(input, binding) ?? find(input, binding, true);
     return rule ? [[binding.alias, key(rule)]] : [];
   }));
+  function policyFor(input, binding, row) {
+    const stored = row.appActions ?? {};
+    const fingerprint = Object.hasOwn(stored, binding.alias) ? stored[binding.alias] : undefined;
+    const rule = find(input, binding);
+    return {
+      managed: fingerprint !== undefined || Boolean(find(input, binding, true)),
+      approved: rule && key(rule) === fingerprint ? fingerprint : undefined,
+    };
+  }
   const jobs = input => conversationRef(db, input).collection('visualizationActions');
   const matches = (rule, input, user) => rule && rule.owner === user.uid && rule.teamId === input.teamId
     && rule.conversationId === input.conversationId && rule.appId === input.appId && rule.releaseDigest === input.releaseDigest;
@@ -145,5 +155,5 @@ export function createVisualizationActions({ db, policies, clock }) {
     });
   }
 
-  return { pinned, patch, claim, finish };
+  return { pinned, policyFor, patch, claim, finish };
 }

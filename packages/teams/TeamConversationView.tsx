@@ -1,3 +1,5 @@
+import { DataPermissions, DataProposals } from './ConversationData.js';
+import { teamsFeatures } from './releaseFeatures.js';
 import { formatTags, messageFormatParts, type MessageFormat } from './message-format.js';
 import { mentionTextParts } from './mentions.js';
 import {SourceNoticePreview} from '../inbox/SourceNoticePreview';
@@ -870,8 +872,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
   // Channel actions live in the details panel. A friend's Bot DM has no link of its own.
   const link = botChat && !onBack ? conversationShareLink(team.id, conversation) : null;
 
-  const canAddData = !channel && participant && !lock && !snapshot.offline && !!workspace.api.datasets;
-  const canAddVisualization = participant && !lock && !snapshot.offline && !!workspace.api.datasets;
+  const dataTitle = channel && snapshot.team?.name ? snapshot.team.name + ' · ' + label : label;
+  const conversationData = teamsFeatures.cloudDatasets && participant && !snapshot.offline && !!workspace.api.datasets;
+  const canProposeData = botChat || (channel && conversation.participants.some(id => id.startsWith('shared_bot:')));
+  const canAddData = teamsFeatures.datasetManagement && !channel && conversationData && !lock;
+  const canAddVisualization = conversationData && !lock;
   const openIdentity = botChat ? undefined : friend?.onOpenProfile ?? (!friend ? onToggleDetails : undefined);
   const detailsLabel = t(channel ? onOpenConversationSettings ? 'tw_channel_details' : 'tw_channel_details_settings' : 'teams_conversation_details');
   const jumpLabel = unseen > 0 ? t('teams_new_messages_pill_fmt', unseen) : t('tw_conv_latest');
@@ -881,7 +886,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
     {!botChat && markRead}
     {link ? <ShareLinkButton showLabel={botChat} link={link} title={label} locale={locale} note={conversation.kind === 'bot_dm' ? t('teams_share_bot_note') : undefined} /> : null}
     {friend?.actions}
-    {participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
+    {(botChat || friend) && conversationData && <DataPermissions scope={{ ...scope, conversationId: conversation.id }}
+      title={dataTitle} api={workspace.api} locale={locale} />}
+    {teamsFeatures.datasetManagement && participant && !snapshot.offline && maintainedBot && <BotDatasetTaskSettings
       key={conversation.id + ':' + maintainedBot.revision} api={workspace.api} locale={locale} name={maintainedBot.name}
       scope={{ team: team.id, conversation: conversation.id, bot: maintainedBot.sharedBotId }} />}
     {auto.bots.length ? <button type="button" className="tw-icon-btn" aria-pressed={auto.on.length > 0} aria-label={t('teams_auto_reply_title')} title={t('teams_auto_reply_title')} onClick={() => setAutoReplyOpen(true)}><Icon name="bot" />{botChat ? t('teams_auto_reply_title') : null}</button> : null}
@@ -1069,11 +1076,11 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
               {message.resourceRef?.kind === 'pageVersion' && !message.recalled &&
                 <DatasetPageCard api={workspace.api} reference={message.resourceRef} locale={locale} />}
               {!message.recalled && message.visualization && <VisualizationMessage key={message.visualization.reference.version} api={workspace.api}
-                scope={{ ...scope, conversationId: conversation.id }} visualization={message.visualization}
+                scope={{ ...scope, conversationId: conversation.id }} visualization={message.visualization} conversationTitle={dataTitle}
                 online={!snapshot.offline} locale={locale}
                 forwardTargets={participant && !lock ? visualizationTargets() : undefined}
                 participantName={visualizationParticipantName} />}
-              {(mine || (message.author.kind === 'task' && message.resourceRef?.kind === 'reportRelease')) &&
+              {teamsFeatures.datasetManagement && (mine || (message.author.kind === 'task' && message.resourceRef?.kind === 'reportRelease')) &&
                 participant && !lock && !snapshot.offline && conversation.kind !== 'bot_dm' &&
                 message.resourceRef && message.resourceRef.kind !== 'pageVersion' && message.resourceRef.kind !== 'provider' &&
                 message.resourceGrant && !message.recalled &&
@@ -1122,6 +1129,9 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
         <span>{t('tw_team_held_load_failed')}</span>
         <button type="button" className="tw-link" onClick={held.reload}>{t('common_retry')}</button>
       </div> : null}
+    {conversationData && canProposeData && !covered && <DataProposals
+      api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
+      participantName={visualizationParticipantName} latest={Math.max(conversation.lastSeq ?? 0, messages.at(-1)?.seq ?? 0)} title={dataTitle} />}
     {supportsVisualization(conversation.kind) ? <VisualizationComposer api={workspace.api} scope={{ ...scope, conversationId: conversation.id }} locale={locale}
       enabled={canAddVisualization}
       checkImmediately={!!sharedPostId || (!editing && !answerDraft && !canChannelSend(conversation, uid, reply))}
@@ -1133,7 +1143,7 @@ function ConversationPane({ workspace, snapshot, conversation, model, team, onOp
       icon={<Avatar identity={profile} size={40} render={renderAvatar} />}>
       <p className="tw-hint">{profile.id === uid ? t('teams_you') : membersById.has(profile.id) ? t('teams_member') : t('tw_team_profile_unavailable')}</p>
     </Dialog>}
-    {datasetPickerOpen && <DatasetConversationPicker
+    {canAddData && datasetPickerOpen && <DatasetConversationPicker
       api={workspace.api} destination={{ team: team.id, conversation: conversation.id }} generation={team.generation}
       channel={channel ? { conversation, uid: snapshot.uid } : undefined}
       sharedBot={conversationBot} onClose={() => setDatasetPickerOpen(false)}

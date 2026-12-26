@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { BotDesktop } from './components/BotDesktop';
 import { LocalAppsSidebar } from './components/LocalAppsSidebar';
 import { useLocalAppWorkspace } from './bridge/useLocalAppWorkspace';
@@ -185,6 +186,14 @@ export function App() {
     settings: bridge.bootstrap?.settings, save: bridge.updateSidebarPreferences,
     unifiedInbox: Boolean(inbox.api),
   });
+  const restoredModeChecked = useRef(false);
+  useEffect(() => {
+    if (restoredModeChecked.current || !bridge.bootstrap) return;
+    restoredModeChecked.current = true;
+    if (!desktopFeatures.localApps && bridge.bootstrap.settings.sidebar?.mode === 'apps') {
+      setLocalAppNavigationError(tr('desktop_link_destination_unavailable'));
+    }
+  }, [bridge.bootstrap, setLocalAppNavigationError]);
   const appWorkspace = useLocalAppWorkspace(bridge);
   const localAppBridge = useRef(bridge);
   localAppBridge.current = bridge;
@@ -200,6 +209,7 @@ export function App() {
   const sessionNavigationBlocked = useCallback(() => localAppBridge.current.projectCreationOpen
     || localAppBridge.current.resumeApprovalPending, []);
   const openLocalAppChat = useCallback((app?: LocalAppEditRequest) => {
+    if (!desktopFeatures.localApps) return;
     if (sessionNavigationBlocked()) return;
     const nonce = ++localAppNavigation.current;
     setLocalAppDraft(undefined);
@@ -243,12 +253,16 @@ export function App() {
     setLocalAppNavigationError('');
   }, [setLocalAppNavigationError]);
   const openPage = useCallback((next: AppPage) => {
+    if ((next === 'apps' && !desktopFeatures.localApps) || (next === 'datasets' && !desktopFeatures.datasetManagement)) {
+      setLocalAppNavigationError(tr('desktop_link_destination_unavailable'));
+      return;
+    }
     if (sessionNavigationBlocked()) return;
     if (next === 'chat') setProjectBrowser(true);
     if (next !== 'chat' && localAppBridge.current.handoffPending) void localAppBridge.current.cancelSessionHandoff();
     cancelLocalAppNavigation();
     setPage(next);
-  }, [cancelLocalAppNavigation, sessionNavigationBlocked]);
+  }, [cancelLocalAppNavigation, sessionNavigationBlocked, setLocalAppNavigationError]);
   useEffect(() => () => { localAppNavigation.current++; }, []);
   const [visibleModToast, setVisibleModToast] = useState<typeof bridge.conversation.modToast>(null);
   useEffect(() => {
@@ -327,7 +341,7 @@ export function App() {
   const teamsTheme = useMemo(() => teamsThemeVariables(palette), [palette]);
   // The sidebar follows the chat on screen when that changes from a Bot's chat to a project's or back (a link, the picker, a notification),
   // so the chat is always listed beside it. Only settled changes count: a chat that is still opening says nothing yet.
-  const appChat = !botChat && bridge.activeSession?.mode === 'code' && (Boolean(appWorkspace.activeGroup)
+  const appChat = desktopFeatures.localApps && !botChat && bridge.activeSession?.mode === 'code' && (Boolean(appWorkspace.activeGroup)
     || (localAppProjectTarget.current !== undefined && localAppProjectTarget.current === bridge.activeSession.projectId));
   const ordinaryChat = useRef<SessionRef>();
   useEffect(() => {
@@ -357,6 +371,7 @@ export function App() {
   }, [bots.guard, bots.view.kind, bots.setView, page]);
   /** The rail's Home, Apps, Bots and Teams: the sidebar lists what the mode is for, and the main area goes to the page that goes with it. `after` runs once it does. */
   const selectSidebarMode = useCallback((mode: SidebarMode, after?: () => void) => {
+    if (mode === 'apps' && !desktopFeatures.localApps) return;
     if (sessionNavigationBlocked() || (mode === 'bots' && !bots.available)) return;
     const next = pageForMode(mode, { page, botChat, appChat });
     const finish = () => { setSidebarMode(mode); openPage(next); after?.(); };
@@ -941,6 +956,7 @@ export function App() {
           const result = await botApi.market({ action: 'install', listingId: detailId!, ...(params.versionId ? {versionId:params.versionId} : {}), ...(params.intentId ? {intentId:params.intentId} : {}) });
           if (result && 'botId' in result && 'revision' in result) { bots.controller.put(result); bots.setView({kind:'detail',botId:result.botId}); setPage('bots'); }
         } else if (kind === 'market') {
+          if (!desktopFeatures.localApps) throw new Error(tr('desktop_link_destination_unavailable'));
           setPage('apps');
           setLocalAppNavigationError('');
           setLocalAppInstallStatus('Preparing local application…');
@@ -1020,8 +1036,8 @@ export function App() {
             apps={page === 'apps'}
             datasets={page === 'datasets'}
             changes={page === 'changes'}
-            onOpenApps={showAppLibrary}
-            onOpenDatasets={showAppDatasets}
+            onOpenApps={desktopFeatures.localApps ? showAppLibrary : undefined}
+            onOpenDatasets={desktopFeatures.datasetManagement ? showAppDatasets : undefined}
             botsAvailable={bots.available}
             teamsUnread={teams.snapshot?.totalUnread ?? 0}
             friendsUnread={friends.snapshot?.badge ?? 0}
@@ -1048,7 +1064,7 @@ export function App() {
             sidebarMode={sidebarMode}
             localAppProjects={appWorkspace.projectPaths}
             onSelectSidebarMode={selectSidebarMode}
-            modePanel={(mode, search) => mode === 'apps'
+            modePanel={(mode, search) => desktopFeatures.localApps && mode === 'apps'
               ? <LocalAppsSidebar groups={appWorkspace.groups} activeSessionId={bridge.activeSession?.sessionId}
                   chatVisible={page === 'chat'} libraryVisible={page === 'apps'} query={search}
                   busy={sessionNavigationBlocked()} loading={appWorkspace.loading} error={appWorkspace.error} onRetry={() => { void appWorkspace.refresh(); }}
@@ -1086,8 +1102,8 @@ export function App() {
             topbar={<>
               {hasChatTopbar && <div ref={setChatTopbar} className="desktop-chat-topbar-slot" />}
               {page === 'scheduled' && <ScheduledTasksTopBar />}
-              {page === 'apps' && <LocalAppsTopBar onOpenMarket={() => { void window.lingxi?.localApps?.marketBrowse().catch(error => setLocalAppNavigationError(error instanceof Error ? error.message : String(error))); }} />}
-              {page === 'datasets' && <LocalAppsTopBar title={tr('apps_datasets')}
+              {desktopFeatures.localApps && page === 'apps' && <LocalAppsTopBar onOpenMarket={() => { void window.lingxi?.localApps?.marketBrowse().catch(error => setLocalAppNavigationError(error instanceof Error ? error.message : String(error))); }} />}
+              {desktopFeatures.datasetManagement && page === 'datasets' && <LocalAppsTopBar title={tr('apps_datasets')}
                 actions={<div className="no-drag" ref={setDatasetsToolbar} />} />}
               <div style={{ display: page === 'chat' && (sidebarMode === 'home' || sidebarMode === 'apps' || botChat) ? 'contents' : 'none' }}>
                 <BetaTopBar
@@ -1143,8 +1159,8 @@ export function App() {
             {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale}
               addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
           </DesktopDictationProvider>
-          <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>
-          {page === 'datasets' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{teamsText(locale)('tw_dsw_loading')}</p>}>
+          {desktopFeatures.localApps && <div style={{ display: page === 'apps' ? 'contents' : 'none' }}><LocalApps sidebarTarget={pageSidebar} visible={page === 'apps'} onCreate={() => openLocalAppChat()} onDevelopmentBlocked={() => setLocalAppNavigationError(tr('local_app_development_requires_code'))} canDevelop={bridge.bootstrap?.conversationSpaces.activeMode === 'code' && !bridge.sessionLoading} /></div>}
+          {desktopFeatures.datasetManagement && page === 'datasets' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{teamsText(locale)('tw_dsw_loading')}</p>}>
             <LocalAppDatasets locale={locale} teamsTheme={teamsTheme} sidebarTarget={sidebarCollapsed ? null : pageSidebar} toolbarTarget={datasetsToolbar}
               workspace={teams.workspace && teams.snapshot ? { uid: teams.snapshot.uid, api: teams.workspace.api, teams: teams.snapshot.teams } : undefined} />
           </Suspense>}

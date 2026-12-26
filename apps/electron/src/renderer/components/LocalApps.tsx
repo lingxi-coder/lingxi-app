@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 import { ErrorBanner } from './ErrorBanner';
 import { Icon } from './Icon';
 import { LocalAppDataSettings } from './LocalAppDataSettings';
@@ -159,7 +160,7 @@ export function LocalApps({ visible, onCreate, onDevelopmentBlocked, canDevelop 
 
 export function LocalAppCard({ item }: { item: ToolRunItem }) {
   const t = useT();
-  const app = localAppReference(item);
+  const app = desktopFeatures.localApps ? localAppReference(item) : null;
   const [error, setError] = useState('');
   const [opening, setOpening] = useState(false);
   const openingRef = useRef(false);

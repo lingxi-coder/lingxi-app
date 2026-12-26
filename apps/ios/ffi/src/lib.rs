@@ -88,6 +88,8 @@ pub use harness_runtime::mobile::{
 };
 mod callbacks;
 mod configuration;
+mod distribution;
+pub use distribution::configure_ios_distribution;
 mod host;
 mod linux_conversion;
 mod linux_runtime;

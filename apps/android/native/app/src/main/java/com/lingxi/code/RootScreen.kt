@@ -2374,7 +2374,7 @@ internal fun RootScreen(
     var projectsPageOpen by rememberSaveable { mutableStateOf(false) }
     var projectPageId by rememberSaveable { mutableStateOf<String?>(null) }
     // 应用: the page, one app's page and the running app, each drawn over the last.
-    var appsPageOpen by rememberSaveable { mutableStateOf(false) }
+    var appsPageOpen by if (distribution.localApps) rememberSaveable { mutableStateOf(false) } else remember { mutableStateOf(false) }
     // 定时任务 is a page of the chat (decision D14), not a Settings page.
     var cronPage by rememberSaveable(stateSaver = CronPageRoute.Saver) { mutableStateOf<CronPageRoute?>(null) }
     var cronEntryRevision by rememberSaveable { mutableLongStateOf(0L) }
@@ -2395,12 +2395,15 @@ internal fun RootScreen(
             onKeepEditing = { pendingCronPage = null },
         )
     }
-    var marketInstallId by rememberSaveable { mutableStateOf<String?>(null) }
-    var localAppDetailsId by rememberSaveable { mutableStateOf<String?>(null) }
-    var runtimeAppId by rememberSaveable { mutableStateOf<String?>(null) }
-    val localApps = remember(appContext) { UnifiedLocalApps.get(appContext) }
-    val appLibrary by localApps.state.collectAsState()
-    val drawerApps = remember(appLibrary.apps, appLibrary.openedRevision) { localApps.drawerApps(appLibrary.apps) }
+    var marketInstallId by if (distribution.localApps) rememberSaveable { mutableStateOf<String?>(null) } else remember { mutableStateOf<String?>(null) }
+    var localAppDetailsId by if (distribution.localApps) rememberSaveable { mutableStateOf<String?>(null) } else remember { mutableStateOf<String?>(null) }
+    var runtimeAppId by if (distribution.localApps) rememberSaveable { mutableStateOf<String?>(null) } else remember { mutableStateOf<String?>(null) }
+    // Do not construct the app library (including its lifecycle callbacks) in public builds.
+    val localApps by remember(appContext) { lazy { UnifiedLocalApps.get(appContext) } }
+    val appLibrary = if (distribution.localApps) localApps.state.collectAsState().value else com.lingxi.code.apps.AppLibraryState()
+    val drawerApps = remember(appLibrary.apps, appLibrary.openedRevision) {
+        if (distribution.localApps) localApps.drawerApps(appLibrary.apps) else emptyList()
+    }
     var workspacePickerOpen by rememberSaveable { mutableStateOf(false) }
     var filesBrowserOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPanelOpen by rememberSaveable { mutableStateOf(false) }
@@ -2431,6 +2434,10 @@ internal fun RootScreen(
     }
     LaunchedEffect(requestedDeepLink, projectState.loading, cronState.loading, state.sessionReady, state.sessionTransitioning, state.streaming, approvedDraftLink, sourceScope, currentEngineSource, runtimeAppId, flowActive, voiceActive, captureState.phase, attachment, showCreateProject, activeProjectSyncing, workspacePickerOpen, routingDeepLink, draftLinkReview, linkedTargetError, linkedMessageUuid) {
         val link = requestedDeepLink ?: return@LaunchedEffect
+        if (!distribution.allowsRoute(link.route)) {
+            onDeepLinkHandled(link)
+            return@LaunchedEffect
+        }
         if (runtimeAppId != null && link.route == "apps/$runtimeAppId" && link.params["review"] == "agent") {
             try {
                 val appId = runtimeAppId!!
@@ -2624,7 +2631,7 @@ internal fun RootScreen(
             dismissButton = { androidx.compose.material3.TextButton(onClick = { val reviewed = draftLinkReview; draftLinkReview = null; reviewed?.let(onDeepLinkHandled) }) { androidx.compose.material3.Text(stringResource(R.string.deep_link_keep_draft)) } },
         )
     }
-    val localAppCardLinks = remember(localApps, appLibrary.apps) {
+    val localAppCardLinks = if (!distribution.localApps) null else remember(localApps, appLibrary.apps) {
         LocalAppCardLinks(
             open = { id ->
                 runtimeAppId = id
@@ -2808,6 +2815,7 @@ internal fun RootScreen(
         startNewSessionIn(ConversationScope.Project(projectId), mode)
 
     fun authoringEntryMode(): SessionMode? {
+        if (!distribution.localApps) return null
         val owner = chatViewModel.state.value
         val source = chatViewModel.engineSource.value
         val activation = source.activeSessionState.value
@@ -3677,7 +3685,7 @@ internal fun RootScreen(
                             importProjectLauncher.launch(null)
                         }
                     },
-                    onRecoverAuthoring = projectState.projects.firstOrNull { it.record.id == shown.id }
+                    onRecoverAuthoring = if (!distribution.localApps) null else projectState.projects.firstOrNull { it.record.id == shown.id }
                         ?.record?.authoringIntentId?.let { selection -> { recoverProjectAuthoring(shown.id, selection) } },
                     canStartAuthoring = { authoringEntryMode() != null },
                 )
@@ -3696,7 +3704,7 @@ internal fun RootScreen(
                 com.lingxi.code.apps.AuthoringIntentStore(appContext))
         }
         AnimatedVisibility(
-            visible = localTab == AppTab.Chats && appsPageOpen,
+            visible = distribution.localApps && localTab == AppTab.Chats && appsPageOpen,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3715,7 +3723,7 @@ internal fun RootScreen(
                 takeImportTicket = sessionHost::takeAuthoringPickerTicket,
             )
         }
-        marketInstallId?.let { remoteId ->
+        if (distribution.localApps) marketInstallId?.let { remoteId ->
             BackHandler { marketInstallId = null }
             com.lingxi.code.apps.UnifiedMarketInstallPage(
                 apps = localApps, marketId = remoteId,
@@ -3727,7 +3735,7 @@ internal fun RootScreen(
         var lastLocalAppDetailsId by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(localAppDetailsId) { if (localAppDetailsId != null) lastLocalAppDetailsId = localAppDetailsId }
         AnimatedVisibility(
-            visible = localTab == AppTab.Chats && localAppDetailsId != null,
+            visible = distribution.localApps && localTab == AppTab.Chats && localAppDetailsId != null,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3760,7 +3768,7 @@ internal fun RootScreen(
         var lastRuntimeAppId by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(runtimeAppId) { if (runtimeAppId != null) lastRuntimeAppId = runtimeAppId }
         AnimatedVisibility(
-            visible = runtimeAppId != null,
+            visible = distribution.localApps && runtimeAppId != null,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it }),
         ) {

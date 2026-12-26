@@ -3,7 +3,7 @@ import Observation
 
 extension DatasetResourceRef {
     static func pageURL(origin: URL?, page: String, version: String) -> URL? {
-        guard let origin, origin.scheme == "https", origin.host != nil, origin.user == nil, origin.password == nil,
+        guard DistributionFeatures.datasetManagement, let origin, origin.scheme == "https", origin.host != nil, origin.user == nil, origin.password == nil,
               origin.query == nil, origin.fragment == nil, origin.path.isEmpty || origin.path == "/",
               var parts = URLComponents(url: origin, resolvingAgainstBaseURL: false) else { return nil }
         parts.path = "/chat"

@@ -99,7 +99,7 @@ export interface DesktopTeamsApi {
   revokeScheduledDatasetTask(uid: string, task: string): Promise<void>;
   revokeBotDatasetTask(uid: string, scope: DatasetBotScope): Promise<void>;
 
-  dataProviders(uid: string, command: DataProviderCommand): Promise<unknown>;
+  dataProviders?(uid: string, command: DataProviderCommand): Promise<unknown>;
   openBotMarket(uid: string): Promise<void>;
   localBots(uid: string): Promise<LocalPublishableBot[]>;
   selectSharedFiles(uid: string, instanceId: string): Promise<SelectedSharedFile[]>;

@@ -1,3 +1,4 @@
+import { desktopFeatures } from '../../shared/releaseFeatures.js';
 /** The rail selects a first-level workspace; utility pages retain its sidebar. */
 
 import type { SidebarMode } from '../../shared/settings';
@@ -13,6 +14,7 @@ export function pageForMode(mode: SidebarMode, current: { page: AppPage; botChat
   if (mode === 'home') return 'chat';
   if (mode === 'teams') return 'teams';
   if (mode === 'friends') return 'friends';
+  if (mode === 'apps' && !desktopFeatures.localApps) return 'chat';
   if (mode === 'apps') return (current.page === 'chat' && current.appChat) ? 'chat' : 'apps';
   return current.page === 'chat' && current.botChat ? 'chat' : 'bots';
 }
@@ -24,7 +26,7 @@ export function pageForMode(mode: SidebarMode, current: { page: AppPage; botChat
  */
 export function reconcileSidebarMode(mode: SidebarMode, page: AppPage, botsAvailable: boolean, unifiedInbox = false): SidebarMode {
   if (unifiedInbox && mode === 'home' && (page === 'teams' || page === 'friends')) return mode;
-  if (page === 'apps' || page === 'datasets') return 'apps';
+  if (page === 'apps' || page === 'datasets') return desktopFeatures.localApps ? 'apps' : 'home';
   if (page === 'teams') return 'teams';
   if (page === 'friends') return 'friends';
   if (page === 'bots') return botsAvailable ? 'bots' : 'home';
@@ -36,6 +38,7 @@ export function reconcileSidebarMode(mode: SidebarMode, page: AppPage, botsAvail
  * Bots, where they cannot be used, are not a mode to return to and Home is.
  */
 export function restoredSidebarMode(saved: SidebarMode, botsAvailable: boolean): SidebarMode {
+  if (saved === 'apps' && !desktopFeatures.localApps) return 'home';
   return saved === 'bots' && !botsAvailable ? 'home' : saved;
 }
 
@@ -92,7 +95,7 @@ export class SidebarModeSync {
  */
 export function modeForSettledChat(mode: SidebarMode, page: AppPage, botChat: boolean, appChat = false): SidebarMode {
   if (page !== 'chat') return mode;
-  if (appChat) return 'apps';
+  if (appChat && desktopFeatures.localApps) return 'apps';
   if (mode === 'teams' || mode === 'friends') return mode;
   if (botChat) return 'bots';
   if (mode === 'bots' || mode === 'apps') return 'home';

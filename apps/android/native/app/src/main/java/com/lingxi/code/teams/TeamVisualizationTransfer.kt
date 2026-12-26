@@ -166,7 +166,8 @@ internal object TeamVisualizationTransfer {
         }
         if (parts.length() != (total + partBytes - 1) / partBytes) throw TeamMessageFailure("INVALID_DATA")
         fun mount(content: VisualizationContent) =
-            objectOf("bundle" to content.bundle(title), "htmlBytes" to htmlBytes, "state" to state)
+            objectOf("bundle" to content.bundle(title), "htmlBytes" to htmlBytes, "state" to state,
+                "bindings" to opened.optJSONArray("bindings"))
         val identity = if (key == null) "" else manifest.toString()
         if (key != null) cache.get(key, identity)?.let { return mount(it) }
         val content = downloads.download(total) {

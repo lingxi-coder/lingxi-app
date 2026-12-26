@@ -61,7 +61,7 @@ export function createLlmClient(token: () => Promise<string>, base = LLM_API_URL
   };
   const post = async <T>(path: string, body: unknown): Promise<T> => (await call(path, { method: 'POST', body: JSON.stringify(body) })).json() as Promise<T>;
   return {
-    ...((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_LINGXI_DATASET_WEB_AGENT === '1' ? {
+    ...((import.meta as { env?: Record<string, string | undefined> }).env?.VITE_LINGXI_DATASET_WEB_AGENT !== '0' ? {
       async datasetTurn(request: DatasetTurnRequest, signal?: AbortSignal): Promise<DatasetTurn> {
         return (await call('/dataset-turn', { method: 'POST', body: JSON.stringify(request), signal })).json() as Promise<DatasetTurn>;
       },

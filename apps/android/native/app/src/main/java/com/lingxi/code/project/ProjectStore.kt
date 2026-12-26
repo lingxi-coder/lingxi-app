@@ -53,6 +53,7 @@ class ProjectStore private constructor(
 
     /** Repair only an interrupted pre-selection authoring owner; never select it. */
     internal suspend fun recoverStagedAuthoringIntents() {
+        if (!com.lingxi.code.distribution.localApps) return
         if (_state.value.storageUnavailable || _state.value.loading) return
         val intents = try { com.lingxi.code.apps.AuthoringIntentStore(appContext).staged() }
         catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
@@ -108,6 +109,7 @@ class ProjectStore private constructor(
         projectId: String, authoringIntentId: String): ProjectSnapshot =
         withScopeChange { runSuspendingOperation(ProjectOperationKind.Create, message = appContext.getString(R.string.project_creating_message)) {
             loadValidatedRepository()
+            com.lingxi.code.distribution.requireLocalApps()
             repository.createAuthoringPlaceholder(name, mode, projectId, authoringIntentId).also { _state.value = loadValidatedRepository() }
         } }
 
@@ -115,6 +117,7 @@ class ProjectStore private constructor(
         projectId: String, authoringIntentId: String, allowCommit: () -> Boolean = { true }): ProjectSnapshot =
         withScopeChange { runSuspendingOperation(ProjectOperationKind.Create, message = appContext.getString(R.string.project_creating_message)) {
             loadValidatedRepository()
+            com.lingxi.code.distribution.requireLocalApps()
             repository.withWritePublication({ _, commit ->
                 synchronized(com.lingxi.code.conversation.SessionAdmissionGate.lock) {
                     check(allowCommit()) { "Authoring selection changed" }

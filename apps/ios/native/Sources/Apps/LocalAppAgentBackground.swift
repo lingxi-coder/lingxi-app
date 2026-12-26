@@ -202,6 +202,7 @@ final class LocalAppAgentBackgroundController {
         launch: LocalAppLaunch,
         client: LocalAppServiceClient
     ) async throws -> URL {
+        try DistributionFeatures.requireLocalApps()
         guard #available(iOS 26.0, *) else {
             throw LocalAppServiceFailure("BACKGROUND_UNAVAILABLE", "Browser Agent handoff requires iOS 26 or later.")
         }

@@ -138,6 +138,16 @@ const data = Object.freeze({
       }
     };
   },
+  // Only the trusted host knows the writable schema and handles Save.
+  form(alias, options) {
+    binding(alias);
+    return request('form', { alias, changes: options });
+  },
+  // Custom Visualize cards stage typed changes for the host’s Save action.
+  insert(alias, changes) {
+    binding(alias);
+    return request('insert', { alias, changes });
+  },
   patch(alias, changes) {
     binding(alias);
     return request('patch', { alias, changes });

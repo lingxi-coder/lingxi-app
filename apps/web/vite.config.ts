@@ -63,10 +63,13 @@ const sharedSources = [
   { find: /^@lingxi\/electron\//u, replacement: `${electronSrc}/` },
 ];
 
-export default defineConfig({
+export default defineConfig(({ command, mode, isPreview }) => ({
   plugins: [react(), compilerDocumentation(), firebaseHosting()],
   resolve: { alias: sharedSources, dedupe: ['react', 'react-dom', 'firebase', 'qrcode-generator', 'livekit-client'] },
-  define: { __LINGXI_WEB_VERSION__: JSON.stringify(version) },
+  define: {
+    __LINGXI_INTERNAL_BUILD__: JSON.stringify(mode === 'internal' || (command === 'serve' && !isPreview && mode === 'development')),
+    __LINGXI_WEB_VERSION__: JSON.stringify(version),
+  },
   // The dev server only serves files under the app by default; the shared sources are two directories up.
   server: { fs: {
     allow: [repoRoot],
@@ -74,4 +77,4 @@ export default defineConfig({
     // shared source modules live outside the Web directory.
     deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/teams-t1-private/**'],
   } },
-});
+}));

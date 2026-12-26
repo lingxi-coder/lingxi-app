@@ -158,10 +158,12 @@ struct RemoteHostView: View {
                 NavigationLink("Decision") {
                     RemoteDecisionSettings(manager: manager, hostID: hostID)
                 }
-                RemoteAppsSection(manager: manager, hostID: hostID,
-                    browserGeneration: { appBrowser.generation },
-                    presentBrowser: { url, generation in appBrowser.present(url, generation: generation) },
-                    invalidateBrowserLaunch: { appBrowser.invalidatePending() })
+                if DistributionFeatures.localApps {
+                    RemoteAppsSection(manager: manager, hostID: hostID,
+                        browserGeneration: { appBrowser.generation },
+                        presentBrowser: { url, generation in appBrowser.present(url, generation: generation) },
+                        invalidateBrowserLaunch: { appBrowser.invalidatePending() })
+                }
                 if manager.sessions.isEmpty {
                     Section { Text("remote_no_sessions_help").foregroundStyle(.secondary) } header: { Text("remote_no_sessions") }
                 }

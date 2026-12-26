@@ -310,7 +310,7 @@ struct PublicExtensionDirectory {
               let rawItems = root["items"] as? [[String: Any]] else { return nil }
 
         let items = rawItems.compactMap(parseItem)
-            .filter { $0.platforms.contains("ios") }
+            .filter { $0.platforms.contains("ios") && (DistributionFeatures.localApps || $0.id != "local-app-builder") }
         return PublicExtensionDirectory(items: items)
     }
 

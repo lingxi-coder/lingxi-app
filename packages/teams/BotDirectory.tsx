@@ -1,3 +1,5 @@
+import { dataText } from './data-text.js';
+import { teamsFeatures } from './releaseFeatures.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { executionCommand, sharedBotUsable, type LocalPublishableBot, type RequestQuotas, type SelectedSharedFile, type SharedBotCard, type MemberRef, type UsePolicy, type PublishLocalBotInput, type PublishedKnowledge, type SharedList } from './execution.js';
 import type { TeamDetail, TeamsApi, TeamSummary } from './index.js';
@@ -71,13 +73,13 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
   const existing = visibleBots.find(bot => bot.maintainer.uid === uid && bot.instanceId === instanceId);
   // The most the local Bot's own scope allows, and what is ticked of it. A write or a report review is offered only where the Bot has it.
   const bound = selected?.scope ?? emptyBotScope();
-  const shared: PublishedBotScope = { localApps: bound.localApps.filter(app => scopeApps.includes(app.id)),
+  const shared: PublishedBotScope = { localApps: teamsFeatures.localApps ? bound.localApps.filter(app => scopeApps.includes(app.id)) : [],
     datasets: bound.datasets.filter(row => scopeData[row.dataset]).map(({ dataset, write, reportReview }) => ({ dataset, write: write && scopeData[dataset]!.write, reportReview: reportReview && scopeData[dataset]!.reportReview })) };
   const scoped = shared.localApps.length > 0 || shared.datasets.length > 0, scopeInput = scoped ? { scope: shared } : {};
   /** What is published now that the Bot's own scope no longer has: publishing again stops sharing it. */
-  const outside = [...(existing?.scope?.localApps ?? []).filter(app => !bound.localApps.some(own => own.id === app.id)).map(app => app.name),
+  const outside = [...(teamsFeatures.localApps ? existing?.scope?.localApps ?? [] : []).filter(app => !bound.localApps.some(own => own.id === app.id)).map(app => app.name),
     ...(existing?.scope?.datasets ?? []).filter(row => !bound.datasets.some(own => own.dataset === row.dataset)).map(row => row.dataset)];
-  const scopeShown = !!selected && (bound.localApps.length > 0 || bound.datasets.length > 0 || outside.length > 0);
+  const scopeShown = !!selected && ((teamsFeatures.localApps && bound.localApps.length > 0) || bound.datasets.length > 0 || outside.length > 0);
   /** Answering unasked messages, and whether this Desktop has the Decision service that judges them (unknown until the local Bots load). */
   const [autoOn, setAutoOn] = useState(false), [autoDaily, setAutoDaily] = useState(20), [decisionReady, setDecisionReady] = useState<boolean>();
   // A friendship's Bots answer only when asked: the friend chat itself has no Bots in it.
@@ -237,7 +239,7 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
         {asked.length ? <label>{t('tw_botdir_delegation_daily')}<input type="number" min={1} max={10000} required value={delegationDaily} onChange={event => setDelegationDaily(Number(event.target.value))} /></label> : null}</fieldset>}
       {scopeShown ? <fieldset><legend>{friend ? t('tw_botdir_scope_title_friend_fmt', friend) : t('tw_botdir_scope_title_fmt', team.name)}</legend>
         <p className="teams-hint">{friend ? t('tw_botdir_scope_hint_friend_fmt', friend) : t('tw_botdir_scope_hint')}</p>
-        {bound.localApps.length ? <fieldset><legend>{t('teams_bot_scope_apps')}</legend>{bound.localApps.map(app => <label key={app.id} className="team-party"><input type="checkbox" checked={scopeApps.includes(app.id)}
+        {teamsFeatures.localApps && bound.localApps.length ? <fieldset><legend>{t('teams_bot_scope_apps')}</legend>{bound.localApps.map(app => <label key={app.id} className="team-party"><input type="checkbox" checked={scopeApps.includes(app.id)}
           onChange={event => setScopeApps(old => event.target.checked ? [...old.filter(id => id !== app.id), app.id] : old.filter(id => id !== app.id))} />{app.name}</label>)}</fieldset> : null}
         {bound.datasets.length ? <fieldset><legend>{t('teams_bot_scope_datasets')}</legend>{bound.datasets.map(row => { const chosen = scopeData[row.dataset]; return <div key={row.dataset}>
           <label className="team-party"><input type="checkbox" checked={!!chosen}
@@ -249,7 +251,7 @@ export function BotDirectory({ api, uid, team, members, bots, locale, busy, stat
               onChange={event => setScopeData(old => ({ ...old, [row.dataset]: { write: event.target.checked && row.write ? true : chosen.write, reportReview: event.target.checked } }))} />{t('tw_botdir_scope_review')}</label> : null}
           </div> : null}</div>; })}</fieldset> : null}
         {outside.length ? <p className="teams-hint">{t('tw_botdir_scope_lost_fmt', outside.join(', '))}</p> : null}</fieldset> : null}
-      <p className="teams-hint">{t(scoped ? 'tw_botdir_host_hint_scope' : 'tw_botdir_host_hint')}</p>
+      <p className="teams-hint">{teamsFeatures.localApps ? t(scoped ? 'tw_botdir_host_hint_scope' : 'tw_botdir_host_hint') : dataText(locale)('shared_bot_host')}</p>
       {changed ? <p role="alert">{t('tw_botdir_changed_elsewhere')}</p> : null}<button className="tw-primary" disabled={!canReview}>{t('tw_botdir_review')}</button>
       </> : null}
     </form> : null;

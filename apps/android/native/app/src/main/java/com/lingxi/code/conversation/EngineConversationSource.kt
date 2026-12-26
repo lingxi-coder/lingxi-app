@@ -205,6 +205,7 @@ class EngineConversationSource internal constructor(
     }
 
     override suspend fun retryColdAuthoringRecovery() = coldAuthoringRecoveryMutex.withLock {
+        com.lingxi.code.distribution.requireLocalApps()
         val (context, intent) = checkNotNull(coldAuthoringIntent)
         if (coldAuthoringRecovery.value == ColdAuthoringRecoveryState.Ready) return@withLock
         coldAuthoringRecovery.value = ColdAuthoringRecoveryState.Preparing

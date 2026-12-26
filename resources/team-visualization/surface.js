@@ -1,4 +1,5 @@
 import { maxCardImagePixels, rasterPixels } from './raster.js';
+import { loadCardWorker } from './worker-loader.js';
 
 const root = document.querySelector('#surface');
 const byId = new Map(), metadata = new WeakMap(), canvasRevisions = new WeakMap();
@@ -273,9 +274,7 @@ function receive(message) {
     images = Object.fromEntries(assets.filter(([, asset]) => ['image/png', 'image/jpeg', 'image/webp'].includes(asset.mime))
       .map(([key, asset]) => [key, `data:${asset.mime};base64,${asset.data}`]));
     const css = assets.filter(([, asset]) => asset.mime === 'text/css').map(([, asset]) => textAsset(asset)).join('\n');
-    const source = URL.createObjectURL(new Blob([LINGXI_WORKER], { type: 'text/javascript' }));
-    worker = new Worker(source);
-    URL.revokeObjectURL(source);
+    worker = loadCardWorker(LINGXI_WORKER);
     worker.onerror = () => send?.({ type: 'error', code: 'VISUALIZATION_SCRIPT_FAILED' });
     worker.onmessage = ({ data }) => {
       if (data.type === 'frame' && Array.isArray(data.nodes)) {

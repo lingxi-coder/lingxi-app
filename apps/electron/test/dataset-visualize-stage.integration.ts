@@ -297,7 +297,7 @@ try {
       'The Dataset alias is "activity". Start calling lingxi.data.watch("activity", callback). ' +
       'The callback receives an OBJECT. Access payload.records (an array), not payload itself. Each row is shaped ' +
       '{reference:{record:"line_a"},value:{stroke:"",note:""}}. Use the three fixed test IDs line_a, line_b and line_c as select option values. ' +
-      'Use an actual click listener on the Save button, calling and awaiting lingxi.data.patch("activity",{record:select.value,changes:{...}}). ' +
+      'Use an actual click listener on the Save button, calling and awaiting lingxi.data.patch("activity",{record:select.value,expectedRevision:row.reference.revision,changes:{...}}) for the selected row. ' +
       'Show errors and leave the preview available when a save is cancelled. No forms, network, or local storage. ' +
       (shape === 'canvas'
         ? 'Use a 420x180 canvas with CSS width:100%;height:auto;touch-action:none. Title it Shared Sketch, label the button Save drawing. ' +

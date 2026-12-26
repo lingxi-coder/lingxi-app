@@ -267,6 +267,23 @@ test('data: providers, their live-dataset index and receipts, and live sessions 
   assert.equal((await admin.doc('dataProviderSecrets/orders_db').get()).data().kid, 'k1');
   assert.equal((await admin.doc('dataProviders/orders_db/dataProviderAudit/audit01').get()).data().action, 'register');
 });
+test('data: conversation approvals, bindings, access changes and Bot tickets are server-only', options, async () => {
+  await createBotChat();
+  await admin.doc('teams/team-test/members/owner').update({ role: 'owner' });
+  const paths = ['datasetV2BotReads/ticket', ...['datasetBotProposals', 'datasetBotBindings', 'datasetAccessChanges']
+    .map(group => 'teams/team-test/conversations/bot-chat/' + group + '/entry')];
+  for (const path of paths) await admin.doc(path).set({ recipient: 'alice', state: 'pending', host: 'owner' });
+  for (const db of [user('alice'), user('owner'), user('bob'), environment.unauthenticatedContext().firestore()]) {
+    for (const path of paths) {
+      const ref = doc(db, path);
+      await assertFails(getDoc(ref));
+      await assertFails(getDocs(ref.parent));
+      await assertFails(setDoc(doc(ref.parent, 'injected'), { state: 'approved', active: true }));
+      await assertFails(updateDoc(ref, { state: 'approved', active: true }));
+      await assertFails(deleteDoc(ref));
+    }
+  }
+});
 test('teams: durable wait records are server-only, even for the recipient and the Bot maintainer', options, async () => {
   const wait = { schemaVersion: 1, waitId: 'wait_0001', taskId: 'task_0001', conversationId: 'bot-chat', sharedBotId, kind: 'human_input',
     recipient: { uid: 'alice', generation: 1 }, state: 'pending', expiresAt: Date.now() + 60000 };

@@ -50,7 +50,7 @@ struct TeamBotScopeSummary: View {
                     if limited { TeamBotScopeTag(text: "teams_bot_scope_limited") }
                 }
             }
-            if !scope.localApps.isEmpty {
+            if DistributionFeatures.localApps, !scope.localApps.isEmpty {
                 Text("teams_bot_scope_apps").fontWeight(.semibold)
                 Text(verbatim: scope.localApps.map(\.name).joined(separator: TeamsListStrings.current.listSeparator)).padding(.leading, 12)
             }
@@ -200,7 +200,7 @@ private struct TeamBotScopeBotSection: View {
 
     var body: some View {
         Section {
-            if !basis.published.localApps.isEmpty {
+            if DistributionFeatures.localApps, !basis.published.localApps.isEmpty {
                 Text("teams_bot_scope_apps").font(.footnote.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
                 ForEach(basis.published.localApps) { app in
                     Toggle(app.name, isOn: appBinding(app))

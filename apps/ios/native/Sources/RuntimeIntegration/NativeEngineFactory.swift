@@ -78,7 +78,9 @@ enum NativeEngineFactory {
         switch scenario {
         case let .interactive(config, _, _): managedRoot = config.mobileLinux?.managedRoot
         case let .scheduled(_, _, _, _, runtime): managedRoot = runtime?.managedRoot
-        case .appAgent: managedRoot = nil
+        case .appAgent:
+            try DistributionFeatures.requireLocalApps()
+            managedRoot = nil
         }
         let directories = managedRoot.map { MobileUserStorage.directories(managedRoot: $0) }
             ?? MobileUserStorage.directories()

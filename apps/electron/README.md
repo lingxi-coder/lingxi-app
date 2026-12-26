@@ -94,6 +94,22 @@ npm run dev
 `LINGXI_BRIDGE_SERVER_BIN` is accepted only in development. Packaged builds
 resolve the sidecar exclusively from their signed resources.
 
+## Desktop editions
+
+`npm run build`, direct packages and the Flare production channel use the release
+edition. The signed development channel, `npm run dev` and explicit
+`npm run build -- --mode internal` builds retain Local Apps, the Dataset
+workspace and provider hosting. Pair an internal shell with a debug Bridge or
+a Bridge built with `--features bridge-server/internal-desktop`. Both packagers
+check the staged binary's `--desktop-edition` before archiving.
+
+Release builds preserve existing application and provider files, omit the
+application preload and local provider binary, and restrict navigation to
+public features. Cloud Dataset access and inline
+visualizations remain available. Personal Bot mutations require confirmation
+in the active Desktop window. The shared Bot model catalog runs independently
+of application discovery.
+
 ## Daily macOS development
 
 After installing the dependencies above, run these commands from `apps/electron`.
@@ -166,9 +182,9 @@ commands below remain available for testing these components.
   `<target>/data-host-provenance.json` records the revision, a digest of the archived inputs and the binary's SHA-256. Packaging re-verifies
   all three (`resolvePackagedDataHost()`); `LINGXI_DATA_HOST_REUSE=1` makes the script only verify an existing build and never invoke Cargo.
 
-Both are copied to `Contents/Resources/bin/`, checked for arm64 and for host paths and secrets, signed with the hardened runtime and no entitlements under the identifier
-`<desktop bundle id>.<name>`, and verified by `verify:package`. A packaged app runs
-`Resources/bin/lingxi-data`; in development, set `LINGXI_DATA_BIN` to an absolute path.
+In the development channel both are copied to `Contents/Resources/bin/`, checked for arm64 and for host paths and secrets, signed with the hardened runtime and no entitlements under the identifier
+`<desktop bundle id>.<name>`, and verified by `verify:package`. A packaged development app runs
+`Resources/bin/lingxi-data`. For unpackaged development set `LINGXI_DATA_BIN` to an absolute path.
 
 The gitignored `dist/` directory receives:
 

@@ -43,6 +43,7 @@ internal suspend fun admitProjectSource(
             ScopeStateStore(context).readSessionOwners()[id] == ScopeStateStore.SessionOwner(key, ownerMode)
         },
         lookupAuthoring = { source, id, session ->
+            com.lingxi.code.distribution.requireLocalApps()
             val apps = UnifiedLocalApps.get(context)
             try {
                 val receipt = apps.getAuthoringGrant(source, id, session, mode)

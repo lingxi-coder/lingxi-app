@@ -1,6 +1,7 @@
 import { type VisualizationMode, visualizationAccessLost } from './visualization.js';
 
 export type VisualizationSnapshot<T> = {
+  canInsert?: boolean; partitions?: string[] | null; requiresLocalApp?: boolean;
   data: T; access: VisualizationMode; schemaVersion: number; cursors?: string[] | null; pageVersion?: string;
 };
 type WatchRequest = <R>(body: Record<string, unknown>, signal: AbortSignal) => Promise<R>;
@@ -19,7 +20,9 @@ export const visualizationWatchEnded = (error: unknown): error is Error =>
   error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST' || error.message === 'LIVE_DATASET');
 
 export function visualizationPageChanged<T>(previous: VisualizationSnapshot<T> | undefined, fresh: VisualizationSnapshot<T>): boolean {
-  if (!previous || previous.access !== fresh.access || previous.schemaVersion !== fresh.schemaVersion) return true;
+  if (!previous || previous.access !== fresh.access || previous.schemaVersion !== fresh.schemaVersion
+      || previous.canInsert !== fresh.canInsert || previous.requiresLocalApp !== fresh.requiresLocalApp
+      || JSON.stringify(previous.partitions) !== JSON.stringify(fresh.partitions)) return true;
   if (previous.pageVersion && fresh.pageVersion) return previous.pageVersion !== fresh.pageVersion;
   if (previous.data === fresh.data) return false;
   return JSON.stringify(previous.data) !== JSON.stringify(fresh.data);

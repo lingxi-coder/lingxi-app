@@ -2,13 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { TeamsApi } from './index.js';
 import { type SurfaceRequest, type SurfaceValue, VisualizationSurface } from './VisualizationSurface.js';
 import { VisualizationComposer } from './VisualizationComposer.js';
-import { readVisualizationWatch, type VisualizationSnapshot, visualizationPageChanged, visualizationWatchEnded, watchVisualization } from './visualization-watch.js';
+import { readVisualizationWatch, visualizationPageChanged, visualizationWatchEnded, watchVisualization } from './visualization-watch.js';
 import { forgetVisualization, openVisualization } from './visualization-transfer.js';
 import { type TeamVisualization, type VisualizationBundle, type VisualizationScope, observeVisualization, visualizationAccessLost, visualizationLabels, visualizationRequest } from './visualization.js';
 
-type PageData = VisualizationSnapshot<{
-  records?: { reference: { revision: number; schemaVersion: number }; value: Record<string, unknown>; partition: string; archived: boolean }[];
-}>;
+import { dataText } from './data-text.js';
+import { datasetErrorText } from './dataset-errors.js';
+import { useTeamsText } from './i18n.js';
+import { formTarget, guestPage, localActionDisabled, openRecordForm, parseDraft, prepareDraft, recordChanges,
+  type PageData, type Prepared, type RecordForm } from './visualization-draft.js';
+import { CardDataPermissions } from './ConversationData.js';
+
 type Watch = {
   subscription: number;
   lifetime: AbortController;
@@ -27,17 +31,22 @@ function createWatch(subscription: number): Watch {
   lifetime.signal.addEventListener('abort', () => reject(new Error('DATA_CANCELLED')), { once: true });
   return { subscription, lifetime, ready, resolve, reject };
 }
-type Patch = { record: string; changes: Record<string, unknown> };
-type Pending = { alias: string; patch: Patch; previous: Record<string, unknown>; changed: boolean; resolve(answer: boolean): void };
+type Pending = Prepared & {
+  view: object; busy?: boolean; error?: string; form?: RecordForm;
+  resolve(answer: unknown): void; reject(error: Error): void;
+};
 const code = (error: unknown) => error instanceof Error ? error.message : 'DATA_UNAVAILABLE';
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
-export function VisualizationMessage({ api, scope, visualization, online, locale, forwardTargets, participantName }: {
+export function VisualizationMessage({ api, scope, visualization, online, locale, forwardTargets, participantName, conversationTitle }: {
   api: TeamsApi; scope: VisualizationScope; visualization: TeamVisualization; online: boolean; locale: string;
+  conversationTitle?: string;
   forwardTargets?: { id: string; title: string }[];
   participantName?(uid: string): string;
 }) {
   const labels = visualizationLabels(locale);
+  const t = useTeamsText(locale), d = dataText(locale);
+  const [localAction, setLocalAction] = useState(false);
   const { teamId, conversationId, generation } = scope;
   const { page: message, version } = visualization.reference;
   const [visible, setVisible] = useState(false);
@@ -47,7 +56,6 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   const [forward, setForward] = useState(false);
   const [pending, setPending] = useState<Pending>();
   const root = useRef<HTMLDivElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
   const channel = useRef<(message: SurfaceValue) => void>();
   const viewer = useRef<symbol>();
   const proposal = useRef<Pending>();
@@ -72,6 +80,16 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     [alias, grant, mode, Object.entries(reference ?? {}).sort()]));
   const view = useMemo(() => ({ aliases: visualization.bindings.map(binding => binding.alias), locale, cacheSlot }),
     [bindingKey, locale, cacheSlot]);
+  // Keep an ambiguous in-flight draft through a temporary network/visibility
+  // change. Never move it between accounts, memberships, bindings or cards.
+  useEffect(() => {
+    setLocalAction(false);
+    return () => {
+      proposal.current?.reject(new Error('DATA_CANCELLED'));
+      proposal.current = undefined;
+      setPending(undefined);
+    };
+  }, [view]);
   const [loaded, setOpen] = useState<{ bundle: VisualizationBundle; state: unknown; view: typeof view }>();
   // Unmount the previous surface before it can initialize with stale viewer state.
   const open = visible && online && loaded?.view === view ? loaded : undefined;
@@ -105,9 +123,6 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
       transfer.abort();
       viewer.current = undefined;
       stopWatches();
-      proposal.current?.resolve(false);
-      proposal.current = undefined;
-      setPending(undefined);
       setOpen(undefined);
     };
   }, [attempt, visible, online, call, cacheSlot, view, stopWatches]);
@@ -115,7 +130,7 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   const closeCard = useCallback((error: string) => {
     forgetVisualization(cacheSlot);
     viewer.current = undefined;
-    proposal.current?.resolve(false);
+    proposal.current?.reject(new Error('DATA_CANCELLED'));
     proposal.current = undefined;
     setPending(undefined);
     stopWatches();
@@ -125,7 +140,7 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
   }, [cacheSlot, stopWatches]);
   useEffect(() => {
     if (!open) return;
-    return observeVisualization(api, { teamId, conversationId, generation }, { message, version, close: closeCard });
+    return observeVisualization(api, { teamId, conversationId, generation }, { message, version, grants: visualization.bindings.map(binding => binding.grant), close: closeCard });
   }, [open, api, teamId, conversationId, generation, message, version, closeCard]);
 
   const startWatch = useCallback((alias: string, watch: Watch) => {
@@ -141,14 +156,16 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
         const initial = await readVisualizationWatch<PageData['data']>(read, signal);
         if (!current()) return;
         watch.snapshot = initial;
+        if (localActionDisabled(initial)) setLocalAction(true);
         watch.resolve();
       }
       await watchVisualization(watch.snapshot, signal, read, fresh => {
         if (!current()) return;
         const previous = watch.snapshot;
         watch.snapshot = fresh;
+        if (localActionDisabled(fresh)) setLocalAction(true);
         if (visualizationPageChanged(previous, fresh)) {
-          channel.current?.({ type: 'data', value: { alias, subscription: watch.subscription, value: fresh.data } });
+          channel.current?.({ type: 'data', value: { alias, subscription: watch.subscription, value: guestPage(fresh) } });
         }
       }, failure => {
         if (current()) closeCard(failure.message);
@@ -184,44 +201,65 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     };
   }, [open, startWatch]);
 
-  useEffect(() => {
-    if (pending && !dialog.current?.open) dialog.current?.showModal();
-    else if (!pending && dialog.current?.open) dialog.current.close();
-  }, [pending]);
-
-  function complete(confirmed: boolean) {
-    proposal.current?.resolve(confirmed);
-    proposal.current = undefined;
-    setPending(undefined);
+  function review(value?: Pending) {
+    proposal.current = value;
+    setPending(value);
   }
 
-  async function patch(alias: string, raw: unknown, mounted: symbol): Promise<unknown> {
-    if (visualization.bindings.find(binding => binding.alias === alias)?.mode !== 'edit'
-        || !object(raw) || typeof raw.record !== 'string' || !object(raw.changes) || !Object.keys(raw.changes).length) {
-      throw new Error('DATA_ACCESS_REQUIRED');
-    }
-    const patch = { record: raw.record, changes: raw.changes };
-    for (let attempt = 0; attempt < 2; attempt++) {
-        const current = await data<PageData>(alias, { action: 'read', record: patch.record });
-        const row = current.data.records?.[0];
-        if (viewer.current !== mounted) throw new Error('DATA_CANCELLED');
-        if (!row || row.archived) throw new Error('DATA_NOT_FOUND');
-        if (current.access !== 'edit') throw new Error('DATA_ACCESS_REQUIRED');
-        const accepted = await new Promise<boolean>(resolve => {
-          const value = { alias, patch, previous: row.value, changed: attempt > 0, resolve };
-          proposal.current = value;
-          setPending(value);
-        });
-        if (!accepted || viewer.current !== mounted) throw new Error('DATA_CANCELLED');
+  // Requests from the guest can only populate the host form. There is no
+  // message type that submits it. The Save handler below is the only writer.
+  async function stage(alias: string, action: 'insert' | 'patch' | 'form', raw: unknown, mounted: symbol) {
+    const binding = visualization.bindings.find(item => item.alias === alias);
+    if (binding?.mode !== 'edit' || binding.reference.kind !== 'dataset') throw new Error('DATA_READ_ONLY');
+    const draft = action === 'form' ? formTarget(alias, binding.reference.dataset, raw)
+      : parseDraft(action, alias, binding.reference.dataset, raw);
+    const current = await data<PageData>(alias, { action: 'read', ...(draft.record ? { record: draft.record } : {}) });
+    if (viewer.current !== mounted) throw new Error('DATA_CANCELLED');
+    if (localActionDisabled(current)) setLocalAction(true);
+    if (current.access !== 'edit' || localActionDisabled(current) || (!draft.record && !current.canInsert)) throw new Error('DATA_READ_ONLY');
+    const prepared = prepareDraft(draft, current);
+    const form = action === 'form' ? openRecordForm(current, prepared) : undefined;
+    return new Promise((resolve, reject) => review({ ...prepared, form, view, resolve, reject }));
+  }
+
+  function edit(shown: Pending, field: string, text: string) {
+    if (shown !== proposal.current || !shown.form || shown.busy || shown.error) return;
+    review({ ...shown, form: { ...shown.form, values: { ...shown.form.values, [field]: text } } });
+  }
+
+  async function save(shown: Pending) {
+    if (!open || shown.view !== view || !viewer.current || shown !== proposal.current || shown.busy || document.hidden) return;
+    const fields = shown.form ? recordChanges(shown.form, shown.previous) : shown.draft.changes;
+    if (!fields) return;
+    const sending = { ...shown, busy: true, draft: { ...shown.draft, changes: fields },
+      request: { ...shown.request, [shown.draft.record ? 'changes' : 'value']: fields } };
+    review(sending);
+    const { draft, request, operation } = sending;
+    try {
+      const result = await data(draft.alias, request, operation);
+      if (proposal.current !== sending) return;
+      review();
+      sending.resolve(result);
+    } catch (failure) {
+      if (proposal.current !== sending) return;
+      if (visualizationAccessLost(failure)) { closeCard(code(failure)); return; }
+      if (code(failure) === 'DATA_CONFLICT' && draft.record) {
         try {
-          const result = await data(alias, { action: 'patch', ...patch, partition: row.partition,
-            expectedRevision: row.reference.revision, schemaVersion: current.schemaVersion }, crypto.randomUUID());
-          return result;
-        } catch (failure) {
-          if (code(failure) !== 'DATA_CONFLICT' || attempt === 1) throw failure;
+          const latest = await data<PageData>(draft.alias, { action: 'read', record: draft.record });
+          if (proposal.current !== sending) return;
+          const updated = prepareDraft(draft, latest);
+          const form = shown.form && openRecordForm(latest, updated, shown.form);
+          review({ ...shown, ...updated, form, changed: true, error: undefined });
+          return;
+        } catch (refreshError) {
+          if (proposal.current !== sending) return;
+          if (visualizationAccessLost(refreshError)) { closeCard(code(refreshError)); return; }
         }
+      }
+      // An unknown outcome is retried with exactly the same payload and
+      // operation. Core checks its receipt before applying the change.
+      review({ ...sending, busy: false, error: code(failure) });
     }
-    throw new Error('DATA_CONFLICT');
   }
 
   async function request(message: SurfaceRequest) {
@@ -247,15 +285,16 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     }
     const alias = message.alias;
     if (typeof alias !== 'string' || !view.aliases.includes(alias)) throw new Error('DATA_ACCESS_REQUIRED');
-    if (message.action === 'patch') {
-      if (editing.current === mounted) throw new Error('DATA_BUSY');
+    if (message.action === 'patch' || message.action === 'insert' || message.action === 'form') {
+      if (editing.current === mounted || proposal.current) throw new Error('DATA_BUSY');
       editing.current = mounted;
-      try { return await patch(alias, message.changes, mounted); }
+      try { return await stage(alias, message.action, message.changes, mounted); }
       finally { if (editing.current === mounted) editing.current = undefined; }
     }
     if (message.action === 'read') {
       const result = await data<PageData>(alias, { action: 'read', after: message.after, block: message.block });
-      return result.data;
+      if (viewer.current === mounted && localActionDisabled(result)) setLocalAction(true);
+      return guestPage(result);
     }
     const subscription = message.subscription;
     if ((message.action === 'watch' || message.action === 'unwatch') && typeof subscription === 'number' && Number.isSafeInteger(subscription)) {
@@ -275,10 +314,56 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
       }
       if (!watch.snapshot) await watch.ready;
       if (viewer.current !== mounted || watches.current.get(alias) !== watch || !watch.snapshot) throw new Error('DATA_CANCELLED');
-      return watch.snapshot.data;
+      return guestPage(watch.snapshot);
     }
     throw new Error('INVALID_DATA_REQUEST');
   }
+
+  const editLabel = pending?.draft.record ? t('tw_dataset_edit_record') : t('tw_dsw_record_add');
+  const target = pending && <p className="tw-hint"><bdi>{pending.draft.dataset}</bdi> · <bdi>{pending.draft.alias}</bdi> · <bdi>{String(pending.request.partition)}</bdi></p>;
+  const editor = open && pending?.view === view && <section className="tw-cloud-review" aria-label={editLabel}>
+      {pending.form ? <details>
+        <summary><strong>{editLabel}</strong> · <bdi>{visualization.title}</bdi></summary>
+        {target}
+        {pending.draft.record && <p className="tw-hint"><bdi>{pending.draft.record}</bdi></p>}
+      </details> : <>
+        <strong>{pending.draft.record ? t('tw_dsw_record_edit_fmt', pending.draft.record) : editLabel}</strong>
+        {target}
+      </>}
+      {pending.changed && <p role="status">{labels.conflict}</p>}
+      {pending.form ? <div className="tw-record-fields">
+        {pending.form.fields.map(({ id, label, type }) => {
+          const value = pending.form!.values[id];
+          const disabled = pending.busy || !!pending.error;
+          return <label key={id}>
+            <span><bdi>{label}</bdi> <small>· <bdi>{id}</bdi></small></span>
+            {type === 'boolean' ? <select required value={value} disabled={disabled}
+              onChange={event => edit(pending, id, event.currentTarget.value)}>
+              <option value="">—</option>
+              <option value="true">{t('tw_dsw_yes')}</option>
+              <option value="false">{t('tw_dsw_no')}</option>
+            </select> : <input type={type === 'string' ? 'text' : 'number'} value={value} required disabled={disabled}
+              step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
+              onChange={event => edit(pending, id, event.currentTarget.value)} />}
+            {pending.changed && pending.previous && <small>{labels.current} · <bdi>{String(pending.previous[id])}</bdi></small>}
+          </label>;
+        })}
+      </div> : <dl>{Object.entries(pending.draft.changes).map(([field, value]) => <div key={field}>
+        <dt><bdi>{field}</bdi></dt><dd>{pending.previous && <><bdi>{JSON.stringify(pending.previous[field]) ?? '—'}</bdi> → </>}
+          <bdi>{JSON.stringify(value)}</bdi></dd>
+      </div>)}</dl>}
+      {pending.error && <p className="tw-error" role="alert">{datasetErrorText(pending.error, locale, d('check_result'))}</p>}
+      <div className="tw-dialog-actions">
+        <button type="button" className="tw-btn" disabled={pending.busy} onClick={() => {
+          if (pending !== proposal.current) return;
+          review();
+          pending.reject(new Error('DATA_CANCELLED'));
+        }}>{labels.cancel}</button>
+        <button type="button" className="tw-primary" disabled={pending.busy || (!!pending.form && !recordChanges(pending.form, pending.previous))} onClick={event => {
+          if (event.isTrusted) void save(pending);
+        }}>{pending.error ? labels.retry : t('common_save')}</button>
+      </div>
+    </section>;
 
   return <div ref={root} className="tw-visualization">
     <div className="tw-visualization-title">
@@ -287,25 +372,17 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
       {open && <button type="button" className="tw-link" onClick={() => setExpanded(value => !value)}>
         {expanded ? labels.collapse : labels.expand}
       </button>}
+      {online && visualization.bindings.length > 0 && <CardDataPermissions api={api} scope={scope} locale={locale}
+        visualization={visualization} title={conversationTitle ?? conversationId} />}
     </div>
+    {open && localAction && <p className="tw-hint" role="status">{d('local_action_disabled')}</p>}
     {error && <p role="status">{labels.unavailable} <button type="button" className="tw-link" onClick={() => setAttempt(value => value + 1)}>{labels.retry}</button></p>}
+    {pending?.form && editor}
     {open && !error && <VisualizationSurface bundle={open.bundle} aliases={view.aliases} locale={locale} expanded={expanded}
       initialState={open.state} channel={channel} request={request} onFailure={closeCard} />}
     {open && forward && forwardTargets && <VisualizationComposer api={api} scope={scope} locale={locale}
       source={open.bundle} participantName={participantName ?? (uid => uid)}
       forward={{ targets: forwardTargets, close: () => setForward(false) }} />}
-    <dialog ref={dialog} className="tw-dialog" aria-label={labels.confirm} onCancel={event => { event.preventDefault(); complete(false); }}>
-      {pending && <div className="tw-dialog-panel">
-        <h2>{labels.confirm}</h2>
-        {pending.changed && <p role="status">{labels.conflict}</p>}
-        <p>{pending.alias} · {pending.patch.record}</p>
-        <table><thead><tr><th>{labels.field}</th><th>{labels.current}</th><th>{labels.next}</th></tr></thead>
-          <tbody>{Object.entries(pending.patch.changes).map(([field, value]) => <tr key={field}>
-            <th scope="row">{field}</th><td>{JSON.stringify(pending.previous[field])}</td><td>{JSON.stringify(value)}</td>
-          </tr>)}</tbody></table>
-        <button type="button" className="tw-btn" onClick={() => complete(false)}>{labels.cancel}</button>
-        <button type="button" className="tw-primary" onClick={() => complete(true)}>{labels.change}</button>
-      </div>}
-    </dialog>
+    {!pending?.form && editor}
   </div>;
 }

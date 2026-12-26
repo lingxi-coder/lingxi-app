@@ -80,7 +80,7 @@ fun SkillsPage(
         Blurb(stringResource(R.string.skills_description_blurb))
 
         AuthorOrder.forEach { author ->
-            val arr = state.skills.filter { it.author == author }
+            val arr = state.skills.filter { it.author == author && com.lingxi.code.distribution.allowsExtension(it.name) }
             if (arr.isNotEmpty()) {
                 SettingsSection(label = authorLabel(author)) {
                     arr.forEachIndexed { i, s ->
@@ -137,7 +137,7 @@ fun SkillDetailPage(
     onPop: () -> Unit,
 ) {
     val t = LingXiTheme.palette
-    val s = state.skills.firstOrNull { it.id == skillId }
+    val s = state.skills.firstOrNull { it.id == skillId && com.lingxi.code.distribution.allowsExtension(it.name) }
     if (s == null) {
         LaunchedEffect(skillId) { onPop() }
         return

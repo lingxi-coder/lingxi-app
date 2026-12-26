@@ -395,8 +395,8 @@ pub(super) fn ios_mobile_config_from_launch_config(
         memory_provider: Some(orchestrator::prompt::real_provider()),
         // The native WebView host renders inline widgets.
         inline_visualization: true,
-        // The Apps page and the card under the tool call open local apps.
-        local_apps: true,
+        // Covers both interactive and scheduled session tool registration.
+        local_apps: super::distribution::local_apps_enabled(),
         ..MobileConfig::default()
     };
     if !config.api_base.is_empty() {

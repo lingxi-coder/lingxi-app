@@ -38,6 +38,15 @@ mod bot_market_files;
 mod bot_task_files;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--desktop-edition") {
+        let edition = if bridge_server::INTERNAL_DESKTOP {
+            "internal"
+        } else {
+            "release"
+        };
+        println!("{edition}");
+        return Ok(());
+    }
     #[cfg(windows)]
     {
         use platform_windows::process::{app_container, bot_storage};
@@ -236,10 +245,21 @@ async fn async_main(started_at: Instant) -> anyhow::Result<()> {
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("--local-app-service-json") {
+        anyhow::ensure!(
+            bridge_server::INTERNAL_DESKTOP,
+            "Local Apps unavailable in this build"
+        );
         return bridge_server::local_app_service::run().await;
     }
     if std::env::args().nth(1).as_deref() == Some("--app-agent") {
+        anyhow::ensure!(
+            bridge_server::INTERNAL_DESKTOP,
+            "Local Apps unavailable in this build"
+        );
         return bridge_server::app_agent::run().await;
+    }
+    if std::env::args().nth(1).as_deref() == Some("--team-model-catalog") {
+        return bridge_server::app_agent::team_model_catalog().await;
     }
     if std::env::args().nth(1).as_deref() == Some("--browser-native-host") {
         let path = std::env::args_os()

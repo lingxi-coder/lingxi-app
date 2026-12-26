@@ -1,3 +1,4 @@
+import { requireLocalApps } from '../../shared/releaseFeatures.js';
 /**
  * The Bots of this computer and how their sessions run. Free of Electron.
  *
@@ -510,6 +511,7 @@ export class BotService {
 
   create(input: BotCreateInput): BotRecord {
     this.assertAvailable();
+    if (input.scope?.localApps.length) requireLocalApps();
     const record = this.store.create(input, (draft) => { this.assertSandboxPossible(draft); this.writeSettings(draft); });
     // Every other Bot must now keep out of this one.
     writeAllBotSettings(this.store, (message) => this.warn(message), record.bot_id);
@@ -520,6 +522,7 @@ export class BotService {
   /** A market copy uses the same settings isolation and change notifications as any personal Bot. */
   createFromMarket(input: BotCreateInput, origin: BotMarketOrigin, prepare: (record: BotRecord) => void): BotRecord {
     this.assertAvailable();
+    if (input.scope?.localApps.length) requireLocalApps();
     const record = this.store.createFromMarket(input, origin, draft => { this.assertSandboxPossible(draft); prepare(draft); this.writeSettings(draft); });
     writeAllBotSettings(this.store, message => this.warn(message), record.bot_id);
     this.changed();
@@ -536,6 +539,7 @@ export class BotService {
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1) throw new Error('invalid revision');
     const before = this.store.get(botId);
     if (before.revision !== expectedRevision) throw new BotConflictError();
+    if (patch.scope && !sameApps(before.scope.localApps, patch.scope.localApps)) requireLocalApps();
     const nextFolders = patch.workspaces === undefined ? undefined : this.workspaceModes(patch.workspaces);
     const removed = nextFolders ? before.workspaces.filter(folder => !nextFolders.has(folder.path)) : [];
     const revoked = removed.length > 0 || before.workspaces.some(folder => folder.mode === 'write' && nextFolders?.get(folder.path) === 'read');

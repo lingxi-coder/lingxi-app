@@ -1,3 +1,4 @@
+import { teamsFeatures } from '../../../../packages/teams/releaseFeatures.js';
 import { isAppsListResult, isAppsOpenResult, type RemoteLocalApp } from '@lingxi/bridge-client/remote';
 import type { ViewerConnection } from './viewerConnection';
 
@@ -37,7 +38,7 @@ export class LocalAppsController {
     for (const listener of this.listeners) listener();
   }
   activate(): void {
-    if (this.active) return;
+    if (!teamsFeatures.localApps || this.active) return;
     this.active = true;
     this.online = this.connection.state.phase === 'ready';
     this.unsubscribe = this.connection.subscribe((state) => {

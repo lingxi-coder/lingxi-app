@@ -21,6 +21,7 @@ import { CH_DESKTOP_UPDATES, CH_DESKTOP_UPDATES_CHANGED, type DesktopUpdatesApi 
 import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { CH_BROWSER_PREVIEW, type BrowserFrame, CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
+import { unwrapSessionReply } from '../shared/sessionIpc';
 import type { AccountApi, AccountState } from '../shared/account.js';
 import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
 import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
@@ -860,7 +861,7 @@ const api: LingxiApi = {
   openSystemSettings: (pane) => ipcRenderer.invoke(CH_OPEN_SYSTEM_SETTINGS, pane) as Promise<void>,
   microphoneAccess: () => ipcRenderer.invoke(CH_MICROPHONE_ACCESS_GET) as Promise<MicrophonePermissionStatus>,
   cancel: (sessionId, turnId) => ipcRenderer.invoke(CH_CANCEL, sessionId, turnId) as Promise<void>,
-  command: (sessionId, command) => ipcRenderer.invoke(CH_COMMAND, sessionId, command) as Promise<void>,
+  command: (sessionId, command) => ipcRenderer.invoke(CH_COMMAND, sessionId, command).then(unwrapSessionReply<void>),
   connectionState: (sessionId) => ipcRenderer.invoke(CH_CONNECTION_STATE, sessionId) as Promise<ConnectionState>,
   onEvent: (callback) => subscribeRuntimeEvents(callback),
   onPromptIncorporated: (callback) => subscribe(CH_PROMPT_INCORPORATED, callback),
@@ -885,10 +886,11 @@ const api: LingxiApi = {
           ? JSON.stringify([sessionId, request.surface, request.component, request.instance_id, request.client_id])
           : undefined,
         request,
-        () => ipcRenderer.invoke(CH_MOD_UI_CONTROL, sessionId, request),
+        () => ipcRenderer.invoke(CH_MOD_UI_CONTROL, sessionId, request).then(unwrapSessionReply),
       ) as Promise<UiControlCallResultDto<NativeUiControlResponseFor<T>>>,
     operation: <T extends UiClientOperation>(sessionId: string, operation: T) =>
-      modUiIpcQueue.request(undefined, operation, () => ipcRenderer.invoke(CH_MOD_UI_OPERATION, sessionId, operation)) as Promise<UiClientOperationResponseFor<T>>,
+      modUiIpcQueue.request(undefined, operation, () =>
+        ipcRenderer.invoke(CH_MOD_UI_OPERATION, sessionId, operation).then(unwrapSessionReply)) as Promise<UiClientOperationResponseFor<T>>,
     onFrame: (callback) => subscribe(CH_MOD_UI_FRAME, (envelope: RuntimeEventEnvelope<Omit<UiClientFrameEventDto, 'sessionId'>>) => {
       callback({ sessionId: envelope.sessionId, ...envelope.event });
     }),

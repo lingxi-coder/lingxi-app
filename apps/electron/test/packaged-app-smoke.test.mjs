@@ -295,9 +295,17 @@ test('packaged IPC verification includes the final stderr chunks and reports eve
   launch.child.stderr.end('istered for "lingxi:terminal:request"\n');
   await assert.rejects(checked, /initial launch missing IPC handlers: lingxi:local-apps, lingxi:terminal:request/);
 
-  const restart = launcher.launch(9300, '/isolated/profile');
-  restart.child.stderr.end("Error occurred in handler for 'lingxi:terminal:request': Error: use the active session for this workspace\n");
-  await assertPackagedIpcHandlers(restart, 'relaunch');
+  for (const channel of ['lingxi:terminal:request', 'lingxi:command', 'lingxi:modUi:control', 'lingxi:modUi:operation']) {
+    const restart = launcher.launch(9300, '/isolated/profile');
+    restart.child.stderr.end(`Error occurred in handler for '${channel}': Error: interrupted\n`);
+    await assert.rejects(assertPackagedIpcHandlers(restart, 'relaunch'), new RegExp(`relaunch failed IPC handlers: ${channel}`));
+  }
+  const warning = launcher.launch(9300, '/isolated/profile');
+  warning.child.stderr.end('(node:123) MaxListenersExceededWarning: 11 change listeners\n');
+  await assert.rejects(assertPackagedIpcHandlers(warning, 'relaunch'), /relaunch exceeded the listener limit/);
+  const clean = launcher.launch(9300, '/isolated/profile');
+  clean.child.stderr.end('normal diagnostic\n');
+  await assertPackagedIpcHandlers(clean, 'relaunch');
 });
 
 test('packaged exit waits for the observed slow native profile flush and still requires a real exit', async t => {

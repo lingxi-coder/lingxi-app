@@ -1,4 +1,5 @@
 import { chatAudioModel } from '../shared/realtimeAudio.js';
+import { SessionInterruptedError } from '../shared/sessionIpc.js';
 import { DecisionToolBridge } from './decisionToolBridge.js';
 import { DataToolBridge } from './dataToolBridge.js';
 import { providerAccountRenewFailureCode } from './provider-accounts.js';
@@ -5545,8 +5546,9 @@ export class SessionRuntime {
 
   private clearPendingConnectionOperations(): void {
     for (const fail of [...this.pendingHandoffFailures]) fail(new Error('Handoff connection interrupted.'));
-    for (const queued of this.queuedModUiRequests.splice(0)) queued.reject(new Error('Mod UI request interrupted.'));
-    this.pendingModUiRequests.rejectSession(this.sessionId, new Error('Mod UI request interrupted.'));
+    const interrupted = new SessionInterruptedError('Mod UI request interrupted.');
+    for (const queued of this.queuedModUiRequests.splice(0)) queued.reject(interrupted);
+    this.pendingModUiRequests.rejectSession(this.sessionId, interrupted);
     for (const pending of this.pendingCron.values()) { clearTimeout(pending.timer); pending.reject(new Error('Scheduled task connection interrupted.')); }
     this.pendingCron.clear();
     for (const pending of this.pendingScheduledTurns.values()) pending.reject(new Error('Scheduled execution interrupted.'));

@@ -195,6 +195,7 @@ function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab:
   const scopeRef = useRef(tab.scope); scopeRef.current = tab.scope;
   const appearance = useRef({ dark, background }); appearance.current = { dark, background };
   const activeRef = useRef(active); activeRef.current = active;
+  const running = useRef(tab.status === 'running'); running.current = tab.status === 'running';
   const [error, setError] = useState<string | null>(null);
   const focus = useRef(focusRequest); focus.current = focusRequest;
   useEffect(() => {
@@ -228,7 +229,10 @@ function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab:
         return true;
       });
       instance.onData(data => { void window.lingxi!.terminal.input(tab.id, data).catch(reason => setError(String(reason))); });
-      instance.onResize(({ cols, rows }) => { void window.lingxi!.terminal.resize(tab.id, cols, rows).catch(reason => setError(String(reason))); });
+      instance.onResize(({ cols, rows }) => {
+        if (disposed || !running.current) return;
+        void window.lingxi!.terminal.resize(tab.id, cols, rows).catch(reason => setError(String(reason)));
+      });
       fit.current = () => { if (activeRef.current && element.current?.clientWidth) addon.fit(); };
       observer = new ResizeObserver(() => fit.current?.()); observer.observe(element.current);
       // Subscribe before taking a fresh snapshot: discard queued chunks covered by its sequence.

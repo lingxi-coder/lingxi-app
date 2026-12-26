@@ -5,6 +5,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { SessionRuntime } from './bridge.js';
+import { SessionInterruptedError, sessionReply } from '../shared/sessionIpc.js';
 import type { ProjectSessionCatalog } from './session-catalog.js';
 import { urlOrigin } from './bridgeEvents.js';
 import {
@@ -1125,7 +1126,7 @@ export class SessionRuntimeManager {
       this.assertSender(event);
       this.requireById(sessionId).cancelTurn(turnId);
     });
-    ipcMain.handle(CH_COMMAND, async (event: IpcMainInvokeEvent, sessionId: unknown, command: unknown) => {
+    ipcMain.handle(CH_COMMAND, (event: IpcMainInvokeEvent, sessionId: unknown, command: unknown) => sessionReply(async () => {
       this.assertSender(event);
       const runtime = this.requireById(sessionId);
       // Connectivity precedes owned transcript/control recovery. Only ordinary
@@ -1133,14 +1134,14 @@ export class SessionRuntimeManager {
       // available while the recovery transaction waits for those interactions.
       await this.waitForRuntimeReadiness(runtime, event, sessionId);
       await runtime.dispatchCommand(command);
-    });
+    }));
     ipcMain.handle(CH_MOD_UI_CONTROL, (event: IpcMainInvokeEvent, sessionId: unknown, request: unknown) => {
       this.assertSender(event);
-      return this.requireById(sessionId).dispatchModUiControl(request);
+      return sessionReply(() => this.requireById(sessionId).dispatchModUiControl(request));
     });
     ipcMain.handle(CH_MOD_UI_OPERATION, (event: IpcMainInvokeEvent, sessionId: unknown, operation: unknown) => {
       this.assertSender(event);
-      return this.requireById(sessionId).dispatchModUiOperation(operation);
+      return sessionReply(() => this.requireById(sessionId).dispatchModUiOperation(operation));
     });
     ipcMain.handle(CH_CONNECTION_STATE, (event: IpcMainInvokeEvent, sessionId: unknown) => {
       this.assertSender(event);
@@ -1300,7 +1301,7 @@ export class SessionRuntimeManager {
       const restarting = this.restartingSessions.get(runtime.sessionId) ?? [];
       await Promise.all([openingDraft(), opening, ...restarting, runtime.waitForLifecycle()]);
       this.assertSender(event);
-      if (this.requireById(sessionId) !== runtime) throw new Error('session runtime was replaced');
+      if (this.requireById(sessionId) !== runtime) throw new SessionInterruptedError('session runtime was replaced');
     } while (openingDraft() !== undefined || this.openingSessions.get(runtime.sessionId)?.promise !== undefined
       || this.restartingSessions.has(runtime.sessionId));
   }
@@ -1308,7 +1309,7 @@ export class SessionRuntimeManager {
   private requireById(value: unknown): SessionRuntime {
     if (!isSessionId(value)) throw new Error('invalid session id');
     const runtime = this.runtimes.get(value);
-    if (!runtime) throw new Error(`session runtime is not open: ${value}`);
+    if (!runtime) throw new SessionInterruptedError(`session runtime is not open: ${value}`);
     this.touch(runtime.sessionId);
     return runtime;
   }

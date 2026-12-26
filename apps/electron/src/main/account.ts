@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events';
 import { ACCOUNT_SIGN_IN_METHODS, parseAccountCommand, type AccountSignInMethod, type AccountState, type AccountUser } from '../shared/account.js';
 import { CredentialStoreLockedError } from './credential-broker.js';
 import { browserSignIn } from './account-browser.js';
@@ -50,7 +49,8 @@ export class AccountService {
   private error: string | null = null;
   private sessionExpired = false;
   private abort?: AbortController;
-  private readonly events = new EventEmitter();
+  // The account fans out to every desktop service, independently of window count.
+  private readonly subscriptions = new Set<{ notify: (state: AccountState) => void }>();
   private ready: Promise<void>;
   private storageLocked = false;
   private retryTimer?: NodeJS.Timeout;
@@ -131,10 +131,15 @@ export class AccountService {
     catch { return false; }
   }
   onChanged(callback: (state: AccountState) => void): () => void {
-    this.events.on('change', callback);
-    return () => { this.events.off('change', callback); };
+    const subscription = { notify: callback };
+    if (!this.disposed) this.subscriptions.add(subscription);
+    return () => { this.subscriptions.delete(subscription); };
   }
-  private publish(): void { this.events.emit('change', this.snapshot()); }
+  private publish(): void {
+    const state = this.snapshot();
+    // A callback may subscribe or unsubscribe during delivery.
+    for (const { notify } of [...this.subscriptions]) notify(state);
+  }
   private async request<T>(method: string, body: unknown): Promise<T> {
     return this.post<T>(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${encodeURIComponent(this.config.apiKey)}`, JSON.stringify(body), 'application/json');
   }
@@ -294,6 +299,6 @@ export class AccountService {
     this.disposed = true;
     clearTimeout(this.retryTimer);
     this.abort?.abort();
-    this.events.removeAllListeners();
+    this.subscriptions.clear();
   }
 }

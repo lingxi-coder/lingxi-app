@@ -744,6 +744,9 @@ export async function assertPackagedIpcHandlers({ child, output }, phase) {
   await finished(child.stderr, { cleanup: true, signal: AbortSignal.timeout(10_000) });
   const missing = new Set(Array.from(output.stderr.matchAll(/No handler registered for ['"]([^'"\r\n]+)['"]/g), match => match[1]));
   assert.ok(missing.size === 0, `${phase} missing IPC handlers: ${[...missing].join(', ')}`);
+  assert.doesNotMatch(output.stderr, /MaxListenersExceededWarning/, `${phase} exceeded the listener limit`);
+  const failed = new Set(Array.from(output.stderr.matchAll(/Error occurred in handler for ['"](lingxi:[^'"\r\n]+)['"]/g), match => match[1]));
+  assert.ok(failed.size === 0, `${phase} failed IPC handlers: ${[...failed].join(', ')}`);
   log(`${phase} IPC handler check passed`);
 }
 

@@ -949,15 +949,16 @@ export class HostController {
     return delivery;
   }
 
-  private async validateSessionScope(value: unknown, projectScoped = false): Promise<TerminalScope> {
+  private async validateSessionScope(value: unknown, purpose: 'project' | 'list' | 'create'): Promise<TerminalScope> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid workspace scope');
     const candidate = value as Record<string, unknown>;
     const projectPath = this.requireProject(candidate['projectPath']);
     if (this.isProjectClosing(projectPath)) throw new Error('project is closing');
     const sessionId = candidate['sessionId'];
     if (sessionId === TERMINAL_DRAFT_SESSION) {
-      const active = this.settings.getPublic().activeSession;
-      if (!projectScoped && active?.projectPath === projectPath) throw new Error('use the active session for this workspace');
+      if (purpose === 'create' && this.settings.getPublic().activeSession?.projectPath === projectPath) {
+        throw new Error('use the active session for this workspace');
+      }
       return { projectPath, sessionId };
     }
     if (!isSessionId(sessionId)) throw new Error('invalid session id');
@@ -1109,7 +1110,7 @@ export class HostController {
     this.ipc.handle(CH_GIT_REQUEST, async (event: IpcMainInvokeEvent, scopeValue: unknown, request: unknown) => {
       this.assertSender(event);
       if (!this.git) throw new Error('Git service is unavailable');
-      const scope = await this.validateSessionScope(scopeValue, true);
+      const scope = await this.validateSessionScope(scopeValue, 'project');
       this.assertSender(event);
       if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('invalid Git request');
       if (this.isProjectClosing(scope.projectPath)) throw new Error('project is closing');
@@ -1172,12 +1173,17 @@ export class HostController {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
       if (request['kind'] === 'list' || request['kind'] === 'create') {
+        const kind = request['kind'];
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
-          const scope = await this.validateSessionScope(request['scope']);
+          const scope = await this.validateSessionScope(request['scope'], kind);
           this.assertSender(event);
+          // Navigation can commit (and migrate the draft's shells) while this
+          // list waits. Never attach a stale panel to the new session's shells.
+          if (kind === 'list' && scope.sessionId === TERMINAL_DRAFT_SESSION
+            && this.settings.getPublic().activeSession?.projectPath === scope.projectPath) return [];
           const delivery = this.terminalDelivery(event.sender);
-          if (request['kind'] === 'list') {
+          if (kind === 'list') {
             const snapshots = this.terminals!.list(scope);
             for (const snapshot of snapshots) delivery.watch(snapshot);
             return snapshots;
@@ -1196,6 +1202,14 @@ export class HostController {
         return;
       }
       const terminal = this.terminals.get(id);
+      // A final ResizeObserver tick can be in flight when a PTY exits or
+      // closes. It has no effect once the PTY is gone. Input still fails.
+      if (request['kind'] === 'resize') {
+        if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
+          || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
+          || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
+        if (!terminal) return;
+      }
       if (!terminal) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
       if (!this.settings.isTrustedWorkspace(terminal.scope.projectPath) || this.isProjectClosing(terminal.scope.projectPath)) throw new Error('project is unavailable');
@@ -1204,9 +1218,7 @@ export class HostController {
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
           return this.terminals.input(id, request['data']);
         case 'resize':
-          if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
-            || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
-            || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
+          if (terminal.status !== 'running') return;
           return this.terminals.resize(id, request['cols'] as number, request['rows'] as number);
         case 'close': return this.terminals.close(id);
         default: throw new Error('unsupported terminal request');

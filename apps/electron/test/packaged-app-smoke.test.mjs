@@ -79,7 +79,8 @@ test('development smoke reuses one explicit host account scope across initial, r
   assert.equal(launcher.scope, accountScope.replaceAll('-', ''));
   for (const [index, call] of fixture.calls.entries()) {
     assert.deepEqual(call.args, ['--user-data-dir=/isolated/profile', `--remote-debugging-port=${9300 + index}`,
-      '--use-mock-keychain', '--lingxi-host-diagnostics', `--lingxi-account-session-scope=${launcher.scope}`]);
+      '--use-mock-keychain', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+      '--lingxi-host-diagnostics', `--lingxi-account-session-scope=${launcher.scope}`]);
     assert.equal(accountSessionDiagnosticScope(call.args, 'development'), launcher.scope);
     assert.strictEqual(call.options.env, env);
   }

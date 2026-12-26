@@ -514,11 +514,15 @@ async function reapTrackedCommands(tempRoot, protectedProcessIds = new Set()) {
 
 export function runningAppCommands(execute = execFileSync) {
   try {
-    return execute('/bin/ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' })
+    // A shell or another runner can mention the bundle path in its arguments.
+    // Read only executable names, retaining full paths for channel checks.
+    return execute('/bin/ps', ['-axww', '-o', 'pid=,comm='], { encoding: 'utf8' })
       .split('\n')
       .map((line) => line.trim())
-      .filter(Boolean)
-      .filter((line) => line.includes(`/${APP_NAME}.app/Contents/MacOS/${APP_NAME}`) && !line.includes('Frameworks/Electron Helper'));
+      .filter((line) => {
+        const executable = line.replace(/^\d+\s+/, '');
+        return executable === APP_NAME || executable.endsWith(`/${APP_NAME}.app/Contents/MacOS/${APP_NAME}`);
+      });
   } catch (error) {
     throw new Error(
       `cannot inspect running ${APP_NAME} processes; refusing packaged smoke: ${error?.message ?? error}`,
@@ -596,6 +600,10 @@ export function createPackagedAppLauncher(appPath, env, {
     // The disposable HOME has no login keychain. Isolate Chromium safeStorage
     // here only. The native credential broker still uses the system Keychain.
     '--use-mock-keychain',
+    // The Local App window can cover the host while CDP is waiting for
+    // the host renderer to finish switching sessions.
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
     '--lingxi-host-diagnostics',
     `--lingxi-account-session-scope=${scope}`,
   ]);

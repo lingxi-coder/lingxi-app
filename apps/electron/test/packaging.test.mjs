@@ -166,6 +166,25 @@ test('packaged smoke refuses to continue when the process-list guard cannot run'
   );
 });
 
+test('packaged smoke checks executable paths without matching shell arguments or Electron helpers', () => {
+  const app = '/Volumes/Test Directory/LingXi Code.app/Contents/MacOS/LingXi Code';
+  const rows = runningAppCommands((file, args) => {
+    assert.equal(file, '/bin/ps');
+    const includeArgs = args.includes('pid=,command=');
+    assert.ok(args.includes('-axww'), 'long application paths must not be truncated');
+    assert.ok(args.includes('pid=,comm='));
+    return [
+      `  34 ${app}`,
+      `  35 /bin/zsh${includeArgs ? ` -c grep '${app}'` : ''}`,
+      '  36 /Applications/LingXi Code.app/Contents/Frameworks/Electron Helper.app/Contents/MacOS/Electron Helper',
+      '  37 LingXi Code',
+      `  38 ${app} Helper`,
+      '',
+    ].join('\n');
+  });
+  assert.deepEqual(rows, [`34 ${app}`, '37 LingXi Code']);
+});
+
 test('runtime packages omit README author paths while retaining legal notices', () => {
   for (const files of [undefined, ['runtime.js', 'readme.md', 'LICENSE', 'NOTICE']]) {
     const root = mkdtempSync(join(tmpdir(), 'lingxi-runtime-docs-'));

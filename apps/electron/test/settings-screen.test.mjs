@@ -1,6 +1,5 @@
 import fusionEnabled from '../../../config/fusion-enabled.json' with { type: 'json' };
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +9,7 @@ import { test } from 'node:test';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
 import electronBinary from 'electron';
+import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 
 const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
@@ -34,17 +34,15 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     },
   });
   const temporaryUserData = mkdtempSync(join(tmpdir(), `lingxi-settings-screen-electron-${scenario}-`));
-  const childOutput = [];
-  const childError = [];
-  let child;
 
   try {
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
     const fixtureUrl = `http://127.0.0.1:${address.port}/settings-screen-fixture.html?theme=${fixtureTheme}&scenario=${scenario}`;
-    child = spawn(electronBinary, [electronDriver, fixtureUrl], {
+    return await runSettingsScreenProcess(electronBinary, [electronDriver, fixtureUrl], {
       cwd: electronRoot,
+      scenario,
       env: {
         ...process.env,
         ELECTRON_ENABLE_LOGGING: '0',
@@ -52,36 +50,8 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
         LINGXI_TEST_USER_DATA: temporaryUserData,
         LINGXI_SETTINGS_SCREEN_SCENARIO: scenario,
       },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', (chunk) => childOutput.push(String(chunk)));
-    child.stderr.on('data', (chunk) => childError.push(String(chunk)));
-
-    return await new Promise((resolveResult, rejectResult) => {
-      const timeout = setTimeout(() => {
-        child.kill('SIGTERM');
-        rejectResult(new Error(`Electron SettingsScreen "${scenario}" fixture timed out\n${childOutput.join('')}\n${childError.join('')}`));
-      }, 60_000);
-      child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
-      child.once('exit', (code, signal) => {
-        clearTimeout(timeout);
-        const output = childOutput.join('').trim().split('\n').at(-1);
-        if (code !== 0 || !output) {
-          rejectResult(new Error(`Electron SettingsScreen "${scenario}" fixture exited ${code ?? signal}\n${childError.join('')}`));
-          return;
-        }
-        try { resolveResult(JSON.parse(output)); }
-        catch (error) { rejectResult(new Error(`Invalid SettingsScreen "${scenario}" output: ${output}`, { cause: error })); }
-      });
     });
   } finally {
-    if (child && child.exitCode === null) {
-      child.kill('SIGTERM');
-      await new Promise((resolveExit) => {
-        const timeout = setTimeout(resolveExit, 2000);
-        child.once('exit', () => { clearTimeout(timeout); resolveExit(); });
-      });
-    }
     await vite.close();
     rmSync(viteCacheDir, { recursive: true, force: true });
     rmSync(temporaryUserData, { recursive: true, force: true });

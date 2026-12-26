@@ -20,7 +20,7 @@ use std::{
 use tokio::sync::{mpsc, Notify};
 use tokio_util::sync::CancellationToken;
 
-const INPUT_CAPACITY: usize = 32;
+pub(crate) const INPUT_CAPACITY: usize = 32;
 const EVENT_CAPACITY: usize = 32;
 const MAX_PCM_CHUNK_BYTES: usize = 256 * 1024;
 
@@ -383,7 +383,13 @@ async fn connect_provider_realtime(
                     &uuid::Uuid::new_v4().to_string(),
                     Box::new(peer),
                     transport.as_ref(),
-                    RealtimeLimits::default(),
+                    // A native tap can drain one entire input queue in a single
+                    // scheduler turn. The SDK default accepts only eight chunks.
+                    RealtimeLimits {
+                        outbound_capacity: INPUT_CAPACITY,
+                        event_capacity: 64,
+                        ..RealtimeLimits::default()
+                    },
                 )
                 .await;
             }
@@ -840,15 +846,31 @@ impl NativeRealtimeSession {
                 .await;
             let driver = driver.await;
             match (result, driver) {
+                (Err(orchestrator::OrchestratorError::Internal(message)), _)
+                    if message == continuous::INPUT_CONGESTED =>
+                {
+                    Err(("busy", continuous::INPUT_CONGESTED))
+                }
+                (
+                    _,
+                    Ok(Err(RealtimeError::Transport { .. } | RealtimeError::UnexpectedRemoteClose)),
+                ) if model == sdk::providers::openai::codex_voice::MODEL => {
+                    Err(("realtime_connection", "native realtime transport failed"))
+                }
                 (Err(error), _)
                     if error
                         .to_string()
                         .contains("Gemini completion cannot confirm interactionStatus IDLE") =>
                 {
-                    Err("native realtime provider did not confirm the Agent turn completed")
+                    Err((
+                        "provider_error",
+                        "native realtime provider did not confirm the Agent turn completed",
+                    ))
                 }
-                (Err(_), _) => Err("native Agent session failed"),
-                (_, Ok(Err(_))) | (_, Err(_)) => Err("native realtime transport failed"),
+                (Err(_), _) => Err(("provider_error", "native Agent session failed")),
+                (_, Ok(Err(_))) | (_, Err(_)) => {
+                    Err(("provider_error", "native realtime transport failed"))
+                }
                 (Ok(end), _) => Ok(format!("{end:?}")),
             }
         });
@@ -1095,7 +1117,7 @@ async fn send_realtime_json(
 /// cancellation: normal Agent completion also cancels the cleanup token.
 async fn forward_realtime_events(
     mut events: mpsc::Receiver<RealtimeAgentOutput>,
-    agent: tokio::task::JoinHandle<Result<String, &'static str>>,
+    agent: tokio::task::JoinHandle<Result<String, (&'static str, &'static str)>>,
     output: mpsc::Sender<String>,
     session_ready: Value,
     usage_context: Value,
@@ -1146,14 +1168,17 @@ async fn forward_realtime_events(
         result = agent => result,
     };
     if !matches!(result, Ok(Ok(_))) {
-        let message = match &result {
-            Ok(Err(message)) => *message,
-            _ => "native realtime session ended with an error",
+        let (kind, message) = match &result {
+            Ok(Err(error)) => *error,
+            _ => (
+                "provider_error",
+                "native realtime session ended with an error",
+            ),
         };
         if !send_realtime_json(
             &output,
             stamp(
-                json!({"type":"error","kind":"provider_error","message":message}),
+                json!({"type":"error","kind":kind,"message":message}),
                 &session_id,
                 &operation_id,
             ),
@@ -1313,7 +1338,7 @@ mod tests {
                 runner_cancel.cancel();
                 drop(events_tx);
                 if failed {
-                    Err("fixture failed")
+                    Err(("realtime_connection", "fixture failed"))
                 } else {
                     Ok("completed".into())
                 }
@@ -1370,6 +1395,7 @@ mod tests {
                         "closed"
                     ]
                 );
+                assert_eq!(delivered[2]["kind"], "realtime_connection");
                 assert_eq!(delivered[2]["message"], "fixture failed");
                 assert_eq!(delivered[3]["reason"], "failed");
             } else {

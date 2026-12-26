@@ -8,7 +8,8 @@ import { MediaCaptureStopError, type MediaCaptureStartResult, type NativeAudioMa
 import { checkedClip, realtimeFailureDetail, type RealtimeFailure, type RecordedTurn, type NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
 
 export type RealtimeAudioDiagnostic = (
-  stage: 'preflight' | 'preflight_failed' | 'connecting' | 'session_ready' | 'capture_started' | 'reply_audio' | 'reply_played' | 'failed' | 'closed' | 'close_unconfirmed',
+  stage: 'preflight' | 'preflight_failed' | 'connecting' | 'session_ready' | 'capture_started' | 'input_audio' | 'input_signal'
+    | 'reply_audio' | 'reply_played' | 'failed' | 'closed' | 'close_unconfirmed',
   reason?: RealtimeFailure,
 ) => void;
 
@@ -45,15 +46,22 @@ export interface RealtimeAudioRuntime {
   realtimeAudioInput(inputJson: string): void;
   stopRealtimeAudio(): void;
 }
-// The WebRTC decoder also emits +/-1 samples when the far end is silent.
-function isSilentPcm16(base64: string): boolean {
+// Match AudioHelper's silenceThreshold on input for diagnostics only. The
+// quieter playback floor (-60 dBFS) excludes WebRTC decoder dither.
+const INPUT_SIGNAL_RMS = 0.015;
+const OUTPUT_SIGNAL_RMS = 0.001;
+function hasPcm16Signal(base64: string, minimumRms: number): boolean {
   const pcm = Buffer.from(base64, 'base64');
+  const minimumEnergy = (minimumRms * 32768) ** 2 * (pcm.length / 2);
+  let energy = 0;
   for (let i = 0; i < pcm.length; i += 2) {
-    if (Math.abs(pcm.readInt16LE(i)) > 1) return false;
+    const sample = pcm.readInt16LE(i);
+    energy += sample * sample;
+    if (energy >= minimumEnergy) return true;
   }
-  return true;
+  return false;
 }
-interface AudioDelta { bytes: number; audioBase64: string; sampleRateHz: number; itemId?: string }
+interface AudioDelta { bytes: number; audioBase64: string; sampleRateHz: number; itemId?: string; audible: boolean }
 interface CaptureAttempt {
   runtime: RealtimeAudioRuntime;
   generation: number;
@@ -83,6 +91,8 @@ export class RealtimeAudioController {
   private inputRate = 24_000;
   private inputIdentity?: string;
   private inputSequence = -1;
+  private sentInput = false;
+  private sentSignal = false;
   private queue: AudioDelta[] = [];
   private queueHead = 0;
   private queuedBytes = 0;
@@ -148,6 +158,8 @@ export class RealtimeAudioController {
     this.explicit = configuration.conversation.cloud.binding === 'explicit_profile';
     this.singleTurn = !!recording;
     this.isolatedRecording = recording?.isolated === true;
+    this.sentInput = false;
+    this.sentSignal = false;
     this.receivedAudio = false;
     this.receivedVoice = false;
     this.playedVoice = false;
@@ -218,9 +230,20 @@ export class RealtimeAudioController {
     if (this.inputIdentity === undefined) this.inputIdentity = identity;
     if (identity !== this.inputIdentity || event.sequence <= this.inputSequence) return;
     if (event.sequence !== this.inputSequence + 1) { void this.fail('实时输入序列中断，请重新开始。'); return; }
+    const bytes = Buffer.byteLength(event.pcmBase64, 'base64');
+    if (!bytes || bytes % 2) { void this.fail('实时音频输入帧长度无效。'); return; }
     this.inputSequence = event.sequence;
     try { this.runtime.realtimeAudioInput(JSON.stringify({ type: 'audio', operationId: this.operationId, audioBase64: event.pcmBase64 })); }
-    catch (error) { void this.fail(error instanceof Error ? error.message : '实时音频输入发送失败'); }
+    catch (error) { void this.fail(error instanceof Error ? error.message : '实时音频输入发送失败'); return; }
+    if (!this.current(generation) || !this.options.diagnostic) return;
+    if (!this.sentInput) {
+      this.sentInput = true;
+      this.options.diagnostic('input_audio');
+    }
+    if (!this.sentSignal && hasPcm16Signal(event.pcmBase64, INPUT_SIGNAL_RMS)) {
+      this.sentSignal = true;
+      this.options.diagnostic('input_signal');
+    }
   }
 
   private receive(event: Record<string, unknown>, generation: number) {
@@ -281,22 +304,23 @@ export class RealtimeAudioController {
         // A continuous peer keeps sending silence after it finishes speaking.
         // Keep short pauses, but don't let a busy player accumulate seconds
         // of empty output or delay the next reply. Never gate the microphone.
-        const silent = (this.continuous || !this.receivedVoice) && isSilentPcm16(event.audioBase64);
-        if (this.continuous && silent) {
-          if ((!this.playback && this.queueHead === this.queue.length) || this.trailingSilenceMs >= 200) break;
-          this.trailingSilenceMs += bytes * 500 / event.sampleRateHz;
+        const audible = hasPcm16Signal(event.audioBase64, OUTPUT_SIGNAL_RMS);
+        if (this.continuous && !audible) {
+          const playing = this.playback && !this.outputAbort?.signal.aborted;
+          const pauseMs = this.trailingSilenceMs + bytes * 500 / event.sampleRateHz;
+          if ((!playing && this.queueHead === this.queue.length) || pauseMs > 200) break;
+          this.trailingSilenceMs = pauseMs;
         } else {
           this.trailingSilenceMs = 0;
         }
         if (this.queue.length - this.queueHead >= 128 || this.queuedBytes + bytes > 8 * 1024 * 1024) throw new Error('实时音频输出队列已满，请重新开始。');
         this.receivedAudio = true;
-        if (!silent && !this.receivedVoice) {
+        if (audible && !this.receivedVoice) {
           this.receivedVoice = true;
           this.options.diagnostic?.('reply_audio');
         }
-        this.queue.push({ bytes, audioBase64: event.audioBase64, sampleRateHz: event.sampleRateHz, ...(typeof event.itemId === 'string' ? { itemId: event.itemId } : {}) });
+        this.queue.push({ bytes, audible, audioBase64: event.audioBase64, sampleRateHz: event.sampleRateHz, ...(typeof event.itemId === 'string' ? { itemId: event.itemId } : {}) });
         this.queuedBytes += bytes;
-        this.publish('speaking', this.duplex ? '正在播放 · 可随时说话打断' : '正在播放实时回复 · 轮流说话模式');
         this.drain(generation);
         break;
       }
@@ -464,7 +488,7 @@ export class RealtimeAudioController {
     }
     if (chunks.length === 1) return first;
     const pcm = Buffer.concat(chunks.map(item => Buffer.from(item.audioBase64, 'base64')));
-    return { ...first, bytes, audioBase64: pcm.toString('base64') };
+    return { ...first, bytes, audible: chunks.some(item => item.audible), audioBase64: pcm.toString('base64') };
   }
 
   private drain(generation: number) {
@@ -473,6 +497,9 @@ export class RealtimeAudioController {
     this.outputAbort = output;
     let closeAfterDrain = false;
     const task = (async () => {
+      if (this.queueHead < this.queue.length) {
+        this.publish('speaking', this.duplex ? '正在播放 · 可随时说话打断' : '正在播放实时回复 · 轮流说话模式');
+      }
       while (this.current(generation) && this.queueHead < this.queue.length) {
         const delta = this.playbackBatch(); this.queuedBytes -= delta.bytes;
         const result = await this.options.audio.playRealtimeAudio(this.runtime!.sessionId, delta.audioBase64, delta.sampleRateHz, output?.signal).catch(error => {
@@ -482,7 +509,8 @@ export class RealtimeAudioController {
         if (!result || output?.signal.aborted) return;
         if (!this.current(generation)) return;
         if (result.type === 'failed' || result.type === 'failed_without_resource') throw new Error(result.error.message);
-        if (result.type === 'playback_completed' && this.receivedVoice && !this.playedVoice && !isSilentPcm16(delta.audioBase64)) {
+        if (result.type !== 'playback_completed') throw new Error('实时音频播放未确认。');
+        if (delta.audible && !this.playedVoice) {
           this.playedVoice = true;
           this.options.diagnostic?.('reply_played');
         }

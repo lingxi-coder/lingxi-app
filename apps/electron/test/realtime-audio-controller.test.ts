@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { AudioOperationResultDto } from '@lingxi/bridge-client';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import type { NativeAudioEvent } from '../src/shared/nativeAudio';
@@ -17,7 +18,7 @@ function setup(options: {
   let device: ((event: NativeAudioEvent) => void) | undefined;
   const diagnostics: Array<{ stage: string; reason?: string }> = [];
   const inputs: any[] = []; const starts: any[] = []; const states: NativeRealtimeAudioState[] = []; const usage: any[] = [];
-  const playback = deferred<{ type: 'playback_completed'; duration_ms: number }>();
+  const playback = deferred<AudioOperationResultDto>();
   const runtime: RealtimeAudioRuntime = { sessionId: 's', realtimeAudioSupported: true,
     onRealtimeAudioEvent: (callback) => { event = callback; return () => { event = undefined; }; },
     startRealtimeAudio: (json) => starts.push(JSON.parse(json)), realtimeAudioInput: (json) => inputs.push(JSON.parse(json)), stopRealtimeAudio: () => undefined };
@@ -46,6 +47,20 @@ test('realtime playback completion is acknowledged only after device playback, t
   assert.deepEqual(f.inputs[1], { type: 'playback_completed', operationId: f.starts[0].operationId, itemId: 'item' }); assert.equal(f.captures(), 2);
   assert.equal(f.starts[0].cloud.binding, 'follow_session'); assert.equal(f.starts[0].session, undefined);
   await f.controller.stop();
+});
+
+test('unexpected device result cannot acknowledge a voice reply or resume capture', async () => {
+  const f = setup();
+  await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+  await f.controller.commit();
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  f.send({ type: 'turn_completed' });
+  f.playback.resolve({ type: 'owner_ended' });
+  await tick();
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.captures(), 1);
+  assert.deepEqual(f.inputs.map(i => i.type), ['commit']);
+  assert.equal(f.diagnostics.some(d => d.stage === 'reply_played'), false);
 });
 
 test('navigation keeps realtime audio on its captured owner until explicitly stopped', async () => {
@@ -130,6 +145,7 @@ test('transport backpressure ends input and releases capture even when the socke
   f.capture({ type: 'capture_chunk', owner: { kind: 'session', id: 's' }, identity: { id: '00000000-0000-4000-8000-000000000099', generation: 1, service_epoch: 2 }, sequence: 0, pcmBase64: 'AAA=', sampleRateHz: 24_000 });
   await tick(); assert.equal(f.states.at(-1)?.phase, 'failed'); assert.match(f.states.at(-1)?.detail ?? '', /queue is full/);
   assert.deepEqual(f.inputs, []);
+  assert.equal(f.diagnostics.some(d => d.stage.startsWith('input_')), false);
 });
 
 test('commit closes the input gate before a held native stop and dispatches only once', async () => {
@@ -464,9 +480,11 @@ test('continuous playback waits for the pinned microphone and combines small fra
   f.send({ ...delta, audioBase64: 'AQI=' }); f.send({ ...delta, audioBase64: 'AwQ=' });
   assert.equal(f.captures(), 1);
   assert.deepEqual(f.played, []);
+  assert.equal(f.states.some(s => s.phase === 'speaking'), false);
   started.resolve({ type: 'recording_started', handle: 'microphone' });
   await tick();
   assert.deepEqual(f.played, ['AQIDBA==']);
+  assert.equal(f.states.at(-1)?.phase, 'speaking');
   f.capture(chunk); await f.controller.commit();
   assert.deepEqual(f.inputs.map(i => i.type), ['audio']);
   f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
@@ -502,10 +520,13 @@ test('continuous silence cannot fill the playback queue while a native play requ
   await tick();
   const silent = { ...delta, audioBase64: Buffer.alloc(960, Buffer.from([1, 0, 255, 255])).toString('base64') };
   f.send(silent);
+  f.send({ ...delta, audioBase64: Buffer.alloc(960, Buffer.from([2, 0, 254, 255])).toString('base64') });
   assert.equal(f.played.length, 0);
+  assert.equal(f.diagnostics.some(d => d.stage === 'reply_audio'), false);
   f.send({ ...delta, audioBase64: 'AQI=' });
   for (let i = 0; i < 180; ++i) f.send(silent);
   assert.equal(f.controller.pendingPlayback.durationMs, 200);
+  assert.equal(f.states.filter(s => s.phase === 'speaking').length, 1);
   f.capture(chunk);
   assert.equal(f.inputs[0].type, 'audio');
   f.send({ ...delta, audioBase64: 'AwQ=' });
@@ -515,6 +536,56 @@ test('continuous silence cannot fill the playback queue while a native play requ
   assert.equal(f.states.at(-1)?.phase, 'listening');
   assert.equal(f.stops(), 0);
   await f.controller.stop();
+});
+
+test('continuous interruption ignores silence while the aborted playback settles and plays the next reply', async () => {
+  const f = setup();
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  await f.controller.start(config);
+  f.send({ ...ready, continuousAudio: true, isolated: true });
+  await tick();
+  const silent = { ...delta, audioBase64: Buffer.alloc(960, Buffer.from([1, 0, 255, 255])).toString('base64') };
+  f.send({ ...delta, audioBase64: 'AQI=' });
+  f.send({ ...delta, audioBase64: Buffer.alloc(24_000).toString('base64') });
+  assert.ok(f.controller.pendingPlayback.durationMs <= 200);
+  f.send({ type: 'interrupted' });
+  for (let i = 0; i < 20; ++i) f.send(silent);
+  assert.equal(f.controller.pendingPlayback.chunks, 0);
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  f.send({ ...delta, audioBase64: 'AwQ=' });
+  f.playback.resolve({ type: 'playback_completed', duration_ms: 20 });
+  await tick();
+  assert.deepEqual(f.played, ['AQI=', 'AwQ=']);
+  assert.equal(f.diagnostics.filter(d => d.stage === 'reply_played').length, 1);
+  assert.equal(f.captures(), 1);
+  assert.equal(f.stops(), 0);
+  await f.controller.stop();
+});
+
+test('continuous diagnostics distinguish forwarded microphone data and speech-level signal without gating silence', async () => {
+  const f = setup();
+  const config = audioConfigurationDefaults();
+  config.conversation.interaction = 'interruptible';
+  const quiet = Buffer.alloc(960, Buffer.from([1, 0, 255, 255]));
+  const impulse = Buffer.from(quiet);
+  impulse.writeInt16LE(4096);
+  const signal = Buffer.alloc(960, Buffer.from([0, 2, 0, 254]));
+  for (let call = 1; call <= 2; ++call) {
+    await f.controller.start(config);
+    f.send({ ...ready, continuousAudio: true, isolated: true });
+    await tick();
+    f.capture({ ...chunk, owner: { kind: 'session', id: 'other' }, pcmBase64: signal.toString('base64') });
+    f.capture({ ...chunk, pcmBase64: quiet.toString('base64') });
+    f.capture({ ...chunk, sequence: 1, pcmBase64: impulse.toString('base64') });
+    assert.equal(f.diagnostics.at(-1)?.stage, 'input_audio');
+    for (const sequence of [2, 3]) f.capture({ ...chunk, sequence, pcmBase64: signal.toString('base64') });
+    assert.equal(f.inputs.length, 4 * call);
+    assert.deepEqual(f.diagnostics.filter(d => d.stage.startsWith('input_')).map(d => d.stage),
+      Array(call).fill(['input_audio', 'input_signal']).flat());
+    await f.controller.stop();
+  }
+  assert.doesNotMatch(JSON.stringify(f.diagnostics), /sessionId|account|operationId|pcmBase64|identity|sequence|rms/i);
 });
 
 test('an interruptible greeting waits for the microphone handle even on a turn-oriented provider', async () => {

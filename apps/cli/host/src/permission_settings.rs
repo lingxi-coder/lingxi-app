@@ -86,6 +86,11 @@ pub(crate) fn resolve_permission_mode_at(
     argv: &Argv,
     cwd: &std::path::Path,
 ) -> (permission::PermissionMode, Option<String>) {
+    if let Some(crate::background_launch::BackgroundAgentPolicy::ReadOnly) =
+        argv.background_agent_policy
+    {
+        return (permission::PermissionMode::Plan, None);
+    }
     let mut settings = read_cli_mode_settings_at(argv, cwd);
     if let Some(mode) = permission_mode_preference::load(argv) {
         settings.default_mode = Some(mode);

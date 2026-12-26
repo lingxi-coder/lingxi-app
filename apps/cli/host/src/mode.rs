@@ -2101,13 +2101,8 @@ pub(crate) fn ensure_live_messaging(
 /// boot/config defaults. `None` (the whole `Option`) on a cold `--resume` — the
 /// runtime opens on config/CLI defaults, matching claude-code.
 ///
-/// PARITY NOTE: claude-code's `/rewind`/`/resume` are in-place React `setState`
-/// transitions — the process/runtime is never rebuilt, so `mainLoopModel`,
-/// fast-mode and plan-mode (all separate state) naturally persist, and
-/// claude-code has NO per-session persistence for any of them. Our synchronous
-/// ratatui loop must tear down + rebuild (the JSONL-writer-retarget seam), so we
-/// carry this state IN MEMORY to reproduce the same observable behavior WITHOUT
-/// writing config keys the upstream never had.
+/// Rebuilding after a rewind retains the current session's live controls.
+/// Switching sessions restores planning from the target transcript.
 pub(crate) type RemountDraftStore = Arc<
     std::sync::Mutex<std::collections::HashMap<uuid::Uuid, Vec<tui::chat_widget::SwitchDraft>>>,
 >;
@@ -2157,7 +2152,8 @@ pub(crate) struct RemountState {
     pub user_model_setting: Option<lingxi_core::host::ModelSourceBinding>,
     /// `/fast` toggle. Applied via `set_fast_mode`.
     pub fast_mode: bool,
-    /// `/plan` mode. Applied via `set_plan_mode`.
+    /// The planning flag and its owner are captured under the same lock.
+    pub plan_owner: uuid::Uuid,
     pub plan_mode: bool,
     /// The live permission mode as a wire string (Shift+Tab indicator +
     /// enforcing gate), or `None` when no enforcing gate is wired. Carried so
@@ -2169,6 +2165,12 @@ pub(crate) struct RemountState {
     /// `/branch` success confirmation — claude-code renders it in the NEW
     /// branch). `None` for /resume switches and rewinds.
     pub notice: Option<String>,
+}
+
+impl RemountState {
+    pub(crate) fn plan_mode_for(&self, session_id: uuid::Uuid) -> Option<bool> {
+        (self.plan_owner == session_id).then_some(self.plan_mode)
+    }
 }
 
 pub(crate) enum RunOutcome {
@@ -4551,13 +4553,14 @@ pub(crate) async fn run_ratatui_with_initial_state(
             }
             None => resume_transcript_path,
         };
-        let user_model_setting = {
+        let (plan_owner, plan_mode, user_model_setting) = {
             let session = concrete_orchestrator.session();
             let session = session.lock().await;
-            (session.user_model_setting_source
+            let model = (session.user_model_setting_source
                 == lingxi_core::session::SessionModelSettingSource::UserSelection)
                 .then(|| session.user_model_setting.clone())
-                .flatten()
+                .flatten();
+            (session.session_id.as_uuid(), session.plan_mode, model)
         };
         Some(RemountState {
             draft_store,
@@ -4572,7 +4575,8 @@ pub(crate) async fn run_ratatui_with_initial_state(
             model: Some((status.model, status.model_profile)),
             user_model_setting,
             fast_mode: summary_orch.fast_mode().await,
-            plan_mode: summary_orch.plan_mode().await,
+            plan_owner,
+            plan_mode,
             permission_mode: carried_mode_gate.as_ref().and_then(|g| g.permission_mode()),
             notice: None,
         })

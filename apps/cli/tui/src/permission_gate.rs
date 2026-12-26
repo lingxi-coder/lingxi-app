@@ -185,9 +185,10 @@ impl TuiPermissionGate {
         // behavior for every main-thread / worker-only call.
         background_owned: bool,
     ) -> PermissionOutcome {
-        // Each plan approval is a one-time decision.
-        let suppress_always_allow_rule = suppress_always_allow_rule || name == "ExitPlanMode";
-        let auto_mode_prompt = auto_mode_prompt.filter(|_| name != "ExitPlanMode");
+        // A policy or hook can require approval for entry as well as exit.
+        let plan_transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
+        let suppress_always_allow_rule = suppress_always_allow_rule || plan_transition;
+        let auto_mode_prompt = auto_mode_prompt.filter(|_| !plan_transition);
         let permission_persistence = self
             .persistence_enabled
             .load(std::sync::atomic::Ordering::Acquire)
@@ -269,6 +270,16 @@ impl TuiPermissionGate {
                 reason: "permission request was not resolved".into(),
             };
         };
+        if plan_transition
+            && matches!(
+                response,
+                PermissionResponse::AllowAlways | PermissionResponse::AllowAuto
+            )
+        {
+            return PermissionOutcome::Deny {
+                reason: "plan approval requires an explicit one-time decision".into(),
+            };
+        }
 
         // Step 4: persist if AllowAlways. The rule is NARROWED to the specific
         // command / path / domain the call used (claude-code `ruleSuggestions`),
@@ -795,6 +806,57 @@ mod tests {
             PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty()
         ));
         assert!(rules.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tui_gate_rejects_removed_plan_approval_choices() {
+        for name in ["EnterPlanMode", "ExitPlanMode"] {
+            for response in [
+                PermissionResponse::AllowAlways,
+                PermissionResponse::AllowAuto,
+                PermissionResponse::AllowOnce,
+            ] {
+                let (event_tx, mut event_rx) = mpsc::channel::<PermissionExchange>(1);
+                let rules = Arc::new(Mutex::new(Vec::new()));
+                let gate = TuiPermissionGate::new(event_tx, rules.clone());
+                let ctx = PermissionCheckContext {
+                    auto_mode_prompt: Some(permission::gate::AutoModePrompt::WorkflowBash),
+                    permission_suggestions: Some(source_json(json!([{
+                        "type":"addRules","rules":[{"toolName":name}],
+                        "behavior":"allow","destination":"session"
+                    }]))),
+                    ..Default::default()
+                };
+                let task = tokio::spawn(async move {
+                    if name == "ExitPlanMode" {
+                        gate.check_exit_plan_mode("Review this plan", &ctx).await
+                    } else {
+                        gate.check_with_context(name, &source_json(json!({})), &ctx)
+                            .await
+                    }
+                });
+                let exchange = event_rx.recv().await.unwrap();
+                if name == "EnterPlanMode" {
+                    assert!(matches!(exchange.request,
+                        PermissionRequest::ToolUseConfirm { tool_name, suppress_always_allow_rule: true, .. }
+                            if tool_name == name
+                    ));
+                }
+                assert!(exchange.suppress_always_allow_rule);
+                assert_eq!(exchange.auto_mode_prompt, None);
+                assert_eq!(exchange.permission_persistence, None);
+                exchange.resp_tx.send(response).unwrap();
+                let outcome = task.await.unwrap();
+                if response == PermissionResponse::AllowOnce {
+                    assert!(
+                        matches!(outcome, PermissionOutcome::Allow { permission_updates, .. } if permission_updates.is_empty())
+                    );
+                } else {
+                    assert!(matches!(outcome, PermissionOutcome::Deny { .. }));
+                }
+                assert!(rules.lock().await.is_empty());
+            }
+        }
     }
 
     #[tokio::test]

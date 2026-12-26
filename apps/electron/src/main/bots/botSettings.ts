@@ -271,11 +271,14 @@ export function applyManagedSettings(
   if (next.autoMemoryDirectory !== undefined) settings['autoMemoryDirectory'] = next.autoMemoryDirectory;
   else if (previous?.autoMemoryDirectory !== undefined && settings['autoMemoryDirectory'] === previous.autoMemoryDirectory) delete settings['autoMemoryDirectory'];
   const permissions = objectField(settings, 'permissions', 'permissions');
-  if (permissions['defaultMode'] !== undefined && !isPermissionModeId(permissions['defaultMode'])) {
+  // Only the raw settings file accepts the runtime's alias for "default".
+  // Keep the original spelling when checking which entries belong to the Bot.
+  const existingMode = permissions['defaultMode'];
+  if (existingMode !== undefined && existingMode !== 'manual' && !isPermissionModeId(existingMode)) {
     throw new Error('settings.json: invalid permissions.defaultMode. Choose a valid permission mode before starting the Bot.');
   }
   if (next.defaultMode !== undefined) permissions['defaultMode'] = next.defaultMode;
-  else if (previous?.defaultMode !== undefined && permissions['defaultMode'] === previous.defaultMode) delete permissions['defaultMode'];
+  else if (previous?.defaultMode !== undefined && existingMode === previous.defaultMode) delete permissions['defaultMode'];
   mergeList(permissions, 'additionalDirectories', 'permissions.additionalDirectories', previous?.additionalDirectories, next.additionalDirectories);
   mergeList(permissions, 'allow', 'permissions.allow', previous?.allow, next.allow);
   mergeList(permissions, 'deny', 'permissions.deny', previous?.deny, next.deny);

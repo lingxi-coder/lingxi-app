@@ -329,6 +329,62 @@ export const providerAccountsCatalog: Record<string, Record<string, string>> = {
     "ja": "前回使用 · %@ · 試行 %d",
     "ko": "최근 사용 · %@ · 시도 %d"
   },
+  "provider_accounts_limit_used": {
+    "en": "%@ used",
+    "zh-Hans": "已用 %@",
+    "zh-Hant": "已用 %@",
+    "ja": "%@ 使用済み",
+    "ko": "%@ 사용"
+  },
+  "provider_accounts_limit_week": {
+    "en": "Weekly",
+    "zh-Hans": "每周",
+    "zh-Hant": "每週",
+    "ja": "週間",
+    "ko": "주간"
+  },
+  "provider_accounts_limit_hours": {
+    "en": "%@ h",
+    "zh-Hans": "%@ 小时",
+    "zh-Hant": "%@ 小時",
+    "ja": "%@ 時間",
+    "ko": "%@시간"
+  },
+  "provider_accounts_limit_reset": {
+    "en": "Resets %@",
+    "zh-Hans": "%@ 重置",
+    "zh-Hant": "%@ 重設",
+    "ja": "%@ にリセット",
+    "ko": "%@ 초기화"
+  },
+  "provider_accounts_limit_unavailable": {
+    "en": "Limits unavailable",
+    "zh-Hans": "暂时无法获取额度",
+    "zh-Hant": "暫時無法取得額度",
+    "ja": "利用上限を取得できません",
+    "ko": "한도를 확인할 수 없음"
+  },
+  "provider_accounts_limit_auth": {
+    "en": "Authentication expired or invalid · Reconnect",
+    "zh-Hans": "授权已过期或无效 · 请重新连接",
+    "zh-Hant": "授權已過期或無效 · 請重新連線",
+    "ja": "認証が期限切れか無効です · 再接続してください",
+    "ko": "인증 만료 또는 무효 · 다시 연결하세요"
+  },
+  "provider_accounts_limit_inactive": {
+    "en": "Inactive",
+    "zh-Hans": "未激活",
+    "zh-Hant": "未啟用",
+    "ja": "非アクティブ",
+    "ko": "비활성"
+  },
+  "provider_accounts_limit_invalid": {
+    "en": "Invalid or expired API key",
+    "zh-Hans": "API Key 无效或已过期",
+    "zh-Hant": "API Key 無效或已過期",
+    "ja": "API キーが無効または期限切れです",
+    "ko": "유효하지 않거나 만료된 API 키"
+  },
   "provider_accounts_retry_after": {
     "en": "Retry after %@",
     "zh-Hans": "%@ 后重试",

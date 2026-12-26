@@ -3297,6 +3297,12 @@ final class EngineConversationSource: ConversationSource {
         }
     }
 
+    func readAccountLimits(scope: String, account: ProviderAccount) async throws -> String {
+        let engine = try await ensureHandle()
+        return try await providerAccountLimits(engine: engine, storeScope: scope,
+            accountId: account.accountId, identityGeneration: account.identityGeneration)
+    }
+
     func providerAccountsSnapshot() async throws -> String {
         try await (try await ensureHandle()).providerAccountsSnapshot()
     }

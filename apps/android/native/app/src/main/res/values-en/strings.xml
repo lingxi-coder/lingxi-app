@@ -2830,6 +2830,15 @@
     <string name="provider_account_remote_oauth_hint">Add or reconnect OAuth accounts on the host that runs requests.</string>
     <string name="provider_accounts_read_failed">Unable to read account status. Refresh or reconnect to the Host.</string>
     <string name="provider_account_last_selected">Used for the most recent call</string>
+    <string name="provider_account_usage_hours_fmt">%1$s h</string>
+    <string name="provider_account_usage_week">Weekly</string>
+    <string name="provider_account_usage_used_fmt">%1$s used</string>
+    <string name="provider_account_usage_reset_fmt">Resets %1$s</string>
+    <string name="provider_account_usage_unavailable">Limits unavailable</string>
+    <string name="provider_account_auth_invalid">Authentication expired or invalid</string>
+    <string name="provider_account_key_invalid">Invalid or expired API key</string>
+    <string name="provider_account_inactive">Inactive</string>
+    <string name="provider_account_move_first">Move to top</string>
     <string name="provider_account_ready">Ready</string>
     <string name="provider_accounts_host_hint">Manage accounts, authentication and priority on the host running your requests.</string>
     <string name="slash_result_temporary">Temporary result · Not saved to messages</string>

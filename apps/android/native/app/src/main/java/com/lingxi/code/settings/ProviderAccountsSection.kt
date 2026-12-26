@@ -1,5 +1,27 @@
 package com.lingxi.code.settings
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
+import com.lingxi.code.components.LXIcon
+import com.lingxi.code.components.LXIconName
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -69,7 +91,15 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val logicalProviderId = if (bindingId == "openai-chatgpt") "openai" else bindingId
-    val accounts = state.accounts.filter { it.providerId == logicalProviderId }
+    val rendered = state
+    val stored = state.accounts.filter { it.providerId == logicalProviderId }
+    val orderKey = stored.map { it.accountId to it.identityGeneration }
+    var pendingOrder by remember(bindingId, state.bindingGeneration, orderKey) { mutableStateOf<List<String>?>(null) }
+    val accounts = pendingOrder?.let { ids -> stored.sortedBy { ids.indexOf(it.accountId) } } ?: stored
+    val heights = remember(bindingId, orderKey) { mutableStateMapOf<String, Int>() }
+    var dragging by remember(bindingId, orderKey) { mutableStateOf<Int?>(null) }
+    var dragOffset by remember(bindingId, orderKey) { mutableFloatStateOf(0f) }
+    var destination by remember(bindingId, orderKey) { mutableStateOf(0) }
     var busy by remember(bindingId) { mutableStateOf(false) }
     var message by remember(bindingId, state.bindingGeneration) { mutableStateOf<String?>(null) }
     var edit by remember(bindingId) { mutableStateOf<ProviderAccountRow?>(null) }
@@ -102,10 +132,20 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
         dismissedError = true
         scope.launch {
             try {
-                message = repository.command(action, fields, credential)
+                message = repository.command(action, fields, credential, rendered)
                 if (message == null) { onChanged(); after?.invoke() }
-            } finally { busy = false }
+            } finally {
+                if (action == "reorder") pendingOrder = null
+                busy = false
+            }
         }
+    }
+    fun move(from: Int, to: Int) {
+        if (busy || from == to || to !in accounts.indices) return
+        val ids = accounts.map { it.accountId }.toMutableList()
+        ids.add(to, ids.removeAt(from))
+        pendingOrder = ids
+        execute("reorder", JSONObject().put("providerId", logicalProviderId).put("accountIds", JSONArray(ids)))
     }
     val guidance = listOfNotNull(
         if (accounts.size > 1) stringResource(R.string.provider_accounts_order_hint) else null,
@@ -121,99 +161,152 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
             Text(stringResource(R.string.session_details_button))
         }
         accounts.forEachIndexed { index, account ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                SettingsRow(
-                    label = "${index + 1}. ${account.displayName}",
-                    sub = stringResource(when {
-                        account.authKind == "api_key" -> R.string.provider_account_auth_api_key
-                        account.executionBindingId == "openai-chatgpt" -> R.string.provider_account_auth_chatgpt
-                        else -> R.string.provider_account_auth_oauth
-                    }),
-                    chevron = false,
-                    leading = { ProviderBrandMark(logicalProviderId, 32.dp) { Text(providerName.take(1), color = palette.text2) } },
-                    trailing = { com.lingxi.code.components.LXToggle(checked = account.enabled, enabled = !busy,
-                        onCheckedChange = { execute("set_enabled", JSONObject().put("accountId", account.accountId).put("enabled", it)) }) },
-                )
-                if (account.providerId == "openai" && account.executionBindingId == "openai" && account.authKind == "api_key") {
-                    SettingsRow(
-                        label = stringResource(R.string.provider_account_additional_openai_models),
-                        sub = stringResource(R.string.provider_account_additional_openai_models_desc),
-                        chevron = false,
-                        trailing = {
-                            com.lingxi.code.components.LXToggle(
-                                checked = account.additionalOpenaiModels,
-                                enabled = !busy,
-                                onCheckedChange = { enabled ->
-                                    execute("set_additional_openai_models",
-                                        JSONObject().put("accountId", account.accountId).put("enabled", enabled))
-                                },
-                            )
-                        },
-                    )
+            key(state.bindingGeneration, account.accountId, account.identityGeneration) {
+                var menu by remember { mutableStateOf(false) }
+                val active = dragging == index
+                val from = dragging
+                val shift = when {
+                    from == null -> 0f
+                    active -> 0f
+                    index in (from + 1)..destination -> -(heights[accounts[from].accountId] ?: 0).toFloat()
+                    index in destination until from -> (heights[accounts[from].accountId] ?: 0).toFloat()
+                    else -> 0f
                 }
-                if (state.lastSelectedAccountId == account.accountId) Text(
-                    stringResource(R.string.provider_account_last_selected) + state.lastSelectedModel?.let { " · $it" }.orEmpty(),
-                    color = palette.accent, modifier = Modifier.padding(horizontal = 12.dp),
-                )
-                val statusLabel = when (account.status) {
-                    "ready" -> stringResource(R.string.provider_account_ready)
-                    "needs_auth" -> stringResource(R.string.provider_account_needs_auth)
-                    "cooling_down" -> stringResource(R.string.provider_account_cooldown)
-                    "quota_exhausted" -> stringResource(R.string.provider_account_quota)
-                    "disabled" -> stringResource(R.string.provider_account_disabled)
-                    "storage_unavailable" -> stringResource(R.string.provider_account_storage_unavailable)
-                    else -> stringResource(R.string.provider_account_status_unknown)
-                }
-                Text(statusLabel + (account.cooldownUntilMs?.let { " · ${DateFormat.getDateTimeInstance().format(Date(it))}" } ?: ""),
-                    color = palette.text3, modifier = Modifier.padding(horizontal = 12.dp))
-                val healthDetails = state.scopedHealth.filter { it.accountId == account.accountId && it.identityGeneration == account.identityGeneration }.map { health ->
-                    val scopeLabel = stringResource(if (health.scopeKind == "model") R.string.provider_account_scope_model else R.string.provider_account_scope_endpoint)
-                    val reasonLabel = stringResource(when (health.reason) {
-                        "rate_limited" -> R.string.provider_account_rate_limited
-                        "quota_exhausted" -> R.string.provider_account_quota
-                        "model_permission_denied" -> R.string.provider_account_model_forbidden
-                        "authentication_rejected", "credential_missing", "authentication_required" -> R.string.provider_account_needs_auth
-                        else -> R.string.provider_account_temporarily_unavailable
-                    })
-                    stringResource(R.string.provider_account_scoped_health, scopeLabel, health.scopeId, reasonLabel) +
-                        health.unavailableUntilMs?.let { " · ${DateFormat.getDateTimeInstance().format(Date(it))}" }.orEmpty()
-                }
-                if (healthDetails.isNotEmpty()) TextButton(onClick = { detailMessage = healthDetails.joinToString("\n\n") }) {
-                    Text(stringResource(R.string.session_details_button))
-                }
-                Row {
-                    TextButton(enabled = !busy, onClick = { edit = account; name = account.displayName; key = ""; adding = false; oauth = account.authKind == "oauth" }) {
-                        Text(stringResource(R.string.provider_account_edit))
-                    }
-                    TextButton(enabled = !busy && index > 0, onClick = {
-                        val ids = accounts.map { it.accountId }.toMutableList()
-                        java.util.Collections.swap(ids, index, index - 1)
-                        execute("reorder", JSONObject().put("providerId", logicalProviderId).put("accountIds", JSONArray(ids)))
-                    }) { Text(stringResource(R.string.provider_account_up)) }
-                    TextButton(enabled = !busy && index < accounts.lastIndex, onClick = {
-                        val ids = accounts.map { it.accountId }.toMutableList()
-                        java.util.Collections.swap(ids, index, index + 1)
-                        execute("reorder", JSONObject().put("providerId", logicalProviderId).put("accountIds", JSONArray(ids)))
-                    }) { Text(stringResource(R.string.provider_account_down)) }
-                }
-                Row {
-                    TextButton(enabled = !busy, onClick = { execute("test", JSONObject().put("accountId", account.accountId)) { message = context.getString(R.string.provider_account_test_success) } }) {
-                        Text(stringResource(R.string.settings_provider_test_connection))
-                    }
-                    if (account.authKind == "oauth" && state.oauthSupported) TextButton(enabled = !busy, onClick = {
-                        busy = true
-                        message = null
-                        loginJob = scope.launch {
-                            try {
-                                message = repository.login(account) { deviceAuthorization = it }
-                                if (message == null) onChanged()
-                            } finally { busy = false; loginJob = null; deviceAuthorization = null }
+                val inactive = account.reason in listOf("inactive", "account_inactive")
+                val query = state.oauthSupported && account.canQueryLimits()
+                var limits by remember(query, state.storeScope) { mutableStateOf<AccountLimits?>(null) }
+                LaunchedEffect(query, lifecycleOwner, state.storeScope) {
+                    if (query) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        while (true) {
+                            limits = limits?.live(System.currentTimeMillis())
+                            val report = repository.limits(account, rendered.storeScope)
+                            limits = report
+                            if (report?.needsAuth == true) break
+                            delay(report?.refreshDelay(System.currentTimeMillis()) ?: 60_000L)
                         }
-                    }) { Text(stringResource(R.string.provider_account_signin)) }
+                    }
+                }
+                val status = when {
+                    !account.enabled -> R.string.provider_account_disabled
+                    inactive -> R.string.provider_account_inactive
+                    limits?.needsAuth == true || (account.status == "needs_auth" && account.reason != "credential_missing") ->
+                        if (account.authKind == "oauth") R.string.provider_account_auth_invalid else R.string.provider_account_key_invalid
+                    limits?.hours?.used == 100.0 || limits?.week?.used == 100.0 -> R.string.provider_account_quota
+                    account.status == "ready" -> R.string.provider_account_ready
+                    account.status == "needs_auth" -> R.string.provider_account_needs_auth
+                    account.status == "cooling_down" -> R.string.provider_account_cooldown
+                    account.status == "quota_exhausted" -> R.string.provider_account_quota
+                    account.status == "disabled" -> R.string.provider_account_disabled
+                    account.status == "storage_unavailable" -> R.string.provider_account_storage_unavailable
+                    else -> R.string.provider_account_status_unknown
+                }
+                Column(Modifier.fillMaxWidth().onSizeChanged { heights[account.accountId] = it.height }
+                    .zIndex(if (active) 1f else 0f).graphicsLayer { translationY = if (active) dragOffset else shift }
+                    .background(if (active) palette.surfaceActive else palette.surface)) {
+                    SettingsRow(
+                        label = "${index + 1}. ${account.displayName}",
+                        sub = stringResource(when {
+                            account.authKind == "api_key" -> R.string.provider_account_auth_api_key
+                            account.executionBindingId == "openai-chatgpt" -> R.string.provider_account_auth_chatgpt
+                            else -> R.string.provider_account_auth_oauth
+                        }),
+                        value = stringResource(status) + account.cooldownUntilMs?.takeIf { it > System.currentTimeMillis() }
+                            ?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
+                        valueColor = when (status) {
+                            R.string.provider_account_ready -> palette.ok
+                            R.string.provider_account_disabled, R.string.provider_account_inactive, R.string.provider_account_status_unknown -> palette.text2
+                            else -> palette.danger
+                        },
+                        isLast = true, chevron = false,
+                        leading = {
+                            if (accounts.size == 1) ProviderBrandMark(logicalProviderId, 32.dp) { Text(providerName.take(1), color = palette.text2) }
+                            else Box {
+                                IconButton(onClick = { menu = true }, enabled = !busy,
+                                    modifier = Modifier.size(48.dp).pointerInput(orderKey, busy, state.configRevision, state.storeScope) {
+                                        if (!busy) awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            var distance = 0f
+                                            try {
+                                                while (true) {
+                                                    // Include the release sample even if a fast swipe was coalesced.
+                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                    val change = event.changes.singleOrNull { it.id == down.id } ?: break
+                                                    if (change.isConsumed || event.changes.size != 1) break
+                                                    distance += change.position.y - change.previousPosition.y
+                                                    if (dragging == null && kotlin.math.abs(distance) > viewConfiguration.touchSlop) {
+                                                        dragging = index
+                                                    }
+                                                    if (dragging == index) {
+                                                        change.consume()
+                                                        dragOffset = distance
+                                                        destination = accountDropIndex(accounts.map { heights[it.accountId] ?: 0 }, index, distance)
+                                                        if (!change.pressed) move(index, destination)
+                                                    }
+                                                    if (!change.pressed) break
+                                                }
+                                            } finally {
+                                                dragging = null
+                                            }
+                                        }
+                                    }) {
+                                    LXIcon(LXIconName.Menu, size = 20.dp, color = palette.text2, contentDescription = stringResource(R.string.provider_accounts_priority))
+                                }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    if (index > 0) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_move_first)) }, onClick = { menu = false; move(index, 0) })
+                                    if (index > 1) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_up)) }, onClick = { menu = false; move(index, index - 1) })
+                                    if (index < accounts.lastIndex) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_down)) }, onClick = { menu = false; move(index, index + 1) })
+                                }
+                            }
+                        },
+                        trailing = { com.lingxi.code.components.LXToggle(checked = account.enabled, enabled = !busy,
+                            onCheckedChange = { execute("set_enabled", JSONObject().put("accountId", account.accountId).put("enabled", it)) }) },
+                    )
+                    Column(Modifier.padding(horizontal = 16.dp)) {
+                        limits?.takeUnless { it.needsAuth }?.let { report ->
+                            report.hours?.let { LimitMeter(it) }
+                            report.week?.let { LimitMeter(it) }
+                            if (report.hours == null && report.week == null) Text(stringResource(R.string.provider_account_usage_unavailable), style = MaterialTheme.typography.bodySmall, color = palette.text2)
+                        }
+                        if (state.lastSelectedAccountId == account.accountId) Text(
+                            stringResource(R.string.provider_account_last_selected) + state.lastSelectedModel?.let { " · $it" }.orEmpty(),
+                            color = palette.text2, style = MaterialTheme.typography.bodySmall)
+                        if (account.enabled && account.status != "disabled") state.scopedHealth.filter { it.accountId == account.accountId && it.identityGeneration == account.identityGeneration &&
+                            (it.unavailableUntilMs ?: Long.MAX_VALUE) > System.currentTimeMillis() }.forEach { health ->
+                            val reason = stringResource(when (health.reason) {
+                                "rate_limited" -> R.string.provider_account_rate_limited
+                                "quota_exhausted" -> R.string.provider_account_quota
+                                "model_permission_denied" -> R.string.provider_account_model_forbidden
+                                "authentication_rejected", "credential_missing", "authentication_required" -> R.string.provider_account_needs_auth
+                                else -> R.string.provider_account_temporarily_unavailable
+                            })
+                            val model = if (health.scopeKind == "model") health.scopeId + " · " else ""
+                            Text(model + reason + health.unavailableUntilMs?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall, color = palette.text2)
+                        }
+                    }
+                    FlowRow(Modifier.padding(horizontal = 8.dp)) {
+                        TextButton(enabled = !busy, onClick = { edit = account; name = account.displayName; key = ""; adding = false; oauth = account.authKind == "oauth" }) {
+                            Text(stringResource(R.string.provider_account_edit))
+                        }
+                        TextButton(enabled = !busy, onClick = { execute("test", JSONObject().put("accountId", account.accountId)) { message = context.getString(R.string.provider_account_test_success) } }) {
+                            Text(stringResource(R.string.settings_provider_test_connection))
+                        }
+                        if (account.authKind == "oauth" && state.oauthSupported) TextButton(enabled = !busy, onClick = {
+                            busy = true
+                            message = null
+                            loginJob = scope.launch {
+                                try {
+                                    message = repository.login(account) { deviceAuthorization = it }
+                                    if (message == null) onChanged()
+                                } finally { busy = false; loginJob = null; deviceAuthorization = null }
+                            }
+                        }) { Text(stringResource(R.string.provider_account_signin)) }
+                    }
+                    HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
         }
-        Row {
+        FlowRow {
             if (bindingId != "openai-chatgpt") TextButton(enabled = !busy && state.loaded && canAddAccounts, onClick = {
                 adding = true; oauth = false; edit = null; name = ""; key = ""; showAccountOptions = false
             }) { Text(stringResource(R.string.provider_account_add_key)) }
@@ -321,6 +414,23 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                         colors = lingxiOutlinedColors(),
                     )
                     edit?.let { account ->
+                        if (account.providerId == "openai" && account.executionBindingId == "openai" && account.authKind == "api_key") {
+                            SettingsRow(
+                                label = stringResource(R.string.provider_account_additional_openai_models),
+                                sub = stringResource(R.string.provider_account_additional_openai_models_desc),
+                                chevron = false,
+                                trailing = {
+                                    com.lingxi.code.components.LXToggle(
+                                        checked = accounts.firstOrNull { it.accountId == account.accountId }?.additionalOpenaiModels ?: account.additionalOpenaiModels,
+                                        enabled = !busy,
+                                        onCheckedChange = { enabled ->
+                                            execute("set_additional_openai_models",
+                                                JSONObject().put("accountId", account.accountId).put("enabled", enabled))
+                                        },
+                                    )
+                                },
+                            )
+                        }
                         TextButton(enabled = !busy, onClick = {
                             execute("clear_credential", JSONObject().put("accountId", account.accountId)) { edit = null; key = "" }
                         }) { Text(stringResource(if (oauth) R.string.provider_account_logout else R.string.settings_provider_clear_key)) }
@@ -391,3 +501,35 @@ internal fun providerConfigurationLabel(status: String): String =
         "storage_unavailable" -> R.string.provider_account_storage_unavailable
         else -> R.string.provider_account_status_unknown
     })
+
+/** Cross a neighbour at its midpoint regardless of its quota or warning rows. */
+internal fun accountDropIndex(heights: List<Int>, start: Int, offset: Float): Int {
+    val step = if (offset < 0) -1 else 1
+    var remaining = kotlin.math.abs(offset)
+    var target = start
+    while (target + step in heights.indices) {
+        val height = heights[target + step]
+        if (height <= 0 || remaining < height / 2f) break
+        remaining -= height
+        target += step
+    }
+    return target
+}
+
+@Composable
+private fun LimitMeter(window: LimitWindow) {
+    val palette = LingXiTheme.palette
+    val number = java.text.NumberFormat.getNumberInstance()
+    val title = window.minutes?.let { stringResource(R.string.provider_account_usage_hours_fmt, number.format(it / 60.0)) }
+        ?: stringResource(R.string.provider_account_usage_week)
+    val used = stringResource(R.string.provider_account_usage_used_fmt, number.format(window.used) + "%")
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text("$title · $used", color = palette.text, style = MaterialTheme.typography.labelMedium)
+        LinearProgressIndicator(progress = { window.used.toFloat() / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            color = if (window.used == 100.0) palette.danger else palette.accent, trackColor = palette.border)
+        window.reset?.let {
+            Text(stringResource(R.string.provider_account_usage_reset_fmt, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))),
+                style = MaterialTheme.typography.bodySmall, color = palette.text2)
+        }
+    }
+}

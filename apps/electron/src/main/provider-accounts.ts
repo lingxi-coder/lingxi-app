@@ -34,7 +34,10 @@ function selectedQuotaAccount(snapshot: ProviderAccountSnapshot | undefined, key
   if (snapshot?.storeScope !== key.scope) return undefined;
   return snapshot.accounts.find(account => account.accountId === key.id && account.identityGeneration === key.generation
     && account.enabled && account.authKind === 'oauth' && account.executionBindingId === CODEX_PROVIDER_ID
-    && account.credentialRef.storeScope === key.scope);
+    && account.credentialRef.storeScope === key.scope
+    && !snapshot.health.some(row => row.accountId === key.id && row.identityGeneration === key.generation &&
+      (row.status === 'disabled' || row.status === 'storage_unavailable' || row.reason === 'account_inactive' ||
+        row.reason === 'inactive' || row.reason === 'credential_missing')));
 }
 
 export interface ProviderAccountCredential {
@@ -383,7 +386,11 @@ export class DesktopProviderAccounts {
   }
 
   async snapshot(): Promise<ProviderAccountSnapshot> {
-    let snapshot = await this.options.registry({ action: 'list', expectedRevision: 0 });
+    return this.readDirectory();
+  }
+
+  private async readDirectory(committed?: ProviderAccountSnapshot): Promise<ProviderAccountSnapshot> {
+    let snapshot = committed ?? await this.options.registry({ action: 'list', expectedRevision: 0 });
     // There are no credential references to check or reconcile in this
     // revision. The registry has already projected the empty directory.
     if (snapshot.accounts.length === 0) {
@@ -439,7 +446,12 @@ export class DesktopProviderAccounts {
           snapshot.accounts.some(row => row.accountId === submitted.accountId && row.authKind === 'oauth')) {
         onSignInProgress({ phase: 'saved', snapshot });
       }
-      if (submitted.action !== 'list') await this.options.changed(snapshot);
+      if (submitted.action === 'reorder') {
+        // A saved priority change must not wait for every connected runtime.
+        this.track(this.options.changed(snapshot).catch(() => {
+          console.warn('Could not refresh runtime account priorities after saving.');
+        }));
+      } else if (submitted.action !== 'list') await this.options.changed(snapshot);
       return snapshot;
     });
     this.queue = result;
@@ -448,11 +460,16 @@ export class DesktopProviderAccounts {
   private async execute(request: ProviderAccountCommand, credential: string | undefined, lockHeld: boolean, signal?: AbortSignal,
     onSignInProgress?: (progress: ProviderSignInProgress) => void): Promise<ProviderAccountSnapshot> {
     if (signal?.aborted) throw new Error('Account operation cancelled.');
+    if (request.action === 'reorder') {
+      // The registry checks expectedRevision atomically. Only project credential
+      // presence once, against the returned directory, after committing.
+      return this.readDirectory(await this.options.registry(request));
+    }
     const before = await this.snapshot();
     if (request.action === 'list') return before;
     if (before.configRevision !== request.expectedRevision) throw new Error('Account settings changed. Refresh and retry.');
     const account = before.accounts.find(a => a.accountId === request.accountId);
-    if (request.action !== 'add' && request.action !== 'reorder' && request.action !== 'set_policy' && !account) throw new Error('Provider account no longer exists.');
+    if (request.action !== 'add' && request.action !== 'set_policy' && !account) throw new Error('Provider account no longer exists.');
     if (request.action === 'test') {
       if (account!.authKind === 'oauth') await this.options.tokens.current(account!.credentialRef.secretRef, lockHeld);
       const secret = await this.options.broker.resolve(account!.credentialRef.secretRef);
@@ -700,6 +717,7 @@ export class DesktopProviderAccounts {
     return this.usage.usageAccounts();
   }
 
+  accountLimits(key: UsageAccountKey) { return this.usage.accountLimits(key); }
   accountWeek(key: UsageAccountKey) { return this.usage.accountWeek(key); }
 
   queryUsage(query: ReportQuery): Promise<ProviderHistory> { return this.usage.queryUsage(query); }

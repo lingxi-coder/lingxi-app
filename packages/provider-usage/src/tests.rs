@@ -66,6 +66,14 @@ async fn current_account_windows_use_provider_durations_and_reset_instants() {
             json!({"usedPercent":68.0,"resetsAt":NOW*1000})
         );
         assert_eq!(value["month"], expected);
+        if duration == 5 * 3600 {
+            assert_eq!(
+                value["shortWindow"],
+                json!({"durationMins":300,"usedPercent":0.0,"resetsAt":null})
+            );
+        } else {
+            assert!(value.get("shortWindow").is_none());
+        }
     }
 }
 

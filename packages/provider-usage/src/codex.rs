@@ -134,13 +134,17 @@ pub(super) async fn limits(grant: Grant, http: Arc<dyn Transport>) -> Result<Val
     let mut result = json!({"week":null, "month":null});
     for window in value {
         let key = match window.duration_mins {
+            Some(m) if (1..1440).contains(&m) => "shortWindow",
             Some(10_080) => "week",
             Some(m) if m % 1440 == 0 && (28..=31).contains(&(m / 1440)) => "month",
             _ => continue,
         };
-        if let Some(percent) = window.used_percent {
+        if let Some(percent) = window.used_percent.filter(|p| (0.0..=100.0).contains(p)) {
             result[key] =
                 json!({"usedPercent": percent, "resetsAt":reset_millis(window.resets_at_unix)});
+            if key == "shortWindow" {
+                result[key]["durationMins"] = json!(window.duration_mins);
+            }
         }
     }
     if let Some(credits) = monthly_credits {

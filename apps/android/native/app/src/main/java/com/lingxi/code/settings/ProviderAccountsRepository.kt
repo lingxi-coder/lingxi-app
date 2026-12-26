@@ -149,6 +149,23 @@ class ProviderAccountsRepository {
         mutable.value = ProviderAccountsState(bindingGeneration = mutable.value.bindingGeneration + 1, oauthSupported = source?.supportsProviderAccountOAuth == true)
     }
 
+    internal suspend fun limits(account: ProviderAccountRow, scope: String): AccountLimits? {
+        val current = binding ?: return null
+        fun selected(): Boolean {
+            val state = mutable.value
+            return current === binding && state.storeScope == scope && state.accounts.any {
+                it.accountId == account.accountId && it.identityGeneration == account.identityGeneration && it.canQueryLimits()
+            }
+        }
+        if (!current.source.supportsProviderAccountOAuth || !selected()) return null
+        val result = try {
+            current.source.readAccountLimits(scope, account.accountId, account.identityGeneration)?.let { decodeAccountLimits(it) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) { AccountLimits() }
+        return result.takeIf { selected() }
+    }
+
     suspend fun refresh() {
         val current = binding ?: return fail("Engine unavailable")
         val ticket = readTicket.incrementAndGet()
@@ -164,17 +181,25 @@ class ProviderAccountsRepository {
         }
     }
 
-    suspend fun command(action: String, fields: JSONObject = JSONObject(), credential: String? = null): String? =
+    suspend fun command(action: String, fields: JSONObject = JSONObject(), credential: String? = null,
+                        expected: ProviderAccountsState = mutable.value): String? =
         mutations.withLock {
             val current = binding ?: return@withLock "Engine unavailable"
+            val live = mutable.value
+            if (live.bindingGeneration != expected.bindingGeneration || live.storeScope != expected.storeScope ||
+                live.configRevision != expected.configRevision) return@withLock "Account settings changed. Refresh and retry."
             try {
                 val request = fields.put("action", action)
-                    .put("expectedRevision", mutable.value.configRevision)
+                    .put("expectedRevision", expected.configRevision)
                     .put("operationId", nextOperation.getAndIncrement())
-                withTimeout(20_000) { current.source.providerAccountCommand(request.toString(), credential) }
+                val response = withTimeout(20_000) { current.source.providerAccountCommand(request.toString(), credential) }
                 check(binding === current) { "engine changed" }
                 val ticket = readTicket.incrementAndGet()
-                val snapshot = withTimeout(10_000) { decodeProviderAccounts(current.source.providerAccountsSnapshot()) }
+                // A reorder returns a committed directory. Older hosts may only acknowledge the write.
+                val committed = if (action == "reorder") runCatching { decodeProviderAccounts(response) }.getOrNull()
+                    ?.takeIf { it.storeScope == mutable.value.storeScope && it.configRevision > request.getLong("expectedRevision") &&
+                        it.accounts.isNotEmpty() && it.accounts.none { row -> row.status == "unknown" } } else null
+                val snapshot = committed ?: withTimeout(10_000) { decodeProviderAccounts(current.source.providerAccountsSnapshot()) }
                 check(binding === current) { "engine changed" }
                 if (ticket == readTicket.get() && snapshot.configRevision >= mutable.value.configRevision) mutable.value = retainUiState(snapshot)
                 null
@@ -311,6 +336,34 @@ class ProviderAccountsRepository {
 
     private fun fail(message: String) { mutable.value = mutable.value.copy(error = message) }
     private companion object { val nextOperation = AtomicLong(1) }
+}
+
+internal fun ProviderAccountRow.canQueryLimits(): Boolean =
+    enabled && authKind == "oauth" && executionBindingId == "openai-chatgpt" &&
+        status !in setOf("disabled", "storage_unavailable") &&
+        reason !in setOf("credential_missing", "credential_update_pending", "credential_commit_pending", "inactive", "account_inactive")
+
+internal data class LimitWindow(val used: Double, val reset: Long?, val minutes: Int?)
+internal data class AccountLimits(val hours: LimitWindow? = null, val week: LimitWindow? = null, val needsAuth: Boolean = false) {
+    fun live(now: Long) = copy(
+        hours = hours?.takeIf { it.reset == null || it.reset > now },
+        week = week?.takeIf { it.reset == null || it.reset > now },
+    )
+    fun refreshDelay(now: Long) = listOfNotNull(hours?.reset, week?.reset).minOrNull()
+        ?.let { (it - now).coerceIn(1_000L, 60_000L) } ?: 60_000L
+}
+
+internal fun decodeAccountLimits(json: String, now: Long = System.currentTimeMillis()): AccountLimits {
+    val root = JSONObject(json)
+    if (root.optString("status") == "needs_auth") return AccountLimits(needsAuth = true)
+    fun window(key: String): LimitWindow? {
+        val row = root.optJSONObject(key) ?: return null
+        val used = row.optDouble("usedPercent").takeIf { it in 0.0..100.0 } ?: return null
+        val reset = if (row.isNull("resetsAt")) null else row.optLong("resetsAt").takeIf { it > now } ?: return null
+        val minutes = if (key == "shortWindow") row.optInt("durationMins").takeIf { it in 1..1439 } ?: return null else null
+        return LimitWindow(used, reset, minutes)
+    }
+    return AccountLimits(window("shortWindow"), window("week"))
 }
 
 internal fun decodeProviderAccounts(json: String): ProviderAccountsState {

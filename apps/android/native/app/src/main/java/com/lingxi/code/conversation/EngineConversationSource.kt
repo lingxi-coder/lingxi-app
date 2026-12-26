@@ -445,6 +445,9 @@ class EngineConversationSource internal constructor(
         } else handle.submit(command)
     }
 
+    override suspend fun readAccountLimits(scope: String, id: String, generation: Long): String =
+        com.lingxi.code.bindings.android.providerAccountLimits(handle, scope, id, generation.toULong())
+
     override suspend fun providerAccountsSnapshot(): String = handle.providerAccountsSnapshot()
 
     override suspend fun providerAccountCommand(requestJson: String, credential: String?): String =

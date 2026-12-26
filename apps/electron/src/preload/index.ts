@@ -790,6 +790,7 @@ const api: LingxiApi = {
   providerAccounts: {
     onSignInProgress: callback => subscribe(CH_PROVIDER_SIGN_IN_PROGRESS, callback),
     displayIdentities: (providerId, scope, revision) => ipcRenderer.invoke(CH_PROVIDER_IDENTITIES, providerId, scope, revision),
+    accountLimits: key => ipcRenderer.invoke('lingxi:usage:account-limits', key),
     accountWeek: key => ipcRenderer.invoke('lingxi:usage:account-week', key),
     onDailyUsageChanged: callback => subscribe('lingxi:usage:changed', callback),
     dailyUsage: key => ipcRenderer.invoke('lingxi:usage:daily', key),

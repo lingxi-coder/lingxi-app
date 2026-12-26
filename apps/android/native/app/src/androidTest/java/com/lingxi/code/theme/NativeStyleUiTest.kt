@@ -7,6 +7,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
@@ -16,6 +17,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lingxi.code.R
 import com.lingxi.code.components.LXToggle
+import com.lingxi.code.components.UiTags
 import com.lingxi.code.settings.*
 import com.lingxi.code.tabs.SettingsJump
 import com.lingxi.code.conversation.*
@@ -66,6 +68,40 @@ class NativeStyleUiTest {
             rule.runOnIdle { dark.value = night; route.value = target }
             capture("settings-${if (night) "dark" else "light"}-$index")
             rule.onRoot().assertIsDisplayed()
+        }
+    }
+
+    @Test fun voiceSettingsRateInBothAppearances() {
+        val dark = mutableStateOf(false)
+        val appearance = AppearanceStore(context)
+        rule.setContent {
+            LingXiTheme(darkTheme = dark.value) {
+                key(dark.value) {
+                    SettingsHost(appearanceStore = appearance, isDark = dark.value, accentId = Accents.DEFAULT_ID)
+                }
+            }
+        }
+        val slider = rule.onNodeWithTag("voice.rate")
+        fun rate() = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        for (night in listOf(false, true)) {
+            rule.runOnIdle { dark.value = night }
+            val theme = if (night) "dark" else "light"
+            rule.onNodeWithTag(UiTags.settingsGroup("voice")).performScrollTo().performClick()
+            rule.onNodeWithText(context.getString(R.string.audio_settings_input), ignoreCase = true).assertIsDisplayed()
+            rule.onNodeWithText("auto").assertDoesNotExist()
+            capture("voice-input-$theme")
+            slider.performScrollTo().assertIsDisplayed()
+            val original = rate()
+            val increase = rule.onNodeWithTag("voice.rate.increase")
+            val decrease = rule.onNodeWithTag("voice.rate.decrease")
+            val (adjust, restore) = if (original < 2f) increase to decrease else decrease to increase
+            adjust.performClick()
+            rule.waitUntil(timeoutMillis = 5_000) { rate() != original }
+            val changed = rate()
+            capture("voice-output-$theme")
+            restore.performClick()
+            rule.waitUntil(timeoutMillis = 5_000) { rate() == original }
+            assertEquals(0.1f, kotlin.math.abs(changed - original), 0.001f)
         }
     }
 

@@ -139,7 +139,6 @@ struct VoicePage: View {
 
     private func routeDetail(_ route: AudioRouteResolution, profiles: [ProviderLaunchProfile]) -> String {
         guard route.status == .ready, let effective = route.effective, route.requested.source == .automatic else {
-            if route.reason == "providerBindingInvalid" { return String(localized: "audio_configuration_required") }
             return capability.availabilityLabel(route.reason)
         }
         switch effective.source {

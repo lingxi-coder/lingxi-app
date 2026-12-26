@@ -315,13 +315,16 @@ final class VoiceCapabilityModel {
         switch reason {
         case "ready": String(localized: "audio_ready")
         case "sessionProfileRequired": String(localized: "audio_session_required")
-        case "providerProfileRequired", "providerConfigurationRequired", "needs_configuration": String(localized: "audio_configuration_required")
+        case "providerProfileRequired", "providerConfigurationRequired", "providerBindingInvalid", "needs_configuration": String(localized: "audio_configuration_required")
         case "providerOperationUnsupported", "unsupportedSource", "unsupported": String(localized: "audio_operation_unsupported")
         case "providerModelUnsupported": String(localized: "audio_model_unsupported")
         case "providerVoiceScopeMismatch": String(localized: "audio_voice_scope_mismatch")
-        case "providerUnreachable", "unavailable": String(localized: "voice_temporarily_unavailable")
+        case "offlineModelNotInstalled": String(localized: "audio_model_not_installed")
+        case "noCompatibleOfflineModel", "offlineModelUnsupportedLanguage": String(localized: "settings_voice_issue_offline_language_unsupported")
+        case "systemVoiceUnknown": String(localized: "voice_issue_voice_not_available")
+        case "systemDenied": String(localized: "voice_permission_denied_label")
         case "systemPermissionRequired", "permissionRequired", "needsPermission": String(localized: "voice_waiting_permission")
-        default: reason
+        default: String(localized: "voice_temporarily_unavailable")
         }
     }
 

@@ -12,6 +12,43 @@ final class NativeStyleUITests: XCTestCase {
     func testEverySettingsPageInLightAppearance() { auditSettings(theme: "light") }
     func testEverySettingsPageInDarkAppearance() { auditSettings(theme: "dark") }
 
+    func testVoiceSettingsRateInBothAppearances() throws {
+        for theme in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+            app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+            app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
+            app.launchArguments = ["-AppleLanguages", "(en)", "-theme", theme]
+            app.launch()
+            defer { app.terminate() }
+            app.openSettingsTab(timeout: 15)
+            let voice = app.buttons["settings.group.voice"].firstMatch
+            XCTAssertTrue(voice.waitForExistence(timeout: 8))
+            voice.tap()
+            let sources = app.buttons.matching(NSPredicate(format: "label == %@", "Source"))
+            XCTAssertTrue(sources.firstMatch.waitForExistence(timeout: 8))
+            capture(app, "Voice-input-\(theme)")
+
+            let increase = app.buttons["voice.rate.increase"]
+            let decrease = app.buttons["voice.rate.decrease"]
+            for _ in 0..<3 {
+                if increase.exists && increase.isHittable { break }
+                app.swipeUp(velocity: .slow)
+            }
+            XCTAssertTrue(increase.isHittable && decrease.isHittable)
+            let slider = app.sliders.firstMatch
+            let original = try XCTUnwrap(slider.value as? String)
+            let (adjust, restore) = increase.isEnabled ? (increase, decrease) : (decrease, increase)
+            adjust.tap()
+            let changed = slider.value as? String
+            capture(app, "Voice-output-\(theme)")
+            restore.tap()
+            XCTAssertNotNil(changed)
+            XCTAssertNotEqual(changed, original)
+            XCTAssertEqual(slider.value as? String, original)
+        }
+    }
+
     func testPrimaryScreensInBothAppearances() {
         for theme in ["light", "dark"] {
             let app = XCUIApplication()

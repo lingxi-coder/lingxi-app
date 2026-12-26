@@ -116,7 +116,24 @@ async function main() {
 
     if (process.argv.includes('--team-report')) {
       const reportFrame = () => contents.mainFrame.framesInSubtree.find(frame => frame.url.includes('/team-visualization.html'));
-      const confirmSelector = '.tw-visualization dialog:modal';
+      const confirmSelector = '.tw-visualization .tw-cloud-review';
+      const saveReview = async alias => {
+        const button = `${confirmSelector} .tw-primary`;
+        await wait(`document.querySelector('${confirmSelector}')?.textContent.includes(${JSON.stringify(alias)})`);
+        // Save checks isTrusted. A script click must never commit a pending edit.
+        const before = await run('window.reviewFixture.writes.length');
+        await click(button);
+        assert.equal(await run('window.reviewFixture.writes.length'), before);
+        const point = await run(`(() => {
+          const save = document.querySelector('${button}');
+          save.scrollIntoView({ block: 'center', behavior: 'instant' });
+          const rect = save.getBoundingClientRect();
+          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+        })()`);
+        for (const type of ['mousePressed', 'mouseReleased']) {
+          await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+        }
+      };
       const resultText = text => `document.querySelector('#review-result')?.textContent === ${JSON.stringify(text)}`;
       const chooseReportRole = async role => {
         await run(`window.visualizationFixture.report(${JSON.stringify(role)})`);
@@ -136,16 +153,15 @@ async function main() {
 
       for (const [destination, alias] of [['postgres', 'orderDatabase'], ['dataset', 'reviewDataset']]) {
         await requestWrite(destination);
-        await wait(`!!document.querySelector(${JSON.stringify(confirmSelector)})`);
-        await click(`${confirmSelector} .tw-primary`);
+        await saveReview(alias);
         await waitForFixture(reportFrame(), resultText('Review saved'));
         assert.ok(await run(`window.reviewFixture.writes.some(write => write.alias === ${JSON.stringify(alias)} && write.operation.length > 20)`));
       }
       assert.equal(await run('window.reviewFixture.writes.length'), 2);
       await chooseReportRole('reader');
       await requestWrite('postgres');
-      // A denied edit revokes the guest surface. Assert on its host after the frame is gone.
-      await wait('!!document.querySelector(".tw-visualization > [role=status]") && !document.querySelector(".tw-visualization iframe")');
+      // A read-only user keeps the report but cannot stage a write.
+      await waitForFixture(reportFrame(), resultText('Review unavailable'));
       assert.equal(await run(`!!document.querySelector(${JSON.stringify(confirmSelector)})`), false);
       assert.deepEqual(await run('window.reviewFixture.writes'), []);
       process.stdout.write(JSON.stringify({ passed: true, teamConfirmation: true }) + '\n');

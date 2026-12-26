@@ -10,8 +10,12 @@
       const output = document.querySelector('#review-result');
       try {
         const note = document.querySelector('#review-note').value;
+        const { records } = await lingxi.data.read(alias);
+        const order = records.find(row => row.reference.record === 'order_7');
+        if (!order) throw new Error('Order unavailable');
         const result = await lingxi.data.patch(alias, {
-          record: 'order_7',
+          record: order.reference.record,
+          expectedRevision: order.reference.revision,
           changes: { review_status: 'accepted', review_note: note }
         });
         output.textContent = result?.status === 'pending' ? 'Waiting for Local App' : 'Review saved';

@@ -568,5 +568,14 @@ export function createTeamVisualizations({ db, bucket, core, channels = '', botE
     return { ...published, binding };
   }
 
-  return { execute, publishDatasetCard, sweep: async () => { if (bucket) await waitForWork([sweepVisualizations(db, bucket, clock()), sweepDatasetPages(db, bucket, clock())]); } };
+  async function sweep(cutoff = clock(), continueSweep) {
+    if (bucket) await waitForWork([resumeSweep(cutoff, continueSweep), sweepDatasetPages(db, bucket, clock()), appActions.sweep()]);
+  }
+  // Only the visualization queue needs the extra pass. The next scheduled sweep
+  // picks up newer reservations and bounds continuations to one per tick.
+  async function resumeSweep(cutoff, continueSweep) {
+    if (!Number.isSafeInteger(cutoff) || cutoff > clock()) throw new Error('Invalid visualization cleanup window');
+    if (bucket) await sweepVisualizations(db, bucket, cutoff, continueSweep);
+  }
+  return { execute, publishDatasetCard, sweep, resumeSweep };
 }

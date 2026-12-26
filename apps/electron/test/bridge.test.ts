@@ -2460,6 +2460,41 @@ for (const interruption of ['cancel', 'restart'] as const) {
   });
 }
 
+test('engine log bursts yield before serialization, preserve errors and drain redacted lines before shutdown', async t => {
+  const folder = temporaryDirectory();
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, 'engine.jsonl');
+  const diagnostics = new DiagnosticBuffer(file);
+  await diagnostics.ready;
+  const runtime = new SessionRuntime({ diagnostics, launchConfig: () => ({ workspace: folder, trusted: true }) });
+  const stdout = new PassThrough();
+  (runtime as any).captureLogs({ stdout }, ['hidden-🙂-key']);
+  stdout.write('info\n'.repeat(40));
+  const failure = Buffer.from('ERROR hidden-🙂-key\n');
+  stdout.write(failure.subarray(0, 15));
+  stdout.write(failure.subarray(15));
+  stdout.write('Error: failed to assemble bridge runtime: sandbox required but unavailable: bwrap not found\n');
+  stdout.write(Array.from({ length: 2_000 }, (_, i) => `line-${i}\n`).join(''));
+  assert.match((runtime as any).sandboxRefusal, /sandbox required/);
+  assert.ok(diagnostics.snapshot().length <= 32);
+  assert.ok((diagnostics as any).engineLogs.size <= 1024);
+  stdout.end();
+  await diagnostics.flush();
+  const data = await fsPromises.readFile(file, 'utf8');
+  assert.doesNotMatch(data, /hidden-|🙂/);
+  const events = data.trim().split('\n').map(line => JSON.parse(JSON.parse(line).message));
+  const rows = events.filter(entry => entry.event === 'engine_log');
+  const marker = events.find(entry => entry.event === 'diagnostic_backlog_dropped' && entry.queue === 'engine');
+  assert.equal(rows.length + marker.count, 2042);
+  assert.equal(rows.at(-1)?.message, 'line-1999');
+  const numbers = rows.filter(entry => entry.message.startsWith('line-')).map(entry => Number(entry.message.slice(5)));
+  assert.deepEqual(numbers, [...numbers].sort((a, b) => a - b));
+  const errors = await fsPromises.readFile(file + '.errors', 'utf8');
+  assert.match(errors, /ERROR \[REDACTED\]/);
+  assert.match(errors, /sandbox required/);
+  assert.doesNotMatch(errors, /hidden-|🙂/);
+});
+
 test('engine warnings and errors retain severity and their originating session', () => {
   const diagnostics = new DiagnosticBuffer();
   const runtime = new SessionRuntime({ sessionId: '11111111-2222-4333-8444-555555555555',

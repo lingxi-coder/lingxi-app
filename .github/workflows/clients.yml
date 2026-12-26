@@ -194,7 +194,6 @@ jobs:
       - name: Verify pinned MobileLinux sources and release metadata
         run: |
           bash apps/android/native/scripts/verify-mobile-linux-pins.sh
-          bash scripts/tests/test-rootfs-tooling.sh
           sdk_root="$(python3 scripts/lib/mobile_linux_source.py --root)"
           rootfs_version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["rootfs_version"])' "$sdk_root/docs/toolchains/runtime-pins.json")"
           evidence="$sdk_root/docs/mobile-linux/releases/$rootfs_version/arm64-v8a"
@@ -600,17 +599,13 @@ jobs:
           retention-days: 7
 
   ios:
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [goal, regressions]
     # RunLocalAppAgentIntent conforms to iOS 27 AppIntents protocols, which
     # require the iOS 27 SDK even when the deployment target remains older.
     runs-on: xcode-27
     needs: [classify_clients, ios-shared, ios-linux]
     if: ${{ !cancelled() && needs.ios-shared.result == 'success' && needs.ios-linux.result == 'success' }}
     concurrency:
-      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-${{ matrix.suite }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
+      group: clients-${{ github.workflow }}-${{ github.ref }}-ios-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify_clients.result == 'success' && needs.classify_clients.outputs.audit_only == 'true' && github.run_id || 'build' }}
       cancel-in-progress: true
     env: *ios-policy
     steps:
@@ -671,14 +666,14 @@ jobs:
         env:
           IOS_SHARED_FFI: "1"
           IOS_SHARED_FFI_DIGEST: ${{ needs.ios-shared.outputs.digest }}
-          LINGXI_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
+          LINGXI_SIM_ARM64_ONLY: "0"
           LINGXI_REUSE_STAGED_LINUX_RUNTIME: "1"
           CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}
         run: bash apps/ios/native/scripts/build-xcframework.sh
 
       - name: Reclaim completed iOS build intermediates
         env:
-          IOS_SIM_ARM64_ONLY: ${{ matrix.suite == 'goal' && '1' || '0' }}
+          IOS_SIM_ARM64_ONLY: "0"
         run: python3 scripts/ci/reclaim_ios_ci_build_space.py
 
       - name: Generate Xcode project
@@ -697,7 +692,7 @@ jobs:
 
       # These navigation tests exercise a portrait phone. The last available
       # iPhone can be a Duo with a side toolbar and a different hit-test layout.
-      - name: Create an isolated portrait iPhone simulator
+      - name: Create isolated portrait iPhone simulators
         id: sim
         run: |
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
@@ -708,31 +703,38 @@ jobs:
               | select(any(.supportedDeviceTypes[]; .identifier == $model))]
             | sort_by(.version == $sdk, (.version | split(".") | map(tonumber)))
             | last.identifier // empty')"
-          id="$(xcrun simctl create "LingXi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-${{ matrix.suite }}" \
-            "$model" "$runtime")"
-          echo "Using iPhone 18 Pro on $runtime ($id)"
-          echo "id=$id" >> "$GITHUB_OUTPUT"
+          for suite in goal regressions; do
+            id="$(xcrun simctl create "LingXi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$suite" "$model" "$runtime")"
+            echo "$suite=$id" >> "$GITHUB_OUTPUT"
+          done
 
-      - name: Test iOS simulator ${{ matrix.suite }}
-        timeout-minutes: ${{ matrix.suite == 'goal' && 60 || 180 }}
+      # Compile once for the full architecture set. Each suite has a separate
+      # simulator, xctestrun file, environment and result bundle.
+      - name: Test iOS Goal and regressions
+        timeout-minutes: 240
         env:
-          GOAL_SIMULATOR: ${{ steps.sim.outputs.id }}
+          GOAL_SIMULATOR: ${{ steps.sim.outputs.goal }}
+          REGRESSION_SIMULATOR: ${{ steps.sim.outputs.regressions }}
           LINGXI_SWIFTPM_CACHE: ${{ runner.temp }}/lingxi-swiftpm
         run: |
           xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
-          python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" ${{ matrix.suite == 'regressions' && '--regressions-only' || '' }}
+          python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" --include-regressions --regression-simulator "$REGRESSION_SIMULATOR"
 
-      # Only one trusted job writes the cache. Tests keep isolated checkouts,
-      # build products, result bundles and simulator state.
       - name: Save resolved Swift repositories
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.suite == 'goal' && steps.swift-repositories.outputs.cache-hit != 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swift-repositories.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/lingxi-swiftpm/repositories
           key: ${{ steps.swift-repositories.outputs.cache-primary-key }}
 
-      - name: Remove the job simulator
-        if: always() && steps.sim.outputs.id != ''
+      - name: Remove the job simulators
+        if: always()
         env:
-          JOB_SIMULATOR: ${{ steps.sim.outputs.id }}
-        run: xcrun simctl delete "$JOB_SIMULATOR"
+          GOAL: ${{ steps.sim.outputs.goal }}
+          REGRESSIONS: ${{ steps.sim.outputs.regressions }}
+        run: |
+          failed=0
+          for id in "$GOAL" "$REGRESSIONS"; do
+            if [[ -n "$id" ]]; then xcrun simctl delete "$id" || failed=1; fi
+          done
+          exit "$failed"

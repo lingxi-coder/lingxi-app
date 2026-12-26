@@ -355,3 +355,34 @@ test('incremental prepend indexes survive branching, replays and new live events
   assert.equal((after.items[501] as any).result.body, 'changed');
   assert.equal((original.items[0] as any).result.body, 'done');
 });
+
+test('backoff silences repeated wheel events and permits the next speculative read', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const before = { uuid: uuid(12) };
+  let reads = 0;
+  const slot = historyReadAhead(uuid(1), before, async () => {
+    if (++reads === 1) throw new Error('busy');
+    return { messages: [], before: null };
+  });
+  slot.prepare(); await Promise.resolve(); slot.prepare();
+  assert.equal(reads, 1);
+  t.mock.timers.tick(1001);
+  slot.prepare(); await Promise.resolve();
+  assert.equal(reads, 2);
+  assert.equal(slot.take(uuid(1), before)?.ready, true);
+});
+
+test('a permanent page limit cannot retry the same cursor', async () => {
+  const f = loader();
+  f.response.resolve({ tooLarge: true });
+  await f.context.load();
+  await f.context.load();
+  assert.equal(f.states.get(uuid(100))!.history.tooLarge, true);
+  assert.equal(f.reads, 1);
+});
+
+test('plan-free history does not iterate merged items', () => {
+  const items = new Proxy([], { get() { throw new Error('unexpected merged scan'); } });
+  const state = emptyRuntimeCenterState();
+  assert.equal(prependRuntimeHistory(state, uuid(1), [message(2)], items).submittedPlanState, state.submittedPlanState);
+});

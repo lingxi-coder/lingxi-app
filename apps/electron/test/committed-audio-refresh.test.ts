@@ -77,3 +77,36 @@ test('an IPC failure releases the read so a new gesture can refresh', async () =
   assert.equal((await refresh()).type, 'snapshot');
   assert.equal(reads, 2);
 });
+
+test('a cooldown deadline supersedes an old shared preview and a new account event wins over its response', async () => {
+  const { VoicePreviewRequests } = await import('../src/renderer/audio/voiceQuotaRefresh');
+  const owner = { sessionId: 'chat' };
+  const previews = new VoicePreviewRequests();
+  const issued: Array<ReturnType<typeof Promise.withResolvers<NativeAudioResponse>>> = [];
+  const applied: NativeAudioSnapshot[] = [];
+  const checks: number[] = [];
+  const refresh = createCommittedAudioRefresh(() => owner, () => {
+    const request = Promise.withResolvers<NativeAudioResponse>();
+    issued.push(request);
+    return request.promise;
+  }, snapshot => applied.push(snapshot), previews, started => checks.push(started));
+  const response = (id: string) => ({ type: 'snapshot' as const, snapshot: {
+    ...defaultNativeAudioSnapshot(), sessionContext: { sessionId: 'chat', profileId: 'account.' + id },
+  } });
+  const old = refresh();
+  assert.equal(refresh(), old);
+  const recheck = refresh(true);
+  assert.notEqual(old, recheck);
+  issued[0]!.resolve(response('A'));
+  await old;
+  previews.published(response('B').snapshot);
+  issued[1]!.resolve(response('A'));
+  await recheck;
+  assert.deepEqual(applied, []);
+  assert.deepEqual(checks, []);
+  const ready = refresh();
+  issued[2]!.resolve(response('B'));
+  await ready;
+  assert.equal(checks.length, 1);
+  assert.equal(applied[0]?.sessionContext?.profileId, 'account.B');
+});

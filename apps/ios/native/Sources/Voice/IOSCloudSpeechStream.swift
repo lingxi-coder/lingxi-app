@@ -50,15 +50,18 @@ final class IOSCloudSpeechStream: VoiceSpeechStreamingSession {
             if overflow { throw AudioServiceFailure.mediaTooLarge }
             while paused, !stopped { try await Task.sleep(for: .milliseconds(40)) }
             guard !stopped else { return .interrupted }
-            let operation = try provider.speechSegment(cloud, previous: selected, first: index == 0)
+            let (operation, followsSession) = try provider.speechSegment(cloud, previous: selected, first: index == 0)
             activeOperation = operation
             let (output, account) = try await provider.synthesizeSegment(operation, text: text, maximumBytes: maximumBytes)
             activeOperation = nil
-            if index == 0 { selected = account }
-            if let selected, provider.sessionContext(for: operation.owner) != selected { return .interrupted }
             guard !stopped else { return .interrupted }
             while paused, !stopped { try await Task.sleep(for: .milliseconds(40)) }
             guard !stopped else { return .interrupted }
+            if followsSession {
+                guard let account, provider.sessionContext(for: operation.owner) == account,
+                      index == 0 || account == selected else { return .interrupted }
+                selected = account
+            }
             _ = try await playback.play(pcm: output.pcm, sampleRateHz: output.sampleRateHz, maximumBytes: maximumBytes)
         }
         if overflow { throw AudioServiceFailure.mediaTooLarge }

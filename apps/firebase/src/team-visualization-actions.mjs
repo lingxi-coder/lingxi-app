@@ -169,5 +169,19 @@ export function createVisualizationActions({ db, policies, clock }) {
     });
   }
 
-  return { pinned, policyFor, patch, claim, finish };
+  // Removed policies have no polling client. Retire unleased or expired leases independently of claims.
+  async function sweep() {
+    const now = clock();
+    const due = await db.collectionGroup('visualizationActions').where('availableAt', '<=', now)
+      .orderBy('availableAt').select('policy', 'deadline').limit(64).get();
+    const obsolete = job => !rules.has(job.policy) || job.deadline <= now;
+    await pooled(due.docs.filter(doc => obsolete(doc.data())), doc => db.runTransaction(async tx => {
+      const current = (await tx.get(doc.ref)).data();
+      if (current && !current.result && current.availableAt <= now && obsolete(current)) {
+        tx.update(doc.ref, { availableAt: FieldValue.delete(), lease: FieldValue.delete(), result: 'rejected', expiresAt: expire() });
+      }
+    }));
+  }
+
+  return { pinned, policyFor, patch, claim, finish, sweep };
 }

@@ -327,7 +327,7 @@ def android_regressions(command, results, paired_direct_apps):
             raise RuntimeError(f"Full tests also selected on Store: {sorted(overlap)}")
 
 
-def ios(address, simulator, include_regressions, regressions_only=False):
+def ios(address, simulator, include_regressions, regressions_only=False, regression_simulator=None):
     destination = ["-destination", f"platform=iOS Simulator,id={simulator}"]
     with tempfile.TemporaryDirectory(prefix="goal-ios-", dir=os.environ.get("RUNNER_TEMP")) as tmp:
         derived = Path(tmp) / "build"
@@ -362,8 +362,9 @@ def ios(address, simulator, include_regressions, regressions_only=False):
         regression_file = run_file.with_name("Regressions.xctestrun")
         with regression_file.open("wb") as output:
             plistlib.dump(test_run, output)
+        regression_command = [*command[:-1], f"platform=iOS Simulator,id={regression_simulator or simulator}"]
         regressions = [
-            *command, "-xctestrun", str(regression_file), f"-skip-testing:{IOS_GOAL_TEST}",
+            *regression_command, "-xctestrun", str(regression_file), f"-skip-testing:{IOS_GOAL_TEST}",
             "-resultBundlePath", str(Path(tmp) / "regressions.xcresult"),
         ]
         if regressions_only:
@@ -374,12 +375,12 @@ def ios(address, simulator, include_regressions, regressions_only=False):
         goal_run_file = run_file.with_name("Goal.xctestrun")
         with goal_run_file.open("wb") as output:
             plistlib.dump(test_run, output)
-        goal = run_goal([
-            *command, "-xctestrun", str(goal_run_file),
-            "-parallel-testing-enabled", "NO", f"-only-testing:{IOS_GOAL_TEST}",
-            "-resultBundlePath", str(result),
-        ], cwd=IOS, timeout=12 * 60)
         try:
+            goal = run_goal([
+                *command, "-xctestrun", str(goal_run_file),
+                "-parallel-testing-enabled", "NO", f"-only-testing:{IOS_GOAL_TEST}",
+                "-resultBundlePath", str(result),
+            ], cwd=IOS, timeout=12 * 60)
             verify_ios_goal(result, goal)
         finally:
             if include_regressions:
@@ -421,6 +422,7 @@ def main():
     android_parser.add_argument("--variant", choices=("play", "direct"), default="play")
     ios_parser = subcommands.add_parser("ios")
     ios_parser.add_argument("--simulator", required=True)
+    ios_parser.add_argument("--regression-simulator")
     for platform in (android_parser, ios_parser):
         mode = platform.add_mutually_exclusive_group()
         mode.add_argument("--include-regressions", action="store_true")
@@ -446,7 +448,7 @@ def main():
                 android(address, port, args.rootfs_evidence, args.variant,
                         args.include_regressions, args.regressions_only, args.paired_direct_apps)
             else:
-                ios(address, args.simulator, args.include_regressions, args.regressions_only)
+                ios(address, args.simulator, args.include_regressions, args.regressions_only, args.regression_simulator)
         finally:
             server.shutdown()
             worker.join()

@@ -186,7 +186,7 @@ test('an exact cold selection shares its in-flight read and validates the page s
   const firstResult = await first;
   assert.equal(firstResult.session?.path, selection.transcriptPath);
   assert.equal(catalog.selectForOpen(cwd, uuid, selection), first);
-  await nextTurn();
+  await waitForQuery(() => children.calls[1]?.queries[0]?.historyLatest === true);
   const history = children.calls[1];
   assert.deepEqual(history.queries[0], { version: 2, id: 1, cwd, sessionId: uuid, transcriptPath: selection.transcriptPath, historyLatest: true });
   history.reply(JSON.stringify({ messages, before: null }));
@@ -197,7 +197,7 @@ test('an exact cold selection shares its in-flight read and validates the page s
   await nextTurn();
   child.reply();
   const next = await changed;
-  await nextTurn();
+  await waitForQuery(() => history.queries.length === 2);
   history.reply(JSON.stringify({ messages, before: { uuid: 'invalid' } }));
   assert.equal(next.session?.path, selection.transcriptPath);
   assert.equal(await next.preview, undefined);
@@ -1214,4 +1214,58 @@ test('an invalidated workspace cannot start a delayed history read', async t => 
   catalog.invalidate();
   await assert.rejects(pending, /resolving workspace/);
   assert.equal(children.calls.length, 0);
+});
+
+test('cancelling during global admission releases the speculative lane without a late spawn', async t => {
+  const cwd = project(t), children = processes();
+  const catalogs = Array.from({ length: 3 }, () => new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess }));
+  t.after(() => Promise.all(catalogs.map(c => c.dispose())));
+  const occupied = catalogs.slice(0, 2).map(c => c.listComplete(cwd));
+  await waitForQuery(() => children.calls.length === 2);
+  const controller = new AbortController();
+  const abandoned = catalogs[2]!.readHistory(cwd, uuid, row().path, { uuid }, undefined, controller.signal);
+  await waitForQuery(() => !!(catalogs[2] as any).speculativeLane.pending);
+  controller.abort();
+  await assert.rejects(abandoned, /abort/i);
+  await waitForQuery(() => !(catalogs[2] as any).speculativeLane.pending);
+  children.calls[0]!.reply(); children.calls[1]!.reply();
+  await Promise.all(occupied);
+  await nextTurn();
+  assert.equal(children.calls.length, 2);
+});
+
+test('located history images share row reads and preserve variant order and freshness', async t => {
+  const cwd = project(t), children = processes(), file = join(cwd, `${uuid}.jsonl`);
+  writeFileSync(file, '{}\n');
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  const ref = (n: number) => `lingxi-history-image:${uuid}:${n}:png:0:YWJj`;
+  const first = catalog.readImage(cwd, uuid, file, ref(0), 'thumbnail');
+  const second = catalog.readImage(cwd, uuid, file, ref(1), 'original');
+  assert.equal((catalog as any).imageStats.size, 1);
+  assert.equal((catalog as any).resolvingHistoryRoots.size, 1);
+  await waitForQuery(() => !!children.calls[0]?.queries.length);
+  const child = children.calls[0]!;
+  assert.deepEqual(child.queries[0].historyImage.additional, [{ reference: ref(1), size: 'original' }]);
+  const payload = ['AQID', 'BAUG'].map(base64 => ({ mediaType: 'image/png', base64 }));
+  child.reply(JSON.stringify(payload));
+  assert.deepEqual(await Promise.all([first, second]), payload);
+  assert.equal(child.queries.length, 1);
+  unlinkSync(file);
+  await assert.rejects(catalog.readImage(cwd, uuid, file, ref(0), 'thumbnail'), /ENOENT/);
+});
+
+test('legacy single-image workers can still satisfy coalesced requests', async t => {
+  const cwd = project(t), children = processes(), file = join(cwd, `${uuid}.jsonl`);
+  writeFileSync(file, '{}\n');
+  const catalog = new ProjectSessionCatalog({ serverBin: '/bridge', spawnProcess: children.spawnProcess });
+  t.after(() => catalog.dispose());
+  const ref = `lingxi-history-image:${uuid}:0:png:0:YWJj`;
+  const requests = (['thumbnail', 'original'] as const).map(size => catalog.readImage(cwd, uuid, file, ref, size));
+  const payload = { mediaType: 'image/png', base64: 'AQID' };
+  for (let i = 1; i <= 3; i++) {
+    await waitForQuery(() => children.calls[0]?.queries.length === i);
+    children.calls[0]!.reply(JSON.stringify(payload));
+  }
+  assert.deepEqual(await Promise.all(requests), [payload, payload]);
 });

@@ -6,7 +6,7 @@ import { after, test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { spawn } from 'node:child_process';
-import { ProviderAudioHost, type ProviderAudioHostOptions } from '../src/main/audio/providerAudioHost';
+import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 
 // Every process in this file is mocked; binary discovery must not depend on a
@@ -18,29 +18,31 @@ after(() => {
   else process.env['LINGXI_BRIDGE_SERVER_BIN'] = originalServerBin;
 });
 
-function host(respond: (request: any) => unknown, accounts?: ProviderAccountLaunch,
-  options: Partial<Pick<ProviderAudioHostOptions, 'resolveProviderAccounts' | 'realtimeSupported' | 'session'>> = {}) {
+function host(respond: (request: any) => unknown, accounts?: ProviderAccountLaunch, realtime = false) {
+  let kills = 0;
   const requests: any[] = [];
   const credentials: string[] = [];
-  let kills = 0;
   const service = new ProviderAudioHost({
     realtimeSupported: () => realtime,
     resolveProviderAccounts: async () => accounts ?? { providerAccountHome: '/mock/home', providerAccounts: { storeScope: 'mock', configRevision: 0, accounts: [], health: [] }, providerAccountCredentials: {} },
     isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp',
     session: () => ({ sessionId: 'session', profileId: 'named-profile', accountScope: 'account' }),
-    ...options,
     spawnProcess: ((bin, args, opts) => {
       assert.deepEqual(args, ['--audio-service-json']);
       assert.equal(opts.cwd, '/tmp');
       assert.ok(!String(bin).includes('secret'));
       const child = new EventEmitter() as any;
-      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
-      child.kill = () => { kills++; child.emit('close', 0); };
+      child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough(); child.kill = () => { kills++; return child.emit('close', 0); };
       child.stdin.on('data', (bytes: Buffer) => {
         const request = JSON.parse(bytes.toString());
         assert.ok(Object.keys(request).every((key) => ['profilesJson', 'credentials', 'region', 'kind', 'request', 'audioBase64', 'mimeType', 'text', 'expectedVoice'].includes(key)), 'must match strict Rust envelope');
         requests.push(request);
-        queueMicrotask(async () => { child.stdout.write(JSON.stringify(await respond(request))); child.emit('close', 0); });
+        queueMicrotask(async () => {
+          const result = request.kind === 'preview_batch'
+            ? await Promise.all(request.request.map((entry: unknown) => respond({ kind: 'preview', request: entry }))) : await respond(request);
+          child.stdout.write(JSON.stringify(result));
+          child.emit('close', 0);
+        });
       });
       return child;
     }) as typeof spawn,
@@ -203,57 +205,303 @@ test('recognition passes the selected audio model duration to the native recorde
   assert.equal(probe?.maxDurationSeconds, 30);
 });
 
-const owner = { sessionId: 's', profileId: 'named-profile', accountScope: 'owner' };
-const tick = () => new Promise<void>(resolve => setImmediate(resolve));
-function launch(revision = 1, credential = 'fixture'): ProviderAccountLaunch {
-  return {
-    providerAccountHome: '/mock/home',
-    providerAccounts: { storeScope: 'test', configRevision: revision, accounts: [], health: [] },
-    providerAccountCredentials: { test: { credential_revision: 1, identity_generation: 1, kind: { kind: 'api_key', key: credential } } },
+test('known quota blocks are reported before reading credentials and are rechecked on retry', async () => {
+  const account = (id: string) => ({
+    accountId: id, providerId: 'openai', executionBindingId: 'openai', enabled: true,
+    authKind: 'api_key' as const, displayName: id, userPriority: 0, configRevision: 1, identityGeneration: 2,
+    credentialRef: { storeScope: 'store', secretRef: id },
+  });
+  const directory = {
+    storeScope: 'store', configRevision: 1, accounts: [account('A')],
+    health: [{ accountId: 'A', identityGeneration: 2, status: 'quota_exhausted' as const, cooldownUntilMs: Date.now() + 60_000, healthRevision: 1 }],
   };
-}
-
-test('a snapshot resolves accounts once and probes all routes independently, in parallel', async () => {
   let reads = 0;
-  const gate = Promise.withResolvers<typeof capability>();
-  const { service, requests } = host(({ request }) => {
-    if (request.kind === 'recognition') return gate.promise;
-    if (request.kind === 'speech') return { error: { kind: 'unavailable', message: 'unavailable' } };
-    return capability;
-  }, undefined, { resolveProviderAccounts: async () => { reads++; return launch(); }, realtimeSupported: () => true });
-  const waiting = service.capabilities(audioConfigurationDefaults());
-  await tick();
-  assert.equal(reads, 1);
-  assert.deepEqual(requests.map(r => r.request.kind), ['recognition', 'speech', 'realtime']);
-  gate.resolve(capability);
-  const snapshot = await waiting;
-  assert.deepEqual(snapshot.providerCapabilities?.map(row => row.kind), ['recognition']);
+  const service = new ProviderAudioHost({
+    realtimeSupported: () => true,
+    isPackaged: false, resourcesPath: '/unused', cwd: () => '/tmp', session: () => undefined,
+    resolveProviderAccounts: async (_signal, check) => {
+      check?.(directory);
+      reads++;
+      throw new Error('reached credential access');
+    },
+    spawnProcess: () => assert.fail('no child should start'),
+  });
+  const config = audioConfigurationDefaults();
+  const probe = (accountScope?: string) => service.probeOperation('recognition', config,
+    { sessionId: 's', profileId: 'openai', accountScope });
+  const pinned = JSON.stringify({ account_id: 'A', store_scope: 'store', identity_generation: 2 });
+  await assert.rejects(probe(), /quota exhausted/);
+  assert.equal(reads, 0);
+  directory.accounts.push({ ...account('C'), providerId: 'other', executionBindingId: 'other' });
+  await assert.rejects(probe(), /quota exhausted/);
+  config.recognition.source = 'provider';
+  config.recognition.cloud = { binding: 'explicit_profile', profileId: 'openai', modelId: null };
+  await assert.rejects(probe(), /quota exhausted/);
+  await assert.rejects(probe('ignored'), /quota exhausted/);
+  config.recognition.cloud = { binding: 'follow_session', profileId: null, modelId: null };
+  await assert.rejects(service.checkRealtime(config, { sessionId: 's', profileId: 'openai', accountScope: pinned }, new AbortController().signal), /quota exhausted/);
+  assert.equal(reads, 0);
+  directory.accounts.push({ ...account('chatgpt'), executionBindingId: 'openai-chatgpt' });
+  await assert.rejects(probe(), /quota exhausted/);
+  directory.accounts.push(account('B'));
+  config.conversation.mode = 'realtime';
+  const preview = await service.capabilities(config, { sessionId: 's', profileId: 'openai', accountScope: pinned });
+  assert.equal(preview.realtimeReadiness?.reason, audioAccountMessages.quota_exhausted);
+  assert.equal(preview.realtimeReadiness?.ready, false);
+  assert.equal(preview.providerIssues?.recognition, 'quota_exhausted');
+  assert.equal(reads, 0);
+  config.recognition.cloud = { binding: 'explicit_profile', profileId: 'account.A', modelId: null };
+  await assert.rejects(probe(), /quota exhausted/);
+  config.speech.source = 'provider';
+  config.speech.cloud = config.recognition.cloud;
+  await assert.rejects(service.probeOperation('speech', config, undefined), /quota exhausted/);
+  config.recognition.cloud = { binding: 'follow_session', profileId: null, modelId: null };
+  await assert.rejects(probe(pinned), /quota exhausted/);
+  await assert.rejects(service.checkRealtime(config, { sessionId: 's', profileId: 'openai', accountScope: pinned }, new AbortController().signal), /quota exhausted/);
+  const outcome = await service.execute('recognition', config, { audioBase64: 'AQI=' },
+    { sessionId: 's', profileId: 'openai', accountScope: pinned }, new AbortController().signal);
+  assert.deepEqual(outcome, { type: 'failed', error: { kind: 'unavailable', message: audioAccountMessages.quota_exhausted } });
+  assert.equal(reads, 0);
+  await assert.rejects(probe(), /reached credential access/);
+  directory.health[0]!.identityGeneration = 1;
+  await assert.rejects(probe(pinned), /reached credential access/);
+  directory.health[0]!.identityGeneration = 2;
+  directory.health[0]!.cooldownUntilMs = Date.now() - 1;
+  await assert.rejects(probe(pinned), /reached credential access/);
+  assert.equal(reads, 3);
+});
+
+test('a settings snapshot batches three previews, and one bad entry does not hide the others', async () => {
+  const { service, requests } = host(req => req.request.kind === 'recognition' ? { invalid: true } : capability, undefined, true);
+  const snapshot = await service.capabilities(audioConfigurationDefaults());
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].kind, 'preview_batch');
+  assert.deepEqual(requests[0].request.map((entry: any) => entry.kind), ['recognition', 'speech', 'realtime']);
+  assert.deepEqual(snapshot.providerCatalog?.map(item => item.kind), ['speech']);
   assert.equal(snapshot.realtimeReadiness?.ready, true);
 });
 
-test('a snapshot with no candidate routes never opens the credential store', async () => {
-  let reads = 0;
-  const { service, requests } = host(() => capability, undefined, {
-    session: () => undefined,
-    resolveProviderAccounts: async () => { reads++; return launch(); },
-  });
-  assert.deepEqual((await service.capabilities(audioConfigurationDefaults())).providerCatalog, []);
-  assert.equal(reads, 0);
-  assert.equal(requests.length, 0);
+test('a media deadline remains a timeout and does not echo diagnostics or require configuration', async () => {
+  const { service } = host(() => ({ error: { kind: 'timeout', message: 'private' } }));
+  const result = await service.execute('recognition', audioConfigurationDefaults(), { audioBase64: 'AQI=' }, undefined, new AbortController().signal);
+  assert.deepEqual(result, { type: 'failed', error: { kind: 'timeout', message: audioAccountMessages.request_timeout } });
 });
 
+
+test('a realtime quota rejection survives Electron IPC without exposing arbitrary provider text', async () => {
+  const { service } = host(() => ({ ...capability, accountIssue: 'quota_exhausted' }), undefined, true);
+  const ready = await service.checkRealtime(audioConfigurationDefaults(), { sessionId: 's', profileId: 'openai' }, new AbortController().signal);
+  assert.equal(ready?.ready, false);
+  assert.equal(ready?.reason, audioAccountMessages.quota_exhausted);
+  const prefix = "Error invoking remote method 'lingxi:realtime-audio': Error: ";
+  assert.equal(audioAccountIssue(prefix + ready?.reason), 'quota_exhausted');
+  assert.equal(audioAccountIssue(prefix + ready?.reason + ' private data'), undefined);
+});
+
+
+test('a per-item preview rejection retains quota without hiding a good sibling or leaking provider text', async () => {
+  const { service } = host(({request}) => request.kind === 'realtime'
+    ? { error: { kind: 'unavailable', reasonCode: 'quota_exhausted', message: 'private' } }
+    : { ...capability, ...(request.kind === 'recognition' ? { accountIssue: 'quota_exhausted' } : {}) },
+    undefined, true);
+  const state = await service.capabilities(audioConfigurationDefaults());
+  assert.equal(state.realtimeReadiness?.reason, audioAccountMessages.quota_exhausted);
+  assert.equal(state.providerIssues?.recognition, 'quota_exhausted');
+  assert.equal(state.providerCapabilities?.find(c => c.kind === 'speech')?.readiness, 'ready');
+  assert.equal(JSON.stringify(state).includes('private'), false);
+});
+
+test('independent audio routes report the exhausted side first and retain healthy dictation', async () => {
+  const cfg = audioConfigurationDefaults();
+  cfg.recognition.source = cfg.speech.source = 'provider';
+  cfg.speech.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };
+  const session = { sessionId: 'fixture', profileId: 'openai',
+    accountScope: JSON.stringify({ store_scope: 'store', account_id: 'A', identity_generation: 1 }) };
+  const accounts = ['A', 'B'].map(accountId => ({
+    accountId, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key' as const,
+    displayName: 'Test', userPriority: 0, configRevision: 1, identityGeneration: 1, enabled: true,
+    credentialRef: { storeScope: 'store', secretRef: 'acct.' + accountId },
+  }));
+  const providerAccounts = { storeScope: 'store', accounts, configRevision: 1, health: [
+    { accountId: 'B', identityGeneration: 1, status: 'quota_exhausted' as const, healthRevision: 1 },
+  ] };
+  const { service, requests } = host(() => ({ ...capability, profileId: 'openai' }), undefined, true);
+  const reads: string[] = [];
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  let hold = true;
+  service['options'].resolveProviderAccounts = async (_, select) => {
+    const ids = select!(providerAccounts);
+    assert.ok(ids);
+    reads.push(...ids);
+    if (hold) await slow;
+    return { providerAccounts, providerAccountCredentials: {} };
+  };
+  const updates: Awaited<ReturnType<typeof service.capabilities>>[] = [];
+  const first = await service.capabilities(cfg, session, { onComplete: result => updates.push(result) });
+  assert.equal(first.providerIssues?.speech, 'quota_exhausted');
+  assert.deepEqual(reads, ['A']);
+  assert.equal(requests.length, 0);
+  hold = false;
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].providerCapabilities?.[0].kind, 'recognition');
+  assert.equal(updates[0].providerCapabilities?.[0].readiness, 'ready');
+  assert.equal(updates[0].providerIssues?.speech, 'quota_exhausted');
+  assert.equal(first.providerCapabilities?.length, 0);
+  // Identical provider and model, distinct keys. Only the explicit target is eligible.
+  await assert.rejects(service.probeOperation('speech', cfg, session), /quota exhausted/);
+  cfg.speech.cloud.profileId = 'account.A';
+  await service.probeOperation('speech', cfg, session);
+  assert.deepEqual(reads, ['A', 'A']);
+  accounts[0].enabled = false;
+  await assert.rejects(service.probeOperation('speech', cfg, session), /No cloud audio account/);
+  assert.deepEqual(reads, ['A', 'A']);
+});
+
+test('a dormant provider preset is excluded from live and local previews', async () => {
+  const config = audioConfigurationDefaults();
+  config.conversation.mode = 'realtime';
+  config.speech.source = 'provider';
+  config.speech.cloud = { binding: 'explicit_profile', profileId: 'account.other', modelId: null };
+  const { service, requests } = host(() => capability, undefined, true);
+  assert.equal((await service.capabilities(config)).realtimeReadiness?.ready, true);
+  assert.deepEqual(requests[0].request.map(r => r.kind), ['recognition', 'realtime']);
+  config.conversation.mode = 'agent';
+  config.speech.source = 'system';
+  await service.capabilities(config, undefined, { onComplete: () => {} });
+  assert.deepEqual(requests[1].request.map(r => r.kind), ['recognition']);
+});
+
+function splitVoiceAccounts(exhausted: 'text' | 'live') {
+  const session = { sessionId: 's', profileId: 'openai-chatgpt', accountScope: 'unbound' };
+  const providerAccounts = { storeScope: 'store', configRevision: 1, accounts: ['live', 'text'].map(accountId => ({
+    accountId, providerId: 'openai', executionBindingId: accountId === 'live' ? 'openai-chatgpt' : 'openai',
+    authKind: accountId === 'live' ? 'oauth' as const : 'api_key' as const,
+    displayName: 'Studio', userPriority: 0, configRevision: 1, identityGeneration: 1, enabled: true,
+    credentialRef: { storeScope: 'store', secretRef: 'acct.' + accountId },
+  })), health: [{ accountId: exhausted, identityGeneration: 1, status: 'quota_exhausted' as const, healthRevision: 1 }] };
+  return { session, providerAccounts };
+}
+
+test('an exhausted live OAuth selection never waits for dictation using a key in the same group', async () => {
+  const { session, providerAccounts } = splitVoiceAccounts('live');
+  for (const follow of [true, false]) {
+    const cfg = audioConfigurationDefaults();
+    cfg.conversation.mode = 'realtime';
+    cfg.speech.source = 'system';
+    cfg.recognition.source = follow ? 'automatic' : 'provider';
+    if (!follow) cfg.recognition.cloud = cfg.conversation.cloud = { binding: 'explicit_profile', profileId: 'openai-chatgpt', modelId: null };
+    const { service, requests } = host(() => capability, undefined, true);
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const reads: string[] = [];
+    service['options'].resolveProviderAccounts = async (_, select) => {
+      const ids = select!(providerAccounts);
+      reads.push(...ids!);
+      await slow;
+      return { providerAccounts, providerAccountCredentials: {} };
+    };
+    const updates: Awaited<ReturnType<typeof service.capabilities>>[] = [];
+    const pending = service.capabilities(cfg, session, { onComplete: result => updates.push(result) });
+    try {
+      const first = await Promise.race([pending, new Promise<undefined>(resolve =>
+        setImmediate(() => setImmediate(() => resolve(undefined))))]);
+      assert.equal(first?.realtimeReadiness?.reason, audioAccountMessages.quota_exhausted);
+      assert.deepEqual(JSON.parse(first!.quotaScopes!.realtime!), {
+        store_scope: 'store', account_id: 'live', identity_generation: 1,
+      });
+      assert.deepEqual(reads, ['text']);
+      assert.equal(requests.length, 0);
+    } finally { release(); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(updates[0]?.realtimeReadiness?.reason, audioAccountMessages.quota_exhausted);
+    assert.equal(updates[0]?.providerCapabilities?.[0]?.kind, 'recognition');
+  }
+});
+
+test('draft preview streams quota before returning the completed capability list', async () => {
+  const cfg = audioConfigurationDefaults();
+  cfg.recognition.source = cfg.speech.source = 'provider';
+  cfg.speech.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };
+  const session = { sessionId: 's', profileId: 'account.A', accountScope: 'unbound' };
+  const providerAccounts = { storeScope: 's', configRevision: 1, accounts: ['A','B'].map(accountId => ({
+    accountId, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key' as const, displayName: 'Work',
+    enabled: true, identityGeneration: 1, userPriority: 0, configRevision: 1, credentialRef: { storeScope: 's', secretRef: accountId },
+  })), health: [{ accountId: 'B', identityGeneration: 1, status: 'quota_exhausted' as const, healthRevision: 1 }] };
+  const { service } = host(() => ({ ...capability, profileId: 'account.A' }));
+  let resume!: () => void;
+  const slow = new Promise<void>(yes => { resume = yes; });
+  service['options'].resolveProviderAccounts = async (_, select) => {
+    assert.deepEqual([...select!(providerAccounts)!], ['A']);
+    await slow;
+    return { providerAccounts, providerAccountCredentials: {} };
+  };
+  const updates: Awaited<ReturnType<typeof service.capabilities>>[] = [];
+  const pending = service.capabilities(cfg, session, { settings: true, onProgress: preview => updates.push(preview) });
+  try {
+    await new Promise(resolve => setImmediate(() => setImmediate(resolve)));
+    assert.equal(updates[0]?.providerIssues?.speech, 'quota_exhausted');
+    assert.equal(JSON.parse(updates[0]!.quotaScopes!.speech!).account_id, 'B');
+    assert.deepEqual(updates[0]?.providerCatalog, []);
+  } finally { resume(); }
+  const complete = await pending;
+  assert.equal(complete.providerIssues?.speech, 'quota_exhausted');
+  assert.equal(complete.providerCatalog?.[0]?.profileId, 'account.A');
+  assert.deepEqual(updates[0]?.providerCatalog, []);
+});
+
+test('a depleted dictation key reports immediately while the live OAuth credential is pending', async () => {
+  const { session, providerAccounts } = splitVoiceAccounts('text');
+  for (const route of ['automatic', 'group', 'account']) {
+    const cfg = audioConfigurationDefaults();
+    cfg.conversation.mode = 'realtime';
+    cfg.speech.source = 'system';
+    cfg.recognition.source = route === 'automatic' ? 'automatic' : 'provider';
+    if (route !== 'automatic') {
+      cfg.recognition.cloud = { binding: 'explicit_profile', profileId: route === 'account' ? 'account.text' : 'openai-chatgpt', modelId: null };
+    }
+    const { service, requests } = host(() => capability, undefined, true);
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const reads: string[] = [];
+    service['options'].resolveProviderAccounts = async (_, select) => {
+      reads.push(...select!(providerAccounts)!);
+      await slow;
+      return { providerAccounts, providerAccountCredentials: {} };
+    };
+    const updates: Awaited<ReturnType<typeof service.capabilities>>[] = [];
+    const pending = service.capabilities(cfg, session, { onComplete: result => updates.push(result) });
+    try {
+      const first = await Promise.race([pending, new Promise<undefined>(resolve =>
+        setImmediate(() => setImmediate(() => resolve(undefined))))]);
+      assert.equal(first?.providerIssues?.recognition, 'quota_exhausted', route);
+      assert.equal(JSON.parse(first!.quotaScopes!.recognition!).account_id, 'text');
+      assert.notEqual(first?.realtimeReadiness?.reason, audioAccountMessages.quota_exhausted);
+      assert.deepEqual(reads, ['live']);
+      assert.equal(requests.length, 0);
+    } finally { release(); }
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(updates[0]?.realtimeReadiness?.ready, true);
+    assert.equal(updates[0]?.providerIssues?.recognition, 'quota_exhausted');
+  }
+});
+
+const owner = { sessionId: 's', profileId: 'named-profile', accountScope: 'owner' };
+const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 test('identical overlapping probes share only live subprocesses, with independent snapshot values', async () => {
   const gate = Promise.withResolvers<typeof capability>();
   const f = host(() => gate.promise);
   const pending = Array.from({ length: 4 }, () => f.service.capabilities(audioConfigurationDefaults(), { ...owner }));
   await tick();
-  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests.length, 1);
   gate.resolve(capability);
   const [first, second] = await Promise.all(pending);
   assert.deepEqual(first, second);
   assert.notEqual(first.providerCatalog?.[0]?.models, second.providerCatalog?.[0]?.models);
   await f.service.capabilities(audioConfigurationDefaults(), owner);
-  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests.length, 2);
 });
 
 test('each subscriber can cancel independently and only the last cancellation kills the probes', async () => {
@@ -264,99 +512,18 @@ test('each subscriber can cancel independently and only the last cancellation ki
   const first = f.service.capabilities(audioConfigurationDefaults(), owner, a.signal);
   const second = f.service.capabilities(audioConfigurationDefaults(), owner, b.signal);
   await tick();
-  assert.equal(f.requests.length, 2);
+  assert.equal(f.requests.length, 1);
   a.abort();
   await assert.rejects(first, /cancelled/);
   assert.equal(f.kills, 0);
   b.abort();
   await assert.rejects(second, /cancelled/);
-  assert.equal(f.kills, 2);
+  assert.equal(f.kills, 1);
   const retry = f.service.capabilities(audioConfigurationDefaults(), owner);
   await tick();
-  assert.equal(f.requests.length, 4);
+  assert.equal(f.requests.length, 2);
   gate.resolve(capability);
   assert.equal((await retry).providerCapabilities?.length, 2);
-});
-
-test('cancelling a draft leaves a matching live preflight running, scoped to its captured revision', async () => {
-  const gate = Promise.withResolvers<typeof capability>();
-  const f = host(() => gate.promise);
-  const controller = new AbortController();
-  const config = audioConfigurationDefaults();
-  const draft = f.service.capabilities(config, owner, controller.signal, 1);
-  const matching = f.service.probeOperation('speech', config, owner, undefined, 1);
-  const updated = f.service.probeOperation('speech', config, owner, undefined, 2);
-  await tick();
-  assert.equal(f.requests.length, 3);
-  controller.abort();
-  await assert.rejects(draft, /cancelled/);
-  assert.equal(f.kills, 1, 'only the recognition probe lost all subscribers');
-  gate.resolve(capability);
-  for (const probe of await Promise.all([matching, updated])) assert.equal(probe?.capability.readiness, 'ready');
-});
-
-test('in-flight capability joins respect account rotation, session identity, revisions and request options', async () => {
-  let accounts = launch();
-  const gate = Promise.withResolvers<typeof capability>();
-  const f = host(() => gate.promise, undefined, { resolveProviderAccounts: async () => accounts });
-  const config = audioConfigurationDefaults();
-  const pending = [
-    f.service.capabilities(config, owner, undefined, 1),
-    f.service.capabilities(config, owner, undefined, 2),
-    f.service.capabilities(config, { ...owner, sessionId: 'other' }, undefined, 1),
-    f.service.capabilities(config, { ...owner, accountScope: 'other' }, undefined, 1),
-    f.service.capabilities(config, { ...owner, profileId: 'other' }, undefined, 1),
-    f.service.capabilities({ ...config, language: 'ja-JP' }, owner, undefined, 1),
-    // Only speech depends on rate and its model. Recognition stays shared.
-    f.service.capabilities({ ...config, rate: 1.5 }, owner, undefined, 1),
-    f.service.capabilities({ ...config, speech: { ...config.speech, source: 'provider',
-      cloud: { ...config.speech.cloud, modelId: 'explicit' } } }, owner, undefined, 1),
-  ];
-  await tick();
-  assert.equal(f.requests.length, 14);
-  accounts = launch(2);
-  pending.push(f.service.capabilities(config, owner, undefined, 1));
-  accounts = launch(2, 'rotated');
-  pending.push(f.service.capabilities(config, owner, undefined, 1));
-  await tick();
-  assert.equal(f.requests.length, 18);
-  gate.resolve(capability);
-  await Promise.all(pending);
-});
-
-test('the snapshot deadline includes a hung credential prompt and ignores any late account result', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const gate = Promise.withResolvers<ProviderAccountLaunch>();
-  let received: AbortSignal | undefined;
-  const f = host(() => capability, undefined, {
-    resolveProviderAccounts: signal => { received = signal; return gate.promise; }, realtimeSupported: () => true,
-  });
-  const waiting = f.service.capabilities(audioConfigurationDefaults());
-  t.mock.timers.tick(120_000);
-  const snapshot = await waiting;
-  assert.equal(received?.aborted, true);
-  assert.deepEqual(snapshot.providerCapabilities, []);
-  assert.equal(snapshot.realtimeReadiness?.ready, false);
-  gate.resolve(launch());
-  await tick();
-  assert.equal(f.requests.length, 0);
-});
-
-test('only unfinished probes are stopped at the original deadline after slow account loading', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const gate = Promise.withResolvers<ProviderAccountLaunch>();
-  const f = host(({ request }) => request.kind === 'recognition' ? new Promise(() => {}) : capability,
-    undefined, { resolveProviderAccounts: () => gate.promise, realtimeSupported: () => true });
-  const waiting = f.service.capabilities(audioConfigurationDefaults());
-  t.mock.timers.tick(115_000);
-  gate.resolve(launch());
-  await tick();
-  assert.equal(f.requests.length, 3);
-  t.mock.timers.tick(5_000);
-  const snapshot = await waiting;
-  assert.equal(f.kills, 1);
-  assert.deepEqual(snapshot.providerCatalog?.map(row => row.kind), ['speech']);
-  assert.equal(snapshot.realtimeReadiness?.ready, true);
 });
 
 test('automatic preflight never replaces explicit model admission or retries paid synthesis on failure', async () => {
@@ -368,17 +535,17 @@ test('automatic preflight never replaces explicit model admission or retries pai
   const result = await f.service.execute('speech', config, { text: 'test' }, owner, new AbortController().signal);
   assert.equal(result.type, 'failed');
   assert.deepEqual(f.requests.map(row => [row.kind, row.request.cloud.modelId]), [
-    ['capabilities', null], ['capabilities', 'tts'], ['synthesize', 'tts'],
+    ['capabilities', null], ['synthesize', 'tts'],
   ]);
 });
 
 test('standalone automatic audio never revives a stored manual account at dispatch', async () => {
   const config = audioConfigurationDefaults();
   config.speech.cloud = { binding: 'explicit_profile', profileId: 'openai', modelId: 'gpt-4o-mini-tts' };
-  const { service, requests } = host(() => ({ ...capability, supported: false, readiness: 'unsupported' }));
+  const { service, requests } = host(() => ({ error: { kind: 'unsupported', message: 'unsupported' } }));
   const session = { sessionId: 'test-session', profileId: 'openai-chatgpt', accountScope: 'unbound' };
   const result = await service.execute('speech', config, { text: 'test' }, session, new AbortController().signal);
-  assert.deepEqual(requests.map(r => r.kind), ['capabilities']);
+  assert.deepEqual(requests.map(r => r.kind), ['synthesize']);
   assert.deepEqual(requests[0].request.cloud, { binding: 'follow_session', profileId: null, modelId: null });
   assert.deepEqual(requests[0].request.session, session);
   assert.equal(result.type, 'failed');
@@ -402,7 +569,48 @@ test('account hints come from the actual provider response and contain only a va
     const { service, requests } = host(request => request.kind === 'capabilities' ? capability : response);
     const result = await service.execute('speech', config, { text: 'hello', onAccountPrefix: prefix => selected.push(prefix) }, owner, new AbortController().signal);
     assert.deepEqual(selected, expected);
-    assert.equal(requests.length, 2);
+    assert.deepEqual(requests.map(request => request.kind), ['synthesize']);
     assert.equal(JSON.stringify(result).includes(id), false);
   }
+});
+
+test('batch failures preserve structured authentication, binding, timeout and unsupported results per operation', async () => {
+  for (const [bad, issue] of [
+    [{ error: { kind: 'needs_configuration', message: 'the selected audio account requires authentication' } }, 'needs_auth'],
+    [{ error: { kind: 'invalid_request', message: 'the audio account binding is no longer valid' } }, 'accounts_unavailable'],
+    [{ error: { kind: 'unavailable', message: 'private-account' } }, 'service_error'],
+    [{ error: { kind: 'timeout', message: 'private-account' } }, 'request_timeout'],
+    [{ error: { kind: 'unavailable', reasonCode: 'quota_exhausted', message: 'private-account' } }, 'quota_exhausted'],
+    [{ error: { kind: 'all_accounts_unavailable', accounts: [{ reasonCode: 'quota_exhausted' }, { reasonCode: 'needs_auth' }] } }, 'accounts_unavailable'],
+    [{ malformed: true }, 'service_error'],
+    [{ error: null }, 'service_error'],
+    [{ error: { kind: 'unsupported', message: 'private-account' } }, undefined],
+  ] as const) {
+    const { service, requests } = host(({ request }) => request.kind === 'recognition' ? bad : capability);
+    const cfg = audioConfigurationDefaults();
+    cfg.recognition.source = cfg.speech.source = 'provider';
+    const result = await service.capabilities(cfg, owner, { settings: true });
+    assert.equal(result.providerIssues?.recognition, issue);
+    assert.equal(result.providerCapabilities?.find(item => item.kind === 'speech')?.readiness, 'ready');
+    if (!issue) assert.equal(result.providerCapabilities?.find(item => item.kind === 'recognition')?.readiness, 'unsupported');
+    assert.equal(requests.length, 1);
+    assert.doesNotMatch(JSON.stringify(result), /private-account/);
+  }
+});
+
+test('configuration revision and authority changes isolate simultaneous batches', async () => {
+  const gate = Promise.withResolvers<typeof capability>();
+  const f = host(() => gate.promise);
+  const config = audioConfigurationDefaults();
+  const first = f.service.capabilities(config, owner, {}, 1);
+  const second = f.service.capabilities(config, owner, {}, 2);
+  await tick();
+  f.service['options'].resolveProviderAccounts = async () => ({
+    providerAccounts: { storeScope: 'rotated', configRevision: 2, accounts: [], health: [] }, providerAccountCredentials: {},
+  });
+  const rotated = f.service.capabilities(config, owner, {}, 2);
+  await tick();
+  assert.equal(f.requests.length, 3);
+  gate.resolve(capability);
+  await Promise.all([first, second, rotated]);
 });

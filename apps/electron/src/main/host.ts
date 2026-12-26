@@ -54,7 +54,7 @@ import {
 } from '../shared/terminal.js';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
-import type { IpcMainInvokeEvent, WebContents } from 'electron';
+import type { IpcMainInvokeEvent, SaveDialogOptions, WebContents } from 'electron';
 import {
   closeSync,
   constants,
@@ -594,6 +594,7 @@ function metadataSelection(value: unknown): SessionMetadataSelection {
 type HostAccount = Pick<AccountService, 'snapshot' | 'sessionEpoch' | 'getIdToken' | 'recentlyAuthenticated' | 'onChanged' | 'execute' | 'dispose'>;
 
 export class HostController {
+  private showSaveDialog(options: SaveDialogOptions) { return dialog!.showSaveDialog(options); }
   private readonly metadataSources = new Map<string, CapturedMetadataSource>();
   private readonly metadataSenderGenerations = new WeakMap<WebContents, number>();
   private metadataLifecycleEpoch = 0;
@@ -1084,7 +1085,7 @@ export class HostController {
       this.assertSender(event);
       return status;
     });
-    registerImageSave(this.ipc, event => this.assertSender(event), options => dialog!.showSaveDialog(options));
+    registerImageSave(this.ipc, event => this.assertSender(event), options => this.showSaveDialog(options));
     this.registerRemoteControlIpc();
     this.registerBotsIpc();
     this.ipc.handle(CH_ACCOUNT_SKILLS, async (event: IpcMainInvokeEvent, command: AccountSkillsRequest) => {
@@ -2232,7 +2233,7 @@ export class HostController {
     });
     this.ipc.handle(CH_DIAGNOSTICS_EXPORT, async (event: IpcMainInvokeEvent) => {
       this.assertSender(event);
-      const result = await dialog.showSaveDialog({
+      const result = await this.showSaveDialog({
         title: nativeTr('native_export_diagnostics'),
         defaultPath: `LingXi-Code-diagnostics-${new Date().toISOString().replace(/[:.]/g, '-')}.json`,
         filters: [{ name: 'JSON', extensions: ['json'] }],

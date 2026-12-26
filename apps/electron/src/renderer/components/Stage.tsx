@@ -30,6 +30,7 @@ import { ImagePreview } from './ImagePreview';
 import type { SessionAgentSummaryDto, UiJsonValue } from '@lingxi/bridge-client';
 import { CodeReviewRow, TranscriptAgents } from './TranscriptAgents';
 import { isCodeReviewReceipt, placeTranscriptAgents } from './transcriptAgentPlacement';
+import { historyProjection, type HistoryProjection } from './historyProjection';
 import { liveStageRow, promptFollowsTail, stageStructure } from './stageTranscript';
 import type { ApiRetryStatus } from './ApiRetryNotice';
 import { transcriptRows, type TranscriptToolGroup } from './transcriptRows';
@@ -45,7 +46,6 @@ import { formatClockTime } from '../bridge/sessionPresentation';
 import { promptWithMentionLinks } from '../bridge/composerMentions';
 import { ModUiParentSite } from './modUiAbovePrompt';
 import {
-  assistantFirstOfReplyByItem,
   nativeCommandOutputProps,
   nativeNarrationProps,
   nativeToolGroupProps,
@@ -504,11 +504,15 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
   );
 
   const hasPendingActivity = Boolean(pendingActivity?.trim());
-  const rows = useMemo(() => transcriptActivities(placeTranscriptAgents(
-    transcriptRows(items, running, hasPendingActivity, true), layoutItems, agents ?? [], anchors,
-  ), running, new Set(planIds)), [items, layoutItems, running, hasPendingActivity, agents, anchors, planIds]);
-  const layoutItemById = useMemo(() => new Map(layoutItems.map(item => [item.id, item])), [layoutItems]);
-  const firstAssistantById = useMemo(() => assistantFirstOfReplyByItem(layoutItems), [layoutItems]);
+  const previousHistory = useRef<HistoryProjection>();
+  const simpleHistory = items === layoutItems && !running && !planIds.length && !agents?.some(agent => agent.agent_id !== 'main');
+  const projection = useMemo(() => {
+    if (simpleHistory) return historyProjection(items, previousHistory.current);
+    const placed = placeTranscriptAgents(transcriptRows(items, running, hasPendingActivity, true), layoutItems, agents ?? [], anchors);
+    return historyProjection(layoutItems, undefined, transcriptActivities(placed, running, new Set(planIds)));
+  }, [simpleHistory, items, layoutItems, running, hasPendingActivity, agents, anchors, planIds]);
+  useLayoutEffect(() => { previousHistory.current = simpleHistory ? projection : undefined; }, [simpleHistory, projection]);
+  const { rows } = projection;
   // Paging may merge an older span into the first activity and change its row
   // id. Carry its disclosure choice through surviving source IDs; individual
   // tool choices already use their own stable IDs in the same store.
@@ -1022,7 +1026,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 historyImageSessionId={historyImageSessionId}
                 item={displayItem as Extract<RunItem, { type: 'narration' }> & { role: 'user' | 'assistant' }}
                 open={narrationOpen}
-                isFirstOfReply={item.role === 'assistant' ? firstAssistantById.get(item.id) ?? false : false}
+                isFirstOfReply={item.role === 'assistant' ? projection.firstAssistant(item.id) : false}
                 onSetOpen={setOpen}
               />
               : <NarrationLine item={displayItem} open={narrationOpen} onSetOpen={setOpen} sessionId={historyImageSessionId} />;
@@ -1154,7 +1158,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
           if (!content) return null;
           const sourceIds = item.type === 'tool-group' ? toolGroupSourceIds(item) : item.type === 'agents' ? item.sourceIds : [item.id];
           const uuids = [...new Set(sourceIds.flatMap(id => {
-            const source = layoutItemById.get(id);
+            const source = projection.source(id);
             return source ? transcriptRowUuids(source) : [];
           }))];
           const uuid = messageTarget && uuids.includes(messageTarget) ? messageTarget : uuids[0];

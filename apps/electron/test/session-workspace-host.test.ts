@@ -1645,6 +1645,10 @@ test('history IPC distinguishes stale anchors, transient failures and sender can
   const read = (requestId?: string) => f.handlers.get(CH_SESSION_HISTORY)!(event, sessionId, { uuid: otherId }, requestId);
   (f.catalog as any).readHistory = async () => { throw new Error('History anchor is unavailable. Reopen this chat.'); };
   assert.deepEqual(await read(), { stale: true });
+  for (const reason of ['One history message exceeds the page size limit', 'History activity exceeds the scan limit']) {
+    (f.catalog as any).readHistory = async () => { throw new Error(reason); };
+    assert.deepEqual(await read(), { tooLarge: true });
+  }
   (f.catalog as any).readHistory = async () => { throw new Error('session catalog timed out'); };
   await assert.rejects(read(), /timed out/);
   const started = Promise.withResolvers<AbortSignal>();

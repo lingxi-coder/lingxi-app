@@ -841,7 +841,10 @@ fn an_older_page_crossing_the_ring_boundary_only_sends_the_new_rows() {
     assert_eq!(next.records.len(), 1);
     assert_eq!(next.records[0].seq, 2);
     let all = session_update(&mut SentMarker::new(), &state);
-    assert_eq!(all.messages, vec![message("first"), message("second"), message("0")]);
+    assert_eq!(
+        all.messages,
+        vec![message("first"), message("second"), message("0")]
+    );
 }
 
 #[test]

@@ -56,6 +56,13 @@ lines.on('line', raw => {
   runId=message.runId; start=message; fs.writeFileSync('start.json',JSON.stringify(message));
   if(mode==='wrong_owner') return out({type:'started',runId:'other-app-run'});
   out({type:'started'});
+  if(mode==='dense_text') {
+    for(let i=0;i<100;i++) out({type:'text',delta:'a'});
+    out({type:'tool_started',toolCallId:'c1',tool:'Read'});
+    out({type:'tool_finished',toolCallId:'c1',tool:'Read'});
+    for(let i=0;i<100;i++) out({type:'text',delta:'b'});
+    return out({type:'finished',status:'succeeded',text:'a'.repeat(100)+'b'.repeat(100),result:{},messageId:'native-message-id'});
+  }
   if(mode==='error') { process.stderr.write('PRIVATE_SECRET_IN_STDERR'); return out({type:'finished',status:'failed',error:{code:'model_execution_failed',message:'PRIVATE_SECRET_IN_ERROR'}}); }
   if(mode.startsWith('context_error:')) return out({type:'finished',status:'failed',error:{code:mode.slice('context_error:'.length),message:'PRIVATE_SECRET_IN_ERROR /Users/private/request.json'}});
   if(mode==='cleanup_error') return out({type:'finished',status:'failed',cleanupStatus:'unconfirmed',error:{code:'tool_cleanup_incomplete',message:'PRIVATE_SECRET_IN_ERROR'}});
@@ -154,6 +161,39 @@ test('persistent chat completion without private transcript evidence is rejected
  execution.chat={chatId:'11111111-1111-4111-8111-111111111112',sessionId:'22222222-2222-4222-8222-222222222222',sessionDirectory:join(root,'app-chat'),generationId:execution.taskStorageId,cleanupNonce:'b'.repeat(64),nativeUserMessageId:`msg:${execution.taskStorageId}`};
  await assert.rejects(executor.execute(execution),{code:'executor_protocol'});
 });
+test('dense text validates only visible progress, still checking both tool events and terminal delivery', async t => {
+ const {executor,execution,phases}=await fixture(t,'dense_text');
+ t.mock.timers.enable({apis:['Date','setInterval'],now:1000});
+ let checks=0;
+ const observed: number[]=[];
+ execution.assertAuthorized=async()=>{checks++;};
+ execution.emit=async progress=>{phases.push(progress.phase);observed.push(checks);};
+ const result=await executor.execute(execution);
+ assert.deepEqual(phases,['starting','thinking','tool','thinking']);
+ const baseline=observed[0]!;
+ assert.deepEqual(observed.map(n=>n-baseline),[0,1,2,4]);
+ assert.equal(checks-baseline,5);
+ assert.equal(result.result.text,'a'.repeat(100)+'b'.repeat(100));
+});
+
+test('an independent authorization check cancels a silent task waiting for permission', { timeout: 15_000 }, async t => {
+ const shown=Promise.withResolvers<void>();
+ let revoked=false, closed=false;
+ const {root,executor,execution}=await fixture(t,'wait',{permission:async(_input,signal)=>{
+   shown.resolve();
+   return new Promise(resolve=>signal.addEventListener('abort',()=>{closed=true;resolve(false);},{once:true}));
+ }});
+ t.mock.timers.enable({apis:['setInterval']});
+ execution.assertAuthorized=async()=>{if(revoked)throw new Error('access revoked');};
+ const rejected=assert.rejects(executor.execute(execution),/access revoked/);
+ await shown.promise;
+ revoked=true;
+ t.mock.timers.tick(1000);
+ await rejected;
+ assert.equal(closed,true);
+ assert.equal(await fs.readFile(join(taskCwd(root,execution),'cancel_received'),'utf8'),'cancel received');
+});
+
 test('cancellation aborts permission UI and lets native cleanup close the child before signalling',async t=>{
  let shown!:()=>void;const prompt=new Promise<void>(resolve=>{shown=resolve;});let uiAborted=false;
  const {root,executor,execution,controller,children}=await fixture(t,'wait',{permission:async(_input,signal)=>{shown();return new Promise(resolve=>signal.addEventListener('abort',()=>{uiAborted=true;resolve(false);},{once:true}));}});

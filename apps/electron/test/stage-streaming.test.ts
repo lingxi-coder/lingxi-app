@@ -84,3 +84,32 @@ test('retraction removes the streamed tail and a later reply never reuses its te
   const replacement = stageStructure(removed, 'session', state.items, undefined, []);
   assert.equal(project(replacement)[0], state.items[0]);
 });
+
+import { historyProjection } from '../src/renderer/components/historyProjection';
+import { promptFollowsTail } from '../src/renderer/components/stageTranscript';
+import { assistantFirstOfReplyByItem } from '../src/renderer/components/nativeUiSiteProps';
+
+test('history chunks preserve activity grouping and reply boundaries across prepends and patches', () => {
+  const items: RunItem[] = Array.from({ length: 500 }, (_, i) => i % 4 === 0
+    ? { type: 'thinking', id: String(i), done: true, text: 'done' }
+    : { ...answer, role: i % 19 ? 'assistant' : 'user', id: String(i) });
+  const previous = historyProjection(items);
+  const merged = [prompt, answer, ...items];
+  const next = historyProjection(merged, previous);
+  assert.equal(next.blocks.at(-1), previous.blocks.at(-1));
+  assert.deepEqual(next.rows, transcriptActivities(transcriptRows(merged, false, false, true), false));
+  for (const [id, first] of assistantFirstOfReplyByItem(merged)) assert.equal(next.firstAssistant(id), first);
+  const patched = merged.slice();
+  patched[480] = { ...prompt, id: merged[480]!.id };
+  const changed = historyProjection(patched, next);
+  assert.notEqual(changed.blocks.at(-1), next.blocks.at(-1));
+  assert.equal(changed.source(patched[480]!.id), patched[480]);
+  assert.deepEqual(changed.rows, transcriptActivities(transcriptRows(patched, false, false, true), false));
+});
+
+test('tail comparison preserves absent, replaced, identical and prepended prompt behavior', () => {
+  const rows = [prompt, answer];
+  for (const id of ['prompt', 'reply', 'missing']) for (const tail of ['prompt', 'reply', 'missing']) {
+    assert.equal(promptFollowsTail(rows, id, tail), rows.findIndex(r => r.id === id) > rows.findIndex(r => r.id === tail));
+  }
+});

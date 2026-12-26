@@ -197,3 +197,63 @@ test('an expired-account recheck cannot clear a newer failure or replace a switc
   assert.deepEqual(published, ['B']);
   assert.equal(checks, 2);
 });
+
+test('Flow binds each operation separately and revokes stale success and failure callbacks on a switch', async () => {
+  const { composerVoice } = await import('../src/renderer/audio/composerVoice');
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  voice.speech.source = 'provider';
+  const directory = { storeScope: 's', configRevision: 1, health: [] as any[],
+    accounts: ['A', 'B'].map(accountId => ({
+      accountId, providerId: 'openai', executionBindingId: 'openai', authKind: 'api_key' as const,
+      displayName: 'Studio ' + accountId, userPriority: 0, configRevision: 1, identityGeneration: 1, enabled: true,
+      credentialRef: { storeScope: 's', secretRef: 'test.' + accountId },
+    })) };
+  const current = (id: string) => composerVoice(voice, { ...defaultNativeAudioSnapshot(), sessionContext: {
+    sessionId: 'chat', profileId: 'openai', accountScope: JSON.stringify({
+      account_id: id, identity_generation: 1, store_scope: 's' }),
+  } }, directory, 'chat');
+  const begin = (kind: 'recognition' | 'speech') => ({ kind, selectionKey: current('A').selectionKeys[kind] });
+  for (const operation of [begin('recognition'), begin('speech')]) {
+    assert.equal(current('A').matches(operation), true);
+    assert.equal(current('B').matches(operation), false);
+  }
+  voice.recognition.cloud = { binding: 'explicit_profile', profileId: 'account.A', modelId: null };
+  const recording = begin('recognition');
+  assert.equal(current('B').matches(recording), true);
+  directory.health.push({ accountId: 'B', identityGeneration: 1, healthRevision: 1, status: 'quota_exhausted' });
+  assert.equal(current('A').matches(recording), true);
+  assert.equal(current('A').conversation.quotaOperation, undefined);
+  assert.equal(current('B').conversation.quotaOperation, 'speech');
+  assert.match(current('B').quotaDetail('speech'), /Studio B/);
+  directory.accounts[0]!.identityGeneration++;
+  assert.equal(current('B').matches(recording), false);
+  voice.speech.source = 'automatic';
+  voice.speech.voice = { source: 'system', id: 'local' };
+  assert.equal(current('B').matches(begin('speech')), true);
+  assert.equal(current('B').conversation.quotaOperation, undefined);
+});
+
+test('automatic and tapped quota guides expire together while unrelated runtime failures survive recovery', async () => {
+  const { composerVoice } = await import('../src/renderer/audio/composerVoice');
+  const { blockedAudioGuidance, quotaGuidance } = await import('../src/renderer/audio/audioFeatureGate');
+  const voice = audioConfigurationDefaults();
+  voice.recognition.source = 'provider';
+  const snapshot = defaultNativeAudioSnapshot();
+  const blocked = composerVoice(voice, { ...snapshot, providerIssues: { recognition: 'quota_exhausted' } }, undefined, 'chat');
+  const recovered = composerVoice(voice, snapshot, undefined, 'chat');
+  const automatic = blocked.fromGate(quotaGuidance('recognition'));
+  const runtime = quotaGuidance('recognition');
+  let checks = 0;
+  for (const gate of [blocked.dictation.gate, blocked.conversation]) {
+    const tapped = blocked.fromGate(blockedAudioGuidance(gate, async () => ++checks));
+    assert.ok(automatic?.gateKey);
+    assert.equal(tapped?.gateKey, automatic.gateKey);
+    assert.equal(blocked.clearRecovered(tapped), tapped);
+    assert.equal(recovered.clearRecovered(tapped), null);
+  }
+  assert.equal(checks, 2);
+  assert.equal(recovered.clearRecovered(automatic), null);
+  assert.equal(recovered.clearRecovered(runtime), runtime);
+  assert.equal(blocked.clearRecovered(null), null, 'dismissal stays dismissed');
+});

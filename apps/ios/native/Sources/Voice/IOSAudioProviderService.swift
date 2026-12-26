@@ -635,10 +635,12 @@ final class IOSAudioProviderService {
 
     /// Keep the admitted host, owner, voice and policy. Once the first response
     /// resolves a pool, later segments must match that exact account generation.
-    func speechSegment(_ cloud: PinnedOperation, previous: IOSAudioSessionContext?, first: Bool) throws -> PinnedOperation {
+    func speechSegment(_ cloud: PinnedOperation, previous: IOSAudioSessionContext?, first: Bool) throws
+        -> (operation: PinnedOperation, followsSession: Bool) {
         var operation = cloud
         var request = try Self.object(cloud.requestJSON)
-        if (request["cloud"] as? [String: Any])?["binding"] as? String == "follow_session" {
+        let followsSession = (request["cloud"] as? [String: Any])?["binding"] as? String == "follow_session"
+        if followsSession {
             guard var session = request["session"] as? [String: Any],
                   let current = sessionRoutes.context(for: cloud.owner),
                   current.sessionId == session["sessionId"] as? String,
@@ -657,7 +659,7 @@ final class IOSAudioProviderService {
         operation.id = UUID().uuidString.lowercased()
         request["operationId"] = operation.id
         operation.requestJSON = String(decoding: try JSONSerialization.data(withJSONObject: request, options: .sortedKeys), as: UTF8.self)
-        return operation
+        return (operation, followsSession)
     }
 
     func synthesizeSegment(_ operation: PinnedOperation, text: String, maximumBytes: UInt64) async throws

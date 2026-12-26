@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { MediaCaptureStopError } from '../src/main/audio/nativeAudioManager';
 import type { AudioOperationResultDto } from '@lingxi/bridge-client';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
@@ -767,4 +768,99 @@ test('live admission accepts managed logical or concrete profiles and ignores un
     assert.equal('accountScope' in f.usage[0].metadata, false);
     await f.controller.stop();
   }
+});
+
+test('error with an exact close receipt releases the realtime owner exactly once, even across repeated stop', async () => {
+  for (const confirmed of [true, false]) {
+    const closed = deferred<void>();
+    let releases = 0;
+    const f = setup({ retainRuntime: () => () => { releases++; }, stopCapture: async () => {
+      throw new MediaCaptureStopError('recording failed', confirmed, closed.promise);
+    } });
+    await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+    await assert.rejects(f.controller.stop(), /recording failed/);
+    assert.equal(releases, confirmed ? 1 : 0);
+    closed.resolve(); await tick();
+    await f.controller.stop();
+    assert.equal(releases, 1);
+    assert.equal(f.stops(), 1);
+  }
+});
+
+test('played PCM buffers are released while remaining packets stay queued', () => {
+  const f = setup();
+  const c = f.controller as any;
+  c.queue = [1, 2, 3].map(id => ({ data: Buffer.from([id, 0]), bytes: 2, sampleRateHz: 24000 }));
+  assert.equal(c.dequeuePlayback().data[0], 1);
+  assert.equal(c.queue[0], undefined);
+  assert.equal(c.dequeuePlayback().data[0], 2);
+  assert.equal(c.dequeuePlayback().data[0], 3);
+  assert.equal(c.queue.length, 0);
+});
+
+
+test('a realtime quota event is visible before delayed device close and cannot be overwritten by it', async () => {
+  const gate = deferred<void>();
+  let releases = 0;
+  const f = setup({ stopCapture: () => gate.promise, retainRuntime: () => () => { releases++; } });
+  await f.controller.start(audioConfigurationDefaults());
+  f.send(ready); await tick();
+  f.send({ type: 'error', reasonCode: 'quota_exhausted', message: 'private diagnostic' });
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+  assert.equal(f.states.at(-1)?.detail, 'Cloud audio quota exhausted');
+  assert.equal(releases, 0);
+  gate.resolve(); await tick();
+  assert.equal(releases, 1);
+  assert.equal(f.states.at(-1)?.phase, 'failed');
+});
+
+test('account changes during teardown revoke the pending realtime start', async () => {
+  const gate = deferred<void>();
+  const f = setup({ stopCapture: () => gate.promise });
+  await f.controller.start(audioConfigurationDefaults()); f.send(ready); await tick();
+  let current = true;
+  const replacement = f.controller.start(audioConfigurationDefaults(), undefined, f.runtime, undefined, () => current);
+  await tick();
+  current = false;
+  gate.resolve();
+  await assert.rejects(replacement, /context changed/);
+  assert.equal(f.starts.length, 1);
+  assert.equal(f.captures(), 1);
+});
+
+test('realtime readiness and reply waits are bounded but long listening stays active', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = setup();
+  await f.controller.start(audioConfigurationDefaults());
+  t.mock.timers.tick(120_000);
+  assert.equal(f.states.at(-1)?.detail, 'realtime_audio/timeout');
+  assert.equal(f.controller.sessionId, undefined);
+  await f.controller.start(audioConfigurationDefaults());
+  f.send(ready); await tick();
+  t.mock.timers.tick(600_000);
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  await f.controller.commit();
+  t.mock.timers.tick(120_000);
+  assert.equal(f.states.at(-1)?.detail, 'realtime_audio/timeout');
+  assert.equal(f.stops(), 1);
+  assert.equal(f.controller.sessionId, undefined);
+});
+
+test('a disconnected operation cannot close its replacement and a rejected commit releases the owner', async () => {
+  const f = setup();
+  const starts: Array<() => void> = [];
+  const send = f.runtime.startRealtimeAudio;
+  f.runtime.startRealtimeAudio = (json, disconnected) => { starts.push(disconnected!); send(json); };
+  await f.controller.start(audioConfigurationDefaults());
+  await f.controller.start(audioConfigurationDefaults());
+  starts[0]();
+  f.send(ready); await tick();
+  assert.equal(f.states.at(-1)?.phase, 'listening');
+  f.runtime.realtimeAudioInput = () => { throw new Error('private-connection-error'); };
+  await assert.rejects(f.controller.commit(), { message: 'realtime_audio/connection' });
+  starts[1]();
+  assert.equal(f.states.filter(state => state.phase === 'failed').length, 1);
+  assert.equal(f.controller.sessionId, undefined);
+  assert.equal(f.stops(), 1);
+  assert.doesNotMatch(JSON.stringify(f.states), /private-connection-error/);
 });

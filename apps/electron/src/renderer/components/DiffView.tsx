@@ -201,6 +201,26 @@ interface DiffRowProps {
   language?: string;
 }
 
+// Reuse highlighted HTML across viewport recycling and disclosure changes.
+// Weak keys avoid keeping old conversations alive. Rotate at either cap.
+let rowColors = new WeakMap<DiffRowDto, { language: string; html: string }>();
+let cachedRows = 0;
+let cachedChars = 0;
+export function diffRowHtml(row: DiffRowDto, language: string) {
+  const cached = rowColors.get(row);
+  if (cached?.language === language) return cached.html;
+  const html = highlightCodeForDisplay(row.segments[0]!.text, language, true).html;
+  if (!html || html.length > 64 * 1024) return html;
+  if (cachedRows >= 512 || cachedChars + html.length > 512 * 1024) {
+    rowColors = new WeakMap();
+    cachedRows = cachedChars = 0;
+  }
+  cachedRows++;
+  cachedChars += html.length;
+  rowColors.set(row, { language, html });
+  return html;
+}
+
 const DiffRow = memo(function DiffRow({ row, gutterWidth, dark, language }: DiffRowProps) {
   const kind = rowKind(row.kind);
   // Preserve native word emphasis and deletion styling. Only the plain,
@@ -209,7 +229,7 @@ const DiffRow = memo(function DiffRow({ row, gutterWidth, dark, language }: Diff
     const [part] = row.segments;
     if (!language || kind === 'remove' || row.word_diffed || row.segments.length !== 1
       || !part || part.class !== 'plain' || part.emph || part.text.length > 4096) return;
-    return highlightCodeForDisplay(part.text, language, true).html;
+    return diffRowHtml(row, language);
   }, [kind, language, row]);
   return (
     <div style={ROW_STYLE[kind]}>
@@ -258,7 +278,7 @@ export const DiffView = memo(function DiffView({ diff, position }: DiffViewProps
   const t = useT();
   useI18n();
   const scroller = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(position?.top ?? 0);
+  const [, refreshRange] = useState(0);
   // ToolCall mounts this view only while expanded. Share the existing file
   // review highlighter and restrict its work to the mounted scroll window.
   const deferred = !diff.language && diff.file_path ? reviewLanguage(diff.file_path) : undefined;
@@ -275,7 +295,7 @@ export const DiffView = memo(function DiffView({ diff, position }: DiffViewProps
     }
     return result;
   }, [windowed, diff.rows]);
-  const { start, end } = windowed ? transcriptWindowRange(offsets, scrollTop, 420, 6) : { start: 0, end: diff.rows.length };
+  const { start, end } = windowed ? transcriptWindowRange(offsets, scroll.top, 420, 6) : { start: 0, end: diff.rows.length };
   useLayoutEffect(() => {
     const node = scroller.current;
     if (!node || !position) return;
@@ -330,7 +350,10 @@ export const DiffView = memo(function DiffView({ diff, position }: DiffViewProps
         scroll.left = node.scrollLeft;
         // Retain horizontal extent when the widest visible row scrolls out.
         if (node.scrollWidth > node.clientWidth) scroll.width = Math.max(scroll.width, node.scrollWidth);
-        if (windowed) setScrollTop(node.scrollTop);
+        if (windowed) {
+          const next = transcriptWindowRange(offsets, scroll.top, 420, 6);
+          if (next.start !== start || next.end !== end) refreshRange(n => n + 1);
+        }
       } : undefined}>
         <div style={windowed ? { lineHeight: '18px', minWidth: scroll.width, paddingTop: offsets[start],
           paddingBottom: offsets[diff.rows.length]! - offsets[end]! } : undefined}>

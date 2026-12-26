@@ -13,9 +13,8 @@ let hljs: Highlighter | undefined;
 let commonReady = false;
 const loading = new Map<string, Promise<void>>();
 
-// Literal imports allow the production bundler to split grammars. Only
-// auto-detection and aliases outside this list need the common bundle.
-const grammars = {
+// Named languages and auto-detection share the same split modules.
+const commonGrammars = {
   'xml': () => import('highlight.js/lib/languages/xml'),
   'bash': () => import('highlight.js/lib/languages/bash'),
   'c': () => import('highlight.js/lib/languages/c'),
@@ -54,25 +53,30 @@ const grammars = {
   'wasm': () => import('highlight.js/lib/languages/wasm'),
 };
 
+const detectionLanguages = Object.keys(commonGrammars);
+const grammars = {
+  ...commonGrammars,
+  scala: () => import('highlight.js/lib/languages/scala'),
+  dockerfile: () => import('highlight.js/lib/languages/dockerfile'),
+};
+
 function grammarKey(language?: string) {
   const name = normalizedLanguage(language);
-  return name && Object.prototype.hasOwnProperty.call(grammars, name) ? name as keyof typeof grammars : 'common';
+  if (!name) return 'auto';
+  return Object.prototype.hasOwnProperty.call(grammars, name) ? name as keyof typeof grammars : undefined;
 }
 
 function available(key: ReturnType<typeof grammarKey>) {
-  return commonReady || (key !== 'common' && !!hljs?.getLanguage(key));
+  return key === 'auto' ? commonReady : !key || !!hljs?.getLanguage(key);
 }
 
 export function loadCodeHighlighter(language?: string): Promise<void> {
   const key = grammarKey(language);
-  if (available(key)) return Promise.resolve();
+  if (!key || available(key)) return Promise.resolve();
   const pending = loading.get(key);
   if (pending) return pending;
-  const task = (key === 'common'
-    ? import('highlight.js/lib/common').then(module => {
-      hljs = module.default;
-      commonReady = true;
-    })
+  const task = (key === 'auto'
+    ? Promise.all(detectionLanguages.map(loadCodeHighlighter)).then(() => { commonReady = true; })
     : Promise.all([import('highlight.js/lib/core'), grammars[key]()]).then(([core, grammar]) => {
       hljs ??= core.default;
       if (!hljs.getLanguage(key)) hljs.registerLanguage(key, grammar.default);
@@ -97,28 +101,77 @@ export function useCodeHighlighter(enabled: boolean, language?: string) {
 }
 
 const LANGUAGE_ALIASES: Readonly<Record<string, string>> = {
-  'c++': 'cpp',
+  'atom': 'xml',
   'c#': 'csharp',
-  cjs: 'javascript',
-  cs: 'csharp',
-  html: 'xml',
-  htm: 'xml',
-  js: 'javascript',
-  jsx: 'javascript',
-  md: 'markdown',
-  mjs: 'javascript',
-  objc: 'objectivec',
-  py: 'python',
-  rb: 'ruby',
-  rs: 'rust',
-  sh: 'bash',
-  svg: 'xml',
-  text: 'plaintext',
-  ts: 'typescript',
-  tsx: 'typescript',
-  txt: 'plaintext',
-  yml: 'yaml',
-  zsh: 'bash',
+  'c++': 'cpp',
+  'cc': 'cpp',
+  'cjs': 'javascript',
+  'console': 'shell',
+  'cs': 'csharp',
+  'cts': 'typescript',
+  'cxx': 'cpp',
+  'gemspec': 'ruby',
+  'golang': 'go',
+  'gql': 'graphql',
+  'gyp': 'python',
+  'h': 'c',
+  'h++': 'cpp',
+  'hh': 'cpp',
+  'hpp': 'cpp',
+  'html': 'xml',
+  'hxx': 'cpp',
+  'ipython': 'python',
+  'irb': 'ruby',
+  'js': 'javascript',
+  'json5': 'json',
+  'jsonc': 'json',
+  'jsp': 'java',
+  'jsx': 'javascript',
+  'kt': 'kotlin',
+  'ktm': 'kotlin',
+  'kts': 'kotlin',
+  'ktx': 'kotlin',
+  'mak': 'makefile',
+  'make': 'makefile',
+  'md': 'markdown',
+  'mjs': 'javascript',
+  'mk': 'makefile',
+  'mkd': 'markdown',
+  'mkdown': 'markdown',
+  'mm': 'objectivec',
+  'mts': 'typescript',
+  'obj-c': 'objectivec',
+  'obj-c++': 'objectivec',
+  'objc': 'objectivec',
+  'objective-c++': 'objectivec',
+  'patch': 'diff',
+  'pl': 'perl',
+  'plist': 'xml',
+  'pluto': 'lua',
+  'pm': 'perl',
+  'podspec': 'ruby',
+  'py': 'python',
+  'pycon': 'python-repl',
+  'rb': 'ruby',
+  'rs': 'rust',
+  'rss': 'xml',
+  'sh': 'bash',
+  'shellsession': 'shell',
+  'svg': 'xml',
+  'text': 'plaintext',
+  'thor': 'ruby',
+  'toml': 'ini',
+  'ts': 'typescript',
+  'tsx': 'typescript',
+  'txt': 'plaintext',
+  'vb': 'vbnet',
+  'wsf': 'xml',
+  'xhtml': 'xml',
+  'xjb': 'xml',
+  'xsd': 'xml',
+  'xsl': 'xml',
+  'yml': 'yaml',
+  'zsh': 'bash',
 };
 
 const LANGUAGE_LABELS: Readonly<Record<string, string>> = {
@@ -147,7 +200,7 @@ type HighlightedCode = {
 function normalizedLanguage(language?: string): string | undefined {
   const normalized = language?.trim().toLowerCase().replace(/^language-/, '');
   if (!normalized) return undefined;
-  return LANGUAGE_ALIASES[normalized] ?? normalized;
+  return Object.prototype.hasOwnProperty.call(LANGUAGE_ALIASES, normalized) ? LANGUAGE_ALIASES[normalized] : normalized;
 }
 
 function languageLabel(language?: string): string {
@@ -172,7 +225,7 @@ export function highlightCodeForDisplay(code: string, language: string | undefin
       const highlighted = hljs.highlight(code, { language: normalized, ignoreIllegals: true });
       return { html: highlighted.value, language: normalized, label: languageLabel(normalized) };
     }
-    const highlighted = hljs.highlightAuto(code);
+    const highlighted = hljs.highlightAuto(code, detectionLanguages);
     return {
       html: highlighted.value,
       language: highlighted.language,

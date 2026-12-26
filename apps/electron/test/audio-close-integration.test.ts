@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import fsPromises from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,12 +9,13 @@ import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { BridgeClient, validateClientEvent } from '@lingxi/bridge-client';
 import { MAX_BRIDGE_FRAME_BYTES } from '@lingxi/bridge-client/protocol';
+import { ProviderAudioHost } from '../src/main/audio/providerAudioHost';
 import { NativeAudioManager } from '../src/main/audio/nativeAudioManager';
 import { SessionRuntime } from '../src/main/bridge';
 import { RealtimeAudioController, type RealtimeAudioRuntime } from '../src/main/audio/realtimeAudioController';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
-import { HostController } from '../src/main/host';
+import { CH_DIAGNOSTICS_EXPORT, CH_MICROPHONE_ACCESS_GET, HostController } from '../src/main/host';
 import { SettingsStore } from '../src/main/settings';
 import { CH_REALTIME_AUDIO_COMMAND } from '../src/shared/realtimeAudio';
 import { CH_BOT_SPEECH_INPUT } from '../../../packages/teams/voice-input';
@@ -77,7 +80,8 @@ async function uiOwnerFixture(audio: NativeAudioManager) {
   host.registerWindow(sender as any, frame.url); host.registerIpc();
   const event = { sender, senderFrame: frame };
   const lease = (retain: boolean) => handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, sessionId, leaseId, retain);
-  const listen = () => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined, { sessionId, leaseId });
+  const listen = (agentFlow = false) => handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type: 'listen', language: 'en-US' }, undefined, undefined,
+    { sessionId, leaseId, ...(agentFlow ? { agentFlow: true } : {}) });
   return { runtime, lease, listen, host, settings, diagnostics, event, handlers, sessionId, async close() { host.dispose(); await runtime.dispose(); rmSync(root, { recursive: true, force: true }); } };
 }
 
@@ -166,10 +170,8 @@ test('realtime preflight keeps private provider diagnostics out of IPC and the l
     config.conversation.mode = 'realtime';
     ui.settings.update({ voice: config, voiceRevision: 0 });
     Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
-    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
-      ...f.manager.getSnapshot(),
-      realtimeReadiness: { supported: true, ready: false, profileId: 'private-account', reason: 'private-provider-error' },
-    } });
+    Object.defineProperty(ui.runtime, 'audioSessionContext', { value: { sessionId: ui.sessionId, profileId: 'private-account', accountScope: 'pinned' } });
+    f.manager.checkRealtime = async () => ({ supported: true, ready: false, profileId: 'private-account', reason: 'private-provider-error' });
     const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
     await assert.rejects(live(ui.event, 'start'), { message: 'realtime_audio/configuration' });
     const diagnostics = ui.diagnostics.snapshot().filter(d => d.message.includes('"realtime_audio"'));
@@ -1802,9 +1804,7 @@ test('live IPC binds preflight profile, concrete scope and implicit model throug
     Object.defineProperty(ui.runtime, 'audioSessionContext', { value: context });
     Object.defineProperty(ui.runtime, 'realtimeAudioSupported', { value: true });
     const capabilities = { supported: true, ready: true, profileId: context.profileId, providerId: 'openai', defaultModelId: 'probed' };
-    f.manager.request = async () => ({ type: 'snapshot', snapshot: {
-      ...f.manager.getSnapshot(), sessionContext: { ...context }, realtimeReadiness: { ...capabilities },
-    } });
+    f.manager.checkRealtime = async () => ({ ...capabilities });
     let receive: ((json: string) => void) | undefined, operationId: string | undefined;
     let starts = 0, stops = 0;
     ui.runtime.onRealtimeAudioEvent = callback => { receive = callback; return () => { receive = undefined; }; };
@@ -1828,4 +1828,108 @@ test('live IPC binds preflight profile, concrete scope and implicit model throug
     assert.equal(f.helper.writes.length, 1, 'the priming snapshot is the only device request');
     assert.deepEqual(f.manager.getAudioUsageLedger(), []);
   } finally { await ui.close(); await f.close(); }
+});
+
+test('realtime admission rechecks the replacement identity before starting and surfaces its quota', async () => {
+  for (const exhausted of [true, false]) {
+    const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+    const cfg = audioConfigurationDefaults();
+    cfg.conversation.mode = 'realtime';
+    const settings = (ui.host as any).settings;
+    const getPublic = settings.getPublic.bind(settings);
+    settings.getPublic = () => ({ ...getPublic(), voice: cfg });
+    const rt = ui.runtime as any;
+    Object.defineProperty(rt, 'realtimeAudioSupported', { get: () => true });
+    const select = (id: string) => { rt.cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'openai', accountScope: id }; };
+    const checks: string[] = [], starts: string[] = [];
+    rt.startRealtimeAudio = () => starts.push(rt.audioSessionContext.accountScope);
+    rt.stopRealtimeAudio = () => {};
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => { resume = resolve; });
+    f.manager.checkRealtime = async (_config, context) => {
+      checks.push(context!.accountScope!);
+      if (checks.length === 1) await gate;
+      if (context?.accountScope === 'B' && exhausted) throw new Error('Cloud audio quota exhausted');
+      return { supported: true, ready: true, profileId: 'openai', providerId: 'openai', models: [], modelIds: [] };
+    };
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    try {
+      select('A');
+      const pending = live(ui.event, 'start');
+      await tick();
+      select('B');
+      resume();
+      if (exhausted) await assert.rejects(pending, /quota exhausted/);
+      else await pending;
+      assert.deepEqual(checks, ['A', 'B']);
+      assert.deepEqual(starts, exhausted ? [] : ['B']);
+      assert.equal(f.helper.writes.length, 1);
+      if (!exhausted) await live(ui.event, 'stop');
+    } finally { resume(); await ui.close(); await f.close(); }
+  }
+});
+
+test('connection loss terminates only its realtime operation immediately and fences the exact capture', async () => {
+  for (const phase of ['connecting', 'listening', 'thinking', 'replacement', 'quota']) {
+    const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+    const rt = ui.runtime as any;
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    config.conversation.interaction = 'turn_based';
+    ui.settings.update({ voice: config, voiceRevision: 0 });
+    let operationId = '', stops = 0, finish!: () => void;
+    const closing = new Promise<void>(resolve => { finish = resolve; });
+    const states: any[] = [];
+    ui.event.sender.send = ((_channel: string, state: any) => { if (state?.phase) states.push(state); }) as any;
+    const wire = () => {
+      const client = Object.assign(new EventEmitter(), { close() {}, sendCommand(cmd: any) {
+        if (cmd.type === 'start_realtime_audio') operationId = JSON.parse(cmd.request_json).operationId;
+      } });
+      rt.wireClient(client, ++rt.generation);
+      rt.activeWorkspace = rt.projectPath;
+      rt.verifiedRealtimeAudio = true;
+      rt.cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'openai', accountScope: 'test' };
+      return client;
+    };
+    const client = wire();
+    f.manager.checkRealtime = async () => ({ supported: true, ready: true, profileId: 'openai', providerId: 'openai' });
+    f.manager.startRealtimeCapture = async () => started('pinned') as any;
+    f.manager.stopRealtimeCapture = async (_session, handle) => {
+      assert.equal(handle, 'pinned');
+      stops++;
+      if (phase !== 'thinking') await closing;
+    };
+    const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+    const emit = (e: object) => client.emit('event', { type: 'realtime_audio_event', session_id: ui.sessionId,
+      event_json: JSON.stringify({ ...e, operationId }) });
+    try {
+      await live(ui.event, 'start');
+      if (phase !== 'connecting' && phase !== 'replacement') {
+        emit({ type: 'session_ready', profileId: 'openai', accountScope: 'test',
+          inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 24000 } });
+        await tick();
+        assert.equal(states.at(-1)?.phase, 'listening');
+        if (phase === 'thinking') await live(ui.event, 'commit');
+      }
+      if (phase === 'quota') emit({ type: 'error', reasonCode: 'quota_exhausted', message: 'private' });
+      if (phase === 'replacement') wire();
+      else client.emit('close', 1006, 'test');
+      assert.equal(states.at(-1)?.detail, phase === 'quota' ? 'Cloud audio quota exhausted' : 'realtime_audio/connection');
+      assert.equal(rt.realtimeAudioSubscribers.size, 0);
+      assert.equal((ui.host as any).realtimeAudioWindow, undefined);
+      assert.equal(ui.runtime.hasActiveAudio, phase === 'listening' || phase === 'quota');
+      finish();
+      await tick();
+      assert.equal(ui.runtime.hasActiveAudio, false);
+      assert.equal(stops, phase === 'connecting' || phase === 'replacement' ? 0 : 1);
+      assert.equal(states.filter(state => state.phase === 'failed').length, 1);
+      if (phase === 'replacement') {
+        await live(ui.event, 'start');
+        client.emit('close', 1006, 'old');
+        assert.equal(rt.realtimeAudioSubscribers.size, 1);
+        assert.equal((ui.host as any).realtimeAudioWindow, ui.event.sender);
+        await live(ui.event, 'stop');
+      }
+    } finally { finish(); await ui.close(); await f.close(); }
+  }
 });

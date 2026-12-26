@@ -140,7 +140,7 @@ assert sys.argv[sys.argv.index("--expected-revision")+1] == "abc"
         self.assertLess(ios.index("id: swift-repositories"), ios.index("run_goal_mobile_ci.py ios"))
         self.assertLess(ios.index("run_goal_mobile_ci.py ios"), ios.index("Save resolved Swift repositories"))
         for marker in ["xcodebuild -version", "apps/ios/native/project.yml", "Package.resolved",
-                       "github.ref == 'refs/heads/main' && matrix.suite == 'goal'", "swift-repositories.outputs.cache-primary-key"]:
+                       "github.ref == 'refs/heads/main' && steps.swift-repositories.outputs.cache-hit != 'true'", "swift-repositories.outputs.cache-primary-key"]:
             self.assertIn(marker, ios)
 
     def test_cache_boundaries(self):

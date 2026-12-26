@@ -961,7 +961,7 @@ export class DiagnosticBuffer {
     if (source === 'bridge' && event === 'engine_log') {
       this.scheduleEngineDrain();
       if (this.engineBudget <= 0) {
-        const length = String(details.message).length;
+        const length = String(details['message']).length;
         if (length > ENGINE_LOG_CHARACTERS) { this.engineDropped++; return; }
         // Retain the newest entries in original order, evicting ordinary
         // lines before warnings/errors. Discard before redaction or encoding.

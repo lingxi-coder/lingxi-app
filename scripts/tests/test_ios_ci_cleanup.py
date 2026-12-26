@@ -270,7 +270,12 @@ class CleanupTests(unittest.TestCase):
         producer = workflow.split("  ios-shared:\n", 1)[1].split("  ios:\n", 1)[0]
         self.assertIn('LINGXI_SIM_ARM64_ONLY: "1"', producer)
         self.assertLess(producer.index("shared_ios_ffi.py publish"), producer.index("actions/upload-artifact"))
-        self.assertIn("suite: [goal, regressions]", ios)
+        self.assertNotIn("matrix.suite", ios)
+        self.assertEqual(ios.count("run_goal_mobile_ci.py ios"), 1)
+        self.assertIn('--include-regressions --regression-simulator "$REGRESSION_SIMULATOR"', ios)
+        self.assertIn("for suite in goal regressions", ios)
+        self.assertEqual(workflow.count("bash scripts/tests/test-rootfs-tooling.sh"), 1)
+        self.assertIn('LINGXI_SIM_ARM64_ONLY: "0"', ios)
         self.assertIn("IOS_SHARED_FFI_DIGEST: ${{ needs.ios-shared.outputs.digest }}", ios)
         self.assertLess(ios.index("actions/download-artifact"), ios.index("Build XCFramework + Swift bindings"))
         self.assertIn("CARGO_TARGET_DIR: ${{ runner.temp }}/lingxi-ios-cargo-${{ github.run_id }}-${{ github.run_attempt }}", ios)

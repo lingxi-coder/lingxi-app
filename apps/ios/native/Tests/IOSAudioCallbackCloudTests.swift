@@ -76,7 +76,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         XCTAssertEqual(provider.sessionContext?.profileId, "account.a")
         XCTAssertEqual(provider.sessionContext?.accountScope, "scope-a")
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while provider.capabilities[.speech] == nil, ContinuousClock.now < deadline {
+        while provider.capabilities[.speech] == nil || host.previewScopes.filter({ $0 == "scope-a" }).count < 3,
+              ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertEqual(provider.capabilities[.speech]?.accountIssue, .quota)
@@ -123,6 +124,23 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         }
     }
 
+    func testRevokedSpeechOwnerCannotPlayInFlightResponse() async throws {
+        let engine = CallbackTestEngine()
+        defer { withExtendedLifetime(engine) {} }
+        let host = CallbackCloudHost()
+        let (provider, owner, attachment) = try attachedProvider(host, engine: engine)
+        let pinned = try await provider.pin(kind: .speech, snapshot: followedSpeech, owner: owner)
+        let playback = CallbackPlaybackDriver()
+        let stream = IOSCloudSpeechStream(cloud: pinned, provider: provider, maximumBytes: 1024, playback: playback) {}
+        host.onSynthesize = { _ = provider.removeConfirmedSessionRoute(attachment: attachment) }
+        stream.enqueue("first")
+        stream.enqueue("second")
+        let outcome = try await stream.finish()
+        XCTAssertEqual(outcome, .interrupted)
+        XCTAssertTrue(playback.playedBytes.isEmpty)
+        XCTAssertEqual(host.synthesisTexts, ["first"])
+    }
+
     func testExplicitSpeechPreservesAccountGenerationAndOwnerWithoutBindingSession() throws {
         let engine = CallbackTestEngine()
         let host = CallbackCloudHost()
@@ -130,7 +148,8 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         let request = #"{"cloud":{"binding":"explicit_profile","profileId":"account.b"},"expectedAccountScope":"scope-b"}"#
         let pinned = IOSAudioProviderService.PinnedOperation(id: "root", host: host, requestJSON: request,
             profileID: "account.b", modelID: "voice", maxDurationSeconds: 20, owner: owner)
-        let next = try provider.speechSegment(pinned, previous: nil, first: false)
+        let (next, followsSession) = try provider.speechSegment(pinned, previous: nil, first: false)
+        XCTAssertFalse(followsSession)
         XCTAssertEqual(next.owner, owner)
         XCTAssertEqual(next.maxDurationSeconds, 20)
         XCTAssertNotEqual(next.id, pinned.id)
@@ -280,6 +299,7 @@ private final class CallbackCloudHost: IOSAudioProviderHostDriving {
     var synthesisScopes: [String] = []
     var operationIDs: [String] = []
     var synthesisResponse: String?
+    var onSynthesize: (() -> Void)?
     var lastTranscriptionRequest: [String: Any]?
     var lastSynthesisRequest: [String: Any]?
     var transcribedAudio: [Data] = []
@@ -302,6 +322,7 @@ private final class CallbackCloudHost: IOSAudioProviderHostDriving {
     }
     func synthesize(requestJson: String, text: String) async throws -> String {
         synthesisTexts.append(text)
+        onSynthesize?()
         lastSynthesisRequest = try JSONSerialization.jsonObject(with: Data(requestJson.utf8)) as? [String: Any]
         if let scope = (lastSynthesisRequest?["session"] as? [String: Any])?["accountScope"] as? String {
             synthesisScopes.append(scope)

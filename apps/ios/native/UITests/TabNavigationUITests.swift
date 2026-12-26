@@ -7,6 +7,11 @@ enum ShellTab: String, CaseIterable {
 }
 
 extension XCUIApplication {
+    /// Keep real account, push, and background services out of simulator fixtures.
+    func isolateSimulatorServices() {
+        launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+    }
+
     func openMainNavigation(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         if buttons[ShellTab.chats.identifier].firstMatch.isHittable { return }
         let open = buttons["navigation.open"].firstMatch
@@ -28,11 +33,14 @@ extension XCUIApplication {
 
     func openSettingsTab(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
         let gear = buttons["settings.gear"].firstMatch
-        // The first frame may arrive after launch() returns. A conversation
-        // exposes its settings gear, while a root section has the drawer.
-        let entry = buttons.matching(NSPredicate(format: "identifier IN %@",
-            ["settings.gear", "navigation.open", ShellTab.settings.identifier])).firstMatch
-        guard entry.waitForExistence(timeout: timeout) else {
+        // The offscreen drawer already contains tab.settings during launch.
+        // Wait for an actionable entry on the actual foreground screen.
+        let drawer = buttons["navigation.open"].firstMatch
+        let settings = buttons[ShellTab.settings.identifier].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            [gear, drawer, settings].contains { $0.exists && $0.isHittable }
+        }, object: nil)
+        guard XCTWaiter.wait(for: [ready], timeout: timeout) == .completed else {
             XCTFail("Settings entry did not appear. " + debugDescription, file: file, line: line)
             return
         }
@@ -61,7 +69,7 @@ final class TabNavigationUITests: XCTestCase {
         app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
-        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.isolateSimulatorServices()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
         XCTAssertTrue(app.buttons["inbox.teams"].waitForExistence(timeout: 20), app.debugDescription)
@@ -119,7 +127,7 @@ final class TabNavigationUITests: XCTestCase {
             if compact {
                 XCTAssertTrue(titleButton.waitForExistence(timeout: 12), app.debugDescription)
                 XCTAssertEqual(titleButton.label, title)
-                XCTAssertTrue(titleButton.isHittable)
+                XCTAssertTrue(titleButton.wait(for: \.isHittable, toEqual: true, timeout: 5))
             } else {
                 XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 12), app.debugDescription)
             }

@@ -5,7 +5,7 @@ final class DesktopSettingsUITests: XCTestCase {
     private func launch(theme: String = "dark", largeText: Bool = false, language: String = "zh-Hans") -> XCUIApplication {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
-        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.isolateSimulatorServices()
         app.launchArguments += ["-AppleLanguages", "(\(language))", "-theme", theme]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if UIDevice.current.userInterfaceIdiom == .pad {
@@ -221,6 +221,7 @@ final class DesktopSettingsUITests: XCTestCase {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.isolateSimulatorServices()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)", "-theme", "light",
                                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
         XCUIDevice.shared.orientation = .portrait
@@ -230,7 +231,7 @@ final class DesktopSettingsUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(input.frame.height, 40)
         for id in ["composer.attachment", "composer.model", "composer.controls", "composer.voice", "composer.flow"] {
             let button = app.buttons[id]
-            XCTAssertTrue(button.isHittable, id)
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5), id)
             XCTAssertEqual(button.frame.midY, app.buttons["composer.voice"].frame.midY, accuracy: 1, id)
             XCTAssertGreaterThanOrEqual(button.frame.height, 44, id)
             XCTAssertGreaterThanOrEqual(button.frame.width, 44, id)

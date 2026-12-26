@@ -21,6 +21,17 @@ final class VoiceCapabilityTests: XCTestCase {
         super.tearDown()
     }
 
+    func testRouteAvailabilityUsesLocalizedLabels() {
+        let model = VoiceCapabilityModel(defaults: defaults)
+        XCTAssertEqual(model.availabilityLabel("offlineModelNotInstalled"), String(localized: "audio_model_not_installed"))
+        for reason in ["noCompatibleOfflineModel", "offlineModelUnsupportedLanguage"] {
+            XCTAssertEqual(model.availabilityLabel(reason), String(localized: "settings_voice_issue_offline_language_unsupported"))
+        }
+        XCTAssertEqual(model.availabilityLabel("systemDenied"), String(localized: "voice_permission_denied_label"))
+        XCTAssertEqual(model.availabilityLabel("providerBindingInvalid"), String(localized: "audio_configuration_required"))
+        XCTAssertEqual(model.availabilityLabel("unknownReason"), String(localized: "voice_temporarily_unavailable"))
+    }
+
     func testPreferencesPersistWithoutProviderSecrets() {
         let model = VoiceCapabilityModel(defaults: defaults)
 

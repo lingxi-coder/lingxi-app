@@ -53,6 +53,7 @@ import com.lingxi.code.voice.audio.AudioSource
 import com.lingxi.code.voice.audio.AudioRouteResolution
 import com.lingxi.code.voice.audio.ProviderAudioCapability
 import com.lingxi.code.voice.audio.ProviderAudioProfileOption
+import com.lingxi.code.voice.audio.resolveAudioLanguage
 import com.lingxi.code.voice.offline.GeneratedModelKind
 import com.lingxi.code.voice.offline.GeneratedOfflineModelEntry
 import com.lingxi.code.voice.offline.GeneratedVoiceModelCatalog
@@ -84,7 +85,8 @@ fun VoicePage(
     val t = LingXiTheme.palette
     val context = LocalContext.current
     val modelStates by VoiceModelDownloader.states.collectAsState()
-    val modelLanguage = context.resources.configuration.locales[0].language
+    val locale = context.resources.configuration.locales[0]
+    val modelLanguage = locale.language
     val allClearLabel = stringResource(R.string.settings_voice_all_clear)
     val permissionLabel = stringResource(R.string.voice_issue_need_mic_permission)
     val issues = capability.blockingIssues.joinToString(" · ") { issue ->
@@ -124,7 +126,7 @@ fun VoicePage(
                     emptyList()
                 },
                 selected = voice.language,
-                detail = capability.effectiveLanguage.takeIf { voice.language == "auto" },
+                detail = if (voice.language == "auto") resolveAudioLanguage(voice.language, locale.toLanguageTag()) else null,
                 onSelect = { language -> onChange { it.copy(language = language) } },
             )
             VoiceChoiceRow(
@@ -133,8 +135,11 @@ fun VoicePage(
                     capability.providerRecognition?.supported == true || capability.providerRecognitionProfiles.isNotEmpty(),
                 ),
                 selected = voice.recognition.source.value,
-                detail = if (capability.microphonePermission != VoicePermissionStatus.Granted) permissionLabel
-                    else routeSummary(capability.recognitionRoute, capability.recognitionReadiness),
+                detail = when {
+                    capability.recognitionRoute == null -> null
+                    capability.microphonePermission != VoicePermissionStatus.Granted -> permissionLabel
+                    else -> routeSummary(capability.recognitionRoute, capability.recognitionReadiness)
+                },
                 needsAttention = capability.microphonePermission != VoicePermissionStatus.Granted ||
                     capability.recognitionReadiness != AudioReadiness.AVAILABLE,
                 onSelect = { source ->
@@ -696,9 +701,10 @@ private fun permissionStatusLabel(status: VoicePermissionStatus): String = when 
 
 
 @Composable
-private fun routeSummary(route: AudioRouteResolution?, readiness: AudioReadiness): String {
+private fun routeSummary(route: AudioRouteResolution?, readiness: AudioReadiness): String? {
+    if (route == null) return null
     if (readiness != AudioReadiness.AVAILABLE) return readinessLabel(readiness)
-    val effective = route?.effective ?: return stringResource(R.string.audio_guide_configuration_detail)
+    val effective = route.effective ?: return stringResource(R.string.audio_guide_configuration_detail)
     if (route.requested.source != AudioSource.AUTOMATIC) return readinessLabel(readiness)
     val source = when (effective.source) {
         AudioSource.SYSTEM -> stringResource(R.string.audio_source_system)

@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeepLinkInboxTest {
+    @Test fun `disabled routes never consume queue capacity or report overflow`() {
+        val inbox = DeepLinkInbox(SavedStateHandle())
+        val disabled = listOf("lingxi://apps/app-1", "lingxi://market/app-1", "lingxi://extensions/plugin/local-app-builder")
+        for (raw in disabled) {
+            val expected = if (com.lingxi.code.distribution.localApps) DeepLinkInbox.Delivery.ACCEPTED else DeepLinkInbox.Delivery.UNAVAILABLE
+            assertEquals(raw, expected, inbox.deliver(raw))
+            inbox.complete(raw)
+        }
+        assertTrue(inbox.links.value.isEmpty())
+        assertEquals(DeepLinkInbox.Delivery.INVALID, inbox.deliver("https://evil.test/open/new"))
+        assertEquals(DeepLinkInbox.Delivery.ACCEPTED, inbox.deliver("lingxi://settings/general"))
+        assertEquals(listOf("lingxi://settings/general"), inbox.links.value)
+    }
+
     @Test fun `a settings link stays queued while a Connect sheet is open`() {
         val inbox = DeepLinkInbox(SavedStateHandle())
         val link = "lingxi://settings/im-channels"
@@ -89,6 +103,10 @@ class DeepLinkInboxTest {
     @Test fun `bounded queue rejects overflow without losing the oldest request`() {
         val inbox = DeepLinkInbox(SavedStateHandle())
         repeat(DeepLinkInbox.CAPACITY) { assertTrue(inbox.enqueue("lingxi://project/p$it")) }
+        assertEquals(DeepLinkInbox.Delivery.FULL, inbox.deliver("lingxi://project/overflow"))
+        if (!com.lingxi.code.distribution.localApps) {
+            assertEquals(DeepLinkInbox.Delivery.UNAVAILABLE, inbox.deliver("lingxi://apps/app-1"))
+        }
         assertFalse(inbox.enqueue("lingxi://project/overflow"))
         assertFalse(inbox.enqueue("https://evil.test/open/new"))
         assertEquals("lingxi://project/p0", inbox.links.value.first())

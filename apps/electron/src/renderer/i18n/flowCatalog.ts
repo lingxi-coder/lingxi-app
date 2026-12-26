@@ -76,6 +76,27 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
     "フローモードの質問を送信できませんでした。",
     "플로우 질문 전송에 실패했습니다."
   ],
+  "model_quota": [
+    "模型额度已用完，请切换账号或模型。",
+    "模型額度已用完，請切換帳號或模型。",
+    "Out of credits. Switch accounts or models.",
+    "利用枠を使い切りました。アカウントかモデルを変更してください。",
+    "크레딧을 모두 사용했습니다. 계정이나 모델을 변경하세요."
+  ],
+  "model_error": [
+    "模型请求失败，请查看聊天中的错误。",
+    "模型請求失敗，請查看聊天中的錯誤。",
+    "Model request failed. See the chat for details.",
+    "モデルのリクエストに失敗しました。チャットをご確認ください。",
+    "모델 요청에 실패했습니다. 채팅에서 오류를 확인하세요."
+  ],
+  "audio_close_pending": [
+    "音频尚未确认停止，请稍后重试。",
+    "音訊尚未確認停止，請稍後重試。",
+    "Audio stop unconfirmed. Retry in a moment.",
+    "音声の停止を確認できません。しばらくしてから再試行してください。",
+    "오디오 중지를 확인할 수 없습니다. 잠시 후 다시 시도하세요."
+  ],
   "playback_unconfirmed": [
     "本机语音服务未确认播放完成。",
     "本機語音服務未確認播放完成。",

@@ -3,7 +3,7 @@ app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 app.commandLine.appendSwitch('disable-gpu');
 async function main() {
   await app.whenReady();
-  const window = new BrowserWindow({ show: false, width: 1400, height: 900, webPreferences: { sandbox: true } });
+  const window = new BrowserWindow({ show: false, width: 1400, height: 900, webPreferences: { sandbox: true, backgroundThrottling: false } });
   try {
     const js = source => window.webContents.executeJavaScript(source);
     await window.loadURL(process.argv.find(value => value.startsWith('http://')));
@@ -29,6 +29,14 @@ async function main() {
     await until(`window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol'`);
     result.selectedOAuth = await js(`window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol'`);
     result.noSettings = await js('window.__composerDraftTest.openedSettings().length === 0');
+    await window.loadURL(process.argv.find(value => value.startsWith('http://')) + '&credit-recovery');
+    await until('Boolean(window.__composerDraftTest)');
+    result.manualRecovery = await js(`(() => {
+      const button = [...document.querySelectorAll('button')].find(el => el.textContent === 'Switch to ChatGPT subscription');
+      if (!button || window.__selectedModel) return false;
+      button.click();
+      return window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol' && !window.__composerDraftTest.openedSettings().length;
+    })()`);
     process.stdout.write(`${JSON.stringify(result)}\n`);
   } finally { window.destroy(); }
 }

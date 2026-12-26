@@ -58,6 +58,7 @@ export function isTurnOwnedEvent(event: ClientEvent): boolean {
     'cost_update',
     'usage_update',
     'api_retry',
+    'terminal_api_error',
     'query_model_change',
     'assistant_block_start',
     'assistant_block_identity',

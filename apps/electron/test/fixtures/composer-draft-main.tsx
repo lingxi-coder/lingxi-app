@@ -25,6 +25,7 @@ setLanguagePreference('en');
 
 const projectPath = '/tmp/composer-draft-project';
 const openaiOAuthFixture = new URLSearchParams(location.search).has('openai-oauth');
+const creditRecoveryFixture = new URLSearchParams(location.search).has('credit-recovery');
 const mentionsFixture = new URLSearchParams(location.search).has('mentions');
 const slashHintsFixture = new URLSearchParams(location.search).has('slash-hints');
 const flowRetryFixture = new URLSearchParams(location.search).has('flow-retry');
@@ -191,6 +192,13 @@ if (!window.lingxi) (window as unknown as { lingxi: { audio: unknown; voiceOverl
 
 function bridgeFixture(sessionId: string | null, running: boolean, backgroundStatus: string | undefined, isCancelling: boolean, models: string[], connected: boolean, sessionLoading: boolean, planActive: boolean, setPlanActive: (active: boolean) => void) {
   const activeSession = sessionId ? { projectPath, sessionId, mode: 'code' as const, projectId: projectPath } : null;
+  const providerAccountSnapshot = openaiOAuthFixture
+    ? fixtureAccountSnapshot(['openai-chatgpt'], models.map(reference => reference.replace('openai/', 'openai-chatgpt/')))
+    : fixtureAccountSnapshot(['anthropic', 'openrouter'], models);
+  if (creditRecoveryFixture) for (const row of providerAccountSnapshot.modelAvailability ?? []) {
+    row.confirmedAccountIds = row.eligibleAccountIds;
+    row.unverifiedAccountIds = [];
+  }
   return {
     // Whether anything is up to take a command — all the model control is
     // gated on, and independent of the `ready` that gates SENDING.
@@ -230,7 +238,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
       activeSession,
       runtimes: [],
       projectCatalogs: { [projectPath]: { sessions: [] } },
-      providerAccountSnapshot: openaiOAuthFixture ? fixtureAccountSnapshot(['openai-chatgpt'], models.map(reference => reference.replace('openai/', 'openai-chatgpt/'))) : fixtureAccountSnapshot(['anthropic', 'openrouter'], models),
+      providerAccountSnapshot,
       connection: { status: 'connected' },
       diagnostics: [],
     },
@@ -244,7 +252,7 @@ function bridgeFixture(sessionId: string | null, running: boolean, backgroundSta
         { reference: 'openrouter/openrouter/free', display_name: 'OpenRouter Free', pricing: { billing_mode: 'free' } },
         { reference: 'openrouter/inclusionai/ling-3.0-flash-fin:free', display_name: 'InclusionAI: Ling 3.0 Flash Fin (free)', pricing: { billing_mode: 'free' } },
       ],
-      currentModel: 'openrouter/openrouter/auto',
+      currentModel: creditRecoveryFixture ? 'openai/gpt-6.1-sol' : 'openrouter/openrouter/auto',
       conversationControls: null,
       fastMode: false,
       permissionMode: 'default',
@@ -403,6 +411,7 @@ function Fixture() {
               updatePromptSuggestionContext: async (context: Record<string, unknown>) => { suggestionContexts.push(context); },
               promptSuggestionFeedback: async (sessionId: string, uuid: string, action: string) => { suggestionFeedback.push({ sessionId, uuid, action }); },
               conversation: { ...emptyConversation(), items: historyItems, sessionKey: sessionId, suggestionTurn: suggestion?.turn ?? 0,
+                creditsExhausted: creditRecoveryFixture,
                 promptSuggestionEnabled: suggestionState.enabled, promptSuggestionNotice: suggestionState.notice,
                 promptSuggestion: suggestion?.text && suggestion?.sessionId === sessionId ? { type: 'prompt_suggestion', suggestion: suggestion.text, session_id: sessionId, uuid: `suggestion-${suggestion.turn}` } : undefined },
             } as never}

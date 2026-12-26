@@ -1,4 +1,5 @@
 import type { ImageRefDto, AudioOperationDto, AudioOperationResultDto } from '@lingxi/bridge-client';
+import type { TrackedSpeechTerminal } from '../../bridge/bridgeTypes.js';
 
 import type { AudioConfigurationV4 } from '../../../shared/generatedAudioConfiguration.js';
 import { resolveAudioLanguage } from '../../../shared/generatedAudioConfiguration.js';
@@ -75,7 +76,7 @@ export interface VoiceFlowTrackedSpeechEvent {
   token: VoiceFlowTurnToken;
   text: string;
   turnId?: number;
-  terminal?: 'turn_ended' | 'stale' | 'withdrawn' | 'incorporated' | 'cancelled';
+  terminal?: TrackedSpeechTerminal;
 }
 
 export interface VoiceFlowBridge {
@@ -156,8 +157,7 @@ export class VoiceFlowController {
   private cancellationTask: { token: VoiceFlowTurnToken; promise: Promise<boolean> } | null = null;
   private currentTurnId: number | undefined;
   private speechQueue: string[] = [];
-  private currentSpeechSegment: string | null = null;
-  private speechInFlight = false;
+  private playback?: { segment: string };
   private streamComplete = false;
   private acceptedSpeechText = '';
   private interruptContext: InterruptContext | null = null;
@@ -207,7 +207,7 @@ export class VoiceFlowController {
     const cancelTurn = token ? this.cancelOwnedTurn(token) : Promise.resolve(true);
     let closeError: string | VoiceFlowMessage | undefined;
     try { await this.options.audio.cancel(); }
-    catch (cause) { closeError = cause instanceof Error ? cause.message : flowMessage('desktop_flow_stop_failed'); }
+    catch { closeError = flowMessage('desktop_flow_audio_close_pending'); }
     const released = await cancelTurn;
     if (!this.isCurrent(generation) || !released) return false;
     if (closeError !== undefined) {
@@ -363,6 +363,7 @@ export class VoiceFlowController {
       if (this.activeStreamTurn === prompt.token) this.activeStreamTurn = undefined;
       off();
       if (event.terminal === 'stale') { void this.stop(); return; }
+      if (this.pauseForModelError(event.terminal)) return;
       if (!event.terminal || event.terminal === 'turn_ended') {
         const segments = this.turnPreferences?.providerSpeech
           ? [sanitizeSpeakableText(event.text)].filter(Boolean)
@@ -386,7 +387,7 @@ export class VoiceFlowController {
   }
 
   private resumePlayback(generation: number): void {
-    if (!this.isCurrent(generation) || this.replyObservers.size || this.speechInFlight || this.interruptContext) return;
+    if (!this.isCurrent(generation) || this.replyObservers.size || this.playback || this.interruptContext) return;
     this.streamComplete = true;
     if (this.listeningActive) {
       // Agent playback shares the physical device. Let the recognizer finish
@@ -431,8 +432,7 @@ export class VoiceFlowController {
     if (!this.isCurrent(generationBeforeCancellation)) return;
     this.cleanupTrackedSpeech();
     this.speechQueue = [];
-    this.currentSpeechSegment = null;
-    this.speechInFlight = false;
+    this.playback = undefined;
     this.streamComplete = false;
     this.acceptedSpeechText = '';
     this.currentTurnId = undefined;
@@ -472,6 +472,7 @@ export class VoiceFlowController {
       void this.stop();
       return;
     }
+    if (event.type === 'completion' && this.pauseForModelError(event.terminal)) return;
     // A paid synthesis receives one confirmed reply. Never replay its partial messages.
     const preferences = this.interruptContext?.previousPreferences ?? this.turnPreferences;
     const providerSpeech = preferences?.providerSpeech;
@@ -489,17 +490,17 @@ export class VoiceFlowController {
     if (segments.length > 0) {
       this.speechQueue.push(...segments);
       void this.maybeStartSpeaking(generation);
-    } else if (event.type === 'completion' && !this.speechInFlight && !this.interruptContext) {
+    } else if (event.type === 'completion' && !this.playback && !this.interruptContext) {
       this.scheduleRelisten();
     }
   }
 
   private async maybeStartSpeaking(generation: number): Promise<void> {
-    if (!this.isCurrent(generation) || this.speechInFlight || this.speechQueue.length === 0 || this.interruptContext) return;
+    if (!this.isCurrent(generation) || this.playback || this.speechQueue.length === 0 || this.interruptContext) return;
     const segment = this.speechQueue.shift()!;
     const preferences = this.turnPreferences ?? this.options.getPreferences();
-    this.currentSpeechSegment = segment;
-    this.speechInFlight = true;
+    const playback = { segment };
+    this.playback = playback;
     this.update({ phase: 'speaking', detail: segment });
     try {
       const { result } = await this.options.audio.execute({
@@ -509,31 +510,22 @@ export class VoiceFlowController {
         rate: preferences.configuration.rate,
         ...(voiceOverride(preferences.configuration) ? { voice: voiceOverride(preferences.configuration) } : {}),
       }, preferences.revision, !preferences.providerSpeech);
-      if (!this.isCurrent(generation)) return;
+      if (!this.isCurrent(generation) || this.playback !== playback) return;
+      this.playback = undefined;
       const detail = errorDetail(result);
       if (detail) {
-        this.speechInFlight = false;
-        this.currentSpeechSegment = null;
-        if (this.interruptContext && (result.type === 'failed' || result.type === 'failed_without_resource') && result.error.kind === 'cancelled') return;
         this.handleFailure(result, detail);
         return;
       }
       if (result.type !== 'playback_completed') {
-        this.speechInFlight = false;
-        this.currentSpeechSegment = null;
         this.fail(flowMessage('desktop_flow_playback_unconfirmed'));
         return;
       }
-      this.speechInFlight = false;
-      this.currentSpeechSegment = null;
-      if (this.interruptContext) return;
       if (this.speechQueue.length > 0) void this.maybeStartSpeaking(generation);
       else if (this.streamComplete) this.scheduleRelisten();
       else this.update({ phase: 'thinking', ...flowDetail(flowMessage('desktop_flow_continuing_reply')) });
     } catch (cause) {
-      if (!this.isCurrent(generation)) return;
-      this.speechInFlight = false;
-      this.currentSpeechSegment = null;
+      if (!this.isCurrent(generation) || this.playback !== playback) return;
       this.fail(cause instanceof Error ? cause.message : flowMessage('desktop_flow_playback_failed'));
     }
   }
@@ -546,17 +538,22 @@ export class VoiceFlowController {
     this.interruptContext = {
       streamOwner: this.activeStreamTurn,
       pausedSegments: [
-        ...(this.currentSpeechSegment && !this.turnPreferences?.providerSpeech ? [this.currentSpeechSegment] : []),
+        ...(this.playback && !this.turnPreferences?.providerSpeech ? [this.playback.segment] : []),
         ...this.speechQueue,
       ],
       turnId: this.currentTurnId,
       previousPreferences: this.turnPreferences,
     };
     this.speechQueue = [];
-    this.currentSpeechSegment = null;
-    this.speechInFlight = false;
+    // Retire this specific playback before cancellation. Its result can
+    // arrive after a confirmed stop and even after the segment is resumed.
+    this.playback = undefined;
     this.update({ phase: 'interrupting', ...flowDetail(flowMessage('desktop_flow_replacement_question')) });
-    try { await this.options.audio.cancel(); } catch { /* pending playback may already be done */ }
+    try { await this.options.audio.cancel(); }
+    catch {
+      if (this.isCurrent(generation)) this.fail(flowMessage('desktop_flow_audio_close_pending'));
+      return;
+    }
     if (!this.isCurrent(generation)) return;
     await this.startListening(generation, true);
   }
@@ -613,7 +610,27 @@ export class VoiceFlowController {
     }, 350);
   }
 
+  private pauseForModelError(terminal?: TrackedSpeechTerminal): boolean {
+    if (terminal !== 'api_error' && terminal !== 'quota_exhausted') return false;
+    // A terminal for the previous question must not stop a replacement listen.
+    if (this.interruptContext) return true;
+    if (this.playback || this.listeningActive) void this.options.audio.cancel().catch(() => undefined);
+    this.bumpGeneration();
+    this.clearTimers();
+    this.listeningActive = false;
+    this.resetTurnState();
+    this.update({ phase: 'paused', ...flowDetail(flowMessage(
+      terminal === 'quota_exhausted' ? 'desktop_flow_model_quota' : 'desktop_flow_model_error',
+    )) });
+    return true;
+  }
+
   private handleFailure(result: AudioOperationResultDto, detail: string): void {
+    if ((result.type === 'failed' || result.type === 'failed_without_resource') && result.error.kind === 'unavailable'
+        && /cleanup .*unconfirmed/.test(result.error.message)) {
+      this.fail(flowMessage('desktop_flow_audio_close_pending'));
+      return;
+    }
     this.fail(detail, requiresConfiguration(result) ? 'configurationRequired' : 'failed');
   }
 
@@ -623,8 +640,7 @@ export class VoiceFlowController {
     this.bumpGeneration();
     this.clearTimers();
     this.speechQueue = [];
-    this.currentSpeechSegment = null;
-    this.speechInFlight = false;
+    this.playback = undefined;
     this.streamComplete = false;
     this.acceptedSpeechText = '';
     this.interruptContext = null;
@@ -638,8 +654,7 @@ export class VoiceFlowController {
 
   private resetTurnState(): void {
     this.speechQueue = [];
-    this.currentSpeechSegment = null;
-    this.speechInFlight = false;
+    this.playback = undefined;
     this.streamComplete = false;
     this.acceptedSpeechText = '';
     this.currentToken = null;

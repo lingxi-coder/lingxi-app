@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
+  chatGptRecoveryModel,
   filterModelGroups,
   filterVisibleModelReferences,
   groupModelReferences,
@@ -15,6 +16,27 @@ import {
   waitForModelSelection,
 } from '../src/renderer/bridge/modelCatalog';
 import { providerById } from '../src/shared/providers';
+import type { ProviderAccountSnapshot } from '../src/shared/providerAccounts';
+
+test('API credit recovery only offers an eligible, confirmed ChatGPT login for the same visible model', () => {
+  const api = 'openai/gpt-6.3-astra';
+  const row = { providerId: 'openai', executionBindingId: 'openai-chatgpt', modelId: 'gpt-6.3-astra',
+    eligibleAccountIds: ['oauth', 'key'], confirmedAccountIds: ['oauth', 'key'], unverifiedAccountIds: [], forbiddenAccountIds: [] };
+  const snapshot: ProviderAccountSnapshot = {
+    configRevision: 1, storeScope: 'test', health: [], modelAvailability: [row],
+    accounts: [{ accountId: 'oauth', providerId: 'openai', displayName: 'test', authKind: 'oauth', executionBindingId: 'openai-chatgpt',
+      enabled: true, identityGeneration: 1, userPriority: 0, configRevision: 1, credentialRef: { storeScope: 'test', secretRef: 'mock' } }],
+  };
+  assert.equal(chatGptRecoveryModel(api, snapshot), 'openai-chatgpt/gpt-6.3-astra');
+  assert.equal(chatGptRecoveryModel('openai-chatgpt/gpt-6.3-astra', snapshot), undefined);
+  assert.equal(chatGptRecoveryModel('openai/another-model', snapshot), undefined);
+  assert.equal(chatGptRecoveryModel(api, snapshot, { openai: { showInModelPicker: false } }), undefined);
+  row.confirmedAccountIds = ['key'];
+  assert.equal(chatGptRecoveryModel(api, snapshot), undefined);
+  row.confirmedAccountIds = ['oauth'];
+  row.eligibleAccountIds = ['key'];
+  assert.equal(chatGptRecoveryModel(api, snapshot), undefined);
+});
 
 test('groups only the curated qualified references supplied by the engine', () => {
   const references = [

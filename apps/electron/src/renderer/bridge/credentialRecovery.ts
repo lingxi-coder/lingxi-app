@@ -1,4 +1,11 @@
 import type { ProviderAccountSnapshot } from '../../shared/providerAccounts';
+import type { ClientEvent } from '@lingxi/bridge-client';
+
+/** Only inspect a diagnostic after the engine has identified a terminal API error.
+ * A provider can wrap an exhausted balance in a generic 500 response. */
+export function isCreditExhaustion(event: Extract<ClientEvent, { type: 'terminal_api_error' }>, notice: string): boolean {
+  return event.api_error_status === 402 || /^(?:\d{3} )?(?:You have no credits remaining\b|Credit balance is too low\b)/i.test(notice.trim());
+}
 
 export function createProviderAccountSnapshotRefresh<Source>(options: {
   read(): Promise<ProviderAccountSnapshot>;

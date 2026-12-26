@@ -82,6 +82,29 @@ test('message boundaries preserve prompt ownership through tool rounds and only 
     ['Inspecting the file. ', 'The final answer.']);
 });
 
+test('only typed API failures suppress autoplay and Flow without dropping turn ownership early', () => {
+  const text = '500 You have no credits remaining. Add credits to continue using the API.';
+  for (const purpose of ['composer', 'flow'] as const) {
+    for (const terminal of ['quota_exhausted', 'api_error', 'turn_ended']) {
+      const h = eventHarness(purpose);
+      h.emit({ type: 'turn_started', turn_id: 123 });
+      h.emit({ type: 'text_delta', text: terminal === 'api_error' ? 'Server unavailable' : text });
+      if (terminal !== 'turn_ended') {
+        h.emit({ type: 'terminal_api_error', api_error_status: 500, terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
+      }
+      h.emit({ type: 'message_complete', stop_reason: 'stop_sequence' });
+      assert.equal(h.context.activeTrackedTurns.current.size, 1);
+      h.emit({ type: 'turn_ended', outcome: { type: purpose === 'flow' && terminal === 'api_error' ? 'cancelled' : 'end_turn' } });
+      const completions = h.speech.filter(event => event.type === 'completion');
+      assert.equal(completions.length, 1);
+      assert.equal(completions[0].terminal, terminal);
+      assert.equal(completions[0].text, terminal === 'turn_ended' ? text : '');
+      assert.equal(h.speech.some(event => event.type === 'message'), terminal === 'turn_ended');
+      assert.equal(h.context.activeTrackedTurns.current.size, 0);
+    }
+  }
+});
+
 test('SDK boundary-before-retraction retry never publishes rejected text for playback', () => {
   const h = eventHarness(); h.emit({ type: 'turn_started', turn_id: 123 });
   h.emit({ type: 'text_delta', text: 'Rejected malformed invoke.' });

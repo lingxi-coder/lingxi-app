@@ -160,6 +160,40 @@ test('offline Agent keeps one microphone while replies run and sends only new fi
   h.controller.dispose();
 });
 
+test('a model failure pauses both local and provider speech without speaking or reopening the microphone', async () => {
+  for (const source of ['system', 'provider'] as const) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const config = audioConfigurationDefaults();
+    config.speech.source = source;
+    audio.queue({ type: 'transcript', text: 'question' }, { type: 'transcript', text: 'retry' });
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1, config), onStateChange() {} });
+    await controller.start();
+    bridge.emit(bridge.sent[0]!.token, { type: 'completion', terminal: 'quota_exhausted', text: '500 You have no credits remaining.' });
+    timers.advance(5000);
+    assert.equal(controller.getState().phase, 'paused');
+    assert.match(controller.getState().detail, /credits/i);
+    assert.deepEqual(audio.operations.map(row => row.operation.type), ['listen']);
+    await controller.retry();
+    assert.deepEqual(bridge.sent.map(row => row.text), ['question', 'retry']);
+    assert.deepEqual(bridge.cancelCalls, []);
+    controller.dispose();
+  }
+});
+
+test('a terminal API error stops a streaming microphone and ignores late recognition', async () => {
+  const h = offlineAgent();
+  h.observe({ sequence: 0, text: 'question', isFinal: true });
+  h.bridge.emit(h.bridge.sent[0]!.token, { type: 'completion', terminal: 'api_error', text: 'service failed' });
+  assert.equal(h.audio.cancellations.length, 1);
+  h.listen.resolve({ type: 'transcript', text: 'late' });
+  await h.done;
+  h.timers.advance(5000);
+  assert.equal(h.controller.getState().phase, 'paused');
+  assert.equal(h.bridge.sent.length, 1);
+  assert.equal(h.audio.operations.length, 1);
+  h.controller.dispose();
+});
+
 test('manual finish submits only the unsent tail and ignores cancelled reply text', async () => {
   const h = offlineAgent();
   h.observe({ sequence: 0, text: '第一句', isFinal: true });
@@ -470,6 +504,42 @@ test('interrupting cancels current UI audio and sends only the replacement promp
   assert.deepEqual(bridge.cancelCalls, [91]);
   assert.deepEqual(bridge.sent.map((entry) => entry.text), ['原问题', '替代问题']);
   assert.ok(audio.cancellations.length > 0);
+  controller.dispose();
+});
+
+test('interruption trusts the close result and ignores the retired speech result', async () => {
+  for (const confirmed of [true, false]) {
+    const audio = new FakeAudio(), bridge = new FakeBridge(), timers = new FakeTimers();
+    const speech = deferred<AudioOperationResultDto>(), replacement = deferred<AudioOperationResultDto>();
+    const close = deferred<void>();
+    audio.cancel = async () => { await close.promise; if (!confirmed) throw new Error('native audio owner could not be ended'); };
+    audio.queue({ type: 'transcript', text: 'first' }, speech.promise, replacement.promise);
+    const controller = new VoiceFlowController({ audio, bridge, timers, getPreferences: () => preferences(1), onStateChange() {} });
+    await controller.start();
+    bridge.emit(bridge.sent[0]!.token, { type: 'completion', text: 'An answer.', terminal: 'turn_ended' });
+    const interrupt = controller.orb();
+    await flush();
+    assert.equal(audio.operations.length, 2, 'wait for the owner close');
+    close.resolve();
+    await flush();
+    speech.resolve({ type: 'failed', error: { kind: 'unavailable', message: 'native audio cancellation was requested; cleanup remains unconfirmed' } });
+    await flush();
+    assert.equal(controller.getState().phase, confirmed ? 'interrupting' : 'failed');
+    assert.equal(audio.operations.length, confirmed ? 3 : 2);
+    replacement.resolve({ type: 'transcript', text: 'next' });
+    await interrupt;
+    assert.deepEqual(bridge.sent.map(row => row.text), confirmed ? ['first', 'next'] : ['first']);
+    controller.dispose();
+  }
+});
+
+test('cleanup uncertainty is retryable without asking for audio configuration', async () => {
+  const audio = new FakeAudio();
+  audio.queue({ type: 'failed', error: { kind: 'unavailable', message: 'native audio cancellation was requested; cleanup remains unconfirmed' } });
+  const controller = new VoiceFlowController({ audio, bridge: new FakeBridge(), timers: new FakeTimers(), getPreferences: () => preferences(1), onStateChange() {} });
+  await controller.start();
+  assert.equal(controller.getState().phase, 'failed');
+  assert.doesNotMatch(controller.getState().detail, /native audio cancellation/);
   controller.dispose();
 });
 

@@ -141,7 +141,7 @@ export const CLIENT_EVENT_DISPOSITIONS = {
   cron_run_bound: 'host_private',
   scheduled_run_finished: 'host_private',
   error: 'exposed',
-  terminal_api_error: 'host_private',
+  terminal_api_error: 'exposed',
   message_identity: 'exposed',
   message_retracted: 'exposed',
   query_model_change: 'exposed',

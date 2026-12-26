@@ -1,5 +1,6 @@
 #include <node_api.h>
 #include <stdint.h>
+#include "shutdown_qos.h"
 
 extern int32_t lingxi_crashlytics_start(const char *, const char *);
 extern void lingxi_crashlytics_event(const char *, int32_t);
@@ -40,12 +41,19 @@ static napi_value previous_crash(napi_env env, napi_callback_info info) {
   return result;
 }
 
+static napi_value assist_quit(napi_env env, napi_callback_info info) {
+  napi_value result;
+  napi_create_uint32(env, assist_quit_workers(), &result);
+  return result;
+}
+
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
+    {"assistQuit", NULL, assist_quit, NULL, NULL, NULL, napi_default, NULL},
     {"start", NULL, start, NULL, NULL, NULL, napi_default, NULL},
     {"recordEvent", NULL, event, NULL, NULL, NULL, napi_default, NULL},
     {"previousExecutionCrashed", NULL, previous_crash, NULL, NULL, NULL, napi_default, NULL}
   };
-  napi_define_properties(env, exports, 3, properties);
+  napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties);
   return exports;
 }

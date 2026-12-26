@@ -22,11 +22,12 @@ import { fixtureAccountSnapshot } from './provider-accounts-mock';
  * was invisible to unit tests precisely because "the page permission" and "the
  * OS grant" are only distinguishable against a real machine's real TCC state.
  */
-import { StrictMode } from 'react';
+import { StrictMode, useCallback, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { hostMicrophonePermissionReader } from '../../src/shared/microphoneAccess';
 import { Voice } from '@renderer/components/settings/pages/Voice';
+import { tr } from '@renderer/i18n/locale';
 import { Theme } from '@renderer/theme/ThemeContext';
 import { tokens } from '@renderer/theme/tokens';
 import { audioConfigurationDefaults } from '../../src/shared/generatedAudioConfiguration';
@@ -69,11 +70,6 @@ async function microphoneSnapshot() {
   return snapshot;
 }
 
-async function audioRequest(command: NativeAudioCommand): Promise<NativeAudioResponse> {
-  if (command.type !== 'get_snapshot') throw new Error(`unsupported microphone fixture audio request: ${command.type}`);
-  return { type: 'snapshot', snapshot: await microphoneSnapshot() };
-}
-
 const bridge = {
   bootstrap: {
     settings: {
@@ -83,16 +79,29 @@ const bridge = {
     },
     providerAccountSnapshot: fixtureAccountSnapshot(['anthropic']),
   },
-  audioSnapshot: defaultNativeAudioSnapshot(),
-  audioRequest,
   setVoicePreferences: async () => undefined,
   openSystemSettings: async (pane: string) => { openedPanes.push(pane); },
   microphonePermission,
 };
 
-function findOpenSystemSettingsButton(): HTMLButtonElement | null {
-  return [...document.querySelectorAll('button')]
-    .find((button) => button.textContent?.trim() === '打开系统设置') as HTMLButtonElement | undefined ?? null;
+function MicrophonePermissionPage() {
+  const [audioSnapshot, setAudioSnapshot] = useState(defaultNativeAudioSnapshot);
+  const audioRequest = useCallback(async (command: NativeAudioCommand): Promise<NativeAudioResponse> => {
+    if (command.type !== 'get_snapshot' || command.configuration) {
+      throw new Error(`unsupported microphone fixture audio request: ${command.type}`);
+    }
+    // Like useBridge, publish committed reads through the bridge prop. Voice
+    // only consumes the request's return value directly for unsaved drafts.
+    const snapshot = await microphoneSnapshot();
+    setAudioSnapshot(snapshot);
+    return { type: 'snapshot', snapshot };
+  }, []);
+  return <Voice {...({ bridge: { ...bridge, audioSnapshot, audioRequest } } as unknown as PageContentProps)} />;
+}
+
+function microphoneRow() {
+  return [...document.querySelectorAll<HTMLElement>('.settings-row')]
+    .find(row => row.querySelector('.settings-row-label span')?.textContent === tr('voice_microphone'));
 }
 
 window.__microphonePermissionTest = {
@@ -104,11 +113,11 @@ window.__microphonePermissionTest = {
    * right — it is the control in the comparison.
    */
   permissionsApi: async () => (await navigator.permissions.query({ name: 'microphone' as PermissionName })).state,
-  rowText: () => document.body.innerText,
+  rowText: () => microphoneRow()?.innerText ?? '',
   openedSystemSettingsPanes: () => [...openedPanes],
   clickOpenSystemSettings: () => {
-    const button = findOpenSystemSettingsButton();
-    if (!button) return false;
+    const button = microphoneRow()?.querySelector('button');
+    if (!button || button.textContent?.trim() !== '打开系统设置') return false;
     button.click();
     return true;
   },
@@ -119,7 +128,7 @@ window.__microphonePermissionTest = {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Theme.Provider value={tokens(true)}>
-      <Voice {...({ bridge } as unknown as PageContentProps)} />
+      <MicrophonePermissionPage />
     </Theme.Provider>
   </StrictMode>,
 );

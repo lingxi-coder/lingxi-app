@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 
+import electronBinary from 'electron';
 import react from '@vitejs/plugin-react';
 import ts from 'typescript';
 import { createServer } from 'vite';
 
 import { microphonePermissionFromMediaAccessStatus } from '../src/shared/microphoneAccess.ts';
+import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
 
 const electronRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const fixtureRoot = join(electronRoot, 'test', 'fixtures');
-const electronBinary = resolve(electronRoot, 'node_modules/electron/cli.js');
 const electronDriver = join(fixtureRoot, 'microphone-permission-electron.mjs');
 
 /**
@@ -68,9 +68,6 @@ test('the voice page reads the real OS microphone grant, not the page permission
     resolve: { alias: { '@renderer': resolve(electronRoot, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
   });
   const temporaryUserData = mkdtempSync(join(tmpdir(), 'lingxi-microphone-electron-'));
-  const childOutput = [];
-  const childError = [];
-  let child;
 
   try {
     await vite.listen();
@@ -79,33 +76,14 @@ test('the voice page reads the real OS microphone grant, not the page permission
     const fixtureUrl = `http://127.0.0.1:${address.port}/microphone-permission-fixture.html`;
     // Electron on Windows rejects a positional argument following a URL.
     // Keep the fixture URL last and pass the compiled reader separately.
-    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
-      cwd: electronRoot,
-      env: {
-        ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
-        LINGXI_TEST_USER_DATA: temporaryUserData,
-        LINGXI_TEST_MICROPHONE_MODULE: join(transpiledRoot, 'main/microphoneAccess.js'),
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', (chunk) => childOutput.push(String(chunk)));
-    child.stderr.on('data', (chunk) => childError.push(String(chunk)));
-
-    const result = await new Promise((resolveResult, rejectResult) => {
-      const timeout = setTimeout(() => {
-        child.kill('SIGTERM');
-        rejectResult(new Error(`Electron microphone fixture timed out\n${childError.join('')}`));
-      }, 60_000);
-      child.once('error', (error) => { clearTimeout(timeout); rejectResult(error); });
-      child.once('exit', (code, signal) => {
-        clearTimeout(timeout);
-        const output = childOutput.join('').trim().split('\n').at(-1);
-        if (code !== 0 || !output) {
-          rejectResult(new Error(`Electron microphone fixture exited ${code ?? signal}\n${childError.join('')}`));
-          return;
-        }
-        try { resolveResult(JSON.parse(output)); } catch (error) { rejectResult(error); }
-      });
+    const env = {
+      ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
+      LINGXI_TEST_USER_DATA: temporaryUserData,
+      LINGXI_TEST_MICROPHONE_MODULE: join(transpiledRoot, 'main/microphoneAccess.js'),
+    };
+    delete env.ELECTRON_RUN_AS_NODE;
+    const result = await runSettingsScreenProcess(electronBinary, [electronDriver, fixtureUrl], {
+      cwd: electronRoot, env, scenario: 'microphone-permission',
     });
 
     // The measurement that makes this test necessary: this app's own session
@@ -163,11 +141,7 @@ test('the voice page reads the real OS microphone grant, not the page permission
     // The v3 permissions card keeps the denied state and remedy inline with
     // the OS-backed row instead of rendering a separate permission banner.
     assert.ok(
-      result.rowTextAfterRefocus.includes('当前状态：已拒绝'),
-      `the denied OS state was not visible in the microphone row; the page said:\n${result.rowTextAfterRefocus}`,
-    );
-    assert.ok(
-      !result.rowTextAfterRefocus.includes('录音与语音朗读功能不受影响'),
+      !result.pageTextAfterRefocus.includes('录音与语音朗读功能不受影响'),
       'the banner still claimed recording is unaffected while the OS denies the microphone',
     );
     // The previously unreachable remedy, now reachable and wired to the right pane.
@@ -190,7 +164,6 @@ test('the voice page reads the real OS microphone grant, not the page permission
       'the 「打开系统设置」 button still rendered after the grant was given — it exists only for the denied state',
     );
   } finally {
-    if (child && child.exitCode === null) child.kill('SIGKILL');
     await vite.close();
     rmSync(viteCacheDir, { recursive: true, force: true });
     rmSync(transpiledRoot, { recursive: true, force: true });

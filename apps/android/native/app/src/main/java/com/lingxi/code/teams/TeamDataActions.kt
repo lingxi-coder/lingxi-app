@@ -3,7 +3,7 @@ package com.lingxi.code.teams
 import java.util.UUID
 import org.json.JSONObject
 
-/** Only a read may tell a guest that inserts are available. Old servers never opt in. */
+/** Enable inserts only when the current read explicitly grants edit and insert access. */
 internal fun JSONObject.visualizationPage(localApps: Boolean = false): Any {
     val data = get("data")
     if (data is JSONObject) {

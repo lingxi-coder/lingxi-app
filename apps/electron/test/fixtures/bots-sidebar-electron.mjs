@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { configureFixtureWindow, settleFixtureAnimations } from './electron-test-environment.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -673,9 +674,4 @@ try {
   win.destroy();
 }
 }
-main().then(async result => {
-  await new Promise(resolve => process.stdout.write(`${JSON.stringify(result)}\n`, resolve));
-  app.exit(0);
-}, error => {
-  process.stderr.write(String(error.stack || error) + '\n', () => app.exit(1));
-});
+void runSettingsFixture(app, main);

@@ -177,7 +177,8 @@ jobs:
           cargo check --locked -p bridge-server
           runtime_root="$(python3 scripts/lib/runtime_source.py --root)"
           cargo test --locked --manifest-path "${runtime_root}/Cargo.toml" -p client
-          cargo build --locked --release -p bridge-server --bin bridge-server
+          # The Electron suite exercises Local Apps against the real host.
+          cargo build --locked --release -p bridge-server --bin bridge-server --features internal-desktop
 
       - name: Test POSIX secure storage
         if: matrix.platform != 'win32'
@@ -269,6 +270,11 @@ jobs:
           else
             npm test
           fi
+
+      # Keep the internal feature and the macOS test binary override out of
+      # package assembly. The packager checks the staged binary's edition.
+      - name: Build public Desktop bridge
+        run: cargo build --locked --release -p bridge-server --bin bridge-server
 
       - name: Build and package native Desktop target
         shell: bash

@@ -17,7 +17,7 @@ test('real Bridge keeps a parked Local App Code owner and recovers its exact dur
   let child;
   try {
     await build({ entryPoints: [entry], outfile: bundle, bundle: true, platform: 'node', format: 'cjs', external: ['electron'],
-      define: { 'import.meta.url': JSON.stringify(pathToFileURL(entry).href) } });
+      define: { __LINGXI_INTERNAL_BUILD__: 'true', 'import.meta.url': JSON.stringify(pathToFileURL(entry).href) } });
     const env = { ...process.env, LINGXI_TEST_USER_DATA: temp, LINGXI_CONFIG_DIR: join(temp, 'brand'), LINGXI_BRIDGE_SERVER_BIN: binary };
     delete env.ELECTRON_RUN_AS_NODE;
     child = spawn(createRequire(import.meta.url)('electron'), [bundle], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });

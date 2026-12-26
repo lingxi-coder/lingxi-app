@@ -3,6 +3,8 @@
 use super::*;
 use orchestrator::{OrchestratorError, RealtimeAgentEnd as End};
 
+pub(super) const INPUT_CONGESTED: &str = "continuous voice input queue remained full";
+
 fn failure() -> OrchestratorError {
     OrchestratorError::Internal("continuous voice connection failed".into())
 }
@@ -13,6 +15,10 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
     let grok = model.starts_with("grok-voice-");
     let input_rate = if gemini { 16000 } else { 24000 };
     let mut ready = false;
+    let mut transcript_seen = [false; 2];
+    let mut pending: Option<(RealtimeInput, tokio::time::Instant)> = None;
+    let retry = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(retry);
     let deadline = tokio::time::sleep(Duration::from_secs(1800));
     tokio::pin!(deadline);
     let silence = tokio::time::sleep(Duration::from_millis(200));
@@ -38,13 +44,30 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
                 silence.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(200));
                 continue
             }
-            input=run.inputs.recv(), if ready=>{
+            // A full send queue did not accept the frame. Retry only that
+            // frame in order, while still draining replies and observing stop.
+            _=&mut retry, if pending.is_some()=>{
+                if let Some((input, since)) = pending.take() {
+                    pending = send_codex(&run.control, input, since)?;
+                    retry.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
+                }
+                continue
+            }
+            input=run.inputs.recv(), if ready && pending.is_none()=>{
                 match input{
                     None=>return Ok(End::Closed),
                     Some(RealtimeAgentInput::PlaybackCompleted{..})=>continue,
                     Some(RealtimeAgentInput::Provider(RealtimeInput::Audio{data,format:RealtimeAudioFormat::Pcm16{sample_rate_hz}})) if sample_rate_hz==input_rate=>{
                         silence.as_mut().reset(tokio::time::Instant::now()+Duration::from_millis(200));
-                        run.control.send(RealtimeInput::Audio{data,format:RealtimeAudioFormat::Pcm16{sample_rate_hz}}).map_err(|_|failure())?;
+                        let audio = RealtimeInput::Audio{data,format:RealtimeAudioFormat::Pcm16{sample_rate_hz}};
+                        if codex {
+                            pending = send_codex(&run.control, audio, tokio::time::Instant::now())?;
+                            if pending.is_some() {
+                                retry.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
+                            }
+                        } else {
+                            run.control.send(audio).map_err(|_|failure())?;
+                        }
                         continue
                     }
                     _=>return Err(failure()),
@@ -52,6 +75,32 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
             }
             provider=run.events.next()=>provider.ok_or_else(failure)?
         };
+        if codex {
+            // Only fixed stage names. No transcript, SDK errors, peer IDs or SDP.
+            match &event {
+                RealtimeEvent::Transcript {
+                    direction, text, ..
+                } if !text.is_empty() => {
+                    let output = *direction == RealtimeTranscriptDirection::Output;
+                    if !std::mem::replace(&mut transcript_seen[usize::from(output)], true) {
+                        let stage = if output {
+                            "output_transcript"
+                        } else {
+                            "input_transcript"
+                        };
+                        tracing::info!("codex_voice {stage}");
+                    }
+                }
+                RealtimeEvent::ConnectionInterrupted { .. } => {
+                    tracing::warn!("codex_voice transport_interrupted")
+                }
+                RealtimeEvent::ProviderError { .. } => {
+                    tracing::warn!("codex_voice provider_event_error")
+                }
+                RealtimeEvent::ToolCall { .. } => tracing::warn!("codex_voice unexpected_tool"),
+                _ => {}
+            }
+        }
         let event = match event {
             RealtimeEvent::SessionReady if ready => continue,
             RealtimeEvent::SessionReady => {
@@ -84,6 +133,27 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
             _=run.cancel.cancelled()=>return Ok(End::Cancelled),
             _=&mut deadline=>return Ok(End::Deadline),
             sent=run.output.send(RealtimeAgentOutput::Provider(event))=>if sent.is_err(){return Ok(End::Closed)}
+        }
+    }
+}
+
+fn send_codex(
+    control: &RealtimeControl,
+    audio: RealtimeInput,
+    since: tokio::time::Instant,
+) -> Result<Option<(RealtimeInput, tokio::time::Instant)>, OrchestratorError> {
+    match control.send(audio.clone()) {
+        Ok(()) => Ok(None),
+        Err(RealtimeError::QueueFull) if since.elapsed() < Duration::from_millis(200) => {
+            Ok(Some((audio, since)))
+        }
+        Err(RealtimeError::QueueFull) => {
+            tracing::warn!("codex_voice input_congested");
+            Err(OrchestratorError::Internal(INPUT_CONGESTED.into()))
+        }
+        Err(_) => {
+            tracing::warn!("codex_voice input_rejected");
+            Err(failure())
         }
     }
 }
@@ -144,34 +214,81 @@ mod tests {
             Ok(())
         }
     }
+    async fn mock_continuous(
+        write: mpsc::Sender<Value>,
+        limits: RealtimeLimits,
+    ) -> ConnectedAudioConversation {
+        let profile = sdk::presets::builtin()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.profile_name == "gemini")
+            .unwrap();
+        let snapshot = sdk::LlmClientBuilder::new(&[profile])
+            .unwrap()
+            .with_region(Region::International)
+            .build()
+            .unwrap()
+            .snapshot();
+        connect_isolated_audio(
+            &snapshot,
+            &sdk::audio::AudioRoute::new("gemini", "scope"),
+            AudioRealtimeConfig {
+                model: Some("gemini-live-duplex-1".into()),
+                ..Default::default()
+            },
+            Secret::new("fake".into()),
+            Arc::new(Duplex(write)),
+            limits,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn full_sdk_queue_retries_only_rejected_audio_in_order() {
+        // Use the real SDK queue and a looped back provider. Delay starting
+        // its driver until one more audio command than the limit has arrived.
+        let (write, mut sent) = mpsc::channel(16);
+        let c = mock_continuous(
+            write,
+            RealtimeLimits {
+                outbound_capacity: 1,
+                ..Default::default()
+            },
+        )
+        .await;
+        let chunk = |n| RealtimeInput::Audio {
+            data: Bytes::from(vec![n, 0]),
+            format: c.input_format.clone(),
+        };
+        let now = tokio::time::Instant::now();
+        assert!(send_codex(&c.control, chunk(1), now).unwrap().is_none());
+        let (pending, since) = send_codex(&c.control, chunk(2), now).unwrap().unwrap();
+        assert!(send_codex(&c.control, chunk(3), now - Duration::from_secs(1)).is_err());
+        let driver = tokio::spawn(c.driver.run());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(
+                sent.recv().await.unwrap()["event_type"],
+                "interaction.create"
+            );
+            assert_eq!(sent.recv().await.unwrap()["data"], "AQA=");
+            assert!(send_codex(&c.control, pending, since).unwrap().is_none());
+            assert_eq!(sent.recv().await.unwrap()["data"], "AgA=");
+            assert!(sent.try_recv().is_err());
+            c.control
+                .abort(RealtimeClose::normal("done"))
+                .await
+                .unwrap();
+            driver.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
+    }
     #[tokio::test]
     async fn gemini_preserves_quiet_audio_during_playback_and_completes_on_cancel() {
         tokio::time::timeout(Duration::from_secs(5), async {
-            let profile = sdk::presets::builtin()
-                .unwrap()
-                .into_iter()
-                .find(|p| p.profile_name == "gemini")
-                .unwrap();
-            let snapshot = sdk::LlmClientBuilder::new(&[profile])
-                .unwrap()
-                .with_region(Region::International)
-                .build()
-                .unwrap()
-                .snapshot();
             let (write, mut sent) = mpsc::channel(16);
-            let c = connect_isolated_audio(
-                &snapshot,
-                &sdk::audio::AudioRoute::new("gemini", "scope"),
-                AudioRealtimeConfig {
-                    model: Some("gemini-live-duplex-1".into()),
-                    ..Default::default()
-                },
-                Secret::new("fake".into()),
-                Arc::new(Duplex(write)),
-                RealtimeLimits::default(),
-            )
-            .await
-            .unwrap();
+            let c = mock_continuous(write, RealtimeLimits::default()).await;
             let (tx, inputs) = mpsc::channel(8);
             let (output, mut rx) = mpsc::channel(8);
             let cancel = CancellationToken::new();

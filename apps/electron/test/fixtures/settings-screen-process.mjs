@@ -28,19 +28,19 @@ export async function runSettingsScreenProcess(executable, args, {
   let errors = '';
   let quitCode;
   let timedOut = false;
-  let forced = false;
+  let stalled = false;
   let shuttingDown = false;
   const stop = () => {
     const running = child.exitCode === null && child.signalCode === null;
+    if (shuttingDown && running) stalled = true;
     if (group && child.pid) {
       try {
         process.kill(-child.pid, 'SIGKILL');
-        forced = running;
       } catch {
-        if (running) forced = child.kill('SIGKILL');
+        if (running) child.kill('SIGKILL');
       }
     } else if (running) {
-      forced = child.kill('SIGKILL');
+      child.kill('SIGKILL');
     }
     child.stdout.destroy();
     child.stderr.destroy();
@@ -72,10 +72,10 @@ export async function runSettingsScreenProcess(executable, args, {
     });
     const label = `Electron "${scenario}" fixture`;
     if (timedOut) throw new Error(`${label} timed out\n${output}\n${errors}`);
-    if (quitCode !== '0' || !output || (code !== 0 && !(forced && signal === 'SIGKILL'))) {
+    if (stalled) throw new Error(`${label} did not exit after quit (quit status: ${quitCode})\n${output}\n${errors}`);
+    if (quitCode !== '0' || !output || code !== 0 || signal !== null) {
       throw new Error(`${label} exited ${code ?? signal} (quit status: ${quitCode ?? 'missing'})\n${errors}`);
     }
-    if (forced) console.warn(`${label} required process cleanup after Electron confirmed quit`);
     try { return JSON.parse(output); }
     catch (error) { throw new Error(`Invalid ${label} output: ${output}`, { cause: error }); }
   } finally {

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -20,7 +21,7 @@ test('real Bridge keeps a parked Local App Code owner and recovers its exact dur
       define: { __LINGXI_INTERNAL_BUILD__: 'true', 'import.meta.url': JSON.stringify(pathToFileURL(entry).href) } });
     const env = { ...process.env, LINGXI_TEST_USER_DATA: temp, LINGXI_CONFIG_DIR: join(temp, 'brand'), LINGXI_BRIDGE_SERVER_BIN: binary };
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(createRequire(import.meta.url)('electron'), [bundle], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(createRequire(import.meta.url)('electron'), [...electronTestSwitches, bundle], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; }); child.stderr.on('data', chunk => { err += chunk; });
     const code = await new Promise((resolveCode, reject) => {

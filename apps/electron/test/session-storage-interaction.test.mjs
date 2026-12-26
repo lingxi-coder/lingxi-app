@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ test('storage recovery notice retries safely in a real Electron renderer', async
     await vite.listen();
     const address = vite.httpServer.address();
     const output = [], errors = [];
-    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(root, 'test/fixtures/session-storage-electron.mjs'),
+    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(root, 'test/fixtures/session-storage-electron.mjs'),
       `http://127.0.0.1:${address.port}/session-storage-fixture.html`], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temporary, 'profile') }, stdio: ['ignore', 'pipe', 'pipe'],
     });

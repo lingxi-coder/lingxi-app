@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -73,7 +74,7 @@ async function runFixture(fixtureEnv = {}) {
   try {
     await vite.listen();
     const address = vite.httpServer.address();
-    child = spawn(electronBinary, [join(fixtureRoot, 'teams-sidebar-electron.mjs'), `http://127.0.0.1:${address.port}/teams-sidebar-fixture.html`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'teams-sidebar-electron.mjs'), `http://127.0.0.1:${address.port}/teams-sidebar-fixture.html`], {
       cwd: root, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData, ...fixtureEnv }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = ''; let errors = '';

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -28,7 +29,7 @@ test('the real composer retains its draft and re-enables Send after a failed com
     assert.ok(address && typeof address === 'object' && address.port);
     const output = [];
     const errors = [];
-    child = spawn(electronBinary, [join(fixtureRoot, 'runtime-lifecycle-electron.mjs'), `http://127.0.0.1:${address.port}/compact-recovery-fixture.html`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'runtime-lifecycle-electron.mjs'), `http://127.0.0.1:${address.port}/compact-recovery-fixture.html`], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
       stdio: ['ignore', 'pipe', 'pipe'],

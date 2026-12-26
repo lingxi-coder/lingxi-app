@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -30,7 +31,7 @@ test('Teams data assets load from a production split main chunk through the real
     const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE; delete env.ELECTRON_RENDERER_URL;
     const electron = createRequire(import.meta.url)('electron');
     let output = '', errors = '';
-    child = spawn(electron, [temp], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(electron, [...electronTestSwitches, temp], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { errors += chunk; });
     const code = await new Promise((resolveExit, reject) => {

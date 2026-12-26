@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -82,7 +83,7 @@ test('the voice page reads the real OS microphone grant, not the page permission
       LINGXI_TEST_MICROPHONE_MODULE: join(transpiledRoot, 'main/microphoneAccess.js'),
     };
     delete env.ELECTRON_RUN_AS_NODE;
-    const result = await runSettingsScreenProcess(electronBinary, [electronDriver, fixtureUrl], {
+    const result = await runSettingsScreenProcess(electronBinary, [...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot, env, scenario: 'microphone-permission',
     });
 

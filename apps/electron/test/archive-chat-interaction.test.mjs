@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import electronBinary from 'electron';
@@ -38,7 +39,7 @@ test('archive chat dialog guards pending work, confirms once, and restores keybo
     const fixtureUrl = `http://127.0.0.1:${address.port}/archive-chat-fixture.html`;
     const output = [];
     const errors = [];
-    child = spawn(electronBinary, ['--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', electronDriver, fixtureUrl], {
+    child = spawn(electronBinary, [...electronTestSwitches, '--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
         ...process.env,

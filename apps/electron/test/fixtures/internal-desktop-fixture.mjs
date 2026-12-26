@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -32,7 +33,7 @@ export async function runInternalDesktopFixture(scenario, { args = [], timeoutMs
       LINGXI_TEST_USER_DATA: join(temp, 'profile') };
     delete env.ELECTRON_RUN_AS_NODE;
     const url = `http://127.0.0.1:${address.port}/${entry}`;
-    return await runSettingsScreenProcess(electronBinary, [join(fixtures, `${scenario}-electron.mjs`), ...args, url], {
+    return await runSettingsScreenProcess(electronBinary, [...electronTestSwitches, join(fixtures, `${scenario}-electron.mjs`), ...args, url], {
       cwd: root, env, scenario, timeoutMs,
     });
   } finally {

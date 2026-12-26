@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -32,7 +33,7 @@ async function runVisualizationFixture(teamReport = false) {
     const fixtureUrl = `http://127.0.0.1:${address.port}/visualization-ui-fixture.html`;
     const output = [];
     const errors = [];
-    child = spawn(electron, ['--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', join(fixtureRoot, 'visualization-ui-electron.mjs'), fixtureUrl,
+    child = spawn(electron, [...electronTestSwitches, '--disable-gpu', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', join(fixtureRoot, 'visualization-ui-electron.mjs'), fixtureUrl,
       ...(teamReport ? ['--team-report'] : [])], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: join(temporary, 'profile'), LINGXI_VISUALIZATION_GUEST_PRELOAD: guestPreload },

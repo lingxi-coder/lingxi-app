@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ test('real Electron @ menu shares slash geometry and preserves complete referenc
     await server.listen();
     const address = server.httpServer.address();
     assert(address && typeof address !== 'string');
-    child = spawn(electronBinary, [join(fixture, 'mention-menu-electron.mjs'), `http://127.0.0.1:${address.port}/composer-draft-fixture.html?mentions`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixture, 'mention-menu-electron.mjs'), `http://127.0.0.1:${address.port}/composer-draft-fixture.html?mentions`], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: userData }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';

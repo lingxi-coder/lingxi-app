@@ -57,9 +57,13 @@ test('reads the complete UTF-8 result across pipe writes before a clean exit', a
   assert.deepEqual(result, { title: '设置', details: 'x'.repeat(100000) });
 });
 
-test('reaps a process stalled after successful quit before returning the result', async () => {
-  const { pid } = await run(`${success} setTimeout(() => process.exit(8), 10000);`);
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+test('a successful quit marker cannot turn a stalled process into a passing result', async () => {
+  await assert.rejects(run(`${success} setTimeout(() => process.exit(8), 10000);`), error => {
+    assert.match(error.message, /did not exit after quit/);
+    const { pid } = JSON.parse(error.message.split('\n')[1]);
+    assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    return true;
+  });
 });
 
 test('a helper holding inherited output pipes cannot stall a completed scenario', {

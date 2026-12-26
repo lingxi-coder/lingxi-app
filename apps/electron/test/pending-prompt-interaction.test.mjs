@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,7 @@ test('Electron protects newer drafts and retires pending prompts on withdrawal a
     const url = `http://127.0.0.1:${vite.httpServer.address().port}/side-chat-fixture.html`;
     const env = { ...process.env, LINGXI_TEST_USER_DATA: join(temp, 'user-data') };
     delete env.ELECTRON_RUN_AS_NODE;
-    const result = await runFixture(electron, [join(fixtures, 'pending-prompt-electron.mjs'), url], {
+    const result = await runFixture(electron, [...electronTestSwitches, join(fixtures, 'pending-prompt-electron.mjs'), url], {
       cwd: root, scenario: 'pending-prompt', env,
     });
     assert.equal(result.passed, true);

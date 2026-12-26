@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import { withDesktopLocale } from './support/language';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -240,7 +241,7 @@ test('ReactDOM retains an edited Client input across parent revisions and resets
 
     const output: string[] = [];
     const errors: string[] = [];
-    child = spawn(process.execPath, [resolve(electronRoot, 'node_modules/electron/cli.js'), electronDriver, pathToFileURL(join(buildDir, 'index.html')).href], {
+    child = spawn(process.execPath, [resolve(electronRoot, 'node_modules/electron/cli.js'), ...electronTestSwitches, electronDriver, pathToFileURL(join(buildDir, 'index.html')).href], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', LINGXI_TEST_USER_DATA: userData },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import electronBinary from 'electron';
 import { runSettingsScreenProcess as runFixture } from './fixtures/settings-screen-process.mjs';
@@ -43,7 +44,7 @@ async function checkComposerDraft(scenario = '') {
     const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
       LINGXI_TEST_USER_DATA: temporaryUserData, LINGXI_PROMPT_TEST_QUIT: '1' };
     delete env.ELECTRON_RUN_AS_NODE;
-    const result = await runFixture(electronBinary, [composerDraftDriver, fixtureUrl], {
+    const result = await runFixture(electronBinary, [...electronTestSwitches, composerDraftDriver, fixtureUrl], {
       cwd: electronRoot, env, scenario: scenario || 'composer-draft',
     });
 

@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ test('Electron skips oversized Mod requests, releases the old draw and recovers 
       build: { outDir: join(temporary, 'build'), rollupOptions: { input: join(fixtures, 'mod-ui-bounds-fixture.html') } },
     });
     const output = [], errors = [];
-    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(fixtures, 'mod-ui-bounds-electron.mjs'), pathToFileURL(join(temporary, 'build/mod-ui-bounds-fixture.html')).href], {
+    child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(fixtures, 'mod-ui-bounds-electron.mjs'), pathToFileURL(join(temporary, 'build/mod-ui-bounds-fixture.html')).href], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temporary, 'user-data') },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

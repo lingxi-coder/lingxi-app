@@ -1,10 +1,11 @@
+import { electronTestSwitches } from './electron-test-environment.mjs';
 import { spawn } from 'node:child_process';
 import electronBinary from 'electron';
 
 // Both drivers write one complete line after their assertions. Bare Electron
 // can hang on macOS after the hidden window is destroyed.
 export async function runFusionFixture(driver, url, cwd, userData) {
-  const child = spawn(electronBinary, [driver, url], {
+  const child = spawn(electronBinary, [...electronTestSwitches, driver, url], {
     cwd, env: { ...process.env, LINGXI_TEST_USER_DATA: userData }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

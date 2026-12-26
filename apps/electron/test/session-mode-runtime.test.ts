@@ -911,7 +911,12 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   const runtime = { projectPath: path, sessionId, retainAudioOperation: () => { reservations++; return () => { reservations--; }; } };
   const bridge = { registerWindow() {}, registerIpc() {}, get: () => runtime, isProjectClosing: () => false,
     retainBackgroundSession: () => { background++; return () => { background--; }; } };
-  const audio = { onEvent: () => () => {}, cancelUiAudioOperations: () => cancelled.promise };
+  const cancelledProbes: number[] = [];
+  const audio = {
+    onEvent: () => () => {},
+    cancelSettingsProbe(senderId: number) { cancelledProbes.push(senderId); },
+    cancelUiAudioOperations: () => cancelled.promise,
+  };
   const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any, undefined, undefined, audio as any);
   const frame = { url: 'http://127.0.0.1:4242' };
@@ -920,6 +925,7 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   try {
     handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!({ sender, senderFrame: frame }, sessionId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', true);
     sender.emit('did-start-navigation', {}, frame.url, false, true);
+    assert.deepEqual(cancelledProbes, [sender.id]);
     assert.equal(reservations, 1); assert.equal(background, 1);
     cancelled.resolve(undefined); await cancelled.promise; await new Promise(resolve => setImmediate(resolve));
     assert.equal(reservations, 0); assert.equal(background, 0);

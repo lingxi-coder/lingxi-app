@@ -7,8 +7,10 @@ export interface TurnFileState {
   paths?: string[];
 }
 
-const encoder = new TextEncoder();
-const idBuffer = new Uint8Array(TURN_FILE_LIMITS.idBytes);
+// The preload also imports the protocol for unrelated APIs. Allocate the
+// reusable UTF-8 scratch space only when a non-ASCII ID needs it.
+let encoder: InstanceType<typeof TextEncoder> | undefined;
+let idBuffer: Uint8Array | undefined;
 
 /** Reject a malformed key before queuing it and measure it only once. */
 export function turnFileKeyBytes(key: TurnFileKey): number | undefined {
@@ -20,6 +22,8 @@ export function turnFileKeyBytes(key: TurnFileKey): number | undefined {
     if (typeof id !== 'string' || !id || id.length > TURN_FILE_LIMITS.idBytes) return;
     if (/^[\x00-\x7f]+$/.test(id)) bytes += id.length;
     else {
+      encoder ??= new TextEncoder();
+      idBuffer ??= new Uint8Array(TURN_FILE_LIMITS.idBytes);
       const { read, written } = encoder.encodeInto(id, idBuffer);
       if (read !== id.length || /[\ud800-\udfff]/u.test(id)) return;
       bytes += written;

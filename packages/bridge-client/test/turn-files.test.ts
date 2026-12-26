@@ -72,6 +72,9 @@ test('batch requests enforce the combined UTF-8 budget before sending and valida
   const { client, sent, reply } = fixture();
   const max = { snapshot, ids: Array(512).fill('a'.repeat(512)) };
   assert.ok(validTurnFileKeys([max]));
+  const unicode = '中'.repeat(170) + 'é';
+  assert.ok(validTurnFileKeys([{ snapshot, ids: [unicode, 'plain', unicode] }]));
+  assert.equal(validTurnFileKeys([{ snapshot, ids: [unicode + 'x'] }]), false);
   for (const entries of [[], Array(17).fill(key), [max, key], [{ snapshot, ids: ['中'.repeat(171)] }],
     [{ snapshot, ids: Array(4097).fill('a') }], [{ snapshot, ids: [''] }]]) {
     await assert.rejects(client.turnFileStates('session', entries), /Invalid snapshot keys/);

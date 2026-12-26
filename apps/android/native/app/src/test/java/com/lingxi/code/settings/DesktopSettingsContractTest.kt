@@ -56,7 +56,8 @@ class DesktopSettingsContractTest {
     }
     @Test fun desktopGroupsAndSearchRemainReachable() {
         assertEquals(listOf("Personal", "Models & services", "Coding", "Advanced"), desktopSettingsEntries.map { it.group }.distinct())
-        assertEquals(16, desktopSettingsEntries.size)
+        assertEquals(17, desktopSettingsEntries.size)
+        assertEquals(SettingsRoutes.CONNECT, searchDesktopSettings("Fakechat").single().route)
         assertFalse(desktopSettingsEntries.any { it.route == SettingsRoutes.FUSION })
         assertEquals(SettingsRoutes.CUSTOM_PROVIDERS, searchDesktopSettings(" routing ").single().route)
         assertTrue(searchDesktopSettings("nonexistent-setting").isEmpty())

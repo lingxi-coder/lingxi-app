@@ -116,6 +116,13 @@ final class AppNavigationModel {
     let tabs: TabCoordinator
     /// The Settings tab's stack. `SettingsHost` binds its `NavigationStack` to this array.
     var settingsPath: [SettingsPage] = []
+    private var connectSheetOwner: UUID?
+    var connectSheetOpen: Bool { connectSheetOwner != nil }
+
+    func setConnectSheet(_ owner: UUID, presented: Bool) {
+        if presented { connectSheetOwner = owner }
+        else if connectSheetOwner == owner { connectSheetOwner = nil }
+    }
     /// The tab an in-app jump to Settings came from (§2.6): Back out of the stack, or "Done", returns
     /// there. External links carry none. Tapping any tab forgets it.
     private(set) var settingsOrigin: AppTab?

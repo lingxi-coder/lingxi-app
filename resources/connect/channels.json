@@ -1,0 +1,19 @@
+[
+  {"id": "fakechat", "label": "Fakechat", "kind": "local", "fields": ["PORT"]},
+  {"id": "weixin", "label": "微信 · Weixin", "kind": "poll", "fields": ["ALLOW", "BOT_TOKEN"], "senderHint": "from_user_id"},
+  {"id": "telegram", "label": "Telegram", "kind": "socket", "fields": ["ALLOW", "BOT_TOKEN"], "senderHint": "user_id"},
+  {"id": "slack", "label": "Slack", "kind": "socket", "fields": ["ALLOW", "APP_TOKEN", "BOT_TOKEN"], "senderHint": "Member ID"},
+  {"id": "discord", "label": "Discord", "kind": "socket", "fields": ["ALLOW", "BOT_TOKEN"], "senderHint": "User ID"},
+  {"id": "imessage", "label": "iMessage", "kind": "local", "fields": ["ALLOW"], "senderHint": "+1234567890 / Email"},
+  {"id": "wecom", "label": "企业微信 · WeCom", "kind": "socket", "fields": ["ALLOW", "BOT_ID", "SECRET"], "senderHint": "userid"},
+  {"id": "feishu", "label": "飞书", "kind": "socket", "fields": ["ALLOW", "APP_ID", "APP_SECRET"], "senderHint": "open_id"},
+  {"id": "lark", "label": "Lark", "kind": "socket", "fields": ["ALLOW", "APP_ID", "APP_SECRET"], "senderHint": "open_id"},
+  {"id": "dingtalk", "label": "钉钉 · DingTalk", "kind": "socket", "fields": ["ALLOW", "CLIENT_ID", "CLIENT_SECRET"], "senderHint": "senderId"},
+  {"id": "whatsapp", "label": "WhatsApp Business", "kind": "hook", "fields": ["ALLOW", "APP_SECRET", "VERIFY_TOKEN", "ACCESS_TOKEN", "GRAPH_VERSION", "PORT", "PHONE_ID"], "senderHint": "messages.from"},
+  {"id": "messenger", "label": "Messenger", "kind": "hook", "fields": ["ALLOW", "APP_SECRET", "VERIFY_TOKEN", "ACCESS_TOKEN", "GRAPH_VERSION", "PORT", "PAGE_ID"], "senderHint": "PSID"},
+  {"id": "instagram", "label": "Instagram", "kind": "hook", "fields": ["ALLOW", "APP_SECRET", "VERIFY_TOKEN", "ACCESS_TOKEN", "GRAPH_VERSION", "PORT", "ACCOUNT_ID"], "senderHint": "IGSID"},
+  {"id": "line", "label": "LINE", "kind": "hook", "fields": ["ALLOW", "CHANNEL_SECRET", "ACCESS_TOKEN", "DESTINATION", "PORT"], "senderHint": "userId"},
+  {"id": "viber", "label": "Viber", "kind": "hook", "fields": ["ALLOW", "BOT_TOKEN", "PORT"], "senderHint": "sender.id"},
+  {"id": "matrix", "label": "Matrix", "kind": "poll", "fields": ["ALLOW", "SERVER", "USER", "ACCESS_TOKEN", "ROOMS"], "senderHint": "@user:server"},
+  {"id": "zulip", "label": "Zulip", "kind": "poll", "fields": ["ALLOW", "SERVER", "EMAIL", "API_KEY"], "senderHint": "sender_id"}
+]

@@ -6,7 +6,7 @@ import com.lingxi.code.components.LXIconName
 import com.lingxi.code.model.ProviderKind
 
 /**
- * The groups of the phone settings home: 账户卡片 + 7 组 + 搜索 instead of the
+ * The groups of the phone settings home: 账户卡片 + 分组 + 搜索 instead of the
  * desktop's sixteen-row list. A group page lists the existing settings pages
  * unchanged; nothing here adds or edits a page.
  *
@@ -29,6 +29,8 @@ internal enum class SettingsGroup(
         "voice", R.string.settings_group_voice, R.string.settings_group_voice_summary, LXIconName.Mic,
         directRoute = SettingsRoutes.VOICE,
     ),
+    Connect("connect", R.string.settings_group_connect, R.string.settings_group_connect_summary, LXIconName.Plug,
+        directRoute = SettingsRoutes.CONNECT),
     Modes("modes", R.string.settings_group_modes, R.string.settings_group_modes_summary, LXIconName.Workflow),
     Phone("phone", R.string.settings_group_phone, R.string.settings_group_phone_summary, LXIconName.Terminal),
     General("general", R.string.settings_group_general, R.string.settings_group_general_summary, LXIconName.Cog),
@@ -55,6 +57,10 @@ internal data class SettingsGroupEntry(
     val keys: List<String> = emptyList(),
 )
 
+internal val connectSearchKeys = listOf("IM connections", "IM 连接", "channels", "渠道", "Fakechat", "微信 · Weixin", "Telegram",
+    "Slack", "Discord", "iMessage", "企业微信 · WeCom", "飞书", "Feishu", "Lark", "钉钉 · DingTalk", "WhatsApp Business",
+    "Messenger", "Instagram", "LINE", "Viber", "Matrix", "Zulip")
+
 internal val toolsAgentSearchKeys = listOf(
     "Now", "Next", "Later", "pendingMessagePriority", "Pending messages", "待发送消息", "待傳送訊息",
     "送信待ちのメッセージ", "대기 중인 메시지", "promptSuggestionEnabled", "enabledTools", "thinking", "outputStyle",
@@ -76,6 +82,7 @@ private val allEntries = listOf(
     SettingsGroupEntry(SettingsGroup.Models, SettingsRoutes.providerList(ProviderKind.Fetch.name), "Web fetch providers", listOf("fetch")),
 
     SettingsGroupEntry(SettingsGroup.Voice, SettingsRoutes.VOICE, "Voice & audio", listOf("tts", "stt", "audio", "speech", "microphone")),
+    SettingsGroupEntry(SettingsGroup.Connect, SettingsRoutes.CONNECT, "Connect", connectSearchKeys),
 
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.ENGINE_SKILLS, "Skills"),
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PLUGINS, "Plugins & marketplace"),

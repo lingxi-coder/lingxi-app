@@ -1,7 +1,21 @@
 import { spawn } from 'node:child_process';
+import { writeSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 export const SETTINGS_QUIT = 'LINGXI_SETTINGS_QUIT:';
+
+// The driver owns shutdown. Let it finish cleanup after the last window closes,
+// flush the result, then mark the actual quit event before Electron stops JS.
+export async function runSettingsFixture(app, main) {
+  app.on('window-all-closed', () => {});
+  app.once('quit', (_event, code) => writeSync(1, `${SETTINGS_QUIT}${code}\n`));
+  try {
+    const result = await main();
+    process.stdout.write(`${JSON.stringify(result)}\n`, () => app.quit());
+  } catch (error) {
+    process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`, () => app.exit(1));
+  }
+}
 
 // On macOS the native process can stay alive long after Electron emits quit.
 // A helper can also outlive the main process and hold the stdout pipe open.
@@ -61,6 +75,7 @@ export async function runSettingsScreenProcess(executable, args, {
     if (quitCode !== '0' || !output || (code !== 0 && !(forced && signal === 'SIGKILL'))) {
       throw new Error(`${label} exited ${code ?? signal} (quit status: ${quitCode ?? 'missing'})\n${errors}`);
     }
+    if (forced) console.warn(`${label} required process cleanup after Electron confirmed quit`);
     try { return JSON.parse(output); }
     catch (error) { throw new Error(`Invalid ${label} output: ${output}`, { cause: error }); }
   } finally {

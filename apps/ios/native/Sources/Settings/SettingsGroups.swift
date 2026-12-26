@@ -7,6 +7,7 @@ import Foundation
 enum SettingsGroup: String, CaseIterable, Hashable, Sendable, Identifiable {
     case models
     case voice
+    case connect
     case modes
     case phone
     case general
@@ -25,12 +26,19 @@ enum SettingsGroup: String, CaseIterable, Hashable, Sendable, Identifiable {
     private var stringKey: String { self == .models ? "models_hub" : rawValue }
 
     /// The page a home row opens when the group is a single page.
-    var directPage: SettingsPage? { self == .voice ? .voice : nil }
+    var directPage: SettingsPage? {
+        switch self {
+        case .voice: .voice
+        case .connect: .connect
+        default: nil
+        }
+    }
 
     var icon: LXIconName {
         switch self {
         case .models: .sparkle
         case .voice: .mic
+        case .connect: .plug
         case .modes: .workflow
         case .phone: .terminal
         case .general: .cog

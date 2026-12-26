@@ -21,7 +21,7 @@ class SettingsGroupsTest {
     @Test
     fun `the groups keep the designed order and each lists pages`() {
         assertEquals(
-            listOf("models", "voice", "modes", "phone", "general", "data", "about"),
+            listOf("models", "voice", "connect", "modes", "phone", "general", "data", "about"),
             SettingsGroup.entries.map { it.key },
         )
         SettingsGroup.entries.forEach { group ->
@@ -30,12 +30,27 @@ class SettingsGroupsTest {
     }
 
     @Test
-    fun `models and voice open their page directly, the rest list pages`() {
+    fun `models voice and connect open their page directly, the rest list pages`() {
         assertEquals("settings/providers/Llm", SettingsGroup.Models.directRoute)
         assertEquals(SettingsRoutes.VOICE, SettingsGroup.Voice.directRoute)
+        assertEquals(SettingsRoutes.CONNECT, SettingsGroup.Connect.directRoute)
+        for (key in connectChannels(checkNotNull(javaClass.getResourceAsStream("/channels.json"))
+            .bufferedReader().use { it.readText() }).map { it.label }) {
+            assertTrue(key, search(key).any { it.route == SettingsRoutes.CONNECT })
+            assertTrue(key, searchDesktopSettings(key).any { it.route == SettingsRoutes.CONNECT })
+        }
         SettingsGroup.entries
-            .filter { it != SettingsGroup.Models && it != SettingsGroup.Voice }
+            .filter { it !in setOf(SettingsGroup.Models, SettingsGroup.Voice, SettingsGroup.Connect) }
             .forEach { assertNull("${it.key} should list pages", it.directRoute) }
+    }
+
+    @Test
+    fun `connect settings links reach the Connect page`() {
+        for (url in listOf("lingxi://settings/im-channels", "https://lingxios.net/open/settings/im-channels")) {
+            val link = checkNotNull(com.lingxi.code.navigation.DeepLink.parse(url))
+            assertEquals(SettingsRoutes.CONNECT, SettingsRoutes.fromDeepLink(link.route.substringAfter('/')))
+        }
+        assertNull(SettingsRoutes.fromDeepLink("not-a-page"))
     }
 
     @Test

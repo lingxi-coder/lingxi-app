@@ -49,6 +49,28 @@ export async function turn(text, session, binary = process.env.LINGXI_IM_CLI || 
   return { text: result.result, session: result.session_id }
 }
 
+// Polling and socket heartbeats only describe the transport. A healthy poll
+// after a failed reply must not hide the failure from the desktop.
+export function channelEvents(emit) {
+  let transport = 'starting'
+  let failed = false
+  const status = () => failed && transport !== 'retrying' ? 'deliveryError' : transport
+  return {
+    transport(state) {
+      transport = state
+      emit({ status: status() })
+    },
+    deliveryError() {
+      failed = true
+      emit({ status: status() })
+    },
+    sessions(rows, delivered) {
+      if (delivered) failed = false
+      emit({ sessions: rows, status: status() })
+    },
+  }
+}
+
 // Each process owns one connection. Only transport closures hold reply addresses.
 export function bridge(
   allow,
@@ -56,12 +78,16 @@ export function bridge(
   warn = () => console.error('IM turn or delivery failed'),
   changed = () => {},
   store,
+  rooms,
 ) {
   // Keep queued and in-flight conversations alive until their replies settle.
   const outstanding = new Map()
+  const senders = new Set(allow)
+  const allowedRooms = rooms && new Set(rooms)
+  const allowed = ({ sender, room }) => senders.has(sender) && (!allowedRooms || allowedRooms.has(room))
   const seen = new Set(),
     sessions = new Map(
-      (store?.load() ?? []).filter((row) => allow.includes(row.sender)).map((row) => [row.key, row]),
+      (store?.load() ?? []).filter(allowed).map((row) => [row.key, row]),
     )
   function persist() {
     try {
@@ -72,13 +98,15 @@ export function bridge(
       throw e
     }
   }
-  let queue = Promise.resolve(),
+  let closed = false,
+    queue = Promise.resolve(),
     pending = 0
-  const publish = () =>
-    changed(Array.from(sessions.values(), ({ session, version, ...summary }) => summary))
+  const publish = (delivered = false) =>
+    changed(Array.from(sessions.values(), ({ session, version, ...summary }) => summary), delivered)
+  receive.close = () => { closed = true }
   receive.control = (action, key) => {
     const row = sessions.get(key)
-    if (!row || !['pause', 'resume', 'reset'].includes(action)) return false
+    if (closed || !row || !['pause', 'resume', 'reset'].includes(action)) return false
     row.version++
     if (action === 'reset') sessions.delete(key)
     else row.paused = action === 'pause'
@@ -90,12 +118,13 @@ export function bridge(
   return receive
   function receive({ sender, room, id, text, reply }) {
     if (
+      closed ||
       ![sender, room, id, text].every((v) => typeof v === 'string' && v.trim()) ||
       sender.length > 2048 ||
       room.length > 2048 ||
       id.length > 2048 ||
       text.length > 16000 ||
-      !allow.includes(sender)
+      !allowed({ sender, room })
     )
       return false
     const key = JSON.stringify([room, sender]),
@@ -115,7 +144,7 @@ export function bridge(
     }
     const row = sessions.get(key),
       version = row.version
-    const current = () => sessions.get(key) === row && row.version === version
+    const current = () => !closed && sessions.get(key) === row && row.version === version
     seen.add(event)
     if (seen.size > 4096) seen.delete(seen.values().next().value)
     if (row.paused) return false
@@ -135,9 +164,9 @@ export function bridge(
         row.updated = Date.now()
         row.count++
         persist()
-        publish()
+        publish(true)
       })
-      .catch(warn)
+      .catch((error) => { if (current()) warn(error) })
       .finally(() => {
         pending--
         const remaining = outstanding.get(row) - 1

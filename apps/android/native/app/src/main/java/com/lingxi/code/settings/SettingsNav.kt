@@ -23,6 +23,7 @@ object SettingsRoutes {
     const val ABOUT = "settings/about"
     const val ARCHIVED = "settings/archived"
     const val PROJECTS = "settings/projects"
+    const val CONNECT = "settings/connect"
     const val MAIN = "settings/main"
     const val ACCOUNT = "settings/account"
 
@@ -57,6 +58,38 @@ object SettingsRoutes {
     const val PRIVACY = "settings/privacy"
     const val PERMISSION_MODE = "settings/permission-mode"
     const val OPEN_SOURCE = "settings/open-source"
+
+    internal fun fromDeepLink(id: String): String? = when (id) {
+        "general" -> GENERAL
+        "account" -> ACCOUNT
+        "im-channels" -> CONNECT
+        "appearance" -> APPEARANCE
+        "notifications" -> NOTIFICATIONS
+        "voice" -> VOICE
+        "custom-providers" -> CUSTOM_PROVIDERS
+        "fusion" -> FUSION
+        "permissions" -> ENGINE_PERMISSIONS
+        "tools-agent" -> TOOLS_AGENT
+        "skills" -> ENGINE_SKILLS
+        "mcp" -> ENGINE_MCP
+        "hooks" -> HOOKS
+        "plugins" -> PLUGINS
+        "diagnostics" -> DIAGNOSTICS
+        "about" -> ABOUT
+        "projects" -> PROJECTS
+        "archived-chats" -> ARCHIVED
+        "language" -> LANGUAGE
+        "input" -> INPUT
+        "privacy" -> PRIVACY
+        "permission-mode" -> PERMISSION_MODE
+        "open-source" -> OPEN_SOURCE
+        "linux-runtime" -> LINUX_RUNTIME
+        "typescript-lsp" -> TYPESCRIPT_LSP
+        "computer-use" -> COMPUTER_USE
+        "dream" -> DREAM
+        "provider-credentials" -> PROVIDER_ACCOUNTS
+        else -> null
+    }
 
     fun providerList(kind: String) = "settings/providers/$kind"
     fun providerPicker(kind: String) = "settings/providers/$kind/add"

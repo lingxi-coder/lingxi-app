@@ -798,7 +798,8 @@ async function handleInbound(msg: Message): Promise<void> {
 
   // Attachment listing goes in meta only — an in-content annotation is
   // forgeable by any allowlisted sender typing that string.
-  const content = msg.content || (atts.length > 0 ? '(attachment)' : '')
+  const content = msg.content
+  if (!content?.trim()) return
 
   mcp.notification({
     method: 'notifications/claude/channel',

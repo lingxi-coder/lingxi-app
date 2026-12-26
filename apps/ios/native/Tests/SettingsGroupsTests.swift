@@ -2,6 +2,18 @@ import XCTest
 @testable import LingxiCode
 
 final class SettingsGroupsTests: XCTestCase {
+    @MainActor
+    func testOldConnectDismissalCannotReleaseANewerSheet() {
+        let navigation = AppNavigationModel()
+        let old = UUID(), current = UUID()
+        navigation.setConnectSheet(old, presented: true)
+        navigation.setConnectSheet(current, presented: true)
+        navigation.setConnectSheet(old, presented: false)
+        XCTAssertTrue(navigation.connectSheetOpen)
+        navigation.setConnectSheet(current, presented: false)
+        XCTAssertFalse(navigation.connectSheetOpen)
+    }
+
     func testRuntimeCapabilityDoesNotEnableTerminalBeforeRootfsIsReady() {
         var state = LinuxRuntimeState()
         state.available = true
@@ -67,6 +79,10 @@ final class SettingsGroupsTests: XCTestCase {
     }
 
     func testSearchSpansGroupsAndMatchesKeys() {
+        XCTAssertEqual(SettingsGroup.connect.directPage, .connect)
+        XCTAssertEqual(DesktopSettingsEntry.search("Telegram").map(\.page), [.connect])
+        XCTAssertEqual(DesktopSettingsEntry.search("企业微信").map(\.page), [.connect])
+        XCTAssertEqual(DesktopSettingsEntry.search("WhatsApp Business").map(\.page), [.connect])
         XCTAssertTrue(DesktopSettingsEntry.search("routing").contains { $0.id == "custom-providers" })
         XCTAssertTrue(DesktopSettingsEntry.search("siri").contains { $0.id == "app-integration" })
         XCTAssertTrue(DesktopSettingsEntry.search("dark").contains { $0.id == "appearance" })

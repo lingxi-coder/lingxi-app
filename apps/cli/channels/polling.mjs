@@ -77,10 +77,16 @@ export function weixin(token, send = post) {
   }
 }
 
+function serverOrigin(server) {
+  const match = /^https:\/\/([A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[1-9][0-9]{0,4})?\/?$/.exec(server)
+  if (!match) throw Error('HTTPS origin required')
+  const url = new URL(server)
+  if (!match[1].startsWith('[') && url.hostname !== match[1].toLowerCase()) throw Error('Noncanonical host')
+  return url.origin
+}
+
 export function matrix(server, token, user, rooms, send = request) {
-  const base = new URL(server)
-  if (base.protocol !== 'https:' || base.username || base.password) throw Error('HTTPS required')
-  const api = base.origin + '/_matrix/client/v3'
+  const api = serverOrigin(server) + '/_matrix/client/v3'
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' }
   async function plaintext(room) {
     const state = await send(api + '/rooms/' + encodeURIComponent(room) + '/state', { headers })
@@ -159,9 +165,7 @@ export async function poll(next, receive, root, account, status = () => {}) {
 }
 
 export function zulip(server, email, key, send = request) {
-  const url = new URL(server)
-  if (url.protocol !== 'https:' || url.username || url.password) throw Error('HTTPS required')
-  const base = url.origin + '/api/v1/'
+  const base = serverOrigin(server) + '/api/v1/'
   const headers = { Authorization: 'Basic ' + Buffer.from(email + ':' + key).toString('base64') }
   let queue, last
   return async (_, receive) => {

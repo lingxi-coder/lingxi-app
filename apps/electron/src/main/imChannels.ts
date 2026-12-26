@@ -2,12 +2,13 @@ import { CONFIG_DIR_ENV } from './host-utils.js';
 import { FakechatListener } from './fakechatListener.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import {
   channels,
   secretField,
+  validImValue,
   type Channel,
   type ImCommand,
   type ImSession,
@@ -31,6 +32,8 @@ interface Options {
   openLocal?: (url: string) => Promise<void>;
 }
 type Running = {
+  scope: string;
+  config: Config;
   local?: FakechatListener;
   pending: Map<string, (ok: boolean) => void>;
   child: ChildProcess;
@@ -38,22 +41,30 @@ type Running = {
   sessions: ImSession[];
   finished: Promise<void>;
 };
-type Config = { binding?: string; revision: string; values: Record<string, string> };
-function validate(field: string, value: string) {
-  if (!value || value.length > 8192 || /[\0\r\n]/.test(value)) throw Error('invalid ' + field);
-  if (['ALLOW', 'ROOMS'].includes(field) && value.split(',').some((id) => !id.trim() || id.trim() === '*'))
-    throw Error('invalid list');
-  if (field === 'PORT' && (!/^\d+$/.test(value) || Number(value) < 1024 || Number(value) > 65535))
-    throw Error('invalid port');
-  if (
-    field === 'SERVER' &&
-    (!value.startsWith('https://') || new URL(value).origin !== value.replace(/\/$/, ''))
-  )
-    throw Error('invalid origin');
-  if (field === 'GRAPH_VERSION' && !/^v\d+\.\d+$/.test(value)) throw Error('invalid version');
-  if (['PAGE_ID', 'PHONE_ID', 'ACCOUNT_ID'].includes(field) && !/^\d+$/.test(value))
-    throw Error('invalid account');
+type Config = {
+  binding?: string;
+  revision: string;
+  values: Record<string, string>;
+  configError?: ImState['configError'];
+};
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+function parseConfig(c: Channel, text: string): Config {
+  try {
+    const { revision, binding, values } = JSON.parse(text);
+    if (
+      typeof revision === 'string' && uuid.test(revision) &&
+      (binding === undefined || (typeof binding === 'string' && uuid.test(binding))) &&
+      values && typeof values === 'object' && !Array.isArray(values) &&
+      c.fields.every(key => typeof values[key] === 'string')
+    ) return { revision, binding, values };
+  } catch {
+    // Do not expose the parser error. It may contain part of a credential.
+  }
+  // A pending confirmation must not remove a file repaired in another window.
+  return { revision: 'damaged-' + createHash('sha256').update(text).digest('hex'), values: {}, configError: 'damaged' };
 }
+
 export class ImChannels {
   private runs = new Map<string, Running>();
   private failures = new Set<string>();
@@ -69,18 +80,25 @@ export class ImChannels {
   private file(id: string) {
     return join(this.root(), id + '.json');
   }
-  private read(id: string): Config {
-    const file = this.file(id);
-    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { revision: '', values: {} };
+  private read(c: Channel): Config {
+    try {
+      return parseConfig(c, readFileSync(this.file(c.id), 'utf8'));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { revision: '', values: {} };
+      return { revision: 'unreadable', values: {}, configError: 'unreadable' };
+    }
   }
   private snapshot(c: Channel): ImState {
-    const { values, revision } = this.read(c.id);
-    const run = this.runs.get(c.id);
+    const entry = this.runs.get(c.id);
+    const run = entry?.scope === this.scope ? entry : undefined;
+    // Keep a running channel stoppable even if its file disappears or is damaged.
+    const { values, revision, configError } = run?.config ?? this.read(c);
     return {
       id: c.id,
       scope: this.scope,
       revision,
-      status: run?.status ?? (this.failures.has(c.id) ? 'failed' : 'stopped'),
+      ...(configError && { configError }),
+      status: run?.status ?? (configError || this.failures.has(c.id) ? 'failed' : 'stopped'),
       values: Object.fromEntries(
         c.fields.filter((k) => !secretField(k) && values[k]).map((k) => [k, values[k]]),
       ),
@@ -90,7 +108,8 @@ export class ImChannels {
   }
   private save(c: Channel, old: Config, input: Record<string, string>) {
     const values: Record<string, string> = {};
-    if (!input || Object.keys(input).some((k) => !c.fields.includes(k))) throw Error('unknown field');
+    if (!input || typeof input !== 'object' || Array.isArray(input) ||
+        Object.entries(input).some(([k, v]) => !c.fields.includes(k) || typeof v !== 'string')) throw Error('invalid field');
     for (const k of c.fields) {
       const v = (input[k] ?? '').trim();
       if (secretField(k) && !v && old.values[k]) {
@@ -99,7 +118,7 @@ export class ImChannels {
         values[k] = old.values[k];
         continue;
       }
-      validate(k, v);
+      if (!validImValue(c.id, k, v)) throw Error('invalid ' + k);
       if (secretField(k)) {
         const vault = this.options.vault;
         if (
@@ -113,22 +132,33 @@ export class ImChannels {
     mkdirSync(this.root(), { recursive: true, mode: 0o700 });
     const file = this.file(c.id),
       revision = randomUUID();
-    // Port and access-list edits do not change the identity of a connection.
-    const sameAccount = c.fields.every(
-      (k) => ['ALLOW', 'ROOMS', 'PORT'].includes(k) || values[k] === old.values[k],
-    );
-    const binding = sameAccount && old.binding ? old.binding : randomUUID();
-    writeFileSync(file + '.' + revision, JSON.stringify({ values, revision, binding }), {
-      mode: 0o600,
-      flag: 'wx',
+    // Transport settings and access lists do not change the bot identity.
+    const sameAccount = c.fields.every((k) => {
+      if (['ALLOW', 'ROOMS', 'PORT', 'GRAPH_VERSION'].includes(k)) return true;
+      return secretField(k) ? !input[k]?.trim() : values[k] === old.values[k];
     });
-    renameSync(file + '.' + revision, file);
-    if (old.binding && binding !== old.binding) this.forget(c.id, old.binding);
+    const oldBinding = old.binding ?? old.revision;
+    const binding = sameAccount && oldBinding ? oldBinding : randomUUID();
+    const tmp = file + '.' + revision;
+    try {
+      writeFileSync(tmp, JSON.stringify({ values, revision, binding }), { mode: 0o600, flag: 'wx' });
+      renameSync(tmp, file);
+    } catch (error) {
+      rmSync(tmp, { force: true });
+      throw error;
+    }
+    if (oldBinding && binding !== oldBinding) this.forget(c.id, oldBinding);
     this.failures.delete(c.id);
   }
   private forget(id: string, binding: string) {
-    if (!/^[0-9a-f-]{36}$/.test(binding)) throw Error('invalid connection');
-    rmSync(join(this.root(), id, 'state', binding, 'sessions.json'), { force: true });
+    if (!uuid.test(binding)) return;
+    // The caller has committed the replacement/removal. Detached bindings
+    // cannot be resumed, even if the OS refuses to delete their snapshot.
+    try {
+      rmSync(join(this.root(), id, 'state', binding, 'sessions.json'), { force: true });
+    } catch {
+      console.warn('Connect could not remove a detached session snapshot');
+    }
   }
   private launch(c: Channel, config: Config) {
     if (!config.revision || (c.id === 'imessage' && process.platform !== 'darwin'))
@@ -137,7 +167,7 @@ export class ImChannels {
     for (const k of c.fields) {
       const v = config.values[k];
       fields[k] = secretField(k) ? this.options.vault.decryptString(Buffer.from(v, 'base64')) : v;
-      validate(k, fields[k]);
+      if (!validImValue(c.id, k, fields[k])) throw Error('invalid ' + k);
     }
     const cwd = join(this.root(), c.id, 'work');
     mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -159,7 +189,7 @@ export class ImChannels {
     }
     env.LINGXI_IM_CLI = this.options.cli;
     const binding = config.binding ?? config.revision;
-    if (!/^[0-9a-f-]{36}$/.test(binding)) throw Error('invalid connection');
+    if (!uuid.test(binding)) throw Error('invalid connection');
     env.LINGXI_IM_STATE = join(this.root(), c.id, 'state', binding);
     const local =
       c.id === 'fakechat'
@@ -185,6 +215,8 @@ export class ImChannels {
     );
     let finish!: () => void;
     const run: Running = {
+      scope: this.scope,
+      config,
       local,
       child,
       status: 'starting',
@@ -261,12 +293,16 @@ export class ImChannels {
   async execute(cmd: ImCommand) {
     if (this.closed) throw Error('closed');
     this.accountChanged();
+    const requestScope = this.scope;
     if (cmd.action !== 'list') {
       const c = channels.find((c) => c.id === cmd.id);
       if (!c) throw Error('unknown channel');
-      const run = this.runs.get(c.id),
-        config = this.read(c.id);
-      if (this.scope !== cmd.scope || config.revision !== cmd.revision) throw Error('stale config');
+      const run = this.runs.get(c.id);
+      if (this.scope !== cmd.scope || (run && run.scope !== cmd.scope)) throw Error('stale account');
+      const config = run?.config ?? this.read(c);
+      if (config.revision !== cmd.revision) throw Error('stale config');
+      if (config.configError && (cmd.action !== 'remove' || config.configError !== 'damaged'))
+        throw Error('config unavailable');
       if (cmd.action === 'open') {
         // Never accept a URL from the renderer, even from a previously valid snapshot.
         if (
@@ -304,8 +340,8 @@ export class ImChannels {
         });
       } else if (cmd.action === 'save') this.save(c, config, cmd.values!);
       else if (cmd.action === 'remove') {
-        if (config.revision) this.forget(c.id, config.binding ?? config.revision);
         rmSync(this.file(c.id), { force: true });
+        if (config.revision && !config.configError) this.forget(c.id, config.binding ?? config.revision);
         this.failures.delete(c.id);
       } else if (cmd.action === 'start') this.launch(c, config);
       else throw Error('invalid action');
@@ -313,8 +349,9 @@ export class ImChannels {
     if (cmd.action === 'list') {
       const fake = this.runs.get('fakechat');
       if (fake?.status === 'running') await fake.local?.check();
-      this.accountChanged();
     }
+    this.accountChanged();
+    if (this.closed || this.scope !== requestScope) throw Error('stale account');
     return channels.map((c) => this.snapshot(c));
   }
 }

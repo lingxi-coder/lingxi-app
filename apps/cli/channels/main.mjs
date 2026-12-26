@@ -1,6 +1,6 @@
 import { sessionStore } from './sessions.mjs'
 import { createInterface } from 'node:readline'
-import { bridge, cancelTurns } from './bridge.mjs'
+import { bridge, cancelTurns, channelEvents } from './bridge.mjs'
 import { startMcp } from './mcp.mjs'
 import { weixin, matrix, zulip, poll } from './polling.mjs'
 import { socket } from './sockets.mjs'
@@ -17,26 +17,44 @@ const demo = name === 'fakechat' && (desktop || process.argv[3] === '--simulate'
 const emit = (data) => {
   if (desktop) console.log('LXIM ' + JSON.stringify(data))
 }
-let transportStatus = 'starting'
-const status = (status) => {
-  if (status !== 'deliveryError') transportStatus = status
-  emit({ status })
+const events = channelEvents(emit)
+const status = events.transport
+let fields, receive, close, closing = false
+function stopReceiving() {
+  // Closing the queue first prevents a cancelled model turn from starting the next one.
+  receive?.close()
+  cancelTurns()
 }
-let fields, control, close
+async function shutdown() {
+  if (closing) return
+  closing = true
+  stopReceiving()
+  try {
+    await close?.()
+  } finally {
+    process.exit(0)
+  }
+}
+// A long-poll adapter may never return from start(). Also cover abrupt SDK exits.
+process.once('exit', stopReceiving)
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, shutdown)
 if (desktop) {
   const input = createInterface({ input: process.stdin })
-  input.once('close', async () => {
-    cancelTurns()
-    try {
-      await close?.()
-    } finally {
-      process.exit(0)
-    }
-  })
-  fields = await new Promise((resolve) => input.once('line', (line) => resolve(JSON.parse(line))))
-  input.on('line', (line) => {
-    const { action, key, requestId } = JSON.parse(line)
-    emit({ ack: requestId, ok: control?.(action, key) === true })
+  input.once('close', shutdown)
+  await new Promise((resolve) => {
+    input.on('line', (line) => {
+      // Parser errors can include credentials. Never echo the input.
+      let command
+      try { command = JSON.parse(line) } catch { process.exit(2) }
+      if (!command || typeof command !== 'object' || Array.isArray(command)) process.exit(2)
+      if (!fields) {
+        fields = command
+        resolve()
+        return
+      }
+      const { action, key, requestId } = command
+      emit({ ack: requestId, ok: receive?.control(action, key) === true })
+    })
   })
 }
 if (process.argv.length > (desktop || demo ? 4 : 3)) {
@@ -52,27 +70,26 @@ if (!names.includes(name)) {
   process.exit(!name || name === '--help' ? 0 : 2)
 }
 function get(suffix) {
-  if (desktop) {
-    if (!fields[suffix]) throw Error('missing')
-    return fields[suffix]
-  }
   const key = name.toUpperCase() + '_' + suffix
-  if (!process.env[key]?.trim()) {
-    console.error('Missing ' + key)
+  const raw = desktop ? fields[suffix] : process.env[key]
+  if (typeof raw !== 'string' || !raw.trim() || raw.length > 8192 || /[\0\r\n]/.test(raw)) {
+    console.error('Missing or invalid ' + key)
     throw Error()
   }
-  return process.env[key].trim()
+  return raw.trim()
 }
-function list(value) {
+function list(value, numeric = false) {
   const ids = value.split(',').map((s) => s.trim())
-  if (ids.some((s) => !s || s === '*')) throw Error()
-  return ids
+  if (ids.some((s) => !s || s.length > 2048 || s === '*' || (numeric && !/^\d+$/.test(s)))) throw Error()
+  return [...new Set(ids)]
 }
 async function start() {
-  const allow = name === 'fakechat' ? ['web'] : list(get('ALLOW'))
+  const numeric = ['telegram', 'discord', 'zulip'].includes(name)
+  const allow = name === 'fakechat' ? ['web'] : list(get('ALLOW'), numeric)
   const store = desktop ? sessionStore(process.env.LINGXI_IM_STATE) : undefined
   if (store) store.onError = () => process.exit(1)
-  const receive = bridge(
+  const rooms = name === 'matrix' ? list(get('ROOMS')) : undefined
+  receive = bridge(
     allow,
     demo
       ? async (text, session) => ({
@@ -80,13 +97,14 @@ async function start() {
           session: session ?? crypto.randomUUID(),
         })
       : undefined,
-    desktop ? () => status('deliveryError') : undefined,
-    (sessions) => emit({ sessions, status: transportStatus }),
+    desktop ? events.deliveryError : undefined,
+    events.sessions,
     store,
+    rooms,
   )
-  control = receive.control
-  const port = Number(fields?.PORT || process.env.LINGXI_IM_PORT || 8787)
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw Error()
+  const rawPort = fields?.PORT ?? process.env.LINGXI_IM_PORT ?? '8787'
+  const port = Number(rawPort)
+  if (!/^\d+$/.test(rawPort) || port < 1024 || port > 65535) throw Error()
   if (mcp.includes(name)) {
     if (name === 'imessage' && process.platform !== 'darwin') throw Error()
     const token = ['telegram', 'discord'].includes(name) ? get('BOT_TOKEN') : undefined
@@ -106,6 +124,11 @@ async function start() {
     status('listening')
     return () => server.stop(true)
   }
+  if (name === 'dingtalk') {
+    // This worker owns one channel. The stream SDK prints socket errors with
+    // the ephemeral ticket directly to console.warn and has no logger option.
+    console.warn = () => console.error('DingTalk connection warning')
+  }
   if (sockets.includes(name)) return socket(name, get, receive, status)
   if (name === 'zulip')
     return poll(
@@ -122,19 +145,11 @@ async function start() {
   }
   const token = get(name === 'matrix' ? 'ACCESS_TOKEN' : 'BOT_TOKEN')
   const next =
-    name === 'matrix' ? matrix(get('SERVER'), token, get('USER'), list(get('ROOMS'))) : weixin(token)
+    name === 'matrix' ? matrix(get('SERVER'), token, get('USER'), rooms) : weixin(token)
   return poll(next, receive, root, name + ':' + token, status)
 }
 try {
   close = await start()
-  for (const sig of ['SIGINT', 'SIGTERM'])
-    process.once(sig, async () => {
-      try {
-        await close()
-      } finally {
-        process.exit(0)
-      }
-    })
 } catch {
   console.error('IM startup failed. Check channel settings, installed dependencies and platform access.')
   process.exit(1)

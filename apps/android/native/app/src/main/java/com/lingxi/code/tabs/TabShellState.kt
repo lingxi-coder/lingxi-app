@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 class TabShellState(selected: AppTab = AppTab.Chats, settingsOrigin: AppTab? = null, fromMessages: Boolean = false) : TabHost {
     private val selectionSequence = java.util.concurrent.atomic.AtomicLong()
     val selectionRevision: Long get() = selectionSequence.get()
+    // Keep incoming routes queued while the settings sheet owns an unsaved draft.
+    internal var connectSheetOpen by mutableStateOf(false)
     private var selectedState: AppTab by mutableStateOf(selected)
     var selected: AppTab
         get() = selectedState

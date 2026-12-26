@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, test } from 'node:test';
 import vm from 'node:vm';
+import { cleanupImSmokeChild } from '../scripts/packaged-im-smoke.mjs';
 
 import {
   APP_USER_DATA_SUBPATH,
@@ -255,6 +256,26 @@ test('packaged restart bounds repeated authority-guard rejections and never trea
   const fixture = restartFixture({ state: () => { now += 5; return restartSnapshot(); }, restart: () => { throw new Error(RESTART_BUSY_GUARD); } });
   await assert.rejects(restartPackagedBridgeWhenIdle(fixture.page, 'target', { timeoutMs: 15, intervalMs: 0 }), /did not become idle within 15ms/);
   assert(fixture.calls.restarts > 0);
+});
+
+test('Connect cleanup observes synchronous exit and reaps only a stalled smoke child', async () => {
+  for (const stalled of [false, true]) {
+    const signals = [];
+    const child = Object.assign(new EventEmitter(), {
+      exitCode: null, signalCode: null, stderr: new PassThrough(),
+      kill(signal) {
+        signals.push(signal);
+        if (stalled && signal === 'SIGTERM') return;
+        this.signalCode = signal;
+        this.emit('exit', null, signal);
+      },
+    });
+    await cleanupImSmokeChild(child, 20);
+    await cleanupImSmokeChild(child, 20);
+    assert.deepEqual(signals, stalled ? ['SIGTERM', 'SIGKILL'] : ['SIGTERM']);
+    assert.equal(child.listenerCount('exit'), 0);
+    assert.equal(child.stderr.destroyed, true);
+  }
 });
 
 test('packaged exit observes a clean process exit delivered during the quit request', async () => {

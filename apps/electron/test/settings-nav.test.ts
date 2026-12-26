@@ -1,8 +1,11 @@
 import { FUSION_AVAILABLE } from '../src/shared/fusionAvailability';
+import { channels } from '../src/shared/imChannels';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { SETTINGS_NAV, searchNav } from '../src/renderer/components/settings/nav';
+import { SETTINGS_NAV, navPageLabel, searchNav } from '../src/renderer/components/settings/nav';
+import { DESKTOP_LOCALES, loadLocaleCatalog, tr } from '../src/renderer/i18n/locale';
+import { installTestLocale } from './test-locale';
 import { PAGE_CONTENT } from '../src/renderer/components/settings/SettingsScreen';
 
 test('search routes language to General and pending messages to Tools and Agent', () => {
@@ -128,9 +131,25 @@ test('computer access settings can be found without an engine or a settings laye
   assert.equal(page?.needsEngine, false);
 });
 
-test('IM integrations are searchable and usable without a running session', () => {
-  for (const term of ['微信', 'slack', 'discord', 'telegram', 'zulip']) {
+test('Connect is searchable by its new and former names and by channel without a running session', () => {
+  for (const term of ['Connect', '连接', 'IM connections', 'IM 连接', '微信', ...channels.flatMap(c => [c.id, c.label])]) {
     const page = searchNav(term).find(p => p.id === 'im-channels');
     assert.ok(page && !page.needsEngine && !page.layered && PAGE_CONTENT[page.id]);
+  }
+});
+
+test('Connect uses the localized name in the sidebar and page header', async () => {
+  const page = SETTINGS_NAV.find(entry => entry.id === 'im-channels')!;
+  const labels = { en: 'Connect', 'zh-Hans': '连接', 'zh-Hant': '連線', ja: '接続', ko: '연결' };
+  for (const locale of DESKTOP_LOCALES) {
+    await loadLocaleCatalog(locale);
+    const restore = installTestLocale(locale);
+    try {
+      assert.equal(navPageLabel(page), labels[locale]);
+      assert.ok(searchNav(labels[locale]).includes(page));
+      assert.notEqual(tr('desktop_connect_stopped'), tr('desktop_apps_stopping'), locale);
+    } finally {
+      restore();
+    }
   }
 });

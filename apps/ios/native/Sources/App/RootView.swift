@@ -129,6 +129,7 @@ struct RootView: View {
 
     @State private var settingsStore: SettingsStore
     @State private var navigation: AppNavigationModel
+    @State private var deferredConnectCron: [(uid: String?, entry: AppRoute)] = []
     @State private var projectStore: ProjectStore
     @State private var cronRepository: CronRepository
     @State private var providerRepository: ProviderRepository
@@ -872,7 +873,7 @@ struct RootView: View {
             if !streaming { Task { await refreshLocalInbox() } }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in inbox.setForeground(phase == .active) }
-        .onChange(of: inbox.route) { _, row in
+        .onChange(of: canRouteInbox ? inbox.route : nil) { _, row in
             guard let row else { return }
             if let preview = inbox.notificationPreview, preview.row.ref == row.ref,
                row.ref.kind != .assistant || localInboxRows[row.key] != nil {
@@ -885,7 +886,7 @@ struct RootView: View {
         .onChange(of: inbox.notificationPreview) { _, preview in
             if preview == nil { inboxNoticeSheet = nil }
         }
-        .onChange(of: inbox.notificationOffer) { _, offer in
+        .onChange(of: canRouteInbox ? inbox.notificationOffer : nil) { _, offer in
             guard let offer, let teamID = offer.offerId else { return }
             if offer.result == "accepted" {
                 teamsWorkspace.selectTeam(teamID)
@@ -956,6 +957,10 @@ struct RootView: View {
             else if let old { inbox.setCurrent(nil, replacing: old) }
         }
         .task(id: localInboxVisibleRead) { await commitLocalInboxExposure() }
+    }
+
+    private var canRouteInbox: Bool {
+        !navigation.connectSheetOpen && inbox.uid == FirebaseAccount.shared.user?.uid
     }
 
     private var inboxCatalog: [InboxLocalSession] {
@@ -1263,6 +1268,13 @@ struct RootView: View {
             .onChange(of: navigation.runningAppID) { _, _ in markHandoffNavigationChanged() }
             .onChange(of: navigation.tabs.botsRequest) { _, _ in markHandoffNavigationChanged() }
             .onChange(of: externalEngineReady) { _, ready in if ready { retryDeferredAppActions() } }
+            .onChange(of: navigation.connectSheetOpen) { _, presented in
+                guard !presented else { return }
+                let pending = deferredConnectCron
+                deferredConnectCron.removeAll()
+                for item in pending where item.uid == FirebaseAccount.shared.user?.uid { requestCron(item.entry) }
+                retryDeferredAppActions()
+            }
             .onChange(of: app.setupDone) { _, ready in if ready { retryDeferredAppActions() } }
             // "Settings dismissed" no longer exists: the Settings tab is left, or its Voice page popped.
             .onChange(of: navigation.tabs.selected, initial: true) { old, new in
@@ -2365,6 +2377,13 @@ struct RootView: View {
     }
 
     private func requestCron(_ entry: AppRoute) {
+        if navigation.connectSheetOpen {
+            let uid = FirebaseAccount.shared.user?.uid
+            guard !deferredConnectCron.contains(where: { $0.uid == uid && $0.entry == entry }) else { return }
+            if deferredConnectCron.count >= Self.maxDeferredAppActions { deferredConnectCron.removeFirst() }
+            deferredConnectCron.append((uid, entry))
+            return
+        }
         navigation.requestCron(entry, hasUnsavedChanges: cronRepository.hasUnsavedChanges)
     }
 
@@ -3877,6 +3896,7 @@ struct RootView: View {
     /// (including the cases that never touch session selection).
     @discardableResult
     private func applyAppAction(_ action: LingxiAppAction, approvedDraftChange: Bool = false) -> Bool {
+        guard !navigation.connectSheetOpen else { return false }
         // The Bots, Teams and Friends tabs preserve the local source and draft. They also work
         // when the local engine has not booted or is waiting for an answer.
         if case let .canonical(target) = action, (["remote", "team", "friend"].contains(target.parts.first ?? "") || target.route.hasPrefix("market/bot/")) {

@@ -12,6 +12,7 @@ struct SettingsPages: View {
         case .account:                    DesktopAccountPage(host: host)
         case .group(.models):             ModelsSettingsPage(store: store, host: host)
         case .group(.voice):              VoicePage(store: store)
+        case .group(.connect), .connect:  ConnectPage(onPresentation: host.navigation.setConnectSheet)
         case .group(let group):           SettingsGroupPage(group: group, host: host)
         case .providerList(let b):        ProviderListPage(store: store, host: host, kind: b.kind)
         case .providerEdit(let b, let id): ProviderEditPage(store: store, host: host, kind: b.kind, providerId: id)

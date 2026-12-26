@@ -7,6 +7,7 @@ import { providerAccountsCatalog } from '../src/renderer/i18n/providerAccountsCa
 import { botsCatalog } from '../src/renderer/i18n/botsCatalog';
 import { chatCatalog } from '../src/renderer/i18n/chatCatalog';
 import { computerCatalog } from '../src/renderer/i18n/computerCatalog';
+import { connectCatalog } from '../src/renderer/i18n/connectCatalog';
 import { desktopCatalog } from '../src/renderer/i18n/desktopCatalog';
 import { extensionCatalog } from '../src/renderer/i18n/extensionCatalog';
 import { flowCatalog } from '../src/renderer/i18n/flowCatalog';
@@ -25,7 +26,7 @@ import { updateCatalog } from '../src/renderer/i18n/updateCatalog';
 export const extensionLocales = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko'] as const;
 // Preserve the original whole-entry override order, including absent languages.
 export const extensionCatalogs = { ...decisionCatalog, ...localAppWorkspaceCatalog, ...providerAccountsCatalog,
-  ...botsCatalog, ...chatCatalog, ...computerCatalog, ...desktopCatalog, ...extensionCatalog, ...flowCatalog,
+  ...botsCatalog, ...chatCatalog, ...computerCatalog, ...connectCatalog, ...desktopCatalog, ...extensionCatalog, ...flowCatalog,
   ...gitCatalog, ...imageCatalog, ...interactionCatalog, ...miscCatalog, ...navigationCatalog, ...runtimeCatalog,
   ...settingsCatalog, ...shellCatalog, ...uiCatalog, ...voiceSettingsCatalog, ...updateCatalog };
 

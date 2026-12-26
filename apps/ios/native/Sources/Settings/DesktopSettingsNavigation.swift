@@ -19,6 +19,7 @@ struct DesktopSettingsEntry: Identifiable {
         case "account", "provider-credentials": .pin
         case "appearance": .sun
         case "voice": .mic
+        case "im-channels": .plug
         case "language": .globe
         case "browser": .globe
         case "linux-runtime": .terminal
@@ -50,6 +51,10 @@ struct DesktopSettingsEntry: Identifiable {
         .init(id: "voice", titleKey: "settings_parity_voice", group: "个人", page: .voice, keys: ["voice", "tts", "stt"], mobileGroup: .voice),
         .init(id: "archived-chats", titleKey: "settings_parity_archived", group: "个人", page: .archivedChats, keys: ["archived", "restore"], mobileGroup: .data),
         .init(id: "projects", titleKey: "settings_parity_projects_trust", group: "个人", page: .projectsTrust, keys: ["project", "trustedDirectories"], mobileGroup: .data),
+        .init(id: "im-channels", titleKey: "settings_group_connect", group: "个人", page: .connect,
+              keys: ["Connect", "IM connections", "IM 连接", "渠道", "Fakechat", "微信 · Weixin", "Telegram", "Slack", "Discord", "iMessage",
+                     "企业微信 · WeCom", "飞书", "Feishu", "Lark", "钉钉 · DingTalk", "WhatsApp Business", "Messenger", "Instagram", "LINE", "Viber", "Matrix", "Zulip"],
+              mobileGroup: .connect),
         .init(id: "provider-credentials", titleKey: "settings_parity_credentials", group: "模型与服务", page: .providerList(.init(.llm)), keys: ["credential", "API key", "keychain"], mobileGroup: .models),
         .init(id: "custom-providers", titleKey: "settings_parity_custom_providers", group: "模型与服务", page: .customProviders, layered: true, keys: ["providers", "routing", "models", "aliases", "fallback", "retry"], mobileGroup: .models),
         .init(id: "fusion", titleKey: "settings_parity_fusion", group: "模型与服务", page: .fusion, layered: true, keys: ["fusion", "panelModels", "analystModel"], mobileGroup: .models),
@@ -225,6 +230,7 @@ private extension SettingsGroup {
         switch self {
         case .models: "sparkles"
         case .voice: "waveform"
+        case .connect: "bubble.left.and.bubble.right.fill"
         case .modes: "slider.horizontal.3"
         case .phone: "iphone"
         case .general: "gearshape.fill"
@@ -236,6 +242,7 @@ private extension SettingsGroup {
         switch self {
         case .models: .indigo
         case .voice: .pink
+        case .connect: .blue
         case .modes: .orange
         case .phone: .green
         case .general: .gray
@@ -251,6 +258,7 @@ private extension DesktopSettingsEntry {
         case "account": "person.crop.circle"
         case "appearance": "paintpalette.fill"
         case "voice": "waveform"
+        case "im-channels": "bubble.left.and.bubble.right.fill"
         case "language": "globe"
         case "notifications": "bell.fill"
         case "input": "keyboard"

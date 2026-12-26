@@ -1,10 +1,119 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { createHash, randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ImChannels } from '../src/main/imChannels';
-import { channels, secretField } from '../src/shared/imChannels';
+import { channels, secretField, validImValue } from '../src/shared/imChannels';
+
+function configFixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), 'connect-config-'));
+  const dir = join(root, createHash('sha256').update('owner').digest('hex'));
+  mkdirSync(dir);
+  const service = new ImChannels({
+    root, account: () => 'owner', bun: 'unused', cli: 'unused', entry: 'unused',
+    vault: {
+      isEncryptionAvailable: () => true,
+      encryptString: value => Buffer.from('mock:' + value),
+      decryptString: () => { throw Error('no decryption while editing'); },
+    },
+  });
+  t.after(async () => {
+    await service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const list = () => service.execute({ action: 'list' });
+  return { dir, list, service };
+}
+
+test('an unreadable or damaged file cannot poison other channels or be silently overwritten', async t => {
+  const { dir, list, service } = configFixture(t);
+  const path = join(dir, 'telegram.json');
+  writeFileSync(path, '{"BOT_TOKEN":"sensitive-fragment');
+  mkdirSync(join(dir, 'discord.json'));
+  const first = await list();
+  const { scope } = first[0]!;
+  const bad = first.find(row => row.id === 'telegram')!;
+  const unreadable = first.find(row => row.id === 'discord')!;
+  assert.equal(bad.configError, 'damaged');
+  assert.equal(unreadable.configError, 'unreadable');
+  assert.ok(!JSON.stringify(first).includes('sensitive-fragment'));
+  await assert.rejects(service.execute({ action: 'remove', scope, id: 'discord', revision: unreadable.revision }));
+  const command = { scope, id: bad.id, revision: bad.revision };
+  await assert.rejects(service.execute({ ...command, action: 'save', values: { ALLOW: '12', BOT_TOKEN: 'test' } }));
+  await assert.rejects(service.execute({ ...command, action: 'start' }));
+  const saved = await service.execute({ action: 'save', scope, id: 'fakechat', revision: '', values: { PORT: '8787' } });
+  assert.equal(saved.find(row => row.id === 'fakechat')?.values.PORT, '8787');
+  const repaired = { revision: randomUUID(), values: { ALLOW: '123', BOT_TOKEN: 'c2VjcmV0' } };
+  writeFileSync(path, JSON.stringify(repaired));
+  await assert.rejects(service.execute({ ...command, action: 'remove' }), /stale/);
+  assert.equal((await list()).find(row => row.id === bad.id)?.revision, repaired.revision);
+  writeFileSync(path, JSON.stringify({ revision: randomUUID(), values: { ALLOW: 123 } }));
+  const invalid = (await list()).find(row => row.id === bad.id)!;
+  assert.equal(invalid.configError, 'damaged');
+  await service.execute({ ...command, action: 'remove', revision: invalid.revision });
+  assert.equal(existsSync(path), false);
+});
+
+test('Graph version and port edits keep paused sessions, a new principal clears them, including legacy bindings', async t => {
+  const { dir, list, service } = configFixture(t);
+  const id = 'whatsapp', { scope } = (await list())[0]!;
+  const file = join(dir, id + '.json');
+  const values = { ALLOW: '123', PORT: '8787', PHONE_ID: '1', GRAPH_VERSION: 'v22.0',
+    APP_SECRET: 'test-secret', ACCESS_TOKEN: 'test-token', VERIFY_TOKEN: 'test-verify' };
+  const save = async (revision: string, fields: Record<string, string>) => {
+    const rows = await service.execute({ action: 'save', id, revision, scope, values: fields });
+    assert.ok(!JSON.stringify(rows).includes('test-secret'));
+    return JSON.parse(readFileSync(file, 'utf8'));
+  };
+  const initial = await save('', values);
+  delete initial.binding;
+  writeFileSync(file, JSON.stringify(initial));
+  const state = join(dir, id, 'state', initial.revision);
+  mkdirSync(state, { recursive: true });
+  const snapshot = join(state, 'sessions.json');
+  writeFileSync(snapshot, '{"paused":true}');
+  const update = { ...values, APP_SECRET: '', ACCESS_TOKEN: '', VERIFY_TOKEN: '', GRAPH_VERSION: 'v23.0' };
+  const upgraded = await save(initial.revision, update);
+  assert.equal(upgraded.binding, initial.revision);
+  const moved = await save(upgraded.revision, { ...update, PORT: '9876' });
+  assert.equal(moved.binding, initial.revision);
+  assert.equal(readFileSync(snapshot, 'utf8'), '{"paused":true}');
+  const switched = await save(moved.revision, { ...update, PHONE_ID: '2' });
+  assert.notEqual(switched.binding, initial.revision);
+  assert.equal(existsSync(snapshot), false);
+  // Simulate a detached snapshot that the OS cannot unlink. Removal and
+  // replacement should still report the actual on-disk configuration.
+  mkdirSync(join(dir, id, 'state', switched.binding, 'sessions.json'), { recursive: true });
+  const rotated = await save(switched.revision, { ...update, PHONE_ID: '2', APP_SECRET: 'test-secret' });
+  assert.notEqual(rotated.binding, switched.binding);
+  mkdirSync(join(dir, id, 'state', rotated.binding, 'sessions.json'), { recursive: true });
+  const rows = await service.execute({ action: 'remove', scope, id, revision: rotated.revision });
+  assert.equal(rows.find(row => row.id === id)?.revision, '');
+  assert.equal(existsSync(file), false);
+});
+
+test('channel validation matches numeric sender, room, version and HTTPS origin requirements', async t => {
+  for (const id of ['telegram', 'discord', 'zulip']) {
+    assert.ok(!validImValue(id, 'ALLOW', '@name'));
+    assert.ok(validImValue(id, 'ALLOW', '123, 456'));
+  }
+  for (const value of ['https://010.1.2.3:443/', 'https://127.1', 'https://0x7f000001', 'https://2130706433',
+    'https://x:0', 'https://x:', 'https://x:012', 'https://x:65536', 'https://user@x',
+    'https://x/path', 'https://x#fragment', 'https://x?query', 'http://x']) {
+    assert.ok(!validImValue('matrix', 'SERVER', value), value);
+  }
+  assert.ok(validImValue('matrix', 'SERVER', 'https://Example.org:443/'));
+  assert.ok(validImValue('matrix', 'SERVER', 'https://127.0.0.1:8443'));
+  assert.ok(!validImValue('matrix', 'ROOMS', 'one, *'));
+  assert.ok(!validImValue('matrix', 'ROOMS', 'x'.repeat(2049)));
+  assert.ok(!validImValue('instagram', 'GRAPH_VERSION', 'v1'));
+  const { list, service } = configFixture(t);
+  const { scope } = (await list())[0]!;
+  await assert.rejects(service.execute({ action: 'save', id: 'telegram', scope, revision: '',
+    values: { ALLOW: '@name', BOT_TOKEN: 'test' } }), /invalid ALLOW/);
+});
 
 test('IM configuration isolation, validation, revision and removal without secret access', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'im-qa-'));

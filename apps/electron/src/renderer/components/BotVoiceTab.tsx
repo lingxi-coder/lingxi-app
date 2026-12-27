@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { defaultBotVoice, resolveBotVoice, sameBotVoice, type BotVoice } from '../../shared/botVoice';
+import { defaultBotVoice, parseBotVoice, resolveBotVoice, sameBotVoice, type BotVoice } from '../../shared/botVoice';
 import { audioConfigurationDefaults, type AudioVoiceSelection } from '../../shared/generatedAudioConfiguration';
 import { defaultNativeAudioSnapshot, type NativeAudioSnapshot } from '../../shared/nativeAudio';
 import type { UseBridge } from '../bridge/bridgeTypes';
@@ -161,7 +161,7 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
       if (active.current === run) { active.current = undefined; setTrial('idle'); }
     }
   };
-  const change = (patch: Partial<BotVoice>) => { setFailed(undefined); onChange({ ...value, ...patch }); };
+  const change = (patch: Partial<BotVoice>) => { setFailed(undefined); onChange(parseBotVoice({ ...value, ...patch })); };
   const rates = Array.from(new Set([0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, configuration.rate])).sort((a, b) => a - b);
   return <div className="bots-fields">
     <Field label={tr('bots_voice_reply')} hint={tr('bots_voice_hint')}>{control =>
@@ -174,7 +174,9 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
     <Choice label={tr('desktop_voice_speech_source')} current={value.service} inherited={sourceLabel(global.speech.source)}
       idOf={service => service.source === 'provider' ? JSON.stringify([service.source, service.profileId, service.accountScope]) : service.source}
       choices={services} disabled={locked} onChange={service => change({ service,
-        voice: service ? null : undefined, modelId: service ? null : undefined })} />
+        voice: service ? null : undefined,
+        // System voices have no model. Clear the old route without storing a model override.
+        modelId: service && service.source !== 'system' ? null : undefined })} />
     {(speech.source !== 'system' || value.modelId !== undefined) && <Choice label={tr('bots_voice_model')} current={value.modelId}
       inherited={(cloud ? global.speech.cloud.modelId : global.speech.offlineModelId) ?? tr('bots_voice_default')}
       choices={models} disabled={locked} onChange={modelId => change({ modelId })} />}

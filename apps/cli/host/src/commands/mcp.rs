@@ -2578,11 +2578,8 @@ struct InspectionScope {
 
 impl InspectionScope {
     async fn resolve(argv: &crate::argv::Argv) -> Self {
-        let managed_only = argv.safe_mode
-            || lingxi_core::host::env::is_env_truthy(
-                std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
-            )
-            || mcp_config_warnings_suppressed().await;
+        let managed_only =
+            argv.customization_gates().safe_mode || mcp_config_warnings_suppressed().await;
         let sources = if managed_only {
             (false, false, false)
         } else {

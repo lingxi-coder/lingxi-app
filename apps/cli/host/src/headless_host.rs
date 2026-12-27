@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_environment_batches_without_disclosing_or_applying_values() {
-        let sentinel = format!("LINGXI_TEST_{}", uuid::Uuid::new_v4().simple());
+        let sentinel = format!("TEST_ENV_BATCH_{}", uuid::Uuid::new_v4().simple());
         for (name, value) in [
             ("", "private"),
             ("bad=key", "private"),

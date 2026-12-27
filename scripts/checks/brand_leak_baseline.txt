@@ -117,7 +117,6 @@ G1	apps/cli/tui/src/command.rs	LINGXI
 G1	apps/cli/tui/src/command.rs	LingXi
 G1	apps/cli/tui/src/command.rs	\.lingxi
 G1	apps/cli/tui/src/connect/picker.rs	LingXi
-G1	apps/cli/tui/src/export.rs	\.lingxi
 G1	apps/cli/tui/src/files.rs	\.lingxi
 G1	apps/cli/tui/src/rate_limit_messages.rs	LingXi
 G1	apps/cli/tui/src/screen_reader.rs	LINGXI
@@ -314,7 +313,6 @@ G3	apps/cli/tui/src/chat_widget.rs	LINGXI.md
 G3	apps/cli/tui/src/chat_widget.rs	LINGXI_CONFIG_DIR
 G3	apps/cli/tui/src/command.rs	.lingxi
 G3	apps/cli/tui/src/command.rs	LINGXI.md
-G3	apps/cli/tui/src/export.rs	.lingxi
 G3	apps/cli/tui/src/files.rs	.lingxi
 G3	apps/cli/tui/src/session.rs	.lingxi
 G3	apps/cli/tui/src/session.rs	LINGXI_CONFIG_DIR

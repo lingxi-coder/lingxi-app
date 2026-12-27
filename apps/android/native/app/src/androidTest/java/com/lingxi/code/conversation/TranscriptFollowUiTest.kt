@@ -90,14 +90,14 @@ class TranscriptFollowUiTest {
                 }
             }
         }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(12)
         rule.onNode(hasSetTextAction()).assertIsNotFocused()
         rule.runOnIdle { state.value = state.value.copy(streamingMessage = stream(45)) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.runOnIdle { height.value = 350.dp }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.runOnIdle { height.value = 600.dp }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.onNode(hasSetTextAction()).assertIsNotFocused()
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertDoesNotExist()
     }
@@ -123,7 +123,7 @@ class TranscriptFollowUiTest {
         traceStep("history: clicking jump")
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).performClick()
         traceStep("history: checking tail")
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertDoesNotExist()
     }
 
@@ -140,7 +140,7 @@ class TranscriptFollowUiTest {
         rule.runOnIdle { state.value = state.value.copy(streaming = true, streamingMessage = stream(20)) }
         rule.onNodeWithText("History 0").assertIsDisplayed()
         rule.runOnIdle { state.value = state.value.copy(session = SessionRef("other", "Other chat")) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(20)
     }
 
     @Test fun realKeyboardOpenCloseKeepsStreamingTailAndUnsentDraftFocused() {
@@ -162,7 +162,7 @@ class TranscriptFollowUiTest {
         input.performClick().performTextInput("Unsent scroll draft")
         rule.waitUntil(5_000) { imeVisible() }
         rule.runOnIdle { state.value = state.value.copy(streamingMessage = stream(45)) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         input.assertIsFocused().assertTextContains("Unsent scroll draft")
         rule.runOnUiThread {
             WindowInsetsControllerCompat(rule.activity.window, rule.activity.window.decorView)
@@ -170,7 +170,7 @@ class TranscriptFollowUiTest {
         }
         rule.waitUntil(5_000) { !imeVisible() }
         rule.runOnIdle { state.value = state.value.copy(streamingMessage = stream(50)) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(50)
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertDoesNotExist()
         input.assertTextContains("Unsent scroll draft")
     }
@@ -251,7 +251,7 @@ class TranscriptFollowUiTest {
         assertEquals(before, marker.assertIsDisplayed().getBoundsInRoot().top)
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertExists()
         rule.onNodeWithTag(UiTags.COMPOSER_SEND).performClick()
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertDoesNotExist()
         input.assertIsFocused()
         assertTrue(imeVisible())
@@ -265,11 +265,11 @@ class TranscriptFollowUiTest {
                 ChatScreen(state.value, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false)
             }
         }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.runOnIdle { state.value = state.value.copy(messages = state.value.messages + live, streaming = false, streamingMessage = null) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
         rule.onNodeWithTag("conversation.message.assistant.toggle").performClick()
-        rule.onNodeWithText("Latest streamed paragraph").assertIsNotDisplayed()
+        rule.onNodeWithText(tailLabel(45)).assertIsNotDisplayed()
     }
 
     @Test fun explicitCollapseSurvivesStreamingCompletion() {
@@ -280,11 +280,12 @@ class TranscriptFollowUiTest {
                 ChatScreen(state.value, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false)
             }
         }
+        assertStreamTailVisible(45)
         rule.onNodeWithTag("conversation.message.assistant.toggle").performClick()
         rule.runOnIdle { state.value = state.value.copy(messages = state.value.messages + live, streaming = false, streamingMessage = null) }
-        rule.onNodeWithText("Latest streamed paragraph").assertIsNotDisplayed()
+        rule.onNodeWithText(tailLabel(45)).assertIsNotDisplayed()
         rule.onNodeWithTag("conversation.message.assistant.toggle").performClick()
-        rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+        assertStreamTailVisible(45)
     }
 
     @Test fun actualHistoryGestureInterruptsContinuousSameRowStreaming() {
@@ -294,10 +295,11 @@ class TranscriptFollowUiTest {
                 ChatScreen(state.value, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false)
             }
         }
+        val updates = 13..72
         val job = CoroutineScope(Dispatchers.Default).launch {
-            repeat(60) { index ->
+            for (paragraphs in updates) {
                 delay(100)
-                withContext(Dispatchers.Main) { state.value = state.value.copy(streamingMessage = stream(13 + index)) }
+                withContext(Dispatchers.Main) { state.value = state.value.copy(streamingMessage = stream(paragraphs)) }
             }
         }
         try {
@@ -308,7 +310,7 @@ class TranscriptFollowUiTest {
             rule.waitUntil(12_000) { job.isCompleted }
             assertEquals(before, marker.getBoundsInRoot().top)
             rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).performClick()
-            rule.onNodeWithText("Latest streamed paragraph").assertIsDisplayed()
+            assertStreamTailVisible(updates.last)
             rule.onNode(hasSetTextAction()).assertIsNotFocused()
         } finally { job.cancel() }
     }
@@ -347,9 +349,19 @@ class TranscriptFollowUiTest {
         messages = List(35) { Message(Role.User, "History $it", id = "history-$it", transcriptUuid = "uuid-$it") },
     )
 
+    // Streaming Markdown is parsed off the UI thread. Compose can be idle
+    // before the current revision has been rendered and scrolled into view.
+    private fun tailLabel(paragraphs: Int) = "Latest streamed paragraph $paragraphs"
+
+    private fun assertStreamTailVisible(paragraphs: Int) {
+        val tail = rule.onNodeWithText(tailLabel(paragraphs))
+        rule.waitUntil(5_000) { tail.isDisplayed() }
+        tail.assertIsDisplayed()
+    }
+
     private fun stream(paragraphs: Int) = Message(
         Role.Ai,
-        (0 until paragraphs).joinToString("\n\n") { "Streamed paragraph $it" } + "\n\nLatest streamed paragraph",
+        (0 until paragraphs).joinToString("\n\n") { "Streamed paragraph $it" } + "\n\n${tailLabel(paragraphs)}",
         id = "stable-streaming-row",
     )
 

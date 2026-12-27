@@ -26,8 +26,10 @@ const files = [
     'vendor/' + n + '/server.ts',
   ]),
 ];
-export function prepareIm() {
-  buildCargoBinaries(['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'], {
+export function prepareIm({ includeBridge = false } = {}) {
+  const args = ['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'];
+  if (includeBridge) args.push('-p', 'bridge-server', '--bin', 'bridge-server');
+  buildCargoBinaries(args, {
     cwd: repoRoot, directory: resolve(repoRoot, process.env.CARGO_TARGET_DIR || 'target', 'release'),
   });
 }

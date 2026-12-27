@@ -86,6 +86,81 @@ test('standalone JSON objects and arrays become safely formatted code blocks', (
   assert.equal(standaloneJsonForDisplay('{}'), '{}');
 });
 
+test('JSON display falls back to complete source when depth or formatted size exceeds the budget', () => {
+  const overDepth = '['.repeat(65) + '0' + ']'.repeat(65);
+  const deep = '['.repeat(240) + '0' + ']'.repeat(240);
+  const wide = '[' + '0,'.repeat(21_000) + '0]';
+  const large = '{"value":"' + 'x'.repeat(100_000) + '"}';
+  for (const value of [overDepth, deep, wide, large]) {
+    assert.ok(standaloneJsonForDisplay(value) === value, 'preserve the original JSON without truncation');
+    assert.equal(standaloneJsonForDisplay(value.slice(0, -1) + '?' + value.at(-1)), undefined);
+  }
+  const message = deep + '\n\nDone';
+  assert.equal(renderMarkdownContent(message, false, true),
+    renderMarkdownContent('```json\n' + deep + '\n```\n\nDone', false, true));
+});
+
+test('blank lines and indented rows inside a JSON value stay in one card with a separate summary', () => {
+  const object = JSON.stringify({ path: 'a\\b', summary: 'a "quote" with ] } and [link](https://example.com)' });
+  for (const value of [
+    '[\n\n' + object + '\n\n]',
+    '[\n\n    ' + object + ',\n\n    {"n":1}\n\n]',
+    '{\n  "values": [\n\n    ' + object + '\n  ]\n}',
+  ]) {
+    const formatted = standaloneJsonForDisplay(value);
+    assert.ok(formatted);
+    const message = (body: string) => '## Results\n\n' + body + '\n\n**Done**';
+    assert.equal(renderMarkdownContent(message(value)),
+      renderMarkdownContent(message('```json\n' + formatted + '\n```')));
+  }
+});
+
+test('an unfinished JSON range cannot promote an inner object or swallow later Markdown', () => {
+  const source = '[\n\n{"inner":true}\n\n## More\n\n[link](https://example.com)\n\n{"outer":true}';
+  const html = renderMarkdownContent(source);
+  assert.equal(countMatches(html, 'code-card-message'), 1);
+  assert.match(html, /hljs-attr[^>]*>&quot;outer&quot;/);
+  assert.match(html, /<h2[^>]*>More<\/h2>/);
+  assert.match(html, /href="https:\/\/example.com"/);
+});
+
+test('indentation inside streaming JSON never offers a partial copy', () => {
+  for (const value of ['[\n\n    {"a":"x"}, true\n\n]', '[\n\n    "x"]', '[\n\n    true]', '[\n\n    -12]', '{\n\n    "key":1}']) {
+    for (let i = 1; i < value.length; i++) {
+      const partial = value.slice(0, i);
+      assert.ok(!renderMarkdownContent(partial).includes('code-card-copy'), JSON.stringify(partial));
+    }
+    assert.match(renderMarkdownContent(value), /code-card-copy/);
+  }
+  // Outside an array, indented code and explicitly fenced code still own their copy actions.
+  assert.match(renderMarkdownContent('Example\n\n    {"a":1}'), /code-card-copy/);
+  assert.match(renderMarkdownContent('[\n\n    1 + 1;'), /code-card-copy/);
+  assert.match(renderMarkdownContent('[\n\n```text\n{"a":1}\n```'), /code-card-copy/);
+});
+
+test('JSON paragraphs keep their source spelling and render like explicit JSON fences among Markdown', () => {
+  const object = '{"id":9007199254740993,"id":2,"text":"**literal** [link](https://example.com) \\"quoted\\""}';
+  const array = '[\n  {"path":"a\\\\b","tags":[]}\n]';
+  const document = (format: (value: string) => string) =>
+    ['## Results', format(object), 'More **details**', format(array), 'Done in `agent`.'].join('\r\n\r\n');
+  const actual = renderMarkdownContent(document(value => value));
+  const expected = renderMarkdownContent(document(value => '```json\n' + standaloneJsonForDisplay(value) + '\n```'));
+  assert.equal(countMatches(actual, 'code-card-message'), 2);
+  assert.equal(actual, expected);
+});
+
+test('JSON detection leaves inline, nested, unfinished and explicitly fenced Markdown alone', () => {
+  const source = [
+    'Use {"x":1} here.', '`{"x":1}`', '> {"x":1}', '- [1,2]', '[1](https://example.com)',
+    '[2]', '[2]: https://example.com/reference', '[{"x":1},', '{"x":}', '```text\n{"x":1}\n```',
+  ].join('\n\n');
+  const html = renderMarkdownContent(source);
+  assert.equal(countMatches(html, 'code-card-message'), 1);
+  assert.doesNotMatch(html, />JSON</);
+  assert.match(html, /href="https:\/\/example.com"/);
+  assert.match(html, /href="https:\/\/example.com\/reference"/);
+});
+
 test('markdown parser keeps raw HTML-like input as markdown source for safe default render path', () => {
   assert.equal(normalizeMarkdown('<script>alert(1)</script>'), '<script>alert(1)</script>');
 });

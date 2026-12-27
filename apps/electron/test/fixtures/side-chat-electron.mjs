@@ -52,6 +52,20 @@ try {
   writeFileSync(join(output, `side-${theme}-440.png`), (await window.webContents.capturePage()).toPNG());
   await check(`${theme}: default width shows model and effort without toolbar overflow`, `(() => { const panel = document.querySelector('.side-chat-panel'); return [...panel.querySelectorAll('.composer-model-control > button, .composer-permission-control > button')].every(label => getComputedStyle(label).display !== 'none') && panel.querySelector('.side-chat-panel .composer-toolbar').scrollWidth <= panel.querySelector('.side-chat-panel .composer-toolbar').clientWidth; })()`);
   await check(`${theme}: input and toolbar match main composer metrics`, `(() => { const side = document.querySelector('.side-chat-composer'); const main = document.querySelector('.beta-composer:not(.side-chat-composer)'); const sideInput = getComputedStyle(side.querySelector('.beta-rich-prompt')); const mainInput = getComputedStyle(main.querySelector('.beta-rich-prompt')); return ['paddingTop','paddingLeft','paddingBottom','lineHeight','minHeight'].every(key => sideInput[key] === mainInput[key]) && getComputedStyle(side.querySelector('.composer-toolbar')).minHeight === getComputedStyle(main.querySelector('.composer-toolbar')).minHeight; })()`);
+  await check(`${theme}: assistant messages use the same left and right gutters in both chats`, `(() => {
+    const gutters = (selector) => {
+      const stage = document.querySelector(selector + ' .desktop-stage');
+      const feed = stage.querySelector('.desktop-stage-feed');
+      const message = feed.querySelector('[data-message-role="assistant"]').getBoundingClientRect();
+      // Exclude the centered feed's auto margins, the main summary rail and the scrollbar.
+      const margins = getComputedStyle(feed);
+      const width = stage.parentElement.clientWidth - (stage.offsetWidth - stage.clientWidth);
+      const left = message.left - stage.getBoundingClientRect().left;
+      return [left - parseFloat(margins.marginLeft), width - left - message.width - parseFloat(margins.marginRight)];
+    };
+    const main = gutters('.desktop-message-list-view');
+    return gutters('.side-chat-panel').every((gap, i) => gap > 0 && Math.abs(gap - main[i]) < 1);
+  })()`);
   await check(`${theme}: message gap fits actions without a reserved action row`, `(() => { const panel = document.querySelector('.side-chat-panel'); const row = panel.querySelector('.transcript-row[data-message-role="user"]'); const next = row.nextElementSibling; const actions = row.querySelector('.user-message-actions'); const gap = next.getBoundingClientRect().top - row.getBoundingClientRect().bottom; return gap === 24 && getComputedStyle(actions).position === 'absolute' && actions.getBoundingClientRect().bottom <= next.getBoundingClientRect().top; })()`);
   await check(`${theme}: side and main composer baselines align`, `Math.abs(document.querySelector('.side-chat-composer').getBoundingClientRect().bottom - document.querySelector('.beta-composer:not(.side-chat-composer)').getBoundingClientRect().bottom) <= 1`);
   for (const steps of [9, 12]) {
@@ -252,6 +266,39 @@ try {
   await delay(100);
   await check(`${theme}: minimum 320 keeps model permission send visible`, `(() => { const panel = document.querySelector('.side-chat-panel'); return panel.getBoundingClientRect().width === 320 && panel.querySelector('.side-chat-panel .composer-toolbar .composer-model-control > button').getBoundingClientRect().width > 0 && panel.querySelector('.side-chat-panel .composer-toolbar .composer-permission-control > button').getBoundingClientRect().width > 0 && panel.querySelector('[aria-label="Send Side Chat message"]').getBoundingClientRect().right <= panel.getBoundingClientRect().right; })()`);
   writeFileSync(join(output, `side-${theme}-320.png`), (await window.webContents.capturePage()).toPNG());
+  const finding = { file: 'src/' + 'long-path/'.repeat(10) + 'app.ts', line: 42, summary: '检查输入' };
+  const formatted = JSON.stringify([finding], null, 2);
+  await run(`sideFixture.inner('side-1', {type:'turn_started', turn_id:42})`);
+  const append = (text) => run(`sideFixture.inner('side-1', {type:'text_delta', text:${JSON.stringify(text)}})`);
+  const verifyCopy = (step) => check(`${theme}: copy keeps the full JSON array ${step}`, `(() => {
+    const cards = document.querySelectorAll('.side-chat-panel .code-card');
+    if (cards.length !== 1) return false;
+    const original = window.lingxi.copyText;
+    let copied;
+    window.lingxi.copyText = async text => { copied = text; };
+    try {
+      cards[0].querySelector('.code-card-copy').click();
+      return copied?.trim() === ${JSON.stringify(formatted)};
+    } finally { window.lingxi.copyText = original; }
+  })()`);
+  await append('[\n\n' + JSON.stringify(finding) + '\n\n');
+  await wait(`document.querySelector('.side-chat-panel .desktop-stage').textContent.includes(${JSON.stringify(finding.file)})`);
+  await check(`${theme}: an unfinished array does not offer to copy its inner object`, `!document.querySelector('.side-chat-panel .code-card-copy')`);
+  await append(']');
+  await wait(`document.querySelector('.side-chat-panel .code-card code[data-language="json"]')`);
+  await verifyCopy('before the summary');
+  await append('\n\n已修复 `app.ts`');
+  await wait(`document.querySelector('.side-chat-panel .code-card + .markdown-paragraph .markdown-inline-code')?.textContent === 'app.ts'`);
+  await verifyCopy('after the summary');
+  await check(`${theme}: only the code card scrolls horizontally at 320px`, `(() => {
+    const panel = document.querySelector('.side-chat-panel');
+    const stage = panel.querySelector('.desktop-stage');
+    const scroll = stage.querySelector('.code-card-scroll');
+    scroll.scrollLeft = 32;
+    return panel.offsetWidth === 320 && scroll.scrollLeft > 0 && stage.scrollWidth === stage.clientWidth &&
+      panel.scrollWidth === panel.clientWidth;
+  })()`);
+  await run(`sideFixture.inner('side-1', {type:'turn_ended', turn_id:42, outcome:{type:'completed'}})`);
   await run(`sideFixture.state.failCleanup = true; document.querySelector('[aria-label="End Side Chat"]').click()`);
   await wait(`document.querySelector('.side-chat-notice')?.innerText.includes('Cleanup')`);
   await check(`${theme}: failed cleanup retains a read-only chat and enables retry`, `!document.querySelector('[aria-label="End Side Chat"]').disabled && document.querySelector('.side-chat-panel .beta-rich-prompt').contentEditable === 'false' && document.querySelector('[aria-label="End Side Chat"]').title.includes('Retry ending')`);

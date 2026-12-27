@@ -3,8 +3,6 @@
 .side-chat-panel :focus-visible { outline: none; }
 .side-chat-body { min-height: 0; flex: 1; display: flex; flex-direction: column; }
 .side-chat-body .desktop-stage { min-height: 0; flex: 1; }
-/* Stage sets its feed padding inline; side conversations need an inset at every width. */
-.side-chat-body .desktop-stage-feed { padding-left: 20px !important; padding-right: 20px !important; }
 .side-chat-empty { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 32px 24px; text-align: center; color: var(--side-muted); }
 .side-chat-empty > svg { flex-shrink: 0; margin-bottom: 16px; }
 .side-chat-empty h2 { margin: 0; color: var(--side-text); font-size: 16px; font-weight: 550; line-height: 1.4; letter-spacing: -.015em; }

@@ -1,5 +1,6 @@
 import os
 import plistlib
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,23 +9,34 @@ import run_goal_mobile_ci as ci
 
 
 class NativeHostTests(unittest.TestCase):
-    def run_suite(self, regressions_only):
+    def run_suite(self, regressions_only, *, flat=False):
         seen = []
         self.builds = []
+        resolutions = []
 
         def xcode(command, **kwargs):
+            if "-resolvePackageDependencies" in command:
+                self.assertEqual(command[:2], ["xcodebuild", "-resolvePackageDependencies"])
+                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 90 * 60})
+                resolutions.append(command[2:])
+                return
             if "build-for-testing" in command:
+                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 45 * 60})
+                self.assertEqual(resolutions, [command[2:-2]])
+                self.assertEqual(command[-2:], ["-disableAutomaticPackageResolution", "-skipPackageUpdates"])
                 self.builds.append(command)
                 root = Path(command[command.index("-derivedDataPath") + 1]) / "Build/Products"
                 root.mkdir(parents=True)
                 targets = [{"BlueprintName": name, "EnvironmentVariables": {"KEEP": "1"}}
                            for name in (ci.IOS_GOAL_TEST.split("/")[0], "AppUITests")]
-                (root / "App.xctestrun").write_bytes(plistlib.dumps({
-                    "TestConfigurations": [{"TestTargets": targets}]
-                }))
+                run_file = ({target["BlueprintName"]: target for target in targets} if flat else
+                            {"TestConfigurations": [{"TestTargets": targets}]})
+                (root / "App.xctestrun").write_bytes(plistlib.dumps(run_file))
                 return
             path = Path(command[command.index("-xctestrun") + 1])
-            targets = plistlib.loads(path.read_bytes())["TestConfigurations"][0]["TestTargets"]
+            spec = plistlib.loads(path.read_bytes())
+            targets = ([spec["LingxiCodeTests"], spec["AppUITests"]] if flat else
+                       spec["TestConfigurations"][0]["TestTargets"])
             unit, ui = (target["EnvironmentVariables"] for target in targets)
             self.assertEqual(ui, {"KEEP": "1"})
             self.assertEqual(unit["KEEP"], "1")
@@ -36,13 +48,25 @@ class NativeHostTests(unittest.TestCase):
         with patch.object(ci.subprocess, "run", side_effect=xcode), \
                 patch.object(ci, "run_goal", side_effect=xcode), patch.object(ci, "verify_ios_goal"):
             ci.ios("http://127.0.0.1:1234", "sim", True, regressions_only)
+        self.assertEqual(len(self.builds), 1)
         return seen
+
+    def test_failed_resolution_stops_before_compilation_and_tests(self):
+        for error in (subprocess.TimeoutExpired("xcodebuild", 5400), subprocess.CalledProcessError(1, "xcodebuild")):
+            with self.subTest(error=type(error)), patch.object(ci.subprocess, "run", side_effect=error) as run:
+                with self.assertRaises(type(error)):
+                    ci.ios("http://127.0.0.1:1234", "sim", True)
+                run.assert_called_once()
+                self.assertIn("-resolvePackageDependencies", run.call_args.args[0])
 
     def test_regression_host_does_not_start_a_conversation_or_oracle(self):
         self.assertEqual(self.run_suite(True), [None])
 
     def test_goal_oracle_is_not_inherited_by_regressions(self):
         self.assertEqual(self.run_suite(False), ["http://127.0.0.1:1234", None])
+
+    def test_flat_xctestrun_keeps_ui_and_goal_environments_separate(self):
+        self.assertEqual(self.run_suite(False, flat=True), ["http://127.0.0.1:1234", None])
 
     def test_cache_reuses_repositories_without_sharing_checkouts_or_builds(self):
         builds = []

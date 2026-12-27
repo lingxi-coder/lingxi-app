@@ -225,7 +225,8 @@ test('exact cold open lets startup reuse the selected reader before preview take
   assert.deepEqual((await startup).environment, settings.environment);
   directory.reply();
   await listing;
-  await nextTurn();
+  // Resolving the workspace can span multiple event-loop turns.
+  await waitForQuery(() => children.calls.some(call => call.queries.at(-1)?.historyLatest));
   const history = children.calls.find(call => call.queries.at(-1)?.historyLatest);
   assert.ok(history);
   const messages = [{ role: 'user', transcript_uuid: uuid, blocks: [{ type: 'text', text: 'recent' }] }];

@@ -448,6 +448,26 @@ pub(crate) fn load_lingxi_md_excludes_at(cwd: &std::path::Path, argv: &Argv) -> 
         .unwrap_or_default()
 }
 
+/// Split only at top-level unescaped commas. Used for both CLI permission
+/// parsing and determining which whole-tool names the SDK caller supplied.
+pub(crate) fn cli_tool_rule_entries(value: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut escaped = false;
+    value.split(move |c: char| {
+        if std::mem::take(&mut escaped) {
+            return false;
+        }
+        match c {
+            '\\' => escaped = true,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => return true,
+            _ => {}
+        }
+        false
+    })
+}
+
 /// Forward supported CLI rules to the policy gate. A comma inside a
 /// different tool's content rule must never become a separate grant.
 fn cli_tool_permission_rules(
@@ -463,21 +483,7 @@ fn cli_tool_permission_rules(
         (denied, PermissionBehavior::Deny),
     ] {
         for value in values.unwrap_or_default() {
-            let mut depth = 0usize;
-            let mut escaped = false;
-            for entry in value.split(|c: char| {
-                if std::mem::take(&mut escaped) {
-                    return false;
-                }
-                match c {
-                    '\\' => escaped = true,
-                    '(' => depth += 1,
-                    ')' => depth = depth.saturating_sub(1),
-                    ',' if depth == 0 => return true,
-                    _ => {}
-                }
-                false
-            }) {
+            for entry in cli_tool_rule_entries(value) {
                 let name = entry.trim();
                 let parsed = PermissionRuleValue::from_rule_string(name);
                 let read =

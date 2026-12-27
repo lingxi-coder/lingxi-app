@@ -1,6 +1,6 @@
 //! Process IO, signals and product callbacks for the embedded headless runner.
 
-use crate::argv::Argv;
+use crate::argv::{Argv, SdkOutputCompatibility};
 use harness_runtime::headless::host::HeadlessHostServices;
 use harness_runtime::headless::io::Output;
 use lingxi_core::host::OrchestratorHandle;
@@ -17,7 +17,26 @@ pub(crate) fn process_stderr() -> Output {
     Output::with_terminal(tokio::io::stderr(), std::io::stderr().is_terminal())
 }
 
+/// Resolve the display preference once, before SDK environment updates.
+/// Use only an explicit whole-tool entry. Tool availability, patterns and
+/// names embedded in the argument of another rule do not qualify.
+fn use_sdk_bash_rule_label(argv: &Argv) -> bool {
+    let requested = |rules: Option<&[String]>| {
+        rules
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|rule| crate::init::cli_tool_rule_entries(rule))
+            .any(|entry| entry.trim() == "Bash")
+    };
+    argv.print
+        && argv.is_stream_json()
+        && argv.sdk_output_compatibility == SdkOutputCompatibility::ClaudeCode
+        && requested(argv.allowed_tools.as_deref())
+        && !requested(argv.disallowed_tools.as_deref())
+}
+
 struct CliHeadlessServices {
+    use_sdk_bash_rule_label: bool,
     background_forker: Arc<crate::bg_session_forker::CliBgSessionForker>,
     auto_connect_ide: bool,
     live: Arc<std::sync::OnceLock<Arc<crate::agents_registry::SessionRegistration>>>,
@@ -43,6 +62,10 @@ fn apply_environment_updates(variables: HashMap<String, String>) -> Result<(), S
 impl HeadlessHostServices for CliHeadlessServices {
     fn native_agent_sdk(&self) -> bool {
         true
+    }
+
+    fn use_sdk_bash_rule_label(&self) -> bool {
+        self.use_sdk_bash_rule_label
     }
 
     fn agent_session_title(&self) -> Option<&str> {
@@ -340,6 +363,7 @@ pub(crate) async fn run(
     };
     let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
+        use_sdk_bash_rule_label: use_sdk_bash_rule_label(argv),
         background_forker,
         auto_connect_ide: argv.ide,
         live: live.clone(),
@@ -899,5 +923,59 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sdk_bash_rule_tests {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn compatibility_is_explicit_and_requires_the_top_level_bash_entry() {
+        let parse = |args: &[&str]| {
+            Argv::try_parse_from(
+                [
+                    "lingxi-cli",
+                    "-p",
+                    "--verbose",
+                    "--output-format=stream-json",
+                ]
+                .into_iter()
+                .chain(args.iter().copied()),
+            )
+            .unwrap()
+        };
+        let mode = "--sdk-output-compatibility=claude-code";
+        for entry in ["Bash", "Read,Bash", "Read(a,b), Bash ", "Bash,Read(x)"] {
+            let argv = parse(&[mode, "--allowed-tools", entry]);
+            assert!(use_sdk_bash_rule_label(&argv), "{entry}");
+        }
+        for entry in [
+            "Bash(*)",
+            "Bash(printf *)",
+            "Read(a,Bash,b)",
+            r"Read\,Bash",
+            "Read(abc,Bash",
+            "bash",
+            "PowerShell",
+        ] {
+            let argv = parse(&[mode, "--allowedTools", entry]);
+            assert!(!use_sdk_bash_rule_label(&argv), "{entry}");
+        }
+        for args in [
+            vec![mode],
+            vec![mode, "--tools=Bash"],
+            vec![mode, "--allowedTools=Bash", "--disallowedTools=Bash"],
+            vec!["--sdk-output-compatibility=lingxi", "--allowedTools=Bash"],
+        ] {
+            assert!(!use_sdk_bash_rule_label(&parse(&args)));
+        }
+        let mut argv = parse(&[mode, "--allowedTools=Bash"]);
+        argv.sdk_output_compatibility = SdkOutputCompatibility::default();
+        assert!(!use_sdk_bash_rule_label(&argv));
+        argv.sdk_output_compatibility = SdkOutputCompatibility::ClaudeCode;
+        argv.output_format = Some("json".into());
+        assert!(!use_sdk_bash_rule_label(&argv));
     }
 }

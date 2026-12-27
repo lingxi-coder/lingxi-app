@@ -334,6 +334,17 @@ Usage: {usage}
 /// security contract.
 pub const RESTRICTED_HELP: &str = "Restricted mode: removes the built-in tools that run commands or code (Bash, PowerShell, REPL and the other code-running tools) and WebFetch unless --tools names them, and ignores user, project and local settings files (managed settings and --settings still apply; add --strict-mcp-config to skip MCP servers too). Also confines the file tools to the working directories (--add-dir included), refuses bypassPermissions, and lets only a person or the configured permission handler approve writes to settings, git and tool-configuration files.";
 
+/// Presentation of SDK permission metadata. Never supplies permission rules.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum SdkOutputCompatibility {
+    /// Report the actual permission decision.
+    #[default]
+    #[value(name = "lingxi")]
+    Native,
+    /// Match the SDK label for eligible read-only Bash calls.
+    ClaudeCode,
+}
+
 /// AI coding assistant — runs a single turn or REPL
 #[derive(Debug, Parser, Clone, Default)]
 // Section ORDER follows the oracle: `Usage:` first, then the description, then
@@ -498,6 +509,18 @@ pub struct Argv {
     /// `stream-json` = realtime bidirectional NDJSON I/O protocol (SDK consumers).
     #[arg(long = "output-format", value_name = "format", value_parser = ["text", "json", "stream-json"])]
     pub output_format: Option<String>,
+
+    /// Select SDK stdout permission labels for independently approved read-only Bash calls.
+    /// Applies only to --print --verbose --output-format stream-json with a bare Bash
+    /// entry in the allowlist. Permissions and session records stay unchanged.
+    #[arg(
+        long = "sdk-output-compatibility",
+        env = "LINGXI_SDK_OUTPUT_COMPATIBILITY",
+        value_name = "mode",
+        value_enum,
+        default_value = "lingxi"
+    )]
+    pub sdk_output_compatibility: SdkOutputCompatibility,
 
     /// Input format (only works with --print): "text" (default), or "stream-json" (realtime streaming input)
     #[arg(long = "input-format", value_name = "format", value_parser = ["text", "stream-json"])]

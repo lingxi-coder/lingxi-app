@@ -240,6 +240,7 @@ for line in sys.stdin:
     ));
     let live = Arc::new(std::sync::OnceLock::new());
     let services = Arc::new(CliHeadlessServices {
+        use_sdk_bash_rule_label: false,
         background_forker: background_forker.clone(),
         live: live.clone(),
         name: None,

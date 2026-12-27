@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ test('history pagination and delayed message growth keep every painted reading p
     const port = server.httpServer.address().port;
     const result = await new Promise((accept, reject) => {
       let output = '', errors = '';
-      child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), join(root, 'test/fixtures/history-scroll-electron.mjs'), `http://127.0.0.1:${port}/stage-scroll-fixture.html`], {
+      child = spawn(process.execPath, [join(root, 'node_modules/electron/cli.js'), ...electronTestSwitches, join(root, 'test/fixtures/history-scroll-electron.mjs'), `http://127.0.0.1:${port}/stage-scroll-fixture.html`], {
         cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: userData, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0' },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

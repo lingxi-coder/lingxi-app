@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -39,7 +40,7 @@ test('SettingsBackground makes inline prompts inert while settings is open and r
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
     const fixtureUrl = `http://127.0.0.1:${address.port}/settings-background-fixture.html`;
-    child = spawn(process.execPath, [electronBinary, electronDriver, fixtureUrl], {
+    child = spawn(process.execPath, [electronBinary, ...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: temporaryUserData },
       stdio: ['ignore', 'pipe', 'pipe'],

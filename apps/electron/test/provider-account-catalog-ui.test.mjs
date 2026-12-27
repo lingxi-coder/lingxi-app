@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import electron from 'electron';
 import { runSettingsScreenProcess } from './fixtures/settings-screen-process.mjs';
@@ -18,7 +19,7 @@ test('healthy accounts gain newly published Host model eligibility without a tur
   try {
     await vite.listen();
     const url = `http://127.0.0.1:${vite.httpServer.address().port}/provider-account-catalog-fixture.html`;
-    const result = await runSettingsScreenProcess(electron, [join(root, 'test/fixtures/provider-account-catalog-electron.mjs'), url], {
+    const result = await runSettingsScreenProcess(electron, [...electronTestSwitches, join(root, 'test/fixtures/provider-account-catalog-electron.mjs'), url], {
       cwd: root, env: { ...process.env, LINGXI_TEST_USER_DATA: join(temporary, 'electron') },
       scenario: 'provider-account-catalog', timeoutMs: 20_000,
     });

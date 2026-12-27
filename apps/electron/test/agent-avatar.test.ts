@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -159,7 +160,7 @@ test('the Subagents tab keeps the selected agent avatar and side-question tabs r
     const output: string[] = [];
     const errors: string[] = [];
     const electronBinary = createRequire(import.meta.url)('electron') as string;
-    child = spawn(electronBinary, [driver, pathToFileURL(join(buildDir, 'index.html')).href], {
+    child = spawn(electronBinary, [...electronTestSwitches, driver, pathToFileURL(join(buildDir, 'index.html')).href], {
       cwd: electronRoot, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', LINGXI_TEST_USER_DATA: userData }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     childClosed = new Promise((resolveClosed) => child!.once('close', () => resolveClosed()));

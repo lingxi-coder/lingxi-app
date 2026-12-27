@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { createInterface } from 'node:readline';
@@ -192,7 +193,7 @@ test('desktop settings → chat → two simulated targets → Rust action review
           return ()=>{ipcRenderer.removeListener('state',handler);ipcRenderer.invoke('simulation',{action:'off',token})}
         }
       });`);
-    const ui = spawn(electron as unknown as string, [resolve('test/fixtures/bot-desktop-electron.mjs')], {
+    const ui = spawn(electron as unknown as string, [...electronTestSwitches, resolve('test/fixtures/bot-desktop-electron.mjs')], {
       env: { HOME: directory, LINGXI_DESKTOP_SNAPSHOT: process.env.LINGXI_DESKTOP_SNAPSHOT, PATH: process.env.PATH, TMPDIR: directory, LINGXI_DESKTOP_SIM: directory, LANG: 'en_US.UTF-8' },
       stdio: ['pipe', 'pipe', 'inherit'],
     });

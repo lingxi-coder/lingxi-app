@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import fusionEnabled from '../../../config/fusion-enabled.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -40,7 +41,7 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port, 'Vite fixture server did not bind a port');
     const fixtureUrl = `http://127.0.0.1:${address.port}/settings-screen-fixture.html?theme=${fixtureTheme}&scenario=${scenario}`;
-    return await runSettingsScreenProcess(electronBinary, [electronDriver, fixtureUrl], {
+    return await runSettingsScreenProcess(electronBinary, [...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot,
       scenario,
       env: {

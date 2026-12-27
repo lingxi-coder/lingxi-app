@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -22,7 +23,7 @@ test('real Electron Local Apps: tool transport, library, independent windows, ba
     const port = vite.httpServer.address().port;
     const env = { ...process.env, LINGXI_TEST_USER_DATA: temp, LINGXI_TEST_LIBRARY_URL: `http://127.0.0.1:${port}/local-apps-fixture.html` };
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(createRequire(import.meta.url)('electron'), [join(temp, 'main.cjs')], {
+    child = spawn(createRequire(import.meta.url)('electron'), [...electronTestSwitches, join(temp, 'main.cjs')], {
       cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '', err = '';

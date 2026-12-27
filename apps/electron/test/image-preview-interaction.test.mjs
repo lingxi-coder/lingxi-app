@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -26,7 +27,7 @@ test('full-screen image preview fits, zooms, pans, downloads, and dismisses acce
     await vite.listen();
     const address = vite.httpServer.address();
     const output = [], errors = [];
-    child = spawn(electronBinary, [join(electronRoot, 'test/fixtures/image-preview-electron.mjs'), `http://127.0.0.1:${address.port}/image-preview-fixture.html`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(electronRoot, 'test/fixtures/image-preview-electron.mjs'), `http://127.0.0.1:${address.port}/image-preview-fixture.html`], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: join(temporary, 'user'), LINGXI_IMAGE_SAVE_MODULE: pathToFileURL(join(temporary, 'imageSave.mjs')).href, LINGXI_IMAGE_DOWNLOAD: join(temporary, 'download.png') },
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -7,7 +7,7 @@ async function main() {
   await app.whenReady();
   const window = new BrowserWindow({ show: false, width: 900, height: 650, webPreferences: { contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   try {
-    await window.loadURL(process.argv[2]);
+    await window.loadURL(process.argv.at(-1));
     const run = script => window.webContents.executeJavaScript(script);
     const wait = async condition => {
       const deadline = Date.now() + 5000;

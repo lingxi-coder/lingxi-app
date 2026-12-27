@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -35,7 +36,7 @@ async function runFixture() {
     const url = `http://127.0.0.1:${address.port}/ask-user-question-fixture.html?pending`;
     const userData = join(temporary, 'electron');
     mkdirSync(userData);
-    child = spawn(electronBinary, [join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'ask-user-question-electron.mjs'), url], {
       cwd: electronRoot,
       env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData },
       stdio: ['ignore', 'pipe', 'pipe'],

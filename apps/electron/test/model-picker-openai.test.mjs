@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -21,7 +22,7 @@ test('OpenAI OAuth models appear first and select the subscription binding witho
     const url = `http://127.0.0.1:${vite.httpServer.address().port}/composer-draft-fixture.html?openai-oauth`;
     const env = { ...process.env, LINGXI_TEST_USER_DATA: join(temporary, 'electron') };
     delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(createRequire(import.meta.url)('electron'), [join(root, 'test/fixtures/model-picker-openai-electron.mjs'), url],
+    child = spawn(createRequire(import.meta.url)('electron'), [...electronTestSwitches, join(root, 'test/fixtures/model-picker-openai-electron.mjs'), url],
       { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '', errors = '';
     child.stderr.on('data', data => { errors += data; });

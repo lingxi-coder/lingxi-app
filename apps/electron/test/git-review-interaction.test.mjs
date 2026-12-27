@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -38,7 +39,7 @@ test('Git review preserves drafts and session ownership, supports branches, diff
     const fixtureUrl = `http://127.0.0.1:${address.port}/git-fixture.html`;
     const output = [];
     const errors = [];
-    child = spawn(electronBinary, [electronDriver, fixtureUrl], {
+    child = spawn(electronBinary, [...electronTestSwitches, electronDriver, fixtureUrl], {
       cwd: electronRoot,
       env: {
         ...process.env,

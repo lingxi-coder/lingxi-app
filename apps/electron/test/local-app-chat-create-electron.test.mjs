@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -16,7 +17,7 @@ test('real Electron persists Chat receipts and preserves IPC error codes through
   let child;
   try {
     const env = { ...process.env, LINGXI_TEST_USER_DATA: temp }; delete env.ELECTRON_RUN_AS_NODE;
-    child = spawn(createRequire(import.meta.url)('electron'), [join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = spawn(createRequire(import.meta.url)('electron'), [...electronTestSwitches, join(temp, 'main.cjs')], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '';
     child.stdout.on('data', chunk => { out += chunk; }); child.stderr.on('data', chunk => { err += chunk; });
     const result = await new Promise((resolveResult, reject) => {

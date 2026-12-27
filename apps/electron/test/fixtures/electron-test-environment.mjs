@@ -1,3 +1,8 @@
+// These short-lived browser processes do not need Chromium's optional
+// best-effort work. On a loaded Mac, starting the throttled pool can block
+// native shutdown long after the app's quit event. Leave packaged runs alone.
+export const electronTestSwitches = process.platform === 'darwin' ? ['--disable-best-effort-tasks'] : [];
+
 // Hidden fixtures need a frame clock and focus independent of CI host settings.
 export async function configureFixtureWindow(window, { measureFrames = false, nativeInput = false } = {}) {
   // Xvfb and the Windows CI desktop need a mapped renderer for a live

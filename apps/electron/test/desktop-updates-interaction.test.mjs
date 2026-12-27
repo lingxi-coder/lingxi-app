@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ test('Desktop update reminder supports light/dark themes, download retry, snooze
   try {
     await vite.listen();
     const address = vite.httpServer.address();
-    child = spawn(electronBinary, [join(fixtures, 'desktop-updates-electron.mjs'), `http://127.0.0.1:${address.port}/desktop-updates-fixture.html`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtures, 'desktop-updates-electron.mjs'), `http://127.0.0.1:${address.port}/desktop-updates-fixture.html`], {
       cwd: root, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', LINGXI_TEST_USER_DATA: join(temporary, 'user-data') }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = ''; let errors = '';

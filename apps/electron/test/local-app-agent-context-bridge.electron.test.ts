@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -166,7 +167,7 @@ test('Electron 43 guest preload carries AG-UI files and gates voice input on use
       } catch (error) { console.error('SMOKE_ERROR:' + (error?.stack || error)); app.exit(1); }
     });
   `);
-  const child = spawn(electronBinary, [appDirectory], {
+  const child = spawn(electronBinary, [...electronTestSwitches, appDirectory], {
     cwd: appDirectory,
     env: { ...process.env, NODE_PATH: join(testDirectory, '../node_modules') },
     stdio: ['ignore', 'pipe', 'pipe'],

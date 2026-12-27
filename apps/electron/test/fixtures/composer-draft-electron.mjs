@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { writeSync } from 'node:fs';
 import { SETTINGS_QUIT } from './settings-screen-process.mjs';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { join } from 'node:path';
 
 const url = process.argv.find((argument) => argument.startsWith('http://') || argument.startsWith('https://'));
@@ -57,8 +58,9 @@ async function main() {
     const { webContents } = window;
     await waitFor(webContents, `Boolean(window.__composerDraftTest && document.querySelector('[aria-label="Prompt"]'))`);
 
-    webContents.debugger.attach('1.3');
-    await webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
+    // Flow waits for two animation frames after each account and mode change.
+    // A hidden renderer need not receive frames on Xvfb or the Windows runner.
+    await configureFixtureWindow(window, { measureFrames: new URL(url).searchParams.has('flow-retry') });
     if (new URL(url).searchParams.has('flow-now')) {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';

@@ -37,6 +37,9 @@ async function setViewport(width, height) {
 }
 // A fresh renderer: the Teams commands a window keeps in IndexedDB (a message sent, say) must not follow it into the next one.
 async function load(query = '') {
+  // Stop the old renderer before clearing its stores. Otherwise its pending
+  // sign-out and IndexedDB writes can race the fresh window's first read.
+  if (win.webContents.getURL()) await win.loadURL('about:blank');
   await win.webContents.session.clearStorageData({ storages: ['indexdb', 'localstorage'] });
   await win.loadURL(`${url}${query}`);
 }

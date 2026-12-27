@@ -65,10 +65,24 @@ const snapshot = {
   runtimes: [{ ...activeSession, connection: { status: 'connected' }, turnActive: true, pendingInteractions: 0, pendingAskUserQuestions: 0 }],
   projectCatalogs: { [projectPath]: { sessions: [] } }, providerAccountSnapshot: fixtureAccountSnapshot(['openai'], models.models), diagnostics: [], versions: { app: '0.1.0', electron: '43.1.1' },
 };
+// Seed the first turn after the bridge has subscribed and applied bootstrap.
+// A fixed delay after createRoot can expire before the first React effect.
+let initialTurnScheduled = false;
 (window as any).lingxi = {
   platform: 'darwin', isElectron: true,
   onEvent: (callback: any) => { callbacks.add(callback); return () => callbacks.delete(callback); }, onConnectionStateChanged: (callback: any) => { connectionCallbacks.add(callback); return () => connectionCallbacks.delete(callback); }, onPermission: () => () => {}, onComputerAccess: () => () => {},
-  bootstrap: async () => snapshot,
+  bootstrap: async () => {
+    if (!initialTurnScheduled && callbacks.size) {
+      initialTurnScheduled = true;
+      setTimeout(() => {
+        emit({ type: 'session_started', session_id: 'parent' });
+        emit(models);
+        emit({ type: 'turn_started', turn_id: 1 });
+        emit({ type: 'text_delta', text: 'The main task is running. This timeline must stay independent of Side Chat.' });
+      }, 0);
+    }
+    return snapshot;
+  },
   onPromptIncorporated: (callback: any) => { incorporated.add(callback); return () => incorporated.delete(callback); },
   onConversationShown: (callback: (snapshot: unknown) => void) => { shownCallbacks.add(callback); return () => shownCallbacks.delete(callback); },
   sendPrompt: async (_session: string, text: string, _images: unknown, turnId: number) => {
@@ -219,4 +233,3 @@ if (new URLSearchParams(location.search).has('offline-flow')) {
   };
 }
 createRoot(document.getElementById('root')!).render(<App />);
-setTimeout(() => { emit({ type: 'session_started', session_id: 'parent' }); emit(models); emit({ type: 'turn_started', turn_id: 1 }); emit({ type: 'text_delta', text: 'The main task is running. This timeline must stay independent of Side Chat.' }); }, 100);

@@ -9,6 +9,17 @@ const id = '00000000-0000-4000-8000-000000000123'
 const input = (room, reply = async () => {}) => ({ room, sender: 'web', id: crypto.randomUUID(), text: 'private', reply })
 const ask = async () => ({ session: id, text: 'private' })
 
+test('invalid UTF-8 cannot silently change a paused binding on reload', () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-damaged-'))
+  try {
+    const row = { sender: 'web', room: 'room', count: 0, updated: 0, paused: true }
+    const raw = Buffer.from(JSON.stringify({ schema: 1, rows: [row] }))
+    raw[raw.indexOf('web')] = 0xff
+    writeFileSync(join(root, 'sessions.json'), raw)
+    expect(() => sessionStore(root).load()).toThrow()
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 for (const count of [1, 64, 512]) test('resumed and new bindings append bounded changes for ' + count + ' rooms', async () => {
   const root = mkdtempSync(join(tmpdir(), 'im-journal-'))
   try {

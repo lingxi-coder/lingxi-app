@@ -193,11 +193,7 @@ fn read_cli_mode_settings_at(
     // `--setting-sources <user,project,local>` gates which settings files this
     // permission-mode reader consults too (claude scopes ALL settings loading,
     // not just providers/routing). `None` ⟶ both layers (default).
-    let (incl_user, incl_project, incl_local) = if parsed.restricted_enabled() {
-        (false, false, false)
-    } else {
-        init::settings_file_source_flags(parsed.setting_sources.as_deref())
-    };
+    let (incl_user, incl_project, incl_local) = init::settings_file_scope(parsed);
     let mut default_mode = None;
     let mut bypass_disabled = false;
     let mut auto_mode_disabled = false;
@@ -242,7 +238,7 @@ fn read_cli_mode_settings_at(
     });
     // Ascending priority. Only the user file may grant persistent consent.
     for (path, source) in [home, proj, local].into_iter().flatten() {
-        if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(Some(raw)) = init::read_settings_text(&path) {
             if let Some(m) = permission::default_mode_from_settings_json(&raw) {
                 default_mode = Some(m);
                 if permission::loader::auto_mode_grantable_by_source(source) {

@@ -1033,7 +1033,7 @@ fn wrap_to_width(lines: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>> {
                     crate::render::osc8_control_at(&span.content, cursor)
                 {
                     chunk.push_str(&span.content[cursor..next]);
-                    active_target = next_target;
+                    active_target = next_target.map(str::to_owned);
                     cursor = next;
                     continue;
                 }

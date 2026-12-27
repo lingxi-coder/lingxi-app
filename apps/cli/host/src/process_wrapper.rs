@@ -36,7 +36,7 @@ fn parse_flag_settings(
 
 /// Resolve and freeze the process wrapper before any self-spawn.
 pub(crate) async fn configure(
-    flag_settings: Option<&str>,
+    argv: &crate::argv::Argv,
     project_dir: &std::path::Path,
     managed_settings_config: &harness_runtime::desktop::DesktopConfig,
 ) -> Result<(), String> {
@@ -57,7 +57,7 @@ pub(crate) async fn configure(
             .and_then(|raw| serde_json::from_str::<lingxi_core::settings::SettingsJson>(&raw).ok())
             .into_iter()
             .collect();
-        let cli_layer = parse_flag_settings(flag_settings)?;
+        let cli_layer = parse_flag_settings(argv.settings.as_deref())?;
         let empty_env = std::collections::BTreeMap::new();
         lingxi_core::settings::Settings::load_with_layers_from_user_path(
             lingxi_core::settings::LoadInputs {
@@ -66,7 +66,7 @@ pub(crate) async fn configure(
                 defaults: lingxi_core::settings::SettingsJson::default(),
             },
             lingxi_core::settings::FileLayerScope {
-                include_user: true,
+                include_user: crate::init::settings_file_scope(argv).0,
                 include_project: false,
                 include_local: false,
             },

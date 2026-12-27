@@ -1126,6 +1126,7 @@ impl ChatWidget {
         &mut self,
         provider: std::sync::Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>,
     ) {
+        self.bottom_pane.cwd_provider = Some(provider.clone());
         self.hyperlink_cwd_provider = Some(provider);
     }
 
@@ -4293,11 +4294,7 @@ impl ChatWidget {
     /// one initial snapshot and debounced owner-tick refreshes make external
     /// branch/commit changes visible without another slash command.
     pub(crate) fn cmd_diff(&mut self, _args: &str) -> ChatOutcome {
-        let cwd = if self.session.doctor.cwd.is_empty() {
-            std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-        } else {
-            std::path::PathBuf::from(&self.session.doctor.cwd)
-        };
+        let cwd = self.directory_command_cwd();
         self.bottom_pane
             .show_view(Box::new(crate::diff::DiffView::new(cwd)));
         ChatOutcome::Continue
@@ -6868,12 +6865,15 @@ impl ChatWidget {
     /// Record an image message for `path` (metadata = the file name). Shared
     /// by `/image <path>` and pasted-image-path routing.
     fn push_image(&mut self, path: &str) -> ChatOutcome {
-        let path = path.trim().to_string();
+        let path = path.trim();
+        // Bind the image to the directory in effect when it was attached,
+        // even if another /cd runs before the turn is submitted.
+        let resolved = self.directory_command_cwd().join(path);
         // Queued paths are read + base64-encoded at SUBMIT time, where a bad
         // path aborts the whole turn (the user's text prompt included) — so
         // reject missing/non-image files up front with a visible error
         // instead of letting `/image typo.png` poison the next turn.
-        if !crate::bottom_pane::is_image_path(&path) {
+        if !crate::bottom_pane::has_image_extension(path) || !resolved.is_file() {
             self.transcript.push_message(RenderedMessage::SystemText {
                 body: format!(
                     "Cannot attach image (not an existing .png/.jpg/.jpeg/.gif/.webp/.bmp file): {path}"
@@ -6883,18 +6883,18 @@ impl ChatWidget {
             });
             return ChatOutcome::Continue;
         }
-        let name = std::path::Path::new(&path)
+        let name = resolved
             .file_name()
             .and_then(|n| n.to_str())
             .map(String::from);
         self.transcript.push_message(RenderedMessage::UserImage {
             image_id: None,
             metadata: name,
-            source_path: Some(path.clone()),
+            source_path: Some(resolved.display().to_string()),
         });
         // Queue the file for the next submitted turn: the transcript cell is
         // display-only — without this the model never receives the image.
-        self.pending_images.push(std::path::PathBuf::from(path));
+        self.pending_images.push(resolved);
         // Update the composer attachment indicators.
         let labels: Vec<String> = self
             .pending_images
@@ -9562,6 +9562,35 @@ mod tests {
             }
             _ => panic!("expected a change-directory action"),
         }
+    }
+
+    #[test]
+    fn file_completion_and_images_follow_the_session_directory_at_input_time() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let photo = second.join("example.png");
+        std::fs::write(&photo, b"image").unwrap();
+        let cwd = tool_api::SessionCwd::new(first.clone(), vec![first.clone()]);
+        let mut widget = widget();
+        widget.set_hyperlink_cwd_provider({
+            let cwd = cwd.clone();
+            std::sync::Arc::new(move || cwd.cwd())
+        });
+        cwd.change_cwd(second);
+        widget.handle_paste("example.png");
+        widget.cmd_image("example.png");
+        widget.handle_paste("@./exam");
+        widget.handle_key(press(KeyCode::Tab));
+        assert!(widget
+            .bottom_pane()
+            .composer()
+            .text()
+            .starts_with("@./example.png"));
+        cwd.change_cwd(first);
+        assert_eq!(widget.take_pending_images(), vec![photo.clone(), photo]);
     }
 
     #[test]

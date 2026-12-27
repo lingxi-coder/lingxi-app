@@ -27,35 +27,25 @@ const SKIP_DIRS: &[&str] = &["target", "node_modules", ".git", ".lingxi"];
 /// recursively so `@accumulator` finds `orchestrator/src/sse/accumulator.rs`.
 #[must_use]
 pub fn file_completions(fragment: &str) -> Vec<CompletionItem> {
+    file_completions_in(Path::new("."), fragment)
+}
+
+/// A session can change directories independently of the process via `/cd`.
+pub(crate) fn file_completions_in(root: &Path, fragment: &str) -> Vec<CompletionItem> {
     let (dir_prefix, name_prefix) = split_fragment(fragment);
     // 2.1.232: `@` also mentions another live session by name.
     if dir_prefix.is_empty() {
-        let sessions = session_completions(name_prefix);
-        if !sessions.is_empty() && name_prefix.is_empty() {
-            return sessions;
+        let mut items = session_completions(name_prefix);
+        if !name_prefix.is_empty() && items.len() < MAX_ENTRIES {
+            items.extend(recursive_file_completions(root, name_prefix));
         }
-        if !sessions.is_empty() {
-            let mut items = sessions;
-            items.extend(if name_prefix.is_empty() {
-                Vec::new()
-            } else {
-                recursive_file_completions(name_prefix)
-            });
+        if !name_prefix.is_empty() || !items.is_empty() {
             items.truncate(MAX_ENTRIES);
             return items;
         }
     }
-    // Prefix-less search: recursively walk the project tree.
-    if dir_prefix.is_empty() && !name_prefix.is_empty() {
-        return recursive_file_completions(name_prefix);
-    }
     // Explicit directory prefix: list that directory only (existing behaviour).
-    let base = Path::new(if dir_prefix.is_empty() {
-        "."
-    } else {
-        dir_prefix
-    });
-    let Ok(read) = std::fs::read_dir(base) else {
+    let Ok(read) = std::fs::read_dir(root.join(dir_prefix)) else {
         return Vec::new();
     };
     let mut entries: Vec<(String, bool)> = read
@@ -90,14 +80,12 @@ fn session_completions(prefix: &str) -> Vec<CompletionItem> {
 /// Walk subdirectories looking for files whose NAME starts with `name_prefix`.
 /// Returns up to [`MAX_ENTRIES`] items, each showing the relative path from the
 /// project root as both `label` and `insert`.
-fn recursive_file_completions(name_prefix: &str) -> Vec<CompletionItem> {
-    let root = Path::new(".");
+fn recursive_file_completions(root: &Path, name_prefix: &str) -> Vec<CompletionItem> {
     let mut found: Vec<String> = Vec::with_capacity(MAX_ENTRIES);
     if let Err(e) = walk_dir(root, root, name_prefix, 0, &mut found) {
         tracing::warn!("@file recursive walk failed: {e}");
     }
     found.sort();
-    found.truncate(MAX_ENTRIES);
     found
         .into_iter()
         .map(|path| CompletionItem {
@@ -123,6 +111,9 @@ fn walk_dir(
         return Ok(());
     }
     for entry in std::fs::read_dir(dir)? {
+        if found.len() >= MAX_ENTRIES {
+            break;
+        }
         let entry = match entry {
             Ok(e) => e,
             Err(_) => continue,
@@ -144,7 +135,10 @@ fn walk_dir(
             if SKIP_DIRS.contains(&name) {
                 continue;
             }
-            walk_dir(root, &entry.path(), name_prefix, depth + 1, found)?;
+            // A disappearing or unreadable subtree must not hide its siblings.
+            if let Err(error) = walk_dir(root, &entry.path(), name_prefix, depth + 1, found) {
+                tracing::debug!("@file skipping unreadable directory: {error}");
+            }
         } else if name.starts_with(name_prefix) {
             if let Ok(rel) = entry.path().strip_prefix(root) {
                 found.push(rel.to_string_lossy().into_owned());
@@ -272,19 +266,27 @@ mod tests {
     }
 
     #[test]
-    fn recursive_walk_strip_prefix_works_with_relative_root() {
-        // Simulate the production path: walk from "." with files from read_dir.
+    fn recursive_walk_stops_at_the_limit_even_in_one_flat_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..MAX_ENTRIES + 5 {
+            std::fs::write(tmp.path().join(format!("file{i}")), "").unwrap();
+        }
+        let mut found = Vec::new();
+        walk_dir(tmp.path(), tmp.path(), "file", 0, &mut found).unwrap();
+        assert_eq!(found.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn completions_use_the_session_root_without_changing_process_cwd() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(tmp.path().join("a/b")).expect("mkdir");
         std::fs::write(tmp.path().join("a/b/c.rs"), "x").expect("write");
-        // Change CWD to temp dir so "." == temp dir.
-        let prev = std::env::current_dir().expect("cwd");
-        std::env::set_current_dir(&tmp).expect("set_cwd");
-        let items = file_completions("c");
-        std::env::set_current_dir(&prev).expect("restore cwd");
-        assert!(
-            items.iter().any(|i| i.insert.display() == "a/b/c.rs"),
-            "got: {items:?}"
-        );
+        for fragment in ["c", "a/b/c"] {
+            let items = file_completions_in(tmp.path(), fragment);
+            assert!(
+                items.iter().any(|i| i.insert.display() == "a/b/c.rs"),
+                "got: {items:?}"
+            );
+        }
     }
 }

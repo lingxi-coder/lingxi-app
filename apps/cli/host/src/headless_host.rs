@@ -24,6 +24,21 @@ struct CliHeadlessServices {
     name: Option<String>,
 }
 
+// Check the entire batch before mutating process state. A malformed entry
+// would otherwise panic in set_var and could expose the value in a diagnostic.
+fn apply_environment_updates(variables: HashMap<String, String>) -> Result<(), String> {
+    if variables
+        .iter()
+        .any(|(name, value)| name.is_empty() || name.contains(['=', '\0']) || value.contains('\0'))
+    {
+        return Err("Invalid environment variable update".into());
+    }
+    for (name, value) in variables {
+        std::env::set_var(name, value);
+    }
+    Ok(())
+}
+
 #[async_trait::async_trait]
 impl HeadlessHostServices for CliHeadlessServices {
     fn native_agent_sdk(&self) -> bool {
@@ -110,10 +125,7 @@ impl HeadlessHostServices for CliHeadlessServices {
         &self,
         variables: HashMap<String, String>,
     ) -> Result<(), String> {
-        for (name, value) in variables {
-            std::env::set_var(name, value);
-        }
-        Ok(())
+        apply_environment_updates(variables)
     }
 
     fn refresh_launch_identity(&self, cwd: &Path, transcript: &Path) -> Result<(), String> {
@@ -136,7 +148,11 @@ impl HeadlessHostServices for CliHeadlessServices {
 }
 
 /// Compose the process adapter and hand complete session ownership to Harness.
-pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::PermissionMode) -> i32 {
+pub(crate) async fn run(
+    argv: &Argv,
+    mut permission_mode: permission::PermissionMode,
+    launch_notice: Option<&str>,
+) -> i32 {
     use harness_runtime::headless::config::{
         HeadlessConfig, HeadlessOptions, InputFormat, OutputFormat, SessionStart,
     };
@@ -195,6 +211,21 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
             return crate::exit_codes::RUNTIME_ERROR;
         }
     };
+    // An empty --continue catalog becomes a fresh session. Dispatch deferred
+    // the non-fork guard until the workspace was known, so run it here too.
+    if matches!(session_start, SessionStart::New) && argv.continue_session && !argv.fork_session {
+        if let Err(error) =
+            crate::permission_settings::enforce_permission_mode_safety(argv, permission_mode).await
+        {
+            eprintln!("{error}");
+            return crate::exit_codes::RUNTIME_ERROR;
+        }
+    }
+    if !matches!(session_start, SessionStart::Resume { fork: false, .. }) {
+        if let Some(notice) = launch_notice {
+            eprintln!("{notice}");
+        }
+    }
     if let SessionStart::Resume {
         session_id, fork, ..
     } = &session_start
@@ -294,10 +325,8 @@ pub(crate) async fn run(argv: &Argv, mut permission_mode: permission::Permission
         thinking_display: argv.thinking_display.clone(),
         settings: argv.settings.clone(),
         betas: argv.betas.clone(),
-        max_budget_usd: argv.max_budget_usd,
-        json_schema: argv.json_schema.as_deref().and_then(|schema| {
-            lingxi_core::types::utf16_json::Utf16JsonProjection::parse(schema).ok()
-        }),
+        max_budget_usd: desktop.max_budget_usd,
+        json_schema: desktop.json_schema.clone(),
         prompt_suggestions: argv.prompt_suggestions_enabled() == Some(true),
         max_structured_output_retries:
             harness_runtime::headless::structured_output::resolve_max_retries(
@@ -573,6 +602,25 @@ mod mcp_consumer_tests;
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn rejects_invalid_environment_batches_without_disclosing_or_applying_values() {
+        let sentinel = format!("TEST_ENV_BATCH_{}", uuid::Uuid::new_v4().simple());
+        for (name, value) in [
+            ("", "private"),
+            ("bad=key", "private"),
+            ("bad\0key", "private"),
+            ("VALID_NAME", "private\0suffix"),
+        ] {
+            let error = apply_environment_updates(HashMap::from([
+                (sentinel.clone(), "valid".into()),
+                (name.into(), value.into()),
+            ]))
+            .unwrap_err();
+            assert!(!error.contains("private"));
+            assert!(std::env::var_os(&sentinel).is_none());
+        }
+    }
 
     #[tokio::test]
     async fn selection_error_result_matches_native_348_bytes_except_generated_uuid() {

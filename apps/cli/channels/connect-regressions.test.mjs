@@ -120,6 +120,30 @@ test('Matrix does not commit a broken or cyclic timeline', async () => {
   await expect(next('old', () => { throw Error('unexpected') })).rejects.toThrow('sync gap')
 })
 
+test('Matrix stops the batch when a pre-delivery check detects encryption', async () => {
+  const prompts = [], failures = []
+  let checks = 0
+  const next = matrixPoll(async url => {
+    if (url.includes('/sync?')) return batch({ events: [event('first'), event('second')] })
+    if (url.endsWith('/state')) return ++checks === 1 ? [] : [{ type: 'm.room.encryption' }]
+    throw Error('unexpected delivery')
+  })
+  const receive = bridge(['a'], async text => {
+    prompts.push(text)
+    return answer(text)
+  }, error => failures.push(error.message))
+  expect(await next('prior', receive)).toBe('next')
+  expect(prompts).toEqual(['first'])
+  expect(failures).toEqual(['Encrypted room'])
+})
+
+test('Matrix keeps the cursor if a timeline or room state is malformed', async () => {
+  for (const timeline of [{ events: 'broken' }, { events: [event('one')] }]) {
+    const next = matrixPoll(async url => url.includes('/sync?') ? batch(timeline) : {})
+    await expect(next('prior', () => { throw Error('unexpected dispatch') })).rejects.toThrow('sync gap')
+  }
+})
+
 test('Matrix caps backfill and surfaces the gap even with a previous delivery error', async () => {
   let pages = 0, state
   const events = channelEvents(msg => { state = msg.status })

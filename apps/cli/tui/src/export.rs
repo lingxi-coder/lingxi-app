@@ -16,20 +16,24 @@
 //! text raw scrollback mode shows — so the export stays byte-consistent with
 //! the on-screen rendering rather than forking a second formatter.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// Default export directory, `~/.lingxi/exports` (iocraft
-/// `default_export_dir` parity), falling back to the cwd without a home dir.
-/// Home comes from `$HOME`/`%USERPROFILE%` (dependency-free; `tui` does
-/// not pull the `dirs` crate).
+/// Export to the active configuration's `exports` directory, falling back to
+/// the working directory if neither a home nor an override is available.
 #[must_use]
 pub fn default_export_dir() -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
+    export_dir(dirs::home_dir(), std::env::var_os(branding::CONFIG_DIR_ENV))
+}
+
+fn export_dir(home: Option<PathBuf>, config: Option<std::ffi::OsString>) -> PathBuf {
+    let config = config.filter(|dir| !dir.is_empty());
     match home {
-        Some(home) => home.join(".lingxi").join("exports"),
-        None => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+        Some(home) => branding::config_home(&home, config).join("exports"),
+        None => config.map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            |dir| PathBuf::from(dir).join("exports"),
+        ),
     }
 }
 
@@ -79,17 +83,57 @@ pub enum ExportError {
 /// any filesystem failure.
 pub fn write_export(dir: &Path, filename: &str, body: &str) -> Result<PathBuf, ExportError> {
     let target = dir.join(resolve_export_filename(filename));
-    if target.exists() {
-        return Err(ExportError::Exists(target));
-    }
     std::fs::create_dir_all(dir).map_err(|e| ExportError::Io(e.to_string()))?;
-    std::fs::write(&target, body.as_bytes()).map_err(|e| ExportError::Io(e.to_string()))?;
+    // Publish a complete, private file exclusively. An existence check followed
+    // by write could follow a dangling symlink or truncate a concurrent export.
+    let mut file =
+        tempfile::NamedTempFile::new_in(dir).map_err(|e| ExportError::Io(e.to_string()))?;
+    file.write_all(body.as_bytes())
+        .map_err(|e| ExportError::Io(e.to_string()))?;
+    file.persist_noclobber(&target).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            ExportError::Exists(target.clone())
+        } else {
+            ExportError::Io(e.error.to_string())
+        }
+    })?;
     Ok(target)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_respects_the_active_config_directory() {
+        let home = PathBuf::from("home");
+        let custom = PathBuf::from("custom");
+        assert_eq!(
+            export_dir(Some(home.clone()), Some(custom.clone().into_os_string())),
+            custom.join("exports")
+        );
+        assert_eq!(
+            export_dir(Some(home.clone()), Some("".into())),
+            home.join(branding::DOT_DIR).join("exports")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_rejects_dangling_links_and_keeps_transcripts_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        let link = dir.path().join("link.txt");
+        symlink(&outside, &link).unwrap();
+        assert_eq!(
+            write_export(dir.path(), "link", "private"),
+            Err(ExportError::Exists(link))
+        );
+        assert!(!outside.exists());
+        let saved = write_export(dir.path(), "copy", "private").unwrap();
+        assert_eq!(saved.metadata().unwrap().permissions().mode() & 0o077, 0);
+    }
 
     #[test]
     fn default_filename_is_timestamped_txt() {

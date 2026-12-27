@@ -299,6 +299,9 @@ pub enum BottomPaneOutcome {
 pub struct BottomPane {
     session_bar: Option<SessionBar>,
     session_screen: bool,
+    /// Shared with the owner's directory commands so completions and image
+    /// pastes follow a session-local `/cd` without changing process cwd.
+    pub(crate) cwd_provider: Option<std::sync::Arc<dyn Fn() -> std::path::PathBuf + Send + Sync>>,
     /// The multi-line input buffer. Retained even while a view is displayed
     /// so input state survives the view closing.
     composer: Composer,
@@ -452,6 +455,7 @@ impl BottomPane {
         Self {
             session_bar: None,
             session_screen: false,
+            cwd_provider: None,
             history_store: None,
             composer: Composer::default(),
             completion: None,
@@ -877,8 +881,11 @@ impl BottomPane {
             return BottomPaneOutcome::Consumed;
         }
         let trimmed = normalized.trim();
-        if char_count > 1 && is_image_path(trimmed) {
-            return BottomPaneOutcome::PastedImage(trimmed.to_string());
+        if char_count > 1 && has_image_extension(trimmed) {
+            let path = self.input_cwd().join(trimmed);
+            if let Some(path) = path.to_str().filter(|_| path.is_file()) {
+                return BottomPaneOutcome::PastedImage(path.to_owned());
+            }
         }
         self.composer.insert_str(&normalized);
         self.sync_completion();
@@ -2021,10 +2028,20 @@ impl BottomPane {
             }
         }
         if let Some((_, fragment)) = self.composer.at_fragment() {
-            self.completion = CompletionView::new(crate::files::file_completions(&fragment));
+            self.completion = CompletionView::new(crate::files::file_completions_in(
+                &self.input_cwd(),
+                &fragment,
+            ));
             return;
         }
         self.completion = None;
+    }
+
+    fn input_cwd(&self) -> std::path::PathBuf {
+        self.cwd_provider.as_ref().map_or_else(
+            || std::env::current_dir().unwrap_or_else(|_| ".".into()),
+            |read| read(),
+        )
     }
 
     /// Composer-level key handling: editing keys are consumed locally; Esc,
@@ -2748,18 +2765,15 @@ fn is_escape_remap_target(target: &str) -> bool {
     target.trim().eq_ignore_ascii_case("<esc>")
 }
 
-/// Whether `s` is a single existing image file path (used to route pastes to
-/// an image message vs composer text, and by `ChatWidget::push_image` to
-/// reject unreadable `/image` paths before they can poison a turn).
-pub(crate) fn is_image_path(s: &str) -> bool {
+/// Check the input before resolving it against the current session directory.
+pub(crate) fn has_image_extension(s: &str) -> bool {
     if s.is_empty() || s.contains('\n') {
         return false;
     }
     let lower = s.to_ascii_lowercase();
-    let has_img_ext = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]
+    [".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]
         .iter()
-        .any(|e| lower.ends_with(e));
-    has_img_ext && std::path::Path::new(s).is_file()
+        .any(|e| lower.ends_with(e))
 }
 
 /// The transient view stack: the TOP view owns the keyboard; views pop

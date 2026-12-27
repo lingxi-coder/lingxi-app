@@ -15,6 +15,7 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use tui::raw_screen::display_path;
 
 use clap::{Args, Subcommand};
 
@@ -121,41 +122,14 @@ fn run_purge(args: &PurgeArgs) -> i32 {
             }
         }
     } else {
-        let dir = match &args.path {
-            Some(p) => PathBuf::from(p),
-            None => match std::env::current_dir() {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("lingxi-cli project purge: cannot resolve current directory: {e}");
-                    return RUNTIME_ERROR;
-                }
-            },
-        };
-        // TWO DIFFERENT KEYS for two different stores:
-        //  - the ~/.lingxi.json `projects` map is keyed by the GIT-ROOT config
-        //    key (`project_path_for_config`, canonicalize + walk to repo root);
-        //  - the transcript dir is keyed by the RAW cwd via the SAME writer
-        //    helper the engine uses (`session::jsonl::path::project_dir_name`,
-        //    which also applies the >200-char truncation + djb2 suffix).
-        // They DIVERGE in a worktree/subdir; using the config key for the
-        // transcript dir would delete the WRONG project's transcripts.
-        let config_key = migrations::global_config::project_path_for_config(&dir);
-        let dir_component = session::jsonl::path::project_dir_name(&dir.to_string_lossy());
-        // Guard: refuse when we cannot resolve a non-empty project key — e.g.
-        // `purge ""` would otherwise resolve the transcript dir to the projects
-        // ROOT and delete EVERY project's transcripts.
-        if dir_component.is_empty() || config_key.trim().is_empty() {
-            eprintln!(
-                "lingxi-cli project purge: refusing to purge — could not resolve a project key for {}",
-                dir.display()
-            );
-            return RUNTIME_ERROR;
+        let dir = args.path.as_deref().unwrap_or(".");
+        match project_target(&projects_root, Path::new(dir)) {
+            Ok(target) => vec![target],
+            Err(e) => {
+                eprintln!("lingxi-cli project purge: {e}");
+                return RUNTIME_ERROR;
+            }
         }
-        let transcript_dir = projects_root.join(&dir_component);
-        vec![ProjectTargets {
-            config_key,
-            transcript_dir,
-        }]
     };
 
     if targets.is_empty() {
@@ -169,7 +143,10 @@ fn run_purge(args: &PurgeArgs) -> i32 {
         let scope = if args.all {
             format!("ALL {} project(s)", targets.len())
         } else {
-            format!("project '{}'", targets[0].config_key)
+            format!(
+                "project '{}'",
+                display_path(Path::new(&targets[0].config_key))
+            )
         };
         if !confirm(&format!("Delete all LingXi state for {scope}?")) {
             println!("Aborted. Nothing was deleted.");
@@ -191,6 +168,35 @@ fn run_purge(args: &PurgeArgs) -> i32 {
     }
 }
 
+/// The session writer uses the absolute working directory after chdir, while
+/// the config key may resolve to the enclosing repository's root.
+fn project_target(projects_root: &Path, path: &Path) -> Result<ProjectTargets, String> {
+    if path.as_os_str().is_empty() {
+        return Err("refusing to purge an empty project path".into());
+    }
+    let dir = match path.canonicalize() {
+        Ok(dir) if dir.is_dir() => dir,
+        Ok(_) => return Err(format!("not a project directory: {}", path.display())),
+        // Allow stale state to be removed after a project has been deleted.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let dir = std::path::absolute(path).map_err(|e| e.to_string())?;
+            if dir
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+            {
+                return Err(format!("cannot resolve project path: {}", path.display()));
+            }
+            dir
+        }
+        Err(e) => return Err(format!("cannot resolve {}: {e}", path.display())),
+    };
+    Ok(ProjectTargets {
+        config_key: migrations::global_config::project_path_for_config(&dir),
+        transcript_dir: projects_root
+            .join(session::jsonl::project_dir_name(&dir.to_string_lossy())),
+    })
+}
+
 /// Purge one project's confirmable state. Returns false on a hard I/O error.
 fn purge_one(
     target: &ProjectTargets,
@@ -199,41 +205,51 @@ fn purge_one(
     args: &PurgeArgs,
 ) -> bool {
     let mut ok = true;
-    println!("Project: {}", target.config_key);
+    let config_label = display_path(Path::new(&target.config_key));
+    println!("Project: {}", config_label);
 
-    // Defense-in-depth: NEVER `remove_dir_all` the projects root itself or any
-    // path outside it (guards against any resolution edge that collapses the
-    // encoded component to empty). The legitimate target is always a strict
-    // descendant `<projects_root>/<encoded>`.
-    let safe_target =
-        target.transcript_dir.starts_with(projects_root) && target.transcript_dir != projects_root;
+    // Refuse the root itself and anything other than a direct child.
+    let safe_target = target.transcript_dir.parent() == Some(projects_root);
     if !safe_target {
         eprintln!(
             "  refusing to remove transcripts at an unsafe path: {}",
-            target.transcript_dir.display()
+            display_path(&target.transcript_dir)
         );
         return false;
     }
 
     // (1) Transcripts: `<config-home>/projects/<encoded>/`.
-    if target.transcript_dir.exists() {
+    let exists = match target.transcript_dir.try_exists() {
+        Ok(exists) => exists,
+        Err(e) => {
+            eprintln!(
+                "  cannot inspect {}: {e}",
+                display_path(&target.transcript_dir)
+            );
+            return false;
+        }
+    };
+    if exists {
         if args.dry_run {
             println!(
                 "  would remove transcripts: {}",
-                target.transcript_dir.display()
+                display_path(&target.transcript_dir)
             );
         } else if !args.interactive
             || confirm(&format!(
                 "  remove transcripts {}?",
-                target.transcript_dir.display()
+                display_path(&target.transcript_dir)
             ))
         {
             match std::fs::remove_dir_all(&target.transcript_dir) {
-                Ok(()) => println!("  removed transcripts: {}", target.transcript_dir.display()),
+                Ok(()) => println!(
+                    "  removed transcripts: {}",
+                    display_path(&target.transcript_dir)
+                ),
                 Err(e) => {
                     eprintln!(
                         "  failed to remove transcripts {}: {e}",
-                        target.transcript_dir.display()
+                        display_path(&target.transcript_dir)
                     );
                     ok = false;
                 }
@@ -242,7 +258,7 @@ fn purge_one(
     } else {
         println!(
             "  no transcripts found ({})",
-            target.transcript_dir.display()
+            display_path(&target.transcript_dir)
         );
     }
 
@@ -250,27 +266,26 @@ fn purge_one(
     match global_config {
         Some(path) => {
             if args.dry_run {
-                let present = project_entry_present(path, &target.config_key);
-                if present {
-                    println!(
+                match project_entry_present(path, &target.config_key) {
+                    Ok(true) => println!(
                         "  would remove config entry: projects[\"{}\"]",
-                        target.config_key
-                    );
-                } else {
-                    println!("  no config entry found");
+                        config_label
+                    ),
+                    Ok(false) => println!("  no config entry found"),
+                    Err(e) => {
+                        eprintln!("  cannot read config {}: {e}", path.display());
+                        ok = false;
+                    }
                 }
             } else if !args.interactive
                 || confirm(&format!(
                     "  remove config entry projects[\"{}\"]?",
-                    target.config_key
+                    config_label
                 ))
             {
                 match remove_config_entry(path, &target.config_key) {
                     Ok(true) => {
-                        println!(
-                            "  removed config entry: projects[\"{}\"]",
-                            target.config_key
-                        )
+                        println!("  removed config entry: projects[\"{}\"]", config_label)
                     }
                     Ok(false) => println!("  no config entry found"),
                     Err(e) => {
@@ -296,51 +311,23 @@ fn purge_one(
     ok
 }
 
-/// Best-effort encode of a global-config `projects` KEY (a git-root config
-/// path) into a transcript directory name, used ONLY by the `--all` path to
-/// *try* a config-key-derived dir. NOTE: this is NOT the authoritative writer
-/// key — the engine names transcript dirs from the RAW cwd via
-/// [`session::jsonl::path::project_dir_name`] (which also truncates >200 chars +
-/// appends a djb2 suffix). The two diverge for worktrees/subdirs/long paths, so
-/// a config-key dir computed here may simply not exist (a harmless no-op); the
-/// real transcript dirs are picked up by the on-disk enumeration in
-/// [`collect_all_targets`]. The single-project `purge <path>` path does NOT use
-/// this — it keys the transcript dir off the raw cwd, matching the writer.
-fn encode_project_dir(key: &str) -> String {
-    key.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
+fn project_entry_present(path: &Path, key: &str) -> Result<bool, String> {
+    let map = migrations::global_config::read_map(path).map_err(|e| e.to_string())?;
+    Ok(map
+        .get("projects")
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|p| p.contains_key(key)))
 }
 
-/// True iff `projects[<key>]` exists in the global config.
-fn project_entry_present(path: &Path, key: &str) -> bool {
-    matches!(
-        migrations::global_config::read_map(path),
-        Ok(map)
-            if map
-                .get("projects")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|p| p.contains_key(key))
-    )
-}
-
-/// Remove `projects[<key>]` from the global config. Returns `Ok(true)` if an
-/// entry was present and removed (a write happened), `Ok(false)` if absent.
+/// The transaction returns whether a write was necessary. Do not treat an
+/// unreadable config as an absent key or race a separate presence check.
 fn remove_config_entry(path: &Path, key: &str) -> Result<bool, String> {
-    let key_owned = key.to_string();
-    // `save_map` value-compares the mutator output; an absent key => unchanged
-    // => `Ok(false)` (no write). We pre-check presence to report accurately.
-    let present = project_entry_present(path, key);
-    if !present {
-        return Ok(false);
-    }
     migrations::global_config::save_map(path, |mut map| {
         if let Some(serde_json::Value::Object(projects)) = map.get_mut("projects") {
-            projects.remove(&key_owned);
+            projects.remove(key);
         }
         map
     })
-    .map(|_wrote| true)
     .map_err(|e| e.to_string())
 }
 
@@ -351,7 +338,7 @@ fn collect_all_targets(
     projects_root: &Path,
     global_config: Option<&Path>,
 ) -> Result<Vec<ProjectTargets>, String> {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashSet};
 
     // config-key -> transcript-dir. BTreeMap dedups + gives stable ordering.
     let mut by_key: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -362,9 +349,9 @@ fn collect_all_targets(
             Ok(map) => {
                 if let Some(projects) = map.get("projects").and_then(serde_json::Value::as_object) {
                     for key in projects.keys() {
-                        by_key
-                            .entry(key.clone())
-                            .or_insert_with(|| projects_root.join(encode_project_dir(key)));
+                        by_key.entry(key.clone()).or_insert_with(|| {
+                            projects_root.join(session::jsonl::project_dir_name(key))
+                        });
                     }
                 }
             }
@@ -376,19 +363,21 @@ fn collect_all_targets(
     // encoding back to a real path, so use the encoded dir name as the key for
     // any dir not already covered by a config entry. This still lets `--all`
     // delete orphaned transcript dirs.
-    if let Ok(entries) = std::fs::read_dir(projects_root) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_dir() {
-                continue;
-            }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // Only add if no config key already maps to this exact dir.
-            let already = by_key.values().any(|d| *d == p);
-            if !already {
-                by_key.entry(name).or_insert(p);
+    let known: HashSet<_> = by_key.values().cloned().collect();
+    let read_error = |e| format!("cannot enumerate {}: {e}", projects_root.display());
+    match std::fs::read_dir(projects_root) {
+        Ok(entries) => {
+            for entry in entries {
+                let entry = entry.map_err(read_error)?;
+                let path = entry.path();
+                if !known.contains(&path) && entry.file_type().map_err(read_error)?.is_dir() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    by_key.entry(name).or_insert(path);
+                }
             }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(read_error(e)),
     }
 
     Ok(by_key
@@ -418,4 +407,52 @@ fn confirm(prompt: &str) -> bool {
     }
     let answer = line.trim().to_ascii_lowercase();
     answer == "y" || answer == "yes"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_purge_uses_the_writers_absolute_cwd() {
+        let root = Path::new("projects");
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let target = project_target(root, Path::new(".")).unwrap();
+        assert_eq!(
+            target.transcript_dir,
+            root.join(session::jsonl::project_dir_name(&cwd.to_string_lossy()))
+        );
+        assert_ne!(target.transcript_dir, root.join("-"));
+        assert!(project_target(root, Path::new("")).is_err());
+    }
+
+    #[test]
+    fn purge_preserves_distinct_repository_and_transcript_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().canonicalize().unwrap();
+        let child = repo.join("child");
+        std::fs::create_dir(repo.join(".git")).unwrap();
+        std::fs::create_dir(&child).unwrap();
+        let target = project_target(tmp.path(), &child.join("..").join("child")).unwrap();
+        assert_eq!(
+            target.config_key,
+            migrations::global_config::project_path_for_config(&repo)
+        );
+        assert_eq!(
+            target.transcript_dir,
+            tmp.path()
+                .join(session::jsonl::project_dir_name(&child.to_string_lossy()))
+        );
+    }
+
+    #[test]
+    fn purge_does_not_hide_read_errors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("broken.json");
+        std::fs::write(&file, "{broken").unwrap();
+        assert!(collect_all_targets(&file, None).is_err());
+        assert!(project_entry_present(&file, "/repo").is_err());
+        assert!(remove_config_entry(&file, "/repo").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{broken");
+    }
 }

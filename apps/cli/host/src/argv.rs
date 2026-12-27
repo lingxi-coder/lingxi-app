@@ -59,7 +59,7 @@ fn parse_positive_budget_usd(value: &str) -> Result<f64, String> {
     Ok(amount)
 }
 
-/// clap value-parser for `--task-budget <tokens>`, 1:1 with the oracle's
+/// clap value-parser for `--task-budget <tokens>`, based on the oracle's
 /// argParser (@307403649):
 ///
 /// ```js
@@ -70,12 +70,38 @@ fn parse_positive_budget_usd(value: &str) -> Result<f64, String> {
 /// The rejection copy is byte-exact from that `j3t` throw.
 fn parse_task_budget(value: &str) -> Result<u64, String> {
     const INVALID: &str = "--task-budget must be a positive integer";
-    let parsed: f64 = value.trim().parse().map_err(|_| INVALID.to_string())?;
-    if !parsed.is_finite() || parsed <= 0.0 || parsed.fract() != 0.0 {
-        return Err(INVALID.to_string());
+    positive_token_count(value.trim()).ok_or_else(|| INVALID.to_owned())
+}
+
+// Accept integer-valued decimals and exponents without going through a float.
+// A float could both round a fractional budget up and change a large integer.
+fn positive_token_count(value: &str) -> Option<u64> {
+    if let Ok(tokens) = value.parse::<u64>() {
+        return (tokens > 0).then_some(tokens);
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(parsed as u64)
+    let value = value.strip_prefix('+').unwrap_or(value);
+    let (mantissa, exponent) = match value.split_once(['e', 'E']) {
+        Some((base, exp)) => (base, exp.parse::<i64>().ok()?),
+        None => (value, 0),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if !whole
+        .bytes()
+        .chain(fraction.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    // Move all trailing zeros into the decimal exponent. A remaining negative
+    // exponent would put a nonzero digit after the decimal point.
+    let zeros = i64::try_from(digits.len() - significant.len()).ok()?;
+    let scale = exponent
+        .checked_sub(i64::try_from(fraction.len()).ok()?)?
+        .checked_add(zeros)?;
+    let multiplier = 10u64.checked_pow(u32::try_from(scale).ok()?)?;
+    significant.parse::<u64>().ok()?.checked_mul(multiplier)
 }
 
 /// Resolved `--autocompact <auto|tokens>` value.
@@ -1251,6 +1277,19 @@ fn has_variadic_positional(cmd: &clap::Command) -> bool {
 }
 
 impl Argv {
+    pub(crate) fn customization_gates(&self) -> harness_runtime::desktop::CustomizationGates {
+        harness_runtime::desktop::CustomizationGates {
+            safe_mode: self.safe_mode
+                || lingxi_core::host::env::is_env_truthy(
+                    std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
+                ),
+            bare: self.bare
+                || lingxi_core::host::env::is_env_truthy(
+                    std::env::var("LINGXI_SIMPLE").ok().as_deref(),
+                ),
+        }
+    }
+
     /// `--permission-prompts none` — oracle `NQ(e){return e==="none"}`.
     ///
     /// When true, anything that would open a permission prompt is answered with
@@ -1284,7 +1323,15 @@ impl Argv {
         // positionals are absorbed.
         let cmd = with_excess_catchall(Self::command());
         let matches = cmd.try_get_matches_from(iter)?;
-        Self::from_arg_matches(&matches)
+        let mut argv = Self::from_arg_matches(&matches)?;
+        // A positional prompt can also enter the headless runner. Drop these
+        // print-only operations before import, resume selection or dispatch.
+        if argv.command.is_none() && !argv.print {
+            argv.resume_session_at = None;
+            argv.resume_drops_turn = None;
+            argv.rewind_files = None;
+        }
+        Ok(argv)
     }
 
     /// True iff debug mode is on (`-d`/`--debug` in any form, the deprecated
@@ -1661,6 +1708,9 @@ impl Argv {
         if self.rewind_files.is_some() {
             if !has_resume {
                 return Err("--rewind-files requires --resume".to_string());
+            }
+            if self.continue_session {
+                return Err("--rewind-files cannot be used with --continue".to_string());
             }
             // `t` is the resolved headless input: a prompt STRING, or — with
             // `--input-format stream-json` — the input iterator, which is a

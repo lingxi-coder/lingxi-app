@@ -52,6 +52,9 @@ pub enum TrustDialogOutcome {
 /// Handle one key. `Some(outcome)` ends the dialog; `None` keeps it open.
 #[must_use]
 pub fn handle_key(state: &mut TrustDialogState, key: KeyEvent) -> Option<TrustDialogOutcome> {
+    if key.kind != crossterm::event::KeyEventKind::Press {
+        return None;
+    }
     match key.code {
         KeyCode::Up
         | KeyCode::Down
@@ -79,7 +82,7 @@ pub fn handle_key(state: &mut TrustDialogState, key: KeyEvent) -> Option<TrustDi
 pub fn render_lines(cwd: &Path) -> Vec<String> {
     vec![
         "Accessing workspace:".to_string(),
-        cwd.to_string_lossy().into_owned(),
+        crate::raw_screen::display_path(cwd),
         "Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.".to_string(),
         "LingXi'll be able to read, edit, and execute files here.".to_string(),
         "Security guide: https://code.claude.com/docs/en/security".to_string(),
@@ -184,6 +187,24 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn trust_requires_a_fresh_press() {
+        use crossterm::event::KeyEventKind;
+        let mut state = TrustDialogState::default();
+        for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+            for code in [KeyCode::Down, KeyCode::Enter] {
+                assert_eq!(handle_key(&mut state, KeyEvent { kind, ..key(code) }), None);
+            }
+        }
+        assert_eq!(state.selected, TrustChoice::Accept);
+    }
+
+    #[test]
+    fn displayed_directory_cannot_control_the_terminal() {
+        let lines = render_lines(Path::new("/tmp/目录\n\x1b[2J\u{202e}name"));
+        assert_eq!(lines[1], "/tmp/目录\\n\\u{1b}[2J\\u{202e}name");
     }
 
     #[test]

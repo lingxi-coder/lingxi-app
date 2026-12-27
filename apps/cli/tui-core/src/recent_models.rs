@@ -6,9 +6,11 @@
 //! no-op on any error — recents are a convenience, never load-bearing.
 #![forbid(unsafe_code)]
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
+
+use crate::theme_persist::{save_string_field_to, settings_path, update_settings};
 
 /// Max recent entries retained.
 pub const MAX_RECENT: usize = 8;
@@ -20,10 +22,6 @@ pub struct RecentModel {
     pub provider_id: String,
     /// Wire model id (what `switch_model` accepts; matches `ModelRow.request_model`).
     pub request_model: String,
-}
-
-fn settings_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|h| memory::lingxi_md::user_config_dir(&h).join("settings.json"))
 }
 
 /// Load the recent list (most-recent-first). Empty on any error.
@@ -44,6 +42,10 @@ pub fn load_recent_models_from(path: &Path) -> Vec<RecentModel> {
     let Ok(obj) = serde_json::from_str::<Map<String, Value>>(&body) else {
         return Vec::new();
     };
+    recent_models(&obj)
+}
+
+fn recent_models(obj: &Map<String, Value>) -> Vec<RecentModel> {
     let Some(arr) = obj.get("recentModels").and_then(Value::as_array) else {
         return Vec::new();
     };
@@ -77,37 +79,19 @@ pub fn record_recent_model_to(
     provider_id: &str,
     request_model: &str,
 ) -> std::io::Result<()> {
-    let mut list = load_recent_models_from(path);
-    list.retain(|r| r.request_model != request_model);
-    list.insert(
-        0,
-        RecentModel {
-            provider_id: provider_id.to_string(),
-            request_model: request_model.to_string(),
-        },
-    );
-    list.truncate(MAX_RECENT);
-
-    let mut obj: Map<String, Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
-    let arr: Vec<Value> = list
-        .iter()
-        .map(|r| {
-            let mut m = Map::new();
-            m.insert("provider".to_string(), Value::String(r.provider_id.clone()));
-            m.insert("model".to_string(), Value::String(r.request_model.clone()));
-            Value::Object(m)
-        })
-        .collect();
-    obj.insert("recentModels".to_string(), Value::Array(arr));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut body = serde_json::to_string_pretty(&obj)?;
-    body.push('\n');
-    std::fs::write(path, body)
+    update_settings(path, |obj| {
+        let current = serde_json::json!({"provider": provider_id, "model": request_model});
+        let prior = recent_models(obj)
+            .into_iter()
+            .filter(|r| r.request_model != request_model)
+            .map(|r| serde_json::json!({"provider": r.provider_id, "model": r.request_model}));
+        let list = std::iter::once(current)
+            .chain(prior)
+            .take(MAX_RECENT)
+            .collect();
+        obj.insert("recentModels".to_string(), Value::Array(list));
+        true
+    })
 }
 
 /// Persist `qualified_model` (the profile-qualified id the picker committed,
@@ -127,25 +111,13 @@ pub fn record_default_model(qualified_model: &str) {
 /// Test seam: read-modify-write the `model` key at an explicit path, preserving
 /// every other key. Pretty JSON + trailing newline (config-tool shape).
 pub fn record_default_model_to(path: &Path, qualified_model: &str) -> std::io::Result<()> {
-    let mut obj: Map<String, Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
-    obj.insert(
-        "model".to_string(),
-        Value::String(qualified_model.to_string()),
-    );
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut body = serde_json::to_string_pretty(&obj)?;
-    body.push('\n');
-    std::fs::write(path, body)
+    save_string_field_to(path, "model", qualified_model)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn tmp(tag: &str) -> PathBuf {
         let mut p = std::env::temp_dir();

@@ -10,11 +10,14 @@ export type ParsedMarkdown = {
   source: string;
 };
 
+// Bound indentation work on the renderer thread. A valid value over either
+// limit stays copyable in full, with its original whitespace.
+const MAX_JSON_INDENT_DEPTH = 64;
+const MAX_FORMATTED_JSON_CHARS = 100_000;
+
 /**
- * Return a display-safe, two-space formatted JSON object/array only when the
- * complete input is valid JSON. Formatting is lexical rather than
- * parse/stringify based, so duplicate keys and large integer spellings survive
- * unchanged.
+ * Only format complete JSON objects/arrays. Lexical formatting preserves
+ * duplicate keys and large integer spellings.
  */
 export function standaloneJsonForDisplay(source: string): string | undefined {
   const trimmed = source.trim();
@@ -27,6 +30,7 @@ export function standaloneJsonForDisplay(source: string): string | undefined {
   } catch {
     return undefined;
   }
+  if (trimmed.length > MAX_FORMATTED_JSON_CHARS) return trimmed;
 
   let output = '';
   let depth = 0;
@@ -35,6 +39,7 @@ export function standaloneJsonForDisplay(source: string): string | undefined {
   const indentation = () => '  '.repeat(depth);
 
   for (let index = 0; index < trimmed.length; index += 1) {
+    if (output.length >= MAX_FORMATTED_JSON_CHARS) return trimmed;
     const character = trimmed[index] ?? '';
     if (inString) {
       output += character;
@@ -51,6 +56,7 @@ export function standaloneJsonForDisplay(source: string): string | undefined {
       continue;
     }
     if (character === '{' || character === '[') {
+      if (depth >= MAX_JSON_INDENT_DEPTH) return trimmed;
       const closing = character === '{' ? '}' : ']';
       let next = index + 1;
       while (next < trimmed.length && /\s/.test(trimmed[next] ?? '')) next += 1;
@@ -80,7 +86,7 @@ export function standaloneJsonForDisplay(source: string): string | undefined {
     output += character;
   }
 
-  return output;
+  return output.length <= MAX_FORMATTED_JSON_CHARS ? output : trimmed;
 }
 
 /** Normalize line endings and standalone JSON without reparsing Markdown. */
@@ -141,6 +147,65 @@ function expandLooseParagraph(node: Paragraph, source: string): RootContent[] {
   return result;
 }
 
+/** Stop at the outer closing bracket or the first non-JSON token. Keep
+ * incomplete spans together while streaming. JSON.parse still validates them. */
+function jsonSpanEnd(source: string, start: number): number {
+  // Match at the current position only, with quoted brackets kept literal.
+  const token = /\s*("(?:[^"\\\r\n]|\\.)*"|true|false|null|-?\d[\dEe+.-]*|[{}[\],:])/y;
+  token.lastIndex = start;
+  let end = start;
+  let depth = 0;
+  for (let match = token.exec(source); match; match = token.exec(source)) {
+    end = token.lastIndex;
+    if (match[1] === '[' || match[1] === '{') depth++;
+    if (match[1] === ']' || match[1] === '}') {
+      depth--;
+      if (depth === 0) return end;
+    }
+  }
+  // A delta may stop in the first token of an indented key or scalar.
+  const tail = source.slice(end).trimStart();
+  if (!tail || (tail.startsWith('"') && !tail.includes('\n'))) return source.length;
+  if (['true', 'false', 'null', '-'].some(word => word.startsWith(tail))) return source.length;
+  return source.length - tail.length;
+}
+
+/** Blank lines can split one value into paragraphs and indented code. Start
+ * only at a top-level paragraph and validate its entire span once, including
+ * the rest of the last node so inline JSON stays in its paragraph. */
+function mergeJsonBlocks(nodes: RootContent[], source: string): RootContent[] {
+  const result: RootContent[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    const start = node.position?.start.offset;
+    if (node.type !== 'paragraph' || start === undefined || (source[start] !== '[' && source[start] !== '{')
+      || (node.children.length === 1 && node.children[0]?.type === 'linkReference')) {
+      result.push(node);
+      continue;
+    }
+
+    const first = i;
+    const end = jsonSpanEnd(source, start);
+    while ((nodes[i + 1]?.position?.start.offset ?? Infinity) < end) i++;
+    const json = standaloneJsonForDisplay(source.slice(start, nodes[i].position?.end.offset));
+    if (json !== undefined) {
+      result.push({ type: 'code', lang: 'json', value: json });
+    } else {
+      // Markdown interprets four spaces after a blank line as a code block.
+      // Until the outer value closes, don't offer to copy just that fragment.
+      for (let j = first; j <= i; j++) {
+        const part = nodes[j];
+        if (part.type !== 'code' || (part.position?.end.offset ?? Infinity) > end) result.push(part);
+        else {
+          const value = source.slice(part.position?.start.offset, part.position?.end.offset);
+          result.push({ type: 'paragraph', children: [{ type: 'text', value }] });
+        }
+      }
+    }
+  }
+  return result;
+}
+
 /** Extend the parser already owned by ReactMarkdown, without a second parse. */
 export const remarkDesktopMarkdown: Plugin<[], Root> = function () {
   const data = this.data();
@@ -148,8 +213,8 @@ export const remarkDesktopMarkdown: Plugin<[], Root> = function () {
   extensions.push(fenceMetadata);
   return (tree, file) => {
     const source = String(file);
-    tree.children = tree.children.flatMap((node) => node.type === 'paragraph'
-      ? expandLooseParagraph(node, source) : [node]);
+    tree.children = mergeJsonBlocks(tree.children, source).flatMap((node) =>
+      node.type === 'paragraph' ? expandLooseParagraph(node, source) : [node]);
   };
 };
 

@@ -3445,7 +3445,7 @@ async fn validate_component_file(
     }
     if kind == ComponentKind::OutputStyle {
         return map
-            .get(yaml_serde::Value::String("name".into()))
+            .get("name")
             .and_then(yaml_serde::Value::as_str)
             .filter(|name| !name.is_empty())
             .map(str::to_owned);

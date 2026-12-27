@@ -8,6 +8,123 @@ use predicates::prelude::*;
 use session::session_path;
 
 #[test]
+fn debug_logging_omits_prompt_and_inline_credentials() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("debug.log");
+    Command::cargo_bin("lingxi-cli")
+        .unwrap()
+        .env("LINGXI_CONFIG_DIR", home.path())
+        .env("RUST_LOG", "cli=debug")
+        .arg("--debug-file")
+        .arg(&path)
+        .args([
+            "--settings",
+            r#"{"env":{"API_KEY":"private-key-123"}}"#,
+            "--bg",
+            "-p",
+            "private-prompt-456",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("argv parsed"))
+        .stderr(predicate::str::contains("private-").not());
+    let log = std::fs::read_to_string(path).unwrap();
+    assert!(log.contains("argv parsed"));
+    assert!(!log.contains("private-"));
+}
+
+#[test]
+fn relative_subagent_prompt_respects_cwd_and_rejects_nul_without_panicking() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join("prompt.txt"), "private-text\0suffix").unwrap();
+    Command::cargo_bin("lingxi-cli")
+        .unwrap()
+        .current_dir(home.path())
+        .env("LINGXI_CONFIG_DIR", home.path())
+        .args([
+            "--cwd",
+            "project",
+            "--append-subagent-system-prompt-file",
+            "prompt.txt",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("cannot contain NUL"))
+        .stderr(predicate::str::contains("private-text").not());
+}
+
+#[test]
+fn wrapper_ignores_excluded_user_settings_but_honors_explicit_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let malformed = r#"{"processWrapper":"'unterminated"}"#;
+    std::fs::write(home.path().join("settings.json"), malformed).unwrap();
+    for (flags, expected) in [
+        (vec!["--restricted"], "Invalid session ID"),
+        (vec!["--setting-sources", "project"], "Invalid session ID"),
+        (vec!["--setting-sources", "user"], "invalid shell quoting"),
+        (
+            vec!["--restricted", "--settings", malformed],
+            "invalid shell quoting",
+        ),
+    ] {
+        Command::cargo_bin("lingxi-cli")
+            .unwrap()
+            .current_dir(home.path())
+            .env("LINGXI_CONFIG_DIR", home.path())
+            .env_remove("LINGXI_CODE_PROCESS_WRAPPER")
+            .env_remove("CLAUDE_CODE_PROCESS_WRAPPER")
+            .args(flags)
+            .args(["--session-id", "bad"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(expected));
+    }
+}
+
+#[test]
+fn empty_headless_continue_enforces_the_fresh_session_permission_guard() {
+    let home = tempfile::tempdir().unwrap();
+    Command::cargo_bin("lingxi-cli")
+        .unwrap()
+        .current_dir(home.path())
+        .env("LINGXI_CONFIG_DIR", home.path())
+        .args([
+            "-p",
+            "--continue",
+            "--restricted",
+            "--dangerously-skip-permissions",
+            "noop",
+        ])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "bypassPermissions not supported in restricted mode",
+        ));
+    assert!(!home.path().join("projects").exists());
+}
+
+#[test]
+fn invalid_session_flags_fail_before_processing_file_references() {
+    let home = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (["--session-id", "bad"], "Invalid session ID"),
+        (["--output-format", "stream-json"], "requires --verbose"),
+    ] {
+        Command::cargo_bin("lingxi-cli")
+            .unwrap()
+            .env("LINGXI_CONFIG_DIR", home.path())
+            .args(["-p", "noop"])
+            .args(args)
+            .args(["--file", "invalid-reference"])
+            .assert()
+            .code(1)
+            .stderr(predicate::str::contains(expected));
+    }
+}
+
+#[test]
 fn fresh_session_id_rejects_internal_display_prefix_before_runtime() {
     let home = tempfile::tempdir().unwrap();
     Command::cargo_bin("lingxi-cli")

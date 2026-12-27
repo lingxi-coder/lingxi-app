@@ -91,10 +91,10 @@ pub type AgentsTerminal = ratatui::Terminal<CrosstermBackend<Stdout>>;
 /// Returns any terminal IO error from enabling raw mode, switching screens, or
 /// constructing the backend.
 pub fn setup_terminal() -> std::io::Result<AgentsTerminal> {
-    crossterm::terminal::enable_raw_mode()?;
-    let mut stdout = std::io::stdout();
-    crossterm::execute!(stdout, crossterm::terminal::EnterAlternateScreen)?;
-    ratatui::Terminal::new(CrosstermBackend::new(stdout))
+    let guard = raw_screen::RawAltGuard::enter()?;
+    let terminal = ratatui::Terminal::new(CrosstermBackend::new(std::io::stdout()))?;
+    guard.hand_off();
+    Ok(terminal)
 }
 
 /// Restore the terminal to its pre-view state (leave the alt screen, disable
@@ -103,12 +103,12 @@ pub fn setup_terminal() -> std::io::Result<AgentsTerminal> {
 /// # Errors
 /// Returns any terminal IO error from restoring screen/cursor state.
 pub fn restore_terminal(terminal: &mut AgentsTerminal) -> std::io::Result<()> {
-    crossterm::terminal::disable_raw_mode()?;
-    crossterm::execute!(
+    let raw = crossterm::terminal::disable_raw_mode();
+    let screen = crossterm::execute!(
         terminal.backend_mut(),
         crossterm::terminal::LeaveAlternateScreen
-    )?;
-    terminal.show_cursor()
+    );
+    raw.and(screen).and(terminal.show_cursor())
 }
 
 /// Test-only: serializes every test in this crate that reads or writes

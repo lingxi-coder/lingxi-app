@@ -1825,8 +1825,8 @@ pub async fn dispatch(
 ) -> i32 {
     match mode {
         Mode::Print(_) => {
-            let (permission_mode, _) = crate::resolve_permission_mode(argv);
-            crate::headless_host::run(argv, permission_mode).await
+            let (permission_mode, notice) = crate::resolve_permission_mode(argv);
+            crate::headless_host::run(argv, permission_mode, notice.as_deref()).await
         }
         Mode::StdioRepl => {
             let _ = runtime;
@@ -6800,9 +6800,7 @@ async fn external_includes_gate(argv: &Argv, cwd: &std::path::Path) {
     if !external_includes_gate_should_prompt(cwd, &config_path, is_full_tty()) {
         return;
     }
-    let (include_user, include_project) =
-        crate::init::setting_source_flags(argv.setting_sources.as_deref());
-    let excludes = crate::init::load_lingxi_md_excludes_at(cwd, include_user, include_project);
+    let excludes = crate::init::load_lingxi_md_excludes_at(cwd, argv);
     let excluder = memory::lingxi_md::LingxiMdExcluder::new(&excludes);
     let paths = orchestrator::prompt::memory_block::pending_external_include_paths_with_excluder(
         cwd,

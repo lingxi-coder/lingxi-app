@@ -398,23 +398,27 @@ where
                 Ok(Some(bound)) => Some(bound),
                 Ok(None) => return exit_codes::SUCCESS,
                 Err(error) => {
-                    fail_bound_job(config_home, short, None, &error);
+                    // No claim was acquired. Let the daemon recover the
+                    // launch lease without overwriting a newer generation.
+                    tracing::warn!("lingxi-cli __bg-run: could not bind worker: {error}");
                     return exit_codes::SUCCESS;
                 }
             }
         }
-        Ok(None) if cfg!(test) => None,
+        #[cfg(test)]
+        Ok(None)
+            if job.worker_pid.is_none()
+                && job.worker_generation.is_none()
+                && job.claim_token.is_none() =>
+        {
+            None
+        }
         Ok(None) => {
-            fail_bound_job(
-                config_home,
-                short,
-                None,
-                "background worker launch claim is missing",
-            );
+            tracing::warn!("lingxi-cli __bg-run: background worker launch claim is missing");
             return exit_codes::SUCCESS;
         }
         Err(error) => {
-            fail_bound_job(config_home, short, None, &error);
+            tracing::warn!("lingxi-cli __bg-run: {error}");
             return exit_codes::SUCCESS;
         }
     };
@@ -1300,6 +1304,29 @@ mod tests {
         let job = read_job(&home, "aaaa1111").unwrap();
         assert_eq!(job.state, "failed");
         assert!(agents_registry::job_is_terminal(&job));
+    }
+
+    #[tokio::test]
+    async fn unclaimed_worker_cannot_overwrite_a_live_owner() {
+        let home = tmpdir();
+        let short = "cafe0001";
+        seed_job(&home, short, "agent-owned");
+        agents_registry::update_job_state_with_generation(
+            &home,
+            short,
+            "working",
+            Some(4242),
+            Some("original-start"),
+        )
+        .unwrap();
+        run_worker_core(&home, short, |_| async {
+            panic!("an unclaimed worker must not execute the launch");
+        })
+        .await;
+        let current = read_job(&home, short).unwrap();
+        assert_eq!(current.state, "working");
+        assert_eq!(current.worker_pid, Some(4242));
+        assert_eq!(current.worker_proc_start.as_deref(), Some("original-start"));
     }
 
     #[tokio::test]

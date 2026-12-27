@@ -218,16 +218,60 @@ fn setup_terminal(terminal: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// `<path>.<8-hex>.bak` sibling backup path. claude-code uses `randomBytes(4)`;
-/// we derive the suffix from the wall-clock nanos — cosmetic-only difference.
+/// Unique sibling backup, including when two installers run in the same second.
 fn backup_path(path: &std::path::Path) -> std::path::PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
     let mut raw = path.as_os_str().to_os_string();
-    raw.push(format!(".{nanos:08x}.bak"));
+    raw.push(format!(".{}.bak", uuid::Uuid::new_v4().simple()));
     std::path::PathBuf::from(raw)
+}
+
+fn read_config(path: &std::path::Path) -> Result<Option<String>, String> {
+    match std::fs::read_to_string(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!(
+            "Cannot read {}: {e}. No changes made.",
+            path.display()
+        )),
+    }
+}
+
+/// Never interpret a keymap in an unsupported format (including commented
+/// JSON) as a new, empty file. This would discard the user's existing keys.
+fn read_keymap(path: &std::path::Path) -> Result<(Vec<serde_json::Value>, bool), String> {
+    let Some(content) = read_config(path)? else {
+        return Ok((Vec::new(), false));
+    };
+    let bindings = serde_json::from_str(&content).map_err(|error| {
+        format!(
+            "Cannot update {} safely. Expected a JSON array without comments ({error}). No changes made.",
+            path.display()
+        )
+    })?;
+    Ok((bindings, true))
+}
+
+fn write_config(path: &std::path::Path, exists: bool, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+    if exists {
+        let backup = backup_path(path);
+        std::fs::copy(path, &backup).map_err(|e| {
+            format!(
+                "Cannot back up {} to {}: {e}",
+                path.display(),
+                backup.display()
+            )
+        })?;
+    }
+    // A missing file may have appeared during installation. In particular,
+    // never follow a dangling link that read_to_string reported as missing.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(!exists)
+        .truncate(exists)
+        .open(path)
+        .and_then(|mut file| file.write_all(contents.as_bytes()))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))
 }
 
 /// Port of `isVSCodeRemoteSSH()`: keybindings must be installed on the LOCAL
@@ -267,26 +311,7 @@ To install the Shift+Enter keybinding:\n\
         return Err(fail());
     }
 
-    let (content, file_exists) = match std::fs::read_to_string(&keybindings_path) {
-        Ok(content) => (content, true),
-        Err(_) => ("[]".to_string(), false),
-    };
-
-    if file_exists {
-        let backup = backup_path(&keybindings_path);
-        if std::fs::copy(&keybindings_path, &backup).is_err() {
-            return Ok(format!(
-                "Error backing up existing {editor} terminal keybindings. Bailing out.\nSee {}\nBackup path: {}",
-                keybindings_path.display(),
-                backup.display()
-            ));
-        }
-    }
-
-    let mut bindings: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&content)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
+    let (mut bindings, file_exists) = read_keymap(&keybindings_path)?;
 
     let already = bindings.iter().any(|b| {
         b.get("key").and_then(|v| v.as_str()) == Some("shift+enter")
@@ -311,9 +336,7 @@ To install the Shift+Enter keybinding:\n\
     let Ok(rendered) = serde_json::to_string_pretty(&bindings) else {
         return Err(fail());
     };
-    if std::fs::write(&keybindings_path, rendered).is_err() {
-        return Err(fail());
-    }
+    write_config(&keybindings_path, file_exists, &rendered)?;
     Ok(format!(
         "Installed {editor} terminal Shift+Enter key binding\nSee {}",
         keybindings_path.display()
@@ -330,27 +353,19 @@ fn install_bindings_for_alacritty() -> Result<String, String> {
         .ok()
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".config"));
+        .or_else(|| dirs::home_dir().map(|home| home.join(".config")))
+        .ok_or_else(fail)?;
     let config_path = base.join("alacritty").join("alacritty.toml");
 
-    let (mut content, exists) = match std::fs::read_to_string(&config_path) {
-        Ok(content) => (content, true),
-        Err(_) => (String::new(), false),
-    };
+    let original = read_config(&config_path)?;
+    let exists = original.is_some();
+    let mut content = original.unwrap_or_default();
 
     if exists {
         if content.contains("mods = \"Shift\"") && content.contains("key = \"Return\"") {
             return Ok(format!(
                 "Found existing Alacritty Shift+Enter key binding. Remove it to continue.\nSee {}",
                 config_path.display()
-            ));
-        }
-        let backup = backup_path(&config_path);
-        if std::fs::copy(&config_path, &backup).is_err() {
-            return Ok(format!(
-                "Error backing up existing Alacritty config. Bailing out.\nSee {}\nBackup path: {}",
-                config_path.display(),
-                backup.display()
             ));
         }
     } else if let Some(parent) = config_path.parent() {
@@ -366,9 +381,7 @@ fn install_bindings_for_alacritty() -> Result<String, String> {
     content.push_str(KEYBINDING);
     content.push('\n');
 
-    if std::fs::write(&config_path, content).is_err() {
-        return Err(fail());
-    }
+    write_config(&config_path, exists, &content)?;
     Ok(format!(
         "Installed Alacritty Shift+Enter key binding\nYou may need to restart Alacritty for changes to take effect\nSee {}",
         config_path.display()
@@ -380,7 +393,7 @@ fn install_bindings_for_alacritty() -> Result<String, String> {
 fn install_bindings_for_zed() -> Result<String, String> {
     let fail = || "Failed to install Zed Shift+Enter key binding".to_string();
     let zed_dir = dirs::home_dir()
-        .unwrap_or_default()
+        .ok_or_else(fail)?
         .join(".config")
         .join("zed");
     let keymap_path = zed_dir.join("keymap.json");
@@ -389,32 +402,16 @@ fn install_bindings_for_zed() -> Result<String, String> {
         return Err(fail());
     }
 
-    let (content, exists) = match std::fs::read_to_string(&keymap_path) {
-        Ok(content) => (content, true),
-        Err(_) => ("[]".to_string(), false),
-    };
-
-    if exists {
-        if content.contains("shift-enter") {
-            return Ok(format!(
-                "Found existing Zed Shift+Enter key binding. Remove it to continue.\nSee {}",
-                keymap_path.display()
-            ));
-        }
-        let backup = backup_path(&keymap_path);
-        if std::fs::copy(&keymap_path, &backup).is_err() {
-            return Ok(format!(
-                "Error backing up existing Zed keymap. Bailing out.\nSee {}\nBackup path: {}",
-                keymap_path.display(),
-                backup.display()
-            ));
-        }
+    let (mut keymap, exists) = read_keymap(&keymap_path)?;
+    if keymap
+        .iter()
+        .any(|entry| entry.pointer("/bindings/shift-enter").is_some())
+    {
+        return Ok(format!(
+            "Found existing Zed Shift+Enter key binding. Remove it to continue.\nSee {}",
+            keymap_path.display()
+        ));
     }
-
-    let mut keymap: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&content)
-        .ok()
-        .and_then(|v| v.as_array().cloned())
-        .unwrap_or_default();
     keymap.push(serde_json::json!({
         "context": "Terminal",
         "bindings": { "shift-enter": ["terminal::SendText", "\u{001b}\r"] }
@@ -423,13 +420,23 @@ fn install_bindings_for_zed() -> Result<String, String> {
     let Ok(rendered) = serde_json::to_string_pretty(&keymap) else {
         return Err(fail());
     };
-    if std::fs::write(&keymap_path, rendered + "\n").is_err() {
-        return Err(fail());
-    }
+    write_config(&keymap_path, exists, &(rendered + "\n"))?;
     Ok(format!(
         "Installed Zed Shift+Enter key binding\nSee {}",
         keymap_path.display()
     ))
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn update_terminal_profiles(
+    default: &str,
+    startup: &str,
+    mut set_key: impl FnMut(&str, &str, &str) -> bool,
+) -> bool {
+    let mut update = |profile: &str| {
+        set_key(profile, "useOptionAsMetaKey", "true") && set_key(profile, "Bell", "false")
+    };
+    update(default) && (default == startup || update(startup))
 }
 
 /// Port of `enableOptionAsMetaForTerminal`: on macOS, set `useOptionAsMetaKey`
@@ -441,20 +448,11 @@ fn enable_option_as_meta_for_terminal() -> Result<String, String> {
     use std::process::Command;
 
     let plist = dirs::home_dir()
-        .unwrap_or_default()
+        .ok_or_else(|| "Cannot locate the Terminal.app preferences directory".to_string())?
         .join("Library/Preferences/com.apple.Terminal.plist");
     let plist_arg = plist.to_string_lossy().to_string();
     let backup = backup_path(&plist);
     let had_backup = std::fs::copy(&plist, &backup).is_ok();
-    let restore = || {
-        if had_backup {
-            let _ = Command::new("defaults")
-                .arg("import")
-                .arg("com.apple.Terminal")
-                .arg(&backup)
-                .status();
-        }
-    };
 
     let read_profile = |key: &str| -> Option<String> {
         let out = Command::new("defaults")
@@ -491,32 +489,31 @@ fn enable_option_as_meta_for_terminal() -> Result<String, String> {
 
     let error_no_backup =
         "Failed to enable Option as Meta key for Terminal.app. No backup was available to restore from.";
-    let error_restored =
-        "Failed to enable Option as Meta key for Terminal.app. Your settings have been restored from backup.";
-
     if !had_backup {
         return Err(error_no_backup.to_string());
     }
     let Some(default_profile) = read_profile("Default Window Settings") else {
-        restore();
-        return Err(error_restored.to_string());
+        return Err("Cannot read the default Terminal.app profile. No changes made.".into());
     };
     let Some(startup_profile) = read_profile("Startup Window Settings") else {
-        restore();
-        return Err(error_restored.to_string());
+        return Err("Cannot read the startup Terminal.app profile. No changes made.".into());
     };
 
-    let mut updated = false;
-    updated |= set_key(&default_profile, "useOptionAsMetaKey", "true");
-    updated |= set_key(&default_profile, "Bell", "false");
-    if startup_profile != default_profile {
-        updated |= set_key(&startup_profile, "useOptionAsMetaKey", "true");
-        updated |= set_key(&startup_profile, "Bell", "false");
-    }
-
-    if !updated {
-        restore();
-        return Err(error_restored.to_string());
+    if !update_terminal_profiles(&default_profile, &startup_profile, set_key) {
+        let restored = Command::new("defaults")
+            .arg("import")
+            .arg("com.apple.Terminal")
+            .arg(&backup)
+            .status()
+            .is_ok_and(|status| status.success());
+        return Err(if restored {
+            "Failed to enable Option as Meta key for Terminal.app. Your settings have been restored from backup.".into()
+        } else {
+            format!(
+                "Failed to update or restore Terminal.app settings. Backup: {}",
+                backup.display()
+            )
+        });
     }
 
     let _ = Command::new("killall").arg("cfprefsd").status();
@@ -533,6 +530,42 @@ fn enable_option_as_meta_for_terminal() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keymap_setup_only_initializes_missing_files() {
+        let path = std::env::temp_dir().join(format!("keymap-{}.json", uuid::Uuid::new_v4()));
+        let (bindings, exists) = read_keymap(&path).unwrap();
+        assert!(bindings.is_empty() && !exists);
+        write_config(&path, exists, r#"[{"key":"ctrl+s"}]"#).unwrap();
+        assert!(write_config(&path, exists, "[]").is_err());
+        let (bindings, exists) = read_keymap(&path).unwrap();
+        assert!(exists);
+        assert_eq!(bindings[0]["key"], "ctrl+s");
+        for original in [b"[// custom\n{}]".as_slice(), b"{}", b"[", b"\xff"] {
+            std::fs::write(&path, original).unwrap();
+            assert!(read_keymap(&path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn every_terminal_profile_setting_must_succeed() {
+        let mut calls = 0;
+        assert!(update_terminal_profiles("A", "A", |_, _, _| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 2);
+        for failed in 1..=4 {
+            let mut calls = 0;
+            assert!(!update_terminal_profiles("A", "B", |_, _, _| {
+                calls += 1;
+                calls != failed
+            }));
+            assert_eq!(calls, failed);
+        }
+    }
 
     // Serializes the env-mutating tests in this module (process env is global).
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

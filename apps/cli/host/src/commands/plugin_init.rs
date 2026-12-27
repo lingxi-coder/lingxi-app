@@ -16,17 +16,35 @@
 //! `.mcp.json`; when both are requested `channel`'s file wins.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
 use configuration_admin::{plugin_policy, plugin_settings};
 
+/// Keep ordinary identifiers readable and quote YAML syntax and non-string scalars.
+fn yaml_name(name: &str) -> String {
+    if name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && matches!(
+            yaml_serde::from_str::<yaml_serde::Value>(name),
+            Ok(yaml_serde::Value::String(_))
+        )
+    {
+        name.to_owned()
+    } else {
+        Value::String(name.to_owned()).to_string()
+    }
+}
+
 /// The `SKILL.md` body for a freshly-scaffolded skill plugin (name interpolated).
 fn skill_md(name: &str) -> String {
+    let frontmatter_name = yaml_name(name);
     format!(
         "---\n\
-         name: {name}\n\
+         name: {frontmatter_name}\n\
          description: TODO — describe WHEN Claude should use this. Include trigger phrases users\n  \
          might say (\"do X\", \"set up Y\", \"review Z\"). Be specific; this string is what Claude\n  \
          matches the user's request against.\n\
@@ -181,9 +199,10 @@ const LSP_JSON: &str = "{\n  \
 
 /// `output-styles/<name>.md` for `--with output-style`.
 fn output_style_md(name: &str) -> String {
+    let frontmatter_name = yaml_name(name);
     format!(
         "---\n\
-         name: {name}\n\
+         name: {frontmatter_name}\n\
          description: TODO — one line shown in the Output style picker in /config\n\
          force-for-plugin: true\n\
          keep-coding-instructions: true\n\
@@ -198,9 +217,10 @@ fn output_style_md(name: &str) -> String {
 /// `package.json` for `--with channel`. Branding: pkg name `claude-channel-` →
 /// `lingxi-channel-`.
 fn channel_package_json(name: &str) -> String {
+    let package = Value::String(format!("lingxi-channel-{name}"));
     format!(
         "{{\n  \
-         \"name\": \"lingxi-channel-{name}\",\n  \
+         \"name\": {package},\n  \
          \"version\": \"0.1.0\",\n  \
          \"type\": \"module\",\n  \
          \"scripts\": {{\n    \
@@ -216,10 +236,11 @@ fn channel_package_json(name: &str) -> String {
 /// bundled channel `server.ts`. Branding: `${CLAUDE_PLUGIN_ROOT}` →
 /// `${LINGXI_PLUGIN_ROOT}`.
 fn channel_mcp_json(name: &str) -> String {
+    let server = Value::String(name.to_owned());
     format!(
         "{{\n  \
          \"mcpServers\": {{\n    \
-         \"{name}\": {{\n      \
+         {server}: {{\n      \
          \"command\": \"bun\",\n      \
          \"args\": [\n        \
          \"run\",\n        \
@@ -239,7 +260,10 @@ fn channel_mcp_json(name: &str) -> String {
 /// `docs.claude.com` URL are kept verbatim; only the plugin `name` is
 /// interpolated (5 sites).
 fn channel_server_ts(name: &str) -> String {
-    CHANNEL_SERVER_TS_TEMPLATE.replace("__NAME__", name)
+    // The template contains both single- and double-quoted literals.
+    let quoted = Value::String(name.to_owned()).to_string();
+    let escaped = quoted[1..quoted.len() - 1].replace('\'', "\\'");
+    CHANNEL_SERVER_TS_TEMPLATE.replace("__NAME__", &escaped)
 }
 
 const CHANNEL_SERVER_TS_TEMPLATE: &str = r#"#!/usr/bin/env bun
@@ -309,37 +333,84 @@ mcp.setRequestHandler(CallToolRequestSchema, async req => {
 await mcp.connect(new StdioServerTransport())
 "#;
 
-/// Scaffold a single `--with` component into an already-created plugin root.
-/// `name` is the plugin name (used for `output-style` filename + `channel`
-/// interpolation). Components are dispatched in [`WITH_COMPONENTS`] order.
-fn scaffold_component(component: &str, plugin_root: &Path, name: &str) -> Result<(), String> {
-    let write = |rel: &str, body: &str| -> Result<(), String> {
-        let dest = plugin_root.join(rel);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("✘ Failed to create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(&dest, body).map_err(|e| format!("✘ Failed to write {rel}: {e}"))
+/// Assemble all outputs before touching an existing skills directory. A channel
+/// replaces the MCP example in this map, never a file written by another run.
+fn scaffold_component(component: &str, files: &mut BTreeMap<PathBuf, String>, name: &str) {
+    let mut write = |rel: &str, body: &str| {
+        files.insert(PathBuf::from(rel), body.to_owned());
     };
 
     match component {
         "skills" => write("skills/example/SKILL.md", &skill_md("example")),
         "agents" => write("agents/example.md", AGENT_EXAMPLE_MD),
         "hooks" => {
-            write("hooks/hooks.json", HOOKS_JSON)?;
+            write("hooks/hooks.json", HOOKS_JSON);
             write("hooks-handlers/on-session-start.ts", ON_SESSION_START_TS)
         }
         "mcp" => write(".mcp.json", MCP_JSON),
         "lsp" => write(".lsp.json", LSP_JSON),
         "output-style" => write(&format!("output-styles/{name}.md"), &output_style_md(name)),
         "channel" => {
-            write("package.json", &channel_package_json(name))?;
-            write("server.ts", &channel_server_ts(name))?;
+            write("package.json", &channel_package_json(name));
+            write("server.ts", &channel_server_ts(name));
             write(".mcp.json", &channel_mcp_json(name))
         }
         // Unreachable: callers validate against WITH_COMPONENTS first.
-        _ => Ok(()),
+        _ => {}
     }
+}
+
+/// Check all parents before creating any of them. Never follow a link in a
+/// plugin tree, even with --force. An existing standalone skill has no manifest.
+fn check_scaffold_path(skills: &Path, path: &Path, force: bool) -> Result<(), String> {
+    let mut current = skills.to_path_buf();
+    for component in path
+        .strip_prefix(skills)
+        .map_err(|_| "✘ Invalid plugin path")?
+        .components()
+    {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err("✘ Invalid plugin path".to_string());
+        }
+        current.push(component.as_os_str());
+        let metadata = match std::fs::symlink_metadata(&current) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(format!(
+                    "✘ Failed to inspect {}: {error}",
+                    current.display()
+                ))
+            }
+        };
+        if current == path && !force {
+            return Err(format!(
+                "✘ {} already exists. Use --force to overwrite.",
+                current.display()
+            ));
+        }
+        if (current == path && !metadata.is_file()) || (current != path && !metadata.is_dir()) {
+            return Err(format!(
+                "✘ Refusing unsafe scaffold path {}",
+                current.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_scaffold_file(path: &Path, body: &str, force: bool) -> std::io::Result<()> {
+    let parent = path.parent().expect("scaffold files have a parent");
+    std::fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(body.as_bytes())?;
+    // Replace a directory entry instead of truncating a potentially hard-linked file.
+    if force {
+        temp.persist(path)?;
+    } else {
+        temp.persist_noclobber(path)?;
+    }
+    Ok(())
 }
 
 /// §22: the marketplace name a freshly-scaffolded skills-dir plugin loads
@@ -556,27 +627,28 @@ pub fn run_init(
     let description = description.unwrap_or("TODO: describe what this plugin provides");
     let with_channel = with.iter().any(|c| c == "channel");
 
-    std::fs::create_dir_all(&manifest_dir)
-        .map_err(|e| format!("✘ Failed to create {}: {e}", manifest_dir.display()))?;
-    std::fs::write(
-        manifest_dir.join("plugin.json"),
-        // The binary writes plugin.json with a trailing newline (`}\n`).
-        format!(
-            "{}\n",
-            plugin_json(name, &author, &email, description, with_channel)
-        ),
-    )
-    .map_err(|e| format!("✘ Failed to write plugin.json: {e}"))?;
-    std::fs::write(plugin_root.join("SKILL.md"), skill_md(name))
-        .map_err(|e| format!("✘ Failed to write SKILL.md: {e}"))?;
-
-    // Scaffold requested components in canonical order (so `channel` runs after
-    // `mcp` and its `.mcp.json` wins when both are requested).
+    let mut files = BTreeMap::from([(PathBuf::from("SKILL.md"), skill_md(name))]);
     for component in WITH_COMPONENTS {
         if with.iter().any(|c| c == component) {
-            scaffold_component(component, &plugin_root, name)?;
+            scaffold_component(component, &mut files, name);
         }
     }
+    let manifest = manifest_dir.join("plugin.json");
+    let skills = home.join("skills");
+    check_scaffold_path(&skills, &manifest, force)?;
+    for rel in files.keys() {
+        check_scaffold_path(&skills, &plugin_root.join(rel), force)?;
+    }
+    for (rel, body) in files {
+        write_scaffold_file(&plugin_root.join(&rel), &body, force)
+            .map_err(|e| format!("✘ Failed to write {}: {e}", rel.display()))?;
+    }
+    let body = format!(
+        "{}\n",
+        plugin_json(name, &author, &email, description, with_channel)
+    );
+    write_scaffold_file(&manifest, &body, force)
+        .map_err(|e| format!("✘ Failed to write plugin.json: {e}"))?;
 
     // §22: only one of the collision warning / plain auto-load line prints —
     // the trailing Disable/Remove line always follows, regardless of which.
@@ -587,10 +659,15 @@ pub fn run_init(
         )
     });
 
+    let disable = plugin_cli_command(
+        "plugin disable",
+        &format!("{name}@{SKILLS_DIR_MARKETPLACE}"),
+    )
+    .unwrap_or_else(|| "use /plugin".to_string());
     Ok(format!(
         "✔ Created plugin \"{name}\" at {}\n\
          {status_line}\n  \
-         Disable: lingxi-cli plugin disable {name}@skills-dir. Remove: delete the directory.",
+         Disable: {disable}. Remove: delete the directory.",
         tilde(&plugin_root)
     ))
 }
@@ -719,6 +796,82 @@ mod tests {
             "got: {err}"
         );
         assert!(err.starts_with("✘ "));
+    }
+
+    #[test]
+    fn init_preserves_standalone_skills_and_component_files_without_force() {
+        for rel in ["SKILL.md", "agents/example.md"] {
+            let e = env();
+            let plugin = root(&e, "old");
+            let existing = plugin.join(rel);
+            std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+            std::fs::write(&existing, "original").unwrap();
+            let err = run_init(
+                "old",
+                Some("A"),
+                Some("a@b"),
+                None,
+                false,
+                &with(&["agents"]),
+                &e.home,
+                &e.cwd,
+            )
+            .unwrap_err();
+            assert!(err.contains("already exists"));
+            assert_eq!(std::fs::read_to_string(existing).unwrap(), "original");
+            assert!(!plugin.join(branding::PLUGIN_MANIFEST_DIR).exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn force_does_not_follow_scaffold_links() {
+        use std::os::unix::fs::symlink;
+        for rel in ["agents", "SKILL.md", branding::PLUGIN_MANIFEST_DIR] {
+            let e = env();
+            let plugin = root(&e, "old");
+            std::fs::create_dir_all(&plugin).unwrap();
+            let target = e.cwd.join("target");
+            if rel == "SKILL.md" {
+                std::fs::write(&target, "original").unwrap();
+            } else {
+                std::fs::create_dir(&target).unwrap();
+            }
+            symlink(&target, plugin.join(rel)).unwrap();
+            let err = run_init(
+                "old",
+                Some("A"),
+                Some("a@b"),
+                None,
+                true,
+                &with(&["agents"]),
+                &e.home,
+                &e.cwd,
+            )
+            .unwrap_err();
+            assert!(err.contains("unsafe scaffold path"));
+            if target.is_file() {
+                assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
+            } else {
+                assert_eq!(std::fs::read_dir(target).unwrap().count(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn template_names_remain_data() {
+        let name = "a'\"b";
+        let config: Value = serde_json::from_str(&channel_mcp_json(name)).unwrap();
+        assert!(config["mcpServers"].get(name).is_some());
+        let package: Value = serde_json::from_str(&channel_package_json(name)).unwrap();
+        assert_eq!(package["name"], format!("lingxi-channel-{name}"));
+        assert!(channel_server_ts(name).contains(r#"name: 'a\'\"b'"#));
+        for name in ["true", "123", "#text", name] {
+            assert_eq!(
+                yaml_serde::from_str::<String>(&yaml_name(name)).unwrap(),
+                name
+            );
+        }
     }
 
     #[test]

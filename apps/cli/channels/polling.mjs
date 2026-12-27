@@ -7,7 +7,7 @@ import { join } from 'node:path'
 async function readJSON(response, limit, exactIds = false) {
   if (!response.body) throw Error('Missing channel response')
   let size = 0, text = ''
-  const decoder = new TextDecoder()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
   for await (const part of response.body) {
     size += part.byteLength
     if (size > limit) throw Error('Channel response too large')
@@ -129,14 +129,17 @@ export function matrix(server, token, user, rooms, send = request) {
   const sync = api + '/sync?timeout=30000' + (filter.length <= 4096 ? '&filter=' + filter : '')
   async function plaintext(room) {
     const state = await send(api + '/rooms/' + encodeURIComponent(room) + '/state', { headers })
-    return Array.isArray(state) && !state.some((e) => e.type === 'm.room.encryption')
+    if (!Array.isArray(state)) throw new MatrixGapError()
+    return !state.some((e) => e.type === 'm.room.encryption')
   }
   // Incremental sync may omit a prefix. Walk backwards to the last committed
   // sync token before dispatching anything from this room. Never silently
   // advance past a malformed response, a pagination cycle or the batch cap.
   async function timelineEvents(room, timeline, cursor) {
-    const tail = timeline?.events ?? []
-    if (!timeline?.limited) return tail
+    if (timeline === undefined) return []
+    if (!Array.isArray(timeline?.events)) throw new MatrixGapError()
+    const tail = timeline.events
+    if (!timeline.limited) return tail
     const before = []
     let from = timeline.prev_batch
     const pages = new Set()
@@ -178,7 +181,7 @@ export function matrix(server, token, user, rooms, send = request) {
     if (cursor)
       for (const room of allowedRooms) {
         const events = await timelineEvents(room, data.rooms?.join?.[room]?.timeline, cursor)
-        let checked = false
+        let unencrypted
         for (const event of events) {
           if (
             event.sender === user ||
@@ -188,17 +191,19 @@ export function matrix(server, token, user, rooms, send = request) {
             event.content['m.relates_to']?.rel_type === 'm.replace'
           )
             continue
-          if (!checked) {
-            if (!(await plaintext(room))) break
-            checked = true
-          }
+          unencrypted ??= await plaintext(room)
+          if (!unencrypted) break
           await receive({
             sender: event.sender,
             room,
             id: event.event_id,
             text: event.content.body,
             prepareReply: async () => {
-              if (!(await plaintext(room))) throw Error('Encrypted room')
+              // The bridge catches delivery errors. Invalidate the earlier
+              // check so the next event never trusts a stale plaintext state.
+              unencrypted = undefined
+              unencrypted = await plaintext(room)
+              if (!unencrypted) throw Error('Encrypted room')
             },
             reply: (body) => {
               return send(
@@ -223,7 +228,7 @@ export async function poll(next, receive, root, account, status = () => {}) {
   let cursor = '',
     delay = 1000
   try {
-    if (path) cursor = readFileSync(path, 'utf8')
+    if (path) cursor = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(path))
   } catch (e) {
     if (e.code !== 'ENOENT') throw e
   }

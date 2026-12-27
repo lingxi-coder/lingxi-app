@@ -387,8 +387,8 @@ async fn run_with_analytics_bus(
         Sub::Get(a) => run_get(a, analytics_bus, argv).await,
         Sub::ResetProjectChoices => run_reset_project_choices(),
         Sub::Serve(a) => run_serve(a).await,
-        Sub::Login(a) => run_login(a, analytics_bus).await,
-        Sub::Logout(a) => run_logout(a, analytics_bus).await,
+        Sub::Login(a) => run_login(a, analytics_bus, argv).await,
+        Sub::Logout(a) => run_logout(a, analytics_bus, argv).await,
         Sub::AddFromClaudeDesktop(a) => run_add_from_claude_desktop(a, analytics_bus).await,
         Sub::Xaa { sub } => crate::commands::mcp_xaa::run(sub).await,
     }
@@ -1104,19 +1104,31 @@ async fn write_protocol_bytes(writer: &ProtocolWriter, mut bytes: Vec<u8>) -> st
     stdout.flush().await
 }
 
-fn open_native_browser(url: &str) -> bool {
+fn browser_url(url: &str) -> Option<reqwest::Url> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    (matches!(parsed.scheme(), "https" | "http")
+        && parsed.host_str().is_some()
+        && parsed.username().is_empty()
+        && parsed.password().is_none())
+    .then_some(parsed)
+}
+
+pub(super) fn open_native_browser(url: &str) -> bool {
+    let Some(url) = browser_url(url) else {
+        return false;
+    };
     #[cfg(target_os = "macos")]
     let command: Option<(&str, &[&str])> = Some(("open", &[]));
     #[cfg(target_os = "linux")]
     let command: Option<(&str, &[&str])> = Some(("xdg-open", &[]));
     #[cfg(target_os = "windows")]
-    let command: Option<(&str, &[&str])> = Some(("cmd", &["/c", "start", ""]));
+    let command: Option<(&str, &[&str])> = Some(("rundll32.exe", &["url.dll,FileProtocolHandler"]));
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let command: Option<(&str, &[&str])> = None;
     if let Some((program, prefix)) = command {
         return std::process::Command::new(program)
             .args(prefix)
-            .arg(url)
+            .arg(url.as_str())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1127,20 +1139,31 @@ fn open_native_browser(url: &str) -> bool {
 }
 
 /// Implement `mcp login <name>`.
-async fn run_login(a: &LoginArgs, analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
+async fn run_login(
+    a: &LoginArgs,
+    analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    argv: &crate::argv::Argv,
+) -> i32 {
     emit_mcp_cli_event(
         analytics_bus,
         telemetry::tengu::mcp::LOGIN,
         LogEventMetadata::new(),
     )
     .await;
-    let Some(cfg) = find_loaded_server(&a.name) else {
+    let Some(cfg) = find_loaded_server(&a.name, argv).await else {
         eprintln!(
             "No MCP server named \"{}\". Run `lingxi-cli mcp add` to add one.",
             a.name
         );
         return RUNTIME_ERROR;
     };
+
+    if !oauth_contact_allowed(&cfg) {
+        eprintln!(
+            "Cannot authenticate a disabled or unapproved MCP server. Check `lingxi-cli mcp get`."
+        );
+        return RUNTIME_ERROR;
+    }
 
     let (server_url, oauth_cfg) = match extract_oauth_spec(&cfg) {
         Some(v) => v,
@@ -1221,7 +1244,11 @@ async fn run_login(a: &LoginArgs, analytics_bus: Option<&Arc<telemetry::Analytic
     let tokens = match tokens {
         Ok(tokens) => tokens,
         Err(err) => {
-            eprintln!("MCP login failed for \"{}\": {err}", a.name);
+            eprintln!(
+                "MCP login failed for \"{}\": {}",
+                a.name,
+                redact_diagnostic_urls(&err.to_string())
+            );
             return RUNTIME_ERROR;
         }
     };
@@ -1247,7 +1274,11 @@ async fn run_login(a: &LoginArgs, analytics_bus: Option<&Arc<telemetry::Analytic
 }
 
 /// Implement `mcp logout <name>`.
-async fn run_logout(a: &LogoutArgs, analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
+async fn run_logout(
+    a: &LogoutArgs,
+    analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    argv: &crate::argv::Argv,
+) -> i32 {
     emit_mcp_cli_event(
         analytics_bus,
         telemetry::tengu::mcp::LOGOUT,
@@ -1262,7 +1293,9 @@ async fn run_logout(a: &LogoutArgs, analytics_bus: Option<&Arc<telemetry::Analyt
         }
     };
     let http: Arc<dyn lingxi_core::host::HttpTransport> = Arc::new(PosixHttp::new());
-    let logout_cfg = find_loaded_server(&a.name);
+    let logout_cfg = find_loaded_server(&a.name, argv)
+        .await
+        .filter(oauth_contact_allowed);
     let telemetry = logout_cfg
         .as_ref()
         .map(|cfg| oauth::McpOAuthTelemetryContext::for_server(&cfg.name, &cfg.spec));
@@ -1427,8 +1460,38 @@ async fn run_add_from_claude_desktop(
 
 /// Resolve one MCP config entry by name from the merged, precedence-ordered
 /// current view used by `mcp list` / `mcp get`.
-fn find_loaded_server(name: &str) -> Option<mcp::connection::McpServerConfig> {
-    load_all_servers().into_iter().find(|cfg| cfg.name == name)
+async fn find_loaded_server(
+    name: &str,
+    argv: &crate::argv::Argv,
+) -> Option<mcp::connection::McpServerConfig> {
+    // Resolve scope before name precedence, as in list/get. Session-only
+    // plugin directories do not supply persistent OAuth destinations.
+    let scope = InspectionScope::resolve(argv).await;
+    let (servers, _) = load_inspected_servers(&[], scope).await;
+    servers.into_iter().find(|cfg| cfg.name == name)
+}
+
+/// Discovery keeps disabled entries for inspection. OAuth must not contact
+/// them, even during remote revocation. Logout still clears local credentials.
+fn oauth_contact_allowed(cfg: &mcp::McpServerConfig) -> bool {
+    let (Some(path), Ok(cwd)) = (global_config_path(), std::env::current_dir()) else {
+        return false;
+    };
+    let policy = mcp::server_gate::McpPolicyContext::load(&path, &cwd);
+    may_contact_server(cfg, &policy, || {
+        migrations::global_config::check_has_trust_dialog_accepted(&path, &cwd)
+    })
+}
+
+fn may_contact_server(
+    cfg: &mcp::McpServerConfig,
+    policy: &mcp::server_gate::McpPolicyContext,
+    trusted: impl FnOnce() -> bool,
+) -> bool {
+    !cfg.disabled
+        && policy.decide(cfg) == mcp::server_gate::McpServerDecision::Allow
+        && (cfg.scope != ConfigScope::Settings(lingxi_core::types::SettingsScope::Project)
+            || trusted())
 }
 
 /// Extract `(url, oauth_cfg)` when `cfg` is an OAuth-capable MCP remote transport.
@@ -2515,8 +2578,8 @@ struct InspectionScope {
 
 impl InspectionScope {
     async fn resolve(argv: &crate::argv::Argv) -> Self {
-        let managed_only = crate::init::customization_gates(argv).safe_mode
-            || mcp_config_warnings_suppressed().await;
+        let managed_only =
+            argv.customization_gates().safe_mode || mcp_config_warnings_suppressed().await;
         let sources = if managed_only {
             (false, false, false)
         } else {
@@ -4080,6 +4143,19 @@ mod url_redaction_tests {
     use super::redact_url_for_display;
 
     #[test]
+    fn browser_launcher_only_accepts_web_destinations() {
+        let url = "https://idp.example/login?client=one&state=two";
+        assert_eq!(super::browser_url(url).unwrap().as_str(), url);
+        for invalid in [
+            "file:///tmp/test",
+            "custom:action",
+            "https://user:pass@idp.example",
+        ] {
+            assert!(super::browser_url(invalid).is_none());
+        }
+    }
+
+    #[test]
     fn strips_userinfo_query_fragment_and_trailing_slash() {
         // Credentials in the URL are redacted on the success line (the STORED
         // value stays raw — only the display is affected).
@@ -4097,6 +4173,28 @@ mod url_redaction_tests {
         );
         // userinfo with no path normalizes to just the host.
         assert_eq!(redact_url_for_display("https://u:p@host"), "https://host");
+    }
+
+    #[test]
+    fn endpoints_and_diagnostics_do_not_echo_credentials() {
+        let url = "https://user:secret@host/path/?token=private#fragment";
+        assert_eq!(super::visible_endpoint(url), "https://host/path/");
+        assert_eq!(
+            super::visible_endpoint("wss://host/ws?key=secret"),
+            "wss://host/ws"
+        );
+        assert_eq!(super::visible_endpoint("unknown?key=secret"), "unknown");
+        assert_eq!(
+            super::redact_diagnostic_urls(&format!("connection error: {url} unavailable")),
+            "connection error: https://host/path/ unavailable"
+        );
+        let bad_input = vec!["Authorization Bearer secret".into()];
+        assert!(!super::parse_header_pairs(&bad_input)
+            .unwrap_err()
+            .contains("secret"));
+        assert!(!super::parse_kv_pairs(&bad_input)
+            .unwrap_err()
+            .contains("secret"));
     }
 
     #[test]
@@ -4371,6 +4469,23 @@ mod pending_approval_tests {
             config_error: None,
             metadata: Default::default(),
         }
+    }
+
+    #[test]
+    fn oauth_requires_an_enabled_server_and_trusted_approved_project() {
+        use lingxi_core::types::SettingsScope;
+        let mut policy = mcp::server_gate::McpPolicyContext::default();
+        let mut cfg = stdio("repo-srv", ConfigScope::Settings(SettingsScope::Project));
+        assert!(!super::may_contact_server(&cfg, &policy, || true));
+        policy.enable_all_project_servers = true;
+        assert!(!super::may_contact_server(&cfg, &policy, || false));
+        assert!(super::may_contact_server(&cfg, &policy, || true));
+        policy.rejected_project_servers.push(cfg.name.clone());
+        assert!(!super::may_contact_server(&cfg, &policy, || true));
+        cfg.scope = ConfigScope::Settings(SettingsScope::User);
+        assert!(super::may_contact_server(&cfg, &policy, || false));
+        cfg.disabled = true;
+        assert!(!super::may_contact_server(&cfg, &policy, || true));
     }
 
     /// The status string is byte-exact with the binary `SSc` (U+23F8 pause glyph,

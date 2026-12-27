@@ -238,26 +238,36 @@ fn resolve_attach_target_from(
             .and_then(|record| (!record.session_id.is_empty()).then(|| record.session_id.clone()))
             .or_else(|| job.and_then(|job| job.session_id.clone()));
 
-        if let Some(record) = record {
+        let mut roster_worker_may_be_live = false;
+        if let Some(record) = record.filter(|record| is_alive(record.pid)) {
             // An attach endpoint grants interactive control over a process, so
             // liveness alone is insufficient: a recycled PID must never make
             // an old bearer token target an unrelated process. Legacy roster
             // records without a captured start time fail closed.
-            let identity_verified = record.proc_start.as_deref().is_some_and(|stored| {
-                is_alive(record.pid)
-                    && start_time(record.pid)
-                        .as_deref()
-                        .is_some_and(|live| live == stored)
-            });
+            let starts_match = record
+                .proc_start
+                .as_deref()
+                .zip(start_time(record.pid).as_deref())
+                .map(|(stored, actual)| stored == actual);
+            roster_worker_may_be_live = starts_match != Some(false);
             let session_matches =
                 job.and_then(|job| job.session_id.as_deref())
                     .is_none_or(|job_session| {
                         record.session_id.is_empty() || record.session_id == job_session
                     });
-            let worker_matches = job
-                .and_then(|job| job.worker_pid)
-                .is_none_or(|job_pid| job_pid == record.pid);
-            if session_matches && worker_matches && identity_verified {
+            let worker_matches = job.is_none_or(|job| {
+                job.worker_pid.is_none_or(|pid| pid == record.pid)
+                    && job
+                        .worker_proc_start
+                        .as_ref()
+                        .is_none_or(|start| record.proc_start.as_ref() == Some(start))
+                    && job.worker_generation.as_ref()
+                        == record
+                            .dispatch
+                            .env
+                            .get(crate::commands::respawn::BG_WORKER_GENERATION_ENV)
+            });
+            if session_matches && worker_matches && starts_match == Some(true) {
                 let socket = record.pty_sock.as_deref().filter(|value| !value.is_empty());
                 let auth = record.pty_auth.as_deref().filter(|value| !value.is_empty());
                 if let (Some(socket), Some(auth)) = (socket, auth) {
@@ -288,16 +298,7 @@ fn resolve_attach_target_from(
                     None => true,
                 }
             });
-        if durable_worker_may_be_live
-            || record.is_some_and(|record| {
-                record.proc_start.as_deref().is_some_and(|stored| {
-                    is_alive(record.pid)
-                        && start_time(record.pid)
-                            .as_deref()
-                            .is_some_and(|live| live == stored)
-                })
-            })
-        {
+        if durable_worker_may_be_live || roster_worker_may_be_live {
             best_unavailable
                 .get_or_insert(ResolvedAttachTarget::LiveEndpointUnavailable { short, session_id });
         } else {
@@ -509,6 +510,59 @@ mod tests {
                 session_id: Some("sid-live".to_string()),
             })
         );
+    }
+
+    #[test]
+    fn unverifiable_roster_only_worker_still_blocks_foreground_resume() {
+        let mut roster = empty_roster(999);
+        let mut record = worker("sid-live", "/tmp/live.sock", "token", 100);
+        for start in [None, Some("START-4321".to_string())] {
+            record.proc_start = start;
+            roster.workers.insert("bead0001".into(), record.clone());
+            assert!(matches!(
+                resolve_attach_target_from(&[], &roster, "sid-live", &|_| true, &|_| None),
+                Some(ResolvedAttachTarget::LiveEndpointUnavailable { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn attach_requires_the_durable_job_generation_to_match_the_endpoint() {
+        let mut roster = empty_roster(999);
+        let mut record = worker("sid-live", "/tmp/live.sock", "token", 100);
+        record.dispatch.env.insert(
+            crate::commands::respawn::BG_WORKER_GENERATION_ENV.into(),
+            "old".into(),
+        );
+        roster.workers.insert("bead0001".into(), record);
+        let mut jobs = vec![(
+            "bead0001".to_string(),
+            JobState {
+                session_id: Some("sid-live".into()),
+                worker_pid: Some(4321),
+                worker_generation: Some("current".into()),
+                ..Default::default()
+            },
+        )];
+        let resolve = |jobs: &[(String, JobState)]| {
+            resolve_attach_target_from(jobs, &roster, "sid-live", &|_| true, &|_| {
+                Some("START-4321".into())
+            })
+        };
+        assert!(matches!(
+            resolve(&jobs),
+            Some(ResolvedAttachTarget::LiveEndpointUnavailable { .. })
+        ));
+        jobs[0].1.worker_generation = Some("old".into());
+        assert!(matches!(
+            resolve(&jobs),
+            Some(ResolvedAttachTarget::Live(_))
+        ));
+        jobs[0].1.worker_proc_start = Some("OTHER-START".into());
+        assert!(matches!(
+            resolve(&jobs),
+            Some(ResolvedAttachTarget::LiveEndpointUnavailable { .. })
+        ));
     }
 
     #[test]

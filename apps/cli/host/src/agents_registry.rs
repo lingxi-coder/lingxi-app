@@ -29,6 +29,7 @@
 //! the terminal-outcome precedence in `mGf` — once a job is terminal it
 //! reports `done`/`failed`/`stopped` even if its tempo is still `blocked`.
 
+use lingxi_core::host::rooted_fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -66,7 +67,11 @@ fn persist_live_record(path: &Path, record: &LiveSessionRecord, changed_keys: &[
     let Some(_record_lock) = lock_live_record(path) else {
         return;
     };
-    let existing: Option<Map<String, Value>> = std::fs::read_to_string(path)
+    let Some(home) = path.parent().and_then(Path::parent) else {
+        return;
+    };
+    let relative = PathBuf::from("sessions").join(format!("{}.json", record.pid));
+    let existing: Option<Map<String, Value>> = rooted_fs::read_to_string(home, &relative)
         .ok()
         .and_then(|body| serde_json::from_str(&body).ok());
     let replace_all = existing.is_none();
@@ -91,12 +96,8 @@ fn persist_live_record(path: &Path, record: &LiveSessionRecord, changed_keys: &[
             map.remove(*key);
         }
     }
-    let tmp = path.with_extension("json.tmp");
-    if serde_json::to_vec(&map)
-        .ok()
-        .is_some_and(|bytes| std::fs::write(&tmp, bytes).is_ok())
-    {
-        let _ = std::fs::rename(&tmp, path);
+    if let Ok(bytes) = serde_json::to_vec(&map) {
+        let _ = rooted_fs::atomic_write(home, &relative, &bytes, Default::default());
     }
 }
 
@@ -156,10 +157,23 @@ fn job_lock_relative(short: &str) -> PathBuf {
         .join(format!("{short}{JOB_STATE_LOCK_FILE}"))
 }
 
+pub(crate) fn valid_job_component(short: &str) -> bool {
+    !short.is_empty()
+        && short
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
 pub(crate) fn lock_job_state(
     config_home: &Path,
     short: &str,
 ) -> std::io::Result<lingxi_core::host::rooted_fs::RootedFileLock> {
+    if !valid_job_component(short) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid job id",
+        ));
+    }
     lingxi_core::host::rooted_fs::lock_exclusive(
         config_home,
         &job_lock_relative(short),
@@ -628,6 +642,10 @@ pub fn build_agents_json(
 #[cfg(unix)]
 #[must_use]
 pub fn process_alive(pid: i32) -> bool {
+    // POSIX treats zero and negative values as process-group selectors.
+    if pid <= 0 {
+        return false;
+    }
     // EPERM still means a live process (one we may not signal).
     matches!(
         nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
@@ -646,6 +664,9 @@ pub fn process_alive(pid: i32) -> bool {
 /// reaper). Unreadable/unparseable files are skipped.
 #[must_use]
 pub fn read_live_sessions(dir: &Path) -> Vec<LiveSessionRecord> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -655,7 +676,7 @@ pub fn read_live_sessions(dir: &Path) -> Vec<LiveSessionRecord> {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
-        let Ok(bytes) = std::fs::read_to_string(&path) else {
+        let Ok(bytes) = rooted_fs::read_to_string(dir, Path::new(&entry.file_name())) else {
             continue;
         };
         let Ok(rec) = serde_json::from_str::<LiveSessionRecord>(&bytes) else {
@@ -677,19 +698,25 @@ pub fn read_live_sessions(dir: &Path) -> Vec<LiveSessionRecord> {
 /// short id for determinism. Missing/unparseable state files are skipped.
 #[must_use]
 pub fn read_jobs(dir: &Path) -> Vec<(String, JobState)> {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             continue;
         }
         let Some(short) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let Ok(bytes) = std::fs::read_to_string(path.join("state.json")) else {
+        if !valid_job_component(short) {
+            continue;
+        }
+        let Ok(bytes) = rooted_fs::read_to_string(dir, &Path::new(short).join("state.json")) else {
             continue;
         };
         let Ok(state) = serde_json::from_str::<JobState>(&bytes) else {
@@ -828,7 +855,7 @@ pub(crate) struct JobStatePatch<'a> {
 }
 
 /// Write `jobs/<short>/state.json` atomically (create the dir, write a
-/// `state.json.tmp.<pid>` sibling, then rename into place — [`read_jobs`]
+/// private temporary sibling, then rename into place — [`read_jobs`]
 /// silently drops a torn `state.json`, so the rename is what makes the row
 /// visible). Compact JSON: the reader ([`serde_json::from_str`]) tolerates
 /// either form and `state.json` files are conventionally unindented.
@@ -855,51 +882,24 @@ fn write_job_state_unlocked(
     short: &str,
     job: &JobStateWrite,
 ) -> std::io::Result<()> {
-    let dir = jobs_dir(config_home).join(short);
-    if let Ok(metadata) = std::fs::symlink_metadata(&dir) {
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "background job path is not a real directory",
-            ));
-        }
+    if !valid_job_component(short) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid job id",
+        ));
     }
-    std::fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-    }
-    let body = serde_json::to_string(job)
+    let dir = Path::new("jobs").join(short);
+    rooted_fs::ensure_private_directory(config_home, &dir, 0o700)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    let body = serde_json::to_vec(job)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let tmp = dir.join(format!(
-        "state.json.tmp.{}.{}",
-        std::process::id(),
-        uuid::Uuid::new_v4().simple()
-    ));
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()?;
-    }
-    #[cfg(not(unix))]
-    std::fs::write(&tmp, body.as_bytes())?;
-    let target = dir.join("state.json");
-    match std::fs::rename(&tmp, &target) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    rooted_fs::atomic_write(
+        config_home,
+        &dir.join("state.json"),
+        &body,
+        Default::default(),
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
 /// Read a SINGLE background job's `jobs/<short>/state.json` into a [`JobState`].
@@ -912,8 +912,11 @@ pub fn read_job(config_home: &Path, short: &str) -> Option<JobState> {
 }
 
 fn read_job_unlocked(config_home: &Path, short: &str) -> Option<JobState> {
-    let path = jobs_dir(config_home).join(short).join("state.json");
-    let bytes = std::fs::read_to_string(path).ok()?;
+    if !valid_job_component(short) {
+        return None;
+    }
+    let path = Path::new("jobs").join(short).join("state.json");
+    let bytes = rooted_fs::read_to_string(config_home, &path).ok()?;
     serde_json::from_str::<JobState>(&bytes).ok()
 }
 
@@ -1483,9 +1486,15 @@ impl SessionRegistration {
         let path = dir.join(format!("{pid}.json"));
         let ok = std::fs::create_dir_all(&dir).is_ok()
             && lock_live_record(&path).is_some_and(|_record_lock| {
-                serde_json::to_string(&record)
-                    .ok()
-                    .is_some_and(|s| std::fs::write(&path, s).is_ok())
+                serde_json::to_vec(&record).ok().is_some_and(|bytes| {
+                    rooted_fs::atomic_write(
+                        config_home,
+                        &Path::new("sessions").join(format!("{pid}.json")),
+                        &bytes,
+                        Default::default(),
+                    )
+                    .is_ok()
+                })
             });
         Self {
             inner: std::sync::Mutex::new(RegistrationInner {
@@ -1993,7 +2002,7 @@ mod tests {
         ));
 
         // Release both implementations against the same held lock. Without
-        // the CLI lock, its fixed `.json.tmp` write can race the platform
+        // the CLI lock, its record update can race the platform
         // writer's rename or overwrite fields from the other writer.
         let record_lock = lock_live_record(&path).expect("canonical live record lock");
         let gate = Arc::new(Barrier::new(3));
@@ -2221,6 +2230,45 @@ mod tests {
         assert_eq!(after["futureField"], "keep-me");
         assert_eq!(after["status"], "busy");
         drop(reg);
+    }
+
+    #[test]
+    fn process_group_selectors_are_not_live_session_pids() {
+        assert!(!process_alive(0));
+        assert!(!process_alive(-1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_does_not_follow_job_or_live_record_symlinks() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let jobs = jobs_dir(home);
+        let other = home.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::create_dir_all(jobs.join("cafe0001")).unwrap();
+        let state = other.join("state.json");
+        std::fs::write(&state, r#"{"state":"working"}"#).unwrap();
+        symlink(&state, jobs.join("cafe0001/state.json")).unwrap();
+        symlink(&other, jobs.join("cafe0002")).unwrap();
+        assert!(read_jobs(&jobs).is_empty());
+        for short in ["cafe0001", "cafe0002", "../other"] {
+            assert!(read_job(home, short).is_none());
+            assert!(update_job_state(home, short, "failed", None).is_err());
+        }
+        let sessions = sessions_dir(home);
+        std::fs::create_dir_all(&sessions).unwrap();
+        symlink(
+            &state,
+            sessions.join(format!("{}.json", std::process::id())),
+        )
+        .unwrap();
+        drop(SessionRegistration::register(home, Some("new"), None));
+        assert_eq!(
+            std::fs::read_to_string(state).unwrap(),
+            r#"{"state":"working"}"#
+        );
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //!
 //! See plan `docs/superpowers/plans/2026-05-25-m5-13-repl-mode.md` Task 3.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
@@ -16,9 +16,16 @@ use tokio_util::sync::CancellationToken;
 pub struct SigintSource {
     /// Fires once per Ctrl+C received.
     notify: Arc<Notify>,
-    /// Set to `true` while the REPL is at the idle prompt and the first
-    /// Ctrl+C has fired.  Cleared by the 2-second timeout task or by exit.
-    pub idle_armed: Arc<AtomicBool>,
+    idle_since: Mutex<Option<Instant>>,
+    listener: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for SigintSource {
+    fn drop(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            listener.abort();
+        }
+    }
 }
 
 impl SigintSource {
@@ -27,17 +34,31 @@ impl SigintSource {
     #[must_use]
     pub fn spawn() -> Self {
         let notify = Arc::new(Notify::new());
-        let notify_c = notify.clone();
-        tokio::spawn(async move {
-            loop {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    notify_c.notify_waiters();
-                }
+        // Register before displaying the idle prompt. There is one active
+        // consumer, either the idle reader or a turn. Keep a pending signal
+        // across the short handoff between them.
+        #[cfg(unix)]
+        let stream = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        #[cfg(windows)]
+        let stream = tokio::signal::windows::ctrl_c();
+        let listener = match stream {
+            Ok(mut stream) => {
+                let events = notify.clone();
+                Some(tokio::spawn(async move {
+                    while stream.recv().await.is_some() {
+                        events.notify_one();
+                    }
+                }))
             }
-        });
+            Err(error) => {
+                tracing::warn!(%error, "could not listen for Ctrl+C");
+                None
+            }
+        };
         Self {
             notify,
-            idle_armed: Arc::new(AtomicBool::new(false)),
+            idle_since: Mutex::new(None),
+            listener,
         }
     }
 
@@ -47,9 +68,7 @@ impl SigintSource {
     }
 
     /// Spawn a background task that calls `token.cancel()` on the next
-    /// Ctrl+C, then exits.  The returned `JoinHandle` should be held until
-    /// the turn ends naturally; dropping it aborts the watcher so the next
-    /// iteration gets a fresh one.
+    /// Ctrl+C, then exits. Abort the returned handle at the end of the turn.
     #[must_use]
     pub fn arm_for_turn(&self, token: CancellationToken) -> tokio::task::JoinHandle<()> {
         let notify = self.notify.clone();
@@ -59,21 +78,31 @@ impl SigintSource {
         })
     }
 
-    /// Returns `true` iff the idle-armed flag was set, and atomically clears
-    /// it.
+    /// Test the deadline when the signal arrives. A timer from an earlier
+    /// prompt cannot disarm a newly armed prompt.
     #[must_use]
     pub fn take_idle_armed(&self) -> bool {
-        self.idle_armed.swap(false, Ordering::SeqCst)
+        self.idle_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(2))
     }
 
-    /// Set the idle-armed flag.
+    /// Begin the idle double-interrupt window.
     pub fn arm_idle(&self) {
-        self.idle_armed.store(true, Ordering::SeqCst);
+        *self
+            .idle_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
     }
 
-    /// Clear the idle-armed flag.
+    /// Forget a prior idle interrupt when input starts.
     pub fn disarm_idle(&self) {
-        self.idle_armed.store(false, Ordering::SeqCst);
+        *self
+            .idle_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -85,12 +114,17 @@ mod tests {
     async fn idle_armed_round_trip() {
         let s = SigintSource {
             notify: Arc::new(Notify::new()),
-            idle_armed: Arc::new(AtomicBool::new(false)),
+            idle_since: Mutex::new(None),
+            listener: None,
         };
         assert!(!s.take_idle_armed());
         s.arm_idle();
         assert!(s.take_idle_armed());
-        // take should have cleared it:
+        assert!(!s.take_idle_armed());
+        *s.idle_since.lock().unwrap() = Some(Instant::now() - Duration::from_secs(3));
+        assert!(!s.take_idle_armed());
+        s.arm_idle();
+        s.disarm_idle();
         assert!(!s.take_idle_armed());
     }
 
@@ -98,23 +132,15 @@ mod tests {
     async fn arm_for_turn_cancels_token_on_notify() {
         let s = SigintSource {
             notify: Arc::new(Notify::new()),
-            idle_armed: Arc::new(AtomicBool::new(false)),
+            idle_since: Mutex::new(None),
+            listener: None,
         };
         let token = CancellationToken::new();
         let _h = s.arm_for_turn(token.clone());
-        // Yield to the executor so the spawned task can register with the
-        // Notify before we fire it; otherwise notify_waiters fires with no
-        // waiters and the token never gets cancelled.
-        tokio::task::yield_now().await;
-        // Manually fire the notification (simulating SIGINT).
-        s.notify.notify_waiters();
-        // The spawned task should see it and cancel the token.
-        for _ in 0..100 {
-            if token.is_cancelled() {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!("token did not get cancelled within 100 yields");
+        // Deliver before the spawned task gets its first poll.
+        s.notify.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), token.cancelled())
+            .await
+            .expect("an interrupt between consumers must be retained");
     }
 }

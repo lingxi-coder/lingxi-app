@@ -29,6 +29,8 @@ import * as React from 'react';
 
 import { renderToStaticMarkup } from 'react-dom/server';
 import { conversationFromMessages } from '../src/renderer/bridge/conversation';
+import { emptyRuntimeCenterState } from '../src/renderer/bridge/runtimeCenterState';
+import { newSideChat, reduceSideChat, replaySideChat, type SideChatState } from '../src/renderer/bridge/sideChatState';
 
 import type {
   AskUserQuestionRequestDto,
@@ -49,6 +51,9 @@ import { ComputerAccessPrompt } from '../src/renderer/components/ComputerAccessP
 import { DiffView } from '../src/renderer/components/DiffView';
 import { Disclosure } from '../src/renderer/components/Disclosure';
 import { PermissionPrompt } from '../src/renderer/components/PermissionPrompt';
+import { MarkdownContent } from '../src/renderer/components/MarkdownContent';
+import { RuntimeCenterInspector } from '../src/renderer/components/RuntimeCenter';
+import { SideChatPanel } from '../src/renderer/components/SideChatPanel';
 import { Stage } from '../src/renderer/components/Stage';
 import { emptyConversation, reduceEvent } from '../src/renderer/bridge/conversation';
 import { parseSlashCommandMessage } from '../src/renderer/components/slashCommandMessage';
@@ -491,6 +496,56 @@ test('a standalone JSON message is formatted and rendered as a JSON code card', 
   assert.match(html, /hljs-attr/);
   assert.match(html, /&quot;code&quot;/);
   assert.match(html, /hljs-number">200</);
+});
+
+test('main chat, streaming Side Chat and restored agent messages share the JSON card and Markdown summary', () => {
+  const finding = { file: 'src/app.ts', line: 42, summary: '检查输入', failure_scenario: '空值' };
+  const chunks = [`[\n\n${JSON.stringify(finding)}\n\n`, ']', '\n\n已修复', ' **1** 项，`app.ts` 测试通过。'];
+  const text = chunks.join('');
+  const messages = [{ role: 'assistant', blocks: [{ type: 'text' as const, text }] }];
+  const conversation = conversationFromMessages(messages);
+  const start = { type: 'turn_started', turn_id: 1 } as const;
+  const deltas = chunks.map(text => ({ type: 'text_delta' as const, text }));
+  let side = reduceSideChat(newSideChat('child', 'parent'), start);
+  const agent = { agent_id: 'review', name: 'fork-f813', agent_type: 'fork', status: 'completed' };
+  const bridge = {
+    conversation, desktop: side.desktop,
+    runtimeCenter: {
+      ...emptyRuntimeCenterState(), inspectorOpen: true, activeItem: { kind: 'agent', id: agent.agent_id },
+      agents: { [agent.agent_id]: agent }, transcripts: { [agent.agent_id]: { messages } },
+    },
+  };
+  const renderPanel = (side: SideChatState) => render(React.createElement(SideChatPanel, {
+    controller: { open: true, selected: side, sides: [side] } as never, bridge: bridge as never,
+    onOpenSettingsPage() {}, onOpenProviderSettings() {},
+  }));
+  // Before the array closes, the complete object inside it must not get its own copy button.
+  side = reduceSideChat(side, deltas[0]);
+  const partial = renderPanel(side);
+  assert.ok(partial.includes('src/app.ts'));
+  assert.ok(!partial.includes('code-card-message'));
+
+  // Compare each completed frame against an explicit fence containing the full array.
+  const fence = '```json\n' + JSON.stringify([finding], null, 2) + '\n```';
+  const expected = (summary: string) => render(React.createElement(MarkdownContent, { text: fence + summary }));
+  let summary = '';
+  for (const delta of deltas.slice(1)) {
+    side = reduceSideChat(side, delta);
+    if (delta.text !== ']') summary += delta.text;
+    const frame = renderPanel(side);
+    assert.ok(frame.includes(expected(summary)), `the complete array must survive appending ${JSON.stringify(delta.text)}`);
+    assert.equal(frame.match(/code-card-message/g)?.length, 1);
+  }
+
+  const restored = replaySideChat('child', 'parent', [start, ...deltas, { type: 'turn_ended', outcome: { type: 'end_turn' } }]);
+  const complete = expected(summary);
+  assert.match(complete, /markdown-inline-code">app\.ts<\/code>/);
+  const main = render(React.createElement(Stage, { liveItems: conversation.items, sessionKey: 'parent', modUiSessionId: 'parent' }));
+  const inspector = render(React.createElement(RuntimeCenterInspector, { bridge: bridge as never }));
+  for (const [name, html] of Object.entries({ main, replay: renderPanel(restored), inspector })) {
+    assert.ok(html.includes(complete), name);
+    assert.equal(html.match(/code-card-message/g)?.length, 1, name);
+  }
 });
 
 test('Stage omits transcript cost footer and left gutter markers', () => {

@@ -232,6 +232,20 @@ fn should_prompt_interactively(is_tty: bool, print: bool) -> bool {
     is_tty && !print
 }
 
+fn configure_repl_permissions(
+    cfg: &mut harness_runtime::desktop::DesktopConfig,
+    argv: &Argv,
+    is_tty: bool,
+) -> bool {
+    let can_prompt =
+        should_prompt_interactively(is_tty, argv.print) && !argv.permission_prompts_none();
+    // Piped commands are input, never authorization for a pending request.
+    if !can_prompt {
+        cfg.deny_unresolved_ask = true;
+    }
+    can_prompt
+}
+
 /// Outcome of the startup trust gate.
 ///
 /// `Proceed` ⇒ build the runtime + enter the loop (today's behavior).
@@ -262,7 +276,7 @@ enum TrustOutcome {
 fn format_trust_prompt(cwd: &Path) -> String {
     format!(
         "Accessing workspace:\n\n{cwd}\n\nQuick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open source project, or work from your team). If not, take a moment to review what's in this folder first.\nLingXi'll be able to read, edit, and execute files here.\n\nSecurity guide: https://code.claude.com/docs/en/security\n\n  Yes, I trust this folder\n  No, exit\n[y/N] ",
-        cwd = cwd.display()
+        cwd = tui::raw_screen::display_path(cwd)
     )
 }
 
@@ -509,8 +523,6 @@ async fn run_repl_with_resume(
         return exit_codes::RUNTIME_ERROR;
     }
 
-    // Interactive (TTY, non-print) REPL injects the y/n permission gate sharing
-    // the stdin reader; the piped/CI path stays byte-identical (no gate).
     if let Some(source) = published_branch.as_ref() {
         if !matches!(crate::init::selected_resume_workspace(source), Ok(ref cwd) if cwd == &trust_cwd)
         {
@@ -559,7 +571,7 @@ async fn run_repl_with_resume(
     } else {
         None
     };
-    if should_prompt_interactively(std::io::stdin().is_terminal(), argv.print) {
+    if configure_repl_permissions(&mut cfg, argv, std::io::stdin().is_terminal()) {
         let shared: Arc<Mutex<dyn AsyncBufRead + Send + Unpin>> = stdin_reader.clone();
         let gate =
             permission::InteractivePromptingGate::new(shared, Arc::new(Mutex::new(stderr())));
@@ -929,12 +941,35 @@ mod tests {
         );
         assert!(
             !should_prompt_interactively(false, false),
-            "non-TTY → never prompt (piped/CI auto-allow)"
+            "non-TTY → never prompt"
         );
         assert!(
             !should_prompt_interactively(true, true),
             "print mode → never prompt"
         );
+    }
+
+    #[test]
+    fn noninteractive_repl_denies_unresolved_asks() {
+        for (tty, target, prompt) in [
+            (true, None, true),
+            (true, Some("none"), false),
+            (false, None, false),
+            (false, Some("none"), false),
+        ] {
+            let argv = super::Argv {
+                permission_prompts: target.map(str::to_owned),
+                ..Default::default()
+            };
+            let mut cfg = harness_runtime::desktop::DesktopConfig::default();
+            assert_eq!(
+                super::configure_repl_permissions(&mut cfg, &argv, tty),
+                prompt
+            );
+            if !prompt {
+                assert!(cfg.deny_unresolved_ask);
+            }
+        }
     }
 
     /// Every clean REPL `StepOutcome` exit path (`eof` = Ctrl+D,
@@ -1112,6 +1147,17 @@ mod tests {
         let mut guard = reader.lock().await;
         let n = guard.read_line(&mut follow).await.unwrap();
         assert_eq!(n, "keep\n".len());
+    }
+
+    #[test]
+    fn trust_prompt_escapes_terminal_controls_in_workspace_names() {
+        let text = format_trust_prompt(Path::new("/project/\x1b[2J\n\u{202e}abc"));
+        assert!(!text.contains(['\x1b', '\u{202e}']));
+        assert!(text.contains(r"[2J\n"));
+        assert_eq!(
+            text.lines().count(),
+            format_trust_prompt(Path::new("/")).lines().count()
+        );
     }
 
     /// The flat trust prompt is byte-locked to claude-code's `TrustDialog`

@@ -54,7 +54,13 @@ fn main() {
                 })
                 .build()
                 .expect("build CLI runtime");
-            runtime.block_on(run_cli(args))
+            let code = runtime.block_on(run_cli(args));
+            if code == cli::exit_codes::SIGINT {
+                // The REPL has already drained the session. Tokio's stdin
+                // read can remain blocked until the parent closes its pipe.
+                runtime.shutdown_timeout(std::time::Duration::from_millis(250));
+            }
+            code
         })
         .expect("spawn CLI runtime thread");
     let code = worker.join().expect("CLI runtime thread panicked");

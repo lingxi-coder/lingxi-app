@@ -173,7 +173,16 @@ async fn dispatch_cli(
     interactive_tui: bool,
     managed_settings_config: harness_runtime::desktop::DesktopConfig,
 ) -> i32 {
-    tracing::debug!(?parsed, "argv parsed");
+    // The parsed values include prompts, inline settings and server credentials.
+    tracing::debug!(
+        command = parsed
+            .command
+            .as_ref()
+            .map(commands::Commands::top_level_name),
+        print = parsed.print,
+        background = parsed.background,
+        "argv parsed"
+    );
 
     // (M3 cc2.1.198) `--bg`/`--background` × `--print`/`-p` is rejected UP
     // FRONT — before any mode/subcommand dispatch — matching the binary's bg
@@ -189,8 +198,7 @@ async fn dispatch_cli(
     // Claude Code 2.1.246 validates the entire `--agents` record before any
     // runtime/auth work. Safe mode deliberately ignores the flag without
     // parsing it; bare mode still validates it.
-    let safe_mode = parsed.safe_mode
-        || lingxi_core::host::env::is_env_truthy(std::env::var("LINGXI_SAFE_MODE").ok().as_deref());
+    let safe_mode = parsed.customization_gates().safe_mode;
     if !safe_mode {
         if let Some(raw) = parsed.agents.as_deref() {
             if let Err(error) = agent::parse_agents_from_flag_json_checked(raw) {
@@ -225,9 +233,7 @@ async fn dispatch_cli(
     // CLAUDE_CODE_DISABLE_CLAUDE_MDS="1"`); the latter is the orchestrator's
     // existing LINGXI.md kill-switch (`orchestrator::prompt::memory_block`),
     // so subagents/children inherit the disable too.
-    if parsed.safe_mode
-        || lingxi_core::host::env::is_env_truthy(std::env::var("LINGXI_SAFE_MODE").ok().as_deref())
-    {
+    if safe_mode {
         std::env::set_var("LINGXI_SAFE_MODE", "1");
         std::env::set_var("LINGXI_DISABLE_LINGXI_MDS", "1");
     }
@@ -266,6 +272,13 @@ async fn dispatch_cli(
     // the TUI/session mounts).
     if let Some(path) = parsed.messaging_socket_path.as_deref() {
         crate::mode::set_messaging_socket_override(path);
+    }
+
+    // Resolve all relative prompt and settings paths from the same workspace
+    // as the session and any project-scoped subcommands (including purge).
+    if let Err(e) = cwd::apply_cwd(parsed.cwd.as_deref()) {
+        eprintln!("lingxi-cli: {e}");
+        return exit_codes::RUNTIME_ERROR;
     }
 
     // (CLI-15) `--append-subagent-system-prompt` carries the oracle's implication
@@ -307,6 +320,10 @@ async fn dispatch_cli(
         },
     };
     if let Some(text) = appended_subagent_prompt.as_deref() {
+        if text.contains('\0') {
+            eprintln!("Error: appended subagent system prompt cannot contain NUL bytes.");
+            return exit_codes::ARGV_ERROR;
+        }
         std::env::set_var("LINGXI_ENABLE_APPEND_SUBAGENT_PROMPT", "1");
         std::env::set_var("LINGXI_APPEND_SUBAGENT_SYSTEM_PROMPT", text);
     }
@@ -361,19 +378,6 @@ async fn dispatch_cli(
                 false
             });
         }
-    }
-
-    // `--cwd <dir>` must apply BEFORE the subcommand dispatch, not just for
-    // session modes: the subcommands resolve their target project from the LIVE
-    // process cwd (mcp via `current_dir()` → project key + `<cwd>/.mcp.json`,
-    // doctor, and — destructively — `project purge`, whose default target is the
-    // current dir). If we chdir only after dispatch, `--cwd /other mcp add …`
-    // writes the WRONG project's config and `--cwd /other project purge` deletes
-    // the WRONG project's transcripts. `apply_cwd` only validates + `set_current_dir`
-    // (no other side effects), so it is safe to run first for all modes.
-    if let Err(e) = cwd::apply_cwd(parsed.cwd.as_deref()) {
-        eprintln!("lingxi-cli: {e}");
-        return exit_codes::RUNTIME_ERROR;
     }
 
     // Drop the host capability before dispatch so children cannot rediscover
@@ -473,12 +477,8 @@ async fn dispatch_cli(
             return exit_codes::RUNTIME_ERROR;
         }
     };
-    if let Err(error) = process_wrapper::configure(
-        parsed.settings.as_deref(),
-        &wrapper_cwd,
-        &managed_settings_config,
-    )
-    .await
+    if let Err(error) =
+        process_wrapper::configure(&parsed, &wrapper_cwd, &managed_settings_config).await
     {
         eprintln!("lingxi-cli: {error}");
         return exit_codes::RUNTIME_ERROR;
@@ -563,22 +563,6 @@ async fn dispatch_cli(
         return command.run(&parsed).await;
     }
 
-    // Session-only network resources are resolved before any orchestrator/TUI
-    // state is constructed. Background sessions defer this into the PTY child:
-    // resolving a plugin URL here would serialize a path below this process's
-    // temporary guard and delete it as soon as daemonization returned.
-    let _startup_resources = if parsed.background {
-        None
-    } else {
-        match startup_resources::prepare(&mut parsed).await {
-            Ok(guard) => Some(guard),
-            Err(e) => {
-                eprintln!("lingxi-cli: {e}");
-                return exit_codes::RUNTIME_ERROR;
-            }
-        }
-    };
-
     // `--session-id <uuid>` validation (claude-code main.tsx:1276-1300), byte-exact
     // messages + exit 1. Runs for every session mode (print/TUI/REPL) before any
     // runtime is built; the validated id then threads into
@@ -639,10 +623,6 @@ async fn dispatch_cli(
     // daemonises; the hidden PTY child never owns unattended setup dialogs.
     if parsed.background {
         return crate::background_dispatch::dispatch_background(&parsed, permission_mode).await;
-    }
-
-    if parsed.teammate_launch_file.is_some() {
-        return crate::teammate_worker::run(&parsed, permission_mode).await;
     }
 
     // (CLI-13/16 + SC-09, cc2.1.238) The truncating-resume / rewind cross-flag
@@ -731,17 +711,31 @@ async fn dispatch_cli(
         return exit_codes::ARGV_ERROR;
     }
 
-    // All non-interactive formats and session sources enter the same runner.
-    // Rewind is a standalone operation and precedes the stream verbosity gate.
-    if headless {
-        if parsed.rewind_files.is_none()
-            && parsed.is_stream_json()
-            && parsed.print
-            && !parsed.verbose
-        {
-            eprintln!("Error: When using --print, --output-format=stream-json requires --verbose");
-            return exit_codes::ARGV_ERROR;
+    if headless
+        && parsed.rewind_files.is_none()
+        && parsed.is_stream_json()
+        && parsed.print
+        && !parsed.verbose
+    {
+        eprintln!("Error: When using --print, --output-format=stream-json requires --verbose");
+        return exit_codes::ARGV_ERROR;
+    }
+
+    // Validate flags before downloading plugins or writing provider files. The
+    // background PTY child owns its own guard, so its paths survive daemonization.
+    let _startup_resources = match startup_resources::prepare(&mut parsed).await {
+        Ok(guard) => guard,
+        Err(e) => {
+            eprintln!("lingxi-cli: {e}");
+            return exit_codes::RUNTIME_ERROR;
         }
+    };
+
+    if parsed.teammate_launch_file.is_some() {
+        return crate::teammate_worker::run(&parsed, permission_mode).await;
+    }
+
+    if headless {
         if parsed.permission_prompts_none()
             && !parsed.is_stream_json_input()
             && parsed.permission_prompt_tool.is_some()
@@ -751,12 +745,8 @@ async fn dispatch_cli(
         if let Some(notice) = startup_deprecation_notice(&parsed) {
             eprintln!("{notice}");
         }
-        if !defer_selected_resume_mode {
-            if let Some(notice) = &permission_notice {
-                eprintln!("{notice}");
-            }
-        }
-        return crate::headless_host::run(&parsed, permission_mode).await;
+        return crate::headless_host::run(&parsed, permission_mode, permission_notice.as_deref())
+            .await;
     }
 
     startup_trace::mark("mode_decide");
@@ -846,8 +836,7 @@ async fn dispatch_cli(
     // project dir (claude-code `main.tsx`: `options.continue` →
     // `loadConversationForResume(undefined)`; errors `No conversation found to
     // continue` when none). Dispatched BEFORE `--resume` so the no-id continue
-    // path is honored. `--continue --resume <id>` is rejected upstream
-    // (lib.rs:315 cross-flag rule), so the two never collide here.
+    // path takes priority when both flags are supplied.
     if parsed.continue_session {
         let sink = make_sink();
         return run::run_continue(&parsed, sink.as_ref()).await;
@@ -872,10 +861,5 @@ async fn dispatch_cli(
         return run::run_from_pr(&parsed, sink.as_ref()).await;
     }
 
-    match chosen {
-        mode::Mode::Tui | mode::Mode::StdioRepl => {
-            mode::dispatch_interactive(chosen, &parsed).await
-        }
-        mode::Mode::Print(_) => crate::headless_host::run(&parsed, permission_mode).await,
-    }
+    mode::dispatch_interactive(chosen, &parsed).await
 }

@@ -1139,7 +1139,16 @@ fn ensure_daemon<LP: LockProbe, S: DaemonSpawner>(
     spawner: &mut S,
 ) {
     if let Some(holder) = daemon_lock::read_lock(runtime_dir) {
-        if lock_probe.is_alive(holder.pid) && lock_probe.is_daemon_process(holder.pid) {
+        if lock_probe.is_alive(holder.pid)
+            && lock_probe.is_daemon_process(holder.pid)
+            && holder.proc_start.as_deref().is_none_or(|expected| {
+                // An unreadable start time is inconclusive. A confirmed
+                // mismatch means this PID now belongs to a different process.
+                lock_probe
+                    .proc_start(holder.pid, false)
+                    .is_none_or(|actual| actual == expected)
+            })
+        {
             // A live supervisor already owns the fleet — nothing to spawn.
             return;
         }
@@ -1209,7 +1218,10 @@ fn launch_env(config_home: &Path) -> std::io::Result<BTreeMap<String, String>> {
             env.insert(key.to_string(), value);
         }
     }
-    for (key, value) in std::env::vars() {
+    for (key, value) in std::env::vars_os() {
+        let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) else {
+            continue;
+        };
         if launch_env_key_allowed(&key) {
             env.insert(key, value);
         }
@@ -2269,6 +2281,29 @@ mod tests {
         std::fs::write(&outside, b"{}\n").unwrap();
         symlink(&outside, &transcript).unwrap();
         assert!(locate_session_transcript(&home, "/tmp/project", session_id).is_err());
+    }
+
+    #[test]
+    fn recycled_daemon_pid_does_not_leave_a_background_job_stranded() {
+        struct Recycled;
+        impl LockProbe for Recycled {
+            fn is_alive(&self, _: i32) -> bool {
+                true
+            }
+            fn is_daemon_process(&self, _: i32) -> bool {
+                true
+            }
+            fn proc_start(&self, _: i32, _: bool) -> Option<String> {
+                Some("new".into())
+            }
+        }
+        let home = tmpdir();
+        let mut held = daemon_lock::DaemonLock::new(5555, "0.0.0");
+        held.proc_start = Some("old".into());
+        daemon_lock::acquire(&home, &held).unwrap();
+        let mut spawner = CaptureSpawner::default();
+        ensure_daemon(&home, &Recycled, &mut spawner);
+        assert_eq!(spawner.spawns.len(), 1);
     }
 
     #[test]

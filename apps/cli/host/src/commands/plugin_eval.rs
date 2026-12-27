@@ -320,6 +320,9 @@ pub enum GraderDefinition {
         pattern: String,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
     /// Require tools to appear in a declared order.
     ToolOrder {
@@ -329,6 +332,9 @@ pub enum GraderDefinition {
         tools: Vec<String>,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
     /// Require a tool to have been used.
     ToolUsed {
@@ -338,6 +344,9 @@ pub enum GraderDefinition {
         tool: String,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
     /// Require a file to exist in the isolated run directory.
     FileExists {
@@ -347,6 +356,9 @@ pub enum GraderDefinition {
         path: PathBuf,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
     /// Ask a judge model to score a markdown rubric.
     Llm {
@@ -356,6 +368,9 @@ pub enum GraderDefinition {
         rubric: String,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
     /// Paid comparison grader using a rubric and the no-plugin baseline.
     Baseline {
@@ -365,6 +380,9 @@ pub enum GraderDefinition {
         rubric: String,
         /// Score weight.
         weight: f64,
+        /// Indicator only when comparing with and without a plugin.
+        #[serde(default, alias = "withOnly")]
+        with_only: bool,
     },
 }
 
@@ -430,6 +448,18 @@ impl GraderDefinition {
         }
     }
 
+    fn with_only(&self) -> bool {
+        match self {
+            Self::ToolUsed { tool, .. } if tool == "Skill" => true,
+            Self::Regex { with_only, .. }
+            | Self::ToolOrder { with_only, .. }
+            | Self::ToolUsed { with_only, .. }
+            | Self::FileExists { with_only, .. }
+            | Self::Llm { with_only, .. }
+            | Self::Baseline { with_only, .. } => *with_only,
+        }
+    }
+
     fn is_paid(&self) -> bool {
         matches!(self, Self::Llm { .. } | Self::Baseline { .. })
     }
@@ -476,6 +506,13 @@ impl Serialize for GraderResult {
 }
 
 impl GraderResult {
+    fn apply_ablation(&mut self, grader: &GraderDefinition) {
+        if grader.with_only() {
+            self.with_only = true;
+            self.scored = false;
+        }
+    }
+
     fn from_definition(
         definition: &GraderDefinition,
         score: Option<f64>,
@@ -1169,7 +1206,7 @@ async fn run_evaluation(
                     &temp.path,
                     total_cost,
                     baseline_output.as_deref(),
-                    index == 0,
+                    index == 0 && plan.len() > 1,
                 )
                 .await;
                 total_cost += result.cost_usd;
@@ -1221,20 +1258,22 @@ async fn run_evaluation(
             .strip_prefix(&target.root)
             .unwrap_or(case_dir)
             .to_path_buf();
-        let case_source =
-            if case.source.file_name().and_then(|name| name.to_str()) == Some("case.yaml") {
-                "yaml"
-            } else {
-                "prose"
-            }
-            .to_string();
+        let case_source = if matches!(
+            case.source.file_name().and_then(|name| name.to_str()),
+            Some("case.yaml" | "case.yml")
+        ) {
+            "yaml"
+        } else {
+            "prose"
+        }
+        .to_string();
         results.push(EvalResult {
             name: case.name,
             dir: case_dir,
             source: case_source,
             prompt_markdown: case.prompt,
             model: cli.model.clone().or(case.model),
-            runs_per_case: case.runs.unwrap_or(DEFAULT_RUNS),
+            runs_per_case: run_count,
             timeout_seconds: case.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS),
             max_turns: case.max_turns.unwrap_or(DEFAULT_MAX_TURNS),
             tags: case.tags,
@@ -1371,6 +1410,16 @@ fn arm_plan(case: &EvalCase, ablation: &str) -> Vec<PlannedArm> {
     ]
 }
 
+/// A sanitized label is display-only. Different labels may collapse to the
+/// same spelling or differ only by case. The enclosing RunTemp owns cleanup.
+fn isolated_directory(parent: &Path, prefix: &str) -> Result<PathBuf, String> {
+    tempfile::Builder::new()
+        .prefix(&format!("{prefix}-"))
+        .tempdir_in(parent)
+        .map(|dir| dir.keep())
+        .map_err(|error| format!("failed to create isolated directory: {error}"))
+}
+
 async fn run_one_arm(
     cli: &Cli,
     plugin_root: &Path,
@@ -1394,16 +1443,17 @@ async fn run_one_arm(
     } else {
         None
     };
-    let run_dir = temp_root
-        .join(safe_segment(&case.name))
-        .join(format!("{}-{run_number}", safe_segment(arm)));
-    if let Err(error) = fs::create_dir_all(&run_dir) {
-        return failed_run(
-            arm,
-            run_number,
-            format!("failed to create run directory: {error}"),
-        );
-    }
+    let run_dir = match isolated_directory(
+        temp_root,
+        &format!(
+            "{}-{}-{run_number}",
+            safe_segment(&case.name),
+            safe_segment(arm)
+        ),
+    ) {
+        Ok(path) => path,
+        Err(error) => return failed_run(arm, run_number, error),
+    };
     if cli.scaffold {
         if let Some(script) = case.scaffold_script.as_deref() {
             eprintln!(
@@ -1501,8 +1551,9 @@ async fn run_one_arm(
     let mut run_cost = output.cost_usd;
     let mut judge_cost = 0.0;
     let mut grader_results = Vec::new();
+    let ablation = case.arms.is_empty() && (is_baseline || baseline_output.is_some());
     for grader in &case.graders {
-        if aborted.is_some() {
+        if !output.success || aborted.is_some() {
             break;
         }
         if matches!(grader, GraderDefinition::Baseline { .. }) && baseline_output.is_none() {
@@ -1529,9 +1580,9 @@ async fn run_one_arm(
             ));
             continue;
         }
-        let (result, grader_cost) = grade_output(
+        let (mut result, grader_cost) = grade_output(
             grader,
-            &case.prompt,
+            &planned.prompt,
             case.expected_outcome.as_deref(),
             &output.text,
             &output.tools_used,
@@ -1540,15 +1591,14 @@ async fn run_one_arm(
             baseline_output,
         )
         .await;
+        if ablation {
+            result.apply_ablation(grader);
+        }
         run_cost += grader_cost;
         judge_cost += grader_cost;
         grader_results.push(result);
     }
-    let score = if aborted.is_some() {
-        0.0
-    } else {
-        weighted_score(&grader_results, &case.graders, output.success)
-    };
+    let score = weighted_score(&grader_results, output.success && aborted.is_none());
     let skipped_paid_graders = grader_results.iter().any(|result| result.skipped);
     EvalRunResult {
         arm: arm.to_string(),
@@ -1561,7 +1611,7 @@ async fn run_one_arm(
         turns: output.turns,
         duration_seconds: output.duration_seconds,
         started_at,
-        trace_path: output.trace_path,
+        trace_path: output.trace_path.filter(|_| cli.keep_temp),
         skipped_paid_graders,
         graders: grader_results,
         score,
@@ -2569,19 +2619,16 @@ async fn grade_output(
                     expected_outcome.unwrap_or_default()
                 )
             };
-            let judge_dir = cwd.join("judges").join(safe_segment(name));
-            if let Err(error) = fs::create_dir_all(&judge_dir) {
-                return (
-                    GraderResult::from_definition(
-                        grader,
-                        Some(0.0),
-                        false,
-                        format!("failed to create judge directory: {error}"),
-                        false,
-                    ),
-                    0.0,
-                );
-            }
+            let judge_dir = match isolated_directory(cwd, &format!("judge-{}", safe_segment(name)))
+            {
+                Ok(path) => path,
+                Err(error) => {
+                    return (
+                        GraderResult::from_definition(grader, Some(0.0), false, error, false),
+                        0.0,
+                    )
+                }
+            };
             let judged = run_agent(
                 &judge_prompt,
                 Some(judge_model),
@@ -2599,7 +2646,10 @@ async fn grade_output(
                 None,
             )
             .await;
-            let parsed = parse_judge_result(&judged.text);
+            let parsed = judged
+                .success
+                .then(|| parse_judge_result(&judged.text))
+                .flatten();
             let (score, reason) = parsed.unwrap_or_else(|| {
                 (
                     0.0,
@@ -2702,32 +2752,25 @@ fn confined_output_path(root: &Path, relative: &Path) -> Result<PathBuf, String>
     Ok(path)
 }
 
-fn weighted_score(
-    results: &[GraderResult],
-    definitions: &[GraderDefinition],
-    agent_success: bool,
-) -> f64 {
-    if results.is_empty() {
-        return if agent_success { 1.0 } else { 0.0 };
+fn weighted_score(results: &[GraderResult], agent_success: bool) -> f64 {
+    if !agent_success {
+        return 0.0;
     }
-    let weights: BTreeMap<&str, f64> = definitions
-        .iter()
-        .map(|grader| (grader.name(), grader.weight()))
-        .collect();
     let mut total = 0.0;
     let mut weight = 0.0;
-    for result in results {
-        let Some(score) = result.score else {
-            continue;
-        };
-        let item_weight = weights.get(result.name.as_str()).copied().unwrap_or(1.0);
-        total += score * item_weight;
-        weight += item_weight;
+    for result in results.iter().filter(|result| result.scored) {
+        if let Some(score) = result.score {
+            // Display names need not be unique. Each verdict carries its own weight.
+            total += score * result.weight;
+            weight += result.weight;
+        }
     }
-    if weight == 0.0 {
+    if weight > 0.0 {
+        total / weight
+    } else if results.iter().any(|result| result.skipped) {
         0.0
     } else {
-        total / weight
+        1.0
     }
 }
 
@@ -3130,11 +3173,10 @@ fn looks_like_path(target: &str) -> bool {
 }
 
 fn discover_cases(plugin_root: &Path, eval_dir: &str) -> Result<Vec<EvalCase>, String> {
-    let evals_root = plugin_root.join(eval_dir);
+    let evals_root = checked_eval_path(plugin_root, Path::new(eval_dir))?;
     if !evals_root.is_dir() {
         return Ok(Vec::new());
     }
-    reject_symlink(&evals_root)?;
     let mut files = Vec::new();
     collect_eval_files(&evals_root, &mut files)?;
     files.sort();
@@ -3241,9 +3283,7 @@ fn parse_case_yaml(path: &Path) -> Result<EvalCase, String> {
             .or_else(|| yaml_string(map, "expectedOutcome"))
             .or_else(|| yaml_string(&prompt_frontmatter, "expected_outcome")),
         tags: yaml_strings(map, "tags")?,
-        runs: yaml_u64(map, "runs")
-            .map(|value| u32::try_from(value).map_err(|_| "runs is too large".to_string()))
-            .transpose()?,
+        runs: parse_case_runs(map)?,
         model: yaml_string(map, "model"),
         timeout_seconds: yaml_u64(map, "timeout_seconds")
             .or_else(|| yaml_u64(map, "timeoutSeconds")),
@@ -3359,9 +3399,7 @@ fn parse_prompt_case(dir: &Path) -> Result<EvalCase, String> {
         prompt,
         expected_outcome: yaml_string(&frontmatter, "expected_outcome"),
         tags: yaml_strings(&frontmatter, "tags")?,
-        runs: yaml_u64(&frontmatter, "runs")
-            .map(|value| u32::try_from(value).map_err(|_| "runs is too large".to_string()))
-            .transpose()?,
+        runs: parse_case_runs(&frontmatter)?,
         model: yaml_string(&frontmatter, "model"),
         timeout_seconds: yaml_u64(&frontmatter, "timeout_seconds"),
         max_turns: yaml_u64(&frontmatter, "max_turns")
@@ -3419,6 +3457,18 @@ fn parse_yaml_graders(value: &YamlValue, case_dir: &Path) -> Result<Vec<GraderDe
         .collect()
 }
 
+fn grader_with_only(map: &Mapping) -> Result<bool, String> {
+    let Some(value) = yaml_value(map, "with_only")
+        .or_else(|| yaml_value(map, "withOnly"))
+        .or_else(|| yaml_value(map, "with-only"))
+    else {
+        return Ok(false);
+    };
+    value
+        .as_bool()
+        .ok_or_else(|| "grader with_only must be a boolean".to_string())
+}
+
 fn parse_yaml_grader(
     value: &YamlValue,
     case_dir: &Path,
@@ -3442,6 +3492,7 @@ fn parse_yaml_grader(
         .ok_or_else(|| format!("grader[{index}] must be a string or object"))?;
     let kind = yaml_string(map, "type").unwrap_or_else(|| "llm".to_string());
     let name = yaml_string(map, "name").unwrap_or_else(|| format!("grader-{}", index + 1));
+    let with_only = grader_with_only(map)?;
     let weight = yaml_f64(map, "weight").unwrap_or(1.0);
     if !weight.is_finite() || weight <= 0.0 {
         return Err(format!("grader {name:?} weight must be positive"));
@@ -3455,6 +3506,7 @@ fn parse_yaml_grader(
                 name,
                 pattern,
                 weight,
+                with_only,
             })
         }
         "tool_order" => {
@@ -3466,6 +3518,7 @@ fn parse_yaml_grader(
                 name,
                 tools,
                 weight,
+                with_only,
             })
         }
         "tool_used" => Ok(GraderDefinition::ToolUsed {
@@ -3474,6 +3527,7 @@ fn parse_yaml_grader(
                 .or_else(|| yaml_string(map, "value"))
                 .ok_or_else(|| "tool_used grader requires tool".to_string())?,
             weight,
+            with_only,
         }),
         "file_exists" => Ok(GraderDefinition::FileExists {
             name,
@@ -3483,6 +3537,7 @@ fn parse_yaml_grader(
                     .ok_or_else(|| "file_exists grader requires path".to_string())?,
             ),
             weight,
+            with_only,
         }),
         "llm" | "baseline" => {
             let rubric = if let Some(rubric) =
@@ -3504,12 +3559,14 @@ fn parse_yaml_grader(
                     name,
                     rubric,
                     weight,
+                    with_only,
                 })
             } else {
                 Ok(GraderDefinition::Llm {
                     name,
                     rubric,
                     weight,
+                    with_only,
                 })
             }
         }
@@ -3524,6 +3581,7 @@ fn grader_from_parts(
 ) -> Result<GraderDefinition, String> {
     let kind = yaml_string(frontmatter, "type").unwrap_or_else(|| "llm".to_string());
     let name = yaml_string(frontmatter, "name").unwrap_or(default_name);
+    let with_only = grader_with_only(frontmatter)?;
     let weight = yaml_f64(frontmatter, "weight").unwrap_or(1.0);
     if !weight.is_finite() || weight <= 0.0 {
         return Err(format!("grader {name:?} weight must be positive"));
@@ -3537,6 +3595,7 @@ fn grader_from_parts(
                 name,
                 pattern,
                 weight,
+                with_only,
             })
         }
         "tool_order" => {
@@ -3548,12 +3607,14 @@ fn grader_from_parts(
                 name,
                 tools,
                 weight,
+                with_only,
             })
         }
         "tool_used" => Ok(GraderDefinition::ToolUsed {
             name,
             tool: yaml_string(frontmatter, "tool").unwrap_or_else(|| body.trim().to_string()),
             weight,
+            with_only,
         }),
         "file_exists" => Ok(GraderDefinition::FileExists {
             name,
@@ -3561,23 +3622,27 @@ fn grader_from_parts(
                 yaml_string(frontmatter, "path").unwrap_or_else(|| body.trim().to_string()),
             ),
             weight,
+            with_only,
         }),
         "llm" => Ok(GraderDefinition::Llm {
             name,
             rubric: body,
             weight,
+            with_only,
         }),
         "baseline" => Ok(GraderDefinition::Baseline {
             name,
             rubric: body,
             weight,
+            with_only,
         }),
         other => Err(format!("unsupported grader type {other:?}")),
     }
 }
 
 fn parse_markdown_frontmatter(raw: &str, path: &Path) -> Result<(Mapping, String), String> {
-    let normalized = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let normalized = raw.replace("\r\n", "\n");
     if !normalized.starts_with("---\n") {
         return Ok((Mapping::new(), normalized.trim().to_string()));
     }
@@ -3612,6 +3677,18 @@ fn yaml_string(map: &Mapping, key: &str) -> Option<String> {
     yaml_value(map, key)
         .and_then(YamlValue::as_str)
         .map(str::to_string)
+}
+
+fn parse_case_runs(map: &Mapping) -> Result<Option<u32>, String> {
+    yaml_value(map, "runs")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| "runs must be a positive 32-bit integer".to_string())
+        })
+        .transpose()
 }
 
 fn yaml_u64(map: &Mapping, key: &str) -> Option<u64> {
@@ -3655,23 +3732,36 @@ fn selected_case(case: &EvalCase, cli: &Cli) -> bool {
 }
 
 fn glob_matches(pattern: &str, value: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == value;
+    }
+    // Only the most recent star can absorb additional characters. Keep its
+    // retry point instead of a matrix proportional to both input lengths.
     let pattern: Vec<char> = pattern.chars().collect();
     let value: Vec<char> = value.chars().collect();
-    let mut table = vec![vec![false; value.len() + 1]; pattern.len() + 1];
-    table[0][0] = true;
-    for i in 1..=pattern.len() {
-        if pattern[i - 1] == '*' {
-            table[i][0] = table[i - 1][0];
-        }
-        for j in 1..=value.len() {
-            table[i][j] = match pattern[i - 1] {
-                '*' => table[i - 1][j] || table[i][j - 1],
-                '?' => table[i - 1][j - 1],
-                literal => table[i - 1][j - 1] && literal == value[j - 1],
-            };
+    let (mut p, mut v) = (0, 0);
+    let mut star = None;
+    while v < value.len() {
+        match pattern.get(p) {
+            Some('*') => {
+                p += 1;
+                star = Some((p, v));
+            }
+            Some(c) if *c == '?' || *c == value[v] => {
+                p += 1;
+                v += 1;
+            }
+            _ => {
+                let Some((retry, consumed)) = star else {
+                    return false;
+                };
+                v = consumed + 1;
+                p = retry;
+                star = Some((p, v));
+            }
         }
     }
-    table[pattern.len()][value.len()]
+    pattern[p..].iter().all(|c| *c == '*')
 }
 
 async fn run_init(args: &InitArgs, parent_eval_dir: Option<&str>, cwd: &Path) -> i32 {
@@ -3928,7 +4018,21 @@ fn eval_suite_dir(cwd: &Path, eval_dir: &str, name: &str) -> Result<PathBuf, Str
     {
         return Err(format!("invalid eval suite name {name:?}"));
     }
-    Ok(cwd.join(eval_dir).join(name))
+    checked_eval_path(cwd, &Path::new(eval_dir).join(name))
+}
+
+/// Validate each component, including existing parents of a not-yet-created
+/// directory. Checking only the final component misses linked ancestors.
+fn checked_eval_path(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let mut path = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(segment) = component else {
+            return Err(format!("invalid relative eval path {}", relative.display()));
+        };
+        path.push(segment);
+        reject_symlink(&path)?;
+    }
+    Ok(path)
 }
 
 /// Resolve the eval directory that holds the cases: `--eval-dir` wins,
@@ -4078,18 +4182,28 @@ fn write_bare_template(suite_dir: &Path, _name: &str) -> Result<(), String> {
 fn emit_outputs(cli: &Cli, result: &AggregateResult, cwd: &Path) -> Result<(), String> {
     let mut json = serialize_result_pretty(result)?;
     json.push('\n');
-    let results_root = resolve_eval_dir(cli.eval_dir.as_deref(), &result.suite.root)?;
-    let results_base = if result.suite.plugin_id.is_some() {
-        cwd.to_path_buf()
-    } else {
-        result.suite.root.clone()
+    let output_dir = match &cli.output_dir {
+        Some(path) => resolve_output_path(cwd, path),
+        None => {
+            // Named targets write under cwd. Their manifest's default is only
+            // for discovering cases inside the installation.
+            let (base, dir) = if result.suite.plugin_id.is_some() {
+                (
+                    cwd,
+                    cli.eval_dir
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_EVAL_DIR.to_string()),
+                )
+            } else {
+                let root = result.suite.root.as_path();
+                (root, resolve_eval_dir(cli.eval_dir.as_deref(), root)?)
+            };
+            let relative = Path::new(&dir)
+                .join("results")
+                .join(result.started_at.replace([':', '.'], "-"));
+            checked_eval_path(base, &relative)?
+        }
     };
-    let output_dir = cli.output_dir.clone().unwrap_or_else(|| {
-        results_base
-            .join(&results_root)
-            .join("results")
-            .join(result.started_at.replace([':', '.'], "-"))
-    });
     fs::create_dir_all(&output_dir)
         .map_err(|error| format!("failed to create {}: {error}", output_dir.display()))?;
     atomic_write(&output_dir.join("aggregate-result.json"), json.as_bytes())?;
@@ -4289,19 +4403,24 @@ fn confined_relative(root: &Path, relative: &Path) -> Result<PathBuf, String> {
 }
 
 fn reject_symlink(path: &Path) -> Result<(), String> {
-    if fs::symlink_metadata(path)
-        .map(|metadata| metadata.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err(format!("symlink path is not allowed: {}", path.display()));
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Err(format!("symlink path is not allowed: {}", path.display()))
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("failed to inspect {}: {error}", path.display()))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn read_bounded(path: &Path, max: usize) -> Result<String, String> {
     reject_symlink(path)?;
     let metadata = fs::metadata(path)
         .map_err(|error| format!("failed to inspect {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
     if metadata.len() > max as u64 {
         return Err(format!("{} exceeds the {max}-byte limit", path.display()));
     }
@@ -5090,6 +5209,42 @@ mod tests {
         assert!(!escaped.exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn eval_paths_reject_intermediate_links_before_read_or_write() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("quality")).unwrap();
+        assert!(eval_suite_dir(root.path(), "quality/suites", "one").is_err());
+        assert!(discover_cases(root.path(), "quality/suites").is_err());
+        assert!(checked_eval_path(root.path(), Path::new("quality/results/run")).is_err());
+        assert!(!outside.path().join("suites").exists());
+    }
+
+    #[test]
+    fn normalized_run_labels_never_share_files() {
+        let root = tempfile::tempdir().unwrap();
+        let one = isolated_directory(root.path(), &safe_segment("a b")).unwrap();
+        fs::write(one.join("output"), "result").unwrap();
+        let two = isolated_directory(root.path(), &safe_segment("a-b")).unwrap();
+        assert!(!two.join("output").exists());
+    }
+
+    #[test]
+    fn case_run_counts_are_positive_in_yaml_and_windows_markdown() {
+        for invalid in ["0", "-1", "1.5", "bad", "4294967296"] {
+            assert!(case_with_arms(&format!("prompt: ok\nruns: {invalid}\n")).is_err());
+        }
+        let root = tempfile::tempdir().unwrap();
+        let prompt = root.path().join("prompt.md");
+        fs::write(&prompt, "---\r\nruns: 2\r\n---\r\nhello").unwrap();
+        let case = parse_prompt_case(root.path()).unwrap();
+        assert_eq!(case.runs, Some(2));
+        assert_eq!(case.prompt, "hello");
+        fs::write(&prompt, "---\r\nruns: 0\r\n---\r\nhello").unwrap();
+        assert!(parse_prompt_case(root.path()).is_err());
+    }
+
     #[test]
     fn init_template_is_atomic_and_refuses_existing_suite() {
         let temp = tempfile::tempdir().unwrap();
@@ -5204,15 +5359,46 @@ mod tests {
     }
 
     #[test]
+    fn ablation_indicators_are_recorded_without_reducing_the_score() {
+        let case = case_with_arms(
+            "prompt: test\ngraders:\n  - {type: tool_used, tool: Skill}\n  - {type: regex, pattern: triggered, with_only: true}\n  - {type: regex, pattern: answer}\n"
+        ).unwrap();
+        let mut results: Vec<_> = case
+            .graders
+            .iter()
+            .enumerate()
+            .map(|(i, grader)| {
+                GraderResult::from_definition(
+                    grader,
+                    Some(if i == 2 { 1.0 } else { 0.0 }),
+                    i == 2,
+                    String::new(),
+                    false,
+                )
+            })
+            .collect();
+        assert_eq!(weighted_score(&results, true), 1.0 / 3.0);
+        for (result, grader) in results.iter_mut().zip(&case.graders) {
+            result.apply_ablation(grader);
+        }
+        assert!(results[0].with_only && !results[0].scored);
+        assert!(results[1].with_only && !results[1].scored);
+        assert!(!results[2].with_only && results[2].scored);
+        assert_eq!(weighted_score(&results, true), 1.0);
+    }
+
+    #[test]
     fn free_graders_and_globs_are_deterministic() {
         assert!(glob_matches("smoke-*", "smoke-one"));
+        assert!(glob_matches("**a*?界", "abcab世界"));
+        assert!(glob_matches("**", ""));
+        assert!(!glob_matches("*a*b", "abccc"));
+        assert!(glob_matches(
+            &format!("{}?", "x".repeat(20_000)),
+            &"x".repeat(20_001)
+        ));
         assert!(!glob_matches("smoke-?", "smoke-long"));
-        let definitions = vec![GraderDefinition::Regex {
-            name: "regex".to_string(),
-            pattern: "ok".to_string(),
-            weight: 2.0,
-        }];
-        let results = vec![GraderResult {
+        let mut results = vec![GraderResult {
             name: "regex".to_string(),
             score: Some(1.0),
             passed: true,
@@ -5222,7 +5408,17 @@ mod tests {
             with_only: false,
             scored: true,
         }];
-        assert_eq!(weighted_score(&results, &definitions, true), 1.0);
+        assert_eq!(weighted_score(&results, true), 1.0);
+        let other = GraderResult {
+            score: Some(0.0),
+            weight: 6.0,
+            ..results[0].clone()
+        };
+        results.push(other);
+        assert_eq!(weighted_score(&results, true), 0.25);
+        results[1].scored = false;
+        assert_eq!(weighted_score(&results, true), 1.0);
+        assert_eq!(weighted_score(&results, false), 0.0);
     }
 
     #[test]

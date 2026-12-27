@@ -34,6 +34,9 @@ impl Default for State {
 }
 
 fn handle_key(state: &mut State, key: KeyEvent) -> Option<ExternalIncludesDialogOutcome> {
+    if key.kind != crossterm::event::KeyEventKind::Press {
+        return None;
+    }
     match key.code {
         KeyCode::Up | KeyCode::Left => state.selected = Choice::Accept,
         KeyCode::Down | KeyCode::Right | KeyCode::Tab => state.selected = Choice::Decline,
@@ -103,7 +106,11 @@ fn render_lines(paths: &[PathBuf]) -> Vec<String> {
 }
 
 fn display_path(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    #[cfg(windows)]
+    let normalized = PathBuf::from(path.to_string_lossy().replace('\\', "/"));
+    #[cfg(windows)]
+    let path = normalized.as_path();
+    crate::raw_screen::display_path(path)
 }
 
 fn draw_dialog(state: State, paths: &[PathBuf]) -> std::io::Result<()> {
@@ -148,6 +155,23 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn external_includes_require_a_fresh_press() {
+        use crossterm::event::KeyEventKind;
+        let mut state = State::default();
+        for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+            for code in [KeyCode::Enter, KeyCode::Char('1')] {
+                assert_eq!(handle_key(&mut state, KeyEvent { kind, ..key(code) }), None);
+            }
+        }
+    }
+
+    #[test]
+    fn external_include_path_cannot_write_terminal_controls() {
+        let lines = render_lines(&[PathBuf::from("unsafe\n\x1b[2J.md")]);
+        assert_eq!(lines[3], "  unsafe\\n\\u{1b}[2J.md");
     }
 
     #[test]

@@ -501,11 +501,6 @@ where
                 }
                 sigint.arm_idle();
                 let _ = stderr.write_all(b"\n").await;
-                let armed = sigint.idle_armed.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    armed.store(false, std::sync::atomic::Ordering::SeqCst);
-                });
                 return StepOutcome::Continue;
             }
             InputEvent::Idle => {

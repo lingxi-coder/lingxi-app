@@ -1173,7 +1173,7 @@ async fn forward_realtime_events(
 ) {
     // Keep operation-id cancellation available while terminal output drains.
     let _registration = registration;
-    let mut quota_reported = false;
+    let mut failure_reported = false;
     loop {
         let event = tokio::select! {
             biased;
@@ -1190,7 +1190,14 @@ async fn forward_realtime_events(
                 error
             }
         };
-        quota_reported |= event["reasonCode"] == "quota_exhausted";
+        // Once a failure is visible, never send a success boundary or a
+        // teardown error that could restart input or replace its reason.
+        if failure_reported && event["type"] != "usage" {
+            continue;
+        }
+        if event["type"] == "error" {
+            failure_reported = true;
+        }
         if event["type"] == "usage" {
             event["usageContext"] = usage_context.clone();
         }
@@ -1213,7 +1220,7 @@ async fn forward_realtime_events(
         _ = output.closed() => { agent_cancel.cancel(); return; },
         result = agent => result,
     };
-    if !quota_reported && !matches!(result, Ok(Ok(_))) {
+    if !failure_reported && !matches!(result, Ok(Ok(_))) {
         let (kind, message) = match &result {
             Ok(Err(error)) => *error,
             _ => (
@@ -1356,6 +1363,54 @@ mod tests {
             RegistrationPart(completion.clone()),
             RegistrationPart(completion),
         )
+    }
+
+    #[tokio::test]
+    async fn provider_failure_is_not_repeated_when_agent_cleanup_fails() {
+        let cancel = CancellationToken::new();
+        let (_, agent_part, forward_part) = test_registration(&cancel);
+        let (events_tx, events_rx) = mpsc::channel(2);
+        let (json_tx, mut json_rx) = mpsc::channel(4);
+        let agent = tokio::spawn(async move {
+            let _guard = agent_part;
+            events_tx
+                .send(RealtimeAgentOutput::Provider(
+                    RealtimeEvent::ProviderError {
+                        code: Some("rate_limit_exceeded".into()),
+                        message: "private detail".into(),
+                    },
+                ))
+                .await
+                .unwrap();
+            events_tx
+                .send(RealtimeAgentOutput::AgentTurnCompleted {
+                    turn_id: "t".into(),
+                })
+                .await
+                .unwrap();
+            Err(("provider_error", "cleanup failed"))
+        });
+        forward_realtime_events(
+            events_rx,
+            agent,
+            json_tx,
+            json!({}),
+            json!({}),
+            "session".into(),
+            "operation".into(),
+            cancel.child_token(),
+            cancel.child_token(),
+            forward_part,
+        )
+        .await;
+        let error: Value = serde_json::from_str(&json_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(error["type"], "error");
+        assert_eq!(error["kind"], "provider_error");
+        assert!(!error.to_string().contains("private detail"));
+        let closed: Value = serde_json::from_str(&json_rx.recv().await.unwrap()).unwrap();
+        assert_eq!(closed["type"], "closed");
+        assert_eq!(closed["reason"], "failed");
+        assert!(json_rx.recv().await.is_none());
     }
 
     #[tokio::test]

@@ -16,9 +16,9 @@ use serde_json::{Map, Value};
 use crate::theme::ThemeSetting;
 
 /// Resolve `<config-home>/settings.json` (the same target the config tool uses):
-/// `$LINGXI_CONFIG_DIR` when set, else `~/.claude`.
+/// Uses the active product's user configuration directory.
 #[must_use]
-fn settings_path() -> Option<PathBuf> {
+pub(crate) fn settings_path() -> Option<PathBuf> {
     dirs::home_dir().map(|h| memory::lingxi_md::user_config_dir(&h).join("settings.json"))
 }
 
@@ -102,20 +102,7 @@ pub fn save_theme_setting(setting: ThemeSetting) {
 /// preserving all other keys. Pretty JSON + trailing newline (config-tool
 /// shape).
 pub fn save_theme_setting_to(path: &Path, setting: ThemeSetting) -> std::io::Result<()> {
-    let mut obj: Map<String, Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
-    obj.insert(
-        "theme".to_string(),
-        Value::String(setting.as_wire().to_string()),
-    );
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut body = serde_json::to_string_pretty(&obj)?;
-    body.push('\n');
-    std::fs::write(path, body)
+    save_string_field_to(path, "theme", setting.as_wire())
 }
 
 /// (theme-missing-syntax-toggle) The settings key claude-code persists the
@@ -154,17 +141,7 @@ pub fn save_syntax_highlighting_disabled(disabled: bool) {
 /// explicit path, preserving all other keys (same JSON shape as
 /// [`save_theme_setting_to`]).
 pub fn save_syntax_highlighting_disabled_to(path: &Path, disabled: bool) -> std::io::Result<()> {
-    let mut obj: Map<String, Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
-    obj.insert(SYNTAX_DISABLED_KEY.to_string(), Value::Bool(disabled));
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut body = serde_json::to_string_pretty(&obj)?;
-    body.push('\n');
-    std::fs::write(path, body)
+    save_bool_field_to(path, SYNTAX_DISABLED_KEY, disabled)
 }
 
 /// The `verbose` config field (allowlisted by the config tool,
@@ -518,13 +495,7 @@ pub fn save_cross_session_inbound(value: &str) {
 }
 
 fn clear_string_field_to(path: &Path, key: &str) -> std::io::Result<()> {
-    let mut obj: Map<String, Value> = match std::fs::read_to_string(path) {
-        Ok(body) => serde_json::from_str(&body).unwrap_or_default(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
-        Err(e) => return Err(e),
-    };
-    obj.remove(key);
-    std::fs::write(path, serde_json::to_vec_pretty(&obj)?)
+    update_settings(path, |obj| obj.remove(key).is_some())
 }
 
 /// Shared read: a top-level bool field at an explicit path.
@@ -542,23 +513,83 @@ fn save_bool_field_to(path: &Path, key: &str, value: bool) -> std::io::Result<()
 }
 
 /// Shared write: read-modify-write a top-level string field.
-fn save_string_field_to(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
+pub(crate) fn save_string_field_to(path: &Path, key: &str, value: &str) -> std::io::Result<()> {
     write_field(path, key, Value::String(value.to_string()))
 }
 
 /// The read-modify-write core shared by every field writer here.
 fn write_field(path: &Path, key: &str, value: Value) -> std::io::Result<()> {
-    let mut obj: Map<String, Value> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
-    obj.insert(key.to_string(), value);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    update_settings(path, |obj| {
+        obj.insert(key.to_string(), value);
+        true
+    })
+}
+
+/// Serialize read-modify-write with the permission and migration writers.
+/// Lock a stable sibling because atomic publication replaces the settings inode.
+pub(crate) fn update_settings(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>) -> bool,
+) -> std::io::Result<()> {
+    use lingxi_core::host::{rooted_fs, FsError};
+    use std::io::{Error, ErrorKind};
+    // Resolve an intentional dotfiles symlink before pinning its destination.
+    let target = if path.is_symlink() {
+        std::fs::canonicalize(path)?
+    } else {
+        std::path::absolute(path)?
+    };
+    let invalid = || Error::new(ErrorKind::InvalidInput, "expected a settings file path");
+    let parent = target.parent().ok_or_else(invalid)?;
+    let name = target.file_name().ok_or_else(invalid)?;
+    std::fs::create_dir_all(parent)?;
+    let root = parent.canonicalize()?;
+    let mut lock = std::ffi::OsString::from(".");
+    lock.push(name);
+    lock.push(".lock");
+    // Serialize first creation as well. On macOS concurrent no-follow opens
+    // of a new lock file can race before the advisory lock has been taken.
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _writer = WRITER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let acquire = || rooted_fs::lock_exclusive(&root, Path::new(&lock), 0o700, 0o600);
+    let _guard = match acquire() {
+        Err(FsError::NotFound(_)) => acquire(),
+        result => result,
     }
-    let mut body = serde_json::to_string_pretty(&obj)?;
-    body.push('\n');
-    std::fs::write(path, body)
+    .map_err(Error::other)?;
+    let limit = lingxi_core::settings::loader::MAX_SETTINGS_FILE_BYTES;
+    let (mut obj, exists) = match rooted_fs::read_to_string_limited(&root, Path::new(name), limit) {
+        Ok(body) => (serde_json::from_str(&body)?, true),
+        Err(FsError::NotFound(_)) => (Map::new(), false),
+        Err(error) => return Err(Error::other(error)),
+    };
+    if !edit(&mut obj) {
+        return Ok(());
+    }
+    let mut body = serde_json::to_vec_pretty(&obj)?;
+    body.push(b'\n');
+    if body.len() as u64 > limit {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            lingxi_core::settings::loader::SETTINGS_FILE_SIZE_LIMIT_MESSAGE,
+        ));
+    }
+    if exists {
+        // A directory permitting rename does not imply permission to edit the file.
+        std::fs::OpenOptions::new().write(true).open(&target)?;
+    }
+    rooted_fs::atomic_write(
+        &root,
+        Path::new(name),
+        &body,
+        rooted_fs::AtomicWriteOptions {
+            overwrite: exists,
+            ..Default::default()
+        },
+    )
+    .map_err(Error::other)
 }
 
 /// (SS-06) The settings key claude-code reads the reduced-motion preference
@@ -584,6 +615,38 @@ pub fn load_prefers_reduced_motion_from(path: &Path) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_settings_writers_preserve_unreadable_or_unsupported_data() {
+        let path = std::env::temp_dir().join(format!("settings-{}.json", uuid::Uuid::new_v4()));
+        clear_string_field_to(&path, DIALOG_EXPIRY_KEY).unwrap();
+        assert!(!path.exists());
+        for bad in [b"{broken".as_slice(), b"[]", b"\xff"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(save_theme_setting_to(&path, ThemeSetting::Auto).is_err());
+            assert!(save_syntax_highlighting_disabled_to(&path, true).is_err());
+            assert!(clear_string_field_to(&path, DIALOG_EXPIRY_KEY).is_err());
+            assert!(crate::recent_models::record_default_model_to(&path, "model").is_err());
+            assert!(crate::recent_models::record_recent_model_to(&path, "p", "m").is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn parallel_model_and_theme_writes_preserve_both_fields() {
+        let path = std::env::temp_dir().join(format!("settings-{}.json", uuid::Uuid::new_v4()));
+        std::thread::scope(|scope| {
+            scope.spawn(|| save_theme_setting_to(&path, ThemeSetting::Auto).unwrap());
+            scope.spawn(|| crate::recent_models::record_recent_model_to(&path, "p", "m").unwrap());
+        });
+        assert_eq!(load_theme_setting_from(&path), Some(ThemeSetting::Auto));
+        assert_eq!(
+            crate::recent_models::load_recent_models_from(&path).len(),
+            1
+        );
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn startup_preferences_preserve_defaults_and_validate_each_field_independently() {

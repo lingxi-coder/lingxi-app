@@ -209,20 +209,8 @@ pub trait LockProbe {
 pub struct SystemLockProbe;
 
 impl LockProbe for SystemLockProbe {
-    #[cfg(unix)]
     fn is_alive(&self, pid: i32) -> bool {
-        if pid <= 1 {
-            return false;
-        }
-        matches!(
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None),
-            Ok(()) | Err(nix::errno::Errno::EPERM)
-        )
-    }
-
-    #[cfg(not(unix))]
-    fn is_alive(&self, pid: i32) -> bool {
-        pid > 1
+        crate::daemon_roster::ProcProbe::is_alive(&crate::daemon_roster::SystemProbe, pid)
     }
 
     fn is_daemon_process(&self, pid: i32) -> bool {
@@ -579,6 +567,17 @@ pub fn acquire_or_yield<P: LockProbe>(
     probe: &P,
     sleep: &mut dyn FnMut(u64),
 ) -> std::io::Result<LockOutcome> {
+    // Serialize the full stale-check and takeover across competing CLI
+    // processes. A rename followed by read-back alone can let two winners
+    // take turns observing themselves as the owner.
+    std::fs::create_dir_all(runtime_dir)?;
+    let _guard = lingxi_core::host::rooted_fs::lock_exclusive(
+        runtime_dir,
+        Path::new(".daemon.lock.guard"),
+        0o700,
+        0o600,
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
     match acquire(runtime_dir, lock)? {
         AcquireRaw::Acquired => Ok(LockOutcome::Acquired { took_over: None }),
         AcquireRaw::Contended => {
@@ -597,20 +596,29 @@ pub fn acquire_or_yield<P: LockProbe>(
                         sleep,
                     ) {
                         HolderEval::Stale(r) => Some(r),
-                        _ => None,
+                        HolderEval::Absent => None,
+                        HolderEval::LiveSelf { .. } => return Ok(LockOutcome::AlreadyOurs),
+                        HolderEval::LiveOther { pid, version } => {
+                            return Ok(LockOutcome::Yield {
+                                holder_pid: pid,
+                                version,
+                            });
+                        }
                     };
                     if write_lock_takeover(runtime_dir, lock)? {
                         Ok(LockOutcome::Acquired { took_over: reason })
                     } else {
-                        // Lost the takeover race — report the live peer that won,
-                        // or fall back to reporting the takeover if it vanished.
+                        // Never supervise unless we can confirm our own lock.
                         match evaluate_holder(runtime_dir, lock.pid, probe, RETRY_ATTEMPTS, sleep) {
                             HolderEval::LiveOther { pid, version } => Ok(LockOutcome::Yield {
                                 holder_pid: pid,
                                 version,
                             }),
                             HolderEval::LiveSelf { .. } => Ok(LockOutcome::AlreadyOurs),
-                            _ => Ok(LockOutcome::Acquired { took_over: reason }),
+                            _ => Err(std::io::Error::new(
+                                std::io::ErrorKind::WouldBlock,
+                                "could not confirm background daemon lock ownership",
+                            )),
                         }
                     }
                 }
@@ -1131,6 +1139,30 @@ mod tests {
             }
         );
         assert_eq!(read_lock(&dir).unwrap().pid, 100);
+    }
+
+    #[test]
+    fn acquire_rechecks_a_live_holder_before_taking_over() {
+        let dir = tmpdir();
+        acquire(&dir, &sample_lock(5555, Some("peer"))).unwrap();
+        let probe = FakeProbe::new()
+            .alive(5555)
+            .start(5555, vec![None, None, Some("peer")]);
+        let outcome = acquire_or_yield(
+            &dir,
+            &sample_lock(100, Some("mine")),
+            &probe,
+            &mut no_sleep(),
+        )
+        .unwrap();
+        assert!(matches!(
+            outcome,
+            LockOutcome::Yield {
+                holder_pid: 5555,
+                ..
+            }
+        ));
+        assert_eq!(read_lock(&dir).unwrap().pid, 5555);
     }
 
     #[test]

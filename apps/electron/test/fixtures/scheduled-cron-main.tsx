@@ -20,14 +20,20 @@ let rejection = '';
 let mutationGate: Promise<void> | null = null;
 let releaseMutation: (() => void) | undefined;
 const refreshCallbacks = new Map<number, () => void>();
-const nativeSetInterval = window.setInterval.bind(window);
-const nativeClearInterval = window.clearInterval.bind(window);
-window.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-  const id = nativeSetInterval(handler, timeout, ...args);
-  if (timeout === 15_000 && typeof handler === 'function') refreshCallbacks.set(id, () => handler(...args));
+const nativeSetTimeout = window.setTimeout.bind(window);
+const nativeClearTimeout = window.clearTimeout.bind(window);
+window.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+  if (timeout !== 15_000 || typeof handler !== 'function') return nativeSetTimeout(handler, timeout, ...args);
+  const tick = () => {
+    nativeClearTimeout(id);
+    refreshCallbacks.delete(id);
+    handler(...args);
+  };
+  const id = nativeSetTimeout(tick, timeout);
+  refreshCallbacks.set(id, tick);
   return id;
-}) as typeof window.setInterval;
-window.clearInterval = (id) => { if (id !== undefined) refreshCallbacks.delete(id); nativeClearInterval(id); };
+}) as typeof window.setTimeout;
+window.clearTimeout = (id) => { if (id !== undefined) refreshCallbacks.delete(id); nativeClearTimeout(id); };
 const requests: CronRequestDto[] = [];
 const manageScheduledRequest = async (request: CronRequestDto): Promise<CronJobDto[]> => {
   requests.push(structuredClone(request));
@@ -40,7 +46,11 @@ const manageScheduledRequest = async (request: CronRequestDto): Promise<CronJobD
   return structuredClone(jobs);
 };
 Object.assign(window, { scheduledCronFixture: {
-  tickRefresh: () => refreshCallbacks.forEach((callback) => callback()),
+  tickRefresh: () => {
+    const callbacks = [...refreshCallbacks.values()];
+    if (callbacks.length !== 1) throw new Error('Expected one scheduled refresh, got ' + callbacks.length);
+    callbacks[0]!();
+  },
   completeJob: (id: string) => { jobs = jobs.map((job) => job.id === id && job.automation ? { ...job, automation: { ...job.automation, status: 'completed', runs: [{ id: 'fixture-run', taskId: job.id, scheduledAt: Date.now(), finishedAt: Date.now(), status: 'succeeded', model: job.automation.model, reasoning: job.automation.reasoning, summary: 'Automatic result refreshed' }] } } : job); },
   state: () => ({ jobs: structuredClone(jobs), requests: structuredClone(requests) }),
   holdMutation: () => { mutationGate = new Promise<void>((resolve) => { releaseMutation = resolve; }); },

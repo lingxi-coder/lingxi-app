@@ -13,7 +13,7 @@ export interface BotVoiceProblem {
 export function botVoiceProblemLabel({ code, accountName }: BotVoiceProblem) {
   const label = code === 'missing_model' ? tr('desktop_audio_gate_missing_model')
     : code === 'account' ? tr('bots_voice_account')
-    : code === 'rate' ? tr('desktop_voice_cloud_rate') : tr('desktop_flow_cloud_' + code);
+    : code === 'rate' ? tr('desktop_voice_cloud_rate') : tr(`desktop_flow_cloud_${code}`);
   return accountName ? label + ' · ' + accountName : label;
 }
 

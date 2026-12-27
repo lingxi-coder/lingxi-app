@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { HostController } from '../src/main/host';
 import { DiagnosticBuffer } from '../src/main/host-utils';
 import { SettingsStore } from '../src/main/settings';
-import { CH_TERMINAL_REQUEST, type TerminalScope, type TerminalSnapshot } from '../src/shared/terminal';
+import { CH_TERMINAL_EVENT, CH_TERMINAL_REQUEST, type TerminalEvent, type TerminalScope, type TerminalSnapshot } from '../src/shared/terminal';
 
 test('terminal IPC validates sender, scope and window attachment without a connected model', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'lingxi-terminal-host-'));
@@ -22,8 +22,9 @@ test('terminal IPC validates sender, scope and window attachment without a conne
   const rows = new Map<string, TerminalSnapshot>();
   const input: string[] = [];
   const resized: string[] = [];
+  let emit!: (event: TerminalEvent) => void;
   const manager = {
-    setOutputPaused() {}, onEvent: () => () => {}, scopeOf: (id: string) => rows.get(id)?.scope,
+    setOutputPaused() {}, onEvent: (listener: typeof emit) => { emit = listener; return () => {}; }, scopeOf: (id: string) => rows.get(id)?.scope,
     hasScope: (owner: TerminalScope) => [...rows.values()].some(row => row.scope.sessionId === owner.sessionId),
     get: (id: string) => rows.get(id),
     listTabs: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId)
@@ -34,7 +35,16 @@ test('terminal IPC validates sender, scope and window attachment without a conne
   };
   const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), undefined, ipc as any);
   host.attachTerminals(manager as any);
-  const makeSender = () => { const frame = { url: 'http://127.0.0.1:4242' }; const sender = { mainFrame: frame, isDestroyed: () => false, once() {}, send() {} }; host.registerWindow(sender as any, frame.url); return { sender, senderFrame: frame }; };
+  const makeSender = () => {
+    const frame = { url: 'http://127.0.0.1:4242' };
+    const received: TerminalEvent[] = [];
+    const sender = {
+      mainFrame: frame, isDestroyed: () => false, once() {},
+      send(channel: string, value: TerminalEvent) { if (channel === CH_TERMINAL_EVENT) received.push(value); },
+    };
+    host.registerWindow(sender as any, frame.url);
+    return { sender, senderFrame: frame, received };
+  };
   const event = makeSender(); const second = makeSender();
   host.registerIpc();
   const invoke = (request: object, from = event) => handlers.get(CH_TERMINAL_REQUEST)!(from, request);
@@ -54,6 +64,16 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }, second), /not attached/);
     rows.set('other', { ...terminal, id: 'other', scope: { ...scope, sessionId: 'elsewhere' } });
     assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'other' }), undefined);
+    await assert.rejects(invoke({ kind: 'input', terminalId: 'other', data: 'pwd\r' }), /not attached/);
+    rows.set('foreign-project', { ...terminal, id: 'foreign-project', scope: { ...scope, projectPath: tmpdir() } });
+    assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'foreign-project' }), undefined);
+    rows.delete('foreign-project');
+    await assert.rejects(invoke({ kind: 'snapshot', scope, terminalId: '' }), /invalid terminal id/);
+    await assert.rejects(invoke({ kind: 'snapshot', scope, terminalId: terminal.id },
+      { ...second, senderFrame: { url: second.senderFrame.url } }), /unauthorized/);
+    assert.deepEqual(await invoke({ kind: 'listTabs', scope: draft }, second), []);
+    assert.equal(await invoke({ kind: 'snapshot', scope: draft, terminalId: terminal.id }, second), undefined);
+    await assert.rejects(invoke(resize, second), /not attached/);
     const tabs = await invoke({ kind: 'listTabs', scope });
     assert.equal(tabs.length, 1);
     assert.equal('output' in tabs[0], false);
@@ -62,7 +82,15 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     assert.deepEqual(input, ['pwd\r']);
     await assert.rejects(invoke({ kind: 'resize', terminalId: terminal.id, rows: 0, cols: 80 }), /dimensions/);
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'x'.repeat(65_537) }), /input/);
+    await invoke({ kind: 'listTabs', scope }, second);
+    const reset = { kind: 'reset' as const, terminalId: terminal.id, data: '', sequence: 1 };
+    emit(reset);
+    assert.deepEqual(event.received, [reset], 'relisting must preserve an existing stream');
+    assert.deepEqual(second.received, [], 'a tab list alone has no output consumer');
+    rows.set(terminal.id, { ...terminal, sequence: 1 });
     await invoke({ kind: 'list', scope }, second);
+    emit({ ...reset, sequence: 2 });
+    assert.deepEqual(second.received, [{ ...reset, sequence: 2 }], 'the full list subscribes to output');
     await invoke({ kind: 'input', terminalId: terminal.id, data: 'echo hello\r' }, second);
     rows.set(terminal.id, { ...terminal, status: 'exited' });
     await invoke(resize);

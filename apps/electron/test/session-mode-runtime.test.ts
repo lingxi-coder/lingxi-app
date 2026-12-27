@@ -906,16 +906,18 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   const settings = new SettingsStore(root), path = settings.conversationSpaces.globalWorkspaces.chat;
   await settings.conversationSpaces.register({ projectPath: path, projectId: null, sessionId, mode: 'chat' });
   settings.setActiveSession({ projectPath: path, sessionId });
-  const cancelled = deferred<void>(), handlers = new Map<string, (...args: any[]) => any>();
+  const settingsCancelled = deferred<void>(), handlers = new Map<string, (...args: any[]) => any>();
   let reservations = 0, background = 0;
   const runtime = { projectPath: path, sessionId, retainAudioOperation: () => { reservations++; return () => { reservations--; }; } };
   const bridge = { registerWindow() {}, registerIpc() {}, get: () => runtime, isProjectClosing: () => false,
     retainBackgroundSession: () => { background++; return () => { background--; }; } };
-  const cancelledProbes: number[] = [];
+  const cancellations: [string, boolean][] = [];
   const audio = {
     onEvent: () => () => {},
-    cancelSettingsProbe(senderId: number) { cancelledProbes.push(senderId); },
-    cancelUiAudioOperations: () => cancelled.promise,
+    cancelUiAudioOperations(instanceId: string, releasePin: boolean) {
+      cancellations.push([instanceId, releasePin]);
+      return instanceId === 'settings-7' ? settingsCancelled.promise : Promise.resolve();
+    },
   };
   const host = new HostController(settings, bridge as any, new DiagnosticBuffer(), {} as any,
     { handle: (name: string, handler: any) => handlers.set(name, handler), removeHandler() {} } as any, undefined, undefined, audio as any);
@@ -925,9 +927,10 @@ test('renderer teardown holds the audio runtime until native cancellation is con
   try {
     handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!({ sender, senderFrame: frame }, sessionId, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', true);
     sender.emit('did-start-navigation', {}, frame.url, false, true);
-    assert.deepEqual(cancelledProbes, [sender.id]);
+    assert.deepEqual(cancellations.sort(), [['7', true], ['bot-reply-7', true], ['settings-7', true]]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(reservations, 1); assert.equal(background, 1);
-    cancelled.resolve(undefined); await cancelled.promise; await new Promise(resolve => setImmediate(resolve));
+    settingsCancelled.resolve(undefined); await settingsCancelled.promise; await new Promise(resolve => setImmediate(resolve));
     assert.equal(reservations, 0); assert.equal(background, 0);
   } finally { host.dispose(); }
 });

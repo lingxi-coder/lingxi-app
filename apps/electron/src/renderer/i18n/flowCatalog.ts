@@ -265,6 +265,20 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
     "読み上げが終わると自動的に聴き取りを再開します",
     "말하기가 끝나면 플로우가 자동으로 다시 듣습니다"
   ],
+  "desktop_recording_recipient_changed": [
+    "录音接收方已更改，请核对账号后再发送。",
+    "錄音接收方已變更，請核對帳號後再傳送。",
+    "The recording recipient changed. Review the account before sending.",
+    "録音の送信先が変更されました。送信前にアカウントを確認してください。",
+    "녹음 수신자가 변경되었습니다. 보내기 전에 계정을 확인하세요."
+  ],
+  "desktop_recording_confirm_recipient": [
+    "确认接收账号",
+    "確認接收帳號",
+    "Confirm recipient",
+    "送信先を確認",
+    "수신 계정 확인"
+  ],
   "cloud_quota_exhausted": [
     "云端语音额度已用完，请更换账号",
     "雲端語音額度已用完，請更換帳號",
@@ -346,7 +360,10 @@ const rows: Record<string, readonly [string, string, string, string, string]> = 
 
 const locales = ['zh-Hans', 'zh-Hant', 'en', 'ja', 'ko'];
 const flowMessages: Record<string, Record<string, string>> = Object.fromEntries(
-  Object.entries(rows).map(([key, values]) => [`desktop_flow_${key}`, Object.fromEntries(locales.map((locale, index) => [locale, values[index]]))]),
+  Object.entries(rows).map(([key, values]) => [
+    key.startsWith('desktop_') ? key : `desktop_flow_${key}`,
+    Object.fromEntries(locales.map((locale, index) => [locale, values[index]])),
+  ]),
 );
 
 const audioGateCatalog: Record<string, Record<string, string>> = {

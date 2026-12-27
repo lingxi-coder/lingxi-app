@@ -273,14 +273,30 @@ async function main(): Promise<void> {
     const scope = '${'ab'.repeat(32)}';
     let offset = await call('open', { scope, offer });
     const bytes = (at,n) => Uint8Array.from({length:n},(_,i)=>(at+i)%251);
-    if (offset === 0) offset = await call('write', {offset:0,bytes:bytes(0,16359)});
-    await call('checkpoint');
-    await call('write', {offset,bytes:bytes(offset,17)}); // uncommitted tail must be discarded on reopen
+    if (offset !== 0) throw new Error('expected a fresh OPFS transfer');
+    offset = await call('checkpoint', { offset, bytes: bytes(0, 16359) });
     await call('close'); worker.terminate();
+
+    // Simulate a crash between flushing the data and advancing the offset file.
+    // The production worker now accepts whole windows in a single checkpoint.
+    const root = await navigator.storage.getDirectory();
+    const directory = await root.getDirectoryHandle('rc-files-' + scope);
+    const handle = await directory.getFileHandle(offer.transfer_id);
+    const tail = await handle.createWritable({ keepExistingData: true });
+    await tail.write({ type: 'write', position: offset, data: new Uint8Array(17).fill(255) });
+    await tail.close();
+    if ((await handle.getFile()).size !== offset + 17) throw new Error('uncommitted tail missing');
+
     worker = new Worker('/file-worker.js', { type:'module' });
-    const resumed = await call('open', {scope,offer}); offset = resumed;
-    while (offset < offer.size) offset = await call('write', {offset,bytes:bytes(offset,Math.min(16359,offer.size-offset))});
-    await call('checkpoint');
+    const resumed = await call('open', { scope, offer });
+    if ((await handle.getFile()).size !== resumed) throw new Error('uncommitted tail survived recovery');
+    offset = resumed;
+    while (offset < offer.size) {
+      const chunk = bytes(offset, Math.min(16359, offer.size - offset));
+      const next = await call('checkpoint', { offset, bytes: chunk });
+      if (next !== offset + chunk.length) throw new Error('invalid durable offset');
+      offset = next;
+    }
     const saved = await call('finish');
     const digest = await crypto.subtle.digest('SHA-256', await saved.arrayBuffer());
     const hash = [...new Uint8Array(digest)].map(b=>b.toString(16).padStart(2,'0')).join('') === offer.sha256;

@@ -1179,20 +1179,30 @@ export class HostController {
       if (!this.terminals) throw new Error('terminal service is unavailable');
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
-      if (request['kind'] === 'list' || request['kind'] === 'create') {
-        const kind = request['kind'];
+      const kind = request['kind'];
+      if (kind === 'list' || kind === 'listTabs' || kind === 'snapshot' || kind === 'create') {
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
-          const scope = await this.validateSessionScope(request['scope'], kind);
+          const scope = await this.validateSessionScope(request['scope'], kind === 'create' ? 'create' : 'list');
           this.assertSender(event);
-          // Navigation can commit (and migrate the draft's shells) while this
-          // list waits. Never attach a stale panel to the new session's shells.
-          if (kind === 'list' && scope.sessionId === TERMINAL_DRAFT_SESSION
-            && this.settings.getPublic().activeSession?.projectPath === scope.projectPath) return [];
+          // A queued read for the old draft must not attach to a migrated shell.
+          if (kind !== 'create' && scope.sessionId === TERMINAL_DRAFT_SESSION
+            && this.settings.getPublic().activeSession?.projectPath === scope.projectPath) {
+            return kind === 'snapshot' ? undefined : [];
+          }
+          if (kind === 'snapshot') {
+            const id = request['terminalId'];
+            if (typeof id !== 'string' || !id || id.length > 128) throw new Error('invalid terminal id');
+            const owner = this.terminals!.scopeOf(id);
+            if (!owner || owner.projectPath !== scope.projectPath || owner.sessionId !== scope.sessionId) return undefined;
+            const snapshot = this.terminals!.get(id);
+            if (snapshot) this.terminalDelivery(event.sender).restore(snapshot);
+            return snapshot;
+          }
           const delivery = this.terminalDelivery(event.sender);
-          if (kind === 'list') {
-            const snapshots = this.terminals!.list(scope);
-            for (const snapshot of snapshots) delivery.watch(snapshot);
+          if (kind === 'list' || kind === 'listTabs') {
+            const snapshots = kind === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
+            for (const snapshot of snapshots) delivery.watch(snapshot, kind === 'listTabs' ? 'metadata' : 'output');
             return snapshots;
           }
           const snapshot = await this.terminals!.create(scope);

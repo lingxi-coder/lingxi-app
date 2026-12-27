@@ -285,6 +285,160 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: note), Data("latest".utf8))
     }
 
+    private func deletedFolder(_ name: String, notes: Int = 2) async throws -> WorkspaceTrashEntry {
+        let path = try await repo.createDirectory(in: paths.guestHome, name: name)
+        for i in 0..<notes { try write(name + "/item-\(i)", "saved-\(i)") }
+        try await repo.deleteDirectory(path, protectedPaths: [])
+        let entries = try await repo.deletedItems()
+        return try XCTUnwrap(entries.first { $0.path == path })
+    }
+
+    func testEraseRejectsWritersThatRemainOpenAfterTreeVerification() async throws {
+        let path = try await repo.createDirectory(in: paths.guestHome, name: "drafts")
+        _ = try await repo.createDirectory(in: path, name: "deep")
+        try write("drafts/note", "old")
+        try write("drafts/deep/other", "unmodified")
+        let url = root.appendingPathComponent("drafts/note")
+        let writer = try FileHandle(forWritingTo: url)
+        defer { try? writer.close() }
+        try await repo.deleteDirectory(path, protectedPaths: [])
+        let entries = try await repo.deletedItems()
+        let item = try XCTUnwrap(entries.first)
+        let confirmation = try await repo.prepareErase(item)
+        do {
+            try await repo.erase(confirmation)
+            XCTFail("An editor can still save through the original descriptor")
+        } catch WorkspaceDirectoryError.trashBusy {}
+        do {
+            try await repo.erase(confirmation, hooks: .init(beforeEraseCommit: {
+                try writer.write(contentsOf: Data("saved after verification".utf8))
+                try writer.synchronize()
+            }))
+            XCTFail("Erased a late save")
+        } catch WorkspaceDirectoryError.trashBusy {}
+        try await repo.restore(item, protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: url), Data("saved after verification".utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("drafts/deep/other")), Data("unmodified".utf8))
+    }
+
+    func testEraseChecksEachConfirmedChildEvenAfterTheEditorHasClosed() async throws {
+        let item = try await deletedFolder("drafts", notes: 1)
+        let confirmation = try await repo.prepareErase(item)
+        let path = root.appendingPathComponent(paths.settings + "/workspace-trash/" + item.item + "/item-0")
+        do {
+            try await repo.erase(confirmation, hooks: .init(beforeEraseCommit: {
+                let writer = try FileHandle(forWritingTo: path)
+                try writer.write(contentsOf: Data("edited after verification".utf8))
+                try writer.close()
+            }))
+            XCTFail("The parent directory did not change but the child did")
+        } catch WorkspaceDirectoryError.changed {}
+        try await repo.restore(item, protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("drafts/item-0")),
+                       Data("edited after verification".utf8))
+    }
+
+    func testInterruptedEraseRequiresExplicitRecoveryAfterReopen() async throws {
+        let item = try await deletedFolder("drafts")
+        let confirmation = try await repo.prepareErase(item)
+        do {
+            try await repo.erase(confirmation, hooks: .init(afterChildRemoval: {
+                throw CocoaError(.fileWriteNoPermission)
+            }))
+            XCTFail("Expected interrupted cleanup")
+        } catch FileBrowserError.message(let message) {
+            XCTAssertEqual(message, FilesStrings.text("erase_incomplete"))
+        }
+        let reopened = WorkspaceDirectoryRepository(paths: paths)
+        let items = try await reopened.deletedItems()
+        let partial = try XCTUnwrap(items.first)
+        XCTAssertTrue(partial.interrupted)
+        for (selected, allow) in [(item, false), (item, true), (partial, false)] {
+            do {
+                try await reopened.restore(selected, protectedPaths: [], allowPartial: allow)
+                XCTFail("A stale or ordinary restore must not report success")
+            } catch FileBrowserError.message(let message) {
+                XCTAssertEqual(message, FilesStrings.text("erase_incomplete"))
+            }
+        }
+        try await reopened.restore(partial, protectedPaths: [], allowPartial: true)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("drafts").path).count, 1)
+        let remaining = try await reopened.deletedItems()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
+    func testSecondRepositoryCannotRestoreDuringPermanentRemoval() async throws {
+        let item = try await deletedFolder("drafts")
+        let a = repo!, b = WorkspaceDirectoryRepository(paths: paths)
+        let confirmation = try await a.prepareErase(item)
+        let paused = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let task = Task.detached {
+            try await a.erase(confirmation, hooks: .init(afterChildRemoval: {
+                paused.signal()
+                guard resume.wait(timeout: .now() + 20) == .success else { throw CancellationError() }
+            }))
+        }
+        let started = await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            DispatchQueue.global().async {
+                continuation.resume(returning: paused.wait(timeout: .now() + 20) == .success)
+            }
+        }
+        XCTAssertTrue(started)
+        let freshItems = try await b.deletedItems()
+        let fresh = try XCTUnwrap(freshItems.first)
+        XCTAssertTrue(fresh.interrupted)
+        for selection in [item, fresh] {
+            do {
+                try await b.restore(selection, protectedPaths: [], allowPartial: selection.interrupted)
+                XCTFail("Restored an active purge")
+            } catch WorkspaceDirectoryError.trashBusy {}
+        }
+        do { _ = try await b.prepareErase(item); XCTFail("Prepared a second purge") }
+        catch WorkspaceDirectoryError.trashBusy {}
+        resume.signal()
+        resume.signal()
+        try await task.value
+        let remaining = try await b.deletedItems()
+        XCTAssertTrue(remaining.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("drafts").path))
+    }
+
+    func testRestoreRejectsParentRenamedWhileWaitingForCommit() async throws {
+        let group = try await repo.createDirectory(in: paths.guestHome, name: "group")
+        try write("group/note", "must survive")
+        let failures = try await repo.deleteFiles([group + "/note"], protectedPaths: []) { _ in }
+        XCTAssertTrue(failures.isEmpty)
+        let items = try await repo.deletedItems()
+        let entry = try XCTUnwrap(items.first)
+        let parent = root.appendingPathComponent("group")
+        let archived = root.appendingPathComponent("archived")
+        for replace in [false, true] {
+            do {
+                try await repo.restore(entry, protectedPaths: [], hooks: .init(beforeRestoreCommit: {
+                    try FileManager.default.moveItem(at: parent, to: archived)
+                    if replace { try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false) }
+                }))
+                XCTFail("Restored into a changed directory")
+            } catch WorkspaceDirectoryError.destinationChanged {}
+            XCTAssertFalse(FileManager.default.fileExists(atPath: parent.appendingPathComponent("note").path))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: archived.appendingPathComponent("note").path))
+            if replace { try FileManager.default.removeItem(at: parent) }
+            try FileManager.default.moveItem(at: archived, to: parent)
+        }
+        let repository = repo!
+        let cancelled = Task.detached {
+            try await repository.restore(entry, protectedPaths: [], hooks: .init(beforeRestoreCommit: {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }))
+        }
+        do { try await cancelled.value; XCTFail("Cancelled restore must not publish") }
+        catch is CancellationError {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: parent.appendingPathComponent("note").path))
+        try await repo.restore(entry, protectedPaths: [])
+        XCTAssertEqual(try Data(contentsOf: parent.appendingPathComponent("note")), Data("must survive".utf8))
+    }
+
     func testExplicitEraseRemovesOnlyOneRecoveryEntry() async throws {
         try write("a", "a")
         try write("b", "b")

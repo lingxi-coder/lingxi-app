@@ -31,7 +31,7 @@ import type { DesktopFriendsApi } from '../../../../packages/teams/friends';
 import { CH_VOICE_OVERLAY_ACTION, CH_VOICE_OVERLAY_UPDATE, type VoiceOverlayAction, type VoiceOverlayView } from '../shared/voiceOverlay.js';
 import { CH_APPLICATION_MENU, type ApplicationMenuAction } from '../shared/applicationMenu.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, type ProjectCreationPurpose, type ProjectFolderSelection } from '../shared/projectCreation.js';
-import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, type NativeRealtimeAudioCommand, type NativeRealtimeAudioState } from '../shared/realtimeAudio.js';
+import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, type NativeRealtimeAudioRequest, type NativeRealtimeAudioCommand, type NativeRealtimeAudioState } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED, type ScheduledApi } from '../shared/scheduled.js';
 import {
   CH_BOTS_AVAILABILITY,
@@ -266,7 +266,7 @@ export type Unsubscribe = () => void;
 export interface NativeAudioApi {
   botVoice: DesktopBotAudio | null;
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
-  realtime(command: NativeRealtimeAudioCommand): Promise<void>;
+  realtime(command: NativeRealtimeAudioCommand, request?: NativeRealtimeAudioRequest): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
   request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioCommandResult>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
@@ -925,7 +925,7 @@ const api: LingxiApi = {
       listen: listener => subscribe('lingxi:audio:bot-live-event', listener),
     } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
-    realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
+    realtime: (command, request) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command, request) as Promise<void>,
     onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),
     request: async (command, onPreview) => {
       if (command.type !== 'get_snapshot' || !command.configuration || !onPreview) {

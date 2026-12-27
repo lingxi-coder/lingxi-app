@@ -43,6 +43,29 @@ class AndroidProviderAudioCapabilityTest {
         }
     }
 
+    @Test fun accountFailureWithoutCapabilitiesKeepsOnlyTheSelectedScopeAndSafeReason() {
+        val request = JSONObject().put("cloud", JSONObject().put("binding", "follow_session"))
+            .put("session", JSONObject().put("sessionId", "s").put("profileId", "provider")
+                .put("accountScope", """{"account_id":"B"}"""))
+        val mixed = JSONObject("""{"error":{"message":"never show this","accounts":[
+            {"accountId":"A","reasonCode":"rate_limited"},{"accountId":"B","reasonCode":"quota_exhausted"}]}}""")
+        val blocked = checkNotNull(mixed.previewAccountFailure(request.toString()))
+        assertEquals("s", blocked.sessionId)
+        assertEquals("provider", blocked.profileId)
+        assertEquals("""{"account_id":"B"}""", blocked.sessionAccountScope)
+        assertEquals(AudioAccountIssue.Quota, blocked.accountIssue)
+        assertEquals(AudioAccountIssue.Quota.message, blocked.reason)
+        assertEquals(false, blocked.available)
+        request.put("cloud", JSONObject().put("binding", "explicit_profile").put("profileId", "account.A"))
+        val limited = checkNotNull(mixed.previewAccountFailure(request.toString()))
+        assertEquals("account.A", limited.profileId)
+        assertEquals(AudioAccountIssue.RateLimited, limited.accountIssue)
+        val raw = JSONObject("""{"error":{"code":"insufficient_quota"}}""")
+        assertEquals(AudioAccountIssue.Quota, raw.previewAccountFailure(request.toString())?.accountIssue)
+        raw.getJSONObject("error").put("kind", "cancelled")
+        assertEquals(null, raw.previewAccountFailure(request.toString()))
+    }
+
     @Test fun canonicalVoiceObjectsRetainExactProfileAndNullableModelScope() {
         val capability = parseProviderAudioCapability(JSONObject("""{
             "supported":true,"readiness":"ready","profileId":"actual-profile","providerId":"provider",

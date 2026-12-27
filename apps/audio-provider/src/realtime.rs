@@ -39,9 +39,25 @@ fn quota_error(code: Option<&str>, detail: &str) -> bool {
         || normalized.contains("billing_hard_limit_reached")
 }
 
-fn isolated_quota(event: &RealtimeEvent) -> bool {
-    matches!(event, RealtimeEvent::ProviderError { code, message }
-        if quota_error(code.as_deref(), message))
+fn public_provider_error(code: Option<&str>, message: &str) -> Value {
+    // Explicit provider codes take precedence over text, including when
+    // throttling and quota failures share the same HTTP status.
+    let (reason, safe) = match code {
+        Some("rate_limit_exceeded" | "rate_limited" | "too_many_requests") => {
+            ("rate_limited", "Cloud audio is rate limited")
+        }
+        Some("invalid_api_key" | "authentication_error" | "needs_auth") => {
+            ("needs_auth", "Cloud audio authentication failed")
+        }
+        Some("permission_denied" | "access_denied") => {
+            ("access_denied", "Cloud audio access denied")
+        }
+        _ if quota_error(code, message) => ("quota_exhausted", QUOTA_MESSAGE),
+        _ => {
+            return json!({"type":"error","kind":"provider_error","message":"native realtime provider failed"})
+        }
+    };
+    json!({"type":"error","kind":"provider_error","reasonCode":reason,"message":safe})
 }
 
 pub(crate) const INPUT_CAPACITY: usize = 32;
@@ -112,6 +128,74 @@ struct IsolatedRun {
     inputs: mpsc::Receiver<RealtimeAgentInput>,
     output: mpsc::Sender<RealtimeAgentOutput>,
     cancel: CancellationToken,
+}
+
+// Some providers omit turn IDs. When both boundaries are identified, a late
+// completion for the previous response must not terminate the current one.
+fn accepts_response(active: &mut Option<String>, event: &RealtimeEvent) -> bool {
+    match event {
+        RealtimeEvent::TurnStarted { turn_id } => active.clone_from(turn_id),
+        RealtimeEvent::TurnCompleted { turn_id, .. } => {
+            if matches!((&*active, turn_id), (Some(current), Some(id)) if current != id) {
+                return false;
+            }
+            *active = None;
+        }
+        _ => {}
+    }
+    true
+}
+
+impl IsolatedRun {
+    /// Match the Agent's response.done handling. The SDK emits the failure
+    /// status and error detail as separate, ordered parts of the same frame.
+    /// Deliver the reason before waiting for driver or device shutdown.
+    async fn checked_event(
+        &mut self,
+        event: RealtimeEvent,
+        mut batch: impl Iterator<Item = RealtimeEvent>,
+        cancelling: bool,
+    ) -> Result<RealtimeEvent, orchestrator::OrchestratorError> {
+        let failed =
+            || orchestrator::OrchestratorError::Internal("standalone audio provider failed".into());
+        let terminal = match event {
+            RealtimeEvent::ProviderError { .. } => event,
+            RealtimeEvent::TurnCompleted {
+                turn_id,
+                status: Some(status),
+            } if !cancelling && status == "failed" => {
+                let mut frame = orchestrator::FailedRealtimeResponse::new(turn_id);
+                loop {
+                    // Some adapters expand a provider envelope into a batch;
+                    // others already queued its remaining parts on the SDK stream.
+                    let next = if let Some(next) = batch.next() {
+                        Some(next)
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => return Err(failed()),
+                            _ = self.output.closed() => return Err(failed()),
+                            next = tokio::time::timeout_at(frame.deadline, self.events.next()) => next.ok().flatten(),
+                        }
+                    };
+                    let part = frame.consume_provider(next);
+                    if !matches!(part, RealtimeEvent::Usage { .. }) {
+                        break part;
+                    }
+                    self.output
+                        .send(RealtimeAgentOutput::Provider(part))
+                        .await
+                        .map_err(|_| failed())?;
+                }
+            }
+            _ => return Ok(event),
+        };
+        let _ = self
+            .output
+            .send(RealtimeAgentOutput::Provider(terminal))
+            .await;
+        Err(failed())
+    }
 }
 
 /// Host execution boundary: platforms reserve their ordinary Agent turn owner.
@@ -562,6 +646,7 @@ async fn run_isolated(
         return continuous::run(run, model).await;
     }
     let mut ready = false;
+    let mut response_id = None;
     let mut current: Option<String> = None;
     use crate::duplex::{Action, Detector};
     let mut detector = Detector::default();
@@ -624,10 +709,14 @@ async fn run_isolated(
         let Some(event) = event else {
             return Ok(End::Closed);
         };
-        if isolated_quota(&event) {
-            return Err(OrchestratorError::Internal(QUOTA_MESSAGE.into()));
-        }
-        for event in isolated_events(model, event).map_err(|_| invalid())? {
+        let mut batch = isolated_events(model, event)
+            .map_err(|_| invalid())?
+            .into_iter();
+        while let Some(event) = batch.next() {
+            if !accepts_response(&mut response_id, &event) {
+                continue;
+            }
+            let event = run.checked_event(event, &mut batch, cancelling).await?;
             if cancelling {
                 match event {
                     RealtimeEvent::TurnCompleted { .. } => {
@@ -876,12 +965,14 @@ impl NativeRealtimeSession {
                     && quota_error(None, &detail)
             });
             if quota {
-                let _ = events_tx.try_send(RealtimeAgentOutput::Provider(
-                    RealtimeEvent::ProviderError {
-                        code: Some("quota_exhausted".into()),
-                        message: QUOTA_MESSAGE.into(),
-                    },
-                ));
+                let _ = events_tx
+                    .send(RealtimeAgentOutput::Provider(
+                        RealtimeEvent::ProviderError {
+                            code: Some("quota_exhausted".into()),
+                            message: QUOTA_MESSAGE.into(),
+                        },
+                    ))
+                    .await;
             }
             drop(events_tx);
             task_cancel.cancel();
@@ -1173,7 +1264,7 @@ async fn forward_realtime_events(
 ) {
     // Keep operation-id cancellation available while terminal output drains.
     let _registration = registration;
-    let mut quota_reported = false;
+    let mut failure_reported = false;
     loop {
         let event = tokio::select! {
             biased;
@@ -1190,7 +1281,14 @@ async fn forward_realtime_events(
                 error
             }
         };
-        quota_reported |= event["reasonCode"] == "quota_exhausted";
+        // Once a failure is visible, never send a success boundary or a
+        // teardown error that could restart input or replace its reason.
+        if failure_reported && event["type"] != "usage" {
+            continue;
+        }
+        if event["type"] == "error" {
+            failure_reported = true;
+        }
         if event["type"] == "usage" {
             event["usageContext"] = usage_context.clone();
         }
@@ -1213,7 +1311,7 @@ async fn forward_realtime_events(
         _ = output.closed() => { agent_cancel.cancel(); return; },
         result = agent => result,
     };
-    if !quota_reported && !matches!(result, Ok(Ok(_))) {
+    if !failure_reported && !matches!(result, Ok(Ok(_))) {
         let (kind, message) = match &result {
             Ok(Err(error)) => *error,
             _ => (
@@ -1293,6 +1391,10 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
         }
         RealtimeEvent::TextDelta { .. } => return Ok(None),
         RealtimeEvent::TurnStarted { turn_id } => json!({"type":"turn_started","turnId":turn_id}),
+        RealtimeEvent::TurnCompleted {
+            status: Some(status),
+            ..
+        } if status == "failed" => public_provider_error(None, ""),
         RealtimeEvent::TurnCompleted { turn_id, status } => {
             json!({"type":"turn_completed","turnId":turn_id,"status":status})
         }
@@ -1318,19 +1420,18 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
         }
         RealtimeEvent::UserSpeechStarted => json!({"type":"user_speech_started"}),
         RealtimeEvent::Interrupted => json!({"type":"interrupted"}),
-        RealtimeEvent::ProviderError { code, message }
-            if quota_error(code.as_deref(), &message) =>
-        {
-            json!({"type":"error","kind":"provider_error","reasonCode":"quota_exhausted","message":QUOTA_MESSAGE})
+        RealtimeEvent::ProviderError { code, message } => {
+            public_provider_error(code.as_deref(), &message)
         }
-        RealtimeEvent::ProviderError { .. } | RealtimeEvent::ConnectionInterrupted { .. } => {
-            json!({"type":"error","kind":"provider_error","message":"native realtime provider failed"})
-        }
+        RealtimeEvent::ConnectionInterrupted { .. } => public_provider_error(None, ""),
         RealtimeEvent::Closed { code, .. } => json!({"type":"closed","code":code}),
         RealtimeEvent::ProviderEvent { .. } => return Ok(None),
     };
     Ok(Some(event))
 }
+
+#[cfg(test)]
+mod failure_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2037,7 +2138,6 @@ mod tests {
                 code: Some(code.into()),
                 message: "private account diagnostic".into(),
             };
-            assert_eq!(isolated_quota(&event), is_quota);
             let output = canonical_event(event, &Value::Null).unwrap().unwrap();
             assert_eq!(output["reasonCode"] == "quota_exhausted", is_quota);
             assert!(!output.to_string().contains("private"));

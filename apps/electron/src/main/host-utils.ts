@@ -919,20 +919,22 @@ function restoreDiagnostics(filePath: string): Promise<DiagnosticHistory> {
 const ENGINE_LOG_SLICE = 32;
 const ENGINE_LOG_ENTRIES = 1_024;
 const ENGINE_LOG_CHARACTERS = 512 * 1024;
-interface PendingEngineLog {
+type PendingDiagnostic = {
+  timestamp: string;
   level: DiagnosticEntry['level'];
-  details: Record<string, unknown>;
-  secrets: readonly string[];
   length: number;
-}
+} & (
+  | { details: Record<string, unknown>; secrets: readonly string[] }
+  | { source: DiagnosticEntry['source']; message: string }
+);
 
 export class DiagnosticBuffer {
   private readonly entries: DiagnosticEntry[] = [];
   private oldestEntry = 0;
   private readonly liveWriter: DiagnosticFileWriter | undefined;
   private readonly errorWriter: DiagnosticFileWriter | undefined;
-  private readonly engineLogs = new Set<PendingEngineLog>();
-  private readonly engineInfo = new Set<PendingEngineLog>();
+  private readonly engineLogs = new Set<PendingDiagnostic>();
+  private readonly engineInfo = new Set<PendingDiagnostic>();
   private engineCharacters = 0;
   private engineDropped = 0;
   private engineBudget = ENGINE_LOG_SLICE;
@@ -952,8 +954,10 @@ export class DiagnosticBuffer {
     this.errorWriter = new DiagnosticFileWriter(`${filePath}.errors`, 'errors');
   }
 
+  get pendingCount(): number { return this.engineLogs.size; }
+
   add(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], input: unknown, secrets: readonly string[] = []): void {
-    this.enqueue(level, source, sanitizeDiagnostic(input, secrets));
+    this.accept(level, source, sanitizeDiagnostic(input, secrets));
   }
 
   addEvent(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], event: string,
@@ -961,29 +965,39 @@ export class DiagnosticBuffer {
     if (source === 'bridge' && event === 'engine_log') {
       this.scheduleEngineDrain();
       if (this.engineBudget <= 0) {
-        const length = String(details['message']).length;
-        if (length > ENGINE_LOG_CHARACTERS) { this.engineDropped++; return; }
-        // Retain the newest entries in original order, evicting ordinary
-        // lines before warnings/errors. Discard before redaction or encoding.
-        while (this.engineLogs.size >= ENGINE_LOG_ENTRIES || this.engineCharacters + length > ENGINE_LOG_CHARACTERS) {
-          const oldest = this.engineInfo.values().next().value ??
-            (level === 'info' ? undefined : this.engineLogs.values().next().value);
-          this.engineDropped++;
-          if (!oldest) return;
-          this.removeEngineLog(oldest);
-        }
-        const entry = { level, details, secrets, length };
-        this.engineLogs.add(entry);
-        if (level === 'info') this.engineInfo.add(entry);
-        this.engineCharacters += length;
+        this.defer({ timestamp: new Date().toISOString(), level, details, secrets, length: String(details['message']).length });
         return;
       }
       this.engineBudget--;
     }
-    this.enqueue(level, source, diagnosticEvent(event, details, secrets));
+    this.accept(level, source, diagnosticEvent(event, details, secrets));
   }
 
-  private removeEngineLog(entry: PendingEngineLog): void {
+  private accept(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], message: string): void {
+    const timestamp = new Date().toISOString();
+    // Host events must not overtake already received engine lines. Keep one
+    // insertion order for the public ring, persisted history and failure log.
+    if (this.engineLogs.size) this.defer({ timestamp, level, source, message, length: message.length });
+    else this.enqueue({ timestamp, level, source, message });
+  }
+
+  private defer(entry: PendingDiagnostic): void {
+    if (entry.length > ENGINE_LOG_CHARACTERS) { this.engineDropped++; return; }
+    // The Set orders even events received in the same millisecond. Discard
+    // before costly redaction/encoding, evicting ordinary lines first.
+    while (this.engineLogs.size >= ENGINE_LOG_ENTRIES || this.engineCharacters + entry.length > ENGINE_LOG_CHARACTERS) {
+      const oldest = this.engineInfo.values().next().value ??
+        (entry.level === 'info' ? undefined : this.engineLogs.values().next().value);
+      this.engineDropped++;
+      if (!oldest) return;
+      this.removeEngineLog(oldest);
+    }
+    this.engineLogs.add(entry);
+    if (entry.level === 'info') this.engineInfo.add(entry);
+    this.engineCharacters += entry.length;
+  }
+
+  private removeEngineLog(entry: PendingDiagnostic): void {
     this.engineLogs.delete(entry);
     this.engineInfo.delete(entry);
     this.engineCharacters -= entry.length;
@@ -997,7 +1011,10 @@ export class DiagnosticBuffer {
         const end = performance.now() + 4;
         for (const entry of this.engineLogs) {
           this.removeEngineLog(entry);
-          this.enqueue(entry.level, 'bridge', diagnosticEvent('engine_log', entry.details, entry.secrets));
+          const { timestamp, level } = entry;
+          this.enqueue('details' in entry
+            ? { timestamp, level, source: 'bridge', message: diagnosticEvent('engine_log', entry.details, entry.secrets) }
+            : { timestamp, level, source: entry.source, message: entry.message });
           if (--this.engineBudget === 0 || performance.now() >= end) { this.engineBudget = 0; break; }
         }
         if (this.engineLogs.size) { setImmediate(drain); return; }
@@ -1012,8 +1029,7 @@ export class DiagnosticBuffer {
     });
   }
 
-  private enqueue(level: DiagnosticEntry['level'], source: DiagnosticEntry['source'], message: string): void {
-    const entry = { timestamp: new Date().toISOString(), level, source, message };
+  private enqueue(entry: DiagnosticEntry): void {
     if (this.entries.length < MAX_DIAGNOSTICS) this.entries.push(entry);
     else {
       this.entries[this.oldestEntry] = entry;
@@ -1023,7 +1039,7 @@ export class DiagnosticBuffer {
     const line = `${JSON.stringify(entry)}\n`;
     this.liveWriter.add(line);
     // Keep failures independently of the busy 200-entry live diagnostics buffer.
-    if (level !== 'info') this.errorWriter?.add(line);
+    if (entry.level !== 'info') this.errorWriter?.add(line);
   }
 
   snapshot(): DiagnosticEntry[] {

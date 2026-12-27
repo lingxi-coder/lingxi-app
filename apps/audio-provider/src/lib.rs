@@ -935,8 +935,19 @@ fn service_failure(error: llm_runtime::LlmError) -> Value {
     }
 }
 
-fn provider_failure(error: audio::AudioError) -> Value {
+// Streaming Chat replies and direct speech requests use the same public codes.
+fn account_failure_reason(kind: sdk::protocol::LlmErrorKind) -> Option<&'static str> {
     use sdk::protocol::LlmErrorKind;
+    match kind {
+        LlmErrorKind::QuotaExceeded => Some("quota_exhausted"),
+        LlmErrorKind::RateLimited => Some("rate_limited"),
+        LlmErrorKind::Authentication => Some("needs_auth"),
+        LlmErrorKind::PermissionDenied => Some("access_denied"),
+        _ => None,
+    }
+}
+
+fn provider_failure(error: audio::AudioError) -> Value {
     use sdk::providers::openai::audio::AudioError as OpenAiError;
     // Preserve a useful status without returning provider bodies, identifiers,
     // or error messages that could echo credentials supplied in a request.
@@ -961,13 +972,7 @@ fn provider_failure(error: audio::AudioError) -> Value {
             }
             _ => None,
         });
-    let reason = match classification {
-        Some(LlmErrorKind::QuotaExceeded) => Some("quota_exhausted"),
-        Some(LlmErrorKind::RateLimited) => Some("rate_limited"),
-        Some(LlmErrorKind::Authentication) => Some("needs_auth"),
-        Some(LlmErrorKind::PermissionDenied) => Some("access_denied"),
-        _ => None,
-    };
+    let reason = classification.and_then(account_failure_reason);
     let (kind, message) = match error.kind {
         audio::AudioErrorKind::InvalidRequest => {
             ("invalid_request", "audio request validation failed")

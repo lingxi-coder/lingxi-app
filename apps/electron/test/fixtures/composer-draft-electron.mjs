@@ -85,6 +85,92 @@ async function main() {
       process.stdout.write(JSON.stringify({ flowNow: true }) + '\n');
       return;
     }
+    if (new URL(url).searchParams.has('voice-quota')) {
+      const run = expression => webContents.executeJavaScript(expression).catch(error => {
+        throw new Error(`Voice quota fixture failed at ${expression}`, { cause: error });
+      });
+      const fixture = 'window.__composerDraftTest';
+      const settled = () => run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      const select = async account => {
+        await run(`${fixture}.setDictationAccount(${JSON.stringify(account)})`);
+        await settled();
+      };
+      const start = `document.querySelector('[aria-label="Turn On Flow Mode"]')`;
+      const panel = `document.querySelector('[role="group"][aria-label="Flow Mode"]')`;
+      const guide = `document.querySelector('[data-testid="audio-setup-guide"]')`;
+      for (const exhausted of [undefined, 'B']) {
+        await select({ session: 'A' });
+        await run(`${start}.click()`);
+        await waitFor(webContents, `${guide}?.textContent.includes('Studio A')`);
+        await select({ session: 'B', exhausted });
+        await waitFor(webContents, `!!${start}`);
+        if (exhausted) {
+          assert.match(await run(`${guide}?.textContent`), /Studio B/);
+          await select({ session: 'B' });
+        }
+        await run(`${start}.click()`);
+        await waitFor(webContents, `${panel}?.textContent.includes('Checking voice service')`);
+        assert.equal(await run(`!!${guide}`), false, 'preflight for B must not adopt A’s error');
+        await run(`${fixture}.confirmRealtimeStart()`);
+        await waitFor(webContents, `${panel}?.textContent.includes('Listening on B')`);
+        assert.equal(await run(`!!${guide}`), false);
+        await run(`${panel}.querySelector('[aria-label="Close Flow Mode"]').click()`);
+        await waitFor(webContents, `!${panel}`);
+      }
+      // An error from a live request remains authoritative until this
+      // same account is confirmed blocked and subsequently recovers.
+      for (const mode of ['recording', 'standard', 'realtime']) {
+        const account = { session: 'A', standard: mode !== 'realtime' };
+        await select(account);
+        const button = mode === 'recording' ? `document.querySelector('[aria-label="Start ordinary recording"]')` : start;
+        await run(`${fixture}.clearAudioRequests(); ${button}.click()`);
+        if (mode !== 'realtime') {
+          await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+          await run(`${fixture}.failQuota()`);
+        }
+        await waitFor(webContents, `${guide}?.textContent.includes('Studio A')`);
+        const assertAlert = async () => {
+          assert.match(await run(`${guide}?.textContent`), /Out of audio credits.*Studio A/);
+          if (mode !== 'recording') assert.match(await run(`${panel}?.textContent`), /Out of audio credits.*Studio A/);
+        };
+        await assertAlert();
+        await select(account);
+        await assertAlert();
+        await select({ ...account, exhausted: 'B' });
+        await assertAlert();
+        if (mode === 'realtime') await run(`${fixture}.holdClose()`);
+        await select({ ...account, exhausted: 'A' });
+        assert.match(await run(`${guide}?.textContent`), /Out of audio credits.*Studio A/);
+        if (mode === 'realtime') await assertAlert();
+        await select(account);
+        assert.equal(await run(`!!${guide}`), false, mode + ' must remove the confirmed account alert');
+        assert.doesNotMatch(await run(`${panel}?.textContent ?? ''`), /Studio A|Out of audio credits|Check the provider account/,
+          mode + ' must not keep the expired overlay warning during cleanup');
+        if (mode === 'realtime') await run(`${fixture}.releaseClose()`);
+        await waitFor(webContents, `!${panel}`);
+        assert.equal(await run(`!!${guide}`), false);
+        assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), mode === 'realtime' ? [] : ['listen']);
+      }
+      await run(`${fixture}.clearAudioRequests()`);
+      const count = `document.body.textContent.split('Out of audio credits').length - 1`;
+      const now = await run('Date.now()');
+      for (const [index, trial] of ['recognition', 'speech'].entries()) {
+        const account = { session: 'B', exhausted: 'B', trial, cooldownUntilMs: now + (index + 1) * 60000 };
+        await select(account);
+        assert.equal(await run(count), 1);
+        const button = `document.querySelectorAll('.voice-trial button')[${index}]`;
+        assert.equal(await run(`${button}.disabled`), false);
+        await run(`${button}.click()`);
+        await settled();
+        assert.equal(await run(count), 1, 'blocked trial does not add a duplicate warning');
+        assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), []);
+        await run(`void (Date.now = () => ${account.cooldownUntilMs + 1})`);
+        await select(account);
+        assert.equal(await run(count), 0, 'same credential and healthy preview clear the warning');
+      }
+      process.stdout.write(JSON.stringify({ quotaRecovery: true }) + '\n');
+      return;
+    }
     if (new URL(url).searchParams.has('flow-retry')) {
       const run = expression => webContents.executeJavaScript(expression).catch(error => {
         throw new Error(`Flow fixture failed at ${expression}`, { cause: error });

@@ -1,4 +1,4 @@
-import { knownVoiceQuotaExhausted, voiceAccountName, voiceAccountOptions, voiceDirectoryKey } from '../../../audio/voiceAccounts';
+import { knownVoiceQuotaExhausted, voiceAccountName, voiceAccountOptions, voiceDirectoryKey, voiceSelection } from '../../../audio/voiceAccounts';
 import { audioAccountIssue } from '../../../../shared/audioAccountIssue';
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
@@ -605,16 +605,27 @@ export function Voice({ bridge }: PageContentProps) {
     return () => window.clearTimeout(timer);
   }, [trial, capturing, bridge.audioFinishListen]);
 
-  const quotaBlocked = (kind: 'speech' | 'recognition') => {
+  // The notice and the trial use the same current route. Never copy a
+  // transient preflight block into the independent operation-error state.
+  const cloudNotice = (kind: 'recognition' | 'speech' | 'conversation') => {
     const preference = displayDraft[kind];
-    if (preference.source !== 'provider') return false;
-    const follow = preference.cloud.binding === 'follow_session';
-    return snapshot.providerIssues?.[kind] === 'quota_exhausted' || knownVoiceQuotaExhausted(scopedDirectory,
-      follow ? snapshot.sessionContext?.profileId ?? null : preference.cloud.profileId,
-      follow ? snapshot.sessionContext?.accountScope : undefined);
+    const { profile, scope } = voiceSelection(preference, snapshot, scopedDirectory);
+    const operation = kind === 'conversation' ? 'realtime' : kind;
+    const reported = kind === 'conversation' ? audioAccountIssue(snapshot.realtimeReadiness?.reason) : snapshot.providerIssues?.[kind];
+    const issue = knownVoiceQuotaExhausted(scopedDirectory, profile, scope) ? 'quota_exhausted' : reported;
+    const account = issue === 'quota_exhausted' && voiceAccountName(scopedDirectory, profile,
+      profile?.startsWith('account.') && !scope ? undefined : snapshot.quotaScopes?.[operation] ?? scope);
+    return { issue, description: issue ? [tr(`desktop_flow_cloud_${issue}`), account].filter(Boolean).join(' · ') : undefined };
+  };
+  const quotaBlocked = (kind: 'speech' | 'recognition') => {
+    const route = kind === 'speech' ? model.speechRoute : model.recognitionRoute;
+    if ((displayDraft[kind].source !== 'provider' && route.effective?.source !== 'provider') ||
+        cloudNotice(kind).issue !== 'quota_exhausted') return false;
+    if (!dirty) void bridge.audioRequest({ type: 'get_snapshot' }).catch(() => {});
+    return true;
   };
   const previewVoice = () => {
-    if (quotaBlocked('speech')) { setOperationError('quota_exhausted'); return; }
+    if (quotaBlocked('speech')) return;
     const request = voicePreviewRequest(displayDraft, snapshot.localeTag);
     void perform(request.operation, request.configuration);
   };
@@ -633,7 +644,7 @@ export function Voice({ bridge }: PageContentProps) {
   };
   const tryInput = () => {
     if (trial === 'listen') { stopTrial(); return; }
-    if (quotaBlocked('recognition')) { setOperationError('quota_exhausted'); return; }
+    if (quotaBlocked('recognition')) return;
     if (model.microphonePermission === 'prompt') { requestPermissions('microphone'); return; }
     if (model.microphonePermission === 'denied') { void bridge.openSystemSettings('microphone'); return; }
     if (model.recognitionRoute.status === 'permissionRequired' && model.speechPermission === 'not_determined') {
@@ -680,13 +691,7 @@ export function Voice({ bridge }: PageContentProps) {
       : cloud.binding === 'follow_session'
         ? (resolvedProfile ? accountLabel(resolvedProfile) : tr('desktop_voice_no_account'))
         : tr('desktop_voice_explicit_account_hint');
-    const reported = kind === 'conversation' ? audioAccountIssue(snapshot.realtimeReadiness?.reason) : snapshot.providerIssues?.[kind];
-    const scope = cloud.binding === 'follow_session' ? snapshot.sessionContext?.accountScope : undefined;
-    const issue = knownVoiceQuotaExhausted(scopedDirectory, resolvedProfile ?? null, scope)
-      ? 'quota_exhausted' : reported;
-    const blockedName = issue === 'quota_exhausted' && voiceAccountName(scopedDirectory, resolvedProfile ?? null,
-      cloud.binding === 'explicit_profile' && resolvedProfile?.startsWith('account.') ? undefined
-        : snapshot.quotaScopes?.[kind === 'conversation' ? 'realtime' : kind] ?? scope);
+    const notice = cloudNotice(kind);
     // Keep UUIDs in the route, outside of rendered labels and option values.
     const options = cloud.binding !== 'explicit_profile' ? [] : scopedDirectory
       ? accountOptions(cloud.profileId)
@@ -727,7 +732,7 @@ export function Voice({ bridge }: PageContentProps) {
           {choices.map(option => <option key={option.key} value={option.key} disabled={option.disabled}>{option.label}</option>)}
         </VoicePicker>
       </Row>}
-      <Row title={tr('audio_model')} desc={issue ? [tr(`desktop_flow_cloud_${issue}`), blockedName].filter(Boolean).join(' · ')
+      <Row title={tr('audio_model')} desc={notice.description ? <span role="status">{notice.description}</span>
         : ready || codexUnsupported ? undefined : tr('desktop_voice_check_capability')} align="center">
         <VoicePicker aria-label={tr('desktop_voice_model_a11y', operationLabel(kind))}
           value={selected ? effectiveModel ?? '' : placeholder} disabled={selectableModels.length === 0}
@@ -780,8 +785,13 @@ export function Voice({ bridge }: PageContentProps) {
     </option>);
   }, [locale]);
   const sourceDescription = (route: AudioRouteResolution) => {
-    const issue = snapshot.providerIssues?.[route === model.recognitionRoute ? 'recognition' : 'speech'];
-    if (issue && ['provider', 'automatic'].includes(route.requested.source)) return tr(`desktop_flow_cloud_${issue}`);
+    const kind = route === model.recognitionRoute ? 'recognition' : 'speech';
+    if (route.requested.source === 'automatic' && (route.effective?.source === 'provider' || snapshot.providerIssues?.[kind])) {
+      const notice = cloudNotice(kind);
+      if (notice.issue) return notice.description;
+    }
+    // Explicit cloud routes show the issue once beside their account/model.
+    if (route.requested.source === 'provider' && cloudNotice(kind).issue) return;
     if (route.status === 'permissionRequired') return tr('voice_waiting_permission');
     if (route.status !== 'ready' || !route.effective) {
       switch (route.reason) {

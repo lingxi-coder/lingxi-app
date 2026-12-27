@@ -217,7 +217,11 @@ internal class AndroidRealtimeAgentLane(
                     "turn_completed" -> {
                         // This is a provider response boundary, not the Agent turn boundary:
                         // tools or their continuation may still be running.
-                        finishPlayback(acknowledge = true)
+                        when (event.optString("status")) {
+                            "failed" -> throw providerFailure(event)
+                            "cancelled", "canceled", "interrupted" -> finishPlayback(acknowledge = false)
+                            else -> finishPlayback(acknowledge = true)
+                        }
                     }
                     "agent_response_started" -> {
                         val valid = synchronized(lifecycleGate) {
@@ -261,10 +265,16 @@ internal class AndroidRealtimeAgentLane(
                         transcripts[key] = accumulated
                         callbacks.onTranscript(accumulated, assistant, event.optBoolean("final"))
                     }
-                    "error" -> throw AudioOperationException(DeviceAudioErrorKind.Unavailable, AudioAccountIssue.fromError(event.optJSONObject("error") ?: event)?.message ?: "Realtime conversation failed.")
+                    "error" -> throw providerFailure(event)
                     "closed" -> { synchronized(lifecycleGate) { closeCommitted = true }; closedNormally = true; break }
                 }
             }
+        } catch (error: AudioOperationException) {
+            // A provider failure must reach the UI even if stop/abort hangs.
+            synchronized(lifecycleGate) { closeCommitted = true }
+            driver.pauseStreamCapture(captureLease, true)
+            if (isLive()) callbacks.onError(error.message ?: "Realtime conversation failed.")
+            throw error
         } finally {
             synchronized(lifecycleGate) { closeCommitted = true }
             val playedMs = playbackLease?.let(driver::streamingPlaybackPositionMs)
@@ -286,6 +296,14 @@ internal class AndroidRealtimeAgentLane(
         }
     }
 
+    private fun providerFailure(event: JSONObject): AudioOperationException {
+        val nested = event.optJSONObject("error") ?: event.optJSONObject("status_details")?.optJSONObject("error")
+        val issue = AudioAccountIssue.fromCode(event.optString("reasonCode"))
+            ?: nested?.let { AudioAccountIssue.fromCode(it.optString("code")) ?: AudioAccountIssue.fromError(it) }
+            ?: AudioAccountIssue.fromError(event)
+        return AudioOperationException(DeviceAudioErrorKind.Unavailable, issue?.message ?: "Realtime conversation failed.")
+    }
+
     private suspend fun finishPlayback(acknowledge: Boolean) {
         val lease = playbackLease
         val job = playbackJob
@@ -300,7 +318,7 @@ internal class AndroidRealtimeAgentLane(
             lease?.let { releasePlayback(it) }
             playbackLease = null; playbackJob = null; chunks = null; outputBytes = 0
             playedItems.clear(); itemRanges.clear()
-            if (isLive()) callbacks.onPlayback(false)
+            if (!closeCommitted && isLive()) callbacks.onPlayback(false)
         }
     }
 

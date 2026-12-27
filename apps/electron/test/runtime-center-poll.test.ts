@@ -423,7 +423,7 @@ test('task list polling hands off between overview and inspector without interru
   const context = {
     sideOpen: false, center, active: { kind: 'task', id: 't' }, task: { status: { type: 'running' } },
     hasActiveTaskRef: { current: true }, taskInFlightRef, hasInFlightTask, startPollingWhileActive,
-    bridge: { refreshTasks: async () => { lists++; }, taskOutput: async () => { outputs++; } },
+    bridge: { connected: true, refreshTasks: async () => { lists++; }, taskOutput: async () => { outputs++; } },
   };
   const mount = (body: string) => Function(...Object.keys(context), body)(...Object.values(context));
   mock.timers.enable({ apis: ['setInterval'] });
@@ -474,4 +474,52 @@ test('only the inspector loads the selected agent on open, return and completion
   select('other', 'completed');
   t.mock.timers.tick(3000);
   assert.deepEqual(calls, ['active', 'active', 'active', 'other']);
+});
+
+test('inspector reads paused output once, polls running tails and refreshes on resume or session change', () => {
+  const output = effectEntries(functionBody(runtimeCenterSource, 'RuntimeCenterInspector'))
+    .find(entry => entry.body.includes('bridge.taskOutput('));
+  assert.ok(output);
+  assert.match(output.deps, /bridge\.conversation\.sessionKey/);
+  assert.match(output.deps, /bridge\.connected/);
+  assert.match(output.deps, /task\?\.started_at_ms/);
+  const requests: Array<[string, boolean]> = [];
+  const bridge = { connected: true, taskOutput: async (id: string, tail: boolean) => { requests.push([id, tail]); } };
+  const mount = (type: string, open = true) => Function('bridge', 'task', 'center', 'active', 'sideOpen', output.body)(
+    bridge, { status: { type } }, { inspectorOpen: open }, { kind: 'task', id: 'a' }, false,
+  );
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    for (const type of ['running', 'paused', 'pending', 'completed']) {
+      requests.length = 0;
+      const cleanup = mount(type);
+      mock.timers.tick(59_000);
+      const active = type === 'running' || type === 'pending';
+      assert.equal(requests.length, active ? 40 : 1, type);
+      assert.deepEqual(requests[0], ['a', false]);
+      assert.ok(requests.slice(1).every(([id, tail]) => id === 'a' && tail));
+      cleanup?.();
+    }
+    requests.length = 0;
+    mount('running', false);
+    bridge.connected = false;
+    mount('running');
+    mock.timers.tick(60_000);
+    assert.equal(requests.length, 0);
+  } finally { mock.timers.reset(); }
+});
+
+test('incremental task output commands use only the active session and acknowledged task cursor', () => {
+  const hooks = readFileSync(join(import.meta.dirname, '../src/renderer/bridge/useBridge.ts'), 'utf8');
+  const start = hooks.indexOf('const taskOutput = useCallback(');
+  const body = hooks.slice(hooks.indexOf('=> {', start) + 4, hooks.indexOf('  }, [command]);', start));
+  const run = Function('command', 'taskId', 'incremental', 'activeSessionIdRef', 'runtimeStatesRef', body);
+  const current = new Map([['a', { desktop: { taskOutput: { task: { nextOffset: 51 } } } }]]);
+  const offset = (id: string, taskId: string, tail: boolean) => run(
+    (request: { offset: number }) => request.offset, taskId, tail, { current: id }, { current },
+  );
+  assert.equal(offset('a', 'task', true), 51);
+  assert.equal(offset('a', 'task', false), 0);
+  assert.equal(offset('a', 'other', true), 0);
+  assert.equal(offset('b', 'task', true), 0);
 });

@@ -16,7 +16,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
-internal data class VoiceProbeSession(val id: String, val profileId: String, val accountScope: String)
+data class VoiceProbeSession(val id: String, val profileId: String, val accountScope: String)
 
 private fun String.matchesAccount(accounts: ProviderAccountsState, row: ProviderAccountRow): Boolean =
     runCatching {
@@ -61,6 +61,16 @@ internal data class VoiceProviderSelection(
         }
     }
 
+    fun notice(preview: ProviderAudioCapability?, unavailable: Boolean): VoiceNoticeRoute {
+        val matching = preview?.takeIf(::accepts)
+        val row = matching?.accountScope?.let { scope -> rows.singleOrNull { scope.matchesAccount(accounts, it) } }
+            ?: rows.singleOrNull()?.takeIf { pin != null || profileId?.startsWith("account.") == true }
+        val key = VoiceNoticeKey(kind, input, session.takeIf { follows }, accounts.storeScope,
+            rows.associate { it.accountId to it.identityGeneration })
+        return VoiceNoticeRoute(key, row?.displayName?.takeIf { it.isNotBlank() },
+            unavailable && matching?.accountIssue == AudioAccountIssue.Quota)
+    }
+
     fun nextDeadline(now: Long): Long? =
         rows.mapNotNull { it.cooldownUntilMs?.takeIf { until -> until > now } }.minOrNull()
 
@@ -78,7 +88,8 @@ internal data class VoiceProviderSelection(
             }
         }
         val issue = reasons.distinct().singleOrNull() ?: AudioAccountIssue.Unavailable
-        return ProviderAudioCapability(true, "unavailable", null, profileId, rows.first().providerId, cloud.modelId, accountIssue = issue)
+        return ProviderAudioCapability(true, "unavailable", null, profileId, rows.first().providerId, cloud.modelId, accountIssue = issue,
+            sessionId = session?.id.takeIf { follows }, sessionAccountScope = session?.accountScope.takeIf { follows })
     }
 
     fun accepts(result: ProviderAudioCapability): Boolean {

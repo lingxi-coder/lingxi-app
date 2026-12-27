@@ -15,6 +15,7 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
     let grok = model.starts_with("grok-voice-");
     let input_rate = if gemini { 16000 } else { 24000 };
     let mut ready = false;
+    let mut response_id = None;
     let mut transcript_seen = [false; 2];
     let mut pending: Option<(RealtimeInput, tokio::time::Instant)> = None;
     let retry = tokio::time::sleep(Duration::ZERO);
@@ -101,7 +102,10 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
                 _ => {}
             }
         }
-        let event = match event {
+        if !accepts_response(&mut response_id, &event) {
+            continue;
+        }
+        let event = match run.checked_event(event, std::iter::empty(), false).await? {
             RealtimeEvent::SessionReady if ready => continue,
             RealtimeEvent::SessionReady => {
                 ready = true;
@@ -109,9 +113,6 @@ pub(super) async fn run(mut run: IsolatedRun, model: &str) -> Result<End, Orches
                     .as_mut()
                     .reset(tokio::time::Instant::now() + Duration::from_millis(200));
                 RealtimeEvent::SessionReady
-            }
-            ref event if super::isolated_quota(event) => {
-                return Err(OrchestratorError::Internal(super::QUOTA_MESSAGE.into()))
             }
             RealtimeEvent::Closed { .. } => return Ok(End::Closed),
             RealtimeEvent::ConnectionInterrupted { .. }

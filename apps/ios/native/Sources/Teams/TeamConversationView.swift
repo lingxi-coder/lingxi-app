@@ -1087,7 +1087,7 @@ struct TeamConversationView: View {
         if let voice {
             let settings = { navigation.showSettings(.voice, origin: navigation.selectedTab) }
             if let guidance = AudioSetupGuidance.forPhase(voice.phase, message: voice.statusDetail) {
-                AudioSetupBanner(guidance: guidance, onConfigure: settings, onDismiss: voice.close)
+                AudioSetupBanner(guidance: guidance, onConfigure: settings, onDismiss: voice.close, accountName: voice.quotaAccountName)
             } else if voice.isPresented {
                 InlineVoicePanel(controller: voice, onConfigure: settings)
             }

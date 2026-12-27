@@ -376,6 +376,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             var conflicts: [ProjectSyncConflict] = []
             var copied = 0
             var skipped = 0
+            var changedDuringBatch = false
 
             let exporting = direction == .internalToExternal
             func reconcile(_ root: URL) throws {
@@ -415,6 +416,9 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 let ordered = paths.union(unclaimed).sorted()
                 let writes = ordered.filter { sourceFiles[$0] != nil }
                 let removals = ordered.filter { sourceFiles[$0] == nil }
+                // A later write can race an already reconciled path. Retain only
+                // metadata here, not a second copy or digest of each file.
+                var reconciled: [(path: String, local: OwnerCatalogVersion?, external: OwnerCatalogVersion?)] = []
                 var incompleteWrite = false
                 for path in writes + removals {
                     guard !isLocalSchedulerOwnershipPath(path), !aliases.consumed.contains(path) else { continue }
@@ -451,6 +455,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                         if action == .conflict {
                             if matches { action = choose(resolution) }
                         } else if action == .updateBaseline, internalFile?.sha256 == baselineHash, old == path {
+                            reconciled.append((path, internalFile?.version, externalFile?.version))
                             continue
                         } else {
                             action = .skip
@@ -485,7 +490,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                                     throw ProjectSynchronizerError.sourceEscapedWorkspace
                                 }
                             }
-                            try applyMutation(source: source, expected: expected, exporting: exporting,
+                            let published = try applyMutation(source: source, expected: expected, exporting: exporting,
                                               destinationRoot: exporting ? root : internalRoot, relativePath: path,
                                               projectId: projectId, destinationIdentity: exporting ? identity : workspaceIdentity,
                                               baselineHash: baselineHash) {
@@ -494,6 +499,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                                 // ordinary sync with no conflict review or no staged file.
                                 try validateSource(source, root: exporting ? internalRoot : root, path: path)
                             }
+                            reconciled.append((path, exporting ? source?.version : published,
+                                               exporting ? published : source?.version))
                         } catch let edit as SourceEdit {
                             if exporting { conflict(edit.sha256, externalFile?.sha256) }
                             else { conflict(internalFile?.sha256, edit.sha256) }
@@ -511,14 +518,24 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                             nextBaseline.removeValue(forKey: path)
                         }
                     case .updateBaseline:
+                        reconciled.append((path, internalFile?.version, externalFile?.version))
                         if let file = externalFile ?? internalFile {
                             nextBaseline[path] = ProjectSyncFile(relativePath: path, sha256: file.sha256, sizeBytes: file.sizeBytes)
                         }
                     case .removeBaseline:
+                        reconciled.append((path, nil, nil))
                         if exporting { try assertSafeExternalMutationPath(root: root, relativePath: path) }
                         nextBaseline.removeValue(forKey: path)
                     case .skip:
                         skipped += 1
+                    }
+                }
+                // Keep the common baseline we actually published. A subsequent
+                // edit must be merged against it, never silently adopted as synced.
+                if !inspectOnly && skipped == 0 && conflicts.isEmpty {
+                    changedDuringBatch = reconciled.contains { pair in
+                        !matchesVersion(pair.local, at: internalRoot.appendingPathComponent(pair.path)) ||
+                        !matchesVersion(pair.external, at: root.appendingPathComponent(pair.path))
                     }
                 }
                 try validateRoots()
@@ -551,7 +568,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 for index in conflicts.indices { conflicts[index].reviewID = reviewID }
                 current.syncConflicts = conflicts
                 current.syncState = .conflict
-            } else if skipped > 0 {
+            } else if skipped > 0 || changedDuringBatch {
                 current.syncState = .changesPending
             } else {
                 current.syncState = .synced
@@ -663,9 +680,16 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         }
     }
 
+    private func matchesVersion(_ expected: OwnerCatalogVersion?, at url: URL) -> Bool {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return errno == ENOENT && expected == nil }
+        guard let expected else { return false }
+        return (try? OwnerCatalogVersion(info)) == expected
+    }
+
     private func applyMutation(source: ScannedFile?, expected: ScannedFile?, exporting: Bool,
                                destinationRoot: URL, relativePath path: String, projectId: String,
-                               destinationIdentity: String, baselineHash: String?, validateRoots: () throws -> Void) throws {
+                               destinationIdentity: String, baselineHash: String?, validateRoots: () throws -> Void) throws -> OwnerCatalogVersion? {
         guard isSafeRelativePath(path), !path.contains("\\"), !path.contains("\0") else {
             throw ProjectSynchronizerError.unsafeRelativePath(path)
         }
@@ -709,6 +733,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             staged = try OwnerCatalogVersion(info)
         }
 
+        var published: OwnerCatalogVersion?
         func commit() throws {
             func validateParent() throws {
                 var current = stat(), pinned = stat()
@@ -799,6 +824,16 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                         if errno == EEXIST { throw DestinationEdit(sha256: try digest(name)) }
                         throw writeError
                     }
+                    // rename changes ctime. Sample the new name now, before
+                    // running hooks or releasing the workspace mutation lock.
+                    let current = version(name)
+                    if let current, current.device == prepared.device, current.inode == prepared.inode,
+                       current.size == prepared.size, current.modifiedSeconds == prepared.modifiedSeconds,
+                       current.modifiedNanoseconds == prepared.modifiedNanoseconds {
+                        published = current
+                    } else {
+                        published = prepared
+                    }
                     staged = nil
                 } else if let actual = try digest(name) {
                     throw DestinationEdit(sha256: actual)
@@ -850,6 +885,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         }
         if exporting { try commit() }
         else { try WorkspaceMutation.perform(commit) }
+        return published
     }
 
     private func assertSafeExternalMutationPath(root: URL, relativePath: String) throws {

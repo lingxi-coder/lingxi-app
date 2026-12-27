@@ -281,3 +281,41 @@ test('an unknown effective mode in a controls snapshot does not replace the disp
   assert.equal(next.planActive, false);
   assert.equal(next.conversationControls?.qualified_model, 'test/model');
 });
+
+test('task output uses overlapping line offsets, preserving partial lines, blank rows and task boundaries', () => {
+  let state = emptyDesktopState();
+  const chunk = (content: string, total_lines: number, task_id = 'x', truncated = false) => {
+    state = reduceDesktopEvent(state, { type: 'task_output_chunk', task_id, content, total_lines, truncated });
+    return state.taskOutput[task_id]!;
+  };
+  assert.equal(chunk('one\ntw', 2).nextOffset, 1);
+  assert.equal(chunk('two', 2).content, 'one\ntwo');
+  const unchanged = state;
+  chunk('two', 2);
+  assert.equal(state, unchanged);
+  assert.equal(chunk('other\nfile', 2, 'y').nextOffset, 1);
+  assert.equal(chunk('two\n\nfour', 4).content, 'one\ntwo\n\nfour');
+  assert.equal(chunk('four\n', 5).content, 'one\ntwo\n\nfour\n');
+  assert.equal(chunk('', 5).content, 'one\ntwo\n\nfour\n');
+  assert.equal(state.taskOutput['y']?.content, 'other\nfile');
+  assert.equal(chunk('replacement\nfirst', 2).content, 'replacement\nfirst');
+  assert.equal(chunk('new', 6).nextOffset, 0, 'gap invalidates the line offset');
+  assert.equal(chunk('truncated', 6, 'x', true).nextOffset, 0);
+  assert.equal(chunk('', 0).content, '');
+  state = beginTaskRefresh(state);
+  assert.deepEqual(state.taskOutput, {});
+});
+
+test('task output retains a bounded tail without splitting surrogate pairs', () => {
+  const limit = 256 * 1024;
+  const state = reduceDesktopEvent(emptyDesktopState(), { type: 'task_output_chunk', task_id: 'x', total_lines: 2,
+    content: 'header\n🙂' + 'b'.repeat(limit - 1), truncated: false });
+  const row = state.taskOutput['x']!;
+  assert.ok(row.truncated);
+  assert.equal(row.content, 'b'.repeat(limit - 1));
+  assert.equal(row.nextOffset, 1);
+  const next = reduceDesktopEvent(state, { type: 'task_output_chunk', task_id: 'x', total_lines: 3,
+    content: '🙂' + 'b'.repeat(limit - 1) + '\nlast', truncated: false });
+  assert.equal(next.taskOutput['x']?.content.length, limit);
+  assert.ok(next.taskOutput['x']?.content.endsWith('\nlast'));
+});

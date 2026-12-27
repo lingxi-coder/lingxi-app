@@ -17,7 +17,8 @@ import { DiagnosticBuffer } from '../src/main/host-utils';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { CH_DIAGNOSTICS_EXPORT, CH_MICROPHONE_ACCESS_GET, HostController } from '../src/main/host';
 import { SettingsStore } from '../src/main/settings';
-import { CH_REALTIME_AUDIO_COMMAND } from '../src/shared/realtimeAudio';
+import { CH_REALTIME_AUDIO_COMMAND, type NativeRealtimeAudioState, type NativeRealtimeAudioRequest, type NativeRealtimeAudioCommand } from '../src/shared/realtimeAudio';
+import { RealtimeAudioRequests } from '../src/renderer/bridge/realtimeAudioRequests';
 import { CH_BOT_SPEECH_INPUT } from '../../../packages/teams/voice-input';
 import { CH_NATIVE_AUDIO_CANCEL, CH_NATIVE_AUDIO_FLOW_LEASE, CH_NATIVE_AUDIO_OPERATION } from '../src/shared/nativeAudio';
 
@@ -1973,4 +1974,90 @@ test('diagnostics export yields to another IPC, writes privately and propagates 
     await ui.close();
     await f.close();
   }
+});
+
+test('a failed realtime request cannot be replayed for B during the next start on the same session', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  const rt = ui.runtime as any;
+  const config = audioConfigurationDefaults();
+  config.conversation.mode = 'realtime';
+  config.conversation.interaction = 'turn_based';
+  ui.settings.update({ voice: config, voiceRevision: 0 });
+  const states: NativeRealtimeAudioState[] = [];
+  const requests = new RealtimeAudioRequests(state => states.push(state));
+  const live = ui.handlers.get(CH_REALTIME_AUDIO_COMMAND)!;
+  const send = (command: NativeRealtimeAudioCommand, owner: NativeRealtimeAudioRequest) =>
+    live(ui.event, command, owner);
+  const run = (command: NativeRealtimeAudioCommand) => requests.run(ui.sessionId, command, send);
+  const scope = (id: string) => JSON.stringify({ store_scope: 'test', account_id: id, identity_generation: 1 });
+  const select = (id: string) => {
+    rt.cachedAudioSessionContext = { sessionId: ui.sessionId, profileId: 'openai', accountScope: scope(id) };
+  };
+  let operationId = '';
+  const client = Object.assign(new EventEmitter(), { close() {}, sendCommand(cmd: any) {
+    if (cmd.type === 'start_realtime_audio') operationId = JSON.parse(cmd.request_json).operationId;
+  } });
+  const emit = (event: object) => client.emit('event', { type: 'realtime_audio_event', session_id: ui.sessionId,
+    event_json: JSON.stringify({ ...event, operationId }) });
+  const ready = (id: string) => emit({ type: 'session_ready', profileId: 'openai', accountScope: scope(id),
+    inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 24000 } });
+  rt.wireClient(client, ++rt.generation);
+  rt.activeWorkspace = rt.projectPath;
+  rt.verifiedRealtimeAudio = true;
+  f.manager.checkRealtime = async () => ({ supported: true, ready: true, profileId: 'openai', providerId: 'openai' });
+  f.manager.startRealtimeCapture = async () => started('mic') as any;
+  f.manager.stopRealtimeCapture = async () => {};
+  ui.event.sender.send = ((_channel: string, state: NativeRealtimeAudioState) => {
+    if (state?.phase) requests.receive(state);
+  }) as any;
+  try {
+    select('A');
+    await run('start');
+    ready('A');
+    await tick();
+    assert.equal(states.at(-1)?.phase, 'listening');
+    emit({ type: 'error', reasonCode: 'quota_exhausted', message: 'ignored' });
+    const failed = states.at(-1)!;
+    assert.equal(failed.phase, 'failed');
+    assert.equal(failed.detail, 'Cloud audio quota exhausted');
+    await tick();
+    select('B');
+    await run('stop');
+    const pending = run('start');
+    const next = states.at(-1)!;
+    assert.equal(next.phase, 'checking');
+    assert.notEqual(next.requestId, failed.requestId);
+    requests.receive({ phase: 'paused', generation: 900, detail: '' });
+    requests.receive({ ...failed, generation: 901 });
+    assert.equal(states.at(-1), next);
+    await pending;
+    ready('B');
+    await tick();
+    requests.receive({ ...failed, generation: 902 });
+    await send('stop', { sessionId: ui.sessionId, requestId: failed.requestId! });
+    assert.equal(rt.realtimeAudioSubscribers.size, 1, 'a late stop for A cannot cancel B');
+    assert.equal(states.at(-1)?.phase, 'listening');
+    assert.equal(states.at(-1)?.requestId, next.requestId);
+    assert.deepEqual(states.slice(states.indexOf(next)).map(s => s.phase), ['checking', 'requestingPermission', 'listening']);
+    await run('stop');
+    assert.equal(rt.realtimeAudioSubscribers.size, 0);
+  } finally { await ui.close(); await f.close(); }
+});
+
+test('stale realtime start rejection cannot overwrite a new owner, while current quota is immediately visible', async () => {
+  const states: NativeRealtimeAudioState[] = [];
+  const requests = new RealtimeAudioRequests(state => states.push(state));
+  let reject!: (err: Error) => void;
+  const old = requests.run('s', 'start', () => new Promise<void>((_, no) => { reject = no; }));
+  await requests.run('s', 'stop', async () => {});
+  await requests.run('s', 'start', async (_, owner) => {
+    requests.receive({ ...owner, generation: 1, phase: 'listening', detail: 'B' });
+  });
+  reject(new Error('Cloud audio quota exhausted'));
+  await old;
+  assert.equal(states.at(-1)?.detail, 'B');
+  await requests.run('s', 'stop', async () => {});
+  await assert.rejects(requests.run('s', 'start', async () => { throw new Error('Cloud audio quota exhausted'); }));
+  assert.equal(states.at(-1)?.phase, 'configurationRequired');
+  assert.equal(states.at(-1)?.detail, 'Cloud audio quota exhausted');
 });

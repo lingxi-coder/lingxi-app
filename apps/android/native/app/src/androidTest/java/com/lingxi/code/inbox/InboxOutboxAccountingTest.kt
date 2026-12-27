@@ -88,6 +88,36 @@ class InboxOutboxAccountingTest {
         }
     }
 
+    @Test fun deliveryExpiryUsesIndexOnNewAndUpgradedStoresWithoutChangingOwnerDeduplication() = withStore { context ->
+        val week = 7L * 24 * 60 * 60 * 1_000
+        fun assertIndex(store: InboxStorage) {
+            store.readableDatabase.rawQuery(
+                "EXPLAIN QUERY PLAN DELETE FROM notification_delivery WHERE expires <= ?", arrayOf("1"),
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.getString(3).contains("notification_delivery_expiry"))
+            }
+        }
+        InboxStorage(context).use { store ->
+            assertIndex(store)
+            store.recordDelivery("A", "shared", 1)
+            store.recordDelivery("B", "shared", 2)
+            store.writableDatabase.apply {
+                execSQL("DROP INDEX notification_delivery_expiry")
+                version = 5
+            }
+        }
+        InboxStorage(context).use { store ->
+            assertIndex(store)
+            store.recordDelivery("A", "shared", 3)
+            assertTrue(store.delivered("A", "shared", week))
+            store.recordDelivery("C", "new", week + 1)
+            assertFalse(store.delivered("A", "shared", 0))
+            assertTrue(store.delivered("B", "shared", week + 1))
+            assertFalse(store.delivered("B", "shared", week + 2))
+        }
+    }
+
     private fun withStore(block: (ContextWrapper) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = app.cacheDir.resolve("outbox-${UUID.randomUUID()}").apply { mkdirs() }

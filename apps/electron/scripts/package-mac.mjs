@@ -9,6 +9,7 @@ import {
   APP_NAME,
   TARGET_ARCH,
   artifactPaths,
+  buildMacBridgeClient,
   assertArm64Executable,
   assertBridgeEdition,
   commandAvailable,
@@ -263,7 +264,8 @@ async function main() {
     );
   }
 
-  run('npm', ['run', 'build'], join(repoRoot, 'packages', 'bridge-client'));
+  const sdkRoot = join(repoRoot, 'packages', 'bridge-client');
+  buildMacBridgeClient(sdkRoot, fast, () => run('npm', ['run', 'build'], sdkRoot));
   run('npm', ['run', 'build', '--', '--mode', internal ? 'internal' : 'production'], packageRoot);
 
   console.timeEnd('[package:mac] validate inputs and build UI');

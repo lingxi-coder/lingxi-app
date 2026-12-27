@@ -1350,6 +1350,53 @@ final class ProjectSynchronizerTests: XCTestCase {
         }
     }
 
+    func testEarlierPathChangesWhilePublishingTheNextFileRemainPending() throws {
+        let repo = ProjectRepository(projectsRoot: root)
+        let resolver = TestBookmarkResolver()
+        let stable = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
+        for direction in ["export", "import"] {
+            for edit in ["control", "source", "destination", "removed", "unchanged"] {
+                let name = direction + "-" + edit
+                for leaf in ["a", "z"] { try writeExternal(name + "/" + leaf, "base") }
+                let folder = externalRoot.appendingPathComponent(name)
+                let project = try repo.createImported(name: name, sourceBookmark: resolver.makeBookmark(for: folder))
+                let id = project.id
+                _ = try stable.importInitial(projectId: id)
+                let exporting = direction == "export"
+                let source = exporting ? project.sourceWorkspace.hostURL : folder
+                let destination = exporting ? folder : project.sourceWorkspace.hostURL
+                let a = source.appendingPathComponent("a")
+                let target = destination.appendingPathComponent("a")
+                let v1 = Data("v1".utf8), v2 = Data("v2".utf8)
+                if edit != "unchanged" { try v1.write(to: a, options: .atomic) }
+                try v1.write(to: source.appendingPathComponent("z"), options: .atomic)
+                let save: @Sendable () throws -> Void = {
+                    // a has already been reconciled by the time z is claimed.
+                    if edit == "unchanged" { try v2.write(to: a, options: .atomic); return }
+                    guard (try? Data(contentsOf: target)) == v1 else { return }
+                    if edit == "source" { try v2.write(to: a, options: .atomic) }
+                    if edit == "destination" { try v2.write(to: target, options: .atomic) }
+                    if edit == "removed" { try FileManager.default.removeItem(at: a) }
+                }
+                let racing = makeSynchronizer(repository: repo, bookmarkResolver: resolver,
+                    coordinator: PassthroughCoordinator(), hooks: .init(beforeInternalCommit: save, beforePromoteTemp: save))
+                let result = try exporting ? racing.export(projectId: id) : racing.reimport(projectId: id)
+                XCTAssertEqual(result.project.record.syncState, edit == "control" ? .synced : .changesPending, name)
+                XCTAssertEqual(try Data(contentsOf: target), edit == "destination" ? v2 :
+                    (edit == "unchanged" ? Data("base".utf8) : v1))
+                let retry = try exporting ? stable.export(projectId: id) : stable.reimport(projectId: id)
+                if edit == "destination" {
+                    XCTAssertEqual(retry.project.record.syncState, .changesPending)
+                    XCTAssertEqual(try Data(contentsOf: target), v2)
+                } else if edit == "removed" {
+                    XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+                } else {
+                    XCTAssertEqual(try Data(contentsOf: target), edit == "control" ? v1 : v2)
+                }
+            }
+        }
+    }
+
     private func makeSynchronizer(
         repository: ProjectRepository, bookmarkResolver: any ProjectBookmarkResolving,
         coordinator: any ProjectPathCoordinating, hooks: ProjectExternalTransactionHooks = .init(),

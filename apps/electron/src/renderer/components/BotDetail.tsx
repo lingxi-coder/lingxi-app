@@ -1,3 +1,4 @@
+import './BotDetail.css';
 import { BotDesktop, devicesLabel } from './BotDesktop';
 import { BotMarketPanel } from './BotMarketPanel';
 import { Dialog } from '../../../../../packages/teams/ui';

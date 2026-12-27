@@ -471,6 +471,19 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertTrue(deliveredResults.isEmpty)
     }
 
+    func testRevokedAudioRouteSettlesCaptureWithoutSubmittingATranscript() async {
+        let session = StubVoiceTranscriptionSession(transcript: "must not submit")
+        let capture = VoiceCapture(makeSession: { session })
+        let completed = expectation(description: "route revocation settles microphone")
+        var deliveredResults: [VoiceCaptureResult] = []
+        capture.start { deliveredResults.append($0); completed.fulfill() }
+        await Task.yield()
+        session.cancelRecognition()
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(deliveredResults, [.failed(String(localized: "voice_turn_cancelled_retry"))])
+        XCTAssertEqual(capture.phase, .idle)
+    }
+
     func testStartingNewCaptureCancelsPreviousSessionAndIgnoresItsLateResult() async {
         let first = StubVoiceTranscriptionSession(transcript: "stale", ignoresCancellation: true)
         let second = StubVoiceTranscriptionSession(transcript: "fresh")

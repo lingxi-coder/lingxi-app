@@ -21,3 +21,13 @@ export function audioAccountIssue(value: unknown): AudioAccountIssue | undefined
   return (Object.keys(audioAccountMessages) as AudioAccountIssue[]).find(key =>
     message === key || message === audioAccountMessages[key]);
 }
+
+// A failed response.done can arrive as a turn boundary from older runtimes.
+// A normal completion and a cancelled response still follow their own paths.
+export function realtimeFailureEvent(event: Record<string, unknown>): boolean {
+  return event.type === 'error' || (event.type === 'turn_completed' && event.status === 'failed');
+}
+
+export function realtimeAccountIssue(event: Record<string, unknown>): AudioAccountIssue | undefined {
+  return audioAccountIssue(event.reasonCode) ?? audioAccountIssue(event.kind) ?? audioAccountIssue(event.message);
+}

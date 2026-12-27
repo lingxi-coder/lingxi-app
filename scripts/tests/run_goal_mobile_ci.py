@@ -338,11 +338,19 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
         result = Path(tmp) / "goal.xcresult"
         cache = os.environ.get("LINGXI_SWIFTPM_CACHE")
         package_options = ["-packageCachePath", cache] if cache else ["-disablePackageRepositoryCache"]
-        subprocess.run([
-            "xcodebuild", "build-for-testing", "-scheme", "LingxiCode",
-            "-derivedDataPath", str(derived), *package_options,
+        project = [
+            "-scheme", "LingxiCode", "-derivedDataPath", str(derived), *package_options,
             "-clonedSourcePackagesDirPath", str(derived / "SourcePackages"), *destination,
-        ], cwd=IOS, check=True, timeout=45 * 60)
+        ]
+        # A cold SwiftPM fetch can outlast the entire compilation budget. Keep
+        # both phases inside the job's existing deadline and use the same pins.
+        print("Resolving iOS test dependencies", flush=True)
+        subprocess.run(["xcodebuild", "-resolvePackageDependencies", *project],
+                       cwd=IOS, check=True, timeout=90 * 60)
+        print("Building iOS test bundles", flush=True)
+        subprocess.run(["xcodebuild", "build-for-testing", *project,
+                        "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
+                       cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
         command = ["xcodebuild", "test-without-building", *destination]
         with run_file.open("rb") as source:

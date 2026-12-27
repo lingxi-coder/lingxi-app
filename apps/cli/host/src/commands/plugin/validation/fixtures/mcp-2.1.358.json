@@ -1,0 +1,177 @@
+{
+  "success": true,
+  "strict": false,
+  "target": "$MANIFEST",
+  "manifest": {
+    "file": "$MANIFEST",
+    "type": "plugin",
+    "errors": [],
+    "warnings": [
+      {
+        "path": "version",
+        "message": "No version specified. Consider adding a version following semver (e.g., \"1.0.0\")",
+        "code": null
+      },
+      {
+        "path": "description",
+        "message": "No description provided. Adding a description helps users understand what your plugin does",
+        "code": null
+      },
+      {
+        "path": "author",
+        "message": "No author information provided. Consider adding author details for plugin attribution",
+        "code": null
+      }
+    ],
+    "notes": [],
+    "gatingHooks": [],
+    "wasm": [],
+    "modules": []
+  },
+  "contents": [],
+  "provides": {
+    "modules": [],
+    "hooks": [],
+    "mcpServers": [
+      {
+        "name": "abc",
+        "type": "http",
+        "target": "https://api.example.org/path"
+      },
+      {
+        "name": "alpha",
+        "type": "stdio",
+        "target": "ls",
+        "args": []
+      },
+      {
+        "name": "remote",
+        "type": "sse",
+        "target": "https://api.example.org/path"
+      },
+      {
+        "name": "zeta",
+        "type": "stdio",
+        "target": "ls",
+        "args": [
+          "foo",
+          "bar"
+        ]
+      }
+    ],
+    "lspServers": [],
+    "monitors": [],
+    "skills": [],
+    "commands": [],
+    "agents": [],
+    "outputStyles": [],
+    "themes": [],
+    "workflows": [],
+    "bin": []
+  },
+  "hosts": {
+    "named": [
+      {
+        "host": "api.example.org",
+        "sources": [
+          {
+            "type": "mcp",
+            "name": "abc"
+          },
+          {
+            "type": "mcp",
+            "name": "remote"
+          }
+        ]
+      }
+    ],
+    "unread": [
+      {
+        "kind": "mcpServers",
+        "name": "alpha",
+        "reason": "process"
+      },
+      {
+        "kind": "mcpServers",
+        "name": "zeta",
+        "reason": "process"
+      }
+    ],
+    "declared": {
+      "plugin": false,
+      "servers": []
+    }
+  },
+  "runs": {
+    "mcpServerEnv": [
+      {
+        "name": "alpha",
+        "env": [
+          "FOO",
+          "BAR"
+        ]
+      }
+    ],
+    "mcpHeadersHelpers": [],
+    "mcpBundlesNotListed": [],
+    "lspServerEnv": [],
+    "skillHooks": [],
+    "inlineShell": [],
+    "subagentStatusLine": [],
+    "optionDefaults": []
+  },
+  "advice": [],
+  "directory": {
+    "profile": null,
+    "findings": [
+      {
+        "code": "README_MISSING",
+        "title": "README missing",
+        "severity": "error",
+        "blocking": true,
+        "hold": false,
+        "file": "README.md",
+        "field": "",
+        "message": "This plugin has no README.md. People who install it and the directory's automated review read the README to learn what it does; the first line of a README in the plugin folder also stands in as the listing summary when plugin.json has no description.",
+        "fix": "Add a README.md to the plugin folder describing what the plugin does, how to use it, and any setup it needs, in at least 40 words. A README at the repository root also counts for a plugin in a sub-folder."
+      },
+      {
+        "code": "LICENSE_MISSING",
+        "title": "License missing",
+        "severity": "error",
+        "blocking": true,
+        "hold": false,
+        "file": "LICENSE",
+        "field": "",
+        "message": "This plugin has no LICENSE file and plugin.json has no `license`. The directory requires one of them.",
+        "fix": "Add a LICENSE file to the plugin folder, or set `license` (an SPDX id) in plugin.json. A LICENSE at the repository root also counts for a plugin in a sub-folder."
+      },
+      {
+        "code": "ICON_MISSING",
+        "title": "No icon",
+        "severity": "warning",
+        "blocking": false,
+        "hold": false,
+        "file": ".claude-plugin/plugin.json",
+        "field": "icon",
+        "message": "No icon found in the plugin. The validator looked for `icon` in plugin.json and for a file at .claude-plugin/icon.png or .svg, assets/icon.png or .svg, or a similar path.",
+        "fix": "Add a square PNG to the plugin folder at .claude-plugin/icon.png, or a square JPEG at .claude-plugin/icon.jpg with `icon` in plugin.json set to it: 512 to 2048 px on each side, under 2 MB. SVG and WebP are not accepted. That file may become the listing icon only once: the first time the plugin is saved or submitted in the developer portal. Adding or changing it later does not change the icon."
+      },
+      {
+        "code": "PRIVACY_URL_MISSING",
+        "title": "No privacy policy URL",
+        "severity": "warning",
+        "blocking": false,
+        "hold": false,
+        "file": ".claude-plugin/plugin.json",
+        "field": "privacyPolicyUrl",
+        "message": "This plugin connects to a remote MCP server or HTTP hook but declares no privacy policy URL (plugin.json `privacyPolicyUrl`, or a 'Privacy' link in README).",
+        "fix": "Set `privacyPolicyUrl` in plugin.json."
+      }
+    ],
+    "undecided": [],
+    "incomplete": false,
+    "failure": null,
+    "notes": []
+  }
+}

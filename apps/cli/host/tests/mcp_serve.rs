@@ -866,6 +866,14 @@ for line in sys.stdin:
         json!({"mcpServers":{"alpha":config("alpha"),"beta":config("beta")}}).to_string(),
     )
     .unwrap();
+    migrations::global_config::mark_trust_dialog_accepted(
+        &temp
+            .path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        &temp.path().join("project").canonicalize().unwrap(),
+    )
+    .unwrap();
     std::fs::write(
         temp.path().join("project/.mcp.json"),
         json!({"mcpServers":{"pending":config("pending")}}).to_string(),
@@ -900,6 +908,14 @@ fn mcp_runtime_negotiates_with_bundled_serve() {
         .to_string(),
     )
     .unwrap();
+    migrations::global_config::mark_trust_dialog_accepted(
+        &temp
+            .path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        &temp.path().join("project").canonicalize().unwrap(),
+    )
+    .unwrap();
     let output = command
         .env("MCP_PROTOCOL_NEGOTIATION", "legacy")
         .args(["mcp", "list"])
@@ -909,6 +925,360 @@ fn mcp_runtime_negotiates_with_bundled_serve() {
     let rows = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success() && rows.contains("✔ Connected"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn mcp_add_json_reads_bounded_stdin_and_validates_before_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("project/.mcp.json");
+    for (input, error) in [
+        (
+            "  \n".to_owned(),
+            "There is no JSON on stdin. Pipe it in, or pass it as the argument.\n",
+        ),
+        (
+            "{".to_owned(),
+            "Invalid configuration: not a JSON object. Check its quotes, commas and braces.\n",
+        ),
+        (
+            r#"{"type":"ws","url":"x","headers":{"bad":2}}"#.to_owned(),
+            "Invalid configuration: headers.bad: expected string, received number\n",
+        ),
+        (
+            " ".repeat(1_048_577),
+            "The JSON on stdin is over the limit of 1 MiB.\n",
+        ),
+    ] {
+        isolated_command(&temp)
+            .args(["mcp", "add-json", "-s", "project", "sample", "-"])
+            .write_stdin(input)
+            .assert()
+            .failure()
+            .stdout("")
+            .stderr(error);
+        assert!(!path.exists());
+    }
+    let server = r#"{"type":"ws","url":"ws://localhost:1234/mcp","headers":{"X-Api-Key":"private","X-Mode":"probe"}}"#;
+    isolated_command(&temp)
+        .args(["mcp", "add-json", "sample", "-", "-s", "project"])
+        .write_stdin(format!("{server}\n"))
+        .assert()
+        .success()
+        .stdout("Added ws MCP server sample to project config\n")
+        .stderr("");
+    let stored: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        stored["mcpServers"]["sample"],
+        serde_json::from_str::<Value>(server).unwrap()
+    );
+    isolated_command(&temp).args(["mcp","get","sample"]).assert().success()
+        .stdout("sample:\n  Scope: Project config (shared via .mcp.json)\n  Status: ⏸ Pending approval (run `lingxi-cli` here and approve when asked)\n  Type: ws\n  URL: ws://localhost:1234/mcp\n  Headers:\n    X-Api-Key: [REDACTED]\n    X-Mode: probe\n\nTo remove this server, run: lingxi-cli mcp remove sample -s project\n");
+}
+
+#[test]
+fn mcp_list_and_get_never_run_untrusted_or_disabled_commands() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let mut command = isolated_command(&temp);
+    let project = temp.path().join("project").canonicalize().unwrap();
+    let key = migrations::global_config::project_path_for_config(&project);
+    let marker = project.join("should-not-run");
+    let config = json!({
+        "mcpServers":{
+            "zulu":{"command":"touch","args":["should-not-run"],"env":{"Z":"ok","API_TOKEN":"private","A":"${TEST_MCP_VAR}"}},
+            "alpha":{"command":"touch","args":["should-not-run"]},
+            "disabled":{"command":"touch","args":["should-not-run"],"disabled":true}
+        },
+        "projects":{ (key):{"disabledMcpServers":["alpha"],"enabledMcpjsonServers":["repo"]}}
+    });
+    std::fs::write(
+        temp.path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        config.to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"repo":{"command":"touch","args":["should-not-run"]}}}"#,
+    )
+    .unwrap();
+    command.env("TEST_MCP_VAR","never-print").args(["mcp","list"]).assert().success()
+        .stdout("Checking MCP server health…\n\nzulu: touch should-not-run - - Not checked (folder not trusted; run `lingxi-cli` here)\nalpha: touch should-not-run - ⊘ Disabled for this project (re-enable via /mcp)\ndisabled: touch should-not-run - ⊘ Disabled for this project (re-enable via /mcp)\nrepo: touch should-not-run - ⏸ Pending approval (run `lingxi-cli` here and approve when asked)\n");
+    isolated_command(&temp).env("TEST_MCP_VAR","never-print").args(["mcp","get","zulu"]).assert().success()
+        .stdout("zulu:\n  Scope: User config (available in all your projects)\n  Status: - Not checked (folder not trusted; run `lingxi-cli` here)\n  Type: stdio\n  Command: touch\n  Args: should-not-run\n  Environment:\n    Z=ok\n    API_TOKEN=[REDACTED]\n    A=${TEST_MCP_VAR}\n\nTo remove this server, run: lingxi-cli mcp remove zulu -s user\n");
+    assert!(!marker.exists());
+}
+
+#[test]
+fn mcp_inline_plugins_are_listed_and_inspected_without_spawning() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("plugin");
+    let manifest = root.join(".claude-plugin");
+    std::fs::create_dir_all(&manifest).unwrap();
+    std::fs::write(
+        manifest.join("plugin.json"),
+        r#"{"name":"example","version":"1.0.0","description":"MCP CLI test"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(".mcp.json"),r#"{"mcpServers":{"z":{"command":"touch","args":["no-spawn"],"env":{"Z":"world","A":"hidden"}},"a":{"command":"echo"}}}"#).unwrap();
+    let mut base = isolated_command(&temp);
+    base.arg("--plugin-dir").arg(&root).args(["mcp","list"]).assert().success()
+        .stdout("Checking MCP server health…\n\nplugin:example:z: touch no-spawn - - Not checked (folder not trusted; run `lingxi-cli` here)\nplugin:example:a: echo - - Not checked (folder not trusted; run `lingxi-cli` here)\n");
+    isolated_command(&temp).arg("--plugin-dir").arg(&root).args(["mcp","get","plugin:example:z"]).assert().success()
+        .stdout("plugin:example:z:\n  Scope: Dynamic config (from command line)\n  Status: - Not checked (folder not trusted; run `lingxi-cli` here)\n  Type: stdio\n  Command: stdio\n  Environment:\n    CLAUDE_PLUGIN_ROOT=[REDACTED]\n    CLAUDE_PLUGIN_DATA=[REDACTED]\n    Z=[REDACTED]\n    A=[REDACTED]\n");
+    assert!(!temp.path().join("project/no-spawn").exists());
+}
+
+#[test]
+fn mcp_plugin_inspection_keeps_paths_but_never_prints_expanded_secrets() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("plugin");
+    let manifest = root.join(branding::CLAUDE_PLUGIN_MANIFEST_DIR);
+    std::fs::create_dir_all(&manifest).unwrap();
+    std::fs::write(
+        manifest.join("plugin.json"),
+        r#"{"name":"probe","version":"1.0.0","description":"MCP CLI redaction"}"#,
+    )
+    .unwrap();
+    std::fs::write(root.join(".mcp.json"),r#"{"mcpServers":{
+        "safe":{"command":"echo","args":["${CLAUDE_PLUGIN_ROOT}"]},
+        "run":{"command":"echo","args":["${PROBE_SECRET}"]},
+        "web":{"type":"http","url":"http://localhost:1/${PROBE_SECRET}","disabled":true,"headers":{"X-Mode":"${PROBE_SECRET}"}}
+    }}"#).unwrap();
+    for args in [vec!["mcp", "list"], vec!["mcp", "get", "plugin:probe:web"]] {
+        let output = isolated_command(&temp)
+            .env("PROBE_SECRET", "fixture-private")
+            .arg("--plugin-dir")
+            .arg(&root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let rows = String::from_utf8(output.stdout).unwrap();
+        assert!(!rows.contains("fixture-private"), "{rows}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-private"));
+        if args[1] == "list" {
+            assert!(
+                rows.contains(&format!("plugin:probe:safe: echo {}", root.display())),
+                "{rows}"
+            );
+            assert!(rows.contains("plugin:probe:run: stdio - "), "{rows}");
+            assert!(rows.contains("plugin:probe:web: http (HTTP) - "), "{rows}");
+        } else {
+            assert!(
+                rows.contains("  URL: http\n  Headers:\n    X-Mode: [REDACTED]"),
+                "{rows}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mcp_and_plugin_command_diagnostics_do_not_duplicate_tracing() {
+    let temp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        isolated_command(&temp)
+            .env_remove("DEBUG")
+            .env_remove("DEBUG_SDK")
+            .env_remove("RUST_LOG")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["plugin", "list", "--data-size", "not-installed", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        output.stderr,
+        "✘ --data-size names a plugin that is not installed\n".as_bytes()
+    );
+
+    std::fs::write(
+        temp.path().join("project/.mcp.json"),
+        r#"{"mcpServers":{"invalid":{"type":"http","url":"x","headersHelper":false}}}"#,
+    )
+    .unwrap();
+    let output = run(&["mcp", "list"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("headersHelper: expected string"));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn mcp_safe_mode_skips_inline_and_ambient_servers_and_suggestions() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut list = isolated_command(&temp);
+    let root = temp.path().join("plugin");
+    std::fs::create_dir_all(&root).unwrap();
+    let document = r#"{"mcpServers":{"sample":{"command":"echo"}}}"#;
+    std::fs::write(root.join(".mcp.json"), document).unwrap();
+    std::fs::write(temp.path().join("project/.mcp.json"), document).unwrap();
+    list.arg("--safe-mode")
+        .arg("--plugin-dir")
+        .arg(&root)
+        .args(["mcp", "list"])
+        .assert()
+        .success()
+        .stdout("No MCP servers configured. Use `lingxi-cli mcp add` to add a server.\n");
+    isolated_command(&temp)
+        .env("LINGXI_SAFE_MODE", "1")
+        .arg("--plugin-dir")
+        .arg(&root)
+        .args(["mcp", "get", "sample"])
+        .assert()
+        .failure()
+        .stderr("No MCP server named \"sample\". Run `lingxi-cli mcp add` to add one.\n");
+}
+
+#[test]
+fn mcp_inspection_uses_authored_values_even_with_non_scalar_siblings() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut list = isolated_command(&temp);
+    std::fs::write(temp.path().join("project/.mcp.json"), r#"{"unrelated":"\ud800","mcpServers":{"sample":{"command":"echo","args":["${MCP_TEST_ARG}"],"env":{"A":"${MCP_TEST_ARG}"}}}}"#).unwrap();
+    let mut get = isolated_command(&temp);
+    for command in [
+        list.args(["mcp", "list"]),
+        get.args(["mcp", "get", "sample"]),
+    ] {
+        let output = command
+            .env("MCP_TEST_ARG", "fixture-private")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("${MCP_TEST_ARG}"), "{text}");
+        assert!(!text.contains("fixture-private"), "{text}");
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("fixture-private"));
+    }
+}
+
+#[test]
+fn mcp_setting_sources_filter_before_precedence_and_plugin_deduplication() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let _ = isolated_command(&temp);
+    let project = temp.path().join("project").canonicalize().unwrap();
+    let key = migrations::global_config::project_path_for_config(&project);
+    let plugin = temp.path().join("demo");
+    let manifest = plugin.join(branding::CLAUDE_PLUGIN_MANIFEST_DIR);
+    std::fs::create_dir_all(&manifest).unwrap();
+    std::fs::write(
+        manifest.join("plugin.json"),
+        r#"{"name":"demo","version":"1.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        plugin.join(".mcp.json"),
+        r#"{"mcpServers":{"inline":{"command":"echo","args":["user-value"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"shared":{"command":"echo","args":["project-value"]}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        temp.path().join("config").join(branding::GLOBAL_CONFIG_FILE),
+        json!({
+            "mcpServers":{"shared":{"command":"echo","args":["user-value"]}},
+            "projects":{ (key):{"mcpServers":{"shared":{"command":"echo","args":["local-value"],"disabled":true}}}}
+        }).to_string(),
+    ).unwrap();
+
+    for (sources, expected, inline) in [
+        ("user", "user-value", false),
+        ("project", "project-value", true),
+        ("local", "local-value", true),
+        ("project,local", "local-value", true),
+        ("", "", true),
+    ] {
+        let invoke = |args: &[&str]| {
+            let output = isolated_command(&temp)
+                .args(["--setting-sources", sources, "--plugin-dir"])
+                .arg(&plugin)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{sources}: {output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let list = invoke(&["mcp", "list"]);
+        assert_eq!(
+            list.contains("plugin:demo:inline: echo user-value"),
+            inline,
+            "{sources}: {list}"
+        );
+        if expected.is_empty() {
+            assert!(!list.contains("shared:"), "{list}");
+        } else {
+            assert!(
+                list.contains(&format!("shared: echo {expected} - ")),
+                "{sources}: {list}"
+            );
+            let detail = invoke(&["mcp", "get", "shared"]);
+            assert!(
+                detail.contains(&format!("  Args: {expected}\n")),
+                "{sources}: {detail}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mcp_setting_sources_exclude_probes_diagnostics_and_suggestions_but_keep_denies() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let mut list = isolated_command(&temp);
+    let project = temp.path().join("project").canonicalize().unwrap();
+    let key = migrations::global_config::project_path_for_config(&project);
+    std::fs::write(
+        temp.path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        json!({
+            "mcpServers":{"user1":{"command":"echo"}},
+            "projects":{ (key):{
+                "disabledMcpServers":["user1"],
+                "mcpServers":{
+                    "localhidden":{"command":"touch","args":["must-not-run"]},
+                    "badlocal":{"type":"http","url":"x","headersHelper":false}
+                }
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{
+        "pending":{"command":"echo"},
+        "badproject":{"type":"http","url":"x","headersHelper":false}
+    }}"#,
+    )
+    .unwrap();
+    list.args(["--setting-sources", "user", "mcp", "list"]).assert().success()
+        .stdout("Checking MCP server health…\n\nuser1: echo - ⊘ Disabled for this project (re-enable via /mcp)\n");
+    isolated_command(&temp)
+        .args(["--setting-sources", "user", "mcp", "get", "localhidden"])
+        .assert()
+        .failure()
+        .stderr("No MCP server named \"localhidden\". Configured servers: user1\n");
+    assert!(!project.join("must-not-run").exists());
+    let output = isolated_command(&temp)
+        .args(["--setting-sources", "project", "mcp", "list"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let rows = String::from_utf8(output.stdout).unwrap();
+    assert!(rows.contains("badproject"), "{rows}");
+    assert!(
+        !rows.contains("badlocal") && !rows.contains("user1"),
         "{rows}"
     );
 }

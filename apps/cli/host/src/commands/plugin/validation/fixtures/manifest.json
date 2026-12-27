@@ -1,0 +1,28 @@
+{
+  "name": "demo",
+  "mcpServers": {
+    "zeta": {
+      "command": "ls",
+      "args": [
+        "foo",
+        "bar"
+      ]
+    },
+    "alpha": {
+      "type": "stdio",
+      "command": "ls",
+      "env": {
+        "FOO": "foo",
+        "BAR": "abc"
+      }
+    },
+    "remote": {
+      "type": "sse",
+      "url": "https://api.example.org:443/path?token=abc"
+    },
+    "abc": {
+      "type": "http",
+      "url": "https://api.example.org/path"
+    }
+  }
+}

@@ -147,6 +147,8 @@ pub struct BackgroundLaunchOptions {
     pub agents: Option<String>,
     pub agent: Option<String>,
     pub plugin_dir: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_dir_no_mcp: Option<Vec<String>>,
     pub plugin_url: Vec<String>,
     pub effort: Option<String>,
     pub betas: Option<Vec<String>>,
@@ -228,6 +230,7 @@ impl BackgroundLaunchOptions {
             agents: argv.agents.clone(),
             agent: argv.agent.clone(),
             plugin_dir: argv.plugin_dir.clone(),
+            plugin_dir_no_mcp: argv.plugin_dir_no_mcp.clone(),
             plugin_url: argv.plugin_url.clone(),
             effort: argv.effort.clone(),
             betas: argv.betas.clone(),
@@ -341,6 +344,7 @@ impl BackgroundLaunchOptions {
         argv.agents.clone_from(&self.agents);
         argv.agent.clone_from(&self.agent);
         argv.plugin_dir.clone_from(&self.plugin_dir);
+        argv.plugin_dir_no_mcp.clone_from(&self.plugin_dir_no_mcp);
         argv.plugin_url.clone_from(&self.plugin_url);
         argv.effort.clone_from(&self.effort);
         argv.betas.clone_from(&self.betas);
@@ -1150,6 +1154,26 @@ mod tests {
                 rows: 43,
             },
         }
+    }
+
+    #[test]
+    fn background_launch_keeps_caller_owned_mcp_separate_from_regular_plugins() {
+        let args = Argv::from_iter([
+            "lingxi-cli",
+            "--plugin-dir-no-mcp",
+            "owned-a",
+            "--plugin-dir",
+            "regular",
+            "--plugin-dir-no-mcp",
+            "owned-b",
+        ])
+        .unwrap();
+        let bytes = serde_json::to_vec(&BackgroundLaunchOptions::from_argv(&args)).unwrap();
+        let restored: BackgroundLaunchOptions = serde_json::from_slice(&bytes).unwrap();
+        let mut child = Argv::from_iter(["lingxi-cli"]).unwrap();
+        restored.apply(&mut child);
+        assert_eq!(child.plugin_dir, args.plugin_dir);
+        assert_eq!(child.plugin_dir_no_mcp.unwrap(), ["owned-a", "owned-b"]);
     }
 
     #[test]

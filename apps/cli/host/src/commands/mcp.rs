@@ -1,8 +1,7 @@
 //! `lingxi-cli mcp` — Configure and manage MCP servers.
 //!
-//! Byte-faithful clap surface (children + options + help) for the whole `mcp`
-//! family, matching claude-code 2.1.252's commander surface (only the
-//! "lingxi-cli" branding differs from "claude" in the usage line).
+//! MCP CLI surface, with local configuration and output compatible with
+//! Claude Code and the LingXi command name and policy extensions retained.
 //!
 //! REAL-IMPLEMENTED, local-config only (no network, no LLM turn):
 //!   * `add` / `add-json` — write a server into the chosen scope's config file
@@ -18,6 +17,9 @@
 //! `serve` enters a real long-running CLI path; `login` / `logout` drive the
 //! configured MCP OAuth flow via `mcp::oauth`; `add-from-claude-desktop` imports
 //! Claude Desktop server entries into the selected scope.
+
+mod add_json;
+mod display;
 
 use crate::exit_codes::{RUNTIME_ERROR, SUCCESS};
 use clap::{Args, Subcommand};
@@ -130,7 +132,7 @@ pub enum Sub {
     ///   claude mcp add --transport http corridor https://app.corridor.dev/api/mcp --header "Authorization: Bearer ..."
     ///
     ///   # Add stdio server with environment variables:
-    ///   claude mcp add my-server -e API_KEY=xxx -- npx my-mcp-server
+    ///   claude mcp add my-server -e API_KEY=xxx -- node ./my-server.js
     ///
     ///   # Add stdio server with subprocess flags:
     ///   claude mcp add my-server -- my-command --some-flag arg1
@@ -138,16 +140,18 @@ pub enum Sub {
     /// Import MCP servers from Claude Desktop (Mac and WSL only)
     #[command(name = "add-from-claude-desktop")]
     AddFromClaudeDesktop(AddFromClaudeDesktopArgs),
-    /// Add an MCP server (stdio, SSE, HTTP, or WebSocket) with a JSON string
+    /// Add an MCP server (stdio, SSE, HTTP, or WebSocket) with a JSON string, or - to read it from stdin
     #[command(name = "add-json")]
     AddJson(AddJsonArgs),
     /// Get details about an MCP server. Unapproved .mcp.json servers are shown
     /// as ⏸ Pending approval and not connected to; approved servers are
-    /// health-checked unless disabled for this project.
+    /// health-checked unless disabled for this project. In a folder you have not
+    /// trusted, user, plugin, and managed stdio servers are not started and show Not checked.
     Get(GetArgs),
     /// List configured MCP servers. Unapproved .mcp.json servers are shown as ⏸
     /// Pending approval and not connected to; approved servers are
-    /// health-checked unless disabled for this project.
+    /// health-checked unless disabled for this project. In a folder you have not
+    /// trusted, user, plugin, and managed stdio servers are not started and show Not checked.
     List,
     /// Authenticate with an MCP server (HTTP, SSE, or claude.ai connector)
     Login(LoginArgs),
@@ -207,7 +211,7 @@ pub struct AddArgs {
         action = clap::ArgAction::Append
     )]
     pub env: Vec<String>,
-    /// Set headers for HTTP/SSE servers (e.g. -H "X-Api-Key: abc123" -H "X-Custom: value")
+    /// Set headers for HTTP/SSE servers, repeat for more (e.g. -H "X-Api-Key: abc123")
     #[arg(
         short = 'H',
         long = "header",
@@ -230,7 +234,7 @@ pub struct AddArgs {
         default_value = "local"
     )]
     pub scope: String,
-    /// Transport type (stdio, sse, http). Defaults to stdio if not specified.
+    /// Transport type (stdio, sse, http). Defaults to stdio.
     // Raw string (not a `ValueEnum`) so `streamable-http` is accepted as an
     // `http` alias and an invalid value yields claude's exact `Invalid transport
     // type: …` message. Validated in `run_add` via [`parse_add_transport`].
@@ -260,7 +264,7 @@ pub struct AddJsonArgs {
     // not clap's default SCREAMING_SNAKE_CASE `<NAME>`.
     #[arg(value_name = "name")]
     pub name: String,
-    /// JSON server config.
+    /// JSON server config or - to read from stdin.
     #[arg(value_name = "json")]
     pub json: String,
     /// Prompt for OAuth client secret (or set MCP_CLIENT_SECRET env var)
@@ -273,7 +277,7 @@ pub struct AddJsonArgs {
         value_name = "scope",
         default_value = "local"
     )]
-    pub scope: ScopeArg,
+    pub scope: String,
 }
 
 /// `mcp get <name>` options.
@@ -341,12 +345,16 @@ pub struct ServeArgs {
 
 /// Run the `mcp` family.
 pub async fn run(cli: &Cli) -> i32 {
+    run_with_argv(cli, &crate::argv::Argv::default()).await
+}
+
+pub(super) async fn run_with_argv(cli: &Cli, argv: &crate::argv::Argv) -> i32 {
     // Standalone subcommands still need to enter the same analytics path as
     // runtime-backed commands. `AnalyticsBus::log_event` mirrors the event to
     // the process telemetry runtime even when no command-specific sink is
     // attached. Avoid retaining the last 1,000 events without a consumer.
     let analytics_bus = Arc::new(telemetry::AnalyticsBus::with_default_sink());
-    run_with_analytics_bus(cli, Some(&analytics_bus)).await
+    run_with_analytics_bus(cli, Some(&analytics_bus), argv).await
 }
 
 /// Run the `mcp` family with a caller-owned analytics bus.
@@ -358,12 +366,13 @@ pub async fn run_with_shared_analytics_bus(
     cli: &Cli,
     analytics_bus: Arc<telemetry::AnalyticsBus>,
 ) -> i32 {
-    run_with_analytics_bus(cli, Some(&analytics_bus)).await
+    run_with_analytics_bus(cli, Some(&analytics_bus), &crate::argv::Argv::default()).await
 }
 
 async fn run_with_analytics_bus(
     cli: &Cli,
     analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    argv: &crate::argv::Argv,
 ) -> i32 {
     let Some(command) = &cli.command else {
         // Bare `lingxi-cli mcp`: print help, matching claude's commander group.
@@ -374,8 +383,8 @@ async fn run_with_analytics_bus(
         Sub::Add(a) => run_add(a, analytics_bus).await,
         Sub::AddJson(a) => run_add_json(a, analytics_bus).await,
         Sub::Remove(a) => run_remove(a, analytics_bus).await,
-        Sub::List => run_list(analytics_bus).await,
-        Sub::Get(a) => run_get(a, analytics_bus).await,
+        Sub::List => run_list(analytics_bus, argv).await,
+        Sub::Get(a) => run_get(a, analytics_bus, argv).await,
         Sub::ResetProjectChoices => run_reset_project_choices(),
         Sub::Serve(a) => run_serve(a).await,
         Sub::Login(a) => run_login(a, analytics_bus).await,
@@ -1722,7 +1731,8 @@ fn parse_add_transport(t: &str) -> Result<Transport, String> {
 /// are no headers (then no block is printed). Built from the ordered pairs so
 /// the key order matches claude even though the stored JSON map may sort.
 fn headers_display_block(headers: &[String]) -> Option<String> {
-    let pairs = parse_header_pairs(headers).ok()?; // validation already passed in build_add_entry
+    let pairs: lingxi_core::host::McpHeaders =
+        parse_header_pairs(headers).ok()?.into_iter().collect();
     if pairs.is_empty() {
         return None;
     }
@@ -1732,7 +1742,7 @@ fn headers_display_block(headers: &[String]) -> Option<String> {
         s.push_str(&format!(
             "  {}: {}{comma}\n",
             serde_json::Value::String(k.clone()),
-            serde_json::Value::String(v.clone()),
+            serde_json::Value::String(redacted(k, v)),
         ));
     }
     s.push('}');
@@ -1817,7 +1827,11 @@ async fn run_add(a: &AddArgs, analytics_bus: Option<&Arc<telemetry::AnalyticsBus
                     // claude's template is `${p} ${i.join(" ")}` — the space after
                     // the command is ALWAYS emitted, so with no args there is a
                     // DOUBLE space before ` to` (`…with command: mycmd  to … config`).
-                    let cmd = format!("{} {}", a.command_or_url, a.args.join(" "));
+                    let cmd = format!(
+                        "{} {}",
+                        display_command(&a.command_or_url),
+                        visible_stdio_args(a.args.iter().map(String::as_str))
+                    );
                     println!(
                         "Added stdio MCP server {} with command: {} to {} config",
                         a.name,
@@ -1868,49 +1882,6 @@ async fn run_add(a: &AddArgs, analytics_bus: Option<&Arc<telemetry::AnalyticsBus
     }
 }
 
-/// Whether a parsed `mcp add-json` value satisfies claude's server-config
-/// schema. claude validates the JSON and emits ONE root-level message for any
-/// failure, so callers only need a boolean. Rules (verified against the live
-/// 2.1.191 binary): must be an object; `type` defaults to `stdio` and must be
-/// one of stdio/sse/http/streamable-http (any other value, or a non-string
-/// type, fails); stdio requires a string `command` (with optional array `args`
-/// and object `env`); sse/http/streamable-http require a string `url` (with
-/// optional object `headers`). Unknown extra fields are allowed.
-fn mcp_json_config_is_valid(v: &serde_json::Value) -> bool {
-    let Some(obj) = v.as_object() else {
-        return false;
-    };
-    let ty = match obj.get("type") {
-        None => "stdio",
-        Some(serde_json::Value::String(s)) => s.as_str(),
-        Some(_) => return false,
-    };
-    match ty {
-        "stdio" => {
-            if !matches!(obj.get("command"), Some(serde_json::Value::String(_))) {
-                return false;
-            }
-            if obj.get("args").is_some_and(|a| !a.is_array()) {
-                return false;
-            }
-            if obj.get("env").is_some_and(|e| !e.is_object()) {
-                return false;
-            }
-            true
-        }
-        "sse" | "http" | "streamable-http" => {
-            if !matches!(obj.get("url"), Some(serde_json::Value::String(_))) {
-                return false;
-            }
-            if obj.get("headers").is_some_and(|h| !h.is_object()) {
-                return false;
-            }
-            true
-        }
-        _ => false,
-    }
-}
-
 /// Implement `mcp add-json`.
 async fn run_add_json(
     a: &AddJsonArgs,
@@ -1920,39 +1891,26 @@ async fn run_add_json(
         eprintln!("--client-secret is unsupported for add-json. No configuration was saved.");
         return RUNTIME_ERROR;
     }
-    // a parse error, a non-object, or any schema violation all surface as the
-    // same root-level message on stderr (exit 1).
-    let entry: serde_json::Value = match serde_json::from_str(&a.json) {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("Invalid configuration: : Invalid input");
+    let scope = match parse_add_scope(&a.scope) {
+        Ok(scope) => scope,
+        Err(msg) => {
+            eprintln!("{msg}");
             return RUNTIME_ERROR;
         }
     };
-    if !mcp_json_config_is_valid(&entry)
-        || configuration_admin::mcp_admin::validate_single_server(
-            scope_label(WritableScope::from(a.scope)),
-            &a.name,
-            &entry,
-        )
-        .is_err()
-    {
-        eprintln!("Invalid configuration: : Invalid input");
-        return RUNTIME_ERROR;
-    }
-
-    // Transport label for the success string mirrors claude: read the `type`
-    // field (default "stdio") and lowercase it.
-    let mut ty = entry
+    let entry = match add_json::read(&a.json, &a.name, scope_label(scope)).await {
+        Ok(entry) => entry,
+        Err(msg) => {
+            eprintln!("{msg}");
+            return RUNTIME_ERROR;
+        }
+    };
+    let ty = entry
         .get("type")
         .and_then(serde_json::Value::as_str)
-        .unwrap_or("stdio")
-        .to_string();
-    if ty == "streamable-http" {
-        ty = "http".to_string();
-    }
+        .unwrap_or("stdio");
 
-    match write_server(&a.name, &entry, WritableScope::from(a.scope)) {
+    match write_server(&a.name, &entry, scope) {
         Ok(WriteOutcome::Added(_path)) => {
             // JSON import emits only after validation and persistence succeed;
             // malformed/duplicate input follows the CLI failure path without
@@ -1960,14 +1918,14 @@ async fn run_add_json(
             emit_mcp_cli_event(
                 analytics_bus,
                 telemetry::tengu::mcp::ADD,
-                mcp_add_json_metadata(WritableScope::from(a.scope), &ty),
+                mcp_add_json_metadata(scope, ty),
             )
             .await;
             println!(
                 "Added {} MCP server {} to {} config",
                 ty,
                 a.name,
-                scope_label(WritableScope::from(a.scope))
+                scope_label(scope)
             );
             SUCCESS
         }
@@ -1975,7 +1933,7 @@ async fn run_add_json(
             eprintln!(
                 "MCP server {} already exists in {}",
                 a.name,
-                scope_exists_suffix(WritableScope::from(a.scope))
+                scope_exists_suffix(scope)
             );
             RUNTIME_ERROR
         }
@@ -2255,28 +2213,11 @@ fn remove_server(name: &str, scope: WritableScope) -> Result<Option<PathBuf>, St
 // list / get
 // ──────────────────────────────────────────────────────────────────────────
 
-/// Byte-exact claude-code status for an unapproved `.mcp.json` server (binary
-/// `SSc = "\u23F8 Pending approval (run \`claude\` to approve)"`). Shown by
-/// `mcp list` / `mcp get` for pending project servers, which are NEVER
-/// health-checked or spawned (the binary skips `ySc` for the pending branch).
-const PENDING_APPROVAL: &str = "\u{23F8} Pending approval (run `lingxi-cli` to approve)";
+/// These are preflight statuses. None of these rows may open a connection.
+const PENDING_APPROVAL: &str = "⏸ Pending approval (run `lingxi-cli` here and approve when asked)";
+const NOT_CHECKED: &str = "- Not checked (folder not trusted; run `lingxi-cli` here)";
+const DISABLED: &str = "⊘ Disabled for this project (re-enable via /mcp)";
 
-/// Implement `mcp list`. Reads the merged server set across all three scopes
-/// and prints each as `<name>: <summary>`.
-///
-/// Unapproved (repo-self-approved) project `.mcp.json` servers in an untrusted
-/// workspace are shown as `\u23F8 Pending approval (run `claude` to approve)`
-/// and are NOT connected to — 1:1 with the binary `mcp list` (`$Tf`):
-/// `status: n.has(i) ? SSc : (await ySc(i,a)).status`, where the pending branch
-/// skips the health check (`ySc` = the spawn/connect probe).
-///
-/// APPROVED servers are health-checked over the network (`✔ Connected` /
-/// `✘ Failed to connect`); pending ones show the approval status, servers
-/// with a config-level error show `- Not configured`, and explicitly-REJECTED
-/// project servers are omitted entirely (the binary's list-path `J9` call has
-/// no `includeRejectedProjectServers`). A config-diagnostics footer (`vgn`)
-/// follows the rows.
-///
 /// How long a single server gets to complete its initialize handshake.
 ///
 /// A wedged server must not hang the listing: it reports as a timeout and the
@@ -2340,7 +2281,10 @@ async fn probe_server_health(
             let _ = registry.disconnect(&cfg.name).await;
             (CONNECTED.to_string(), None)
         }
-        Ok(Err(error)) => (FAILED_TO_CONNECT.to_string(), Some(error.to_string())),
+        Ok(Err(error)) => (
+            FAILED_TO_CONNECT.to_string(),
+            Some(redact_diagnostic_urls(&error.to_string())),
+        ),
         Err(_) => (
             FAILED_TO_CONNECT.to_string(),
             Some(format!(
@@ -2351,36 +2295,98 @@ async fn probe_server_health(
     }
 }
 
-async fn run_list(analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
+/// The list and detail views must agree about which entries may be probed.
+/// Project approval is independent of workspace trust. A local entry was
+/// explicitly configured for this project, unlike a user or plugin command.
+async fn health_status(
+    registry: &mcp::McpRegistry,
+    cfg: &mcp::McpServerConfig,
+    approval: &ProjectServerApproval,
+) -> (String, Option<String>) {
+    use lingxi_core::{host::McpTransportSpec, types::SettingsScope};
+    use mcp::server_gate::{McpServerBlockReason as Reason, McpServerDecision::Block};
+    let project = cfg.scope == ConfigScope::Settings(SettingsScope::Project);
+    if is_rejected_project_server(cfg, &approval.rejected) {
+        return (REJECTED.into(), None);
+    }
+    if is_pending_project_server(cfg, &approval.pending) || (project && !approval.trusted) {
+        return (PENDING_APPROVAL.into(), None);
+    }
+    // Also cover bare maps and entries added during a concurrent config edit.
+    if let Block(reason) = approval.policy.decide(cfg) {
+        return match reason {
+            Reason::ProjectRejected => (REJECTED.into(), None),
+            Reason::ProjectPendingApproval => (PENDING_APPROVAL.into(), None),
+            Reason::ProjectUnresolvedEnvRef => (
+                FAILED_TO_CONNECT.into(),
+                Some(mcp::server_gate::PROJECT_UNRESOLVED_ENV_REF_REFUSAL.into()),
+            ),
+            Reason::NameDenied | Reason::BuiltinNotEnabled => (DISABLED.into(), None),
+        };
+    }
+    if cfg.disabled {
+        return (DISABLED.into(), None);
+    }
+    if let Some((status, issue)) = unconnectable_status(cfg) {
+        return (status.into(), issue.map(str::to_owned));
+    }
+    if !approval.trusted
+        && cfg.scope != ConfigScope::Settings(SettingsScope::Local)
+        && matches!(
+            cfg.spec,
+            McpTransportSpec::Stdio { .. }
+                | McpTransportSpec::Http {
+                    headers_helper: Some(_),
+                    ..
+                }
+                | McpTransportSpec::Sse {
+                    headers_helper: Some(_),
+                    ..
+                }
+                | McpTransportSpec::WebSocket {
+                    headers_helper: Some(_),
+                    ..
+                }
+        )
+    {
+        return (NOT_CHECKED.into(), None);
+    }
+    let (status, issue) = probe_server_health(registry, cfg).await;
+    // A transport error may quote an expanded command or URL.
+    (
+        status,
+        issue.filter(|_| !cfg.metadata.redact_plugin_details && !cfg.metadata.expanded_from_env),
+    )
+}
+
+async fn run_list(
+    analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    argv: &crate::argv::Argv,
+) -> i32 {
     emit_mcp_cli_event(
         analytics_bus,
         telemetry::tengu::mcp::LIST,
         LogEventMetadata::new(),
     )
     .await;
-    let approval = project_server_approval();
+    let scope = InspectionScope::resolve(argv).await;
+    let (servers, authored) = load_inspected_servers(&argv.plugin_dir, scope).await;
+    let approval = inspection_approval(scope.sources.1);
     // Explicitly-rejected project servers are REMOVED before anything else
     // looks at the list: the oracle's list path calls `J9` without
     // `includeRejectedProjectServers`, so `afe` (@231822034) never puts them in
     // the server map — which is the map `mJy` tests for emptiness
     // (`Object.keys(t).length === 0`). A workspace whose only server is rejected
     // therefore gets the empty-state message, not an empty health check.
-    let servers = listed_servers(load_all_servers(), &approval.rejected);
-    let suppress_warnings = mcp_config_warnings_suppressed().await;
+    let servers = listed_servers(servers, &approval.rejected);
     if servers.is_empty() {
         println!("No MCP servers configured. Use `lingxi-cli mcp add` to add a server.");
         // The oracle renders the config-diagnostics panel (`vgn`) under the
         // empty-state message too.
-        print_config_diagnostics(suppress_warnings);
+        print_config_diagnostics(scope.sources, &approval, &servers);
         return SUCCESS;
     }
 
-    // The health check SPAWNS stdio servers and opens network connections, so
-    // it runs only for servers the user has actually accepted: user- and
-    // local-scope servers were added by an explicit `mcp add`, and a project
-    // `.mcp.json` server stays PENDING until approved. That bound is what makes
-    // this safe now that discovery walks up to ancestor `.mcp.json` files — an
-    // inherited config is listed, never executed, until someone approves it.
     println!("Checking MCP server health\u{2026}");
     println!();
 
@@ -2390,28 +2396,13 @@ async fn run_list(analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
 
     use futures::StreamExt;
     let registry = &registry;
-    let pending = &approval.pending;
+    let approval = &approval;
+    let authored = &authored;
     // Limit in-flight dials while preserving discovery order and approval gates.
     let mut rows = futures::stream::iter(servers.iter())
         .map(|cfg| async move {
-            let summary = transport_summary(&cfg.spec);
-            if is_pending_project_server(cfg, pending) {
-                // Unapproved project server: never spawned, so never health-checked
-                // — 1:1 with the binary, whose pending branch skips `ySc`. The
-                // transport summary still prints: hiding the URL makes it
-                // impossible to see WHAT you are being asked to approve.
-                return format!("{}: {summary} - {PENDING_APPROVAL}", cfg.name);
-            }
-            if let Some((status, issue)) = unconnectable_status(cfg) {
-                // The config alone decides the outcome; nothing is dialed. `fEp`
-                // joins an issue onto the status with an em dash.
-                let status = match issue {
-                    Some(issue) => format!("{status} \u{2014} {issue}"),
-                    None => status.to_string(),
-                };
-                return format!("{}: {summary} - {status}", cfg.name);
-            }
-            let (status, issue) = probe_server_health(registry, cfg).await;
+            let summary = authored.summary(cfg);
+            let (status, issue) = health_status(registry, cfg, approval).await;
             let status = issue
                 .map(|issue| format!("{status} \u{2014} {issue}"))
                 .unwrap_or(status);
@@ -2423,7 +2414,7 @@ async fn run_list(analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
     }
     // Config diagnostics footer — the oracle's `vgn` panel rendered under the
     // rows (missing env vars, whitespace, skipped entries, `servers` typo).
-    print_config_diagnostics(suppress_warnings);
+    print_config_diagnostics(scope.sources, approval, &servers);
     SUCCESS
 }
 
@@ -2441,82 +2432,43 @@ fn listed_servers(
         .collect()
 }
 
-/// Implement `mcp get`. Prints one server's details, or the
-/// no-such-server message (exit 0) when absent.
-async fn run_get(a: &GetArgs, analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>) -> i32 {
+/// Print one server's details, or report a missing server on stderr.
+async fn run_get(
+    a: &GetArgs,
+    analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    argv: &crate::argv::Argv,
+) -> i32 {
     emit_mcp_cli_event(
         analytics_bus,
         telemetry::tengu::mcp::GET,
         mcp_get_metadata(&a.name),
     )
     .await;
-    let servers = load_all_servers();
+    let scope = InspectionScope::resolve(argv).await;
+    let (servers, authored) = load_inspected_servers(&argv.plugin_dir, scope).await;
+    let approval = inspection_approval(scope.sources.1);
     let Some(cfg) = servers.iter().find(|c| c.name == a.name) else {
-        // claude: not-found → stderr + exit 1. `mcp get` uses the LOADED view
-        // (user + local + approved project), flagging pending `.mcp.json` servers
-        // separately — distinct from `mcp remove`'s full config-level listing.
-        eprintln!("{}", not_found_message_get(&a.name));
+        eprintln!("{}", not_found_message_get(&a.name, &servers, &approval));
         return RUNTIME_ERROR;
     };
-
-    // A pending (unapproved) project `.mcp.json` server in an untrusted
-    // workspace is shown with the Pending-approval status and is NOT connected
-    // to — 1:1 with the binary `mcp get` (`hJy`): `s==="pending" ?
-    // {status:TEp} : s==="rejected" ? {status:fJy} : await yEp(t,i)`, where the
-    // pending AND rejected branches SKIP the `yEp` health-check/spawn. The
-    // transport details are still printed (the binary keeps appending
-    // Type/URL/etc. after the Status line). Only PROJECT servers can be
-    // pending/rejected (user/local servers never require approval).
-    let approval = project_server_approval();
-    let is_pending = is_pending_project_server(cfg, &approval.pending);
-    let is_rejected = is_rejected_project_server(cfg, &approval.rejected);
-
+    let registry = mcp::McpRegistry::new(Arc::new(platform_posix::PosixMcpTransport::new()));
+    let (status, issue) = health_status(&registry, cfg, &approval).await;
     println!("{}:", cfg.name);
     println!("  Scope: {}", scope_detail(cfg.scope));
-    if is_pending {
-        println!("  Status: {PENDING_APPROVAL}");
-    } else if is_rejected {
-        println!("  Status: {REJECTED}");
-    } else if let Some((status, issue)) = unconnectable_status(cfg) {
-        // `hJy` emits the issue on its own line right after the status:
-        // `` `  Status: ${a.status}`, ...a.issue ? [`  Issue: ${a.issue}`] : [] ``.
-        println!("  Status: {status}");
-        if let Some(issue) = issue {
-            println!("  Issue: {issue}");
-        }
-    } else {
-        let transport: std::sync::Arc<dyn lingxi_core::host::McpTransport> =
-            std::sync::Arc::new(platform_posix::PosixMcpTransport::new());
-        let registry = mcp::McpRegistry::new(transport);
-        let (status, issue) = probe_server_health(&registry, cfg).await;
-        println!("  Status: {status}");
-        if let Some(issue) = issue {
-            println!("  Issue: {issue}");
-        }
+    println!("  Status: {status}");
+    if let Some(issue) = issue {
+        println!("  Issue: {issue}");
     }
-    match &cfg.spec {
-        lingxi_core::host::McpTransportSpec::Stdio { command, args, env } => {
-            println!("  Type: stdio");
-            println!("  Command: {command}");
-            println!("  Args: {}", args.join(" "));
-            println!("  Environment:");
-            let mut keys: Vec<&String> = env.keys().collect();
-            keys.sort();
-            for k in keys {
-                println!("    {k}={}", env[k]);
-            }
-        }
-        lingxi_core::host::McpTransportSpec::Sse { url, .. } => {
-            println!("  Type: sse");
-            println!("  URL: {url}");
-        }
-        lingxi_core::host::McpTransportSpec::Http { url, .. } => {
-            println!("  Type: http");
-            println!("  URL: {url}");
-        }
-        other => {
-            println!("  Type: {}", other.kind());
-        }
+    authored.print_details(cfg);
+    if !matches!(
+        cfg.scope,
+        ConfigScope::Settings(
+            lingxi_core::types::SettingsScope::User
+                | lingxi_core::types::SettingsScope::Local
+                | lingxi_core::types::SettingsScope::Project
+        )
+    ) {
+        return SUCCESS;
     }
     println!();
     let scope_flag = scope_flag_label(cfg.scope);
@@ -2551,25 +2503,136 @@ fn nearest_project_mcp_json(cwd: &std::path::Path) -> PathBuf {
     cwd.join(".mcp.json")
 }
 
-fn load_all_servers() -> Vec<mcp::connection::McpServerConfig> {
-    let cwd = match std::env::current_dir() {
-        Ok(c) => c,
-        Err(_) => PathBuf::from("."),
-    };
-    let project_mcp = nearest_project_mcp_json(&cwd);
-    let mut servers = if let Some(global) = global_config_path() {
-        mcp::json_config::load_mcp_servers(&project_mcp, &global, &cwd)
+/// User, project and local are independent discovery sources. Restrict them
+/// before name precedence and plugin deduplication, never after a connection.
+type Sources = (bool, bool, bool);
+
+#[derive(Clone, Copy)]
+struct InspectionScope {
+    sources: Sources,
+    managed_only: bool,
+}
+
+impl InspectionScope {
+    async fn resolve(argv: &crate::argv::Argv) -> Self {
+        let managed_only = argv.safe_mode
+            || lingxi_core::host::env::is_env_truthy(
+                std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
+            )
+            || mcp_config_warnings_suppressed().await;
+        let sources = if managed_only {
+            (false, false, false)
+        } else {
+            crate::init::settings_file_source_flags(argv.setting_sources.as_deref())
+        };
+        Self {
+            sources,
+            managed_only,
+        }
+    }
+}
+
+fn load_all_servers() -> Vec<mcp::McpServerConfig> {
+    merge_cli_servers(Vec::new(), (true, true, true))
+}
+
+fn inspection_approval(include_project: bool) -> ProjectServerApproval {
+    if !include_project {
+        // Trust and disabled-server policy still apply even when the
+        // project .mcp.json itself is outside the selected sources.
+        let Some((global, cwd)) = global_config_path().zip(std::env::current_dir().ok()) else {
+            return ProjectServerApproval::default();
+        };
+        ProjectServerApproval {
+            trusted: migrations::global_config::check_has_trust_dialog_accepted(&global, &cwd),
+            policy: mcp::server_gate::McpPolicyContext::load(&global, &cwd),
+            ..Default::default()
+        }
     } else {
-        // No home: only a project .mcp.json could exist.
-        mcp::json_config::load_mcp_servers(&project_mcp, &PathBuf::from("/nonexistent"), &cwd)
+        project_server_approval()
+    }
+}
+
+/// Explicit inline plugins are session-only. No plugin installation, hook
+/// activation, credential lookup, or config mutation is needed for inspection.
+async fn load_inspected_servers(
+    plugin_dirs: &[PathBuf],
+    scope: InspectionScope,
+) -> (Vec<mcp::McpServerConfig>, display::Authored) {
+    if scope.managed_only {
+        let mut servers = Vec::new();
+        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        apply_inspection_policy(&mut servers, &cwd);
+        return (servers, display::Authored::default());
+    }
+    let mut authored = display::Authored::load(scope.sources);
+    if plugin_dirs.is_empty() {
+        return (merge_cli_servers(Vec::new(), scope.sources), authored);
+    }
+    let Ok(cwd) = std::env::current_dir() else {
+        return (merge_cli_servers(Vec::new(), scope.sources), authored);
     };
+    let plugins = crate::run::lingxi_home_dir().join("plugins");
+    let mut servers = Vec::new();
+    for (_, manifest, dir) in plugin::discover_cli_plugin_dirs(plugin_dirs).await {
+        if let Some(path) = manifest
+            .components
+            .inline_path
+            .as_deref()
+            .filter(|path| *path != dir.as_path())
+        {
+            authored.add_inline(plugin::plugin_mcp_server_configs(
+                &manifest, path, &plugins, &cwd,
+            ));
+        }
+        servers.extend(plugin::plugin_mcp_server_configs(
+            &manifest, &dir, &plugins, &cwd,
+        ));
+    }
+    (merge_cli_servers(servers, scope.sources), authored)
+}
+
+fn selected_project_mcp_path(cwd: &Path, include_project: bool) -> PathBuf {
+    if include_project {
+        nearest_project_mcp_json(cwd)
+    } else {
+        // The scoped loader skips this path. Avoid scanning ancestors too.
+        cwd.join(".mcp.json")
+    }
+}
+
+fn merge_cli_servers(
+    mut servers: Vec<mcp::McpServerConfig>,
+    sources: Sources,
+) -> Vec<mcp::McpServerConfig> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let project_mcp = selected_project_mcp_path(&cwd, sources.1);
+    let global = global_config_path().unwrap_or_else(|| PathBuf::from("/nonexistent"));
+    let configured =
+        mcp::json_config::load_mcp_servers_in_source_order(&project_mcp, &global, &cwd, sources);
+    if !servers.is_empty() {
+        plugin::manager::retain_distinct_mcp_servers(&mut servers, |cfg| cfg, &configured);
+        let mut seen: HashSet<_> = configured
+            .iter()
+            .map(mcp::McpServerConfig::authored_name_units)
+            .collect();
+        servers.retain(|cfg| seen.insert(cfg.authored_name_units()));
+        mcp::finalize_mcp_server_names_against(&mut servers, &configured);
+    }
+    servers.extend(configured);
+    apply_inspection_policy(&mut servers, &cwd);
+    servers
+}
+
+// Scope restrictions filter discovery. They must not drop explicit denies
+// that apply even to an organization-delivered server.
+fn apply_inspection_policy(servers: &mut Vec<mcp::McpServerConfig>, cwd: &Path) {
     let policy = mcp::enterprise_policy::read_effective_mcp_policy(
         &crate::run::lingxi_home_dir(),
-        &cwd,
+        cwd,
         mcp::enterprise_policy::flag_settings_policy(),
     );
-    mcp::enterprise_policy::apply_enterprise_mcp_policy_with(&mut servers, &policy);
-    servers
+    mcp::enterprise_policy::apply_enterprise_mcp_policy_with(servers, &policy);
 }
 
 /// Sorted list of all configured server names across every scope.
@@ -2584,8 +2647,38 @@ fn configured_server_names_sorted() -> Vec<String> {
 /// configured servers, capped at 8 names with an `(and N more …)` suffix.
 fn not_found_message(name: &str) -> String {
     let names = configured_server_names_sorted();
+    missing_server(name, &names, "")
+}
+
+fn missing_server(name: &str, names: &[String], clause: &str) -> String {
+    if names.is_empty() && !clause.is_empty() {
+        return format!(
+            "No MCP server named \"{name}\". .mcp.json servers are awaiting approval — run `lingxi-cli` in this directory to review them."
+        );
+    }
     if names.is_empty() {
         return format!("No MCP server named \"{name}\". Run `lingxi-cli mcp add` to add one.");
+    }
+    // Native lookup is case sensitive and resolves ties by sorted server
+    // name. Keep the quadratic command-line edit metric bounded for external
+    // server names, which are not subject to the CLI's add-name restrictions.
+    if name.len() <= 256 {
+        if let Some((_, suggestion)) = names
+            .iter()
+            .filter(|candidate| candidate.len() <= 256)
+            .map(|candidate| {
+                (
+                    crate::command_line_output::edit_distance(name, candidate, 2),
+                    candidate,
+                )
+            })
+            .filter(|(distance, _)| *distance <= 2)
+            .min_by_key(|(distance, _)| *distance)
+        {
+            return format!(
+                "No MCP server named \"{name}\". Did you mean \"{suggestion}\"? Run `lingxi-cli mcp list` to see all.{clause}"
+            );
+        }
     }
     const CAP: usize = 8;
     let shown = names[..names.len().min(CAP)].join(", ");
@@ -2597,31 +2690,7 @@ fn not_found_message(name: &str) -> String {
     } else {
         String::new()
     };
-    format!("No MCP server named \"{name}\". Configured servers: {shown}{suffix}")
-}
-
-/// User-scope (`~/.lingxi.json` top-level `mcpServers`) server names.
-fn user_server_names() -> Vec<String> {
-    global_config_path()
-        .and_then(|p| migrations::global_config::read_map(&p).ok())
-        .and_then(|m| m.get("mcpServers").and_then(|v| v.as_object()).cloned())
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default()
-}
-
-/// Local-scope (`~/.lingxi.json` `projects.<key>.mcpServers`) server names.
-fn local_server_names() -> Vec<String> {
-    global_config_path()
-        .zip(project_key())
-        .map_or_else(Vec::new, |(p, k)| local_server_names_at(&p, &k))
-}
-
-fn local_server_names_at(global_config_path: &Path, project_key: &str) -> Vec<String> {
-    migrations::global_config::get_project_config(global_config_path, project_key)
-        .ok()
-        .and_then(|m| m.get("mcpServers").and_then(|v| v.as_object()).cloned())
-        .map(|m| m.keys().cloned().collect())
-        .unwrap_or_default()
+    format!("No MCP server named \"{name}\". Configured servers: {shown}{suffix}{clause}")
 }
 
 /// claude `vSp`'s `i` term — `n.scope !== "enterprise" && (t.enterpriseActive
@@ -2727,7 +2796,10 @@ fn format_config_diagnostic_row(
         format!("{}: ", warning.path)
     };
     let guide = if is_last { '└' } else { '├' };
-    format!(" {guide} {tag} {name}{path}{}", warning.message)
+    format!(
+        " {guide} {tag} {name}{path}{}",
+        redact_diagnostic_urls(&warning.message)
+    )
 }
 
 /// Print the oracle's "MCP config diagnostics" panel (`vgn`) as plain text
@@ -2739,16 +2811,25 @@ fn format_config_diagnostic_row(
 /// holds; fatal rows never are. Silent when every config is clean, so a healthy
 /// setup prints nothing. (The ink panel's status glyph and tree guides have no
 /// plain-text equivalent; the strings themselves are byte-faithful.)
-fn print_config_diagnostics(suppress_warnings: bool) {
+fn print_config_diagnostics(
+    sources: Sources,
+    approval: &ProjectServerApproval,
+    servers: &[mcp::McpServerConfig],
+) {
     use mcp::config_diagnostics::{McpConfigSeverity, McpConfigWarning};
 
+    if sources == (false, false, false) {
+        return;
+    }
+
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let project_mcp = nearest_project_mcp_json(&cwd);
+    let project_mcp = selected_project_mcp_path(&cwd, sources.1);
     let global = global_config_path();
-    let warnings = mcp::config_diagnostics::collect_all_mcp_config_warnings_at(
+    let warnings = mcp::config_diagnostics::collect_scoped_mcp_config_warnings_at(
         &project_mcp,
         &cwd,
         global.as_deref(),
+        sources,
     );
     if warnings.is_empty() {
         return;
@@ -2756,8 +2837,11 @@ fn print_config_diagnostics(suppress_warnings: bool) {
 
     // `vSp` suppression inputs: server names defined (and active) in the
     // scopes that override each source.
-    let local_names = local_server_names();
-    let approved_project = project_server_approval().approved;
+    let local_names = servers
+        .iter()
+        .filter(|cfg| cfg.scope == ConfigScope::Settings(lingxi_core::types::SettingsScope::Local))
+        .map(|cfg| cfg.name.clone())
+        .collect::<Vec<_>>();
 
     let mut printed_header = false;
     for scope in [
@@ -2768,9 +2852,7 @@ fn print_config_diagnostics(suppress_warnings: bool) {
         let rows: Vec<&McpConfigWarning> = warnings
             .iter()
             .filter(|w| w.scope == scope)
-            .filter(|w| {
-                diagnostic_row_survives(w, suppress_warnings, &approved_project, &local_names)
-            })
+            .filter(|w| diagnostic_row_survives(w, false, &approval.approved, &local_names))
             .collect();
         if rows.is_empty() {
             continue;
@@ -2778,7 +2860,16 @@ fn print_config_diagnostics(suppress_warnings: bool) {
         if !printed_header {
             printed_header = true;
             println!();
-            println!("\u{26a0} MCP config diagnostics");
+            let badge = if warnings
+                .iter()
+                .any(|w| w.severity == McpConfigSeverity::Fatal)
+            {
+                '✘'
+            } else {
+                '⚠'
+            };
+            println!("MCP config diagnostics {badge}");
+            println!();
             println!("For help configuring MCP servers, see: https://code.claude.com/docs/en/mcp");
         }
         let has_fatal = rows.iter().any(|w| w.severity == McpConfigSeverity::Fatal);
@@ -2786,9 +2877,9 @@ fn print_config_diagnostics(suppress_warnings: bool) {
         println!(
             "[{}] {}",
             if has_fatal {
-                "Failed to parse"
+                "Has errors"
             } else {
-                "Contains warnings"
+                "Has warnings"
             },
             scope_detail(scope)
         );
@@ -2802,6 +2893,9 @@ fn print_config_diagnostics(suppress_warnings: bool) {
                 format_config_diagnostic_row(w, index + 1 == row_count)
             );
         }
+    }
+    if printed_header {
+        println!();
     }
 }
 
@@ -2831,6 +2925,8 @@ fn is_rejected_project_server(cfg: &mcp::connection::McpServerConfig, rejected: 
 /// three-way classifier (`SZr`): approved / pending / rejected.
 #[derive(Debug, Default)]
 struct ProjectServerApproval {
+    trusted: bool,
+    policy: mcp::server_gate::McpPolicyContext,
     /// NOT in `disabledMcpjsonServers` AND (`enableAllProjectMcpServers` OR in
     /// `enabledMcpjsonServers`) — loaded and health-checked normally.
     approved: Vec<String>,
@@ -2860,7 +2956,7 @@ fn project_server_approval() -> ProjectServerApproval {
     };
     match global_config_path() {
         Some(path) => project_server_approval_at(&path, &key, &project_dir),
-        None => project_server_approval_from_config(serde_json::Map::new(), &project_dir),
+        None => project_server_approval_from_config(serde_json::Map::new(), &project_dir, false),
     }
 }
 
@@ -2871,24 +2967,34 @@ fn project_server_approval_at(
 ) -> ProjectServerApproval {
     let cfg = migrations::global_config::get_project_config(global_config_path, project_key)
         .unwrap_or_default();
-    project_server_approval_from_config(cfg, project_dir)
+    let trusted =
+        migrations::global_config::check_has_trust_dialog_accepted(global_config_path, project_dir);
+    project_server_approval_from_config(cfg, project_dir, trusted)
 }
 
 fn project_server_approval_from_config(
     cfg: serde_json::Map<String, serde_json::Value>,
     project_dir: &Path,
+    trusted: bool,
 ) -> ProjectServerApproval {
-    let all = project_mcp_server_names_at(project_dir);
-    if all.is_empty() {
-        return ProjectServerApproval::default();
-    }
     let policy = mcp::server_gate::McpPolicyContext::from_project_config(cfg, project_dir);
-    let enabled = policy.approved_project_servers;
-    let disabled = policy.rejected_project_servers;
-    let enable_all = policy.enable_all_project_servers;
-    let mut out = ProjectServerApproval::default();
-    for name in all {
-        match classify_project_server(&name, enable_all, &enabled, &disabled) {
+    let mut out = ProjectServerApproval {
+        trusted,
+        policy,
+        ..Default::default()
+    };
+    for name in project_mcp_server_names_at(project_dir) {
+        let enabled = if trusted {
+            out.policy.approved_project_servers.as_slice()
+        } else {
+            &[]
+        };
+        match classify_project_server(
+            &name,
+            trusted && out.policy.enable_all_project_servers,
+            enabled,
+            &out.policy.rejected_project_servers,
+        ) {
             ProjectServerState::Approved => out.approved.push(name),
             ProjectServerState::Pending => out.pending.push(name),
             ProjectServerState::Rejected => out.rejected.push(name),
@@ -3003,43 +3109,30 @@ fn project_server_is_approved(
 /// pending (unapproved) `.mcp.json` servers, OMITS them from the list and
 /// appends an awaiting-approval note instead. Verified against the live 2.1.191
 /// binary.
-fn not_found_message_get(name: &str) -> String {
-    let approval = project_server_approval();
-    let pending_project = approval.pending;
-    let mut set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    set.extend(user_server_names());
-    set.extend(local_server_names());
-    set.extend(approval.approved);
-    let names: Vec<String> = set.into_iter().collect(); // BTreeSet ⇒ already sorted/unique
+fn not_found_message_get(
+    name: &str,
+    servers: &[mcp::McpServerConfig],
+    approval: &ProjectServerApproval,
+) -> String {
+    // Derive suggestions from the admitted pool. Reading the global config
+    // again would reveal excluded, invalid or policy-denied definitions.
+    let names = servers
+        .iter()
+        .filter(|cfg| {
+            cfg.scope != ConfigScope::Settings(lingxi_core::types::SettingsScope::Project)
+                || approval.approved.contains(&cfg.name)
+        })
+        .map(|cfg| cfg.name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let pending_project = &approval.pending;
     let clause = if pending_project.is_empty() {
         ""
     } else {
         " (.mcp.json servers are awaiting approval — run `lingxi-cli` in this directory to review them.)"
     };
-    if names.is_empty() && clause.is_empty() {
-        return format!("No MCP server named \"{name}\". Run `lingxi-cli mcp add` to add one.");
-    }
-    if names.is_empty() {
-        // Pending servers exist but NOTHING is loaded. Falling through would
-        // print an empty "Configured servers: " list and then parenthesise the
-        // note as an aside to a list that is not there. The oracle drops both
-        // and states the pending situation directly.
-        return format!(
-            "No MCP server named \"{name}\". \
-             .mcp.json servers are awaiting approval \u{2014} run `lingxi-cli` in this directory to review them."
-        );
-    }
-    const CAP: usize = 8;
-    let shown = names[..names.len().min(CAP)].join(", ");
-    let suffix = if names.len() > CAP {
-        format!(
-            " (and {} more — run `lingxi-cli mcp list` to see all)",
-            names.len() - CAP
-        )
-    } else {
-        String::new()
-    };
-    format!("No MCP server named \"{name}\". Configured servers: {shown}{suffix}{clause}")
+    missing_server(name, &names, clause)
 }
 
 /// Which writable scopes (local/project/user) currently hold a server named
@@ -3109,24 +3202,6 @@ fn scope_contains_server(name: &str, scope: WritableScope) -> bool {
     }
 }
 
-/// One-line transport summary for `list` (e.g. `echo hello`,
-/// `https://x/mcp (HTTP)`).
-fn transport_summary(spec: &lingxi_core::host::McpTransportSpec) -> String {
-    match spec {
-        lingxi_core::host::McpTransportSpec::Stdio { command, args, .. } => {
-            // Unconditional `{command} {args}`, matching the oracle — an
-            // argless stdio server renders WITH a trailing space
-            // (`mock_stdio_mcp  - ✘ …`). Special-casing the empty-args case to
-            // trim it looks tidier and is a byte divergence.
-            format!("{command} {}", args.join(" "))
-        }
-        lingxi_core::host::McpTransportSpec::Sse { url, .. } => format!("{url} (SSE)"),
-        lingxi_core::host::McpTransportSpec::Http { url, .. } => format!("{url} (HTTP)"),
-        lingxi_core::host::McpTransportSpec::WebSocket { url, .. } => format!("{url} (WebSocket)"),
-        other => other.kind().to_string(),
-    }
-}
-
 /// Human label for `get`'s `WritableScope:` line (matches claude's wording).
 fn scope_detail(scope: ConfigScope) -> &'static str {
     match scope {
@@ -3139,7 +3214,7 @@ fn scope_detail(scope: ConfigScope) -> &'static str {
         ConfigScope::Settings(lingxi_core::types::SettingsScope::Project) => {
             "Project config (shared via .mcp.json)"
         }
-        ConfigScope::Dynamic => "Dynamic",
+        ConfigScope::Dynamic => "Dynamic config (from command line)",
         // claude `Llr`: `case"agent":return"Agent config (from agent frontmatter)"`.
         ConfigScope::Agent => "Agent config (from agent frontmatter)",
         ConfigScope::Enterprise => "Enterprise managed config",
@@ -3502,9 +3577,7 @@ fn parse_kv_pairs(pairs: &[String]) -> Result<Vec<(String, String)>, String> {
     let mut out = Vec::with_capacity(pairs.len());
     for p in pairs {
         let Some((k, v)) = p.split_once('=') else {
-            return Err(format!(
-                "Invalid environment variable format: {p}, environment variables should be added as: -e KEY1=value1 -e KEY2=value2"
-            ));
+            return Err("Invalid environment variable format. Expected -e KEY=value".into());
         };
         out.push((k.to_string(), v.to_string()));
     }
@@ -3516,61 +3589,213 @@ fn parse_header_pairs(pairs: &[String]) -> Result<Vec<(String, String)>, String>
     let mut out = Vec::with_capacity(pairs.len());
     for p in pairs {
         let Some((k, v)) = p.split_once(':') else {
-            return Err(format!(
-                "Invalid header format: {}. Expected format: \"Header-Name: value\"",
-                serde_json::Value::String(p.clone())
-            ));
+            return Err("Invalid header format. Expected \"Header-Name: value\"".into());
         };
         out.push((k.trim().to_string(), v.trim().to_string()));
     }
     Ok(out)
 }
 
-/// Mirror claude's `kme()`: parse the URL, clear userinfo/query/fragment, and
-/// strip a trailing slash, returning the normalized/redacted string used in the
-/// `mcp add` success line. Falls back to the raw input when it does not parse as
-/// an `scheme://…` URL (matching `new URL()` throwing → claude would not reach
-/// this display, but a graceful raw fallback is the safe choice here). Only the
-/// DISPLAY is affected; the stored config value stays raw.
-fn redact_url_for_display(raw: &str) -> String {
-    // Split off the scheme (`scheme://`). Without `://` there is no authority to
-    // redact and no canonical form to compute → return the raw string.
-    let Some(scheme_end) = raw.find("://") else {
-        return raw.to_string();
-    };
-    let scheme = &raw[..scheme_end];
-    let rest = &raw[scheme_end + 3..];
+/// Identify sensitive header or option names for MCP and plugin inspection.
+pub(super) fn credential_name(name: &str) -> bool {
+    use std::sync::LazyLock;
+    static SECRET_NAME: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?i)authorization|auth[-_]?header|(?:^|[-_])auth$|cookie|bearer|token|secret|password|passwd|credential|session[-_]?id|connection[-_]?string|(?:api|access|private|signing|encryption|ssh|session)[-_]?key",
+        )
+        .expect("constant credential name pattern")
+    });
+    SECRET_NAME.is_match(name)
+}
 
-    // Authority ends at the first `/`, `?`, or `#`.
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let authority = &rest[..authority_end];
-    let after_authority = &rest[authority_end..];
+/// Custom MCP header and variable names may not identify a credential.
+/// Also recognize common authentication schemes within inline headers.
+pub(super) fn credential_value(value: &str) -> bool {
+    static SCHEME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:^|[:=])\s*(?:bearer|basic|token)\s+\S")
+            .expect("constant authentication scheme pattern")
+    });
+    SCHEME.is_match(value)
+}
 
-    // Drop userinfo (`user:pass@host` → `host`). A `@` inside the authority
-    // separates credentials from the host:port.
-    let host = match authority.rfind('@') {
-        Some(at) => &authority[at + 1..],
-        None => authority,
-    };
+/// A template fallback is an authored literal and may itself be a credential.
+pub(super) fn contains_fallback(value: &str) -> bool {
+    value.split("${").skip(1).any(|part| {
+        part.split('}')
+            .next()
+            .is_some_and(|body| body.contains(":-"))
+    })
+}
 
-    // Path = everything after the authority up to `?`/`#`; query (`?…`) and
-    // fragment (`#…`) are dropped.
-    let path_end = after_authority
-        .find(['?', '#'])
-        .unwrap_or(after_authority.len());
-    let mut path = &after_authority[..path_end];
-
-    // `new URL("scheme://host").toString()` yields `scheme://host/` (a trailing
-    // slash), which kme's `.replace(/\/$/,"")` then strips. Strip a single
-    // trailing `/` from the path so `https://h/` and `https://h` both render as
-    // `https://h`.
-    if path == "/" {
-        path = "";
-    } else if let Some(stripped) = path.strip_suffix('/') {
-        path = stripped;
+/// Shell helpers and `-c` arguments can contain an entire command line. Use
+/// the decoded words only to decide what to hide. Preserve the authored bytes
+/// for ordinary commands, never evaluating or re-serializing them.
+pub(super) fn display_command(raw: &str) -> String {
+    if credential_value(raw) || contains_fallback(raw) {
+        return "[REDACTED]".into();
     }
+    let sensitive = |word: &str| {
+        let word = word.trim_matches(['\'', '"']);
+        let name = word.split(['=', ':']).next().unwrap_or_default();
+        (word.starts_with('-') || word.contains(['=', ':'])) && credential_name(name)
+    };
+    if raw.split_whitespace().any(sensitive)
+        || shlex::split(raw).is_some_and(|words| words.iter().any(|word| sensitive(word)))
+    {
+        return "[REDACTED]".into();
+    }
+    redact_diagnostic_urls(raw)
+}
 
-    format!("{scheme}://{host}{path}")
+fn redacted(name: &str, value: &str) -> String {
+    if credential_name(name) || credential_value(value) {
+        "[REDACTED]".to_owned()
+    } else {
+        redact_diagnostic_urls(value)
+    }
+}
+
+/// Render inspection and add-command output without changing the arguments
+/// actually persisted or passed to the server.
+fn visible_stdio_args<'a>(args: impl Iterator<Item = &'a str>) -> String {
+    let mut hide_next = false;
+    args.map(|arg| {
+        if std::mem::take(&mut hide_next) {
+            return "[REDACTED]".to_owned();
+        }
+        if contains_fallback(arg) {
+            return "[REDACTED]".to_owned();
+        }
+        if let Some((name, value)) = arg.split_once(['=', ':']) {
+            if name.contains(char::is_whitespace) {
+                return display_command(arg);
+            }
+            if credential_name(name) || credential_value(value) {
+                return format!("{}[REDACTED]", &arg[..=name.len()]);
+            }
+        } else if arg.starts_with('-') && credential_name(arg) {
+            hide_next = true;
+        }
+        if arg.contains(char::is_whitespace) {
+            return display_command(arg);
+        }
+        redact_diagnostic_urls(arg)
+    })
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+#[test]
+fn stdio_server_arguments_keep_structure_without_exposing_credentials() {
+    let args = [
+        "run",
+        "--token",
+        "private",
+        "--api-key=private",
+        "-H",
+        "Authorization: Bearer private",
+        "--url=https://user:private@example.com/api?key=private",
+        "--port",
+        "3000",
+    ];
+    assert_eq!(
+        visible_stdio_args(args.into_iter()),
+        "run --token [REDACTED] --api-key=[REDACTED] -H Authorization:[REDACTED] --url=https://example.com/api --port 3000"
+    );
+    assert_eq!(redacted("AUTH_TOKEN", "private"), "[REDACTED]");
+    assert_eq!(redacted("LANG", "en"), "en");
+}
+
+#[test]
+fn shell_commands_and_template_defaults_never_echo_credentials() {
+    for command in [
+        "runner --token private --port=123",
+        "runner --api-key=private",
+        "runner '--token' private",
+        "runner ${KEY:-private}",
+        "runner https://user:private@example.com/?x=private",
+    ] {
+        assert!(!display_command(command).contains("private"));
+        assert!(!visible_stdio_args(["-c", command].into_iter()).contains("private"));
+    }
+    assert_eq!(display_command("runner --port 123"), "runner --port 123");
+    assert_eq!(display_command("echo ${FOO}"), "echo ${FOO}");
+    assert_eq!(redacted("A", "${KEY:-private}"), "[REDACTED]");
+    assert_eq!(
+        visible_endpoint("https://example.org/${KEY:-private}"),
+        "[REDACTED]"
+    );
+}
+
+#[test]
+fn custom_headers_and_variables_mask_authentication_values() {
+    let block = headers_display_block(&[
+        "X-Auth: private".into(),
+        "X-Custom: Basic private".into(),
+        "X-Mode: bEaReR private".into(),
+        "X-Locale: en".into(),
+    ])
+    .unwrap();
+    assert!(!block.contains("private"));
+    assert!(block.contains(r#""X-Locale": "en""#));
+    assert_eq!(redacted("FOO", "  Token\tprivate"), "[REDACTED]");
+    assert_eq!(
+        redacted("ENDPOINT", "https://u:private@host/path?t=private"),
+        "https://host/path"
+    );
+    let args = [
+        "-H",
+        "X-Mode: Basic private",
+        "--header=X-Mode: Bearer private",
+        "Bearer private",
+    ];
+    assert!(!visible_stdio_args(args.into_iter()).contains("private"));
+}
+
+/// Keep the authored host, path, placeholders and trailing slash intact.
+pub(super) fn visible_endpoint(raw: &str) -> String {
+    if contains_fallback(raw) {
+        return "[REDACTED]".into();
+    }
+    let clean = raw.split(['?', '#']).next().unwrap_or_default();
+    if !clean.contains('@') {
+        return clean.to_owned();
+    }
+    let Some((scheme, rest)) = clean.split_once("://") else {
+        return "[REDACTED]".into();
+    };
+    if scheme.contains('@') || rest.starts_with('/') || rest.contains('\\') {
+        return "[REDACTED]".into();
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    let Some((_, host)) = authority.rsplit_once('@') else {
+        return clean.to_owned();
+    };
+    format!("{scheme}://{host}{}", &rest[authority.len()..])
+}
+
+/// The add success line also drops a trailing slash.
+fn redact_url_for_display(raw: &str) -> String {
+    let mut endpoint = visible_endpoint(raw);
+    if endpoint.ends_with('/') {
+        endpoint.pop();
+    }
+    endpoint
+}
+
+/// Transport errors can include the complete URL, even when the server's
+/// summary and details have already been sanitized.
+pub(super) fn redact_diagnostic_urls(message: &str) -> String {
+    if contains_fallback(message) {
+        return "[REDACTED]".into();
+    }
+    static URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)\b(?:https?|wss?)://[^\s"']+"#).expect("constant URL pattern")
+    });
+    URL.replace_all(message, |captures: &regex::Captures<'_>| {
+        visible_endpoint(&captures[0])
+    })
+    .into_owned()
 }
 
 /// Read a JSON object from `path`; missing file ⇒ empty object. Errors on
@@ -3613,44 +3838,32 @@ fn print_file_modified(scope: WritableScope, path: &std::path::Path) {
 
 #[cfg(test)]
 mod transport_summary_tests {
-    use lingxi_core::host::McpTransportSpec;
 
     #[test]
-    fn argless_stdio_keeps_the_oracle_trailing_space() {
-        // The oracle formats `{command} {args}` unconditionally, so an argless
-        // stdio server renders with a trailing space before the ` - status`
-        // separator (`mock_stdio_mcp  - ✘ …`). Trimming it looks tidier and is
-        // a byte divergence.
-        let spec = McpTransportSpec::Stdio {
-            command: "/bin/thing".into(),
-            args: vec![],
-            env: Default::default(),
-        };
-        assert_eq!(super::transport_summary(&spec), "/bin/thing ");
-    }
-
-    #[test]
-    fn stdio_with_args_joins_them() {
-        let spec = McpTransportSpec::Stdio {
-            command: "echo".into(),
-            args: vec!["hi".into(), "there".into()],
-            env: Default::default(),
-        };
-        assert_eq!(super::transport_summary(&spec), "echo hi there");
-    }
-
-    #[test]
-    fn http_and_sse_carry_their_transport_label() {
-        let http = McpTransportSpec::Http {
-            url: "https://x.example/mcp".into(),
-            headers: Default::default(),
-            headers_helper: None,
-            oauth: None,
-        };
-        assert_eq!(
-            super::transport_summary(&http),
-            "https://x.example/mcp (HTTP)"
-        );
+    fn list_summaries_preserve_transport_labels_and_omit_empty_args() {
+        for (entry, expected) in [
+            (serde_json::json!({"command":"/bin/thing"}), "/bin/thing"),
+            (
+                serde_json::json!({"command":"echo","args":["hi","there"]}),
+                "echo hi there",
+            ),
+            (
+                serde_json::json!({"type":"http","url":"https://x.example/mcp"}),
+                "https://x.example/mcp (HTTP)",
+            ),
+            (
+                serde_json::json!({"type":"ws","url":"ws://x.example/mcp"}),
+                "ws://x.example/mcp (WS)",
+            ),
+        ] {
+            let cfg = mcp::json_config::build_server_from_json_entry(
+                "test",
+                &entry,
+                super::ConfigScope::Dynamic,
+            )
+            .unwrap();
+            assert_eq!(super::display::Authored::default().summary(&cfg), expected);
+        }
     }
 }
 
@@ -4169,7 +4382,7 @@ mod pending_approval_tests {
     fn pending_approval_string_is_byte_exact() {
         assert_eq!(
             PENDING_APPROVAL,
-            "\u{23F8} Pending approval (run `lingxi-cli` to approve)"
+            "\u{23F8} Pending approval (run `lingxi-cli` here and approve when asked)"
         );
         // The leading glyph is the PAUSE symbol, not e.g. a play/stop glyph.
         assert!(PENDING_APPROVAL.starts_with('\u{23F8}'));

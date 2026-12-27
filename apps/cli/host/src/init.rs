@@ -406,7 +406,8 @@ pub(crate) fn parse_cli_mcp_servers(entries: Option<&Vec<String>>) -> Vec<mcp::M
         // (`mcp::server_gate` only gates `ConfigScope::Settings(lingxi_core::types::SettingsScope::Project)`). Precedence
         // over discovered servers is enforced by the name-merge in
         // `harness_runtime::desktop::build`, not the scope.
-        match mcp::json_config::parse_mcp_json_string(&content, mcp::ConfigScope::Dynamic) {
+        match mcp::json_config::parse_mcp_json_in_source_order(&content, mcp::ConfigScope::Dynamic)
+        {
             Ok(cfgs) => out.extend(cfgs.into_iter().map(|mut cfg| {
                 cfg.metadata.cli_owned = true;
                 cfg
@@ -1250,6 +1251,12 @@ pub(crate) fn resolve_desktop_config_at(
         // (M4 cc2.1.198) `--plugin-dir <path>` (repeatable): session-only
         // plugins loaded via the inline-plugin path in `build()`.
         __desktop_config.cli_plugin_dirs = argv.plugin_dir.clone();
+        __desktop_config.cli_plugin_dirs_no_mcp = argv
+            .plugin_dir_no_mcp
+            .iter()
+            .flatten()
+            .map(std::path::PathBuf::from)
+            .collect();
         // (M4 cc2.1.198) `--effort <level>`: the argParser-normalized level
         // (`u4i` port; an invalid value already warned on stderr in `run_cli`
         // and normalizes to `None` here) → main-loop `output_config.effort`.

@@ -1,8 +1,6 @@
 //! `lingxi-cli plugin` (alias `plugins`) — Manage LingXi plugins.
 //!
-//! Byte-faithful clap surface vs `claude plugin --help` (claude-code 2.1.191):
-//! the family has 12 children plus a nested `marketplace` group with 4 of its
-//! own. Bare `lingxi-cli plugin` (no child) prints help, never errors —
+//! Bare `lingxi-cli plugin` (no child) prints help, never errors —
 //! matching commander's parent-with-subcommands behavior (the `command` field
 //! is `Option`, and `run` prints help when it is `None`).
 //!
@@ -17,6 +15,10 @@ use std::sync::Arc;
 use telemetry::AnalyticsBus;
 
 use crate::exit_codes::{RUNTIME_ERROR, SUCCESS};
+
+mod configure;
+mod display;
+mod validation;
 
 /// `plugin` args — byte-parity with `claude plugin|plugins [options] [command]`.
 ///
@@ -33,6 +35,9 @@ pub struct Cli {
 /// descriptions byte-match `claude plugin --help`.
 #[derive(Debug, Clone, Subcommand)]
 pub enum Sub {
+    /// Show a plugin's options and which are unset, or save values from stdin with --values-stdin
+    Configure(configure::ConfigureArgs),
+
     /// Show a plugin's component inventory and projected token cost
     Details(DetailsArgs),
 
@@ -179,12 +184,19 @@ pub struct InstallArgs {
     pub plugin: String,
 }
 
+mod list_projection;
+
 /// `plugin list`.
 #[derive(Debug, Clone, Args)]
 pub struct ListArgs {
     /// Include available plugins from marketplaces (requires --json)
     #[arg(long)]
     pub available: bool,
+
+    /// Measure each installed plugin's saved data directory, or only the
+    /// named plugin's (requires --json)
+    #[arg(long, value_name = "plugin", num_args = 0..=1)]
+    pub data_size: Option<Option<String>>,
 
     /// Output as JSON
     #[arg(long)]
@@ -292,6 +304,15 @@ pub struct UpdateArgs {
 /// commands in a directory.
 #[derive(Debug, Clone, Args)]
 pub struct ValidateArgs {
+    /// Output the validation report as JSON (same exit codes)
+    #[arg(long)]
+    pub json: bool,
+
+    /// Fail on blocking plugin directory findings and incomplete checks.
+    /// With --strict, also fail on directory warnings.
+    #[arg(long, value_name = "name", value_parser = ["directory"])]
+    pub profile: Option<String>,
+
     /// Treat warnings as errors (exit 1). Use in CI to fail on unrecognized
     /// fields, missing metadata, and other issues that the runtime tolerates.
     #[arg(long)]
@@ -380,19 +401,24 @@ pub struct MarketplaceUpdateArgs {
 /// Run the `plugin` family. A bare `lingxi-cli plugin` (no child) prints help
 /// and exits success.
 pub async fn run(cli: &Cli) -> i32 {
-    run_with_analytics_bus(cli, None).await
+    run_with_analytics_bus(cli, None, None).await
+}
+
+pub(super) async fn run_with_argv(cli: &Cli, argv: &crate::argv::Argv) -> i32 {
+    run_with_analytics_bus(cli, None, argv.setting_sources.as_deref()).await
 }
 
 pub async fn run_with_shared_analytics_bus(
     cli: &Cli,
     analytics_bus: Arc<telemetry::AnalyticsBus>,
 ) -> i32 {
-    run_with_analytics_bus(cli, Some(&analytics_bus)).await
+    run_with_analytics_bus(cli, Some(&analytics_bus), None).await
 }
 
 async fn run_with_analytics_bus(
     cli: &Cli,
     analytics_bus: Option<&Arc<telemetry::AnalyticsBus>>,
+    setting_sources: Option<&str>,
 ) -> i32 {
     let Some(command) = cli.command.as_ref() else {
         print_help();
@@ -400,7 +426,8 @@ async fn run_with_analytics_bus(
     };
 
     match command {
-        Sub::List(args) => run_list_with_bus(args, analytics_bus).await,
+        Sub::Configure(args) => configure::run(args).await,
+        Sub::List(args) => run_list_with_bus(args, analytics_bus, setting_sources).await,
         Sub::Details(args) => run_details_with_bus(args, analytics_bus).await,
         Sub::Validate(args) => run_validate(args).await,
         Sub::Eval(args) => {
@@ -1004,43 +1031,35 @@ fn plugins_dir() -> std::path::PathBuf {
 /// configured marketplace's local catalog and excludes installed plugin ids.
 /// Read-only; never refreshes or fetches a marketplace.
 async fn run_list(args: &ListArgs) -> i32 {
-    run_list_with_bus(args, None).await
+    run_list_with_bus(args, None, None).await
 }
 
-async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<AnalyticsBus>>) -> i32 {
+async fn run_list_with_bus(
+    args: &ListArgs,
+    analytics_bus: Option<&Arc<AnalyticsBus>>,
+    setting_sources: Option<&str>,
+) -> i32 {
     let emit_meta = PluginCommandTelemetry {
         scope: "user",
         json: args.json,
         available: args.available,
         ..PluginCommandTelemetry::default()
     };
-    // `--available` requires `--json` (claude gates it the same way).
-    if args.available && !args.json {
-        emit_plugin_command(
-            analytics_bus,
-            telemetry::tengu::plugin::LIST_COMMAND,
-            PluginCommandOutcome::Failure,
-            emit_meta,
-        )
-        .await;
-        emit_plugin_command_failed(analytics_bus, "list", emit_meta.scope, "invalid_args").await;
-        eprintln!("error: --available requires --json");
-        return RUNTIME_ERROR;
-    }
-
+    // Native 2.1.358 ignores --available and --data-size in text mode.
     let dir = plugins_dir();
+    let (durable_installed, diagnostics) = installed_json_items(
+        &dir,
+        &crate::run::lingxi_home_dir(),
+        &scope_cwd(),
+        analytics_bus,
+        setting_sources,
+    )
+    .await;
+    for diagnostic in diagnostics {
+        eprintln!("warning: {diagnostic}");
+    }
     if args.json {
-        let (durable_installed, diagnostics) = installed_json_items(
-            &dir,
-            &crate::run::lingxi_home_dir(),
-            &scope_cwd(),
-            analytics_bus,
-        )
-        .await;
-        for diagnostic in diagnostics {
-            eprintln!("warning: {diagnostic}");
-        }
-        let installed = if let Some(rows) = durable_installed {
+        let mut installed = if let Some(rows) = durable_installed {
             rows
         } else {
             let archive_session = plugin::PluginArchiveSession::new();
@@ -1059,6 +1078,24 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
                 })
                 .collect()
         };
+
+        if let Some(selector) = &args.data_size {
+            if let Err(error) =
+                list_projection::add_data_sizes(&dir, &mut installed, selector.as_deref())
+            {
+                emit_plugin_command(
+                    analytics_bus,
+                    telemetry::tengu::plugin::LIST_COMMAND,
+                    PluginCommandOutcome::Failure,
+                    emit_meta,
+                )
+                .await;
+                emit_plugin_command_failed(analytics_bus, "list", emit_meta.scope, "invalid_args")
+                    .await;
+                eprintln!("{error}");
+                return RUNTIME_ERROR;
+            }
+        }
 
         let installed_count = installed.len() as u64;
         let (value, available_count) = if args.available {
@@ -1120,6 +1157,19 @@ async fn run_list_with_bus(args: &ListArgs, analytics_bus: Option<&Arc<Analytics
                 RUNTIME_ERROR
             }
         }
+    } else if let Some(rows) = durable_installed.filter(|rows| !rows.is_empty()) {
+        emit_plugin_command(
+            analytics_bus,
+            telemetry::tengu::plugin::LIST_COMMAND,
+            PluginCommandOutcome::Success,
+            PluginCommandTelemetry {
+                installed_count: rows.len() as u64,
+                ..emit_meta
+            },
+        )
+        .await;
+        print!("{}", list_projection::text(&rows));
+        SUCCESS
     } else {
         let archive_session = plugin::PluginArchiveSession::new();
         let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
@@ -1169,6 +1219,7 @@ fn installed_record_settings_path(
     record: &serde_json::Map<String, serde_json::Value>,
     home: &std::path::Path,
     cwd: &std::path::Path,
+    (user, project, local): (bool, bool, bool),
 ) -> Option<std::path::PathBuf> {
     use configuration_admin::plugin_settings::{scope_path, WritableScope};
 
@@ -1179,9 +1230,9 @@ fn installed_record_settings_path(
         .map(std::path::Path::new)
         .unwrap_or(cwd);
     match scope {
-        "user" => Some(scope_path(WritableScope::User, home, cwd)),
-        "project" => Some(scope_path(WritableScope::Project, home, project_root)),
-        "local" => Some(scope_path(WritableScope::Local, home, project_root)),
+        "user" if user => Some(scope_path(WritableScope::User, home, cwd)),
+        "project" if project => Some(scope_path(WritableScope::Project, home, project_root)),
+        "local" if local => Some(scope_path(WritableScope::Local, home, project_root)),
         _ => None,
     }
 }
@@ -1195,6 +1246,7 @@ async fn installed_json_items(
     home: &std::path::Path,
     cwd: &std::path::Path,
     analytics_bus: Option<&Arc<AnalyticsBus>>,
+    setting_sources: Option<&str>,
 ) -> (Option<Vec<serde_json::Value>>, Vec<String>) {
     let path = plugins_dir.join("installed_plugins.json");
     let raw = match std::fs::read_to_string(&path) {
@@ -1229,6 +1281,7 @@ async fn installed_json_items(
     };
     let mut out = Vec::new();
     let mut diagnostics = Vec::new();
+    let mut settings_cache = ListingSettings::new(setting_sources);
 
     for (id, records) in plugins {
         if let Some(records) = records.as_array() {
@@ -1239,7 +1292,13 @@ async fn installed_json_items(
                     ));
                     continue;
                 };
-                out.push(installed_json_item(id, record, home, cwd));
+                out.push(installed_json_item(
+                    id,
+                    record,
+                    home,
+                    cwd,
+                    &mut settings_cache,
+                ));
             }
             continue;
         }
@@ -1265,10 +1324,39 @@ async fn installed_json_items(
                 record,
                 home,
                 cwd,
+                &mut settings_cache,
             ));
         }
     }
+    list_projection::complete_rows(plugins_dir, home, cwd, &mut out, &mut settings_cache);
     (Some(out), diagnostics)
+}
+
+// One snapshot per settings path for this listing, including negative reads.
+struct ListingSettings {
+    sources: (bool, bool, bool),
+    by_path: std::collections::HashMap<PathBuf, serde_json::Map<String, serde_json::Value>>,
+}
+
+impl ListingSettings {
+    fn new(setting_sources: Option<&str>) -> Self {
+        Self {
+            sources: crate::init::settings_file_source_flags(setting_sources),
+            by_path: std::collections::HashMap::new(),
+        }
+    }
+}
+
+fn listing_settings(
+    cache: &mut ListingSettings,
+    path: PathBuf,
+) -> &serde_json::Map<String, serde_json::Value> {
+    cache.by_path.entry(path).or_insert_with_key(|path| {
+        if !path.is_file() {
+            return serde_json::Map::new();
+        }
+        migrations::settings_update::read_settings_map(path).unwrap_or_default()
+    })
 }
 
 fn installed_json_item(
@@ -1276,10 +1364,13 @@ fn installed_json_item(
     record: &serde_json::Map<String, serde_json::Value>,
     home: &std::path::Path,
     cwd: &std::path::Path,
+    settings_cache: &mut ListingSettings,
 ) -> serde_json::Value {
-    let settings = installed_record_settings_path(record, home, cwd)
-        .and_then(|path| migrations::settings_update::read_settings_map(&path).ok())
-        .unwrap_or_default();
+    let empty = serde_json::Map::new();
+    let settings = match installed_record_settings_path(record, home, cwd, settings_cache.sources) {
+        Some(path) => listing_settings(settings_cache, path),
+        None => &empty,
+    };
     let enabled = settings
         .get("enabledPlugins")
         .and_then(serde_json::Value::as_object)
@@ -1289,10 +1380,15 @@ fn installed_json_item(
 
     let mut item = serde_json::Map::new();
     item.insert("id".to_string(), serde_json::Value::String(id.to_string()));
-    for key in ["version", "scope"] {
-        if let Some(value) = record.get(key) {
-            item.insert(key.to_string(), value.clone());
-        }
+    item.insert(
+        "version".to_string(),
+        record
+            .get("version")
+            .cloned()
+            .unwrap_or_else(|| "unknown".into()),
+    );
+    if let Some(scope) = record.get("scope") {
+        item.insert("scope".to_string(), scope.clone());
     }
     item.insert("enabled".to_string(), serde_json::Value::Bool(enabled));
     for key in ["installPath", "installedAt", "lastUpdated", "projectPath"] {
@@ -1305,10 +1401,49 @@ fn installed_json_item(
         .and_then(serde_json::Value::as_object)
         .and_then(|configs| configs.get(id))
         .and_then(|config| config.get("mcpServers"))
+        .and_then(serde_json::Value::as_object)
     {
-        item.insert("mcpServers".to_string(), mcp_servers.clone());
+        let servers = mcp_servers
+            .iter()
+            .map(|(name, server)| (name.clone(), listed_server_identity(server)))
+            .collect();
+        item.insert("mcpServers".to_string(), serde_json::Value::Object(servers));
     }
     serde_json::Value::Object(item)
+}
+
+/// Stored overrides are arbitrary user configuration. A missing cache must
+/// never turn a listing into an export of OAuth secrets, headers or env values.
+fn listed_server_identity(server: &serde_json::Value) -> serde_json::Value {
+    use serde_json::{Map, Value};
+
+    let mut identity = Map::new();
+    if let Some(kind) = server.get("type").and_then(Value::as_str) {
+        identity.insert("type".into(), kind.into());
+    }
+    if let Some(command) = server.get("command").and_then(Value::as_str) {
+        identity.insert("command".into(), display::command(command).into());
+    }
+    if let Some(raw) = server.get("url").and_then(Value::as_str) {
+        if let Ok(mut url) = reqwest::Url::parse(&display::endpoint(raw)) {
+            if url.has_host() && url.set_username("").is_ok() && url.set_password(None).is_ok() {
+                url.set_query(None);
+                url.set_fragment(None);
+                identity.insert("url".to_string(), url.as_str().into());
+            }
+        }
+    }
+    if let Some(client_id) = server
+        .get("oauth")
+        .and_then(|oauth| oauth.get("clientId"))
+        .and_then(Value::as_str)
+    {
+        identity.insert(
+            "oauth".to_string(),
+            serde_json::json!({"clientId": client_id}),
+        );
+    }
+    Value::Object(identity)
 }
 
 /// Derive exclusions from exactly the validated rows being printed. Current and
@@ -1408,9 +1543,28 @@ fn available_plugins(
             ));
             continue;
         };
-        let manifest_path = std::path::Path::new(root)
-            .join(branding::PLUGIN_MANIFEST_DIR)
-            .join("marketplace.json");
+        let root = Path::new(root);
+        let manifest_path = match branding::marketplace_manifest_path(root) {
+            Ok(path) => path,
+            Err(error) => {
+                diagnostics.push(format!(
+                    "failed to read marketplace '{marketplace}': {error}"
+                ));
+                continue;
+            }
+        };
+        let Some(manifest_path) = manifest_path
+            .strip_prefix(root)
+            .ok()
+            .and_then(|relative| resolve_safe_path(root, relative).ok())
+            .filter(|path| path.is_file())
+        else {
+            diagnostics.push(format!(
+                "failed to read marketplace '{marketplace}' at {}: missing or unsafe manifest",
+                manifest_path.display()
+            ));
+            continue;
+        };
         let catalog = match std::fs::read_to_string(&manifest_path) {
             Ok(raw) => match serde_json::from_str::<serde_json::Value>(&raw) {
                 Ok(value) => value,
@@ -1545,147 +1699,23 @@ async fn run_details_with_bus(
     SUCCESS
 }
 
-/// `plugin validate <path>` — validate a plugin or marketplace manifest on
-/// disk. Pure local validation: no network, no install. Resolves the manifest
-/// (`.lingxi-plugin/plugin.json` or `.lingxi-plugin/marketplace.json`, whether
-/// `path` is the plugin root or the manifest file itself), parses it as JSON,
-/// validates its declared and auto-discovered components, and checks component
-/// frontmatter. `--strict` promotes warnings (unrecognized-but-tolerated
-/// shapes) to a non-zero exit.
+/// Validate local files without installing the plugin or running its commands.
 async fn run_validate(args: &ValidateArgs) -> i32 {
-    let root = std::path::Path::new(&args.path);
-
-    // Resolve the manifest path. Accept either a directory (probe its
-    // `.lingxi-plugin/{plugin,marketplace}.json`) or a direct manifest file.
-    let (manifest_path, kind) = match resolve_manifest(root).await {
-        Some(v) => v,
-        None if root.is_dir() => {
-            let mut errors = Vec::new();
-            let mut warnings = Vec::new();
-            validate_component_directory(root, "", &mut errors, &mut warnings).await;
-            println!("Validating components in: {}", root.display());
-            let result = finish_validation(
-                &root.display().to_string(),
-                "components",
-                args.strict,
-                errors,
-                warnings,
-            );
-            if result == SUCCESS {
-                println!("OK: {} is a valid components directory", root.display());
-            }
-            return result;
-        }
-        None => {
-            eprintln!(
-                "lingxi-cli plugin validate: no plugin.json or marketplace.json found at {}",
-                args.path
-            );
-            return RUNTIME_ERROR;
-        }
-    };
-
-    let raw = match tokio::fs::read_to_string(&manifest_path).await {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!(
-                "lingxi-cli plugin validate: cannot read {}: {e}",
-                manifest_path.display()
-            );
-            return RUNTIME_ERROR;
-        }
-    };
-
-    let value: serde_json::Value = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "lingxi-cli plugin validate: invalid JSON in {}: {e}",
-                manifest_path.display()
-            );
-            return RUNTIME_ERROR;
-        }
-    };
-
-    let mut errors: Vec<String> = Vec::new();
-    let mut warnings: Vec<String> = Vec::new();
-
-    match kind {
-        ManifestKind::Plugin => {
-            validate_plugin_manifest_fields(&value, &mut errors, &mut warnings);
-            let plugin_root = manifest_root(&manifest_path);
-            let plugin_root = match resolve_safe_path(&plugin_root, Path::new(".")) {
-                Ok(path) => path,
-                Err(error) => {
-                    push_safe_path_error(&mut errors, "", "plugin root", error);
-                    plugin_root
-                }
-            };
-            validate_component_directory_with_manifest(
-                &plugin_root,
-                &value,
-                "",
-                &mut errors,
-                &mut warnings,
-            )
-            .await;
-        }
-        ManifestKind::Marketplace => {
-            let marketplace_root = manifest_root(&manifest_path);
-            validate_marketplace_manifest(&marketplace_root, &value, &mut errors, &mut warnings)
-                .await;
-        }
-    }
-    println!(
-        "Validating {} manifest: {}",
-        kind.label(),
-        manifest_path.display()
-    );
-    let result = finish_validation(
-        &manifest_path.display().to_string(),
-        kind.label(),
-        args.strict,
-        errors,
-        warnings,
-    );
-    if result != SUCCESS {
-        return result;
-    }
-    println!(
-        "OK: {} is a valid {} manifest",
-        manifest_path.display(),
-        kind.label()
-    );
-    SUCCESS
+    validation::run(args).await
 }
 
-fn finish_validation(
-    target: &str,
-    _kind: &str,
-    strict: bool,
-    errors: Vec<String>,
-    warnings: Vec<String>,
-) -> i32 {
-    for error in &errors {
-        eprintln!("error: {error}");
-    }
-    for warning in &warnings {
-        eprintln!("warning: {warning}");
-    }
-    if !errors.is_empty() {
-        eprintln!("Validation failed for {target}");
-        return RUNTIME_ERROR;
-    }
-    if strict && !warnings.is_empty() {
-        eprintln!("Validation failed (--strict) for {target}");
-        return RUNTIME_ERROR;
-    }
-    SUCCESS
+fn metadata_dir(path: &Path) -> Option<&str> {
+    path.parent()?.file_name()?.to_str().filter(|name| {
+        matches!(
+            *name,
+            branding::PLUGIN_MANIFEST_DIR | branding::CLAUDE_PLUGIN_MANIFEST_DIR
+        )
+    })
 }
 
 fn manifest_root(manifest_path: &Path) -> PathBuf {
     let parent = manifest_path.parent().unwrap_or_else(|| Path::new("."));
-    if parent.file_name().and_then(|name| name.to_str()) == Some(branding::PLUGIN_MANIFEST_DIR) {
+    if metadata_dir(manifest_path).is_some() {
         parent
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -1741,6 +1771,25 @@ fn validate_plugin_manifest_fields(
     validate_optional_string(map, "displayName", errors);
     validate_optional_string(map, "homepage", errors);
     validate_optional_string(map, "repository", errors);
+    if map
+        .get("homepage")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|url| reqwest::Url::parse(url).is_err())
+    {
+        errors.push("homepage: Invalid URL".to_string());
+    }
+    validate_optional_string(map, "license", errors);
+    if let Some(network) = map.get("network") {
+        if !network["hosts"]
+            .as_array()
+            .is_some_and(|hosts| hosts.iter().all(serde_json::Value::is_string))
+        {
+            warnings.push(r#"network: 'network' must be an object with a list of hosts, such as { "hosts": ["api.example.com"] }. It will be ignored at load time."#.to_string());
+        }
+    }
+    if map.contains_key("monitors") {
+        warnings.push("monitors: 'monitors' is an experimental component; declare it under 'experimental.monitors' instead of at the top level. Top-level still loads for now but will be removed in a future release.".to_string());
+    }
     if is_missing_or_empty_string(map.get("version")) {
         warnings.push(
             "version: No version specified. Consider adding a version following semver (e.g., \"1.0.0\")"
@@ -1795,6 +1844,9 @@ fn validate_plugin_manifest_fields(
         "description",
         "author",
         "homepage",
+        "network",
+        "privacyPolicyUrl",
+        "icon",
         "skills",
         "commands",
         "agents",
@@ -1891,13 +1943,16 @@ async fn validate_component_directory(
     agents.sort();
     commands.sort();
     for path in skills {
-        validate_component_file(&path, ComponentKind::Skill, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Skill, prefix, errors, warnings).await;
     }
     for path in agents {
-        validate_component_file(&path, ComponentKind::Agent, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Agent, prefix, errors, warnings).await;
     }
     for path in commands {
-        validate_component_file(&path, ComponentKind::Command, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Command, prefix, errors, warnings).await;
     }
 }
 
@@ -1907,9 +1962,10 @@ async fn validate_component_directory_with_manifest(
     prefix: &str,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
-) {
+) -> validation::Inventory {
+    let mut inventory = validation::Inventory::default();
     let Some(map) = manifest.as_object() else {
-        return;
+        return inventory;
     };
     let mut skills = if map.contains_key("skills") {
         Vec::new()
@@ -1974,6 +2030,13 @@ async fn validate_component_directory_with_manifest(
         )
         .await,
     );
+    for (kind, paths) in [
+        (ComponentKind::Skill, &skills),
+        (ComponentKind::Agent, &agents),
+        (ComponentKind::Command, &commands),
+    ] {
+        inventory.markdown(kind, paths);
+    }
     skills.sort();
     skills.dedup();
     agents.sort();
@@ -1981,18 +2044,28 @@ async fn validate_component_directory_with_manifest(
     commands.sort();
     commands.dedup();
     for path in skills {
-        validate_component_file(&path, ComponentKind::Skill, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Skill, prefix, errors, warnings).await;
     }
     for path in agents {
-        validate_component_file(&path, ComponentKind::Agent, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Agent, prefix, errors, warnings).await;
     }
     for path in commands {
-        validate_component_file(&path, ComponentKind::Command, prefix, errors, warnings).await;
+        let _ =
+            validate_component_file(&path, ComponentKind::Command, prefix, errors, warnings).await;
     }
     for path in output_styles {
-        validate_component_file(&path, ComponentKind::OutputStyle, prefix, errors, warnings).await;
+        let title =
+            validate_component_file(&path, ComponentKind::OutputStyle, prefix, errors, warnings)
+                .await;
+        inventory.output_style(&path, title);
     }
+    inventory
+        .validate_configs(root, map, prefix, errors, warnings)
+        .await;
     validate_manifest_component_payloads(root, map, prefix, errors, warnings).await;
+    inventory
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2207,7 +2280,11 @@ async fn validate_manifest_component_payloads(
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
 ) {
-    if let Some(value) = map.get("monitors") {
+    if let Some(value) = map
+        .get("experimental")
+        .and_then(|exp| exp.get("monitors"))
+        .or_else(|| map.get("monitors"))
+    {
         validate_monitors_value(root, value, prefix, errors, warnings).await;
     } else {
         validate_optional_monitors_file(root, prefix, errors, warnings).await;
@@ -2251,18 +2328,6 @@ async fn validate_manifest_component_payloads(
         validate_optional_workflow_directory(root, prefix, errors, warnings).await;
     }
 
-    validate_optional_hooks_file(root, prefix, errors, warnings).await;
-    if let Some(value) = map.get("hooks") {
-        validate_hooks_value(root, value, prefix, errors, warnings).await;
-    }
-    validate_optional_mcp_file(root, prefix, errors, warnings).await;
-    if let Some(value) = map.get("mcpServers") {
-        validate_mcp_value(root, value, prefix, errors, warnings).await;
-    }
-    validate_optional_lsp_file(root, prefix, errors, warnings).await;
-    if let Some(value) = map.get("lspServers") {
-        validate_lsp_value(root, value, prefix, errors, warnings).await;
-    }
     validate_optional_settings_file(root, prefix, errors).await;
 
     if let Some(value) = map.get("userConfig") {
@@ -2802,114 +2867,6 @@ async fn validate_optional_workflow_directory(
     }
 }
 
-async fn validate_optional_hooks_file(
-    root: &Path,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let relative = Path::new("hooks/hooks.json");
-    let path = root.join(relative);
-    if !path.exists() {
-        return;
-    }
-    let Ok(path) = resolve_safe_path(root, relative) else {
-        push_issue(errors, prefix, "hooks/hooks.json", "Unsafe hooks path");
-        return;
-    };
-    match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => validate_hooks_json(&path, &raw, root, prefix, errors, warnings),
-        Err(error) => push_issue(
-            errors,
-            prefix,
-            "hooks/hooks.json",
-            &format!("Cannot read hooks: {error}"),
-        ),
-    }
-}
-
-async fn validate_hooks_value(
-    root: &Path,
-    value: &serde_json::Value,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    match value {
-        serde_json::Value::String(raw) => {
-            let Some(path) = declared_component_file(root, "hooks", raw, prefix, errors) else {
-                return;
-            };
-            match tokio::fs::read_to_string(&path).await {
-                Ok(raw_json) => {
-                    validate_hooks_json(&path, &raw_json, root, prefix, errors, warnings)
-                }
-                Err(error) => push_issue(
-                    errors,
-                    prefix,
-                    "hooks",
-                    &format!("Cannot read hooks: {error}"),
-                ),
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                if let Some(raw) = item.as_str() {
-                    let field = format!("hooks[{index}]");
-                    let Some(path) = declared_component_file(root, &field, raw, prefix, errors)
-                    else {
-                        continue;
-                    };
-                    match tokio::fs::read_to_string(&path).await {
-                        Ok(raw_json) => {
-                            validate_hooks_json(&path, &raw_json, root, prefix, errors, warnings)
-                        }
-                        Err(error) => push_issue(
-                            errors,
-                            prefix,
-                            &field,
-                            &format!("Cannot read hooks: {error}"),
-                        ),
-                    }
-                } else if item.is_object() {
-                    validate_hooks_object(item, root, &format!("hooks[{index}]"), prefix, errors);
-                } else {
-                    push_issue(errors, prefix, &format!("hooks[{index}]"), "Invalid input");
-                }
-            }
-        }
-        object if object.is_object() => {
-            validate_hooks_object(object, root, "hooks", prefix, errors)
-        }
-        _ => push_issue(errors, prefix, "hooks", "Invalid input"),
-    }
-    let _ = warnings;
-}
-
-fn validate_hooks_json(
-    path: &Path,
-    raw: &str,
-    root: &Path,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let value: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(error) => {
-            push_issue(
-                errors,
-                prefix,
-                &path.display().to_string(),
-                &format!("Invalid hooks JSON: {error}"),
-            );
-            return;
-        }
-    };
-    validate_hooks_object(&value, root, &path.display().to_string(), prefix, errors);
-    let _ = warnings;
-}
-
 fn validate_hooks_object(
     value: &serde_json::Value,
     root: &Path,
@@ -2990,255 +2947,6 @@ fn validate_hooks_object(
             "hooks.json must contain hooks or modules",
         );
     }
-}
-
-async fn validate_optional_mcp_file(
-    root: &Path,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let relative = Path::new(".mcp.json");
-    let path = root.join(relative);
-    if !path.exists() {
-        return;
-    }
-    let Ok(path) = resolve_safe_path(root, relative) else {
-        push_issue(errors, prefix, ".mcp.json", "Unsafe MCP path");
-        return;
-    };
-    match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => validate_mcp_json(&path, &raw, prefix, errors, warnings),
-        Err(error) => push_issue(
-            errors,
-            prefix,
-            ".mcp.json",
-            &format!("Cannot read MCP configuration: {error}"),
-        ),
-    }
-}
-
-async fn validate_mcp_value(
-    root: &Path,
-    value: &serde_json::Value,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    match value {
-        serde_json::Value::String(raw) => {
-            if raw.starts_with("http://") || raw.starts_with("https://") {
-                warnings.push(format!(
-                    "mcpServers: external MCP source is not fetched during validation: {raw}"
-                ));
-                return;
-            }
-            if raw.ends_with(".mcpb") || raw.ends_with(".dxt") {
-                warnings.push(format!(
-                    "mcpServers: MCP bundle is validated at install time: {raw}"
-                ));
-                return;
-            }
-            let Some(path) = declared_component_file(root, "mcpServers", raw, prefix, errors)
-            else {
-                return;
-            };
-            match tokio::fs::read_to_string(&path).await {
-                Ok(raw_json) => validate_mcp_json(&path, &raw_json, prefix, errors, warnings),
-                Err(error) => push_issue(
-                    errors,
-                    prefix,
-                    "mcpServers",
-                    &format!("Cannot read MCP configuration: {error}"),
-                ),
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                if let Some(raw) = item.as_str() {
-                    if raw.starts_with("http://") || raw.starts_with("https://") {
-                        warnings.push(format!(
-                            "mcpServers[{index}]: external MCP source is not fetched during validation: {raw}"
-                        ));
-                        continue;
-                    }
-                    if raw.ends_with(".mcpb") || raw.ends_with(".dxt") {
-                        warnings.push(format!(
-                            "mcpServers[{index}]: MCP bundle is validated at install time: {raw}"
-                        ));
-                        continue;
-                    }
-                    let field = format!("mcpServers[{index}]");
-                    let Some(path) = declared_component_file(root, &field, raw, prefix, errors)
-                    else {
-                        continue;
-                    };
-                    match tokio::fs::read_to_string(&path).await {
-                        Ok(raw_json) => {
-                            validate_mcp_json(&path, &raw_json, prefix, errors, warnings)
-                        }
-                        Err(error) => push_issue(
-                            errors,
-                            prefix,
-                            &field,
-                            &format!("Cannot read MCP configuration: {error}"),
-                        ),
-                    }
-                } else if item.is_object() {
-                    validate_mcp_object(item, &format!("mcpServers[{index}]"), prefix, errors);
-                } else {
-                    push_issue(
-                        errors,
-                        prefix,
-                        &format!("mcpServers[{index}]"),
-                        "Invalid input",
-                    );
-                }
-            }
-        }
-        object if object.is_object() => validate_mcp_object(value, "mcpServers", prefix, errors),
-        _ => push_issue(errors, prefix, "mcpServers", "Invalid input"),
-    }
-}
-
-fn validate_mcp_json(
-    path: &Path,
-    raw: &str,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    _warnings: &mut Vec<String>,
-) {
-    let value: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(error) => {
-            push_issue(
-                errors,
-                prefix,
-                &path.display().to_string(),
-                &format!("Invalid MCP JSON: {error}"),
-            );
-            return;
-        }
-    };
-    validate_mcp_object(&value, &path.display().to_string(), prefix, errors);
-}
-
-fn validate_mcp_object(
-    value: &serde_json::Value,
-    field: &str,
-    prefix: &str,
-    errors: &mut Vec<String>,
-) {
-    if mcp::parse_plugin_mcp_json_string(&value.to_string(), mcp::ConfigScope::Dynamic).is_err() {
-        push_issue(errors, prefix, field, "Invalid MCP server configuration");
-    }
-}
-
-async fn validate_optional_lsp_file(
-    root: &Path,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    let relative = Path::new(".lsp.json");
-    let path = root.join(relative);
-    if !path.exists() {
-        return;
-    }
-    let Ok(path) = resolve_safe_path(root, relative) else {
-        push_issue(errors, prefix, ".lsp.json", "Unsafe LSP path");
-        return;
-    };
-    match tokio::fs::read_to_string(&path).await {
-        Ok(raw) => validate_lsp_json(&path, &raw, prefix, errors, warnings),
-        Err(error) => push_issue(
-            errors,
-            prefix,
-            ".lsp.json",
-            &format!("Cannot read LSP configuration: {error}"),
-        ),
-    }
-}
-
-async fn validate_lsp_value(
-    root: &Path,
-    value: &serde_json::Value,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    warnings: &mut Vec<String>,
-) {
-    match value {
-        serde_json::Value::String(raw) => {
-            let Some(path) = declared_component_file(root, "lspServers", raw, prefix, errors)
-            else {
-                return;
-            };
-            match tokio::fs::read_to_string(&path).await {
-                Ok(raw_json) => validate_lsp_json(&path, &raw_json, prefix, errors, warnings),
-                Err(error) => push_issue(
-                    errors,
-                    prefix,
-                    "lspServers",
-                    &format!("Cannot read LSP configuration: {error}"),
-                ),
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for (index, item) in items.iter().enumerate() {
-                if let Some(raw) = item.as_str() {
-                    let field = format!("lspServers[{index}]");
-                    let Some(path) = declared_component_file(root, &field, raw, prefix, errors)
-                    else {
-                        continue;
-                    };
-                    match tokio::fs::read_to_string(&path).await {
-                        Ok(raw_json) => {
-                            validate_lsp_json(&path, &raw_json, prefix, errors, warnings)
-                        }
-                        Err(error) => push_issue(
-                            errors,
-                            prefix,
-                            &field,
-                            &format!("Cannot read LSP configuration: {error}"),
-                        ),
-                    }
-                } else if item.is_object() {
-                    validate_lsp_object(item, &format!("lspServers[{index}]"), prefix, errors);
-                } else {
-                    push_issue(
-                        errors,
-                        prefix,
-                        &format!("lspServers[{index}]"),
-                        "Invalid input",
-                    );
-                }
-            }
-        }
-        object if object.is_object() => validate_lsp_object(value, "lspServers", prefix, errors),
-        _ => push_issue(errors, prefix, "lspServers", "Invalid input"),
-    }
-}
-
-fn validate_lsp_json(
-    path: &Path,
-    raw: &str,
-    prefix: &str,
-    errors: &mut Vec<String>,
-    _warnings: &mut Vec<String>,
-) {
-    let value: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(value) => value,
-        Err(error) => {
-            push_issue(
-                errors,
-                prefix,
-                &path.display().to_string(),
-                &format!("Invalid LSP JSON: {error}"),
-            );
-            return;
-        }
-    };
-    validate_lsp_object(&value, &path.display().to_string(), prefix, errors);
 }
 
 fn validate_lsp_object(
@@ -3595,7 +3303,7 @@ async fn validate_component_file(
     prefix: &str,
     errors: &mut Vec<String>,
     warnings: &mut Vec<String>,
-) {
+) -> Option<String> {
     let raw = match tokio::fs::read_to_string(path).await {
         Ok(raw) => raw,
         Err(error) => {
@@ -3605,7 +3313,7 @@ async fn validate_component_file(
                 &path.display().to_string(),
                 &format!("Cannot read component: {error}"),
             );
-            return;
+            return None;
         }
     };
     // Keep the production parsers as the source of truth for accepted
@@ -3655,7 +3363,7 @@ async fn validate_component_file(
             &format!("{issue_path}: frontmatter"),
             "No frontmatter block found. Add YAML frontmatter between --- delimiters at the top of the file to set description and other metadata.",
         );
-        return;
+        return None;
     };
     let yaml = match yaml {
         Ok(yaml) => yaml,
@@ -3673,7 +3381,7 @@ async fn validate_component_file(
                     }
                 ),
             );
-            return;
+            return None;
         }
     };
     let parsed: yaml_serde::Value = match yaml_serde::from_str(yaml) {
@@ -3688,7 +3396,7 @@ async fn validate_component_file(
                     yaml_error_summary(&error)
                 ),
             );
-            return;
+            return None;
         }
     };
     let Some(map) = parsed.as_mapping() else {
@@ -3698,7 +3406,7 @@ async fn validate_component_file(
             &format!("{issue_path}: frontmatter"),
             "YAML frontmatter must be a mapping of fields",
         );
-        return;
+        return None;
     };
 
     if matches!(kind, ComponentKind::Agent) {
@@ -3710,7 +3418,7 @@ async fn validate_component_file(
         if !has_name {
             // Co-located markdown without a name is deliberately ignored by
             // the runtime parser, so validation stays silent here.
-            return;
+            return None;
         }
     }
 
@@ -3735,6 +3443,14 @@ async fn validate_component_file(
         validate_allowed_tools(map, &issue_path, prefix, errors);
         validate_shell(map, &issue_path, prefix, errors);
     }
+    if kind == ComponentKind::OutputStyle {
+        return map
+            .get(&yaml_serde::Value::String("name".into()))
+            .and_then(yaml_serde::Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+    }
+    None
 }
 
 fn frontmatter_yaml(raw: &str) -> Option<Result<&str, ()>> {
@@ -4127,6 +3843,23 @@ async fn validate_marketplace_manifest(
                         }
                         path
                     }
+                    "github"
+                        if source
+                            .get("repo")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|repo| {
+                                repo.split_once('/').is_some_and(|(owner, name)| {
+                                    !owner.is_empty() && !name.is_empty()
+                                })
+                            })
+                            && branding::marketplace_manifest_path(root)
+                                .ok()
+                                .as_deref()
+                                .and_then(metadata_dir)
+                                == Some(branding::CLAUDE_PLUGIN_MANIFEST_DIR) =>
+                    {
+                        None
+                    }
                     "github" | "git" | "url" | "git-subdir" | "archive" | "npm" => {
                         warnings.push(format!(
                             "plugins[{index}].source: external source '{source_kind}' is not fetched during validation"
@@ -4202,12 +3935,11 @@ async fn validate_marketplace_manifest(
                 continue;
             }
         };
-        let manifest_path = match resolve_safe_path(
-            &plugin_root,
-            Path::new(branding::PLUGIN_MANIFEST_DIR)
-                .join("plugin.json")
-                .as_path(),
-        ) {
+        let relative = branding::plugin_manifest_path(&plugin_root)
+            .ok()
+            .and_then(|path| path.strip_prefix(&plugin_root).ok().map(Path::to_path_buf))
+            .unwrap_or_else(|| Path::new(branding::PLUGIN_MANIFEST_DIR).join("plugin.json"));
+        let manifest_path = match resolve_safe_path(&plugin_root, &relative) {
             Ok(path) => path,
             Err(SafePathError::Missing) => {
                 errors.push(format!(
@@ -4299,15 +4031,18 @@ async fn resolve_manifest(path: &std::path::Path) -> Option<(std::path::PathBuf,
         };
     }
 
-    // Directory: probe `<dir>/.lingxi-plugin/{plugin,marketplace}.json` and
-    // also the case where `dir` already IS the `.lingxi-plugin` directory.
-    for base in [path.join(branding::PLUGIN_MANIFEST_DIR), path.to_path_buf()] {
+    // Never fall through to imported metadata on a broken native manifest.
+    for base in [
+        path.join(branding::PLUGIN_MANIFEST_DIR),
+        path.join(branding::CLAUDE_PLUGIN_MANIFEST_DIR),
+        path.to_path_buf(),
+    ] {
         let plugin = base.join("plugin.json");
-        if tokio::fs::try_exists(&plugin).await.unwrap_or(false) {
+        if tokio::fs::symlink_metadata(&plugin).await.is_ok() {
             return Some((plugin, ManifestKind::Plugin));
         }
         let market = base.join("marketplace.json");
-        if tokio::fs::try_exists(&market).await.unwrap_or(false) {
+        if tokio::fs::symlink_metadata(&market).await.is_ok() {
             return Some((market, ManifestKind::Marketplace));
         }
     }
@@ -4425,6 +4160,45 @@ mod list_tests {
     }
 
     #[test]
+    fn available_prefers_native_metadata_and_accepts_a_claude_catalog() {
+        let temp = tempfile::tempdir().unwrap();
+        let plugins = temp.path().join("plugins");
+        let root = temp.path().join("marketplace");
+        add_marketplace(
+            &plugins,
+            &root,
+            "example",
+            json!([{"name":"native","source":"./native"}]),
+        );
+        let native = root
+            .join(branding::PLUGIN_MANIFEST_DIR)
+            .join("marketplace.json");
+        let imported = root
+            .join(branding::CLAUDE_PLUGIN_MANIFEST_DIR)
+            .join("marketplace.json");
+        write_json(
+            &imported,
+            &json!({"name":"example","plugins":[{"name":"imported","source":"./imported"}]}),
+        );
+        assert_eq!(
+            available_plugins(&plugins, &[]).0[0]["pluginId"],
+            "native@example"
+        );
+        fs::remove_file(&native).unwrap();
+        assert_eq!(
+            available_plugins(&plugins, &[]).0[0]["pluginId"],
+            "imported@example"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&imported, &native).unwrap();
+            let (rows, diagnostics) = available_plugins(&plugins, &[]);
+            assert!(rows.is_empty());
+            assert!(diagnostics[0].contains("unsafe manifest"));
+        }
+    }
+
+    #[test]
     fn available_excludes_current_and_legacy_installed_ids() {
         let temp = tempfile::tempdir().unwrap();
         let plugins_dir = temp.path().join("plugins");
@@ -4454,6 +4228,7 @@ mod list_tests {
             &plugins_dir,
             &plugins_dir,
             &plugins_dir,
+            None,
             None,
         ));
         let installed = rows.expect("valid install database");
@@ -4518,6 +4293,7 @@ mod list_tests {
             &plugins_dir,
             &plugins_dir,
             None,
+            None,
         ));
         let installed = rows.expect("valid install database");
         // Changes after the list snapshot cannot produce contradictory availability.
@@ -4543,6 +4319,103 @@ mod list_tests {
                 "fresh@example"
             ]
         );
+    }
+
+    #[test]
+    fn list_reuses_a_scope_snapshot_without_exporting_stored_mcp_secrets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let settings = home.join("settings.json");
+        write_json(
+            &settings,
+            &json!({
+                "enabledPlugins": {"two@example": true},
+                "pluginConfigs": {"one@example": {"mcpServers": {"remote": {
+                    "type": "http",
+                    "url": "https://user:private@host.test/mcp?token=private#private",
+                    "headers": {"Authorization":"private"},
+                    "env": {"AUTH":"private"},
+                    "oauth": {"clientId":"public", "clientSecret":"private"},
+                    "customOption": "private"
+                }, "stdio": {"command":"runner --token=private"},
+                   "fallback": {"url":"https://example.test/${TOKEN:-private}"}}}}
+            }),
+        );
+        let mut cache = super::ListingSettings::new(None);
+        let record = json!({"scope": "user"});
+        let row = |id, cache: &mut super::ListingSettings| {
+            super::installed_json_item(id, record.as_object().unwrap(), home, home, cache)
+        };
+        let first = row("one@example", &mut cache);
+        assert_eq!(
+            first["mcpServers"]["remote"],
+            json!({
+                "type":"http", "url":"https://host.test/mcp", "oauth":{"clientId":"public"}
+            })
+        );
+        assert_eq!(first["mcpServers"]["stdio"]["command"], "[REDACTED]");
+        assert!(!first.to_string().contains("private"));
+        write_json(&settings, &json!({"enabledPlugins":{"two@example":false}}));
+        assert_eq!(row("two@example", &mut cache)["enabled"], true);
+        let mut rows = [row("two@example", &mut cache)];
+        super::list_projection::complete_rows(
+            &home.join("plugins"),
+            home,
+            home,
+            &mut rows,
+            &mut cache,
+        );
+        assert_eq!(rows[0]["enabled"], true);
+        assert_eq!(
+            row("two@example", &mut super::ListingSettings::new(None))["enabled"],
+            false
+        );
+    }
+
+    #[test]
+    fn list_setting_sources_filter_state_and_overrides_but_keep_project_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let cwd = temp.path().join("project");
+        let plugins = home.join("plugins");
+        let id = "demo@example";
+        write_json(
+            &plugins.join("installed_plugins.json"),
+            &json!({"version":2,"plugins":{id:[{"scope":"user","version":"1"}]}}),
+        );
+        write_json(
+            &home.join("settings.json"),
+            &json!({
+                "enabledPlugins":{id:false},
+                "pluginConfigs":{id:{"mcpServers":{"demo":{"command":"user-only"}}}}
+            }),
+        );
+        for (filename, enabled) in [("settings.json", true), ("settings.local.json", false)] {
+            write_json(
+                &cwd.join(branding::DOT_DIR).join(filename),
+                &json!({"enabledPlugins":{id:enabled}}),
+            );
+        }
+        let runtime = super::current_thread_runtime();
+        for (sources, enabled, overrides, note) in [
+            (None, false, true, false),
+            (Some("user"), false, true, false),
+            (Some("project"), true, false, false),
+            (Some("local"), false, false, false),
+            (Some("user,project"), true, true, true),
+            (Some("project,local"), false, false, false),
+            (Some(""), false, false, false),
+        ] {
+            let (rows, diagnostics) =
+                runtime.block_on(installed_json_items(&plugins, &home, &cwd, None, sources));
+            assert!(diagnostics.is_empty());
+            let rows = rows.unwrap();
+            let row = &rows[0];
+            assert_eq!(row["projectEnabled"], true, "{sources:?}");
+            assert_eq!(row["enabled"], enabled, "{sources:?}");
+            assert_eq!(row.get("mcpServers").is_some(), overrides, "{sources:?}");
+            assert_eq!(row.get("notes").is_some(), note, "{sources:?}");
+        }
     }
 
     #[test]
@@ -4577,7 +4450,7 @@ mod list_tests {
         );
 
         let (installed, diagnostics) = super::current_thread_runtime()
-            .block_on(installed_json_items(&plugins_dir, &home, &cwd, None));
+            .block_on(installed_json_items(&plugins_dir, &home, &cwd, None, None));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
             installed.unwrap(),
@@ -4589,7 +4462,9 @@ mod list_tests {
                 "installPath": "/missing/cache/is-still-listed",
                 "installedAt": "2026-01-01T00:00:00.000Z",
                 "lastUpdated": "2026-01-02T00:00:00.000Z",
-                "mcpServers": {"demo": {"command": "demo-mcp"}}
+                "mcpServers": {"demo": {"command": "demo-mcp"}},
+                "mcpServerNamespace": "demo",
+                "projectEnabled": false
             })]
         );
     }
@@ -4615,7 +4490,7 @@ mod list_tests {
         );
 
         let (installed, diagnostics) = super::current_thread_runtime()
-            .block_on(installed_json_items(&plugins_dir, &home, &cwd, None));
+            .block_on(installed_json_items(&plugins_dir, &home, &cwd, None, None));
         let installed = installed.expect("valid top-level database");
         assert_eq!(installed.len(), 2);
         assert_eq!(installed[0]["id"], "current@example");
@@ -5001,6 +4876,7 @@ mod telemetry_tests {
         let _env = env();
         let args = ListArgs {
             available: false,
+            data_size: None,
             json: false,
         };
         let runtime = current_thread_runtime();
@@ -5244,6 +5120,7 @@ mod telemetry_tests {
         let (code, events) = run_cli_with_bus(Cli {
             command: Some(Sub::List(ListArgs {
                 available: false,
+                data_size: None,
                 json: true,
             })),
         });
@@ -5432,10 +5309,15 @@ mod validate_tests {
         validate_component_directory(temp.path(), "", &mut errors, &mut warnings).await;
         assert!(errors.is_empty(), "{errors:?}");
         assert!(warnings.is_empty(), "{warnings:?}");
-        assert_eq!(
-            finish_validation("target", "components", false, Vec::new(), Vec::new()),
-            SUCCESS
-        );
+        let report = validation::report(&ValidateArgs {
+            json: true,
+            strict: false,
+            profile: None,
+            path: temp.path().display().to_string(),
+        })
+        .await;
+        assert_eq!(report["success"], true);
+        assert!(report["manifest"].is_null());
     }
 
     #[tokio::test]

@@ -92,7 +92,7 @@ fn open_debug_log_in(dir: &std::path::Path) -> Option<FileSink> {
 /// Initialise the global tracing subscriber. Idempotent — subsequent calls
 /// (e.g. from a second test in the same process) are silent no-ops.
 pub fn init(debug: bool, suppress_terminal: bool) {
-    init_with_sink(debug, suppress_terminal, &open_debug_log);
+    init_with_sink(debug, suppress_terminal, "warn", &open_debug_log);
 }
 
 /// Initialize the launch-specific debug sink once and share that same file
@@ -112,7 +112,17 @@ pub fn init_for_launch(argv: &super::argv::Argv, suppress_terminal: bool) {
     *active_debug_sink()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = sink.clone();
-    init_with_sink(debug, suppress_terminal, &|| sink.clone());
+    // These subcommands already render the actionable diagnostic. Keep
+    // duplicate parser and analytics warnings out of their output, while
+    // retaining errors, other targets and explicit debug/RUST_LOG overrides.
+    let directives = match argv.command.as_ref() {
+        Some(crate::commands::Commands::Mcp(_)) => "warn,mcp::json_config=error",
+        Some(crate::commands::Commands::Plugin(_)) => {
+            "warn,configuration_admin::plugin_telemetry=error"
+        }
+        _ => "warn",
+    };
+    init_with_sink(debug, suppress_terminal, directives, &|| sink.clone());
 }
 
 /// Construct the CLI-owned source warning sink after launch logging has been
@@ -233,6 +243,7 @@ impl NativePolicyWarningLogger for CliNativePolicyWarningLogger {
 fn init_with_sink(
     debug: bool,
     suppress_terminal: bool,
+    directives: &str,
     resolve_sink: &dyn Fn() -> Option<FileSink>,
 ) {
     // The `debug` gate lives HERE and only here. Splitting it between caller
@@ -273,7 +284,11 @@ fn init_with_sink(
             .try_init();
         return;
     }
-    let default_filter = if debug { "lingxi=debug,info" } else { "warn" };
+    let default_filter = if debug {
+        "lingxi=debug,info"
+    } else {
+        directives
+    };
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
 
@@ -432,7 +447,7 @@ mod tests {
                 calls.fetch_add(1, Ordering::SeqCst);
                 None
             };
-            init_with_sink(true, suppress_terminal, &probe);
+            init_with_sink(true, suppress_terminal, "warn", &probe);
             assert_eq!(
                 calls.load(Ordering::SeqCst),
                 1,
@@ -445,7 +460,7 @@ mod tests {
                 quiet.fetch_add(1, Ordering::SeqCst);
                 None
             };
-            init_with_sink(false, suppress_terminal, &never);
+            init_with_sink(false, suppress_terminal, "warn", &never);
             assert_eq!(
                 quiet.load(Ordering::SeqCst),
                 0,

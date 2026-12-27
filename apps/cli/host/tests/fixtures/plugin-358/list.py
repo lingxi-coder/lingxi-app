@@ -10,7 +10,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from compare import write
+from compare import PLUGIN_METADATA, PRODUCT_SETTINGS, REFERENCE_SETTINGS, write
 
 
 def seed(state):
@@ -38,15 +38,15 @@ def seed(state):
                     "oauth": {"clientId": "foo", "callbackPort": 1234},
                 },
             }})
-        write(path / ".claude-plugin/plugin.json", manifest)
-        write(market / name / ".claude-plugin/plugin.json", manifest)
+        write(path / PLUGIN_METADATA / "plugin.json", manifest)
+        write(market / name / PLUGIN_METADATA / "plugin.json", manifest)
         entries.append({"name": name, "source": "./" + name, "description": "Old", "version": "1.2.3"})
         for file, size in [("first", 1024), ("sub/second", 256 if name == "alpha" else 512)]:
             data = plugins / "data" / (name + "-demo") / file
             data.parent.mkdir(parents=True, exist_ok=True)
             data.write_bytes(b"x" * size)
     entries.append({"name": "fresh", "source": "./fresh", "description": "Available", "version": "2.0.0"})
-    write(market / ".claude-plugin/marketplace.json",
+    write(market / PLUGIN_METADATA / "marketplace.json",
           {"name": "demo", "owner": {"name": "Demo"}, "plugins": entries})
     write(plugins / "known_marketplaces.json", {"demo": {
         "source": {"source": "github", "repo": "example/demo-market"},
@@ -113,7 +113,7 @@ def compare(root, reference, candidate):
     # projectEnabled always describes the project's own file, even when it
     # is excluded from the effective setting sources. The selected layers
     # control enabled, manifest details, and override advice.
-    for dot_dir in [".claude", ".lingxi"]:
+    for dot_dir in [REFERENCE_SETTINGS, PRODUCT_SETTINGS]:
         write(cwd / dot_dir / "settings.json", {"enabledPlugins": {"alpha@demo": False, "zeta@demo": True}})
         write(cwd / dot_dir / "settings.local.json", {"enabledPlugins": {"alpha@demo": True, "zeta@demo": False}})
     scoped = [("user", "--json"), ("project", "--json"), ("local", "--json"),

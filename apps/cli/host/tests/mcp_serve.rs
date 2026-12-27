@@ -1016,7 +1016,7 @@ fn mcp_list_and_get_never_run_untrusted_or_disabled_commands() {
 fn mcp_inline_plugins_are_listed_and_inspected_without_spawning() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("plugin");
-    let manifest = root.join(".claude-plugin");
+    let manifest = root.join(branding::CLAUDE_PLUGIN_MANIFEST_DIR);
     std::fs::create_dir_all(&manifest).unwrap();
     std::fs::write(
         manifest.join("plugin.json"),

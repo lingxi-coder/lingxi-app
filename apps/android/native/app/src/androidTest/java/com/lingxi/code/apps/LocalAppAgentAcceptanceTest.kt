@@ -980,6 +980,20 @@ class LocalAppAgentAcceptanceTest {
               let replayCallbacks=[];
               let eventTimeline=[];
               ${browserRecoveryHelpers()}
+              // The native observer polls the same Host during recovery. Match its
+              // bounded backoff for reads only, never for Chat creation or send.
+              async function readAfterWake(read){
+                const pauses=[100,250,500,1000];
+                for(let attempt=0;;attempt++){
+                  try { return await read(); }
+                  catch(error){
+                    const temporary=error?.transport?.httpStatus===429||
+                      ['busy','agent_storage_unavailable','chat_storage_unavailable'].includes(error?.code);
+                    if(!temporary||attempt>=pauses.length) throw error;
+                    await new Promise(resolve=>setTimeout(resolve,pauses[attempt]));
+                  }
+                }
+              }
               function loadState(){try{return JSON.parse(localStorage.getItem(storageKey)||'{}');}catch(_error){return {};}}
               function saveState(value){localStorage.setItem(storageKey,JSON.stringify(value));}
               document.addEventListener('visibilitychange',()=>{
@@ -1026,18 +1040,23 @@ class LocalAppAgentAcceptanceTest {
                   await new Promise(resolve=>setTimeout(resolve,150));
                 }
                 phase='replay';
-                const replay=await localApp.agent.createClient({threadId:chat.id}).connectAgent(
-                  {runId},{onEvent({event}){replayCallbacks.push(event.type);}}
-                );
+                const replay=await readAfterWake(()=>{
+                  // A failed stream may already have delivered a prefix of this run.
+                  const callbacks=[];
+                  replayCallbacks=callbacks;
+                  return localApp.agent.createClient({threadId:chat.id}).connectAgent(
+                    {runId},{onEvent({event}){callbacks.push(event.type);}}
+                  );
+                });
                 const reply=replay.newMessages?.[0];
                 replayResultPresent=Boolean(reply?.content);
                 phase='task-get';
-                const task=await localApp.agent.tasks.get(runId);
+                const task=await readAfterWake(()=>localApp.agent.tasks.get(runId));
                 recoveredTaskState=typeof task.state==='string'?task.state:'unknown';
                 const taskError=task.error&&typeof task.error==='object'?task.error:null;
                 recoveredTaskErrorCode=typeof taskError?.code==='string'?taskError.code.replace(/[^A-Za-z0-9_-]/g,'').slice(0,24):null;
                 phase='events';
-                const eventPage=await localApp.agent.tasks.events({runId});
+                const eventPage=await readAfterWake(()=>localApp.agent.tasks.events({runId}));
                 eventTimeline=eventPage.events.map(event=>({
                   sequence:Number.isSafeInteger(event.sequence)?event.sequence:null,
                   type:typeof event.type==='string'?event.type:'unknown',
@@ -1057,7 +1076,7 @@ class LocalAppAgentAcceptanceTest {
                   throw new Error('Same-run read-only recovery did not replay one terminal Skill task.');
                 }
                 phase='history';
-                const history=await chat.history({limit:50});
+                const history=await readAfterWake(()=>chat.history({limit:50}));
                 if(!history.messages.some(message=>message.role==='assistant'&&message.id===reply.id&&message.content===reply.content)){
                   throw new Error('Persistent Chat history did not retain an assistant turn.');
                 }

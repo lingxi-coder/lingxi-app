@@ -52,16 +52,22 @@ class WorkspaceFilesUiTest {
     @Test fun searchGridPreviewAndLargeTextLimit() {
         launch()
         rule.onNodeWithTag("files.search").performTextInput("note2")
+        // The IO-backed search keeps the old rows until the new result arrives.
+        waitForEntry("note10.txt", present = false)
+        waitForEntry("note2.txt", present = true)
         rule.onNodeWithTag("files.entry.note10.txt").assertDoesNotExist()
         rule.onNodeWithTag("files.entry.note2.txt").performClick()
+        rule.waitUntil(5000) { rule.onAllNodesWithText("Read-only file preview ✓").fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Read-only file preview ✓").assertExists()
         rule.onNodeWithTag("files.preview.close").performClick()
         rule.onNodeWithTag("files.search").performTextClearance()
+        waitForEntry("large.txt", present = true)
         rule.onNodeWithTag("files.actions").performClick()
         rule.onNodeWithText(text(R.string.files_grid)).performClick()
-        rule.onNodeWithTag("files.grid").assertExists()
+        rule.onNodeWithTag("files.grid").performScrollToKey("${repository.guestHome}/large.txt")
         capture("android-files-grid")
         rule.onNodeWithTag("files.entry.large.txt").performClick()
+        rule.waitUntil(5000) { rule.onAllNodesWithText(text(R.string.files_large_text)).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText(text(R.string.files_large_text)).assertExists()
     }
     // A disk mutation can finish before the directory reload. Use the lazy list's

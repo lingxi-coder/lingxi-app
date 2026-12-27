@@ -447,3 +447,21 @@ test('a turn that the owner started after a host turn ended is not taken for the
   while (watch.idleArmed() < 2) await new Promise((resolve) => setTimeout(resolve, 2));
   assert.equal(watch.idleArmed(), 2);
 });
+
+test('terminal model errors never become a successful Bot reply or forward provider diagnostics', async t => {
+  const h = await fixture(t);
+  for (const marker of ['event', 'message', 'turn', 'cancel']) {
+    h.onPrompt((_prompt, emit) => {
+      emit({ type: 'text_delta', text: 'private diagnostic' });
+      if (marker === 'event' || marker === 'cancel')
+        emit({ type: 'terminal_api_error', terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
+      emit({ type: 'message_complete', stop_reason: marker === 'message' ? 'model_error' : 'end_turn', message: assistant('private diagnostic') });
+      emit({ type: 'turn_ended', outcome: marker === 'cancel' ? { type: 'cancelled' } : { type: 'end_turn' },
+        stop_reason: marker === 'turn' ? 'model_error' : 'end_turn', cost: cost(0.1) });
+    });
+    const result = await h.runtime.runHostTurn('Hello');
+    assert.equal(result.status, marker === 'cancel' ? 'cancelled' : 'failed');
+    assert.equal(result.text, '');
+    assert.ok(!result.error?.includes('private diagnostic'));
+  }
+});

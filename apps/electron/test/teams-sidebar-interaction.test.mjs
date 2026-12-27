@@ -59,3 +59,7 @@ function runFixture(fixtureEnv = {}) {
 test('Desktop Teams restores the last conversation and ignores stale memberships', async () => {
   assert.equal((await runFixture({ LINGXI_TEST_TEAMS_RESTORE: '1' })).teamsRestore, true);
 });
+
+test('Desktop Teams shows an empty directory on first visit with no conversations', async () => {
+  assert.equal((await runFixture({ LINGXI_TEST_TEAMS_EMPTY: '1' })).teamsEmpty, true);
+});

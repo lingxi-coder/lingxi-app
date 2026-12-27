@@ -1016,10 +1016,19 @@ try {
     }
     await win.loadURL(`${url}${query}&signedOut=1`);
     await wait(`document.querySelector('.teams-sidebar .workspace-sign-in') && !localStorage.getItem('${key}')`);
-    await load(`${query}&emptyConversations=1`);
-    await expectEmpty('No conversations yet');
     assert.deepEqual(errors, []);
     return { teamsRestore: true };
+  }
+
+  // This is a first visit with no saved data. Keep the sign-out and restore
+  // checks above on the same profile, then start this case in its own process.
+  if (process.env.LINGXI_TEST_TEAMS_EMPTY === '1') {
+    await load('?saved=teams&emptyConversations=1');
+    await wait(`document.querySelector('.teams-page .tw-conv-empty h2')?.textContent === 'No conversations yet'`);
+    assert.equal(await shown('.teams-page .tw-member-home'), false);
+    assert.deepEqual(await rows(), []);
+    assert.deepEqual(errors, []);
+    return { teamsEmpty: true };
   }
 
   // This fixture has no Inbox preload. The Teams rail reports the selected team's unread directory.

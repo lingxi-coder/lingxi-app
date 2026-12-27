@@ -63,64 +63,69 @@ async function runTests() {
   const pending = 'document.querySelector(\'[data-delivery="pending"]\')';
   const busy = 'document.querySelector(\'[aria-label="Send pending message"]\')';
 
-  const flow = 'document.querySelector(\'[aria-label="Turn On Flow Mode"]\')';
-  const loadFlow = async (delayRetain = false, single = false) => {
-    await window.loadURL(process.argv.find(arg => arg.startsWith('http://')) + '?offline-flow' + (single ? '&single' : ''));
-    await wait("document.body.innerText.includes('The main task is running')");
-    await run(end);
-    await wait(flow + ' && !' + flow + '.disabled');
-    await run('sideFixture.mic.delayRetain = ' + delayRetain + ';' + flow + '.click()');
-    await wait(delayRetain ? 'sideFixture.mic.retained' : 'sideFixture.mic.listens === 1');
-  };
-  await loadFlow(true);
-  await run('sideFixture.mic.switchChat()');
-  await wait("!document.body.innerText.includes('The main task is running')");
-  await run('sideFixture.mic.retained()');
-  await wait('sideFixture.mic.releases === 1');
-  assert.equal(await run('sideFixture.mic.listens'), 0);
+  if (process.env.LINGXI_TEST_PENDING_SCENARIO === 'flow') {
+    const flow = 'document.querySelector(\'[aria-label="Turn On Flow Mode"]\')';
+    const loadFlow = async (delayRetain = false, single = false) => {
+      await window.loadURL(process.argv.find(arg => arg.startsWith('http://')) + '?offline-flow' + (single ? '&single' : ''));
+      await wait("document.body.innerText.includes('The main task is running')");
+      await run(end);
+      await wait(flow + ' && !' + flow + '.disabled');
+      await run('sideFixture.mic.delayRetain = ' + delayRetain + ';' + flow + '.click()');
+      await wait(delayRetain ? 'sideFixture.mic.retained' : 'sideFixture.mic.listens === 1');
+    };
+    await loadFlow(true);
+    await run('sideFixture.mic.switchChat()');
+    await wait("!document.body.innerText.includes('The main task is running')");
+    await run('sideFixture.mic.retained()');
+    await wait('sideFixture.mic.releases === 1');
+    assert.equal(await run('sideFixture.mic.listens'), 0);
 
-  await loadFlow(false, true);
-  await wait('sideFixture.parentQueue.size === 1');
-  await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]})");
-  await run('sideFixture.mic.switchChat()');
-  await wait('sideFixture.mic.releases === 1');
-  assert.equal(await run('sideFixture.mic.agentCancels'), 0, 'leaving a chat must not cancel its task');
+    await loadFlow(false, true);
+    await wait('sideFixture.parentQueue.size === 1');
+    await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]})");
+    await run('sideFixture.mic.switchChat()');
+    await wait('sideFixture.mic.releases === 1');
+    assert.equal(await run('sideFixture.mic.agentCancels'), 0, 'leaving a chat must not cancel its task');
 
-  await loadFlow();
-  await run('sideFixture.mic.switchChat()');
-  await wait('sideFixture.mic.releases === 1');
-  assert.equal(await run('sideFixture.state.parentPrompts.length'), 0, 'stale aggregate cannot post to another chat');
+    await loadFlow();
+    await run('sideFixture.mic.switchChat()');
+    await wait('sideFixture.mic.releases === 1');
+    assert.equal(await run('sideFixture.state.parentPrompts.length'), 0, 'stale aggregate cannot post to another chat');
 
-  await loadFlow();
-  await run("sideFixture.mic.say('第一句', 0, true)");
-  await wait('sideFixture.parentQueue.size === 1');
-  await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]}); sideFixture.emit({type:'text_delta',text:'答复。'}); sideFixture.emit({type:'turn_ended',outcome:{type:'end_turn'},cost:{formatted:''}})");
-  await wait('sideFixture.mic.speaks === 1');
-  await run('sideFixture.mic.switchChat()');
-  await wait('sideFixture.mic.releases === 1');
-  await delay(550);
-  assert.equal(await run('sideFixture.mic.listens'), 1, 'old chat must not reopen the microphone after playback');
-  assert.equal(await run('sideFixture.mic.agentCancels'), 0);
+    await loadFlow();
+    await run("sideFixture.mic.say('第一句', 0, true)");
+    await wait('sideFixture.parentQueue.size === 1');
+    await run("sideFixture.emit({type:'turn_started',turn_id:[...sideFixture.parentQueue.keys()][0]}); sideFixture.emit({type:'text_delta',text:'答复。'}); sideFixture.emit({type:'turn_ended',outcome:{type:'end_turn'},cost:{formatted:''}})");
+    await wait('sideFixture.mic.speaks === 1');
+    await run('sideFixture.mic.switchChat()');
+    await wait('sideFixture.mic.releases === 1');
+    await delay(550);
+    assert.equal(await run('sideFixture.mic.listens'), 1, 'old chat must not reopen the microphone after playback');
+    assert.equal(await run('sideFixture.mic.agentCancels'), 0);
 
-  await loadFlow();
-  await run("sideFixture.mic.say('第一句', 0, true)");
-  await wait('sideFixture.parentQueue.size === 1');
-  await run("sideFixture.emit({ type: 'turn_started', turn_id: [...sideFixture.parentQueue.keys()][0] })");
-  await run("sideFixture.emit({ type: 'text_delta', text: 'Agent is still replying' })");
-  await wait("document.body.innerText.includes('Agent is still replying')");
-  await run("sideFixture.mic.say('第二', 1, false); sideFixture.mic.say('第二句', 1, true); sideFixture.mic.say('第二句', 1, true)");
-  await wait(pending);
-  assert.deepEqual(await run('sideFixture.state.parentPrompts'), ['第一句', '第二句']);
-  assert.equal(await run('sideFixture.mic.listens'), 1);
-  await run('sideFixture.incorporate([...sideFixture.parentQueue.keys()][0])');
-  await wait('!' + pending);
-  // The composer hides the mode toggle during a turn. Close via the host overlay.
-  await wait("sideFixture.mic.overlay?.closeLabel === 'Close Flow Mode'");
-  await run("sideFixture.mic.press('close')");
-  await wait('sideFixture.mic.overlay === null && sideFixture.mic.releases === 1');
-  await run("sideFixture.mic.say('停止后', 2, true)");
-  assert.equal(await run('sideFixture.state.parentPrompts.length'), 2);
+    await loadFlow();
+    await run("sideFixture.mic.say('第一句', 0, true)");
+    await wait('sideFixture.parentQueue.size === 1');
+    await run("sideFixture.emit({ type: 'turn_started', turn_id: [...sideFixture.parentQueue.keys()][0] })");
+    await run("sideFixture.emit({ type: 'text_delta', text: 'Agent is still replying' })");
+    await wait("document.body.innerText.includes('Agent is still replying')");
+    await run("sideFixture.mic.say('第二', 1, false); sideFixture.mic.say('第二句', 1, true); sideFixture.mic.say('第二句', 1, true)");
+    await wait(pending);
+    assert.deepEqual(await run('sideFixture.state.parentPrompts'), ['第一句', '第二句']);
+    assert.equal(await run('sideFixture.mic.listens'), 1);
+    await run('sideFixture.incorporate([...sideFixture.parentQueue.keys()][0])');
+    await wait('!' + pending);
+    // The composer hides the mode toggle during a turn. Close via the host overlay.
+    await wait("sideFixture.mic.overlay?.closeLabel === 'Close Flow Mode'");
+    await run("sideFixture.mic.press('close')");
+    await wait('sideFixture.mic.overlay === null && sideFixture.mic.releases === 1');
+    await run("sideFixture.mic.say('停止后', 2, true)");
+    assert.equal(await run('sideFixture.state.parentPrompts.length'), 2);
+    window.destroy();
+    return { passed: 'flow' };
+  }
 
+  assert.equal(process.env.LINGXI_TEST_PENDING_SCENARIO, 'queue');
   await load();
   await send('merged into this turn');
   await wait(pending);
@@ -229,7 +234,7 @@ async function runTests() {
   assert.equal(await value(side), 'waiting');
   assert.equal(await value(), '');
   window.destroy();
-  return { passed: true };
+  return { passed: 'queue' };
 }
 
 void runFixture(app, runTests);

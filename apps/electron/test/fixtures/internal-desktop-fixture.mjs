@@ -14,7 +14,7 @@ const fixtures = join(root, 'test/fixtures');
 
 // These interactions include Apps and Datasets. Match the development renderer
 // without making an unpackaged window or an environment variable a feature gate.
-export async function runInternalDesktopFixture(scenario, { args = [], timeoutMs } = {}) {
+export async function runInternalDesktopFixture(scenario, { args = [], fixtureEnv = {}, timeoutMs } = {}) {
   const temp = await mkdtemp(join(tmpdir(), `lingxi-${scenario}-`));
   const entry = `${scenario}-fixture.html`;
   let vite;
@@ -23,13 +23,13 @@ export async function runInternalDesktopFixture(scenario, { args = [], timeoutMs
       root: fixtures, cacheDir: join(temp, 'vite'), configFile: false, logLevel: 'error',
       define: { __LINGXI_INTERNAL_BUILD__: 'true' },
       optimizeDeps: { entries: [entry] },
-      server: { host: '127.0.0.1', port: 0, hmr: false }, plugins: [react()],
+      server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [join(root, '../..')] } }, plugins: [react()],
       resolve: { alias: { '@renderer': join(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] },
     });
     await vite.listen();
     const address = vite.httpServer?.address();
     assert.ok(address && typeof address === 'object' && address.port);
-    const env = { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
+    const env = { ...process.env, ...fixtureEnv, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0',
       LINGXI_TEST_USER_DATA: join(temp, 'profile') };
     delete env.ELECTRON_RUN_AS_NODE;
     const url = `http://127.0.0.1:${address.port}/${entry}`;

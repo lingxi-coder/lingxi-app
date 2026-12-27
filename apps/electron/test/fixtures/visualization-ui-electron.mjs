@@ -1,4 +1,5 @@
 import { app, BrowserWindow, protocol, session, webContents } from 'electron';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -124,15 +125,17 @@ async function main() {
         const before = await run('window.reviewFixture.writes.length');
         await click(button);
         assert.equal(await run('window.reviewFixture.writes.length'), before);
-        const point = await run(`(() => {
-          const save = document.querySelector('${button}');
-          save.scrollIntoView({ block: 'center', behavior: 'instant' });
-          const rect = save.getBoundingClientRect();
-          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-        })()`);
-        for (const type of ['mousePressed', 'mouseReleased']) {
-          await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+        // The report iframe can resize as it renders. Activate the focused
+        // Save button with a trusted keystroke independent of its coordinates.
+        await wait(`!!document.querySelector('${button}:enabled')`);
+        await run(`document.querySelector('${button}').focus()`);
+        await wait(`document.activeElement === document.querySelector('${button}')`);
+        for (const type of ['keyDown', 'keyUp']) {
+          await contents.debugger.sendCommand('Input.dispatchKeyEvent', {
+            type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32, nativeVirtualKeyCode: 32,
+          });
         }
+        await wait(`window.reviewFixture.writes.length === ${before + 1}`);
       };
       const resultText = text => `document.querySelector('#review-result')?.textContent === ${JSON.stringify(text)}`;
       const chooseReportRole = async role => {
@@ -164,8 +167,7 @@ async function main() {
       await waitForFixture(reportFrame(), resultText('Review unavailable'));
       assert.equal(await run(`!!document.querySelector(${JSON.stringify(confirmSelector)})`), false);
       assert.deepEqual(await run('window.reviewFixture.writes'), []);
-      process.stdout.write(JSON.stringify({ passed: true, teamConfirmation: true }) + '\n');
-      return;
+      return { passed: true, teamConfirmation: true };
     }
     await wait('document.querySelector(".visualization-title")?.textContent === "A calmer week"');
     await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
@@ -319,10 +321,10 @@ async function main() {
     await run('window.visualizationFixture.mode("ready")');
     await click('.visualization-retry');
     await wait('document.querySelector(".visualization-state") === null');
-    process.stdout.write(JSON.stringify({ passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null }) + '\n');
+    return { passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null };
   } finally {
     trace('closing window');
     window.destroy();
   }
 }
-main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+void runSettingsFixture(app, main);

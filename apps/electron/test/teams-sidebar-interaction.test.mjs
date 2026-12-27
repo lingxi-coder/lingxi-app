@@ -1,14 +1,6 @@
-import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
 import { test } from 'node:test';
-import react from '@vitejs/plugin-react';
-import electronBinary from 'electron';
-import { createServer } from 'vite';
+import { runInternalDesktopFixture } from './fixtures/internal-desktop-fixture.mjs';
 
 // TEAMS_E2E_SCREENSHOTS=<directory> also leaves screenshots of the window there (light and dark, Teams and Bots).
 test('the Teams mode of the sidebar works in the whole window: rail count, conversations, stream, sending, settings window, View menu, invitation link, saved mode', async () => {
@@ -60,38 +52,8 @@ test('the Desktop content topbar leaves space to drag between clickable controls
   assert.equal((await runFixture({ LINGXI_TEST_TOPBAR_DRAG: '1' })).topbarDrag, true);
 });
 
-async function runFixture(fixtureEnv = {}) {
-  const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
-  const fixtureRoot = join(root, 'test/fixtures');
-  const cacheDir = mkdtempSync(join(tmpdir(), 'lingxi-teams-sidebar-vite-'));
-  const userData = mkdtempSync(join(tmpdir(), 'lingxi-teams-sidebar-electron-'));
-  const vite = await createServer({ root: fixtureRoot, cacheDir, configFile: false, logLevel: 'error',
-    define: { __LINGXI_INTERNAL_BUILD__: 'true' },
-    server: { host: '127.0.0.1', port: 0, hmr: false, fs: { allow: [resolve(root, '../..')] } }, plugins: [react()],
-    optimizeDeps: { entries: ['teams-sidebar-fixture.html'] },
-    resolve: { alias: { '@renderer': resolve(root, 'src/renderer') }, dedupe: ['react', 'react-dom', 'qrcode-generator'] } });
-  let child;
-  try {
-    await vite.listen();
-    const address = vite.httpServer.address();
-    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'teams-sidebar-electron.mjs'), `http://127.0.0.1:${address.port}/teams-sidebar-fixture.html`], {
-      cwd: root, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: userData, ...fixtureEnv }, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    let output = ''; let errors = '';
-    child.stdout.on('data', chunk => { output += chunk; });
-    child.stderr.on('data', chunk => { errors += chunk; });
-    await new Promise((resolveResult, reject) => {
-      const timeout = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`Teams sidebar timed out\n${errors}`)); }, 120_000);
-      child.once('error', error => { clearTimeout(timeout); reject(error); });
-      child.once('exit', code => { clearTimeout(timeout); code === 0 ? resolveResult() : reject(new Error(`Teams sidebar exited ${code}\n${errors}`)); });
-    });
-    return JSON.parse(output.trim().split('\n').at(-1));
-  } finally {
-    if (child && child.exitCode === null) child.kill('SIGTERM');
-    await vite.close();
-    rmSync(cacheDir, { recursive: true, force: true });
-    rmSync(userData, { recursive: true, force: true });
-  }
+function runFixture(fixtureEnv = {}) {
+  return runInternalDesktopFixture('teams-sidebar', { fixtureEnv, timeoutMs: 120_000 });
 }
 
 test('Desktop Teams restores the last conversation and ignores stale memberships', async () => {

@@ -1,3 +1,4 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -241,9 +242,7 @@ try {
     assert.deepEqual(readings.images[0].decoded, readings.images[1].pending);
     for (const { pending, decoded } of readings.images) assert.deepEqual(decoded, pending);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ pictures: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { pictures: true };
   }
   if (process.env.LINGXI_TEST_TEAM_LOADING === '1') {
     const geometry = () => run(`(() => {
@@ -333,9 +332,7 @@ try {
     await win.loadURL(`${url}?saved=teams&signedOut=1`);
     await wait(`document.querySelector('.teams-sidebar .workspace-sign-in') && !localStorage.getItem('teams.switcher.v1.demo-team-loading')`);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ teamLoading: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { teamLoading: true };
   }
   if (process.env.LINGXI_TEST_TOPBAR_DRAG === '1') {
     await load('?saved=teams');
@@ -364,9 +361,7 @@ try {
     await setViewport(900, 700);
     await run(`document.querySelector('.desktop-chat-topbar-slot .tw-conv-title h2').textContent = 'Project coordination and weekly delivery updates across teams'; void 0`);
     assert.ok((await topbarRegions()).gap >= 24, 'a long title in a narrow window must still leave a drag area');
-    console.log(JSON.stringify({ topbarDrag: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { topbarDrag: true };
   }
 
   if (process.env.LINGXI_TEST_COLLABORATION_ROUTING === '1') {
@@ -397,9 +392,7 @@ try {
     await run(`window.deliverLink('team/chat', { team: 'team-aaaa', conversation: 'older-team-chat' })`);
     await wait(`document.querySelector('.teams-page') && document.querySelector('.desktop-window-toolbar')?.textContent.includes('Earlier planning')`);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ collaborationRouting: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { collaborationRouting: true };
   }
   if (process.env.LINGXI_TEST_TEAM_INVITE_INBOX === '1') {
     await load('?inbox=1');
@@ -422,9 +415,7 @@ try {
     }
     assert.deepEqual((await calls()).filter(([method, command]) => method === 'messages' && command.action === 'channelSettings' && command.request.op === 'join'), []);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ unifiedInboxTeamInvite: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { unifiedInboxTeamInvite: true };
   }
   if (process.env.LINGXI_TEST_TEAM_SETTINGS === '1') {
     await load('?saved=teams&theme=light&groupDm=1');
@@ -653,9 +644,7 @@ try {
     assert.deepEqual(await settingsSections(teamSettings), ['General', 'Members & roles', 'Team channel directory', 'Bots']);
     assert.equal(await shown(`${teamSettings} input[readonly]`), true);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ teamSettings: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { teamSettings: true };
   }
 
   if (process.env.LINGXI_TEST_BOT_PANEL === '1') {
@@ -718,9 +707,7 @@ try {
       assert.equal(await run("window.fixtureCalls.some(call => call[0] === 'messages' && call[1].operation === 'create')"), false);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ botPanel: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { botPanel: true };
   }
   if (process.env.LINGXI_TEST_BOT_DICTATION === '1') {
     const guide = '[data-testid="audio-setup-guide"]';
@@ -746,9 +733,7 @@ try {
       assert.equal(await shown(guide), false);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ dictation: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { dictation: true };
   }
   if (process.env.LINGXI_TEST_TEAM_BOT_UI === '1') {
     await load('?saved=teams&theme=light&teamBotUi=1');
@@ -870,9 +855,7 @@ try {
     await click(personalCard);
     await wait(`document.querySelector('.bots-settings-dialog[open] .tw-dialog-heading-text p')`);
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ teamBotUi: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { teamBotUi: true };
   }
 
   if (process.env.LINGXI_TEST_FRIEND_SETTINGS === '1') {
@@ -988,9 +971,7 @@ try {
     await wait(`!document.querySelector('${toast}')`);
     assert.equal(await run(`document.querySelector('${editor}').textContent`), 'Draft for the review');
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ friendSettings: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { friendSettings: true };
   }
 
   if (process.env.LINGXI_TEST_TEAMS_RESTORE === '1') {
@@ -1035,9 +1016,7 @@ try {
     await load(`${query}&emptyConversations=1`);
     await expectEmpty('No conversations yet');
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ teamsRestore: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { teamsRestore: true };
   }
 
   // This fixture has no Inbox preload. The Teams rail reports the selected team's unread directory.
@@ -1217,9 +1196,7 @@ try {
     await wait(`window.fixtureCalls.some(([method, request]) => method === 'datasets' && request.command?.action === 'discover')`);
     await closeComposerDialog();
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ chatChrome: true }));
-    win.destroy(); app.exit(0);
-    return;
+    return { chatChrome: true };
   }
   const reply = '.tw-msg[data-message-id="message-2"] button[aria-label="Reply"]';
   // Let the responsive layout finish replacing controls before keyboard focus.
@@ -1562,8 +1539,12 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify(result));
-  win.destroy(); app.exit(0);
-} catch (error) { console.error(error, '\nconsole errors:', errors); win.destroy(); app.exit(1); }
+  return result;
+} catch (error) {
+  console.error('Renderer errors:', errors);
+  throw error;
+} finally {
+  win.destroy();
 }
-void main().catch(error => { console.error(error); app.exit(1); });
+}
+void runSettingsFixture(app, main);

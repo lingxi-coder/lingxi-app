@@ -170,6 +170,8 @@ class UnifiedLocalAppsAcceptanceTest {
                 }) {
                     var openedDrawer = false
                     while (true) {
+                        // Also yield on stale-node retries so the timeout stays effective.
+                        delay(250)
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         // A browser can ask for camera access before showing DocumentsUI.
                         // The fixture only needs a single file selected by its exact name.
@@ -183,6 +185,9 @@ class UnifiedLocalAppsAcceptanceTest {
                             packageName == null -> "none"
                             else -> "other"
                         }
+                        // DocumentsUI can finish between any two polls. Only the
+                        // original browser can complete the handoff after a tap.
+                        if (tileTapCompleted && packageName == browserPackage) break
                         if (permission) {
                             promptSeen = true
                             val deny = find(root, "Don’t allow") ?: find(root, "Don't allow")
@@ -190,12 +195,11 @@ class UnifiedLocalAppsAcceptanceTest {
                                 tap(deny)
                                 denialTapCompleted = true
                             }
-                            delay(250)
                             continue
                         }
                         val item = find(root, filename)
                         if (documents) documentsSeen = true
-                        if (item == null && documents) {
+                        if (item == null && documents && !tileTapCompleted) {
                             var folderButton = find(root, "LingXi Test Fixtures")
                             while (folderButton != null && !folderButton.isClickable) folderButton = folderButton.parent
                             if (folderButton != null) {
@@ -213,18 +217,27 @@ class UnifiedLocalAppsAcceptanceTest {
                         }
                         if (item != null && item.isVisibleToUser && documents) {
                             fileSeen = true
-                            // DocumentsUI handles touches on its list, not ACTION_CLICK on titles.
-                            instrumentation.uiAutomation.waitForIdle(350, 4_000)
-                            if (!item.refresh() || item.text?.toString() != filename || !item.isVisibleToUser) continue
-                            val tile = generateSequence(item) { it.parent }.firstOrNull {
+                            // The roots drawer can still cover the grid while its
+                            // accessibility tree already exposes the filename.
+                            val before = android.graphics.Rect().also(item::getBoundsInScreen)
+                            try {
+                                instrumentation.uiAutomation.waitForIdle(350, 4_000)
+                            } catch (_: java.util.concurrent.TimeoutException) {
+                                continue
+                            }
+                            val current = instrumentation.uiAutomation.rootInActiveWindow ?: continue
+                            if (current.packageName?.toString() != packageName || current.windowId != item.windowId) continue
+                            val title = find(current, filename) ?: continue
+                            if (!title.isVisibleToUser || !title.isEnabled) continue
+                            if (before.isEmpty || before != android.graphics.Rect().also(title::getBoundsInScreen)) continue
+                            val tile = generateSequence(title) { it.parent }.firstOrNull {
                                 it.collectionItemInfo != null || it.viewIdResourceName?.endsWith(":id/item_root") == true
                             } ?: error("The selected photo is not in the DocumentsUI file grid")
+                            // Tap the exact tile, never another file or a stale window.
                             tap(tile)
                             tileTapCompleted = true
                             delay(500)
-                            if (instrumentation.uiAutomation.rootInActiveWindow?.packageName != item.packageName) break
                         }
-                        delay(250)
                     }
                 }
                 awaitPageReport(reports, launch, browserPackages, "$filename|${bytes.size}|image/jpeg", "file-return")

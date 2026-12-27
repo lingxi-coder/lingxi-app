@@ -101,7 +101,13 @@ test('a liveHost Core never answers is cut at its own 25 s budget, not left hang
   try {
     const gateway = createDatasetGateway('https://core.test', async (url, init) => {
       if (url.pathname === '/v2/contract') return Response.json({ protocol: DATA_PROTOCOL_VERSION, contractSha256: DATA_CONTRACT_SHA256 });
-      await new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(init.signal.reason)));
+      // A real pending fetch keeps the event loop alive. AbortSignal.timeout alone does not.
+      await new Promise((_, reject) => {
+        const guard = setTimeout(() => reject(new Error('liveHost did not abort')), 2_000);
+        const abort = () => { clearTimeout(guard); reject(init.signal.reason); };
+        if (init.signal.aborted) abort();
+        else init.signal.addEventListener('abort', abort, { once: true });
+      });
     });
     await assert.rejects(gateway.command('owner', command('liveHost', { provider: 'orders_db' })), { name: 'TimeoutError' });
   } finally { AbortSignal.timeout = original; }
@@ -113,6 +119,8 @@ const cloudProvider = { provider: 'orders_cloud', kind: 'postgres', plane: 'clou
 
 /** Everything the process could print while `run` works: console output of every level and raw stdout and stderr writes. */
 async function printed(run) {
+  // Let node:test flush the previous test's report before intercepting stdout.
+  await new Promise(resolve => setImmediate(resolve));
   const lines = [];
   const levels = ['log', 'info', 'warn', 'error', 'debug', 'trace'];
   const saved = Object.fromEntries(levels.map(level => [level, console[level]]));

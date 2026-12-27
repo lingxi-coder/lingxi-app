@@ -8,6 +8,9 @@ import type { VoiceOverlayPhase, VoiceOverlayView } from '../../src/shared/voice
 
 const root = process.env['VOICE_OVERLAY_TEST_ROOT']!;
 const shots = process.env['VOICE_OVERLAY_TEST_SHOTS'];
+// A locked Windows runner can report every visible window as occluded.
+// Keep native show/hide, minimize/restore and page throttling under test.
+if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 app.setPath('userData', join(root, 'user-data'));
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(what: string, check: () => unknown | Promise<unknown>): Promise<void> {
@@ -48,18 +51,20 @@ async function main(): Promise<unknown> {
   });
   const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
   const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
-  const showOwner = async () => {
+  const showOwner = async (phase: string) => {
     // A newly uncovered window can still be hidden to Chromium. Confirm the
     // visible state before changing how the overlay schedules its owner.
+    if (owner.isMinimized()) owner.restore();
     owner.show();
-    await until('visible owner', async () => owner.isVisible() && !owner.isMinimized()
+    if (process.platform === 'win32') owner.moveTop();
+    await until(`${phase} visible owner`, async () => owner.isVisible() && !owner.isMinimized()
       && !hidden && await run(owner, '!document.hidden'));
   };
   const checkVisibilityCycle = async (phase: string) => {
-    await showOwner();
+    await showOwner(phase);
     owner.hide();
     await until(`${phase} hidden`, () => !owner.isVisible() && hidden);
-    await showOwner();
+    await showOwner(`${phase} re-shown`);
   };
   const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
   const find = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/page.html'));
@@ -69,7 +74,7 @@ async function main(): Promise<unknown> {
   await delay(150);
   assert.equal(find(), undefined, 'only a main window opens the overlay');
   stranger.destroy();
-  await showOwner();
+  await showOwner('initial');
 
   await update(owner, view('listening', 'Say something, I am listening'));
   await until('overlay shown', () => overlay.visible());

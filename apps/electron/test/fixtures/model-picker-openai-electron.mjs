@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { runSettingsFixture } from './settings-screen-process.mjs';
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 app.commandLine.appendSwitch('disable-gpu');
 async function main() {
@@ -73,7 +74,7 @@ async function main() {
       button.click();
       return window.__selectedModel === 'openai-chatgpt/gpt-6.1-sol' && !window.__composerDraftTest.openedSettings().length;
     })()`);
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return result;
   } finally { window.destroy(); }
 }
-main().then(() => app.quit(), error => { process.stderr.write(`${error.stack}\n`); app.exit(1); });
+runSettingsFixture(app, main);

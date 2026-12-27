@@ -54,6 +54,16 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     await assert.rejects(invoke({ kind: 'input', terminalId: terminal.id, data: 'pwd\r' }, second), /not attached/);
     rows.set('other', { ...terminal, id: 'other', scope: { ...scope, sessionId: 'elsewhere' } });
     assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'other' }), undefined);
+    await assert.rejects(invoke({ kind: 'input', terminalId: 'other', data: 'pwd\r' }), /not attached/);
+    rows.set('foreign-project', { ...terminal, id: 'foreign-project', scope: { ...scope, projectPath: tmpdir() } });
+    assert.equal(await invoke({ kind: 'snapshot', scope, terminalId: 'foreign-project' }), undefined);
+    rows.delete('foreign-project');
+    await assert.rejects(invoke({ kind: 'snapshot', scope, terminalId: '' }), /invalid terminal id/);
+    await assert.rejects(invoke({ kind: 'snapshot', scope, terminalId: terminal.id },
+      { ...second, senderFrame: { url: second.senderFrame.url } }), /unauthorized/);
+    assert.deepEqual(await invoke({ kind: 'listTabs', scope: draft }, second), []);
+    assert.equal(await invoke({ kind: 'snapshot', scope: draft, terminalId: terminal.id }, second), undefined);
+    await assert.rejects(invoke(resize, second), /not attached/);
     const tabs = await invoke({ kind: 'listTabs', scope });
     assert.equal(tabs.length, 1);
     assert.equal('output' in tabs[0], false);

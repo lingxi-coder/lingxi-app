@@ -96,9 +96,15 @@ async function main() {
     await run('window.activityFixture.reveal("instructions-2")');
     assert.deepEqual(await run(`Array.from(document.querySelectorAll('[data-transcript-leaf-id]')).map(leaf => leaf.dataset.transcriptLeafId)`),
       ['skill-1', 'guide-1', 'thinking-2', 'skill-2', 'guide-2', 'thinking-3', 'skill-3', 'guide-3']);
-    await run(`document.querySelector('[data-transcript-leaf-id="guide-2"] .local-app-instructions-toggle').click()`);
+    // Locating a message expands both the activity group and its matching instructions.
+    const guide = `document.querySelector('[data-transcript-leaf-id="guide-2"] .local-app-instructions-toggle')`;
+    await waitForFixture(window.webContents, `${guide}?.getAttribute('aria-expanded') === 'true'`);
     assert.match(await run('document.querySelector(\'[data-transcript-leaf-id="guide-2"]\').innerText'), /Guide for invocation 2\./);
     assert.equal(await run('document.querySelectorAll(\'.local-app-instructions-toggle[aria-expanded="true"]\').length'), 1);
+    await run(`${guide}.click()`);
+    await waitForFixture(window.webContents, `${guide}.getAttribute('aria-expanded') === 'false'`);
+    await run(`${guide}.click()`);
+    await waitForFixture(window.webContents, `${guide}.getAttribute('aria-expanded') === 'true'`);
     await run(`document.querySelector(${JSON.stringify(skillTrigger)}).click()`);
     assert.equal(await run('document.querySelectorAll(".local-app-instructions-toggle").length'), 0);
     console.log(JSON.stringify(result));

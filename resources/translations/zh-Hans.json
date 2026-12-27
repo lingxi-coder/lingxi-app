@@ -853,6 +853,7 @@
   "project_switch_failed_message %@": "项目切换失败：%@",
   "project_switching_message": "正在切换项目…",
   "project_sync_in_progress_notice": "项目正在同步，请等待同步完成。",
+  "project_sync_review_backup": "外部文件夹中保留了备份“%1$s”，但原文件缺失。请先在文件管理器中核对备份，恢复原文件或移走备份后再导出。",
   "project_sync_state_auth_lost": "外部目录授权失效",
   "project_sync_state_conflict": "存在同步冲突",
   "project_sync_state_error": "同步失败",

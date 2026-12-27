@@ -768,6 +768,7 @@
     <string name="project_resolving_conflicts_message">正在解決同步衝突…</string>
     <string name="project_switching_message">正在切換專案…</string>
     <string name="project_sync_in_progress_notice">專案正在同步，請等待同步完成。</string>
+    <string name="project_sync_review_backup">外部資料夾中保留了備份「%1$s」，但原始檔案遺失。請先在檔案管理員中確認備份，還原原始檔案或移走備份後再匯出。</string>
     <string name="project_sync_state_auth_lost">外部目錄授權失效</string>
     <string name="project_sync_state_conflict">存在同步衝突</string>
     <string name="project_sync_state_error">同步失敗</string>

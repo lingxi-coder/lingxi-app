@@ -768,6 +768,7 @@
     <string name="project_resolving_conflicts_message">同期の競合を解決中…</string>
     <string name="project_switching_message">プロジェクトを切り替えています…</string>
     <string name="project_sync_in_progress_notice">プロジェクトを同期しています。同期が完了するまでお待ちください。</string>
+    <string name="project_sync_review_backup">元のファイルがありません。外部フォルダのバックアップ「%1$s」を確認してください。元のファイルを復元するか、バックアップを移動してから再度書き出してください。</string>
     <string name="project_sync_state_auth_lost">外部ディレクトリの許可が無効になりました</string>
     <string name="project_sync_state_conflict">同期の競合があります</string>
     <string name="project_sync_state_error">同期失敗</string>

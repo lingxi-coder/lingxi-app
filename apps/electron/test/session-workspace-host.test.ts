@@ -14,7 +14,7 @@ import type { ProjectSessionCatalogRow } from '../src/main/session-catalog';
 import { SettingsStore } from '../src/main/settings';
 import { TerminalManager } from '../src/main/terminal';
 import type { SessionCatalogScope, SessionOpenSelection } from '../src/shared/sessionWorkspace';
-import { CH_NATIVE_AUDIO_FLOW_LEASE, defaultNativeAudioSnapshot, type NativeAudioResponse } from '../src/shared/nativeAudio';
+import { CH_NATIVE_AUDIO_FLOW_LEASE } from '../src/shared/nativeAudio';
 import { CH_REALTIME_AUDIO_COMMAND } from '../src/shared/realtimeAudio';
 import { audioConfigurationDefaults } from '../src/shared/generatedAudioConfiguration';
 import { CH_SESSION_HISTORY, CH_SESSION_HISTORY_CANCEL, CH_SESSION_IMAGE, CH_SESSION_RESUME_PREVIEW, CH_STARTUP_RESTORE_CHANGED, type TranscriptHistoryPage } from '../src/shared/sessionHistory';
@@ -1404,10 +1404,19 @@ test('realtime startup and its adopted lane both retain the exact runtime until 
   f.catalog.select = async () => selected;
   const context = { sessionId, profileId: 'fixture-profile', providerId: 'openai', accountScope: 'fixture-account' };
   Object.assign(f.original, { audioSessionContext: context });
-  let entered!: () => void, resume!: (value: NativeAudioResponse) => void;
+  let entered!: () => void, resume!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
-  const readiness = new Promise<NativeAudioResponse>(resolve => { resume = resolve; });
-  (f.host as any).nativeAudio = { request: () => { entered(); return readiness; }, onEvent: () => () => {} };
+  const readiness = new Promise<void>(resolve => { resume = resolve; });
+  (f.host as any).nativeAudio = {
+    async checkRealtime(_configuration: unknown, session: unknown, signal: AbortSignal) {
+      entered();
+      assert.deepEqual(session, context);
+      await readiness;
+      signal.throwIfAborted();
+      return { supported: true, ready: true, profileId: context.profileId, providerId: context.providerId };
+    },
+    onEvent: () => () => {},
+  };
   const getPublic = f.settings.getPublic.bind(f.settings);
   const voice = audioConfigurationDefaults();
   voice.conversation.mode = 'realtime';
@@ -1419,10 +1428,7 @@ test('realtime startup and its adopted lane both retain the exact runtime until 
   const starting = command(event, 'start'); await started;
   assert.equal(f.original.audioOperations, 1);
   await assert.rejects(f.host.openSessionAndActivate(f.ref, { scope: 'repository', transcriptPath: selected.path }), /active work/);
-  resume({ type: 'snapshot', snapshot: {
-    ...defaultNativeAudioSnapshot(), sessionContext: { ...context },
-    realtimeReadiness: { supported: true, ready: true, profileId: context.profileId, providerId: context.providerId },
-  } });
+  resume();
   await starting;
   assert.equal(f.original.audioOperations, 1, 'the adopted realtime lane owns the runtime after startup returns');
   await assert.rejects(f.host.openSessionAndActivate(f.ref, { scope: 'repository', transcriptPath: selected.path }), /active work/);

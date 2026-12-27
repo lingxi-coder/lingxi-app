@@ -185,7 +185,7 @@ fun SettingsHost(
     val voiceCapability = if (route == SettingsRoutes.VOICE || route == SettingsRoutes.COMPUTER_USE) {
         rememberVoiceCapability(
             context.applicationContext, state, voiceAccounts, engineSource, audioRoutingSession?.sessionId,
-            audioRoutingModel?.active, audioResume, catalogRequested = route == SettingsRoutes.VOICE,
+            activeModelState?.active, audioResume, catalogRequested = route == SettingsRoutes.VOICE,
         )
     } else VoiceCapabilitySnapshot()
 

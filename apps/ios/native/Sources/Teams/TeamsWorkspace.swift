@@ -984,6 +984,7 @@ final class TeamsWorkspace {
             }
             if !fresh {
                 // A DM may be on a later ID page. Never infer that it is absent from a partial list.
+                let deadline = ContinuousClock.now + .seconds(20)
                 while true {
                     guard self.messaging === model, self.uid == uid, !model.revoked, !Task.isCancelled else { throw CancellationError() }
                     if let existing = TeamsListLogic.findBotDm(model.listedConversations, uid: uid, sharedBotId: current.sharedBotId, bots: model.bots) {
@@ -991,7 +992,9 @@ final class TeamsWorkspace {
                         return
                     }
                     if model.completeDirectory { break }
-                    guard model.directoryFromServer, model.error.isEmpty else { throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE") }
+                    guard model.directoryFromServer, model.error.isEmpty, ContinuousClock.now < deadline else {
+                        throw TeamMessageFailure(code: "SERVICE_UNAVAILABLE")
+                    }
                     model.loadMoreConversations()
                     try await Task.sleep(for: .milliseconds(100))
                 }

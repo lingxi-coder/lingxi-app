@@ -149,6 +149,13 @@ class TeamLiveDataTest {
 }
 
 class TeamDatasetWriteTargetTest {
+    // Compare the command and its nested row without depending on key order
+    // or JSONObject.similar, which is absent from the Android API.
+    private fun JSONObject.fields(): Map<String, Any> = keys().asSequence().associateWith { key ->
+        val field = get(key)
+        if (field is JSONObject) field.fields() else field
+    }
+
     @Test fun `current schema is used without rewriting historical reference or revision`() {
         val historical = DatasetResourceRef.Record("orders", "one", 7, 1)
         val target = TeamDatasetWriteTarget(historical, TeamDatasetWriteTarget.activeVersion(2), "north")
@@ -161,8 +168,8 @@ class TeamDatasetWriteTargetTest {
         assertEquals("north", command.getString("partition"))
         assertEquals(7L, command.getLong("expectedRevision"))
         assertEquals(2L, command.getLong("schemaVersion"))
-        assertTrue(value.similar(command.getJSONObject("value")))
-        assertTrue(command.similar(target.command(value)))
+        assertEquals(mapOf("qty" to 9, "tag" to "pending"), command.getJSONObject("value").fields())
+        assertEquals(command.fields(), target.command(value).fields())
         assertEquals(1L, TeamDatasetWriteTarget(historical, 1, "north").command(value).getLong("schemaVersion"))
     }
 

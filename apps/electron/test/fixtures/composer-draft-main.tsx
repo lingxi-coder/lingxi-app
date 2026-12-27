@@ -1,7 +1,7 @@
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
 
@@ -50,7 +50,7 @@ const slashCommands: string[] = [];
 const audioRequests: NativeAudioCommand[] = [];
 const audioOperationTypes: AudioOperationDto['type'][] = [];
 let settlePendingAudioListen: ((result: AudioOperationResultDto) => void) | undefined;
-type TestDictationAccount = { session: string; pinned?: string; generation?: number };
+type TestDictationAccount = { session: string; pinned?: string; generation?: number; exhausted?: string };
 let heldDictation: typeof settlePendingAudioListen;
 let rejectRelease = false;
 let audioCancelCount = 0;
@@ -430,19 +430,22 @@ function Fixture() {
   }, []);
 
   const bridge = bridgeFixture(sessionId, running, sessionId ? backgroundStatuses[sessionId] : undefined, sessionId ? cancellingSessions[sessionId] ?? false : false, models, connected, sessionLoading, planActive, setPlanActive);
-  if (flowNowFixture) {
-    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision, voiceFlowUseNow: true });
-    Object.assign(bridge, {
-      sendTrackedPrompt: (text: string, _images: unknown, _names: unknown, _files: unknown, options?: { flowLeaseId?: string }) => {
-        flowPrompts.push({ text, flowLeaseId: options?.flowLeaseId });
-        return { token: { sessionId, clientTurnId: String(flowPrompts.length) }, queued: Promise.resolve() };
-      },
-      subscribeTrackedSpeech: () => () => {},
-      cancelTrackedPrompt: async () => {},
-    });
+  // Match useBridge: switching voice settings keeps the session's callbacks.
+  // Recreating these on every render would dispose the controller under test.
+  const trackedSpeech = useMemo(() => ({
+    sendTrackedPrompt: (text: string, _images: unknown, _names: unknown, _files: unknown, options?: { flowLeaseId?: string }) => {
+      flowPrompts.push({ text, flowLeaseId: options?.flowLeaseId });
+      return { token: { sessionId, clientTurnId: String(flowPrompts.length) }, queued: Promise.resolve() };
+    },
+    subscribeTrackedSpeech: () => () => {},
+    cancelTrackedPrompt: async () => {},
+  }), [sessionId]);
+  if (flowNowFixture || flowRetryFixture) {
+    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
+    if (flowNowFixture) Object.assign(bridge.bootstrap.settings, { voiceFlowUseNow: true });
+    Object.assign(bridge, trackedSpeech);
   }
   if (flowRetryFixture) {
-    Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
     bridge.audioSnapshot.realtimeReadiness = { supported: true, ready: realtimeReady };
     Object.assign(bridge, {
       audioRequest: async (command: NativeAudioCommand) => audioResponse(command),
@@ -462,7 +465,10 @@ function Fixture() {
       : { binding: 'follow_session', profileId: null, modelId: null };
     Object.assign(bridge.bootstrap.settings, { voice: config });
     Object.assign(bridge.bootstrap, { providerAccountSnapshot: {
-      storeScope: 'test', configRevision: 1, health: [],
+      storeScope: 'test', configRevision: 1,
+      health: dictationAccount.exhausted ? [{
+        accountId: dictationAccount.exhausted, status: 'quota_exhausted', identityGeneration: generation, healthRevision: 1,
+      }] : [],
       accounts: ['A', 'B'].map(accountId => ({ accountId, identityGeneration: generation, displayName: 'Studio ' + accountId,
         enabled: true, executionBindingId: 'openai', credentialRef: { storeScope: 'test' } })),
     } });

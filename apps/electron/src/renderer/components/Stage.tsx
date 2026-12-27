@@ -541,7 +541,11 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
       itemCount: liveItems.length, rowCount: presentationRows.length,
       visibility: document.visibilityState, focused: document.hasFocus() });
   }, [sessionKey, liveItems.length, presentationRows.length]);
-  const plansById = useMemo(() => new Map(submittedPlans.map(plan => [plan.id, plan])), [submittedPlans]);
+  const plansById = useMemo(() => {
+    const index = new Map<string, SubmittedPlan>();
+    for (const plan of submittedPlans) if (!index.has(plan.id)) index.set(plan.id, plan);
+    return index;
+  }, [submittedPlans]);
   const planContentToken = useMemo(() => ({ submittedPlans, onOpenPlan }), [submittedPlans, onOpenPlan]);
 
   const newestPromptId = useMemo(() => {

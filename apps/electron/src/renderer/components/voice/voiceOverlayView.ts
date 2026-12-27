@@ -9,6 +9,8 @@ function phaseLabel(phase: VoiceFlowPhase): string {
       return tr('permission_request_title');
     case 'configurationRequired':
       return tr('voice_status_config_required');
+    case 'checking':
+      return tr('desktop_flow_checking');
     case 'listening':
       return tr('voice_status_listening');
     case 'recognizing':
@@ -64,13 +66,15 @@ function footerLabel(phase: VoiceFlowPhase): string {
   }
 }
 
-/** The voice conversation as the overlay at the top of the screen shows it. */
-export function voiceOverlayView({ state, duplex = false, realtimeTurnBased = false, recordedTurn = false }: {
+type VoiceViewOptions = {
   state: VoiceFlowState;
   duplex?: boolean;
   realtimeTurnBased?: boolean;
   recordedTurn?: boolean;
-}): VoiceOverlayView {
+};
+
+/** Keep the in-app panel and the separate overlay on the same state and controls. */
+export function voiceFlowPresentation({ state, duplex = false, realtimeTurnBased = false, recordedTurn = false }: VoiceViewOptions) {
   const { phase } = state;
   const stopped = phase === 'configurationRequired' || phase === 'failed' || phase === 'paused';
   const handsFree = duplex && !stopped;
@@ -80,18 +84,24 @@ export function voiceOverlayView({ state, duplex = false, realtimeTurnBased = fa
     : handsFree ? tr('audio_duplex_hint')
     : realtimeTurnBased ? tr('desktop_flow_turn_based_hint')
     : footerLabel(phase);
-  return {
+  const detail = voiceFlowDetail(state);
+  const view: VoiceOverlayView = {
     phase,
     language: currentLocale(),
     label: tr('voice_flow_mode_label'),
     title: recordedTurn ? tr('audio_send_recording') : realtimeTurnBased ? tr('audio_realtime_conversation') : tr('audio_agent_conversation'),
     status: phaseLabel(phase),
-    detail: voiceFlowDetail(state) || hint,
+    detail: detail || hint,
     orbLabel: handsFree ? tr('audio_duplex_hint') : recordedTurn ? tr('audio_send_recording')
       : processing ? tr('desktop_flow_turn_based_processing') : orbLabel(phase),
-    orbEnabled: !recordedTurn && !handsFree && !processing,
+    orbEnabled: phase !== 'checking' && !recordedTurn && !handsFree && !processing,
     retryVisible: stopped && !recordedTurn,
     retryLabel: tr('common_retry'),
     closeLabel: tr('voice_close_flow_mode_a11y'),
   };
+  return { view, detail, hint };
+}
+
+export function voiceOverlayView(options: VoiceViewOptions): VoiceOverlayView {
+  return voiceFlowPresentation(options).view;
 }

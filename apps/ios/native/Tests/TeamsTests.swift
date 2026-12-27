@@ -857,3 +857,86 @@ struct Catalogue {
         return unit?["value"] as? String
     }
 }
+
+final class TeamConversationDirectoryTests: XCTestCase {
+    private func row(_ index: Int, generation: Int = 1) -> TeamMessageConversation {
+        TeamMessageConversation(id: String(format: "chat_%04d", index), kind: "channel", title: "Channel \(index)",
+                                participants: ["user:me"], lastSeq: 0, lastChangeSeq: 0, lastReadSeq: 0,
+                                channelMemberGenerations: ["user:me": generation])
+    }
+
+    private func page(_ rows: [TeamMessageConversation], cached: Bool = false) -> TeamConversationDirectory.Page {
+        .init(rows: rows, documentIDs: rows.map(\.id), cached: cached)
+    }
+
+    func testBoundedWindowsSupportEmptyChannelsActivityAndOffPageSelection() {
+        var directory = TeamConversationDirectory()
+        let all = (1...600).map { row($0) }
+        XCTAssertEqual(TeamConversationDirectory.limit, 50)
+        _ = directory.receive(page(Array(all.prefix(50))), for: .ids(0))
+        XCTAssertTrue(directory.needsRecent)
+        XCTAssertFalse(directory.fromServer)
+        XCTAssertEqual(directory.nextCursor, all[49].id)
+        XCTAssertEqual(directory.rows(previous: [], selected: "", uid: "me").count, 50)
+        var promoted = all[598]
+        promoted.lastSeq = 10
+        _ = directory.receive(page([promoted, all[2]]), for: .recent)
+        _ = directory.receive(page([all[599]]), for: .exact(all[599].id))
+        let first = directory.rows(previous: [], selected: all[599].id, uid: "me")
+        XCTAssertTrue(directory.fromServer)
+        XCTAssertEqual(first.count, 52)
+        XCTAssertTrue(first.contains(promoted))
+        XCTAssertTrue(first.contains(all[0]))
+        XCTAssertTrue(first.contains(all[599]))
+        for index in 1...12 {
+            XCTAssertEqual(directory.nextCursor, all[index * 50 - 1].id)
+            _ = directory.receive(page(Array(all.dropFirst(index * 50).prefix(50))), for: .ids(index))
+        }
+        let result = directory.rows(previous: first, selected: all[599].id, uid: "me")
+        XCTAssertTrue(directory.complete)
+        XCTAssertEqual(Set(result.map(\.id)), Set(all.map(\.id)))
+        XCTAssertEqual(result.count, 600)
+        XCTAssertTrue(result.contains(promoted))
+    }
+
+    func testPageEvictionAndCachedMissCannotRevokeAnOpenChatButServerMissCan() {
+        var directory = TeamConversationDirectory()
+        let selected = row(600)
+        _ = directory.receive(page((1...50).map { row($0) }), for: .ids(0))
+        _ = directory.receive(page([selected]), for: .recent)
+        let before = directory.rows(previous: [], selected: selected.id, uid: "me")
+        _ = directory.receive(page([]), for: .recent)
+        _ = directory.receive(page([], cached: true), for: .exact(selected.id))
+        XCTAssertFalse(directory.resolved(selected.id))
+        XCTAssertTrue(directory.rows(previous: before, selected: selected.id, uid: "me").contains(selected))
+        _ = directory.receive(page([selected]), for: .exact(selected.id))
+        XCTAssertFalse(directory.denied(selected.id))
+        _ = directory.receive(page([selected]), for: .recent)
+        _ = directory.receive(page([]), for: .exact(selected.id))
+        XCTAssertTrue(directory.denied(selected.id))
+        XCTAssertFalse(directory.rows(previous: before, selected: selected.id, uid: "me").contains(selected))
+        var old = selected
+        old.lastReadSeq = 25
+        let rejoined = row(600, generation: 2)
+        _ = directory.receive(page([rejoined]), for: .exact(selected.id))
+        XCTAssertTrue(directory.rows(previous: [old], selected: selected.id, uid: "me").contains(rejoined))
+    }
+
+    func testChangedAnchorRetiresLaterPagesAndMissingActivityIndexKeepsIdPaging() {
+        var directory = TeamConversationDirectory()
+        directory.recentAvailable = false
+        _ = directory.receive(page((1...50).map { row($0) }), for: .ids(0))
+        XCTAssertTrue(directory.fromServer)
+        XCTAssertFalse(directory.needsRecent)
+        _ = directory.receive(page((51...100).map { row($0) }), for: .ids(1))
+        _ = directory.receive(page([row(101)]), for: .ids(2))
+        XCTAssertTrue(directory.complete)
+        let retired = directory.receive(page((0...49).map { row($0) }), for: .ids(0))
+        XCTAssertEqual(Set(retired), [.ids(1), .ids(2)])
+        XCTAssertFalse(directory.complete)
+        XCTAssertEqual(directory.nextCursor, row(49).id)
+        let cached = directory.receive(page([row(50)], cached: true), for: .ids(1))
+        XCTAssertTrue(cached.isEmpty)
+        XCTAssertFalse(directory.complete)
+    }
+}

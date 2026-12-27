@@ -854,74 +854,12 @@ internal fun RootScreen(
             },
         )
     }
-    val initialInboxEntries = remember(inbox, projectState, rawSessionState.rows, catalogOwners, sourceScope) {
-        if (inbox == null || projectState.storageUnavailable || catalogOwners == null) emptyList()
-        else buildList {
-            val indexed = rawSessionState.rows.associateBy { canonicalSessionId(it.uuid) }
-            fun collectRows(rows: List<com.lingxi.code.project.ProjectSessionSummary>, workspace: String, label: String) {
-                for (row in rows) {
-                    val id = canonicalSessionId(row.sessionId)
-                    if (row.isArchived || row.pendingCatalogConfirmation || catalogOwners?.get(id) != ScopeStateStore.SessionOwner(workspace, row.mode)) continue
-                    val dto = indexed[id].takeIf { workspace == sourceScope.persistenceKey() }
-                    val path = row.transcriptPath ?: dto?.transcriptPath ?: continue
-                    val route = com.lingxi.code.inbox.InboxAssistantRoute(
-                        local = ConversationLaunchRequest(id, null, workspace, row.mode, transcriptPath = path), sessionId = id,
-                    )
-                    com.lingxi.code.inbox.assistantEntry(route, row.title, label, inbox.localSourceId,
-                        row.updatedAtEpochMillis, dto?.inboxActivityJson, offline = false)?.let { add(it) }
-                }
-            }
-            collectRows(projectState.globalSessions, "global", "")
-            for (project in projectState.projects) {
-                collectRows(project.sessions, ConversationScope.Project(project.record.id).persistenceKey(), project.record.name)
-            }
-        }
-    }
     val inboxActivityHome = remember(inbox, appContext) {
         if (inbox == null) null else runCatching { java.io.File(com.lingxi.code.project.MobileUserStorage.directories(appContext).configHome) }.getOrNull()
     }
-    var hydratedInboxEntries by remember { mutableStateOf<List<com.lingxi.code.inbox.AssistantCatalogEntry>?>(null) }
-    LaunchedEffect(initialInboxEntries, inboxActivityHome) {
-        hydratedInboxEntries = null
-        val home = inboxActivityHome ?: return@LaunchedEffect
-        val collected = mutableListOf<com.lingxi.code.inbox.AssistantCatalogEntry>()
-        for (batch in initialInboxEntries.chunked(50)) {
-            val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                batch.map { entry ->
-                    val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
-                    val activity = com.lingxi.code.inbox.AssistantActivity.parse(json)
-                    val refreshed = if (activity != null && activity.revision >= entry.item.sourceRevision) {
-                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context,
-                            entry.item.ref.sourceId, entry.item.lastActivityAt, json, offline = false) ?: entry
-                    } else entry
-                    refreshed.copy(actions = activity?.takeIf { it.revision == refreshed.item.sourceRevision &&
-                        it.sourceId == refreshed.item.ref.sourceId }?.let {
-                        com.lingxi.code.inbox.LocalAssistantActivity.actions(home, entry.route.sessionId, it)
-                    })
-                }
-            }
-            collected += entries
-        }
-        hydratedInboxEntries = collected
-    }
-    val inboxLocalEntries = hydratedInboxEntries ?: initialInboxEntries
-    val remoteInboxManager = remember(inbox) { inbox?.let { com.lingxi.code.remote.RemoteControl.manager(appContext) } }
-    if (remoteInboxManager != null) {
-        val remoteSessions by remoteInboxManager.sessions.collectAsState()
-        val remoteHosts by remoteInboxManager.hosts.collectAsState()
-        val remoteUid by remoteInboxManager.uid.collectAsState()
-        LaunchedEffect(inboxLocalEntries, remoteSessions, remoteHosts, remoteUid) {
-            val host = remoteHosts.hosts.firstOrNull { it.hostId == remoteSessions.hostId && it.paired }
-            val remoteEntries = if (host == null) emptyList() else remoteSessions.sessions.orEmpty().mapNotNull { row ->
-                com.lingxi.code.inbox.assistantEntry(
-                    com.lingxi.code.inbox.InboxAssistantRoute(hostId = host.hostId, sessionId = row.sessionId),
-                    row.title, listOf(row.projectLabel, host.name).filter(String::isNotBlank).joinToString(" · "),
-                    host.hostId, 0, com.lingxi.code.inbox.AssistantActivityBinding.activity(row), offline = !host.online,
-                )
-            }
-            inbox?.assistantCatalog(inboxLocalEntries, remoteUid, remoteEntries)
-        }
-    }
+    val inboxLocalEntries = rememberRootInboxEntries(
+        inbox, appContext, inboxActivityHome, projectState, rawSessionState, catalogOwners, sourceScope,
+    )
     // Durable per-scope conversation state (last-active session + draft),
     // keyed `global` / `scheduled` / `project.<id>`. Project/global last-active
     // stays with ProjectStore; this store records which scope was active
@@ -1081,27 +1019,8 @@ internal fun RootScreen(
     }
     val currentEngineSource by chatViewModel.engineSource.collectAsStateWithLifecycle()
     val currentWorkspace by currentEngineSource.workspaceState.collectAsStateWithLifecycle()
-    LaunchedEffect(currentEngineSource, flowVoiceController, voiceSpeechPlayer) {
-        currentEngineSource.bindAudioOwner(flowVoiceController.audioOwner)
-        currentEngineSource.bindAudioOwner(voiceSpeechPlayer.audioOwner)
-    }
-    DisposableEffect(resolvedSettingsStore, currentEngineSource) {
-        resolvedSettingsStore.bindProviderAccountSource(currentEngineSource)
-        onDispose { resolvedSettingsStore.bindProviderAccountSource(null) }
-    }
-    LaunchedEffect(resolvedSettingsStore, currentEngineSource, lifecycleOwner) {
-        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (true) {
-                resolvedSettingsStore.providerAccounts.refresh()
-                delay(15_000)
-            }
-        }
-    }
+    RootAudioOwners(resolvedSettingsStore, currentEngineSource, lifecycleOwner, flowVoiceController, voiceSpeechPlayer)
     var voiceProbeRevision by remember { mutableStateOf(0) }
-    LaunchedEffect(currentEngineSource) {
-        val audioSource = currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource
-        if (audioSource != null) audioSource.activateAudioContext() else com.lingxi.code.voice.audio.AndroidAudioSessionContext.clear()
-    }
     val voiceCapability = com.lingxi.code.settings.rememberVoiceCapability(
         context.applicationContext, settingsState, providerAccountState, currentEngineSource,
         state.session.id, state.model.id, appInForeground, voiceProbeRevision, publishToService = true,
@@ -1113,101 +1032,13 @@ internal fun RootScreen(
     var pendingHandoffRequest by remember { mutableStateOf<PendingHandoffRequest?>(null) }
     var handoffJob by remember { mutableStateOf<Job?>(null) }
     var handoffCanCancel by remember { mutableStateOf(false) }
-    val currentAutoPlayReplies = rememberUpdatedState(settingsState.voice.autoPlayReplies)
-    val currentFlowActive = rememberUpdatedState(flowActive)
-    val currentAppInForeground = rememberUpdatedState(appInForeground)
-    LaunchedEffect(sessionHost, viewModel, settingsState.voice.autoPlayReplies, appInForeground) {
-        if (viewModel == null) sessionHost.configureAutomaticSpeech(settingsState.voice.autoPlayReplies, appInForeground)
-    }
-    LaunchedEffect(sessionHost, viewModel, flowActive) {
-        if (viewModel == null) sessionHost.automaticSpeechStateChanged()
-    }
-    DisposableEffect(sessionHost, viewModel) {
-        onDispose { if (viewModel == null) sessionHost.setAutomaticSpeechForeground(false) }
-    }
-    LaunchedEffect(sessionHost, viewModel) {
-        if (viewModel != null) return@LaunchedEffect
-        sessionHost.automaticSpeechErrors.collect { (owner, error) ->
-            if (sessionHost.selected.value === owner) {
-                audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message)
-            }
-        }
-    }
-    LaunchedEffect(chatViewModel, voiceSpeechPlayer, viewModel) {
-        if (viewModel == null) return@LaunchedEffect
-        chatViewModel.turnCompletions.collect { completion ->
-            if (completion.origin == ConversationTurnOrigin.Flow) {
-                flowVoiceController.updateReply(
-                    completion.finalAssistantText.takeIf { completion.outcome == ConversationTurnOutcome.Completed }.orEmpty(),
-                    false,
-                )
-            }
-            if (completion.origin != ConversationTurnOrigin.Ordinary) return@collect
-            if (completion.outcome != ConversationTurnOutcome.Completed) return@collect
-            if (!currentAppInForeground.value) return@collect
-            if (!currentAutoPlayReplies.value || currentFlowActive.value) return@collect
-            val text = completion.finalAssistantText.trim()
-            if (text.isEmpty()) return@collect
-            voiceSpeechPlayer.speakAsync(text, onError = { error ->
-                if (viewModel != null || sessionHost.selected.value === chatViewModel) {
-                    audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message)
-                }
-            })
-        }
-    }
-    LaunchedEffect(chatViewModel, resolvedSettingsStore) {
-        chatViewModel.engineSource
-            .flatMapLatest { it.clientEvents }
-            .collect { event ->
-                if (event is ClientEvent.PermissionModeChanged) {
-                    resolvedSettingsStore.setEffectivePermissionMode(event.mode)
-                } else if (event is ClientEvent.ProviderModelCatalog) {
-                    resolvedSettingsStore.setLlmCatalogEntries(event.providers)
-                } else if (event is ClientEvent.TypescriptLspModeChanged) {
-                    resolvedSettingsStore.setTypescriptLspState(
-                        requested = event.requested,
-                        effective = event.effective,
-                        available = event.available,
-                    )
-                }
-            }
-    }
-    val llmCatalogByProfileId = remember(settingsState.llmCatalogEntries) {
-        settingsState.llmCatalogEntries.associateBy(LlmProviderCatalogEntry::profileId)
-    }
-    val modelProviderStatuses = remember(
-        settingsState.llmProviders,
-        settingsState.llmCatalogLoaded,
-        llmCatalogByProfileId,
-    ) {
-        settingsState.llmProviders.map { provider ->
-            val profileId = ProviderSettingsRepository.profileNameFor(provider)
-            val catalogEntry = llmCatalogByProfileId[profileId]
-            ModelProviderStatus(
-                profileId = profileId,
-                settingsId = provider.id,
-                name = provider.name,
-                status = provider.status,
-                enabled = provider.enabled,
-                credentialConfigured = provider.credentialConfigured,
-                catalogModelIds = when {
-                    !settingsState.llmCatalogLoaded -> null
-                    catalogEntry == null -> emptyList()
-                    else -> (
-                        catalogEntry.modelIds +
-                            catalogEntry.modelDetails.map(CatalogModelDetails::reference)
-                        ).distinct()
-                },
-                showInModelPicker = provider.showInModelPicker,
-                visibleModelIds = provider.visibleModelIds,
-            )
-        }
-    }
-    val engineMcp by chatViewModel.mcpServers.collectAsState()
-    LaunchedEffect(chatViewModel, reconnectToken) { chatViewModel.refreshMcpServers() }
-    LaunchedEffect(engineMcp) {
-        resolvedSettingsStore.setMcpServers(engineMcp)
-    }
+    RootAutomaticSpeech(
+        sessionHost, chatViewModel, viewModel, flowVoiceController, voiceSpeechPlayer,
+        settingsState.voice.autoPlayReplies, flowActive, appInForeground,
+    ) { audioGuidance = it }
+    val modelProviderStatuses = rememberRootProviderStatuses(
+        chatViewModel, resolvedSettingsStore, settingsState, reconnectToken,
+    )
     fun currentEngineMode(): SessionMode? = state.sessionMode ?: currentEngineSource.recoverySpec?.sessionMode
 
     fun sourceMatches(scope: ConversationScope): Boolean = isBoundToScope(sourceScope, scope)
@@ -4070,6 +3901,236 @@ internal fun RootScreen(
             onRetry = if (projectState.storageUnavailable) projectStore::reload else null,
         )
     }
+}
+
+// Keep the account binding, reply playback and directory projections in separate Compose
+// methods. Inlining their remember blocks in RootScreen exceeds the JVM method size limit.
+@Composable
+private fun RootAudioOwners(
+    resolvedSettingsStore: SettingsStore,
+    currentEngineSource: ConversationSource,
+    lifecycleOwner: androidx.lifecycle.LifecycleOwner,
+    flowVoiceController: com.lingxi.code.voice.FlowVoiceController,
+    voiceSpeechPlayer: VoiceSpeechPlayer,
+) {
+    LaunchedEffect(currentEngineSource, flowVoiceController, voiceSpeechPlayer) {
+        currentEngineSource.bindAudioOwner(flowVoiceController.audioOwner)
+        currentEngineSource.bindAudioOwner(voiceSpeechPlayer.audioOwner)
+    }
+    DisposableEffect(resolvedSettingsStore, currentEngineSource) {
+        resolvedSettingsStore.bindProviderAccountSource(currentEngineSource)
+        onDispose { resolvedSettingsStore.bindProviderAccountSource(null) }
+    }
+    LaunchedEffect(resolvedSettingsStore, currentEngineSource, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                resolvedSettingsStore.providerAccounts.refresh()
+                delay(15_000)
+            }
+        }
+    }
+    LaunchedEffect(currentEngineSource) {
+        val audioSource = currentEngineSource as? com.lingxi.code.conversation.EngineConversationSource
+        if (audioSource != null) audioSource.activateAudioContext() else com.lingxi.code.voice.audio.AndroidAudioSessionContext.clear()
+    }
+}
+
+@Composable
+private fun RootAutomaticSpeech(
+    sessionHost: SessionHost,
+    chatViewModel: ChatViewModel,
+    viewModel: ChatViewModel?,
+    flowVoiceController: com.lingxi.code.voice.FlowVoiceController,
+    voiceSpeechPlayer: VoiceSpeechPlayer,
+    autoPlayReplies: Boolean,
+    flowActive: Boolean,
+    appInForeground: Boolean,
+    onGuidance: (com.lingxi.code.voice.AudioSetupGuidance?) -> Unit,
+) {
+    val currentAutoPlayReplies = rememberUpdatedState(autoPlayReplies)
+    val currentFlowActive = rememberUpdatedState(flowActive)
+    val currentAppInForeground = rememberUpdatedState(appInForeground)
+    LaunchedEffect(sessionHost, viewModel, autoPlayReplies, appInForeground) {
+        if (viewModel == null) sessionHost.configureAutomaticSpeech(autoPlayReplies, appInForeground)
+    }
+    LaunchedEffect(sessionHost, viewModel, flowActive) {
+        if (viewModel == null) sessionHost.automaticSpeechStateChanged()
+    }
+    DisposableEffect(sessionHost, viewModel) {
+        onDispose { if (viewModel == null) sessionHost.setAutomaticSpeechForeground(false) }
+    }
+    LaunchedEffect(sessionHost, viewModel) {
+        if (viewModel != null) return@LaunchedEffect
+        sessionHost.automaticSpeechErrors.collect { (owner, error) ->
+            if (sessionHost.selected.value === owner) {
+                onGuidance(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
+            }
+        }
+    }
+    LaunchedEffect(chatViewModel, voiceSpeechPlayer, viewModel) {
+        if (viewModel == null) return@LaunchedEffect
+        chatViewModel.turnCompletions.collect { completion ->
+            if (completion.origin == ConversationTurnOrigin.Flow) {
+                flowVoiceController.updateReply(
+                    completion.finalAssistantText.takeIf { completion.outcome == ConversationTurnOutcome.Completed }.orEmpty(),
+                    false,
+                )
+            }
+            if (completion.origin != ConversationTurnOrigin.Ordinary) return@collect
+            if (completion.outcome != ConversationTurnOutcome.Completed) return@collect
+            if (!currentAppInForeground.value) return@collect
+            if (!currentAutoPlayReplies.value || currentFlowActive.value) return@collect
+            val text = completion.finalAssistantText.trim()
+            if (text.isEmpty()) return@collect
+            voiceSpeechPlayer.speakAsync(text, onError = { error ->
+                if (viewModel != null || sessionHost.selected.value === chatViewModel) {
+                    onGuidance(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
+                }
+            })
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalCoroutinesApi::class)
+private fun rememberRootProviderStatuses(
+    chatViewModel: ChatViewModel,
+    resolvedSettingsStore: SettingsStore,
+    settingsState: com.lingxi.code.settings.SettingsUiState,
+    reconnectToken: Int,
+): List<ModelProviderStatus> {
+    LaunchedEffect(chatViewModel, resolvedSettingsStore) {
+        chatViewModel.engineSource
+            .flatMapLatest { it.clientEvents }
+            .collect { event ->
+                if (event is ClientEvent.PermissionModeChanged) {
+                    resolvedSettingsStore.setEffectivePermissionMode(event.mode)
+                } else if (event is ClientEvent.ProviderModelCatalog) {
+                    resolvedSettingsStore.setLlmCatalogEntries(event.providers)
+                } else if (event is ClientEvent.TypescriptLspModeChanged) {
+                    resolvedSettingsStore.setTypescriptLspState(
+                        requested = event.requested,
+                        effective = event.effective,
+                        available = event.available,
+                    )
+                }
+            }
+    }
+    val llmCatalogByProfileId = remember(settingsState.llmCatalogEntries) {
+        settingsState.llmCatalogEntries.associateBy(LlmProviderCatalogEntry::profileId)
+    }
+    val modelProviderStatuses = remember(
+        settingsState.llmProviders,
+        settingsState.llmCatalogLoaded,
+        llmCatalogByProfileId,
+    ) {
+        settingsState.llmProviders.map { provider ->
+            val profileId = ProviderSettingsRepository.profileNameFor(provider)
+            val catalogEntry = llmCatalogByProfileId[profileId]
+            ModelProviderStatus(
+                profileId = profileId,
+                settingsId = provider.id,
+                name = provider.name,
+                status = provider.status,
+                enabled = provider.enabled,
+                credentialConfigured = provider.credentialConfigured,
+                catalogModelIds = when {
+                    !settingsState.llmCatalogLoaded -> null
+                    catalogEntry == null -> emptyList()
+                    else -> (
+                        catalogEntry.modelIds +
+                            catalogEntry.modelDetails.map(CatalogModelDetails::reference)
+                        ).distinct()
+                },
+                showInModelPicker = provider.showInModelPicker,
+                visibleModelIds = provider.visibleModelIds,
+            )
+        }
+    }
+    val engineMcp by chatViewModel.mcpServers.collectAsState()
+    LaunchedEffect(chatViewModel, reconnectToken) { chatViewModel.refreshMcpServers() }
+    LaunchedEffect(engineMcp) {
+        resolvedSettingsStore.setMcpServers(engineMcp)
+    }
+    return modelProviderStatuses
+}
+
+@Composable
+private fun rememberRootInboxEntries(
+    inbox: com.lingxi.code.inbox.InboxController?,
+    appContext: Context,
+    inboxActivityHome: java.io.File?,
+    projectState: ProjectStoreState,
+    rawSessionState: EngineSessionState,
+    catalogOwners: Map<String, ScopeStateStore.SessionOwner>?,
+    sourceScope: ConversationScope,
+): List<com.lingxi.code.inbox.AssistantCatalogEntry> {
+    val initialInboxEntries = remember(inbox, projectState, rawSessionState.rows, catalogOwners, sourceScope) {
+        if (inbox == null || projectState.storageUnavailable || catalogOwners == null) emptyList()
+        else buildList {
+            val indexed = rawSessionState.rows.associateBy { canonicalSessionId(it.uuid) }
+            fun collectRows(rows: List<com.lingxi.code.project.ProjectSessionSummary>, workspace: String, label: String) {
+                for (row in rows) {
+                    val id = canonicalSessionId(row.sessionId)
+                    if (row.isArchived || row.pendingCatalogConfirmation || catalogOwners?.get(id) != ScopeStateStore.SessionOwner(workspace, row.mode)) continue
+                    val dto = indexed[id].takeIf { workspace == sourceScope.persistenceKey() }
+                    val path = row.transcriptPath ?: dto?.transcriptPath ?: continue
+                    val route = com.lingxi.code.inbox.InboxAssistantRoute(
+                        local = ConversationLaunchRequest(id, null, workspace, row.mode, transcriptPath = path), sessionId = id,
+                    )
+                    com.lingxi.code.inbox.assistantEntry(route, row.title, label, inbox.localSourceId,
+                        row.updatedAtEpochMillis, dto?.inboxActivityJson, offline = false)?.let { add(it) }
+                }
+            }
+            collectRows(projectState.globalSessions, "global", "")
+            for (project in projectState.projects) {
+                collectRows(project.sessions, ConversationScope.Project(project.record.id).persistenceKey(), project.record.name)
+            }
+        }
+    }
+    var hydratedInboxEntries by remember { mutableStateOf<List<com.lingxi.code.inbox.AssistantCatalogEntry>?>(null) }
+    LaunchedEffect(initialInboxEntries, inboxActivityHome) {
+        hydratedInboxEntries = null
+        val home = inboxActivityHome ?: return@LaunchedEffect
+        val collected = mutableListOf<com.lingxi.code.inbox.AssistantCatalogEntry>()
+        for (batch in initialInboxEntries.chunked(50)) {
+            val entries = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                batch.map { entry ->
+                    val json = com.lingxi.code.inbox.LocalAssistantActivity.summary(home, entry.route.sessionId)
+                    val activity = com.lingxi.code.inbox.AssistantActivity.parse(json)
+                    val refreshed = if (activity != null && activity.revision >= entry.item.sourceRevision) {
+                        com.lingxi.code.inbox.assistantEntry(entry.route, entry.item.title, entry.item.context,
+                            entry.item.ref.sourceId, entry.item.lastActivityAt, json, offline = false) ?: entry
+                    } else entry
+                    refreshed.copy(actions = activity?.takeIf { it.revision == refreshed.item.sourceRevision &&
+                        it.sourceId == refreshed.item.ref.sourceId }?.let {
+                        com.lingxi.code.inbox.LocalAssistantActivity.actions(home, entry.route.sessionId, it)
+                    })
+                }
+            }
+            collected += entries
+        }
+        hydratedInboxEntries = collected
+    }
+    val inboxLocalEntries = hydratedInboxEntries ?: initialInboxEntries
+    val remoteInboxManager = remember(inbox) { inbox?.let { com.lingxi.code.remote.RemoteControl.manager(appContext) } }
+    if (remoteInboxManager != null) {
+        val remoteSessions by remoteInboxManager.sessions.collectAsState()
+        val remoteHosts by remoteInboxManager.hosts.collectAsState()
+        val remoteUid by remoteInboxManager.uid.collectAsState()
+        LaunchedEffect(inboxLocalEntries, remoteSessions, remoteHosts, remoteUid) {
+            val host = remoteHosts.hosts.firstOrNull { it.hostId == remoteSessions.hostId && it.paired }
+            val remoteEntries = if (host == null) emptyList() else remoteSessions.sessions.orEmpty().mapNotNull { row ->
+                com.lingxi.code.inbox.assistantEntry(
+                    com.lingxi.code.inbox.InboxAssistantRoute(hostId = host.hostId, sessionId = row.sessionId),
+                    row.title, listOf(row.projectLabel, host.name).filter(String::isNotBlank).joinToString(" · "),
+                    host.hostId, 0, com.lingxi.code.inbox.AssistantActivityBinding.activity(row), offline = !host.online,
+                )
+            }
+            inbox?.assistantCatalog(inboxLocalEntries, remoteUid, remoteEntries)
+        }
+    }
+    return inboxLocalEntries
 }
 
 internal fun computerUseSetupStatus(

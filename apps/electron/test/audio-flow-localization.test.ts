@@ -34,6 +34,9 @@ test('Flow overlay translates controls and saved status for all five languages w
         assert.ok(html.includes(translate(key, locale)), `${locale}: ${key}`);
       }
       assert.equal(Object.hasOwn(voiceOverlayView({ state: DEFAULT_VOICE_FLOW_STATE }), 'settingsLabel'), false);
+      const checking = parseVoiceOverlayView(voiceOverlayView({ state: { ...DEFAULT_VOICE_FLOW_STATE, phase: 'checking' } }));
+      assert.equal(checking.status, translate('desktop_flow_checking', locale));
+      assert.equal(checking.orbEnabled, false);
       assert.ok(render({ phase: 'failed', detail: 'failed', generation: 1 }).includes(translate('desktop_flow_orb_retry', locale)));
       const raw = 'User transcript: 心流模式 %1$s <untouched>';
       assert.ok(render({ phase: 'thinking', detail: raw, generation: 1 }).includes(raw), locale);

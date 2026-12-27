@@ -76,3 +76,14 @@ test('live computer screenshot gets one preview and settles back to the normal i
   assert.doesNotMatch(done,/<figcaption/);
   assert.match(done,/class="image-preview-trigger"/);
 });
+
+test('indexed plan lookup preserves the first matching proposal when a replay repeats its id', () => {
+  const liveItems: RunItem[] = [{ id: 'plan', type: 'tool', tool: 'ExitPlanMode', status: 'done', view: planView }];
+  const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) },
+    React.createElement(Stage, { liveItems, sessionKey: 'repeat', submittedPlans: [
+      { id: 'plan', content: '# Original proposal', status: 'approved' },
+      { id: 'plan', content: '# Duplicate copy', status: 'approved' },
+    ] })));
+  assert.match(html, /Original proposal/);
+  assert.doesNotMatch(html, /Duplicate copy/);
+});

@@ -177,6 +177,14 @@ struct TeamConversationDirectory {
         ready && nextCursor == nil && (0..<pageCount).allSatisfy { pages[.ids($0)]?.cached == false }
     }
 
+    var confirmedIDs: Set<String> {
+        var ids = Set<String>()
+        for page in pages.values where !page.cached {
+            for row in page.rows where !denied(row.id) { ids.insert(row.id) }
+        }
+        return ids
+    }
+
     /// A live insertion or deletion changes every subsequent startAfter boundary.
     /// Retire those listeners before requesting the new cursor chain.
     mutating func receive(_ page: Page, for window: Window) -> [Window] {
@@ -430,6 +438,11 @@ final class TeamMessagingModel {
     private func removeDirectoryWindow(_ key: TeamConversationDirectory.Window) {
         directoryListeners.removeValue(forKey: key)?.registration.remove()
         directory.remove(key)
+        // An off-page row is no longer observed once the exact listener closes.
+        // It can be rediscovered by paging, without keeping a stale list entry.
+        if case .exact(let id) = key, !directory.pages.values.contains(where: { $0.documentIDs.contains(id) }) {
+            cache?.conversations.removeAll { $0.id == id }
+        }
     }
 
     private func receiveDirectory(_ snapshot: QuerySnapshot, for key: TeamConversationDirectory.Window) throws {
@@ -489,7 +502,7 @@ final class TeamMessagingModel {
         let ids = Set(rows.map(\.id))
         readsPending.formIntersection(ids)
         updateOffline()
-        directoryReads.updateDirectory(directoryFromServer ? ids : [])
+        directoryReads.updateDirectory(directoryFromServer ? directory.confirmedIDs : [])
         if directoryFromServer {
             if directory.complete { messageEchoes.retain(ids) }
             refreshDirectoryReads()
@@ -723,7 +736,7 @@ final class TeamMessagingModel {
     }
 
     func visualizationDestinations() -> [TeamMessageConversation] {
-        let conversations = cache?.conversations ?? []
+        let conversations = listedConversations
         if let indexedDestinations, indexedDestinations.source == conversations { return indexedDestinations.targets }
         let principal = "user:\(uid)"
         let targets = conversations.filter { ["channel", "dm", "bot_dm"].contains($0.kind) && $0.participants.contains(principal) }
@@ -1706,7 +1719,7 @@ final class TeamMessagingModel {
             directoryReadAuthority = authority
             directoryReads.updateDirectory([])
             if directoryFromServer, inbox.uid == uid {
-                directoryReads.updateDirectory(Set(cache?.conversations.map(\.id) ?? []))
+                directoryReads.updateDirectory(directory.confirmedIDs)
             }
         }
         directoryReads.updateSignals(revisions)

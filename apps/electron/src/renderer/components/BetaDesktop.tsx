@@ -1935,7 +1935,7 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const flowOwnerSessionId = useRef<string | null>(null);
   const flowOwnerMode = useRef<'realtime' | 'standard' | null>(null);
   const flowDuplex = useRef(false);
-  const realtimeSelection = useRef<string>();
+  const realtimeSelection = useRef<{ key: string; revision: number }>();
   const closingAudio = useRef(false);
   const standardFlow = useRef<{
     owner: { sessionId: string; leaseId: string };
@@ -2724,7 +2724,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     flowDuplex.current = !recording && realtime && voicePrefsRef.current.configuration.conversation.interaction === 'interruptible';
     standardFlow.current = realtime ? null : lease;
     lastAudioOperation.current = 'recognition';
-    realtimeSelection.current = realtime && !recording ? voicePrefsRef.current.selectionKeys.realtime : undefined;
+    realtimeSelection.current = realtime && !recording
+      ? { key: voicePrefsRef.current.selectionKeys.realtime, revision: lease.revision } : undefined;
     setRecordedTurn(!!recording);
     setFlowMode(true);
     try {
@@ -2746,6 +2747,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     } catch (error) {
       if (flowStartGeneration.current === generation) {
         if (!realtime && !lease.retained) { flowOwnerSessionId.current = null; flowOwnerMode.current = null; standardFlow.current = null; setFlowMode(false); }
+        if (realtime && realtimeSelection.current && (realtimeSelection.current.key !== voicePrefsRef.current.selectionKeys.realtime
+          || realtimeSelection.current.revision !== voicePrefsRef.current.revision)) return;
         const detail = error instanceof Error ? error.message : '';
         setAudioGuidance(realtime ? realtimeAudioGuidance(detail) : audioSetupGuidance('unavailable', detail));
       }
@@ -2868,6 +2871,8 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
       recordingReview.current = { ...review, recipient: '', pending: undefined };
       void bridge.audioRequest({ type: 'get_snapshot' });
     }
+    const owner = realtimeSelection.current;
+    if (owner && (owner.key !== voicePrefsRef.current.selectionKeys.realtime || owner.revision !== voicePrefsRef.current.revision)) return;
     if (flowMode && flowOwnerMode.current === 'realtime' && realtimeGuidance &&
         !closingAudio.current && !voicePrefsRef.current.blocked) setAudioGuidance(realtimeGuidance);
   }, [flowMode, activeSessionId, recordingReview, bridge.audioRequest, realtimeState?.sessionId, realtimeState?.rejectedReviewId, realtimeGuidance]);
@@ -2884,15 +2889,21 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const voiceOverlay = typeof window === 'undefined' ? undefined : window.lingxi?.voiceOverlay;
   const isRealtime = flowOwnerMode.current === 'realtime';
   const selectionChanged = standardFlow.current ? !voice.matches(standardFlow.current.operation)
-    : realtimeSelection.current !== undefined && realtimeSelection.current !== selectionKeys.realtime;
+    : realtimeSelection.current !== undefined && realtimeSelection.current.key !== selectionKeys.realtime;
   const overlayQuota = !recordedTurn && conversationAudioGate.quotaOperation;
   const overlayState = isRealtime
     ? (realtimeGuidance ? { ...realtimeState, detail: tr(realtimeGuidance.descriptionKey) } : realtimeState) : flowState;
+  const ownerRevision = standardFlow.current?.revision ?? realtimeSelection.current?.revision;
+  const routeEdited = ownerRevision !== undefined && ownerRevision !== flowPreferences.revision;
+  // A failed operation is already stopped. Preserve its explicit Retry action
+  // across settings edits, without attributing the old error to the new route.
+  const retryAfterEdit = routeEdited && (overlayState.phase === 'failed' || overlayState.phase === 'configurationRequired');
   const failedQuota = overlayState.phase === 'failed' && !audioGuidance?.gateKey && audioGuidance?.quotaOperation;
-  const quotaDetail = overlayQuota || failedQuota;
-  const flowView = flowMode && activeSessionId === flowOwnerSessionId.current && (!selectionChanged || overlayQuota)
+  const quotaDetail = overlayQuota || (!retryAfterEdit && failedQuota);
+  const flowView = flowMode && activeSessionId === flowOwnerSessionId.current && (!selectionChanged || retryAfterEdit || overlayQuota)
     ? JSON.stringify(voiceOverlayView({
       state: quotaDetail ? { phase: 'failed', generation: overlayState.generation, detail: voice.quotaDetail(quotaDetail) }
+        : retryAfterEdit ? { phase: 'failed', generation: overlayState.generation, detail: tr('audio_guide_retry_detail') }
         : overlayState,
       duplex: flowDuplex.current,
       realtimeTurnBased: isRealtime,
@@ -2900,8 +2911,10 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
     })) : null;
   const pressOverlay = useRef<(action: VoiceOverlayAction) => void>(() => {});
   pressOverlay.current = action => {
-    if (closingAudio.current || flowOwnerSessionId.current !== activeAudioSessionId.current) return;
+    if (flowOwnerSessionId.current !== activeAudioSessionId.current) return;
+    // A second Close revokes a Retry still awaiting the old owner's release.
     if (action === 'close') { void stopFlowMode(); return; }
+    if (closingAudio.current) return;
     if (action === 'retry') { void retryFlowMode(); return; }
     const realtime = flowOwnerMode.current === 'realtime';
     const phase = realtime ? bridge.audioRealtimeState.phase : flowState.phase;
@@ -2923,14 +2936,12 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   // The same owner spans startup, capture, speech and the relisten delay.
   // Keep a failed panel available for explicit Retry after editing settings.
   useLayoutEffect(() => {
-    const lease = standardFlow.current;
-    if (!lease && realtimeSelection.current === undefined) return;
-    const phase = flowControllerRef.current?.getState().phase;
-    if (flowOwnerSessionId.current !== activeSessionId || selectionChanged || flowPreferences.blocked ||
-        (lease && lease.revision !== flowPreferences.revision && phase !== 'failed' && phase !== 'configurationRequired')) {
+    if (!standardFlow.current && !realtimeSelection.current) return;
+    if (flowOwnerSessionId.current !== activeSessionId || flowPreferences.blocked ||
+        (!retryAfterEdit && (selectionChanged || routeEdited))) {
       void stopFlowMode('detach');
     }
-  }, [activeSessionId, flowPreferences.revision, selectionChanged, flowPreferences.blocked, stopFlowMode]);
+  }, [activeSessionId, routeEdited, retryAfterEdit, selectionChanged, flowPreferences.blocked, stopFlowMode]);
 
   const previousAudioSessionId = useRef(activeSessionId);
   useEffect(() => {

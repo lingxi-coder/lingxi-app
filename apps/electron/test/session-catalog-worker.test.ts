@@ -1269,3 +1269,23 @@ test('legacy single-image workers can still satisfy coalesced requests', async t
   }
   assert.deepEqual(await Promise.all(requests), [payload, payload]);
 });
+
+test('real history worker stops an oversized orphan instead of returning an unsafe cursor',
+  { skip: !process.env.LINGXI_SESSION_CATALOG_TEST_BIN, timeout: 60_000 }, async t => {
+    const cwd = project(t), path = join(cwd, `${uuid}.jsonl`);
+    const id = (index: number) => `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const row = (index: number, content: unknown) => JSON.stringify({
+      uuid: id(index), sessionId: uuid, parentUuid: index ? id(index - 1) : null,
+      timestamp: '2026-11-12T00:00:00Z', type: 'user', message: { role: 'user', content },
+    });
+    const lines = Array.from({ length: 4097 }, (_, i) => row(i, 'prior'));
+    lines.push(row(4097, [{ type: 'tool_result', tool_use_id: 'missing', content: 'x'.repeat(6 * 1024 * 1024) }]));
+    lines.push(row(4098, 'anchor'));
+    writeFileSync(path, lines.join('\n') + '\n');
+    const catalog = new ProjectSessionCatalog({ serverBin: process.env.LINGXI_SESSION_CATALOG_TEST_BIN,
+      configHome: join(cwd, 'isolated-home'), timeoutMs: 50_000 });
+    t.after(() => catalog.dispose());
+    await assert.rejects(catalog.readHistory(cwd, uuid, path, { uuid: id(4098) }), /History activity exceeds the scan limit/);
+    const safe = await catalog.readHistory(cwd, uuid, path, { uuid: id(2) });
+    assert.deepEqual(safe.messages.map(m => m.transcript_uuid), [id(0), id(1)]);
+  });

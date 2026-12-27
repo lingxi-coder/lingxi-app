@@ -86,10 +86,12 @@ async function main() {
       return;
     }
     if (new URL(url).searchParams.has('flow-retry')) {
-      const run = expression => webContents.executeJavaScript(expression);
+      const run = expression => webContents.executeJavaScript(expression).catch(error => {
+        throw new Error(`Flow fixture failed at ${expression}`, { cause: error });
+      });
       const fixture = 'window.__composerDraftTest';
       const panel = 'document.querySelector(\'[role="group"][aria-label="Flow Mode"]\')';
-      const retry = `${panel}.querySelector('[aria-label="Retry Flow mode"]')`;
+      const retry = `${panel}?.querySelector('[aria-label="Retry Flow mode"]')`;
       const choose = async (mode, ready) => {
         await run(`${fixture}.savedMode('${mode}', ${ready})`);
         await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
@@ -106,6 +108,9 @@ async function main() {
       await waitFor(webContents, `!!${retry} && ${panel}.textContent.includes('Out of audio credits')`);
       assert.equal(await run(`document.querySelector('[data-testid="audio-setup-guide"]')?.textContent.includes('Out of audio credits')`), true);
       await choose('realtime', false);
+      assert.equal(await run(`!!${retry} && !${panel}.textContent.includes('Out of audio credits')`), true,
+        'the stopped session keeps Retry but drops the previous account failure');
+      assert.equal(await run(`!!document.querySelector('[data-testid="audio-setup-guide"]')`), false);
       await run(`${retry}.click()`);
       await waitFor(webContents, `document.body.textContent.includes('Realtime voice is unavailable')`);
       await choose('realtime', true);
@@ -130,21 +135,39 @@ async function main() {
         await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
       };
       const guide = `document.querySelector('[data-testid="audio-setup-guide"]')`;
-      for (const [before, after, transcript] of [
-        [{ session: 'A' }, { session: 'B' }, false],
-        [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'B' }, false],
-        [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'A', generation: 2 }, true],
-      ]) {
-        await select(before);
-        await run(`${fixture}.clearAudioRequests(); document.querySelector('[aria-label="Start ordinary recording"]').click()`);
-        await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
-        await run(`${fixture}.holdDictation()`);
-        await select(after);
-        await waitFor(webContents, `${fixture}.audioOwnerEvents().at(-1)?.action === 'release'`);
-        await run(`${fixture}.resolveDictation(${transcript})`);
-        await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
-        assert.equal(await run(`!!${guide} || !!document.querySelector('[aria-label="Prompt"]').textContent`), false);
-        assert.deepEqual(await run(`${fixture}.audioOwnerEvents().map(event => event.action)`), ['retain', 'listen', 'cancel', 'release']);
+      // Regression coverage must exercise both independent start paths.
+      for (const entry of ['Start ordinary recording', 'Turn On Flow Mode']) {
+        for (const [before, after, transcript] of [
+          [{ session: 'A' }, { session: 'B' }, false],
+          [{ session: 'A' }, { session: 'B', exhausted: 'B' }, true],
+          [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'B' }, false],
+          [{ session: 'A', pinned: 'A' }, { session: 'A', pinned: 'A', generation: 2 }, true],
+        ]) {
+          await select(before);
+          await run(`${fixture}.clearAudioRequests(); document.querySelector('[aria-label="${entry}"]').click()`);
+          await waitFor(webContents, `${fixture}.audioOperationTypes().includes('listen')`);
+          await run(`${fixture}.holdDictation()`);
+          await select(after);
+          await waitFor(webContents, `${fixture}.audioOwnerEvents().at(-1)?.action === 'release'`);
+          await run(`${fixture}.resolveDictation(${transcript})`);
+          await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+          assert.equal(await run(`!!document.querySelector('[aria-label="Prompt"]').textContent`), false);
+          if (after.exhausted) {
+            const notice = await run(`${guide}?.textContent`);
+            assert.match(notice, /Out of audio credits/);
+            assert.match(notice, /Studio B/);
+            assert.doesNotMatch(notice, /Studio A/);
+            await run(`document.querySelector('[aria-label="${entry}"]').click()`);
+            await select({ session: 'B' });
+            await waitFor(webContents, `!${guide}`);
+            assert.deepEqual(await run(`${fixture}.audioOperationTypes()`), ['listen'], 'recovery never starts the mic');
+          } else {
+            assert.equal(await run(`!!${guide}`), false);
+          }
+          assert.deepEqual(await run(`${fixture}.flowPrompts()`), [], 'an old transcript must not start a turn');
+          assert.equal(await run(`Boolean(${panel}?.textContent.includes('Out of audio credits'))`), false);
+          assert.deepEqual(await run(`${fixture}.audioOwnerEvents().map(event => event.action)`), ['retain', 'listen', 'cancel', 'release']);
+        }
       }
       // An unrelated session-account switch keeps pinned A alive. A cleanup
       // rejection cannot replace its actionable quota failure.

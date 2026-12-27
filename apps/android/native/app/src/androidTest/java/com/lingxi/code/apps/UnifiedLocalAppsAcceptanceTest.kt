@@ -1,5 +1,8 @@
 package com.lingxi.code.apps
 
+import android.app.UiAutomation
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lingxi.code.MainActivity
@@ -31,11 +34,41 @@ import java.util.UUID
  */
 @RunWith(AndroidJUnit4::class)
 class UnifiedLocalAppsAcceptanceTest {
-    private fun find(node: android.view.accessibility.AccessibilityNodeInfo?, text: String): android.view.accessibility.AccessibilityNodeInfo? {
+    private fun find(node: AccessibilityNodeInfo?, text: String): AccessibilityNodeInfo? {
         if (node == null) return null
         if (node.text?.toString() == text || node.contentDescription?.toString() == text) return node
         for (index in 0 until node.childCount) find(node.getChild(index), text)?.let { return it }
         return null
+    }
+
+    // The enclosing tile or its thumbnail may have the same content description.
+    private fun fileTitle(root: AccessibilityNodeInfo, filename: String) =
+        root.findAccessibilityNodeInfosByText(filename).firstOrNull {
+            it.isVisibleToUser && it.isEnabled && it.text?.toString() == filename
+        }
+
+    private fun drawerRoots(root: AccessibilityNodeInfo) =
+        root.findAccessibilityNodeInfosByViewId("${root.packageName}:id/roots_list").firstOrNull { it.isVisibleToUser }
+
+    // The grid can already be accessible while the drawer is still animating.
+    private fun stableFileTitle(ui: UiAutomation, item: AccessibilityNodeInfo, filename: String): AccessibilityNodeInfo? {
+        val before = Rect().also(item::getBoundsInScreen)
+        if (before.isEmpty) return null
+        try {
+            ui.waitForIdle(350, 4_000)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            return null
+        }
+        val current = ui.rootInActiveWindow ?: return null
+        if (current.windowId != item.windowId || current.packageName?.toString() != item.packageName?.toString()) return null
+        if (drawerRoots(current) != null) return null
+        val title = fileTitle(current, filename) ?: return null
+        if (before != Rect().also(title::getBoundsInScreen)) return null
+        val tile = generateSequence(title) { it.parent }.firstOrNull {
+            it.collectionItemInfo != null || it.viewIdResourceName?.endsWith(":id/item_root") == true
+        } ?: error("The selected photo is not in the DocumentsUI file grid")
+        // Touch the filename, away from thumbnail and selection controls.
+        return title.takeIf { tile.isVisibleToUser && tile.isEnabled }
     }
 
     private fun browserTest(block: suspend (BrowserPageReports) -> Unit) = runBlocking<Unit> {
@@ -56,9 +89,9 @@ class UnifiedLocalAppsAcceptanceTest {
         }
     }
 
-    private suspend fun tap(tile: android.view.accessibility.AccessibilityNodeInfo) {
+    private suspend fun tap(tile: AccessibilityNodeInfo) {
         check(tile.isVisibleToUser)
-        val bounds = android.graphics.Rect().also(tile::getBoundsInScreen)
+        val bounds = Rect().also(tile::getBoundsInScreen)
         check(!bounds.isEmpty)
         // Android's input tool sets the device, display, event timestamps and
         // touchscreen source when interacting with a separate foreground app.
@@ -136,7 +169,7 @@ class UnifiedLocalAppsAcceptanceTest {
                         if (browserPackage == context.packageName) {
                             var action = find(root, "允许并打开浏览器")
                             while (action != null && !action.isClickable) action = action.parent
-                            action?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                            action?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                         }
                         if (browserPackage in browserPackages) break
                         delay(250)
@@ -168,8 +201,9 @@ class UnifiedLocalAppsAcceptanceTest {
                         .joinToString("") { if (it) "1" else "0" }
                     " picker-observed=$observed picker-window=$lastWindow"
                 }) {
-                    var openedDrawer = false
                     while (true) {
+                        // Yield even when a stale accessibility node needs a retry.
+                        delay(250)
                         val root = instrumentation.uiAutomation.rootInActiveWindow
                         // A browser can ask for camera access before showing DocumentsUI.
                         // The fixture only needs a single file selected by its exact name.
@@ -183,6 +217,13 @@ class UnifiedLocalAppsAcceptanceTest {
                             packageName == null -> "none"
                             else -> "other"
                         }
+                        // Returning to the browser can take several polls. Do not tap
+                        // again while DocumentsUI is finishing, or accept a transient
+                        // window as the result. The page must still report this file.
+                        if (tileTapCompleted) {
+                            if (packageName == browserPackage) break
+                            continue
+                        }
                         if (permission) {
                             promptSeen = true
                             val deny = find(root, "Don’t allow") ?: find(root, "Don't allow")
@@ -190,41 +231,34 @@ class UnifiedLocalAppsAcceptanceTest {
                                 tap(deny)
                                 denialTapCompleted = true
                             }
-                            delay(250)
                             continue
                         }
-                        val item = find(root, filename)
-                        if (documents) documentsSeen = true
-                        if (item == null && documents) {
-                            var folderButton = find(root, "LingXi Test Fixtures")
-                            while (folderButton != null && !folderButton.isClickable) folderButton = folderButton.parent
-                            if (folderButton != null) {
-                                rootSeen = true
-                                if (folderButton.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) {
-                                    rootClickAccepted = true
-                                }
-                            } else if (!openedDrawer) {
-                                // A clean phone AVD starts on Recents with the roots drawer closed.
-                                val drawer = find(root, "Show roots") ?: find(root, "Open navigation drawer")
-                                if (drawer != null) drawerSeen = true
-                                openedDrawer = drawer?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
-                                if (openedDrawer) drawerClickAccepted = true
+                        if (!documents || root == null) continue
+                        documentsSeen = true
+                        // Recents exposes a second shortcut with the same title behind
+                        // the open drawer. Selecting it leaves the drawer over the file.
+                        val roots = drawerRoots(root)
+                        if (!rootClickAccepted) {
+                            if (roots == null) {
+                                if (drawerClickAccepted) continue
+                                val drawer = find(root, "Show roots") ?: find(root, "Open navigation drawer") ?: continue
+                                drawerSeen = true
+                                drawerClickAccepted = drawer.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                                continue
                             }
+                            val folder = find(roots, "LingXi Test Fixtures") ?: continue
+                            val row = generateSequence(folder) { it.parent }.takeWhile { it != roots }
+                                .firstOrNull { it.isClickable && it.isEnabled && it.isVisibleToUser } ?: continue
+                            rootSeen = true
+                            rootClickAccepted = row.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                            continue
                         }
-                        if (item != null && item.isVisibleToUser && documents) {
-                            fileSeen = true
-                            // DocumentsUI handles touches on its list, not ACTION_CLICK on titles.
-                            instrumentation.uiAutomation.waitForIdle(350, 4_000)
-                            if (!item.refresh() || item.text?.toString() != filename || !item.isVisibleToUser) continue
-                            val tile = generateSequence(item) { it.parent }.firstOrNull {
-                                it.collectionItemInfo != null || it.viewIdResourceName?.endsWith(":id/item_root") == true
-                            } ?: error("The selected photo is not in the DocumentsUI file grid")
-                            tap(tile)
-                            tileTapCompleted = true
-                            delay(500)
-                            if (instrumentation.uiAutomation.rootInActiveWindow?.packageName != item.packageName) break
-                        }
-                        delay(250)
+                        if (roots != null) continue
+                        val item = fileTitle(root, filename) ?: continue
+                        fileSeen = true
+                        val title = stableFileTitle(instrumentation.uiAutomation, item, filename) ?: continue
+                        tap(title)
+                        tileTapCompleted = true
                     }
                 }
                 awaitPageReport(reports, launch, browserPackages, "$filename|${bytes.size}|image/jpeg", "file-return")

@@ -9,7 +9,7 @@ import test from 'node:test';
 
 const runtimeInputs = ['Cargo.toml', 'Cargo.lock', 'apps/bridge-server/Cargo.toml', 'apps/bridge-server/src/bin/team_host.rs',
   'apps/bridge-server/src/bin/team_worker.rs', 'apps/electron/scripts/team-runtime.mjs', 'apps/electron/scripts/fast-cargo.mjs',
-  'apps/electron/scripts/cargo-binaries.mjs', 'apps/electron/scripts/package-support.mjs'];
+  'apps/electron/scripts/cargo-binaries.mjs', 'apps/electron/scripts/package-support.mjs', 'apps/electron/scripts/stage-im.mjs'];
 
 function isolateBuildEnvironment(context, fixture) {
   const previous = process.env;
@@ -56,6 +56,14 @@ test('product builds share one locked graph and reject stale Team binary provena
   syncBuiltinESMExports();
   context.after(() => { context.mock.restoreAll(); syncBuiltinESMExports(); });
   const runtime = await import(pathToFileURL(join(fixture, 'apps/electron/scripts/team-runtime.mjs')).href);
+  const { prepareIm } = await import(pathToFileURL(join(fixture, 'apps/electron/scripts/stage-im.mjs')).href);
+  prepareIm({ includeBridge: true });
+  prepareIm();
+  const cli = ['build', '--locked', '--release', '-p', 'cli', '--bin', 'lingxi-cli'];
+  assert.deepEqual(builds.splice(0), [
+    { args: [...cli, '-p', 'bridge-server', '--bin', 'bridge-server'], target: output },
+    { args: cli, target: output },
+  ]);
   runtime.buildTeamRuntime();
   assert.deepEqual(builds, [{ args: ['build', '--locked', '--release', '-p', 'bridge-server', '--bin', 'bridge-server', '--bin', 'harness-team-host', '--bin', 'harness-team-worker'], target: output }]);
   assert.equal(runtime.resolvePackagedTeamBinaries().length, 2);

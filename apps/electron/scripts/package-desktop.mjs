@@ -233,7 +233,9 @@ async function main() {
   const metadata = readJson(join(packageRoot, 'package.json'));
   const paths = desktopArtifactPaths(packageRoot, target.platform, target.arch);
   const electronDist = join(packageRoot, 'node_modules', 'electron', 'dist');
-  prepareIm();
+  // Rebuild the public bridge after the internal Electron tests. One Cargo
+  // invocation shares optimized dependencies and validates both executables.
+  prepareIm({ includeBridge: !process.env.LINGXI_BRIDGE_SERVER_BIN });
   const cargoTargetDir = resolve(repoRoot, process.env['CARGO_TARGET_DIR'] || 'target');
   const sidecar = resolve(
     process.env['LINGXI_BRIDGE_SERVER_BIN']

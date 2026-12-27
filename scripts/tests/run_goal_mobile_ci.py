@@ -268,7 +268,10 @@ def android_failure_location(detail, classname):
     if test == "LocalAppAgentAcceptanceTest":
         # Browser messages and request bodies are private. Only report known
         # phases and operations from the test harness.
-        phase = re.search(r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVM]), code=", trace)
+        phase = re.search(
+            r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVMW]|replay|task-get|events|validation|history), code=",
+            trace,
+        )
         operation = re.search(r"Agent gateway failed: method=agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)), code=", trace)
         if phase:
             location += f", phase={phase[1]}"
@@ -277,7 +280,8 @@ def android_failure_location(detail, classname):
             location += f", operation={http[1]}, status={http[2]}"
         if operation:
             location += f", operation={operation[1]}"
-        code = re.search(r", code=(busy|notFound|not_found|task_not_found|agent_storage_unavailable|chat_storage_unavailable|host_unavailable|task_not_owned|permission_denied|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde)(?=,|\s|$)", trace)
+        # The browser's diagnostic marker limits the category to eight characters.
+        code = re.search(r", code=(busy|notFound|not_found|task_not_found|agent_storage_unavailable|chat_storage_unavailable|host_unavailable|task_not_owned|permission_denied|timeout|cancelled|interrupted|unavailable|browser_|invalid_|internal|forbidde|agent_st|chat_sto|host_una)(?=,|\s|$)", trace)
         if (phase or operation) and code:
             location += f", category={code[1]}"
     if test == "UnifiedLocalAppsAcceptanceTest":

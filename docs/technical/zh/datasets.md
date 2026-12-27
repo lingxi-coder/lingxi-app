@@ -2,6 +2,24 @@
 
 用共享 Bot 记一笔账，在团队频道审批建表，或在 Visualize 卡片中编辑记录。每张表的权限都与所在会话关联。
 
+<a id="find-tables"></a>
+
+## 查找已有云端数据表
+
+回到原会话查找已有数据表卡片，在会话详情的「数据权限」中查看本会话的授权。共享 Bot 只能列出本会话中授权给它的表。查询结果为空不代表其他会话也没有表。
+
+正式版没有全账号数据集浏览入口。用原账号打开对应的 Bot 私聊或团队频道。若卡片已不可用，请当前所有者核对授权。
+
+- [检查表格权限](datasets.md#share-data)
+
+<a id="default-tables"></a>
+
+## 新账号有哪些默认数据集？
+
+新个人账号没有预设的云端数据表。团队里可能已有共享表。先到原频道检查已有卡片和你的权限，查表无需新建。
+
+- [查找已有表](datasets.md#find-tables)
+
 <a id="personal-data"></a>
 
 ## 在 Bot 私聊里建个人表
@@ -38,7 +56,8 @@
 
 ## 查看数据权限或停止共享
 
-- 从会话详情打开「数据权限」，查看本会话的请求和有效授权。卡片菜单里的「数据权限」直接定位到该卡片绑定的表。
+- 等 Bot 回复后，指定审批人可直接在会话中批准或拒绝。也可从会话详情打开「数据权限」查看待审批请求和有效授权。卡片菜单只显示当前卡片对应的授权。
+- 权限变更中断后，可重试原操作或停止共享。若成员或所有者已变动，由当前所有者重新核对成员并明确授权，或停止共享。操作失败时不能假定原授权已撤销。
 - 所有者可以更改本表的权限或选择「停止共享」。受影响的卡片将无法继续访问，原始记录和独立授权会保留。变更后请使用新授权的卡片。
 - 成员离开后失去访问权，其他获授权成员仍可使用团队表。新成员和重新加入的成员不会自动获得访问权。成员变动或团队转交后，由当前所有者核对范围，再为当前频道成员重新授权。
 
@@ -78,18 +97,18 @@ Bot 获得报告或定时任务的权限，不代表能访问底层表。若没�
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/ConversationData.tsx) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/VisualizationMessage.tsx) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/conversation-data.mjs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/shared-bots.mjs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/resources/team-visualization/guest.js) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/tools/data/src/team_dataset.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/assets/skill/SKILL.md) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/ConversationData.tsx) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/VisualizationMessage.tsx) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/releaseFeatures.ts) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/firebase/src/conversation-data.mjs) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/firebase/src/shared-bots.mjs) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/resources/team-visualization/guest.js) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/tools/data/src/team_dataset.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/assets/skill/SKILL.md) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; 所据文件指纹 sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; 所据文件指纹 sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

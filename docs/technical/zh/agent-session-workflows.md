@@ -115,17 +115,17 @@ async fn run_until_stopped(
 
 [源码仓库](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/api.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/client/src/protocol/commands.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/client/src/protocol/events.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/client/src/protocol/listings.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/client/src/protocol/listings.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/desktop/sdk.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/desktop/sdk.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/mobile/host.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/session/src/jsonl/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/session/src/jsonl/loader.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [lingxi-app/apps/bridge-server/src/server.rs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/bridge-server/src/server.rs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/bridge-server/src/router.rs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [harness-runtime/crates/runtime/src/api.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/api.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/client/src/protocol/commands.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/commands.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/client/src/protocol/events.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/events.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/client/src/protocol/listings.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/client/src/protocol/listings.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/desktop/sdk.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/desktop/sdk.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/mobile/host.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/mobile/host.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/session/src/jsonl/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/session/src/jsonl/loader.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [lingxi-app/apps/bridge-server/src/server.rs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/bridge-server/src/server.rs) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/bridge-server/src/router.rs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/bridge-server/src/router.rs) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; 所据文件指纹 sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; 所据文件指纹 sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

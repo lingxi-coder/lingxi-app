@@ -130,17 +130,17 @@ For a workflow spanning skills, hooks and MCP tools, use plugin lifecycle owners
 
 [Source repository](https://github.com/lingxi-coder/harness-runtime)
 
-- [harness-runtime/crates/skill/src/frontmatter.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/skill/src/frontmatter.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/skill/src/model.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/skill/src/model.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/skill/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/skill/src/registry.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/hooks/src/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/hooks/src/loader.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/hooks/src/settings_layer.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/hooks/src/settings_layer.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/hooks/src/definition.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/hooks/src/response.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/hooks/src/response.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/mcp/src/registry.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/plugin/src/manager.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/plugin/src/manager.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/runtime/src/desktop/skill_loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/src/desktop/skill_loader.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [harness-runtime/crates/skill/src/frontmatter.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/skill/src/frontmatter.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/skill/src/model.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/skill/src/model.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/skill/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/skill/src/registry.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/hooks/src/loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/hooks/src/loader.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/hooks/src/settings_layer.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/hooks/src/settings_layer.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/hooks/src/definition.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/hooks/src/definition.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/hooks/src/response.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/hooks/src/response.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/mcp/src/registry.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/mcp/src/registry.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/plugin/src/manager.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/plugin/src/manager.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/runtime/src/desktop/skill_loader.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/src/desktop/skill_loader.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; Referenced input fingerprint sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; Product pin eadd0f8641f14b9087b0f521a766d0dc97f01795
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; Referenced input fingerprint sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; Product pin 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

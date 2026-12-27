@@ -15,17 +15,24 @@ type Proposal = {
 };
 type PendingAccess = { dataset: string; title?: string; grant: string; mode: Access | 'revoke'; operation: string };
 type Listing = { grants: Grant[]; proposals: Proposal[]; pendingAccess?: PendingAccess[] };
-type Props = { api: TeamsApi; scope: VisualizationScope; locale: string; title: string };
+type Props = { api: TeamsApi; scope: VisualizationScope; locale: string; title: string; participantName?(uid: string): string };
 type Target = { messageId: string; alias: string };
 type Change = { action: 'access'; dataset: string; grant: string; mode: Access | 'revoke'; operation: string; renewal?: string }
   | { action: 'decide'; id: string; decision: 'approve' | 'deny'; mode?: Access };
 const reason = (error: unknown) => error instanceof Error ? error.message : 'DATA_UNAVAILABLE';
+
+// The in-chat prompt and the conversation dialog can be mounted together.
+const observers = new Set<(api: TeamsApi, key: string) => void>();
+function visibleProposals(list?: Listing) {
+  return list?.proposals.filter(item => item.canDecide === true && item.expiresAt > Date.now()) ?? [];
+}
 
 // Keep the operation and decision fixed when the response is lost. Never
 // assume a successful UI update grants access; re-read the service's list.
 function useConversationData({ api, scope }: Props, target?: Target, latest?: number) {
   const pendingOnly = latest !== undefined;
   const { teamId, conversationId, generation } = scope;
+  const scopeKey = JSON.stringify([teamId, generation, conversationId]);
   const [list, setList] = useState<Listing>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -55,6 +62,13 @@ function useConversationData({ api, scope }: Props, target?: Target, latest?: nu
   }, [request, target, pendingOnly]);
   useEffect(() => () => active.current?.abort(), [request]);
   useEffect(() => {
+    const invalidate = (source: TeamsApi, key: string) => {
+      if (source === api && key === scopeKey) void refresh();
+    };
+    observers.add(invalidate);
+    return () => { observers.delete(invalidate); };
+  }, [api, scopeKey, refresh]);
+  useEffect(() => {
     const check = () => { if (!document.hidden) void refresh(); };
     check();
     document.addEventListener('visibilitychange', check);
@@ -83,7 +97,8 @@ function useConversationData({ api, scope }: Props, target?: Target, latest?: nu
         command.decision === 'approve' ? 'approved' : 'denied')) throw new Error('DATA_UNAVAILABLE');
       if (command.action === 'access') invalidateVisualizationGrant(api, scope, command.grant);
       retry.current = undefined;
-      setChanged(true);
+      setChanged(command.action === 'access');
+      for (const invalidate of observers) invalidate(api, scopeKey);
       setList(undefined);
     } catch (failure) {
       setError(reason(failure));
@@ -100,6 +115,7 @@ function PermissionPanel({ onClose, target, ...props }: Props & { target?: Targe
   const { locale, title } = props;
   const t = useTeamsText(locale), d = dataText(locale);
   const { list, busy, error, changed, refresh, send, unresolved } = useConversationData(props, target);
+  const proposals = target ? [] : visibleProposals(list);
   const interrupted: PendingAccess[] = [...(list?.pendingAccess ?? [])];
   if (error && unresolved && !interrupted.some(item => item.operation === unresolved.operation)
     && !list?.grants.some(item => item.grant === unresolved.grant) && !['DATA_ACCESS_REQUIRED', 'INVALID_SESSION', 'STALE_MEMBERSHIP'].includes(error)) {
@@ -109,13 +125,18 @@ function PermissionPanel({ onClose, target, ...props }: Props & { target?: Targe
     <div className="tw-cloud-grants">
       {error && !interrupted.length ? <p className="tw-error" role="alert">{datasetErrorText(error, locale, d('check_result'))} <button type="button" className="tw-link" onClick={() => void refresh()}>{t('common_retry')}</button></p>
         : changed ? <p role="status">{d('grant_updated')}</p> : !list ? <p role="status">{t('teams_loading')}</p> : null}
+      {proposals.map(proposal => <DataProposal key={proposal.id} title={title} proposal={proposal} locale={locale}
+        requester={props.participantName?.(proposal.requester) || proposal.requester} busy={busy} send={send} />)}
       {interrupted.map(({ dataset, grant, title, mode, operation }) => <section className="tw-cloud-review" key={operation}>
         <strong><bdi>{title || dataset}</bdi> · {mode === 'revoke' ? d('share_stop') : mode === 'live' ? d('view_only') : t('teams_visualization_edit')}</strong>
         <p className="tw-hint">{d('grant_fmt', grant)} · {d('check_result')}</p>
         <div className="tw-dialog-actions"><button type="button" disabled={busy}
-          onClick={() => void send({ action: 'access', dataset, grant, mode, operation })}>{t('common_retry')}</button></div>
+          onClick={() => void send({ action: 'access', dataset, grant, mode, operation })}>{t('common_retry')}</button>
+          {mode !== 'revoke' && <button type="button" className="tw-btn tw-danger" disabled={busy}
+            onClick={() => void send({ action: 'access', dataset, grant, mode: 'revoke', operation: crypto.randomUUID() })}>{d('share_stop')}</button>}
+        </div>
       </section>)}
-      {list && !list.grants.length && !interrupted.length && <p className="tw-hint">{d('share_empty')}</p>}
+      {list && !proposals.length && !list.grants.length && !interrupted.length && <p className="tw-hint">{d('share_empty')}</p>}
       {list?.grants.filter(grant => !interrupted.some(item => item.grant === grant.grant)).map(grant =>
         <GrantRow key={grant.grant} grant={grant} locale={locale} busy={busy} send={send} />)}
     </div>
@@ -220,7 +241,7 @@ function DataProposal({ proposal, locale, title, requester, busy, send }: {
 
 export function DataProposals({ latest, participantName, ...props }: Props & { latest: number; participantName(uid: string): string }) {
   const { list, busy, error, send } = useConversationData(props, undefined, latest);
-  const proposals = list?.proposals.filter(item => item.canDecide === true && item.expiresAt > Date.now());
+  const proposals = visibleProposals(list);
   if (!proposals?.length) return null;
   return <div className="tw-cloud-proposals" aria-live="polite">
     {error && <p className="tw-error" role="alert">{datasetErrorText(error, props.locale, dataText(props.locale)('check_result'))}</p>}

@@ -16,6 +16,10 @@ Desktop、Web、iOS Store 与 Full、Android Play 与 Direct 都停用独立 Dat
 
 团队所有者必须能在目标频道内发布。成员离开后，其他仍获授权的成员可以使用原表。团队转交、成员新增或重新入群不会自动扩大原授权。权限面板只管理当前会话的有效绑定。Bot 只能使用明确绑定给该 Bot 的表。
 
+- `TeamDataset.list` 每页最多 20 张表。将返回的 `cursor` 作为下一次的 `after`，直到不再返回游标。使用 `describe` 获取单张表的字段。列举、描述和查询都要重新核对当前绑定。
+- Bot 回复后，指定审批人可以在会话内或会话详情的「数据权限」中处理待审批请求。卡片菜单仅显示本卡片的授权。
+- 内置表单只使用 `records` 和 `default` 分区。自定义卡片面对多个分区时必须让用户明确选择，向 `insert` 传入 `partition` 和 `changes`。
+
 ## 交付顺序
 
 1. 在 `lingxi-data` 发布支持卡片插入和一次性 Bot 读取票据的服务。同步 `contract/agent-tools.json`、App 的 `packages/teams/agent-tools.json`、Runtime 的 `crates/tools/data/vectors/agent-tools.json`。按既有流程发布 Firestore 规则和 TTL 配置。客户端不能直接读写票据、提案、权限变更日志和表绑定。
@@ -65,4 +69,4 @@ LINGXI_CARD_SCREENSHOTS="$PWD/apps/web/output/playwright" python3.13 apps/fireba
 
 - `LINGXI_CONVERSATION_DATA=0` 停止发放新会话工具并拒绝其调用和未完成的写入审批。已授权的卡片及权限管理仍遵循原有校验。个人 Web 聊天可通过 `LINGXI_DATASET_WEB_AGENT=0` 和构建设置 `VITE_LINGXI_DATASET_WEB_AGENT=0` 单独关闭。
 - 一次普通提案有效期为 24 小时。建表、首条记录和发卡分开记录进度。重试沿用原操作标识，禁止自动切换所有者。过期的未完成操作需核对已保存步骤。
-- 降级或撤销先收回原授权。重新发布失败时只允许继续已核对的操作，不能静默恢复编辑权。不删除数据表、消息或本地文件。
+- 降级或撤销先收回原授权。未确认撤销成功时，不能假定原权限已经失效。中断后按原操作重试，或明确停止共享。若成员范围、所属身份或所有者发生变化，旧审批失效。当前所有者需要重新核对接收人并明确选择权限。新卡片发布、绑定替换和变更完成在同一个事务中提交。不会静默恢复编辑权，也不会删除数据表、消息或本地文件。

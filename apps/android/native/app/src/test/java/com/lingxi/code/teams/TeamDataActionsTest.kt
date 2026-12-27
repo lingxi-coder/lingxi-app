@@ -191,6 +191,25 @@ class TeamDataActionsTest {
         assertFalse((read().also { it.remove("canInsert") }.visualizationPage() as JSONObject).getBoolean("canInsert"))
     }
 
+    @Test fun multiplePartitionsNeedExplicitSelectionEvenWithDefault() {
+        for (allowed in listOf(listOf("east", "west"), listOf("default", "west"))) {
+            val page = read().put("partitions", JSONArray(allowed))
+            assertThrows(TeamMessageFailure::class.java) { insert().prepare(page) }
+            assertEquals("west", insert(draft().put("partition", "west")).prepare(page).request().getString("partition"))
+        }
+    }
+
+    @Test fun pendingDecisionsAreVisibleOnlyInConversationPermissionsAndOnlyWhenCurrent() {
+        val proposal = objectOf("id" to "p", "action" to "create", "canDecide" to true,
+            "expiresAt" to 30L, "teamOwned" to true)
+        val response = objectOf("proposals" to JSONArray().put(proposal)
+            .put(JSONObject(proposal.toString()).put("canDecide", false))
+            .put(JSONObject(proposal.toString()).put("expiresAt", 5L)))
+        assertEquals(listOf(proposal), pendingDataProposals(response, null, 10))
+        assertTrue(pendingDataProposals(response, "card", 10).isEmpty())
+        assertTrue(pendingDataProposals(response, null, 30).isEmpty())
+    }
+
     @Test fun proposalDecisionIsBoundToImmutableIdAndExpires() {
         val proposal = objectOf("id" to "p", "action" to "create", "canDecide" to true,
             "teamOwned" to true, "expiresAt" to 110, "value" to draft())

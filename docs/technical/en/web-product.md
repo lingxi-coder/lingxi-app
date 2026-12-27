@@ -62,17 +62,17 @@ A future live console needs a separately specified account/session/credential ba
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app/tree/main/apps/web/src/app/App.tsx)
 
-- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/app/App.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/app/router.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/app/usePersistentState.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/pages/DocsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/pages/DocsPage.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/pages/LoginPage.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/pages/ConsolePages.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/data/mockData.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/src/utils/apiKeys.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/package.json) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/firebase.json) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
+- [lingxi-app/apps/web/src/app/App.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/app/App.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/app/router.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/app/router.ts) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/app/usePersistentState.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/app/usePersistentState.ts) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/pages/DocsPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/pages/DocsPage.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/pages/LoginPage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/pages/LoginPage.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/pages/ConsolePages.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/pages/ConsolePages.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/data/mockData.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/data/mockData.ts) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/src/utils/apiKeys.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/src/utils/apiKeys.ts) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/package.json](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/package.json) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/firebase.json](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/firebase.json) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; Referenced input fingerprint sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; Referenced input fingerprint sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

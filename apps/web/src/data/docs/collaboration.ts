@@ -169,6 +169,13 @@ export const collaborationPages: DocPage[] = [
       { repo: 'harness-runtime', path: 'crates/visualization/assets/skill/SKILL.md' },
     ],
     sections: [
+      { id: 'find-tables', title: t('Find existing cloud tables', '查找已有云端数据表'), paragraphs: [
+        t('Open the original conversation and look for its table cards. Data permissions in conversation details lists grants for this chat. A shared Bot can list only its authorized tables in this conversation. An empty result tells you nothing about other conversations.', '回到原会话查找已有数据表卡片，在会话详情的「数据权限」中查看本会话的授权。共享 Bot 只能列出本会话中授权给它的表。查询结果为空不代表其他会话也没有表。'),
+        t('Public builds have no account-wide Dataset browser. If you know the Bot or team, open that chat with the same account. Ask the current owner to review your access if a card is unavailable.', '正式版没有全账号数据集浏览入口。用原账号打开对应的 Bot 私聊或团队频道。若卡片已不可用，请当前所有者核对授权。'),
+      ], links: [{ label: t('Check table access', '检查表格权限'), href: '/docs/datasets#share-data' }] },
+      { id: 'default-tables', title: t('Does a new account have default tables?', '新账号有哪些默认数据集？'), paragraphs: [
+        t('A new personal account has no default cloud tables. Your team may already have shared tables. Check the original channel and your access before asking a Bot to create anything.', '新个人账号没有预设的云端数据表。团队里可能已有共享表。先到原频道检查已有卡片和你的权限，查表无需新建。'),
+      ], links: [{ label: t('Find existing tables', '查找已有表'), href: '/docs/datasets#find-tables' }] },
       { id: 'personal-data', title: t('Start a personal table in a Bot DM', '在 Bot 私聊里建个人表'), steps: [
         t('Open a private conversation with a shared Bot that has conversation data enabled. Try “Track lunch expenses here. Start with noodles, 32.”', '打开与共享 Bot 的私聊。会话支持数据工具时，可以说“在这里记午餐费，第一笔是面条 32 元”。'),
         t('Review the table name, fields and optional first row. Approve only if they match your request. The table belongs to you, even when someone else runs the Bot.', '核对表名、字段和可选的首条记录，确认无误再批准。即使 Bot 由他人运行，这张表也归你个人所有。'),
@@ -186,7 +193,8 @@ export const collaborationPages: DocPage[] = [
         t('On the card, choose Edit record for coffee, change 18 to 20 and save. Reopen the card. The two records now total 55.', '在卡片中修改咖啡这条记录，把 18 元改为 20 元并保存。重新打开卡片，两条记录合计 55 元。'),
       ], note: t('If a save is unconfirmed, retry that submission. If someone changed the row, compare the latest value with your draft before saving again. Do not ask the Bot to create a duplicate row.', '保存结果未确认时，重试原提交。若其他人已修改该行，先对比最新值与草稿，再决定如何保存。不要让 Bot 重复新增一行。') },
       { id: 'share-data', title: t('Review or stop sharing a table', '查看数据权限或停止共享'), bullets: [
-        t('Open Data permissions in conversation details to see requests and active grants for this chat. The card menu opens permissions for that binding.', '从会话详情打开「数据权限」，查看本会话的请求和有效授权。卡片菜单里的「数据权限」直接定位到该卡片绑定的表。'),
+        t('After the Bot replies, the designated reviewer can approve or decline in the conversation. Open Data permissions in conversation details for pending requests and active grants. The card menu shows only that binding.', '等 Bot 回复后，指定审批人可直接在会话中批准或拒绝。也可从会话详情打开「数据权限」查看待审批请求和有效授权。卡片菜单只显示当前卡片对应的授权。'),
+        t('If a permission change is interrupted, retry that change or stop sharing. If the audience or owner has changed, the current owner must confirm access for the current participants again or stop sharing. A failed change alone does not confirm revocation.', '权限变更中断后，可重试原操作或停止共享。若成员或所有者已变动，由当前所有者重新核对成员并明确授权，或停止共享。操作失败时不能假定原授权已撤销。'),
         t('The owner can change this table’s access or choose Stop sharing. The affected card loses access. Records and independent grants are retained. Use the newly authorized card after a change.', '所有者可以更改本表的权限或选择「停止共享」。受影响的卡片将无法继续访问，原始记录和独立授权会保留。变更后请使用新授权的卡片。'),
         t('Leaving removes access for that person. Other authorized members keep the team table. New and returning members do not automatically gain access. After a membership change or ownership transfer, the current owner checks the audience before reauthorizing current channel participants.', '成员离开后失去访问权，其他获授权成员仍可使用团队表。新成员和重新加入的成员不会自动获得访问权。成员变动或团队转交后，由当前所有者核对范围，再为当前频道成员重新授权。'),
       ] },

@@ -92,13 +92,14 @@ scenario('conversation details retry only the selected grant and do not mutate o
 
 scenario('card menu manages the current binding for its own alias', async context => {
   withDom(context);
-  const { api, calls } = service(body => body.action === 'list' ? { grants: [grant], proposals: [] } : { status: 'revoked' });
+  const { api, calls } = service(body => body.action === 'list' ? { grants: [grant], proposals: [proposal] } : { status: 'revoked' });
   const visualization: TeamVisualization = { reference: { kind: 'pageVersion', page: 'viz_1', version: 'a'.repeat(64) },
     title: 'Lunch', bindings: [{ alias: 'costs', reference: { kind: 'dataset', dataset: 'expenses' }, mode: 'edit', grant: 'grant1' }] };
   const page = await mount(still, () => createElement(CardDataPermissions, { ...target, api, visualization }));
   await page.click(page.oneByLabel('More'));
   await page.click(page.button('Data permissions'));
   assert.deepEqual(calls[0], { action: 'list', messageId: 'viz_1', alias: 'costs' });
+  assert.equal(page.has('Approve'), false);
   await page.click(page.button('Stop sharing'));
   assert.equal(calls[1].mode, 'revoke');
   assert.deepEqual(calls[2], calls[0]);
@@ -109,11 +110,11 @@ scenario('unfinished permissions and approvals can resume after reopen without c
   withDom(context);
   const interrupted = { ...grant, mode: 'live', operation: 'same-op' };
   const { api, calls } = service(body => body.action === 'list'
-    ? { grants: [], proposals: [{ ...proposal, saving: true, savingMode: 'edit' }], pendingAccess: [interrupted] }
+    ? { grants: [], proposals: body.pendingOnly ? [{ ...proposal, saving: true, savingMode: 'edit' }] : [], pendingAccess: body.pendingOnly ? [] : [interrupted] }
     : { status: body.action === 'decide' ? 'approved' : 'updated' });
   const details = await mount(still, () => createElement(DataPermissions, { ...target, api }));
   await details.click(details.button('Data permissions'));
-  assert.equal(details.has('Stop sharing'), false);
+  assert.equal(details.has('Stop sharing'), true);
   await details.click(details.button('Retry'));
   assert.deepEqual(calls[1], { action: 'access', mode: 'live', operation: 'same-op', dataset: 'expenses', grant: 'grant1' });
   await details.unmount();
@@ -163,4 +164,41 @@ scenario('a renewal value alone never confers grant management or mode changes',
     assert.deepEqual(calls, [{ action: 'list' }]);
     await page.unmount();
   }
+});
+
+scenario('conversation permissions can decide a pending creation before any grant exists', async context => {
+  withDom(context);
+  for (const decision of ['approve', 'deny']) {
+    let decided = false;
+    const { api, calls } = service(body => {
+      if (body.action === 'list') return { grants: [], proposals: decided ? [] : [
+        proposal, { ...proposal, title: 'Denied', canDecide: false }, { ...proposal, title: 'Expired', expiresAt: 1 },
+      ] };
+      decided = true;
+      return { status: decision === 'approve' ? 'approved' : 'denied' };
+    });
+    const page = await mount(still, () => createElement(DataPermissions, { ...target, api, participantName: () => 'Alice' }));
+    await page.click(page.button('Data permissions'));
+    assert.match(page.text(), /Lunch.*Alice.*Ledger/u);
+    assert.doesNotMatch(page.text(), /No active data permissions|Denied|Expired/u);
+    if (decision === 'approve') await page.type(page.oneByLabel('Data permissions'), 'edit');
+    await page.click(page.button(decision === 'approve' ? 'Approve' : 'Decline'));
+    assert.deepEqual(calls[1], { action: 'decide', id: 'req', decision, ...(decision === 'approve' ? { mode: 'edit' } : {}) });
+    assert.equal(page.has('Approve'), false);
+    await page.unmount();
+  }
+});
+
+scenario('an interrupted edit can be stopped explicitly under a fresh operation', async context => {
+  withDom(context);
+  const { api, calls } = service(body => body.action === 'list'
+    ? { grants: [], proposals: [], pendingAccess: [{ ...grant, operation: 'interrupted' }] }
+    : { status: 'revoked' });
+  const page = await mount(still, () => createElement(DataPermissions, { ...target, api }));
+  await page.click(page.button('Data permissions'));
+  await page.click(page.button('Stop sharing'));
+  assert.equal(calls[1].mode, 'revoke');
+  assert.equal(calls[1].grant, grant.grant);
+  assert.ok(calls[1].operation && calls[1].operation !== 'interrupted');
+  await page.unmount();
 });

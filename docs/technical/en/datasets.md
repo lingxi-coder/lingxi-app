@@ -2,6 +2,24 @@
 
 Keep a record with a shared Bot, approve a table in a team channel and edit a Visualize card. Access follows the conversation and the table.
 
+<a id="find-tables"></a>
+
+## Find existing cloud tables
+
+Open the original conversation and look for its table cards. Data permissions in conversation details lists grants for this chat. A shared Bot can list only its authorized tables in this conversation. An empty result tells you nothing about other conversations.
+
+Public builds have no account-wide Dataset browser. If you know the Bot or team, open that chat with the same account. Ask the current owner to review your access if a card is unavailable.
+
+- [Check table access](datasets.md#share-data)
+
+<a id="default-tables"></a>
+
+## Does a new account have default tables?
+
+A new personal account has no default cloud tables. Your team may already have shared tables. Check the original channel and your access before asking a Bot to create anything.
+
+- [Find existing tables](datasets.md#find-tables)
+
 <a id="personal-data"></a>
 
 ## Start a personal table in a Bot DM
@@ -38,7 +56,8 @@ If a save is unconfirmed, retry that submission. If someone changed the row, com
 
 ## Review or stop sharing a table
 
-- Open Data permissions in conversation details to see requests and active grants for this chat. The card menu opens permissions for that binding.
+- After the Bot replies, the designated reviewer can approve or decline in the conversation. Open Data permissions in conversation details for pending requests and active grants. The card menu shows only that binding.
+- If a permission change is interrupted, retry that change or stop sharing. If the audience or owner has changed, the current owner must confirm access for the current participants again or stop sharing. A failed change alone does not confirm revocation.
 - The owner can change this table’s access or choose Stop sharing. The affected card loses access. Records and independent grants are retained. Use the newly authorized card after a change.
 - Leaving removes access for that person. Other authorized members keep the team table. New and returning members do not automatically gain access. After a membership change or ownership transfer, the current owner checks the audience before reauthorizing current channel participants.
 
@@ -78,18 +97,18 @@ Public builds disable local connections and keep their configuration and data. A
 
 [Source repository](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/ConversationData.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/VisualizationMessage.tsx) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/packages/teams/releaseFeatures.ts) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/conversation-data.mjs) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/firebase/src/shared-bots.mjs) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/resources/team-visualization/guest.js) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — Committed source (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/tools/data/src/team_dataset.rs) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
-- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/visualization/assets/skill/SKILL.md) — Committed source (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [lingxi-app/packages/teams/ConversationData.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/ConversationData.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/packages/teams/VisualizationMessage.tsx](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/VisualizationMessage.tsx) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/packages/teams/releaseFeatures.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/packages/teams/releaseFeatures.ts) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/firebase/src/conversation-data.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/firebase/src/conversation-data.mjs) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/firebase/src/shared-bots.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/firebase/src/shared-bots.mjs) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/resources/team-visualization/guest.js](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/resources/team-visualization/guest.js) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/ios/native/Sources/Teams/TeamDataPermissions.swift](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/ios/native/Sources/Teams/TeamDataPermissions.swift) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/android/native/app/src/main/java/com/lingxi/code/teams/TeamDataPermissions.kt) — Committed source (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [harness-runtime/crates/tools/data/src/team_dataset.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/tools/data/src/team_dataset.rs) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
+- [harness-runtime/crates/visualization/assets/skill/SKILL.md](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/visualization/assets/skill/SKILL.md) — Committed source (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; Referenced input fingerprint sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; Referenced input fingerprint sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; Product pin eadd0f8641f14b9087b0f521a766d0dc97f01795
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; Referenced input fingerprint sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; Referenced input fingerprint sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; Product pin 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 
 <!-- Generated from apps/web/src/data/docs. Do not edit this file directly. -->

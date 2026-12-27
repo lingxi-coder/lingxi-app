@@ -180,6 +180,22 @@ test('product questions open the right section in both languages', () => {
   }
 });
 
+test('table lookup answers the question without suggesting creation', () => {
+  for (const [locale, query, anchor, answer] of [
+    ['zh', '新账号有哪些默认数据集？', 'default-tables', /没有预设/],
+    ['en', 'What is the default remote dataset?', 'default-tables', /no default cloud tables/i],
+    ['zh', '默认用户有哪些 remote dataset？', 'default-tables', /没有预设/],
+    ['zh', '如何使用云端数据表？', 'find-tables', /回到原会话/],
+    ['en', 'How can I list my remote datasets?', 'find-tables', /original conversation/],
+  ] as const) {
+    const result = searchDocs(query, locale)[0]!;
+    assert.equal(result.page.id, 'datasets');
+    assert.equal(result.sectionId, anchor);
+    assert.match(result.excerpt, answer);
+    assert.doesNotMatch(result.excerpt, /noodles|午餐/i);
+  }
+});
+
 test('public guidance leads to the conversation and preserves the authorization boundary in both languages', () => {
   for (const locale of ['en', 'zh'] as const) {
     const page = (id: string) => docPages.find(item => item.id === id)!;
@@ -200,7 +216,8 @@ test('public guidance leads to the conversation and preserves the authorization 
     assert.match(section('local-apps', 'publish-local'), en ? /do not offer/ : /停用/u);
     assert.match(section('remote-control', 'remote-data'), en ? /disable remote/ : /停用/u);
     const card = section('runtime-visualization', 'conversation-cards');
-    for (const key of ['TeamDataset', 'lingxi.data.form', 'canInsert', 'expectedRevision']) assert.ok(card.includes(key), key);
+    for (const key of ['TeamDataset', 'describe', 'cursor', 'after', 'lingxi.data.form("records", { partition: "default" })',
+      'lingxi.data.insert(alias, { changes, partition })', 'canInsert', 'expectedRevision']) assert.ok(card.includes(key), key);
     const start = page('overview').sections.find(s => s.id === 'start-here')!;
     assert.ok(start.links?.some(link => link.href === '/docs/datasets'));
   }

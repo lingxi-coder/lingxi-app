@@ -46,9 +46,10 @@ internal fun DataChanges(values: JSONObject, previous: JSONObject?) {
 @Composable
 internal fun DataPermissionsSheet(
     model: TeamMessagingModel, conversation: String, title: String, messageId: String? = null,
-    online: Boolean, close: () -> Unit,
+    online: Boolean, team: String = "", person: (String) -> String = { it }, close: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
+    var proposals by remember { mutableStateOf(emptyList<JSONObject>()) }
     var grants by remember { mutableStateOf<List<JSONObject>?>(null) }
     var refresh by remember { mutableIntStateOf(0) }
     var failed by remember { mutableStateOf(false) }
@@ -59,12 +60,14 @@ internal fun DataPermissionsSheet(
     var revoke by remember { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(model, conversation, messageId, online, refresh) {
         grants = null
+        proposals = emptyList()
         revoke = null
         if (!online) return@LaunchedEffect
         failed = false
         try {
             val result = model.conversationData(conversation, dataPermissionQuery(messageId))
             grants = result.getJSONArray("grants").objects()
+            proposals = pendingDataProposals(result, messageId, System.currentTimeMillis())
             interrupted = result.optJSONArray("pendingAccess")?.objects().orEmpty().filter { retryDataAccess(it) != null }
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { failed = true }
@@ -82,6 +85,7 @@ internal fun DataPermissionsSheet(
             catch (error: Exception) {
                 failed = true
                 grants = null
+                if (request.optString("action") == "decide") return@launch
                 interrupted = if (retryDirectoryReads(error)) (interrupted + request).distinctBy { it.optString("operation") }
                     else interrupted.filterNot { it.optString("operation") == request.optString("operation") }
             }
@@ -89,12 +93,22 @@ internal fun DataPermissionsSheet(
         }
     }
     fun change(grant: JSONObject, mode: String) {
+        if (mode == "revoke" && interrupted.any { it === grant }) {
+            val request = retryDataAccess(grant) ?: return
+            submit(request.put("mode", "revoke").put("operation", UUID.randomUUID().toString()))
+            return
+        }
         if (grants?.none { it === grant } != false) return
         submit(dataAccessChange(grant, mode, UUID.randomUUID().toString()))
     }
     TeamsSheet(stringResource(R.string.teams_data_permissions), close) {
         Text(title, style = MaterialTheme.typography.titleMedium)
         if (!online || failed) Text(stringResource(R.string.teams_data_unavailable))
+        proposals.forEach { proposal ->
+            DataProposalReview(proposal, title, team, online, person, busy, failed, { refresh++ }) { request ->
+                if (proposals.any { it === proposal }) submit(request)
+            }
+        }
         interrupted.forEach { request ->
             val action = when (request.optString("mode")) {
                 "revoke" -> R.string.teams_data_stop
@@ -104,8 +118,11 @@ internal fun DataPermissionsSheet(
             Text(listOfNotNull(request.stringOrNull("title"), request.getString("dataset"), request.optString("grant"),
                 stringResource(action)).distinct().joinToString(" · "))
             TextButton(enabled = online && !busy, onClick = { retryDataAccess(request)?.let(::submit) }) { Text(stringResource(R.string.common_retry)) }
+            if (request.optString("mode") != "revoke") {
+                TextButton(enabled = online && !busy, onClick = { revoke = request }) { Text(stringResource(R.string.teams_data_stop)) }
+            }
         }
-        if (interrupted.isEmpty() && grants?.isEmpty() == true) Text(stringResource(R.string.teams_dataset_no_rows))
+        if (interrupted.isEmpty() && proposals.isEmpty() && grants?.isEmpty() == true) Text(stringResource(R.string.teams_dataset_no_rows))
         grants.orEmpty().forEach { grant ->
             val canManage = grant.opt("canManage") == true &&
                 interrupted.none { it.optString("grant") == grant.optString("grant") }
@@ -167,12 +184,32 @@ internal fun ConversationDataApproval(
         if (!online) return@LaunchedEffect
         try {
             val list = model.conversationData(conversation.id, dataPermissionQuery().put("pendingOnly", true))
-            pending = list.optJSONArray("proposals")?.objects()?.firstOrNull { it.canDecideData(System.currentTimeMillis()) }
+            pending = pendingDataProposals(list, null, System.currentTimeMillis()).firstOrNull()
             failed = false
         } catch (cancel: CancellationException) { throw cancel }
         catch (_: Exception) { /* An unavailable proposal service must not interrupt unrelated chats. */ }
     }
     val proposal = pending ?: return
+    DataProposalReview(proposal, label, team, online, person, busy, failed, { refresh++ }) { request ->
+        if (pending !== proposal || busy || !online) return@DataProposalReview
+        busy = true
+        scope.launch {
+            try {
+                model.conversationData(conversation.id, request)
+                pending = null
+                refresh++
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { failed = true }
+            finally { busy = false }
+        }
+    }
+}
+
+@Composable
+private fun DataProposalReview(
+    proposal: JSONObject, label: String, team: String, online: Boolean, person: (String) -> String,
+    busy: Boolean, failed: Boolean, refresh: () -> Unit, submit: (JSONObject) -> Unit,
+) {
     key(proposal) {
         val retry = proposal.optBoolean("saving")
         var edit by remember { mutableStateOf(retry && proposal.optString("savingMode") == "edit") }
@@ -180,23 +217,13 @@ internal fun ConversationDataApproval(
         val shared = proposal.optBoolean("teamOwned")
         LaunchedEffect(proposal) {
             delay((proposal.getLong("expiresAt") - System.currentTimeMillis()).coerceAtLeast(0))
-            if (pending === proposal) refresh++
+            refresh()
         }
         fun decide(approve: Boolean) {
-            if (busy || !online || pending !== proposal || (retry && !approve)) return
+            if (busy || !online || (retry && !approve)) return
             val now = System.currentTimeMillis()
-            if (!proposal.canDecideData(now)) { refresh++; return }
-            busy = true
-            val request = dataDecision(proposal, approve, edit, now)
-            scope.launch {
-                try {
-                    model.conversationData(conversation.id, request)
-                    pending = null
-                    refresh++
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { failed = true }
-                finally { busy = false }
-            }
+            if (!proposal.canDecideData(now)) { refresh(); return }
+            submit(dataDecision(proposal, approve, edit, now))
         }
         Column(Modifier.fillMaxWidth().heightIn(max = 236.dp).verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp).testTag("teams.data.proposal"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -232,7 +259,7 @@ internal fun ConversationDataApproval(
                     Text(stringResource(if (retry) R.string.common_retry else if (create) R.string.teams_approval_approve else R.string.common_save))
                 }
                 if (!retry) TextButton(onClick = { decide(false) }, enabled = online && !busy) { Text(stringResource(R.string.teams_approval_decline)) }
-                if (failed) TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.teams_list_refresh)) }
+                if (failed) TextButton(onClick = refresh) { Text(stringResource(R.string.teams_list_refresh)) }
             }
         }
     }

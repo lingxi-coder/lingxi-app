@@ -58,20 +58,20 @@ compile 与 mock 标签描述验证方法，不表示所有环境都已通过。
 
 [源码仓库](https://github.com/lingxi-coder/lingxi-app)
 
-- [lingxi-app/.github/workflows/ci.yml](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/.github/workflows/ci.yml) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/scripts/check-all.sh](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/scripts/check-all.sh) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/.github/workflows/documentation.yml](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/.github/workflows/documentation.yml) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/scripts/sync-docs.mjs](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/scripts/sync-docs.mjs) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/scripts/generate-handbook.ts](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/scripts/generate-handbook.ts) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/scripts/generate-doc-baseline.py](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/scripts/generate-doc-baseline.py) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/scripts/check-doc-examples.py](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/scripts/check-doc-examples.py) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [lingxi-app/apps/web/examples/sdk_tools.py](https://github.com/lingxi-coder/lingxi-app/blob/0b0a42797dca6f4669b8fc0568575be158e1cd29/apps/web/examples/sdk_tools.py) — 已提交源码 (0b0a42797dca6f4669b8fc0568575be158e1cd29)
-- [harness-runtime/crates/runtime/tests/sdk_surface.rs](https://github.com/lingxi-coder/harness-runtime/blob/eadd0f8641f14b9087b0f521a766d0dc97f01795/crates/runtime/tests/sdk_surface.rs) — 已提交源码 (eadd0f8641f14b9087b0f521a766d0dc97f01795)
+- [lingxi-app/.github/workflows/ci.yml](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/.github/workflows/ci.yml) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/scripts/check-all.sh](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/scripts/check-all.sh) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/.github/workflows/documentation.yml](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/.github/workflows/documentation.yml) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/scripts/sync-docs.mjs](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/scripts/sync-docs.mjs) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/scripts/generate-handbook.ts](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/scripts/generate-handbook.ts) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/scripts/generate-doc-baseline.py](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/scripts/generate-doc-baseline.py) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/scripts/check-doc-examples.py](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/scripts/check-doc-examples.py) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [lingxi-app/apps/web/examples/sdk_tools.py](https://github.com/lingxi-coder/lingxi-app/blob/cbdc6314301a1bbfeb6a3198c8043b5849144216/apps/web/examples/sdk_tools.py) — 已提交源码 (cbdc6314301a1bbfeb6a3198c8043b5849144216)
+- [harness-runtime/crates/runtime/tests/sdk_surface.rs](https://github.com/lingxi-coder/harness-runtime/blob/9ca485d48fd28ce33f31a64bfe6ebf273e814b18/crates/runtime/tests/sdk_surface.rs) — 已提交源码 (9ca485d48fd28ce33f31a64bfe6ebf273e814b18)
 - [llm-client/tests/downstream-docs/src/lib.rs](https://github.com/lingxi-coder/llm-client/blob/1f61bec550ffaca5960c353bc29243384d1433f9/tests/downstream-docs/src/lib.rs) — 已提交源码 (1f61bec550ffaca5960c353bc29243384d1433f9)
 - [mobile-linux-runtime/scripts/check-all.sh](https://github.com/lingxi-coder/mobile-linux-runtime/blob/455b198a945b67bbfff0f9dbdceb1b629fdeb3e5/scripts/check-all.sh) — 已提交源码 (455b198a945b67bbfff0f9dbdceb1b629fdeb3e5)
 
-- lingxi-app: HEAD 0b0a42797dca6f4669b8fc0568575be158e1cd29; 所据文件指纹 sha256:9022dfa702e7e346387aab6c622f0480d7a81f88ba0cbe679c2a21a9bf40d5b1
-- harness-runtime: HEAD eadd0f8641f14b9087b0f521a766d0dc97f01795; 所据文件指纹 sha256:bfecfbb42d2d2d239e6534931af1a9e0079f14f682d98794f778f9ca7fe6c932; 产品固定版本 eadd0f8641f14b9087b0f521a766d0dc97f01795
+- lingxi-app: HEAD cbdc6314301a1bbfeb6a3198c8043b5849144216; 所据文件指纹 sha256:bd3c78f949462a5adbd025ee1dbd941db4f28bfee5404eedd925a6d53897a607
+- harness-runtime: HEAD 9ca485d48fd28ce33f31a64bfe6ebf273e814b18; 所据文件指纹 sha256:e58f0ab535d98df1c86012cc359341b241f0b86fdca92dbbb4e43a847f0de6be; 产品固定版本 9ca485d48fd28ce33f31a64bfe6ebf273e814b18
 - llm-client: HEAD 1f61bec550ffaca5960c353bc29243384d1433f9; 所据文件指纹 sha256:d793df6a7bfc09f0447d0d3dcb714428c2ae05bc593225a79bae76d8d259e98b; 产品固定版本 1f61bec550ffaca5960c353bc29243384d1433f9
 - mobile-linux-runtime: HEAD 455b198a945b67bbfff0f9dbdceb1b629fdeb3e5; 所据文件指纹 sha256:a61556f07637e5ac65fc8fcd57dd3bc8aa43a2e77bcc2ed169840baf75bf4a35; 产品固定版本 455b198a945b67bbfff0f9dbdceb1b629fdeb3e5
 

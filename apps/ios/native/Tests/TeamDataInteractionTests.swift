@@ -94,6 +94,22 @@ final class TeamDataInteractionTests: XCTestCase {
         XCTAssertThrowsError(try draft.prepare(snapshot))
     }
 
+    func testPartitionChoiceAndInterruptedStop() throws {
+        let draft = try VisualizationDraft(action: "insert", input: ["changes": ["price": 18]])
+        let chosen = try VisualizationDraft(action: "insert", input: ["changes": ["price": 18], "partition": "west"])
+        for allowed in [["east", "west"], ["default", "west"]] {
+            let page: [String: Any] = ["access": "edit", "schemaVersion": 1, "canInsert": true,
+                                        "partitions": allowed, "data": ["records": []]]
+            XCTAssertThrowsError(try draft.prepare(page))
+            XCTAssertEqual(try chosen.prepare(page).request(["price": 18])["partition"] as? String, "west")
+        }
+        let pending = ConversationData.PendingAccess(id: "old", dataset: "d", grant: "g", title: "Lunch", mode: "live")
+        let stop = try pending.stopGrant.request(mode: "revoke")
+        XCTAssertEqual(stop["grant"] as? String, "g")
+        XCTAssertNotEqual(stop["operation"] as? String, pending.id)
+        XCTAssertThrowsError(try pending.stopGrant.request(mode: "edit"))
+    }
+
     func testInsertUsesPreflightScopeAndNativeValues() throws {
         let input: [String: Any] = ["changes": ["price": 18], "schemaVersion": 90, "operation": "untrusted"]
         let draft = try VisualizationDraft(action: "insert", input: input)

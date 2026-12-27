@@ -4314,7 +4314,7 @@ mod tests {
     }
 
     #[test]
-    fn argument_hint_counts_shell_arguments_and_preserves_multiline_drafts() {
+    fn argument_hint_counts_slash_arguments_and_preserves_multiline_drafts() {
         let mut pane = pane();
         pane.set_registry_commands(vec![RegistrySlashRow {
             name: "/deploy".into(),
@@ -4331,8 +4331,11 @@ mod tests {
             ("/deploy  ", "[target] [message] [mode]"),
             ("/deploy \"two words\" ", "[message] [mode]"),
             ("/deploy *.ts ", "[message] [mode]"),
-            ("/deploy prod | ", "[message] [mode]"),
-            ("/deploy prod\nnext ", "[message] [mode]"),
+            // Slash arguments treat punctuation as data and unquoted LF as whitespace.
+            ("/deploy prod | ", "[mode]"),
+            ("/deploy prod\nnext ", "[mode]"),
+            ("/deploy prod \"|\" ", "[mode]"),
+            ("/deploy \"prod\nnext\" ", "[message] [mode]"),
         ] {
             pane.composer.replace_all(input);
             assert_eq!(

@@ -2,7 +2,9 @@
 //! Profiles and secrets arrive only from trusted native/main-process code.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use lingxi_core::host::provider_accounts::{AccountHealthStatus, AccountSnapshot, UNBOUND_ACCOUNT_SCOPE};
+use lingxi_core::host::provider_accounts::{
+    AccountHealthStatus, AccountSnapshot, UNBOUND_ACCOUNT_SCOPE,
+};
 use llm_runtime::accounts::AccountResourceScope;
 use llm_runtime::services::sdk::{self, audio};
 use serde::Deserialize;

@@ -393,7 +393,9 @@ fn is_plan_file(path: &str) -> bool {
 
 /// Count actual escaped JSON bytes, stopping at the budget without collecting a large buffer.
 fn json_size(value: &impl serde::Serialize, budget: usize) -> Option<usize> {
-    crate::boot::history_page::json_size(value, budget).ok().flatten()
+    crate::boot::history_page::json_size(value, budget)
+        .ok()
+        .flatten()
 }
 
 /// Keep a suffix of complete tool activities. If the newest activity cannot fit

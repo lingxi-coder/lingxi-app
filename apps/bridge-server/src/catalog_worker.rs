@@ -365,14 +365,17 @@ impl CatalogWorker {
             }
             return tokio::task::spawn_blocking(move || {
                 if let Some(cursor) = activity_preview {
-                    let messages = session::jsonl::activity::preview(&source, cursor).map_err(|e| e.to_string())?;
+                    let messages = session::jsonl::activity::preview(&source, cursor)
+                        .map_err(|e| e.to_string())?;
                     // Older v2 clients only accept arrays. Older workers reject
                     // unknown request fields, so opt in at process launch.
-                    let strings = std::env::var("LINGXI_CATALOG_STRING_PREVIEWS").as_deref() == Ok("1");
+                    let strings =
+                        std::env::var("LINGXI_CATALOG_STRING_PREVIEWS").as_deref() == Ok("1");
                     return encode_activity_preview(messages, strings);
                 }
-                let page = session::jsonl::activity::page(&source, activity_after.unwrap_or_default())
-                    .map_err(|e| e.to_string())?;
+                let page =
+                    session::jsonl::activity::page(&source, activity_after.unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
                 serde_json::to_string(&page).map_err(|e| e.to_string())
             })
             .await

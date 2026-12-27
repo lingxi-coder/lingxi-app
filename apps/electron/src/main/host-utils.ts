@@ -6,7 +6,7 @@ import type { RuntimeProviderAccountCredential } from './provider-accounts.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, normalize, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
@@ -907,7 +907,8 @@ function restoreDiagnostics(filePath: string): Promise<DiagnosticHistory> {
     const inSource = source.endsWith('.ts');
     const worker = new Worker(join(root, inSource ? 'diagnosticHistoryWorker.ts' : 'diagnosticHistoryWorker.js'), {
       workerData: { filePath },
-      execArgv: inSource ? ['--import', join(root, '../../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs')] : [],
+      // --import expects a module specifier. A Windows drive is otherwise parsed as a URL scheme.
+      execArgv: inSource ? ['--import', pathToFileURL(join(root, '../../../../packages/bridge-client/node_modules/tsx/dist/loader.mjs')).href] : [],
     });
     const timeout = setTimeout(() => { void worker.terminate(); resolveHistory(empty); }, 10_000);
     worker.once('message', (history: DiagnosticHistory) => { clearTimeout(timeout); resolveHistory(history); });

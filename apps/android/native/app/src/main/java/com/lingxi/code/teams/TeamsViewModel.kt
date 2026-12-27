@@ -45,7 +45,14 @@ data class TeamsState(val uid: String? = null, val teams: List<TeamSummary> = em
  * SDK listeners invalidate; only authenticated HTTP responses populate the UI. Owned by [TeamsWorkspace] for the life of the
  * process (it is stopped on sign-out, not when a page closes); [scope] runs on the main thread.
  */
-class TeamsViewModel internal constructor(private val scope: CoroutineScope, private val apiRoot: String = TEAMS_API_ROOT, private val auth: FirebaseAuth = FirebaseAuth.getInstance(), private val db: FirebaseFirestore = FirebaseFirestore.getInstance()) {
+class TeamsViewModel internal constructor(
+    private val scope: CoroutineScope,
+    private val apiRoot: String = TEAMS_API_ROOT,
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val db: FirebaseFirestore = FirebaseFirestore.getInstance(),
+    private val transport: suspend (String, String, JSONObject?) -> JSONObject =
+        { url, token, body -> TeamHttp.request(url, token, body) },
+) {
     private val mutableState = MutableStateFlow(TeamsState())
     val state = mutableState.asStateFlow()
     private class Watch { var registration: ListenerRegistration? = null }
@@ -405,7 +412,7 @@ class TeamsViewModel internal constructor(private val scope: CoroutineScope, pri
         check(user.uid == uid)
         val token = requireNotNull(user.getIdToken(false).await().token)
         check(auth.currentUser?.uid == uid)
-        val result = TeamHttp.request("$apiRoot/v1/teams$path", token, body)
+        val result = transport("$apiRoot/v1/teams$path", token, body)
         check(auth.currentUser?.uid == uid)
         return result
     }

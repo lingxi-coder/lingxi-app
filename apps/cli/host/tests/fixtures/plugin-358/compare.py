@@ -13,6 +13,9 @@ import os
 import sys
 
 HERE = Path(__file__).resolve().parents[3]
+PLUGIN_METADATA = ".claude-plugin"
+REFERENCE_SETTINGS = ".claude"
+PRODUCT_SETTINGS = ".lingxi"
 SCHEMA = {
     "endpoint": {"type": "string", "title": "Endpoint", "description": "Server", "required": True},
     "debug": {"type": "boolean", "title": "Debug", "description": "Debug mode", "default": True},
@@ -32,8 +35,8 @@ def compare(root, reference, candidate):
         env = {
             "HOME": str(home),
             "PATH": os.environ["PATH"],
-            "CLAUDE_CONFIG_DIR": str(home / ".claude"),
-            "LINGXI_CONFIG_DIR": str(home / ".lingxi"),
+            "CLAUDE_CONFIG_DIR": str(home / REFERENCE_SETTINGS),
+            "LINGXI_CONFIG_DIR": str(home / PRODUCT_SETTINGS),
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
             "NO_COLOR": "1",
         }
@@ -51,20 +54,20 @@ def compare(root, reference, candidate):
         "files": {"name": "demo", "mcpServers": "./servers.json"},
     }
     for folder, manifest in fixtures.items():
-        write(root / folder / ".claude-plugin/plugin.json", manifest)
+        write(root / folder / PLUGIN_METADATA / "plugin.json", manifest)
     write(root / "files/servers.json", {"mcpServers": {"beta": {"command": "test"}}})
     write(root / "files/.mcp.json", {"alpha": {"command": "echo"}})
-    write(root / "market/.claude-plugin/marketplace.json",
+    write(root / "market" / PLUGIN_METADATA / "marketplace.json",
           {"name": "sample", "owner": {"name": "Test"}, "plugins": [{"name": "demo", "source": "./plugins/demo"}]})
-    write(root / "market/plugins/demo/.claude-plugin/plugin.json",
+    write(root / "market/plugins/demo" / PLUGIN_METADATA / "plugin.json",
           {"name": "demo", "version": "1.0.0", "userConfig": SCHEMA})
 
     # Configure an already-installed plugin. Installing via the production
     # CLI on macOS separately requires LingXi's signed Credential Broker.
     timestamp = "2026-01-01T00:00:00.000Z"
-    for config in [root / "native/.claude", root / "candidate/.lingxi"]:
+    for config in [root / "native" / REFERENCE_SETTINGS, root / "candidate" / PRODUCT_SETTINGS]:
         cache = config / "plugins/cache/sample/demo/1.0.0"
-        write(cache / ".claude-plugin/plugin.json",
+        write(cache / PLUGIN_METADATA / "plugin.json",
               {"name": "demo", "version": "1.0.0", "userConfig": SCHEMA})
         write(config / "plugins/known_marketplaces.json", {"sample": {
             "source": {"source": "directory", "path": str(root / "market")},

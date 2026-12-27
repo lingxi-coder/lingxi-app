@@ -845,6 +845,24 @@ pub(crate) fn resolve_resumed_desktop_config_at(
     cfg
 }
 
+/// Resolve the same safe-mode and bare flags for engine startup and MCP inspection.
+pub(crate) fn customization_gates(argv: &Argv) -> harness_runtime::desktop::CustomizationGates {
+    // (M3 cc2.1.198) `--safe-mode` / `--bare` customization gates. Mirrors the
+    // binary's `Ql()`/`xd()` predicates: flag OR truthy env (`run_cli` exports
+    // the env for children; a pre-set env also activates the mode, e.g. a
+    // subagent inheriting `CLAUDE_CODE_SAFE_MODE`).
+    harness_runtime::desktop::CustomizationGates {
+        safe_mode: argv.safe_mode
+            || lingxi_core::host::env::is_env_truthy(
+                std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
+            ),
+        bare: argv.bare
+            || lingxi_core::host::env::is_env_truthy(
+                std::env::var("LINGXI_SIMPLE").ok().as_deref(),
+            ),
+    }
+}
+
 /// Resolve project-scoped configuration against an explicit session directory.
 /// Pane children use their authenticated launch cwd without mutating process cwd.
 pub(crate) fn resolve_desktop_config_at(
@@ -865,20 +883,7 @@ pub(crate) fn resolve_desktop_config_at(
     let mut global_mcp_path = migrations::global_config::global_config_path()
         .unwrap_or_else(|| std::path::PathBuf::from("/dev/null"));
 
-    // (M3 cc2.1.198) `--safe-mode` / `--bare` customization gates. Mirrors the
-    // binary's `Ql()`/`xd()` predicates: flag OR truthy env (`run_cli` exports
-    // the env for children; a pre-set env also activates the mode, e.g. a
-    // subagent inheriting `CLAUDE_CODE_SAFE_MODE`).
-    let gates = harness_runtime::desktop::CustomizationGates {
-        safe_mode: argv.safe_mode
-            || lingxi_core::host::env::is_env_truthy(
-                std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
-            ),
-        bare: argv.bare
-            || lingxi_core::host::env::is_env_truthy(
-                std::env::var("LINGXI_SIMPLE").ok().as_deref(),
-            ),
-    };
+    let gates = customization_gates(argv);
 
     // `--strict-mcp-config` (claude-code main.tsx:1586): "Only use MCP servers
     // from --mcp-config, ignoring all other MCP configurations." Null the

@@ -16,16 +16,12 @@ import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.QuerySnapshot
 import com.google.firebase.firestore.SnapshotMetadata
-import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.SocketException
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.concurrent.thread
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.mockito.Mockito.any
@@ -163,8 +159,8 @@ class TeamsIndexRetryTest {
     @Test fun selectedRosterRecoversButDropsRetriesFromAnOldGenerationOrDeselection() = runTest {
         val teamId = "team_roster"
         val uid = "member"
-        val generation = AtomicLong(1)
-        val listed = AtomicBoolean(true)
+        var generation = 1L
+        var listed = true
         val auth = mock(FirebaseAuth::class.java)
         val user = mock(FirebaseUser::class.java)
         val token = mock(GetTokenResult::class.java)
@@ -185,68 +181,50 @@ class TeamsIndexRetryTest {
         `when`(confirmed.metadata).thenReturn(metadata)
         val unavailable = failure(Code.DEADLINE_EXCEEDED)
         val denied = failure(Code.PERMISSION_DENIED)
-        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-        val serving = thread(isDaemon = true, name = "teams-roster-fixture") {
-            try {
-                while (!server.isClosed) server.accept().use { request ->
-                    val lines = request.getInputStream().bufferedReader(Charsets.US_ASCII)
-                    val path = lines.readLine()?.split(' ')?.getOrNull(1).orEmpty()
-                    while (!lines.readLine().isNullOrEmpty()) { /* Finish reading the request headers. */ }
-                    val team = """{"id":"$teamId","name":"Roster","memberCount":1,"role":"member","generation":${generation.get()}}"""
-                    val json = if (path.endsWith("/$teamId"))
-                        """{"team":$team,"members":[],"invites":[],"rosterRevision":""}"""
-                    else if (listed.get()) """{"teams":[$team]}""" else """{"teams":[]}"""
-                    val bytes = json.toByteArray()
-                    request.getOutputStream().apply {
-                        write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                        write(bytes)
-                        flush()
-                    }
-                }
-            } catch (error: SocketException) {
-                if (!server.isClosed) throw error
+        // Keep request completion and retries on the same test scheduler.
+        // Yield so the index and the selected detail can still overlap.
+        val model = TeamsViewModel(this, apiRoot = "https://fixture.invalid", auth = auth, db = db) { url, bearer, body ->
+            assertEquals("testing", bearer)
+            assertEquals(null, body)
+            yield()
+            val team = """{"id":"$teamId","name":"Roster","memberCount":1,"role":"member","generation":$generation}"""
+            when (url) {
+                "https://fixture.invalid/v1/teams/$teamId" ->
+                    JSONObject("""{"team":$team,"members":[],"invites":[],"rosterRevision":""}""")
+                "https://fixture.invalid/v1/teams" ->
+                    JSONObject(if (listed) """{"teams":[$team]}""" else """{"teams":[]}""")
+                else -> throw AssertionError("Unexpected roster request: $url")
             }
         }
-        val model = TeamsViewModel(this, apiRoot = "http://127.0.0.1:${server.localPort}", auth = auth, db = db)
 
         fun waitFor(milliseconds: Long) {
             advanceTimeBy(milliseconds)
             runCurrent()
         }
-        fun loaded(condition: () -> Boolean) {
-            repeat(2000) {
-                if (condition()) return
-                // Keep virtual retry time frozen while the loopback HTTP transport finishes.
-                Thread.sleep(5)
-                runCurrent()
-            }
-            check(condition()) { model.state.value.toString() }
-        }
-
         try {
             model.start()
             waitFor(80)
-            loaded { model.state.value.teams.singleOrNull()?.generation == 1L }
+            assertEquals(1L, model.state.value.teams.single().generation)
             model.select(teamId)
             assertEquals(1, watches.size)
             waitFor(80)
-            loaded { model.state.value.detail?.team?.generation == 1L }
+            assertEquals(1L, model.state.value.detail?.team?.generation)
 
             val first = watches.single()
             first.events.onEvent(null, unavailable)
             verify(first.registration).remove()
             waitFor(999)
-            loaded { !model.state.value.loading }
+            assertEquals(false, model.state.value.loading)
             assertEquals(1, watches.size)
             waitFor(1)
             assertEquals(2, watches.size)
 
             val second = watches[1]
             second.events.onEvent(confirmed, null)
-            generation.set(2)
+            generation = 2L
             second.events.onEvent(null, unavailable)
             waitFor(80)
-            loaded { model.state.value.detail?.team?.generation == 2L }
+            assertEquals(2L, model.state.value.detail?.team?.generation)
             assertEquals(3, watches.size)
             second.events.onEvent(null, unavailable)
             waitFor(30_000)
@@ -254,7 +232,7 @@ class TeamsIndexRetryTest {
 
             watches.last().events.onEvent(null, denied)
             waitFor(80)
-            loaded { !model.state.value.loading }
+            assertEquals(false, model.state.value.loading)
             waitFor(30_000)
             assertEquals(3, watches.size)
 
@@ -267,18 +245,16 @@ class TeamsIndexRetryTest {
             assertEquals(4, watches.size)
 
             model.select(teamId)
-            listed.set(false)
+            listed = false
             model.refresh()
             waitFor(80)
-            loaded { !model.state.value.loading }
+            assertEquals(false, model.state.value.loading)
             // Even a successful detail response cannot restore a team removed from the index.
             assertEquals("", model.state.value.selectedId)
             assertEquals(null, model.state.value.detail)
             assertEquals(emptyList<TeamSummary>(), model.state.value.teams)
         } finally {
             model.stop()
-            server.close()
-            serving.join(1000)
         }
     }
 }

@@ -1601,7 +1601,7 @@ mod tests {
 
     #[tokio::test]
     async fn plan_tool_result_reports_only_the_workflow_state_to_the_composer() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = turn_channel();
         let bridge = BridgeOutputStream::new(tx);
         let session = Arc::new(tokio::sync::Mutex::new(lingxi_core::SessionState::empty(
             lingxi_core::types::SessionId::new(),

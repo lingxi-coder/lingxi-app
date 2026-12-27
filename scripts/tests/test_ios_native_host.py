@@ -13,6 +13,7 @@ class NativeHostTests(unittest.TestCase):
         seen = []
         self.builds = []
         resolutions = []
+        unit_target = ci.IOS_GOAL_TEST.split("/")[0]
 
         def xcode(command, **kwargs):
             if "-resolvePackageDependencies" in command:
@@ -28,14 +29,14 @@ class NativeHostTests(unittest.TestCase):
                 root = Path(command[command.index("-derivedDataPath") + 1]) / "Build/Products"
                 root.mkdir(parents=True)
                 targets = [{"BlueprintName": name, "EnvironmentVariables": {"KEEP": "1"}}
-                           for name in (ci.IOS_GOAL_TEST.split("/")[0], "AppUITests")]
+                           for name in (unit_target, "AppUITests")]
                 run_file = ({target["BlueprintName"]: target for target in targets} if flat else
                             {"TestConfigurations": [{"TestTargets": targets}]})
                 (root / "App.xctestrun").write_bytes(plistlib.dumps(run_file))
                 return
             path = Path(command[command.index("-xctestrun") + 1])
             spec = plistlib.loads(path.read_bytes())
-            targets = ([spec["LingxiCodeTests"], spec["AppUITests"]] if flat else
+            targets = ([spec[unit_target], spec["AppUITests"]] if flat else
                        spec["TestConfigurations"][0]["TestTargets"])
             unit, ui = (target["EnvironmentVariables"] for target in targets)
             self.assertEqual(ui, {"KEEP": "1"})

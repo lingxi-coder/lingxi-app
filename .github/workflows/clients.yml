@@ -614,8 +614,10 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Test iOS CI cleanup guard
-        run: python3 scripts/tests/test_ios_ci_cleanup.py
+      - name: Test iOS build cleanup and test host isolation
+        run: |
+          python3 scripts/tests/test_ios_ci_cleanup.py
+          python3 -m unittest discover -s scripts/tests -p test_ios_native_host.py
 
       # The three iOS rust targets the XCFramework is assembled from: device,
       # Apple-silicon simulator, and Intel simulator.

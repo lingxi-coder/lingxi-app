@@ -697,12 +697,8 @@ jobs:
         run: |
           sdk="$(xcrun --sdk iphonesimulator --show-sdk-version)"
           model=com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro
-          runtime="$(xcrun simctl list runtimes --json | jq -er --arg sdk "$sdk" --arg model "$model" '
-            [.runtimes[]
-              | select(.isAvailable and (.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-")))
-              | select(any(.supportedDeviceTypes[]; .identifier == $model))]
-            | sort_by(.version == $sdk, (.version | split(".") | map(tonumber)))
-            | last.identifier // empty')"
+          runtime="$(xcrun simctl list runtimes --json | jq -er --arg sdk "$sdk" --arg model "$model" -f scripts/ci/ios_simulator_runtime.jq)"
+          echo "Using $model on $runtime with iOS Simulator SDK $sdk"
           for suite in goal regressions; do
             id="$(xcrun simctl create "LingXi-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$suite" "$model" "$runtime")"
             echo "$suite=$id" >> "$GITHUB_OUTPUT"

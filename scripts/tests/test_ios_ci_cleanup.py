@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -263,6 +264,27 @@ class CleanupTests(unittest.TestCase):
         (self.native / device.parent / "link").symlink_to(self.evidence)
         with self.assertRaisesRegex(ValueError, "unexpected native runtime artifact"):
             linux.publish(self.native, self.runner_temp / "linked.tar")
+
+    def test_portrait_simulator_does_not_run_a_newer_os_than_xctest(self):
+        phone = "com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro"
+        prefix = "com.apple.CoreSimulator.SimRuntime.iOS-"
+
+        def runtime(version, model=phone, available=True):
+            return {"identifier": prefix + version.replace(".", "-"), "isAvailable": available,
+                    "version": version, "supportedDeviceTypes": [{"identifier": model}]}
+
+        def choose(sdk, *runtimes):
+            return subprocess.run(
+                ["jq", "-er", "--arg", "sdk", sdk, "--arg", "model", phone,
+                 "-f", str(ROOT / "scripts/ci/ios_simulator_runtime.jq")],
+                input=json.dumps({"runtimes": runtimes}), text=True, capture_output=True,
+            )
+
+        devices = [runtime("27.2"), runtime("27.1", "iPhone-Duo"), runtime("27.0")]
+        self.assertEqual(choose("27.1", *devices).stdout.strip(), prefix + "27-0")
+        self.assertEqual(choose("27.2", *devices).stdout.strip(), prefix + "27-2")
+        self.assertEqual(choose("27.10", runtime("27.9"), runtime("27.10.1")).stdout.strip(), prefix + "27-10-1")
+        self.assertNotEqual(choose("27.1", runtime("27.0", available=False), runtime("27.2")).returncode, 0)
 
     def test_workflow_keeps_full_build_then_cleans_before_xcode_test(self):
         workflow = (ROOT / ".github/workflows/clients.yml").read_text()

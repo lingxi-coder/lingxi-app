@@ -20,7 +20,7 @@ async function main() {
     assert.ok(list.teams.some((team: { id: string }) => team.id === teamId));
     const detail = await call('detail', input.uid, teamId);
     assert.equal(detail.members[0].uid, input.uid);
-    const invite = await call('execute', input.uid, { action: 'invite', teamId, requestId: 'ipc-invite01', role: 'member', maxUses: 1, ttlSeconds: 3600 });
+    const invite = await call('execute', input.uid, { action: 'invite', teamId, requestId: 'ipc-invite01', name: 'Desktop invitation', role: 'member', maxUses: 1, ttlSeconds: 3600 });
     assert.match(invite.code, /^[A-Za-z0-9_-]{32}$/u);
     await assert.rejects(call('execute', 'wrong-account', { action: 'join', code: invite.code, requestId: 'ipc-join01' }));
     await call('execute', input.uid, { action: 'delete', teamId });

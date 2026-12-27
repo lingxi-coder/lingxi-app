@@ -1,6 +1,7 @@
 import type { TerminalEvent, TerminalTab } from '../shared/terminal.js';
 
 interface Pending {
+  streamOutput: boolean;
   sequence: number;
   chunks: { data: string; sequence: number }[];
   size: number;
@@ -16,10 +17,12 @@ export class TerminalDelivery {
     private readonly setPaused: (paused: boolean) => void = () => {},
   ) {}
 
-  watch(snapshot: TerminalTab): void {
-    // Listing another tab must not discard this tab's undelivered data.
-    if (this.terminals.has(snapshot.id)) return;
-    this.terminals.set(snapshot.id, { sequence: snapshot.sequence, chunks: [], size: 0 });
+  watch(tab: TerminalTab, mode: 'metadata' | 'output' = 'output'): void {
+    const current = this.terminals.get(tab.id);
+    // A late list can be discarded by the renderer. Only a surface that has
+    // requested output can acknowledge frames. Never demote an active stream.
+    if (current && (current.streamOutput || mode === 'metadata')) return;
+    this.terminals.set(tab.id, { streamOutput: mode === 'output', sequence: tab.sequence, chunks: [], size: 0 });
   }
 
   restore(snapshot: TerminalTab): void {
@@ -43,7 +46,7 @@ export class TerminalDelivery {
       }
       return;
     }
-    if (event.sequence <= pending.sequence) return;
+    if (!pending.streamOutput || event.sequence <= pending.sequence) return;
     pending.sequence = event.sequence;
     // A `reset` clears the emulator's screen, so it must not be coalesced into
     // the `output` frame the scheduler emits — the buffered chunk carries only

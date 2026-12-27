@@ -1,4 +1,5 @@
 import { extensionCatalogs } from '../scripts/generate-extension-locales';
+import { audioAccountMessages } from '../src/shared/audioAccountIssue';
 import { setLanguagePreference } from '../src/renderer/i18n/useI18n';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -26,6 +27,16 @@ test('shared catalog formatting supports position reorder, unsigned numbers, lit
   assert.equal(translate('chat_compaction %u %u %llu', 'en', 100, 50, 1024), 'Context compacted: 100 → 50, freed 1024 B');
   assert.equal(translate('chat_asked_questions %lld', 'en', 1), 'Asked 1 question');
   assert.equal(translate('chat_asked_questions %lld', 'en', 2), 'Asked 2 questions');
+});
+
+test('every cloud audio issue has a translated label in each desktop catalog', () => {
+  // The static lookup check cannot enumerate interpolated account error codes.
+  for (const code of Object.keys(audioAccountMessages)) {
+    const key = `desktop_flow_cloud_${code}`;
+    for (const locale of DESKTOP_LOCALES) {
+      assert.ok(extensionCatalogs[key]?.[locale]?.trim(), `${key}: ${locale}`);
+    }
+  }
 });
 
 test('every static desktop translation lookup resolves in every supported language', () => {

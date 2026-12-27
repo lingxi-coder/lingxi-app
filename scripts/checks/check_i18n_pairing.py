@@ -392,6 +392,7 @@ ANDROID_RES_ROOT = "apps/android/native/app/src/main/res"
 ANDROID_COMPANION_STRINGS_BASENAMES = (
     "files.xml",
     "local_apps_v2.xml",
+    "project_sync.xml",
     "strings_conversation_extra.xml",
     "workspace_browser.xml",
 )

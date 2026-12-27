@@ -282,7 +282,12 @@ final class DesktopSettingsRepository {
             skillCatalog = SkillAdminCatalog.parse(json)
         case let .pluginCatalog(json):
             readRequests.remove("plugin")
-            pluginCatalog = PluginCatalog.parse(json)
+            var catalog = PluginCatalog.parse(json)
+            if !DistributionFeatures.localApps {
+                catalog.available.removeAll { $0.name == "local-app-builder" }
+                catalog.installed.removeAll { $0.name == "local-app-builder" }
+            }
+            pluginCatalog = catalog
             catalogs["plugin"] = json
             catalogArrivals["plugin", default: 0] += 1
         case let .mcpConfigurationSnapshot(json): readRequests.remove("mcp"); catalogs["mcp"] = json

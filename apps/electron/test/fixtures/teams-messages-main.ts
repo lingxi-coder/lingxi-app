@@ -8,6 +8,7 @@ import { FriendsService } from '../../src/main/teams/friends';
 import { installFriendsIpc } from '../../src/main/teams/friendsIpc';
 import { TeamsService } from '../../src/main/teams/service';
 import { installTeamsIpc } from '../../src/main/teams/ipc';
+import { electronTestSwitches } from './electron-test-environment.mjs';
 
 const teamId = 'electron-messages', peerUid = 'teams-member', room = 'electron-channel';
 type Method = 'list' | 'detail' | 'execute' | 'messages' | 'historyPage' | 'exchange' | 'friendProfile' | 'friendAction';
@@ -16,7 +17,7 @@ const replyPrefix = 'DESKTOP_PEER_REPLY ';
 
 // Both accounts have independent Electron main processes, Firestore sessions and renderer storage.
 function openPeer(input: Record<string, unknown>) {
-  const child = spawn(process.execPath, [__filename], { stdio: ['pipe', 'pipe', 'inherit'], env: {
+  const child = spawn(process.execPath, [...electronTestSwitches, __filename], { stdio: ['pipe', 'pipe', 'inherit'], env: {
     ...process.env, TEAMS_MEMBERS_FIXTURE: JSON.stringify({ ...input, peer: true, uid: peerUid,
       idToken: input.memberIdToken, memberIdToken: undefined, userData: String(input.userData) + '-peer' }),
   } });

@@ -62,15 +62,12 @@ final class ImagePreviewUITests: XCTestCase {
         let save = app.buttons["DOCPicker.actionButton"]
         XCTAssertTrue(save.waitForExistence(timeout: 25), app.debugDescription)
         XCTAssertEqual(save.label, "Save")
-        let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-        XCTAssertTrue(picker.waitForExistence(timeout: 10), app.debugDescription)
-        let cancel = picker.buttons["Cancel"]
-        XCTAssertTrue(cancel.waitForExistence(timeout: 10), app.debugDescription)
-        capture("image-preview-ios-exporter")
-        cancel.tap()
+        let close = app.buttons["image-preview.close"]
+        app.dismissDocumentPicker(returningTo: close) {
+            capture("image-preview-ios-exporter")
+        }
         XCTAssertTrue(save.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["image-preview.close"].waitForExistence(timeout: 5))
-        app.buttons["image-preview.close"].tap()
+        close.tap()
         XCTAssertTrue(app.buttons["image-preview.open"].firstMatch.waitForExistence(timeout: 5))
     }
 }

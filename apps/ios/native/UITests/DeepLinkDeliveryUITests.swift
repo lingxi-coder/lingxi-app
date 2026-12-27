@@ -23,9 +23,15 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         dismissSystemOpenConfirmation()
         let composer = app.textViews["composer.input"]
         XCTAssertTrue(composer.wait(for: \.isHittable, toEqual: true, timeout: 15), app.debugDescription)
-        composer.tap()
-        if let value = composer.value as? String, !value.isEmpty {
-            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: value.count))
+        if let draft = composer.value as? String, !draft.isEmpty {
+            // A centre tap can leave the insertion point inside a restored draft.
+            // Start at the trailing end of the last line before deleting it.
+            composer.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.9)).tap()
+            composer.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: draft.utf16.count))
+            XCTAssertTrue(app.buttons["composer.send"].waitForNonExistence(timeout: 5),
+                          "The previous fixture's draft was not cleared")
+        } else {
+            composer.tap()
         }
     }
 
@@ -62,11 +68,11 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         // Trigger XCTest's system interruption monitor after the OS has received
         // the link; a springboard-only alert lookup misses this system prompt.
         app.tap()
-        let approval = app.alerts["Open linked destination?"]
+        let approval = app.alerts["打开链接目标？"]
         XCTAssertTrue(approval.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertEqual(processIdentifier(), originalProcess, "OS warm delivery must retain the process and its draft")
         record("External-link-draft-approval")
-        approval.buttons["Keep editing"].tap()
+        approval.buttons["继续编辑"].tap()
         XCTAssertEqual(composer.value as? String, "Keep this external-link draft")
         XCTAssertFalse(app.navigationBars["通用"].exists)
     }

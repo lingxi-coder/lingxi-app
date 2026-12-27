@@ -90,26 +90,12 @@ final class WorkspaceFilesUITests: XCTestCase {
         }
         app.buttons["workspace.folder.note2.txt"].press(forDuration: 1)
         app.buttons["Export"].tap()
-        func dismissPicker(returningTo control: XCUIElement) {
-            let picker = app.navigationBars["FullDocumentManagerViewControllerNavigationBar"]
-            XCTAssertTrue(picker.waitForExistence(timeout: 20), app.debugDescription)
-            let cancel = picker.buttons["Cancel"].firstMatch
-            if cancel.waitForExistence(timeout: 5) && cancel.isHittable {
-                cancel.tap()
-            } else {
-                // Recents can present as a sheet with no Cancel button.
-                let start = picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
-                start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
-            }
-            XCTAssertTrue(picker.waitForNonExistence(timeout: 10), app.debugDescription)
-            XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
-        }
         let actions = app.buttons["workspace.browser.actions"]
-        dismissPicker(returningTo: actions)
+        app.dismissDocumentPicker(returningTo: actions)
         actions.tap()
         app.buttons["Import files"].tap()
         let note = app.buttons["workspace.folder.note2.txt"]
-        dismissPicker(returningTo: note)
+        app.dismissDocumentPicker(returningTo: note)
         note.press(forDuration: 1)
         app.buttons["Share"].tap()
         XCTAssertTrue(app.navigationBars["UIActivityContentView"].waitForExistence(timeout: 8), app.debugDescription)
@@ -118,5 +104,23 @@ final class WorkspaceFilesUITests: XCTestCase {
     }
     private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = name; attachment.lifetime = .keepAlways; add(attachment)
+    }
+}
+
+extension XCUIApplication {
+    func dismissDocumentPicker(returningTo control: XCUIElement, onPresented: () -> Void = {}) {
+        let picker = navigationBars["FullDocumentManagerViewControllerNavigationBar"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 20), debugDescription)
+        onPresented()
+        let cancel = picker.buttons["Cancel"].firstMatch
+        if cancel.waitForExistence(timeout: 5) && cancel.isHittable {
+            cancel.tap()
+        } else {
+            // Compact toolbars can move Cancel into More. Dismiss the sheet from its grabber.
+            let start = picker.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+            start.press(forDuration: 0.1, thenDragTo: coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)))
+        }
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), debugDescription)
+        XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 8), debugDescription)
     }
 }

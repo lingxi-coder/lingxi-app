@@ -4,6 +4,13 @@ import { diagnosticEvent } from './host-utils.js';
 
 export const SESSION_RUNTIME_DISPOSED_REASON = 'session runtime disposed';
 
+// Depending on the bridge version a terminal failure can be signalled at
+// the API, message or turn boundary while the outcome remains end_turn.
+export function isTerminalModelError(event: ClientEvent): boolean {
+  return event.type === 'terminal_api_error'
+    || ((event.type === 'message_complete' || event.type === 'turn_ended') && event.stop_reason === 'model_error');
+}
+
 export function audioIdentityKey(identity: AudioOperationIdDto): string {
   return `${identity.service_epoch}:${identity.generation}:${identity.id}`;
 }

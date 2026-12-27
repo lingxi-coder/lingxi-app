@@ -98,6 +98,7 @@ import {
   audioOwnerKey,
   bridgeVersionDiagnostic,
   childExitDiagnostic,
+  isTerminalModelError,
   isTurnOwnedEvent,
   slashRequestEchoes,
   urlOrigin,
@@ -1452,8 +1453,10 @@ export class SessionRuntime {
       let streaming = '';
       let finished = '';
       let failure: string | undefined;
+      let modelFailed = false;
       let graceTimer: ReturnType<typeof setTimeout> | undefined;
-      const said = (): string => (streaming.trim() !== '' ? streaming : finished);
+      // A terminal API diagnostic can arrive as ordinary assistant text.
+      const said = (): string => modelFailed ? '' : (streaming.trim() !== '' ? streaming : finished);
       const settle = (outcome: HostTurnResult | Error): void => {
         if (done) return;
         done = true;
@@ -1483,6 +1486,7 @@ export class SessionRuntime {
           return;
         }
         if (!started) return;
+        if (isTerminalModelError(event)) modelFailed = true;
         if (event.type === 'text_delta') streaming += event.text;
         else if (event.type === 'message_complete') {
           const complete = event.message === undefined
@@ -1496,6 +1500,7 @@ export class SessionRuntime {
           const costUsd = typeof total === 'number' && Number.isFinite(total) ? Math.max(0, total - costBefore) : undefined;
           const result = { text: said(), ...(costUsd !== undefined ? { costUsd } : {}) };
           if (event.outcome.type === 'cancelled') settle({ status: 'cancelled', ...result });
+          else if (modelFailed) settle({ status: 'failed', error: 'The model could not complete the turn.', ...result });
           else if (failure !== undefined) settle({ status: 'failed', error: failure, ...result });
           else if (event.stop_reason === 'error') settle({ status: 'failed', error: 'The turn ended with an error.', ...result });
           else if (event.outcome.type === 'max_turns') settle({ status: 'failed', error: 'The reply reached its length limit and was cut short.', ...result });

@@ -122,17 +122,19 @@ test('cold archive preflight retains the exact source and uses its project sched
   writeFileSync(path, content);
   const row = { uuid: sessionId, path, mode: 'code', title: 'Saved', message_count: 1, modified_rfc3339: '', empty_session: false };
   const calls: string[] = [];
-  let identity: ReturnType<typeof lstatSync> | undefined;
+  // Windows file IDs can differ only below a JS number's precision.
+  const sourceIdentity = () => lstatSync(path, { bigint: true });
+  let identity: ReturnType<typeof sourceIdentity> | undefined;
   let activeRuntime: object | undefined;
   let blockVerify: (() => Promise<void>) | undefined;
   const catalog = {
     select: async (_project: string, _id: string, selection: { transcriptPath: string }) => selection.transcriptPath === path ? row : undefined,
     captureMetadataSource: async (_project: string, _id: string, selected: string) => {
-      assert.equal(selected, path); identity = lstatSync(path); return 'opaque-receipt';
+      assert.equal(selected, path); identity = sourceIdentity(); return 'opaque-receipt';
     },
     mutateMetadataSource: async (_project: string, receipt: string, action: string) => {
       assert.equal(receipt, 'opaque-receipt'); assert.equal(action, 'verify');
-      const current = lstatSync(path);
+      const current = sourceIdentity();
       if (current.dev !== identity?.dev || current.ino !== identity?.ino) throw new Error('captured source changed');
       await blockVerify?.();
     },

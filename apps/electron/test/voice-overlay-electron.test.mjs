@@ -36,7 +36,7 @@ test('real Electron voice overlay: top of the screen, above every app, and the c
     delete env.ELECTRON_RUN_AS_NODE;
     // Keep the renderer scheduled to deliver visibility IPC after owner.hide().
     // The overlay still controls backgroundThrottling and actual visibility.
-    const result = await runFixture(electron, ['--disable-renderer-backgrounding', join(temp, 'main.cjs')], {
+    const result = await runFixture(electron, ['--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', join(temp, 'main.cjs')], {
       cwd: root, env, scenario: 'voice-overlay', timeoutMs: 50_000,
     });
     assert.equal(result.passed, true, result.error);

@@ -5,6 +5,9 @@ import { BOT_REPLY_THRESHOLDS_DEFAULT, type BotUi } from '../../src/shared/bots'
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
+// Load the real lazy chunk before the restore fixture starts navigating.
+// The signed-out screen can otherwise be replaced during its module fetch.
+import '../../src/renderer/components/TeamsMain';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';

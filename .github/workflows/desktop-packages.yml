@@ -79,9 +79,9 @@ jobs:
             platform: linux
             arch: x64
     runs-on: ${{ matrix.runner }}
-    # Cold native builds and the full Electron suite share this job.
-    # The Intel runner can spend over 150 minutes in the cold Rust build alone.
-    timeout-minutes: ${{ (matrix.runner == 'macos-15-intel' || matrix.platform == 'win32') && 300 || 150 }}
+    # Both macOS runners can exceed 150 minutes with cold builds of the test
+    # and public editions, the full Electron suite and the package smokes.
+    timeout-minutes: ${{ matrix.platform == 'linux' && 150 || 300 }}
     env:
       # Use the runner's Git TLS implementation for locked Git dependencies.
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -307,11 +307,8 @@ jobs:
             npm test
           fi
 
-      # Keep the internal feature and the macOS test binary override out of
-      # package assembly. The packager checks the staged binary's edition.
-      - name: Build public Desktop bridge
-        run: cargo build --locked --release -p bridge-server --bin bridge-server
-
+      # Packaging builds the public bridge and CLI together. The macOS test
+      # binary override above is local to its step.
       - name: Build and package native Desktop target
         shell: bash
         working-directory: apps/electron

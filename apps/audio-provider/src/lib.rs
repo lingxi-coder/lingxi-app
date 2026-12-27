@@ -1353,7 +1353,12 @@ mod tests {
             output,
             json!({
                 "selectedAccountId":"00000000-0000-4000-8000-000000000001",
-                "error":{"kind":"provider_error","message":"audio provider returned HTTP 429","dispatch":"rejected"}
+                "error":{
+                    "kind":"provider_error",
+                    "message":"audio provider returned HTTP 429",
+                    "dispatch":"rejected",
+                    "reasonCode":"quota_exhausted"
+                }
             })
         );
     }

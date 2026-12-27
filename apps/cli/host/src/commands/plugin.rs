@@ -4450,16 +4450,18 @@ mod list_tests {
             }),
         );
 
-        let (rows, _) = super::current_thread_runtime()
-            .block_on(installed_json_items(&plugins_dir, &plugins_dir, &plugins_dir, None));
+        let (rows, _) = super::current_thread_runtime().block_on(installed_json_items(
+            &plugins_dir,
+            &plugins_dir,
+            &plugins_dir,
+            None,
+        ));
         let installed = rows.expect("valid install database");
         // Changes after the list snapshot cannot produce contradictory availability.
         fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
             installed_plugin_ids(&installed),
-            ["current@example", "legacy@example"]
-                .into_iter()
-                .collect()
+            ["current@example", "legacy@example"].into_iter().collect()
         );
         let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -4511,19 +4513,20 @@ mod list_tests {
             }),
         );
 
-        let (rows, _) = super::current_thread_runtime()
-            .block_on(installed_json_items(&plugins_dir, &plugins_dir, &plugins_dir, None));
+        let (rows, _) = super::current_thread_runtime().block_on(installed_json_items(
+            &plugins_dir,
+            &plugins_dir,
+            &plugins_dir,
+            None,
+        ));
         let installed = rows.expect("valid install database");
         // Changes after the list snapshot cannot produce contradictory availability.
         fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
             installed_plugin_ids(&installed),
-            [
-                "legacy-valid@example",
-                "valid@example"
-            ]
-            .into_iter()
-            .collect()
+            ["legacy-valid@example", "valid@example"]
+                .into_iter()
+                .collect()
         );
         let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");

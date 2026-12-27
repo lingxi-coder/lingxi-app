@@ -15,7 +15,7 @@ pub(crate) fn lower(
     history: &[ConversationMessage],
     results: &HashMap<String, Utf16JsonProjection>,
 ) -> Vec<(MessageId, MessageDto)> {
-    if std::env::var("LINGXI_DESKTOP_LAZY_DIFFS").as_deref() != Ok("1") {
+    if std::env::var(format!("{}DESKTOP_LAZY_DIFFS", branding::ENV_PREFIX)).as_deref() != Ok("1") {
         return lower_transcript_with_identities(history, results);
     }
     lower_plain(history, results)

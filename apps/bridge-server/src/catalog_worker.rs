@@ -370,7 +370,9 @@ impl CatalogWorker {
                     // Older v2 clients only accept arrays. Older workers reject
                     // unknown request fields, so opt in at process launch.
                     let strings =
-                        std::env::var("LINGXI_CATALOG_STRING_PREVIEWS").as_deref() == Ok("1");
+                        std::env::var(format!("{}CATALOG_STRING_PREVIEWS", branding::ENV_PREFIX))
+                            .as_deref()
+                            == Ok("1");
                     return encode_activity_preview(messages, strings);
                 }
                 let page =

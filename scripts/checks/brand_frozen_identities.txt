@@ -165,7 +165,7 @@ apps/electron/test/session-workspace-runtime.test.ts:@line:'/project': { environ
 apps/electron/test/session-workspace-runtime.test.ts:@line:assert.deepEqual(after.settingsEnvironment, { RETAINED: 'first-only', OVERRIDDEN: 'new', ADDED: 'next-only', HOME: '/home-B', LINGXI_CONFIG_DIR: '/config-B' });  # Workspace remount fixture verifies actual CONFIG_DIR_ENV ownership and overlay.
 apps/ios/native/Sources/App/ProjectScopedPreferences.swift:@line:if environment["LINGXI_UI_TESTING"] == "1" {  # UI isolation environment is supplied by native UITests.
 apps/ios/native/Sources/Projects/ProjectStore.swift:@line:if environment["LINGXI_UI_TESTING"] == "1" {  # UI isolation environment is supplied by native UITests.
-apps/ios/native/Sources/Projects/WorkspaceDirectoryRepository.swift:@line:let staging = target.deletingLastPathComponent().appendingPathComponent(".lingxi-copy-" + UUID().uuidString)  # Copy staging identity verified by WorkspaceFilesTests.swift.
+apps/ios/native/Sources/Projects/WorkspaceDirectoryRepository.swift:@line{.lingxi-copy-}:let staging = ".lingxi-copy-" + UUID().uuidString  # Copy staging filename verified by WorkspaceFilesTests.swift.
 apps/ios/native/Tests/ProjectScopedPreferencesTests.swift:@line[2]:environment: ["LINGXI_UI_TESTING": "1"], appDefaults: appDefaults, uiTestSuiteName: testSuite  # Fixture supplies UI isolation input consumed by ProjectScopedPreferences.swift.
 apps/ios/native/Tests/ProjectStoreTests.swift:@line[2]:managedRoot: managedRoot.path, environment: ["LINGXI_UI_TESTING": "1"]  # Fixture supplies UI isolation input consumed by ProjectStore.swift.
 apps/ios/native/Tests/WorkspaceFilesTests.swift:@line:XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: external.path).contains { $0.hasPrefix(".lingxi-copy-") })  # Regression verifies staging cleanup prefix used by WorkspaceDirectoryRepository.swift.
@@ -376,3 +376,16 @@ apps/electron/test/bot-skills.integration.ts:${LINGXI_PLUGIN_DATA}  # Tests reso
 apps/electron/test/bot-skills.integration.ts:${LINGXI_PLUGIN_ROOT}  # Tests resource substitution and rejection of plugin data dependencies.
 apps/electron/test/fixtures/side-restart-probe.ts:LINGXI_CONFIG_DIR  # Restart probe pins the real config namespace to its isolated temporary home.
 apps/electron/test/fixtures/side-restart-probe.ts:'.lingxi'  # Restart probe pins the real config namespace to its isolated temporary home.
+
+apps/ios/native/Tests/WorkspaceFilesTests.swift:@line{.lingxi-copy-}:if let staging = entries.first(where: { $0.lastPathComponent.hasPrefix(".lingxi-copy-") }) {  # The collision test must locate the actual staging file created by WorkspaceDirectoryRepository.
+scripts/ci/shared_ios_ffi.py:@line{LINGXI_FFI_PROFILE}:"profile": os.environ.get("LINGXI_FFI_PROFILE", "release"),  # The shared framework input identity must use the profile read by build-xcframework.sh.
+scripts/ci/shared_ios_ffi.py:@line{LingxiCodeFFI.xcframework}:framework = root / "Frameworks/LingxiCodeFFI.xcframework"  # The consumer validates the exact framework installed by build-xcframework.sh and linked by Xcode.
+scripts/tests/test_client_build_inputs.py:@line{LINGXI_SIM_ARM64_ONLY}:for key, valid in [("LINGXI_SIM_ARM64_ONLY", True), ("LINGXI_DEVICE_ONLY", False)]:  # Exercise the simulator-only switch read by build-xcframework.sh.
+scripts/tests/test_client_build_inputs.py:@line{LINGXI_DEVICE_ONLY}:for key, valid in [("LINGXI_SIM_ARM64_ONLY", True), ("LINGXI_DEVICE_ONLY", False)]:  # Reject device-only builds with the actual build-xcframework.sh switch.
+scripts/tests/test_client_build_inputs.py:@line{LINGXI_FFI_REUSE_NATIVE_SUPPORT_ONLY}:env={**self.env, key: "1", "LINGXI_FFI_REUSE_NATIVE_SUPPORT_ONLY": "1"})  # Exercise the native-support reuse mode read by build-xcframework.sh.
+scripts/tests/test_gstreamer_sdk.py:@line{.lingxi-gstreamer-linux-source-sdk}:marker = output / ".lingxi-gstreamer-linux-source-sdk"  # Check the on-disk source SDK marker written by build_gstreamer_linux.py.
+scripts/tests/test_ios_ci_cleanup.py:@line{LingxiCodeFFI.xcframework}:self.framework = self.framework.rename(self.frameworks / "LingxiCodeFFI.xcframework")  # Fixture validates the actual Xcode framework bundle read by shared_ios_ffi.py.
+scripts/tests/test_ios_ci_cleanup.py:@line{LINGXI_SIM_ARM64_ONLY}:self.assertIn('LINGXI_SIM_ARM64_ONLY: "1"', producer)  # Verify the producer supplies the simulator-only flag to build-xcframework.sh.
+scripts/tests/test_ios_ci_cleanup.py:@line{LINGXI_SIM_ARM64_ONLY}:self.assertIn('LINGXI_SIM_ARM64_ONLY: "0"', ios)  # Verify the device build clears the simulator-only flag for build-xcframework.sh.
+scripts/tests/test_ios_native_host.py:@line{LINGXI_SWIFTPM_CACHE}:with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": "/tmp/fixture SwiftPM"}):  # Test the SwiftPM cache directory passed by clients.yml to run_goal_mobile_ci.py.
+scripts/tests/test_ios_native_host.py:@line{LINGXI_SWIFTPM_CACHE}:with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": ""}):  # Test empty-cache fallback for the same run_goal_mobile_ci.py environment key.

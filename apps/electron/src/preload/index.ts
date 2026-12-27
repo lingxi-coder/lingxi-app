@@ -589,7 +589,6 @@ const api: LingxiApi = {
     onChanged: (callback) => subscribe(CH_GIT_EVENT, callback),
   },
   terminal: {
-    list: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'list', scope }),
     listTabs: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'listTabs', scope }),
     snapshot: (scope, terminalId) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'snapshot', scope, terminalId }),
     create: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'create', scope }),

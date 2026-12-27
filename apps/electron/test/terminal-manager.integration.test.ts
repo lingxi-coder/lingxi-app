@@ -48,11 +48,11 @@ test('real Rust broker: cwd, UTF-8, control, resize, isolation, migration and cl
     assert.ok(output(a.id).length <= 1024 * 1024);
     const persisted = { ...scope, sessionId: 'persisted-session' };
     manager.migrateScope(scope, persisted);
-    assert.equal(manager.list(scope).length, 0); assert.equal(manager.get(a.id)?.scope.sessionId, 'persisted-session');
+    assert.equal(manager.listTabs(scope).length, 0); assert.equal(manager.get(a.id)?.scope.sessionId, 'persisted-session');
     const destination = join(directory, 'moved workspace'); mkdirSync(destination);
     const moved = { ...persisted, projectPath: destination };
     manager.migrateScope(persisted, moved);
-    assert.equal(manager.list(persisted).length, 0); assert.equal(manager.list(moved)[0]?.id, a.id);
+    assert.equal(manager.listTabs(persisted).length, 0); assert.equal(manager.listTabs(moved)[0]?.id, a.id);
     assert.deepEqual(manager.get(b.id)?.scope, { ...scope, sessionId: 'other-session' });
     const fresh = await manager.create(moved);
     await manager.input(a.id, "printf '__LX_PRESERVED_CWD__%s\\n' \"$PWD\"\n");

@@ -32,7 +32,7 @@ test('scope isolation, migration and close preserve other sessions', async () =>
   const f = fixture(); const events: any[] = []; f.manager.onEvent(event => events.push(event));
   const a = await f.manager.create(scope); const b = await f.manager.create({ ...scope, sessionId: 'other' });
   const actual = { ...scope, sessionId: 'actual' }; f.manager.migrateScope(scope, actual);
-  assert.equal(f.manager.list(scope).length, 0); assert.equal(f.manager.list(actual)[0].id, a.id);
+  assert.equal(f.manager.listTabs(scope).length, 0); assert.equal(f.manager.listTabs(actual)[0].id, a.id);
   const snapshot = f.manager.get(a.id)!; snapshot.scope.sessionId = 'mutated'; assert.equal(f.manager.get(a.id)!.scope.sessionId, 'actual');
   await f.manager.closeScope(actual); assert.equal(f.manager.get(a.id), undefined); assert.ok(f.manager.get(b.id));
   assert.ok(events.some(e => e.kind === 'scope')); assert.ok(events.some(e => e.kind === 'closed')); await f.manager.dispose();
@@ -53,8 +53,8 @@ test('directory relocation and aliased draft adoption preserve terminals and oth
       const commandsBefore = f.commands.length;
       const events: any[] = []; f.manager.onEvent(event => events.push(event));
       f.manager.migrateScope(from, to);
-      assert.deepEqual(f.manager.list(from), []);
-      assert.equal(f.manager.list(to)[0]?.id, owned.id);
+      assert.deepEqual(f.manager.listTabs(from), []);
+      assert.equal(f.manager.listTabs(to)[0]?.id, owned.id);
       assert.equal(f.manager.get(owned.id)?.output, 'existing shell output');
       assert.equal(f.manager.get(owned.id)?.status, 'running');
       assert.deepEqual(f.manager.get(other.id)?.scope, { ...from, sessionId: 'other-source-session' });
@@ -168,7 +168,9 @@ test('scrollback defers joins until a snapshot and preserves UTF-16 boundaries t
     const snapshot = f.manager.get(id)!;
     assert.equal(snapshot.sequence, sequence);
     assert.equal(snapshot.output, reference);
-    assert.equal(f.manager.list(scope)[0]!.output, reference);
+    const [tab] = f.manager.listTabs(scope);
+    assert.equal(tab!.sequence, sequence);
+    assert.equal('output' in tab!, false);
   };
   push('x'.repeat(16383) + '😀');
   for (let i = 0; i < 16; i++) push('a'.repeat(65536 - (i === 15 ? 1 : 0)));
@@ -185,6 +187,8 @@ test('scrollback defers joins until a snapshot and preserves UTF-16 boundaries t
   assert.ok(output.blocks.length <= 65);
   assert.equal(output.cached, undefined);
   assert.equal(f.manager.hasScope(scope), true);
+  assert.equal(f.manager.statusOf(id), 'running');
+  assert.equal('output' in f.manager.listTabs(scope)[0]!, false);
   assert.deepEqual(f.manager.scopeOf(id), scope);
   await f.manager.input(id, 'ok');
   await f.manager.resize(id, 100, 30);

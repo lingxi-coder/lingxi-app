@@ -13,7 +13,7 @@ import { TerminalPanel, useTerminalPanel } from '../../src/renderer/components/T
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
 import { settingsLinkRequest } from '../../src/renderer/deepLinkRoutes';
-import type { TerminalSnapshot } from '../../src/shared/terminal';
+import type { TerminalScope, TerminalSnapshot } from '../../src/shared/terminal';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
 
 setLanguagePreference('en');
@@ -62,7 +62,11 @@ const bridge = {
   configurationOperations: {}, refreshMcpServers: noop, refreshSkills: noop,
 } as any;
 window[DESKTOP_BRIDGE_GLOBAL] = { providerAccounts: accountApi, terminal: {
-  list: async () => records.slice(),
+  listTabs: async (scope: TerminalScope) => records
+    .filter(tab => tab.scope.projectPath === scope.projectPath && tab.scope.sessionId === scope.sessionId)
+    .map(({ output: _, ...tab }) => tab),
+  snapshot: async (scope: TerminalScope, id: string) => records.find(tab =>
+    tab.id === id && tab.scope.projectPath === scope.projectPath && tab.scope.sessionId === scope.sessionId),
   create: async scope => { const tab = { id: 'term-1', scope, title: 'Shell', status: 'running' as const, exitCode: null, output: '', sequence: 0 }; records.push(tab); return tab; },
   input: async (_id, data) => { inputs.push(data); }, resize: noop, acknowledge: noop, close: noop, onEvent: () => () => {},
 } } as any;

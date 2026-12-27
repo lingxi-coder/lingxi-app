@@ -1234,22 +1234,23 @@ async function assertBottomTerminal(page, checkRenderer) {
     log(`terminal failure state: ${JSON.stringify(await evaluate(page, `({ button: document.querySelector('[aria-label="Toggle terminal"]')?.outerHTML, panel: document.querySelector('#desktop-terminal')?.outerHTML, dialogs: [...document.querySelectorAll('dialog')].map(d=>({open:d.open,text:d.innerText})), body: document.body.innerText.slice(-6000) })`))}`);
     throw error;
   }
-  const terminals = await evaluate(page, `window.lingxi.terminal.list(${JSON.stringify(scope)})`);
+  const terminals = await evaluate(page, `window.lingxi.terminal.listTabs(${JSON.stringify(scope)})`);
   assert.equal(terminals.length, 1);
+  assert.equal('output' in terminals[0], false);
   const id = terminals[0].id;
   const command = "printf '\\nTERMINAL_PACKAGED_中文\\n'; pwd\r";
   await evaluate(page, `window.lingxi.terminal.input(${JSON.stringify(id)}, ${JSON.stringify(command)})`);
-  await waitFor(() => evaluate(page, `window.lingxi.terminal.list(${JSON.stringify(scope)}).then(rows => rows.some(row => row.output.includes('\\r\\nTERMINAL_PACKAGED_中文\\r\\n') && row.output.includes(${JSON.stringify(scope.projectPath)})))`), { label: 'packaged shell output and cwd' });
+  await waitFor(() => evaluate(page, `window.lingxi.terminal.snapshot(${JSON.stringify(scope)}, ${JSON.stringify(id)}).then(row => row?.output.includes('\\r\\nTERMINAL_PACKAGED_中文\\r\\n') && row.output.includes(${JSON.stringify(scope.projectPath)}))`), { label: 'packaged shell output and cwd' });
   await evaluate(page, `document.querySelector('[aria-label="Hide terminal panel"]').click()`);
   const hiddenCommand = "printf '\\nHIDDEN_SHELL_ALIVE\\n'\r";
   await evaluate(page, `window.lingxi.terminal.input(${JSON.stringify(id)}, ${JSON.stringify(hiddenCommand)})`);
-  await waitFor(() => evaluate(page, `window.lingxi.terminal.list(${JSON.stringify(scope)}).then(rows => rows.some(row => row.output.includes('\\r\\nHIDDEN_SHELL_ALIVE\\r\\n')))`), { label: 'hidden terminal continues running' });
+  await waitFor(() => evaluate(page, `window.lingxi.terminal.snapshot(${JSON.stringify(scope)}, ${JSON.stringify(id)}).then(row => row?.output.includes('\\r\\nHIDDEN_SHELL_ALIVE\\r\\n'))`), { label: 'hidden terminal continues running' });
   await evaluate(page, `document.querySelector('[aria-label="Toggle terminal"]').click()`);
   await waitFor(() => evaluate(page, `document.querySelector('#desktop-terminal:not([hidden]) .xterm') !== null`), { label: 'terminal restored' });
   const screenshot = await page.send('Page.captureScreenshot', { format: 'png' });
   writeFileSync(join(tmpdir(), 'lingxi-terminal-packaged.png'), Buffer.from(screenshot.data, 'base64'));
   await evaluate(page, `window.lingxi.terminal.close(${JSON.stringify(id)})`);
-  assert.equal((await evaluate(page, `window.lingxi.terminal.list(${JSON.stringify(scope)})`)).length, 0);
+  assert.equal((await evaluate(page, `window.lingxi.terminal.listTabs(${JSON.stringify(scope)})`)).length, 0);
   await evaluate(page, `document.querySelector('[aria-label="Hide terminal panel"]').click()`);
   log('packaged bottom terminal: renderer, Unicode, project cwd, hide/resume and close passed');
 }

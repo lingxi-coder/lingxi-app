@@ -268,7 +268,10 @@ def android_failure_location(detail, classname):
     if test == "LocalAppAgentAcceptanceTest":
         # Browser messages and request bodies are private. Only report known
         # phases and operations from the test harness.
-        phase = re.search(r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVM]), code=", trace)
+        phase = re.search(
+            r"Browser-side acceptance failed: phase=(R2|[BSFRHOQILEPVMW]|replay|task-get|events|validation|history), code=",
+            trace,
+        )
         operation = re.search(r"Agent gateway failed: method=agent[.](tasks[.](?:get|events|list)|chats[.](?:list|history)), code=", trace)
         if phase:
             location += f", phase={phase[1]}"

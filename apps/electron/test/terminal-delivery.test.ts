@@ -6,6 +6,31 @@ import type { TerminalEvent, TerminalSnapshot } from '../src/shared/terminal';
 
 const snapshot = (sequence = 0, output = ''): TerminalSnapshot => ({ id: 'a', scope: { projectPath: '/project', sessionId: 'chat' }, title: 'project', status: 'running', exitCode: null, sequence, output });
 
+test('a late tab list cannot stall another terminal before a surface requests its snapshot', async () => {
+  const events: TerminalEvent[] = [];
+  const pressure: boolean[] = [];
+  const delivery = new TerminalDelivery(event => events.push(event), paused => pressure.push(paused));
+  try {
+    delivery.watch(snapshot(), 'metadata');
+    assert.ok(delivery.has('a'));
+    delivery.push({ kind: 'scope', terminalId: 'a', scope: snapshot().scope });
+    delivery.push({ kind: 'reset', terminalId: 'a', sequence: 1, data: 'unobserved' });
+    delivery.push({ kind: 'output', terminalId: 'a', sequence: 2, data: 'x'.repeat(65_536) });
+    delivery.watch({ ...snapshot(), id: 'b' });
+    delivery.push({ kind: 'output', terminalId: 'b', sequence: 1, data: 'live' });
+    await delay(40);
+    assert.equal(pressure.includes(true), false);
+    assert.deepEqual(events.map(e => e.kind), ['scope', 'output']);
+    assert.equal(events[1].terminalId, 'b');
+
+    delivery.restore(snapshot(2));
+    delivery.watch(snapshot(2), 'metadata');
+    delivery.push({ kind: 'output', terminalId: 'a', sequence: 3, data: 'after snapshot' });
+    await delay(40);
+    assert.deepEqual(events[2], { kind: 'output', terminalId: 'a', sequence: 3, data: 'after snapshot' });
+  } finally { delivery.dispose(); }
+});
+
 test('terminal delivery pauses upstream and preserves ANSI bytes after a stalled renderer', async () => {
   const events: TerminalEvent[] = [];
   let paused = false;

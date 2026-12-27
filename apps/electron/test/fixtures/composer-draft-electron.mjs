@@ -58,9 +58,9 @@ async function main() {
     const { webContents } = window;
     await waitFor(webContents, `Boolean(window.__composerDraftTest && document.querySelector('[aria-label="Prompt"]'))`);
 
-    // Flow waits for two animation frames after each account and mode change.
+    // Both Flow and the default composer fixture wait for animation frames.
     // A hidden renderer need not receive frames on Xvfb or the Windows runner.
-    await configureFixtureWindow(window, { measureFrames: new URL(url).searchParams.has('flow-retry') });
+    await configureFixtureWindow(window, { measureFrames: true });
     if (new URL(url).searchParams.has('flow-now')) {
       const run = expression => webContents.executeJavaScript(expression);
       const fixture = 'window.__composerDraftTest';

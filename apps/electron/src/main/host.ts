@@ -1202,7 +1202,7 @@ export class HostController {
           const delivery = this.terminalDelivery(event.sender);
           if (kind === 'list' || kind === 'listTabs') {
             const snapshots = kind === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
-            for (const snapshot of snapshots) delivery.watch(snapshot);
+            for (const snapshot of snapshots) delivery.watch(snapshot, kind === 'listTabs' ? 'metadata' : 'output');
             return snapshots;
           }
           const snapshot = await this.terminals!.create(scope);

@@ -51,18 +51,28 @@ class WorkspaceFilesUiTest {
     } }; rule.waitUntil(5000) { rule.onAllNodesWithTag("files.entry.note2.txt").fetchSemanticsNodes().isNotEmpty() } }
     @Test fun searchGridPreviewAndLargeTextLimit() {
         launch()
+        waitForEntry("note10.txt", present = true)
         rule.onNodeWithTag("files.search").performTextInput("note2")
+        // Filtering and preview loading run on Dispatchers.IO, outside Compose's idle clock.
+        waitForEntry("note10.txt", present = false)
         rule.onNodeWithTag("files.entry.note10.txt").assertDoesNotExist()
+        waitForEntry("note2.txt", present = true)
         rule.onNodeWithTag("files.entry.note2.txt").performClick()
-        rule.onNodeWithText("Read-only file preview ✓").assertExists()
+        waitForPreviewText("Read-only file preview ✓")
         rule.onNodeWithTag("files.preview.close").performClick()
         rule.onNodeWithTag("files.search").performTextClearance()
+        waitForEntry("large.txt", present = true)
         rule.onNodeWithTag("files.actions").performClick()
         rule.onNodeWithText(text(R.string.files_grid)).performClick()
-        rule.onNodeWithTag("files.grid").assertExists()
+        rule.onNodeWithTag("files.grid").performScrollToKey("${repository.guestHome}/large.txt")
         capture("android-files-grid")
         rule.onNodeWithTag("files.entry.large.txt").performClick()
-        rule.onNodeWithText(text(R.string.files_large_text)).assertExists()
+        waitForPreviewText(text(R.string.files_large_text))
+    }
+
+    private fun waitForPreviewText(expected: String) {
+        rule.waitUntil(5000) { rule.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithText(expected).assertExists()
     }
     // A disk mutation can finish before the directory reload. Use the lazy list's
     // path keys so off-screen rows are distinguishable from removed files.

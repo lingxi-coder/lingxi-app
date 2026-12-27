@@ -42,24 +42,26 @@ async function main(): Promise<unknown> {
   owners.add(owner);
   // A hidden renderer may suspend script evaluation. Observe its actual
   // visibility events from the main process before hiding or showing it.
-  let hidden = false;
+  let hiddenEvents = 0;
   owner.webContents.on('ipc-message', (_event, channel, state) => {
-    if (channel === 'fixture:visibility') hidden = state;
+    if (channel === 'fixture:visibility' && state === true) hiddenEvents++;
   });
   const run = (window: BrowserWindow, code: string) => window.webContents.executeJavaScript(code);
   const update = (window: BrowserWindow, value: unknown) => run(window, `owner.update(${JSON.stringify(value)})`);
-  const showOwner = async () => {
+  const showOwner = async (phase: string) => {
     // A newly uncovered window can still be hidden to Chromium. Confirm the
     // visible state before changing how the overlay schedules its owner.
     owner.show();
-    await until('visible owner', async () => owner.isVisible() && !owner.isMinimized()
-      && !hidden && await run(owner, '!document.hidden'));
+    owner.moveTop();
+    await until(`${phase} visible owner`, async () => owner.isVisible() && !owner.isMinimized()
+      && await run(owner, '!document.hidden'));
   };
   const checkVisibilityCycle = async (phase: string) => {
-    await showOwner();
+    await showOwner(phase);
+    const before = hiddenEvents;
     owner.hide();
-    await until(`${phase} hidden`, () => !owner.isVisible() && hidden);
-    await showOwner();
+    await until(`${phase} hidden`, () => !owner.isVisible() && hiddenEvents > before);
+    await showOwner(`${phase} re-show`);
   };
   const actions = () => run(owner, 'owner.actions()') as Promise<string[]>;
   const find = () => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('/page.html'));
@@ -69,7 +71,7 @@ async function main(): Promise<unknown> {
   await delay(150);
   assert.equal(find(), undefined, 'only a main window opens the overlay');
   stranger.destroy();
-  await showOwner();
+  await showOwner('initial');
 
   await update(owner, view('listening', 'Say something, I am listening'));
   await until('overlay shown', () => overlay.visible());

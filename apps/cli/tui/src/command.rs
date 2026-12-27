@@ -14,13 +14,45 @@
 //! the app. Unknown commands resolve to `None` and fall through as a normal
 //! prompt (locked behavior).
 //!
-//! Registry metadata (names, aliases, descriptions, argument hints,
-//! visibility) tracks claude-code 2.1.205's command table byte-for-byte
-//! (LingXi branding substituted where the reference says "Claude Code"),
-//! including its `get description()` dynamic descriptions
-//! ([`SlashCommand::dynamic_description`]).
+//! Shared interactive labels and argument hints follow Claude Code 2.1.358.
+//! Keep provider selection, local actions and product-specific arguments
+//! available alongside the shared commands.
 
 use crate::chat_widget::{ChatOutcome, ChatWidget};
+pub use crate::effort_command::effort_argument_hint;
+
+/// Build only the display label. The searchable description and the data
+/// passed to command.describe retain their original UTF-16 units.
+pub fn menu_description(
+    command: &command_api::SlashCommand,
+) -> Option<client::protocol::text::ClientTextDto> {
+    use command_api::{CommandSource, NativeSlashKind};
+    if let Some(menu) = command.menu_description.as_deref() {
+        return Some(menu.into());
+    }
+    let description = command.description.string_at("")?;
+    if command.native_slash_kind == Some(NativeSlashKind::Workflow) {
+        return Some(format!("{description} (dynamic workflow)").into());
+    }
+    if command.loaded_from.as_deref() == Some("syncedSkills") {
+        return None;
+    }
+    if command.source == CommandSource::Plugin {
+        if let Some(plugin) = command
+            .plugin_name
+            .as_ref()
+            .and_then(|name| name.string_at(""))
+        {
+            return Some(format!("({plugin}) {description}").into());
+        }
+    }
+    match command.source {
+        CommandSource::Settings(_) | CommandSource::Plugin => {
+            Some(command_api::format_description_with_source(command).into())
+        }
+        _ => None,
+    }
+}
 
 /// How a command treats trailing argument text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +77,7 @@ pub struct SlashCommand {
     /// [`Self::dynamic_description`] is set — read via [`Self::describe`].
     pub description: &'static str,
     /// claude-code `get description()` parity: commands whose description is
-    /// computed from live state (`/fast`, `/sandbox`, `/terminal-setup`).
+    /// computed from live state (`/sandbox`, `/terminal-setup`).
     /// `None` = static [`Self::description`].
     pub dynamic_description: Option<fn() -> String>,
     /// claude-code `argumentHint` (e.g. `"<path>"`, `"[on|off]"`); `""` when
@@ -73,11 +105,10 @@ impl SlashCommand {
     }
 }
 
-/// Every slash command the ratatui backend handles, tracking claude-code
-/// 2.1.205's registry. Table order is stable/curated; the completion popup
-/// sorts advertised entries alphabetically at render time (claude-code
-/// `generateCommandSuggestions` sorts builtins with `localeCompare`), and the
-/// `/help` listing keeps table order.
+pub(crate) const MODEL_DESCRIPTION: &str = "Switch model";
+
+/// Every slash command handled by the terminal itself. The popup and help
+/// sort visible entries together with runtime commands.
 ///
 /// Commands claude-code 2.1.205 dropped are dropped here too (`/doctor` — now
 /// a bundled skill, `/files`, `/commit`, `/init-verifiers`); `/stats` and
@@ -92,17 +123,17 @@ pub const BUILTIN: &[SlashCommand] = &[
         aliases: &[],
         description: "Show help and available commands",
         dynamic_description: None,
-        hint: "",
-        args: ArgSpec::None,
+        hint: "[command]",
+        args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_help,
     },
     SlashCommand {
         name: "/model",
         aliases: &[],
-        description: "Set the AI model for LingXi",
+        description: MODEL_DESCRIPTION,
         dynamic_description: None,
-        hint: "<model>",
+        hint: "[model]",
         args: ArgSpec::None,
         advertised: true,
         run: ChatWidget::cmd_model,
@@ -112,7 +143,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         aliases: &[],
         description: "Manage MCP servers",
         dynamic_description: None,
-        hint: "[reconnect|enable|disable [<server>|all]]",
+        hint: "[reconnect|enable|disable (<server>|all)]",
         // Optional (NOT None): bare `/mcp` opens the listing; `reconnect
         // [<server>|all]` and any other subcommand must reach the handler
         // (which reconnects or renders the usage line) rather than falling
@@ -124,7 +155,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/ide",
         aliases: &[],
-        description: "Manage local IDE integrations",
+        description: "Manage IDE integrations and show status",
         dynamic_description: None,
         hint: "[status|open|connect|disconnect]",
         args: ArgSpec::Optional,
@@ -154,7 +185,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/add-dir",
         aliases: &[],
-        description: "Add a new working directory",
+        description: "Add a working directory",
         dynamic_description: None,
         hint: "<path>",
         // Optional (NOT Required): a bare `/add-dir` reaches the handler so it
@@ -228,7 +259,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/rewind",
         aliases: &["/checkpoint", "/undo"],
-        description: "Restore the code and/or conversation to a previous point",
+        description: "Restore earlier code, conversation, or both",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
@@ -238,9 +269,9 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/resume",
         aliases: &["/continue"],
-        description: "Resume a previous conversation",
+        description: "Resume a previous session",
         dynamic_description: None,
-        hint: "[conversation id or search term]",
+        hint: "[session ID or search term]",
         args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_resume,
@@ -248,7 +279,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/tasks",
         aliases: &["/bashes"],
-        description: "View and manage everything running in the background",
+        description: "View and manage this session's background work",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
@@ -287,7 +318,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
-        advertised: true,
+        advertised: false,
         run: ChatWidget::cmd_agents,
     },
     SlashCommand {
@@ -316,7 +347,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/status",
         aliases: &[],
-        description: "Show LingXi status including version, model, account, API connectivity, and tool statuses",
+        description: "Show version, model, MCP servers, and setup warnings",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
@@ -340,7 +371,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/diff",
         aliases: &[],
-        description: "View uncommitted changes and per-turn diffs",
+        description: "Toggle the diff panel showing uncommitted changes",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
@@ -366,7 +397,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         // as a system cell and persists completion through command-core.
         name: "/powerup",
         aliases: &[],
-        description: "Discover LingXi features through quick interactive lessons",
+        description: "Learn LingXi features in short lessons",
         dynamic_description: None,
         hint: "[lesson-id | done <lesson-id>]",
         args: ArgSpec::Optional,
@@ -376,7 +407,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/export",
         aliases: &[],
-        description: "Export the current conversation to a file or clipboard",
+        description: "Export this session to a file or clipboard",
         dynamic_description: None,
         hint: "[filename]",
         args: ArgSpec::Optional,
@@ -386,7 +417,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/copy",
         aliases: &[],
-        description: "Copy LingXi's last response to clipboard (or /copy N for the Nth-latest)",
+        description: "Copy the last response to clipboard (/copy 2 for the one before)",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::Optional,
@@ -408,7 +439,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         aliases: &[],
         description: "Set the prompt bar color for this session",
         dynamic_description: None,
-        hint: "",
+        hint: "[red|blue|green|yellow|purple|orange|pink|cyan|default]",
         args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_color,
@@ -430,7 +461,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/clear",
         aliases: &["/reset", "/new"],
-        description: "Start a new session with empty context; previous session stays on disk (resumable with /resume)",
+        description: "Start a new session with empty context; loops carry over, and the old one stays in /resume",
         dynamic_description: None,
         hint: "[name]",
         // Optional: claude-code names the fresh session with the tail; the
@@ -439,31 +470,13 @@ pub const BUILTIN: &[SlashCommand] = &[
         advertised: true,
         run: ChatWidget::cmd_clear,
     },
-    // SLASH-11 (cc2.1.238): the oracle ships TWO independent `local-jsx`
-    // objects with no cross-alias —
-    //   @296226382 {type:"local-jsx",name:"tui",
-    //     description:"Set the terminal UI renderer (default | fullscreen)",
-    //     argumentHint:"[default|fullscreen]"}
-    //   @296317867 {type:"local-jsx",name:"focus",
-    //     description:"Toggle focus view: just your prompt, summary, and
-    //     response",immediate:!0,requires:{ink:!0}}
-    // `command-api`'s table already carries both names with those exact
-    // strings; this row now matches its `/tui` half (description + hint +
-    // an argument tail that dispatches instead of falling through to the
-    // model as a prompt). Upstream `/focus` is NOT an alias of `/tui` —
-    // it has its own palette row, its own description and its own help line —
-    // so `/focus` gets its own advertised row below instead of hiding inside
-    // `/tui`'s alias list, and the two surfaces finally agree.
-    //
-    // RESIDUAL GAP (deliberate, deferred): `/tui default|fullscreen` still
-    // toggles rather than setting an explicit renderer mode. `/focus` now owns
-    // its own filtered transcript view instead of piggybacking on fullscreen.
+    // Renderer selection and the focused transcript view are independent.
     SlashCommand {
         name: "/tui",
         aliases: &[],
-        description: "Set the terminal UI renderer (default | fullscreen)",
+        description: "Set the terminal UI renderer (classic | fullscreen)",
         dynamic_description: None,
-        hint: "[default|fullscreen]",
+        hint: "[classic|fullscreen]",
         args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_tui,
@@ -474,7 +487,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         description: "Toggle focus view: just your prompt, summary, and response",
         dynamic_description: None,
         hint: "",
-        args: ArgSpec::None,
+        args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_focus,
     },
@@ -534,7 +547,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/statusline",
         aliases: &[],
-        description: "Set up LingXi's status line UI",
+        description: "Set up the status line",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::Optional,
@@ -576,7 +589,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/stickers",
         aliases: &[],
-        description: "Order LingXi stickers",
+        description: "Check LingXi sticker availability",
         dynamic_description: None,
         hint: "",
         args: ArgSpec::None,
@@ -606,7 +619,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/terminal-setup",
         aliases: &[],
-        description: "Install Shift+Enter key binding for newlines",
+        description: "Set up Shift+Enter for newlines",
         // claude-code 2.1.205 no longer hides this row on CSI-u terminals; the
         // description itself is computed per-terminal (`get description()`).
         dynamic_description: Some(desc_terminal_setup),
@@ -631,7 +644,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/context",
         aliases: &[],
-        description: "Visualize context usage or inspect the context manifest",
+        description: "Show what fills the context",
         dynamic_description: None,
         hint: "[manifest]",
         args: ArgSpec::Optional,
@@ -651,9 +664,9 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/effort",
         aliases: &[],
-        description: "Set effort level for model usage",
+        description: "Set the model's effort level",
         dynamic_description: None,
-        hint: "",
+        hint: "[level|auto|unset]",
         args: ArgSpec::Optional,
         advertised: true,
         run: ChatWidget::cmd_effort,
@@ -662,7 +675,7 @@ pub const BUILTIN: &[SlashCommand] = &[
         name: "/fast",
         aliases: &[],
         description: "Toggle fast mode",
-        dynamic_description: Some(desc_fast),
+        dynamic_description: None,
         hint: "[on|off]",
         // Optional: `on`/`off` set the state; a bare `/fast` toggles it. Reaches
         // the handler either way rather than falling through as a prompt.
@@ -673,7 +686,7 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/plan",
         aliases: &[],
-        description: "Enable or disable plan mode, or view the current plan",
+        description: "Turn on plan mode or view the plan",
         dynamic_description: None,
         hint: "[off|open|share|<description>]",
         // Optional (NOT Required): a trailing `open`/`<description>` must reach
@@ -758,9 +771,9 @@ pub const BUILTIN: &[SlashCommand] = &[
     SlashCommand {
         name: "/btw",
         aliases: &[],
-        description: "Ask a quick side question without interrupting the main conversation",
+        description: "Ask a side question without interrupting LingXi",
         dynamic_description: None,
-        hint: "<question>",
+        hint: "[question]",
         // Optional (NOT Required): a bare `/btw` must reach the handler so it
         // renders "Usage: /btw <your question>" rather than falling through as
         // an LLM prompt (same rationale as `/fork`).
@@ -1013,13 +1026,6 @@ fn desc_terminal_setup() -> String {
     tui_core::terminal_setup::dynamic_description()
 }
 
-/// `/fast` description for the pinned 2.1.220 model table. Keep this local to
-/// the TUI registry: importing orchestrator prompt assembly here would create a
-/// production dependency cycle just to render one label.
-fn desc_fast() -> String {
-    "Toggle fast mode (Opus 5)".to_string()
-}
-
 /// `/exit` (alias `/quit`): exit the app. A free function (not a
 /// `ChatWidget` method) because it touches no widget state.
 fn cmd_exit(_widget: &mut ChatWidget, _args: &str) -> ChatOutcome {
@@ -1059,6 +1065,81 @@ mod tests {
     use super::*;
     use crate::bottom_pane::completion_view::command_items;
     use crate::bottom_pane::screen_view::help_lines;
+
+    #[test]
+    fn interactive_358_menu_and_argument_hints() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/commands_2_1_358.json")).unwrap();
+        let labels = fixture["labels"].as_object().unwrap();
+        let hints = fixture["hints"].as_object().unwrap();
+        assert_eq!((labels.len(), hints.len()), (52, 37));
+        for (name, native) in labels {
+            let command = BUILTIN.iter().find(|cmd| cmd.name == name).unwrap();
+            assert!(command.advertised, "{name}");
+            let expected = branding::render_namespace_template(native.as_str().unwrap())
+                .replace("Claude Code", branding::PRODUCT_NAME)
+                .replace("Claude", branding::PRODUCT_NAME);
+            // The selected model is supplied by the session. Fast mode follows
+            // the active provider, and account details live under /usage.
+            let expected = match name.as_str() {
+                "/model" => expected.replace(" (currently Opus 5.6)", ""),
+                "/fast" => expected.replace(" (Opus 5.5)", ""),
+                "/status" => expected.replace(", account", ""),
+                _ => expected,
+            };
+            let actual = match name.as_str() {
+                "/sandbox" => render_sandbox_desc(false, SandboxDescFlags::default()),
+                _ => command.description.to_owned(),
+            };
+            assert_eq!(actual, expected, "{name}");
+            if let Some(native_hint) = hints.get(name) {
+                // Retain additional local actions and the generic effort hint
+                // before the provider-filtered catalog arrives.
+                let expected = match name.as_str() {
+                    "/context" => "[manifest]",
+                    "/effort" => "[level|auto|unset]",
+                    "/ide" => "[status|open|connect|disconnect]",
+                    "/plan" => "[off|open|share|<description>]",
+                    "/powerup" => "[lesson-id | done <lesson-id>]",
+                    _ => native_hint.as_str().unwrap(),
+                };
+                assert_eq!(command.hint, expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn menu_source_annotations_do_not_rewrite_the_searchable_description() {
+        use command_api::{CommandSource, NativeSlashKind, SlashCommand};
+        let mut command = SlashCommand {
+            name: "probe".into(),
+            description: "Test echo".into(),
+            source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
+            ..SlashCommand::default()
+        };
+        assert_eq!(
+            menu_description(&command).unwrap().display(),
+            "Test echo (project)"
+        );
+        command.loaded_from = Some("syncedSkills".into());
+        assert!(menu_description(&command).is_none());
+        command.loaded_from = None;
+        command.source = CommandSource::Plugin;
+        command.plugin_name = Some("tools".into());
+        assert_eq!(
+            menu_description(&command).unwrap().display(),
+            "(tools) Test echo"
+        );
+        command.source = CommandSource::Bundled;
+        command.native_slash_kind = Some(NativeSlashKind::Workflow);
+        assert_eq!(
+            menu_description(&command).unwrap().display(),
+            "Test echo (dynamic workflow)"
+        );
+        command.menu_description = Some("Short label".into());
+        assert_eq!(menu_description(&command).unwrap().display(), "Short label");
+        assert_eq!(command.description.string_at(""), Some("Test echo"));
+    }
 
     /// Plan Phase 8 step 6: every registry command has completion metadata,
     /// help metadata, and a dispatch path — all derived from ONE registry.
@@ -1153,15 +1234,11 @@ mod tests {
         }
     }
 
-    /// cc2.1.238 deleted `/review` outright (`name:"review"`: 2.1.220 = 1 hit,
-    /// 2.1.238 = 0) — the PR-review surface is now the bundled `code-review`
-    /// skill. It must not resolve or be advertised.
+    /// A static /review would intercept the bundled /code-review alias
+    /// before the runtime could apply the session's skill policy.
     #[test]
-    fn review_removed_in_2_1_238_is_not_registered() {
-        assert!(
-            resolve("/review").is_none(),
-            "/review should not resolve (removed in claude-code 2.1.238)"
-        );
+    fn review_is_reserved_for_the_runtime_catalog() {
+        assert!(resolve("/review").is_none());
         assert!(!BUILTIN.iter().any(|c| c.name == "/review"));
         // `/security-review` is a different command and stays.
         assert_eq!(
@@ -1282,7 +1359,7 @@ mod tests {
         assert_eq!(powerup.name, "/powerup");
         assert_eq!(
             powerup.description,
-            "Discover LingXi features through quick interactive lessons"
+            "Learn LingXi features in short lessons"
         );
         assert_eq!(args, "done undo");
         assert!(powerup.advertised);
@@ -1291,7 +1368,8 @@ mod tests {
     #[test]
     fn resolve_gates_arguments() {
         // Arg-less commands reject trailing text (falls through as a prompt).
-        assert!(resolve("/help extra").is_none());
+        assert!(resolve("/exit extra").is_none());
+        assert_eq!(resolve("/help clear").unwrap().1, "clear");
         // Arg-taking commands require a non-empty tail…
         assert!(resolve("/image").is_none());
         assert!(resolve("/image   ").is_none());
@@ -1319,7 +1397,7 @@ mod tests {
     #[test]
     fn dynamic_descriptions_reflect_live_state() {
         let fast = BUILTIN.iter().find(|c| c.name == "/fast").unwrap();
-        assert_eq!(fast.describe(), "Toggle fast mode (Opus 5)");
+        assert_eq!(fast.describe(), "Toggle fast mode");
 
         let sandbox = BUILTIN.iter().find(|c| c.name == "/sandbox").unwrap();
         // Unregistered (or registered-off) reads as disabled...

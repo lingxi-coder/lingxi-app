@@ -4,7 +4,9 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use command_api::model::{BuiltinCommandHandler, CommandResult};
 use command_api::parser::ParsedSlashCommand;
-use lingxi_core::host::effort::{javascript_whitespace, trim_js_whitespace, LEVELS};
+use lingxi_core::host::effort::{
+    javascript_whitespace, trim_js_whitespace, EffortCommandSnapshot, LEVELS,
+};
 use lingxi_core::host::{OrchestratorHandle, ReasoningSelection};
 use lingxi_core::types::utf16_json::Utf16JsonProjection;
 
@@ -15,9 +17,9 @@ fn projection_from_utf16(code_units: Vec<u16>) -> Utf16JsonProjection {
 }
 
 fn invalid_argument_display(raw_args: &[u16], choices: &str) -> Utf16JsonProjection {
-    let mut code_units = "Invalid argument: ".encode_utf16().collect::<Vec<_>>();
+    let mut code_units = "Unknown option: ".encode_utf16().collect::<Vec<_>>();
     code_units.extend_from_slice(raw_args);
-    code_units.extend(". Valid options are: ".encode_utf16());
+    code_units.extend(". Options: ".encode_utf16());
     code_units.extend(choices.encode_utf16());
     projection_from_utf16(code_units)
 }
@@ -31,6 +33,72 @@ fn is_ultracode_option(value: &str) -> bool {
             .as_slice(),
         ["ultracode"] | ["ultracode", "on"] | ["ultracode", "off"]
     )
+}
+
+/// One provider-filtered choice set for typeahead, /help and validation.
+struct EffortChoices {
+    levels: Vec<&'static str>,
+    ultra: bool,
+}
+
+impl EffortChoices {
+    async fn read(
+        handle: &dyn OrchestratorHandle,
+        snapshot: Option<&EffortCommandSnapshot>,
+    ) -> Self {
+        let controls = handle.conversation_controls().await;
+        let levels = LEVELS
+            .into_iter()
+            .filter(|level| {
+                controls.as_ref().is_some_and(|controls| {
+                    controls.reasoning_spec.available.iter().any(|selection| {
+                    matches!(selection, ReasoningSelection::Level { id } if id == *level)
+                })
+                })
+            })
+            .collect();
+        let ultra = snapshot.is_some_and(|snapshot| snapshot.capabilities.xhigh)
+            && handle.dynamic_workflows_enabled().await;
+        Self { levels, ultra }
+    }
+
+    fn options(&self, separator: &str) -> String {
+        let mut options = self.levels.clone();
+        options.push("auto");
+        if self.ultra {
+            options.push("ultracode [on|off]");
+        }
+        options.join(separator)
+    }
+
+    fn help(&self) -> String {
+        let mut text = format!("Usage: /effort [{}]\nEffort levels:", self.options("|"));
+        for level in &self.levels {
+            text.push_str(match *level {
+                "low" => "\n- low: Quick, straightforward implementation",
+                "medium" => "\n- medium: Balanced approach with standard testing",
+                "high" => "\n- high: Comprehensive implementation with extensive testing",
+                "xhigh" => {
+                    "\n- xhigh: Extended reasoning with thorough analysis (on supported models)"
+                }
+                "max" => "\n- max: Maximum capability with deepest reasoning (on supported models)",
+                _ => continue,
+            });
+        }
+        text.push_str("\n- auto: Use the default effort level for your model");
+        if self.ultra {
+            text.push_str("\nUltracode (any effort level, this session only):\n- ultracode [on|off]: dynamic workflows on every task");
+        }
+        text
+    }
+}
+
+/// Resolve the hint off the UI thread when refreshing the slash menu. A
+/// missing snapshot falls back to the generic host hint.
+pub async fn effort_argument_hint(handle: &dyn OrchestratorHandle) -> Option<String> {
+    let snapshot = handle.effort_command_snapshot().await.ok()??;
+    let choices = EffortChoices::read(handle, Some(&snapshot)).await;
+    Some(format!("[{}]", choices.options("|")))
 }
 
 pub(crate) struct EffortHandler {
@@ -61,40 +129,32 @@ impl BuiltinCommandHandler for EffortHandler {
                 };
             }
         };
-        let controls = self.handle.conversation_controls().await;
-        let levels: Vec<&str> = LEVELS
-            .into_iter()
-            .filter(|level| {
-                controls.as_ref().is_some_and(|controls| {
-                    controls
-                        .reasoning_spec
-                        .available
-                        .contains(&ReasoningSelection::Level {
-                            id: (*level).into(),
-                        })
-                })
-            })
-            .collect();
-        let ultra_available = self.handle.dynamic_workflows_enabled().await
-            && snapshot
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.capabilities.xhigh);
-        // Native keeps both reset forms available even when this model has no named levels.
-        let choices = format!(
-            "{}{}auto|unset{}",
-            levels.join("|"),
-            if levels.is_empty() { "" } else { "|" },
-            if ultra_available {
-                "|ultracode [on|off]"
-            } else {
-                ""
+        if let Some(query @ ("current" | "status")) = value.as_deref() {
+            // The runtime knows whether the level is automatic, capped or
+            // explicit. Keep the provider fallback when no snapshot exists.
+            if snapshot.is_some() {
+                let mut request = args.clone();
+                request.raw_args = query.into();
+                return command_api::builtins::effort::EffortHandler::new(self.handle.clone())
+                    .handle(&request)
+                    .await;
             }
-        );
+            let level = self
+                .handle
+                .current_effort()
+                .await
+                .unwrap_or_else(|| "Model default".into());
+            return CommandResult::Done {
+                display: Some(format!("Current effort level: {level}").into()),
+            };
+        }
+        let choices = EffortChoices::read(self.handle.as_ref(), snapshot.as_ref()).await;
+        // Keep the product's "unset" and "med" spellings accepted.
         if value.as_deref().is_some_and(|value| {
             matches!(value, "auto" | "unset")
-                || levels.contains(&value)
-                || (value == "med" && levels.contains(&"medium"))
-                || (ultra_available && is_ultracode_option(value))
+                || choices.levels.contains(&value)
+                || (value == "med" && choices.levels.contains(&"medium"))
+                || (choices.ultra && is_ultracode_option(value))
         }) {
             return command_api::builtins::effort::EffortHandler::new(self.handle.clone())
                 .handle(args)
@@ -102,22 +162,8 @@ impl BuiltinCommandHandler for EffortHandler {
         }
 
         let display = match value.as_deref() {
-            Some(value) if matches!(value, "" | "help" | "-h" | "--help") => {
-                format!("Usage: /effort <{choices}>").into()
-            }
-            Some(value) if matches!(value, "current" | "status") => {
-                let environment = std::env::var(branding::EFFORT_LEVEL_ENV).ok();
-                let current = match snapshot {
-                    Some(snapshot) => snapshot.displayed(environment.as_deref()),
-                    None => self
-                        .handle
-                        .current_effort()
-                        .await
-                        .unwrap_or_else(|| "Model default".into()),
-                };
-                format!("Current effort level: {current}").into()
-            }
-            Some(_) | None => invalid_argument_display(&raw_args_units, &choices),
+            Some(value) if matches!(value, "" | "help" | "-h" | "--help") => choices.help().into(),
+            Some(_) | None => invalid_argument_display(&raw_args_units, &choices.options(", ")),
         };
         CommandResult::Done {
             display: Some(display),
@@ -128,10 +174,10 @@ impl BuiltinCommandHandler for EffortHandler {
         "effort"
     }
     fn description(&self) -> &str {
-        "Set the model effort level"
+        "Set the model's effort level"
     }
     fn argument_hint(&self) -> Option<&str> {
-        Some("<level|auto|unset>")
+        Some("[level|auto|unset]")
     }
 }
 
@@ -219,6 +265,16 @@ mod tests {
             Ok(Some(snapshot))
         });
 
+        handle.set_dynamic_workflows_gate(true, false);
+        assert_eq!(
+            effort_argument_hint(handle.as_ref()).await.as_deref(),
+            Some("[low|medium|high|xhigh|max|auto|ultracode [on|off]]")
+        );
+        handle.set_dynamic_workflows_gate(false, false);
+        assert_eq!(
+            effort_argument_hint(handle.as_ref()).await.as_deref(),
+            Some("[low|medium|high|xhigh|max|auto]")
+        );
         let handler = EffortHandler::new(handle.clone());
         for reset in ["auto", "unset"] {
             handler.handle(&parsed("high")).await;
@@ -288,6 +344,16 @@ mod tests {
         assert!(display.string_at("").unwrap().starts_with("Ultracode on"));
     }
 
+    #[test]
+    fn help_only_lists_choices_available_on_the_active_model() {
+        let choices = EffortChoices {
+            levels: vec!["low", "high"],
+            ultra: false,
+        };
+        assert_eq!(choices.help(), "Usage: /effort [low|high|auto]\nEffort levels:\n- low: Quick, straightforward implementation\n- high: Comprehensive implementation with extensive testing\n- auto: Use the default effort level for your model");
+        assert_eq!(choices.options(", "), "low, high, auto");
+    }
+
     #[tokio::test]
     async fn invalid_utf16_argument_is_preserved_in_error_display() {
         let handle = Arc::new(MockOrchestratorHandle::new());
@@ -303,9 +369,9 @@ mod tests {
         else {
             panic!("invalid option must return a display message");
         };
-        let mut expected = "Invalid argument: ".encode_utf16().collect::<Vec<_>>();
+        let mut expected = "Unknown option: ".encode_utf16().collect::<Vec<_>>();
         expected.extend_from_slice(&raw_args);
-        expected.extend(". Valid options are: auto|unset".encode_utf16());
+        expected.extend(". Options: auto".encode_utf16());
         assert_eq!(display.string_units(""), Some(expected));
     }
 }

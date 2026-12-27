@@ -53,6 +53,7 @@ export const DESKTOP_COMMANDS: readonly DesktopCommand[] = [
   },
   {
     name: 'resume',
+    aliases: ['continue'],
     args: 'optional',
     run(args, ctx) {
       ctx.resumeSession(args || undefined);
@@ -228,10 +229,21 @@ export const DESKTOP_UNAVAILABLE_BUILTIN_COMMANDS = {
   voice: 'voice is controlled by the Desktop composer and Settings UI',
 } as const;
 
+// /remote remains an engine-owned alias, separate from Desktop Remote Control.
+const unavailableAliases: Readonly<Record<string, readonly string[]>> = {
+  background: ['bg'],
+  bug: ['share'],
+  desktop: ['app'],
+  exit: ['quit'],
+  mobile: ['ios', 'android'],
+  rewind: ['checkpoint', 'undo'],
+};
+
 const unavailableCommands: readonly DesktopCommand[] = Object.entries(
   DESKTOP_UNAVAILABLE_BUILTIN_COMMANDS,
 ).map(([name, reason]) => ({
   name,
+  aliases: unavailableAliases[name],
   args: 'optional',
   advertised: false,
   run(_args, ctx) {

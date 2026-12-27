@@ -378,6 +378,23 @@ test('code review keeps the request and background receipt inline without taking
   }
 });
 
+test('the /review alias keeps its original line for a confirmed review launch and permits project shadowing', () => {
+  const raw = '/review high\n--fix';
+  const pending = beginSlashCommand(emptyConversation(), raw);
+  const display = '⍼ started code-review in background as fork-093b (8434)';
+  for (const state of [pending, reduceEvent(pending, { type: 'turn_started' })]) {
+    const launched = reduceEvent(state, { type: 'slash_command_result', display });
+    assert.equal(launched.items.length, 2);
+    assert.equal(launched.items[0]?.type === 'narration' && launched.items[0].text, raw);
+    assert.equal(launched.items[1]?.type === 'command' && launched.items[1].output, display);
+    assert.notEqual(launched.items[0]?.id, launched.items[1]?.id);
+    assert.equal(launched.commandResult, null);
+  }
+  const custom = reduceEvent(pending, { type: 'slash_command_result', display: 'Custom review' });
+  assert.equal(custom.commandResult?.name, '/review');
+  assert.deepEqual(custom.items, []);
+});
+
 test('code review shows findings and errors as inline messages', () => {
   for (const event of [
     { type: 'slash_command_result' as const, display: '**P1** Check the new path' },

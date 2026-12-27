@@ -1186,8 +1186,7 @@ fn settings_lines(
 }
 
 /// The `/help` body: a static shortcuts section plus the slash-command
-/// listing DERIVED from the single [`crate::command::BUILTIN`] registry (plan
-/// Phase 8) — advertised entries only, in registry order.
+/// list shared with the interactive slash menu.
 pub(crate) fn help_lines() -> Vec<Line<'static>> {
     help_lines_with_commands(&[])
 }
@@ -1195,11 +1194,18 @@ pub(crate) fn help_lines() -> Vec<Line<'static>> {
 fn help_lines_with_commands(
     commands: &[super::completion_view::RegistrySlashRow],
 ) -> Vec<Line<'static>> {
-    let mut out: Vec<Line<'static>> = Vec::with_capacity(SHORTCUTS.len() + 24);
-    out.push(Line::from(
-        "Claude understands your codebase, makes edits with your permission, \
-         and executes commands — right from your terminal.",
-    ));
+    let menu = super::completion_view::command_items_merged(&"/".into(), commands);
+    let mut out: Vec<Line<'static>> = Vec::with_capacity(SHORTCUTS.len() + menu.len() + 8);
+    out.push(Line::from(format!(
+        "{} understands your codebase, makes edits with your permission, \
+         and runs commands — right from your terminal.",
+        branding::PRODUCT_NAME
+    )));
+    if menu.iter().any(|entry| entry.label == "/powerup") {
+        out.push(Line::from(
+            "New here? Run /powerup to learn the features most people miss.",
+        ));
+    }
     out.push(Line::from(""));
     out.push(header("Shortcuts"));
     for (chord, label) in SHORTCUTS {
@@ -1207,45 +1213,13 @@ fn help_lines_with_commands(
     }
     out.push(Line::from(""));
     out.push(header("Slash commands"));
-    for command in crate::command::BUILTIN {
-        match commands.iter().find(|candidate| {
-            candidate.replaces_builtin
-                && candidate
-                    .name
-                    .code_units
-                    .iter()
-                    .copied()
-                    .eq(command.name.encode_utf16())
-        }) {
-            Some(described) if !described.hidden => {
-                out.push(row(command.name, &described.description.display()));
-            }
-            Some(_) => {}
-            None if command.advertised && !crate::command::is_runtime_hidden(command.name) => {
-                out.push(row(command.name, command.description));
-            }
-            None => {}
-        }
+    // Use the palette's ordering, visibility gates and short menu labels.
+    // In particular a bundled skill's model instructions do not belong here.
+    for command in menu {
+        out.push(row(&command.label, &command.desc));
     }
-    for command in commands.iter().filter(|command| {
-        !command.hidden
-            && !command.replaces_builtin
-            && !crate::command::BUILTIN.iter().any(|builtin| {
-                builtin
-                    .name
-                    .encode_utf16()
-                    .eq(command.name.code_units.iter().copied())
-            })
-    }) {
-        out.push(row(&command.name.display(), &command.description.display()));
-    }
-    // [PARITY] 2.1.206's help dialog (`rCo` header + `LBs` command tabs) ends
-    // at the command list — it renders NO "For more help" docs footer, so the
-    // port's previously-invented footer line is dropped. The
-    // "New here? Run /powerup …" hint 2.1.206 shows here is intentionally NOT
-    // added: `/powerup` (a Claude-Code interactive-tutorial `local-jsx`
-    // command, `requires:{ink}`) is not ported, and advertising a command the
-    // port does not have would be worse than omitting the hint.
+    out.push(Line::from(""));
+    out.push(Line::from("For more help: https://lingxios.net/docs"));
     out
 }
 
@@ -1789,10 +1763,33 @@ mod tests {
         // a dead chord here but is now a real registry-backed command, so it is
         // asserted present by the advertised-command sweep above.)
         assert!(!text.contains("for bash mode"));
-        // Parity: the help dialog renders no "For more help" docs footer.
-        // `/powerup` is now a live registry command and is covered by the
-        // advertised-command sweep above.
-        assert!(!text.contains("For more help"));
+        assert!(text.contains("New here? Run /powerup"));
+        assert!(text.contains("For more help: https://lingxios.net/docs"));
+    }
+
+    #[test]
+    fn help_and_completion_share_the_sorted_live_menu_labels() {
+        let commands = [super::super::completion_view::RegistrySlashRow {
+            name: "/code-review".into(),
+            description: "long model prompt".into(),
+            menu_description: Some("Review the current diff or a PR for bugs".into()),
+            aliases: vec!["/review".into()],
+            hidden: false,
+            builtin: true,
+            replaces_builtin: false,
+            argument_hint: None,
+            argument_names: Vec::new(),
+        }];
+        let text = text_of(&help_lines_with_commands(&commands));
+        let start = text.find("Slash commands").unwrap();
+        let text = &text[start..];
+        assert!(text.find("/clear").unwrap() < text.find("/code-review").unwrap());
+        assert!(text.find("/code-review").unwrap() < text.find("/color").unwrap());
+        assert!(text.contains("Review the current diff or a PR for bugs"));
+        assert!(!text.contains("long model prompt"));
+        assert!(!text.contains("/agents"));
+        assert!(text.contains("/audio"));
+        assert!(text.contains("/worktree"));
     }
 
     #[test]
@@ -1804,6 +1801,7 @@ mod tests {
                 menu_description: None,
                 aliases: Vec::new(),
                 hidden: false,
+                builtin: true,
                 replaces_builtin: true,
                 argument_hint: None,
                 argument_names: Vec::new(),
@@ -1814,6 +1812,7 @@ mod tests {
                 menu_description: None,
                 aliases: Vec::new(),
                 hidden: true,
+                builtin: false,
                 replaces_builtin: false,
                 argument_hint: None,
                 argument_names: Vec::new(),

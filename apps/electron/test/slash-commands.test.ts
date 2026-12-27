@@ -96,6 +96,14 @@ test('an alias matches its command', () => {
   assert.deepEqual(filterSlashCommands(dtoCommands, 'cost').map((c) => c.name), ['usage']);
 });
 
+test('an exact command wins over even a shorter alias owner in completion', () => {
+  const catalog = [
+    { name: 'a', source: 'plugin', description: '', aliases: ['review'] },
+    { name: 'review', source: 'project', description: '', hidden: true },
+  ];
+  assert.deepEqual(filterSlashCommands(catalog, 'review').map((c) => c.name), ['review', 'a']);
+});
+
 test('the menu label prefers menu_description', () => {
   assert.equal(slashMenuLabel(dtoCommands[3]!), 'Compact');
   assert.equal(slashMenuLabel(dtoCommands[0]!), 'Switch the active model');

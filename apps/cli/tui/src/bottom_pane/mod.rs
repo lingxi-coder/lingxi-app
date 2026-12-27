@@ -430,6 +430,7 @@ pub struct BottomPane {
     ///
     /// [`ChatWidget::set_command_registry`]: crate::chat_widget::ChatWidget::set_command_registry
     registry_commands: Vec<RegistrySlashRow>,
+    command_model: Option<String>,
     /// Persistent prompt-history store (`~/.lingxi/history.jsonl`, cc 2.1.218
     /// locked/deduped writes). `None` (tests, headless) keeps recall
     /// session-local. Seeded + set via [`Self::set_prompt_history_store`];
@@ -496,6 +497,7 @@ impl BottomPane {
             accent: None,
             attached_image_labels: Vec::new(),
             registry_commands: Vec::new(),
+            command_model: None,
             screen_reader_enabled: crate::screen_reader::is_enabled(),
             accessibility_announcement: None,
         }
@@ -525,9 +527,42 @@ impl BottomPane {
     /// completion popup (user commands, skills, plugin/bundled commands). Called
     /// when the command registry is wired and after `/reload-skills`.
     pub fn set_registry_commands(&mut self, rows: Vec<RegistrySlashRow>) {
-        self.view_stack
-            .apply_owner_update(OwnerViewUpdate::Commands(rows.clone()));
         self.registry_commands = rows;
+        self.refresh_command_menu();
+    }
+
+    pub(crate) fn set_command_model(&mut self, model: Option<&ModelRow>) {
+        self.command_model = model.map(|model| model.display.clone());
+        if !self.registry_commands.is_empty() {
+            self.refresh_command_menu();
+        }
+    }
+
+    fn refresh_command_menu(&mut self) {
+        // Keep the active provider's display label in sync without mutating
+        // the searchable description or overriding a Mod's replacement.
+        if let Some(row) = self.registry_commands.iter_mut().find(|row| {
+            row.replaces_builtin
+                && row
+                    .name
+                    .code_units
+                    .iter()
+                    .copied()
+                    .eq("/model".encode_utf16())
+                && row
+                    .description
+                    .code_units
+                    .iter()
+                    .copied()
+                    .eq(crate::command::MODEL_DESCRIPTION.encode_utf16())
+        }) {
+            row.menu_description = self
+                .command_model
+                .as_ref()
+                .map(|label| format!("Switch model (currently {label})").into());
+        }
+        self.view_stack
+            .apply_owner_update(OwnerViewUpdate::Commands(self.registry_commands.clone()));
         self.sync_completion();
     }
 
@@ -589,6 +624,15 @@ impl BottomPane {
                     .map(client::protocol::text::ClientTextDto::display)
                     .filter(|hint| !hint.is_empty())
                 {
+                    // Interactive 2.1.358 typeahead shows the positional
+                    // arguments. /help and the SDK retain every review flag.
+                    // Preserve overrides, including a local /code-review.
+                    if row.builtin
+                        && row.name.code_units.iter().copied().eq("/code-review".encode_utf16())
+                        && hint == "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--include-nits] [--include-pre-existing] [--stack] [--max-findings <n>|all]"
+                    {
+                        return Some("[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]".into());
+                    }
                     return Some(hint);
                 }
             }
@@ -3960,6 +4004,7 @@ mod tests {
             menu_description: Some("dynamic".into()),
             aliases: vec!["/pz".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),
@@ -3986,14 +4031,14 @@ mod tests {
         typ(&mut builtin_pane, "/model ");
         assert_eq!(
             builtin_pane.command_argument_hint().as_deref(),
-            Some("<model>")
+            Some("[model]")
         );
         builtin_pane.composer.home();
         assert_eq!(builtin_pane.command_argument_hint(), None);
         builtin_pane.composer.move_right();
         assert_eq!(
             builtin_pane.command_argument_hint().as_deref(),
-            Some("<model>")
+            Some("[model]")
         );
 
         let mut described_pane = pane();
@@ -4003,6 +4048,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: true,
             replaces_builtin: true,
             argument_hint: Some("<choice>".into()),
             argument_names: Vec::new(),
@@ -4022,6 +4068,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: true,
             replaces_builtin: true,
             argument_hint: None,
             argument_names: Vec::new(),
@@ -4043,6 +4090,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: Some("must not match by replacement".into()),
             argument_names: Vec::new(),
@@ -4063,6 +4111,7 @@ mod tests {
             menu_description: None,
             aliases: vec!["/ship".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: Some("<target>".into()),
             argument_names: vec!["target".into(), "message".into(), "mode".into()],
@@ -4092,6 +4141,7 @@ mod tests {
             menu_description: None,
             aliases: vec!["/ship".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: vec!["target".into(), "mode".into()],
@@ -4112,6 +4162,7 @@ mod tests {
             menu_description: None,
             aliases: vec!["/plugin:review.v2_1-0".into(), "/审查".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: Some("[low|medium|high] [--fix]".into()),
             argument_names: Vec::new(),
@@ -4141,6 +4192,43 @@ mod tests {
     }
 
     #[test]
+    fn review_ghost_hint_is_short_only_for_the_bundled_command() {
+        let mut pane = pane();
+        let hint = "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--include-nits] [--include-pre-existing] [--stack] [--max-findings <n>|all]";
+        let mut review = RegistrySlashRow {
+            name: "/code-review".into(),
+            description: "Review".into(),
+            menu_description: None,
+            aliases: vec!["/review".into()],
+            hidden: false,
+            builtin: true,
+            replaces_builtin: false,
+            argument_hint: Some(hint.into()),
+            argument_names: Vec::new(),
+        };
+        pane.set_registry_commands(vec![review.clone()]);
+        for spelling in ["/review ", "/code-review "] {
+            pane.composer.replace_all(spelling);
+            assert_eq!(
+                pane.command_argument_hint().as_deref(),
+                Some("[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]")
+            );
+        }
+        assert!(
+            completion_view::command_help("review", pane.registry_commands())
+                .unwrap()
+                .contains(hint)
+        );
+        review.builtin = false;
+        pane.set_registry_commands(vec![review.clone()]);
+        assert_eq!(pane.command_argument_hint().as_deref(), Some(hint));
+        review.builtin = true;
+        review.argument_hint = Some("[custom]".into());
+        pane.set_registry_commands(vec![review]);
+        assert_eq!(pane.command_argument_hint().as_deref(), Some("[custom]"));
+    }
+
+    #[test]
     fn argument_hint_prefers_canonical_names_over_earlier_aliases() {
         let mut pane = pane();
         let row = |name: &str, aliases: Vec<client::protocol::text::ClientTextDto>, hint: &str| {
@@ -4150,6 +4238,7 @@ mod tests {
                 menu_description: None,
                 aliases,
                 hidden: false,
+                builtin: false,
                 replaces_builtin: false,
                 argument_hint: Some(hint.into()),
                 argument_names: Vec::new(),
@@ -4162,7 +4251,7 @@ mod tests {
         pane.composer.replace_all("/review ");
         assert_eq!(pane.command_argument_hint().as_deref(), Some("[--fix]"));
         pane.composer.replace_all("/model ");
-        assert_eq!(pane.command_argument_hint().as_deref(), Some("<model>"));
+        assert_eq!(pane.command_argument_hint().as_deref(), Some("[model]"));
     }
 
     #[test]
@@ -4180,6 +4269,7 @@ mod tests {
                 menu_description: None,
                 aliases: vec!["/ship-deploy".into()],
                 hidden: false,
+                builtin: false,
                 replaces_builtin: false,
                 argument_hint: Some("<target>".into()),
                 argument_names: Vec::new(),
@@ -4209,6 +4299,7 @@ mod tests {
             menu_description: None,
             aliases: vec!["/foobar".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: Some("<target>".into()),
             argument_names: Vec::new(),
@@ -4231,6 +4322,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: vec!["target".into(), "message".into(), "mode".into()],
@@ -4363,6 +4455,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),

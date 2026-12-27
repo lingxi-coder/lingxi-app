@@ -76,8 +76,8 @@ async function main() {
     await setDraft('/deploy "staging west" ');
     assert.equal(await hintText(), '[version] [region]');
     await setDraft('/deploy staging\nv1 ');
-    assert.equal(await hintText(), '[version] [region]');
-    await setDraft(`/deploy staging${'\nv1'.repeat(12)} `);
+    assert.equal(await hintText(), '[region]');
+    await setDraft(`/deploy "staging${'\nv1'.repeat(12)}" `);
     await js(`${prompt}.scrollTop = ${prompt}.scrollHeight`);
     await until(`getComputedStyle(${shown}).visibility === 'visible'`);
     assert.equal(await hintText(), '[version] [region]');

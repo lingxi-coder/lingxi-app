@@ -1,6 +1,18 @@
 package com.lingxi.code.conversation
 
 class SlashCommandPresentationTest {
+    @org.junit.Test fun exactCommandThenAliasThenPrefixWinsInSuggestions() {
+        val catalog = listOf(
+            ConversationSlashCommand("review-pr"),
+            ConversationSlashCommand("code-review", aliases = listOf("review"), source = "bundled"),
+            ConversationSlashCommand("review", source = "project"),
+        )
+        org.junit.Assert.assertEquals(
+            listOf("review", "code-review", "review-pr"),
+            slashCommandSuggestions("/review", catalog).map { it.name },
+        )
+    }
+
     @org.junit.Test fun goalClearRecognizesOnlyNativeClearAliases() {
         for (alias in listOf("clear", "STOP", "off", "reset", "none", "cancel")) {
             org.junit.Assert.assertTrue(alias, isGoalClearCommand("\uFEFF/goal\u2002$alias\r"))

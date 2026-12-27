@@ -5113,7 +5113,14 @@ async fn described_tui_commands(
     let mut entries = Vec::new();
     for command in tui::command::BUILTIN {
         let name = command.name.trim_start_matches('/');
-        let hint = (!command.hint.is_empty()).then(|| Ujp::from(command.hint));
+        let hint = if name == "effort" {
+            tui::command::effort_argument_hint(orchestrator)
+                .await
+                .map(Ujp::from)
+        } else {
+            None
+        }
+        .or_else(|| (!command.hint.is_empty()).then(|| Ujp::from(command.hint)));
         let hidden = !command.advertised || tui::command::is_runtime_hidden(command.name);
         let description = command.describe();
         let request = command_describe_request(
@@ -5135,6 +5142,7 @@ async fn described_tui_commands(
                     .map(|alias| client::protocol::text::ClientTextDto::from_utf8(alias))
                     .collect(),
                 hidden,
+                builtin: true,
                 replaces_builtin: true,
                 argument_hint: hint
                     .as_ref()
@@ -5162,8 +5170,15 @@ async fn described_tui_commands(
         }) {
             continue;
         }
-        let hidden = command_source_utf8(&command.name)
-            .is_some_and(|name| command_api::builtin_support::names::is_palette_hidden(&name));
+        let builtin = matches!(
+            command.source,
+            command_api::CommandSource::Builtin | command_api::CommandSource::Bundled
+        );
+        let hidden = command.is_hidden
+            || (builtin
+                && command_source_utf8(&command.name).is_some_and(|name| {
+                    command_api::builtin_support::names::is_palette_hidden(&name)
+                }));
         let hint = command.argument_hint.as_ref().map(command_source_text);
         let request = command_describe_request(
             command.name.clone(),
@@ -5177,13 +5192,14 @@ async fn described_tui_commands(
             CommandCatalogEntry {
                 name: slash_name,
                 description: command_source_text(&command.description),
-                menu_description: command.menu_description.clone().map(Into::into),
+                menu_description: tui::command::menu_description(&command),
                 aliases: command
                     .aliases
                     .iter()
                     .map(command_source_slash_name)
                     .collect(),
                 hidden,
+                builtin,
                 replaces_builtin: false,
                 argument_hint: hint,
                 argument_names: if matches!(
@@ -5220,8 +5236,12 @@ async fn described_tui_commands(
                     .at_pointer("/isHidden")
                     .and_then(|value| value.as_bool()),
             ) {
-                entry.description =
-                    client::protocol::text::ClientTextDto::from_code_units(description);
+                if entry.description.code_units != description {
+                    // An explicit Mod rewrite supersedes the bundled short label.
+                    entry.menu_description = None;
+                    entry.description =
+                        client::protocol::text::ClientTextDto::from_code_units(description);
+                }
                 entry.hidden = hidden;
                 entry.argument_hint = answer
                     .string_units("/argumentHint")
@@ -7149,6 +7169,7 @@ mod tests {
         registry.register_command(SlashCommand {
             name: "deploy".into(),
             description: "ship it".into(),
+            menu_description: Some("Original menu label".into()),
             source: CommandSource::Settings(lingxi_core::types::SettingsScope::Project),
             kind: SlashCommandKind::Markdown {
                 file_path: "/tmp/deploy.md".into(),
@@ -7191,6 +7212,8 @@ mod tests {
             .find(|entry| entry.name.code_units == "/deploy".encode_utf16().collect::<Vec<_>>())
             .unwrap();
         assert_eq!(deploy.description.display(), "launch safely");
+        assert!(deploy.menu_description.is_none());
+        assert!(!deploy.builtin);
         assert_eq!(
             deploy
                 .argument_hint

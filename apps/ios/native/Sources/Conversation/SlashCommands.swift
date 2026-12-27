@@ -123,7 +123,8 @@ enum SlashCommandMatcher {
         catalog: [ConversationSlashCommand]
     ) -> ConversationSlashCommand? {
         guard let token = commandToken(in: text) else { return nil }
-        return catalog.first(where: { $0.matchesExactToken(token) })
+        return catalog.first(where: { $0.name == token })
+            ?? catalog.first(where: { $0.aliases.contains(token) })
     }
 
     static func argumentHint(
@@ -131,7 +132,7 @@ enum SlashCommandMatcher {
         catalog: [ConversationSlashCommand],
         cursor: Int? = nil
     ) -> String? {
-        // Claude Code 2.1.299: a literal space completes an ASCII command
+        // A literal space completes an ASCII command
         // token. Tabs/newlines, a leading space, and cursor zero do not qualify.
         let bytes = Array(text.utf8)
         guard (cursor ?? text.count) > 0, bytes.first == 47, bytes.last == 32,
@@ -150,14 +151,15 @@ enum SlashCommandMatcher {
 
         let argumentsStart = boundary + 1
         if argumentsStart == bytes.count, let hint = command.argumentHint, !hint.isEmpty {
+            if command.source == "bundled", command.name == "code-review" {
+                return "[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]"
+            }
             return hint
         }
         guard !command.argumentNames.isEmpty else { return nil }
 
         #if canImport(clientFFI)
-            // Count with the same extracted native parser used by the other
-            // clients. Incomplete quotes, substitutions and shell operators
-            // must not be approximated with whitespace splitting here.
+            // Use the runtime's prompt argument grammar, including unfinished quotes.
             guard let count = slashCommandArgumentCount(args: String(decoding: bytes[argumentsStart...], as: UTF8.self)),
                   Int(count) < command.argumentNames.count else { return nil }
             return command.argumentNames.dropFirst(Int(count)).map { "[\($0)]" }.joined(separator: " ")
@@ -185,6 +187,7 @@ enum SlashCommandMatcher {
 
         return catalog.compactMap { command in
             let exactAlias = command.matchedAlias(for: token)
+            if command.hidden && command.name != token && exactAlias == nil { return nil }
             let tier: SlashCommandSuggestion.MatchTier?
 
             if command.name == token {
@@ -204,9 +207,6 @@ enum SlashCommandMatcher {
             }
 
             guard let tier else { return nil }
-            if command.hidden, tier != .exactName, tier != .exactAlias {
-                return nil
-            }
             return SlashCommandSuggestion(command: command, tier: tier, matchedAlias: exactAlias)
         }
         .sorted { lhs, rhs in

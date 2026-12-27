@@ -19,9 +19,13 @@ export interface ParsedSlashLine {
 
 /** Split a line-leading slash command into its name and argument tail. */
 export function parseSlashLine(raw: string): ParsedSlashLine | null {
-  const match = /^\s*\/([^\s/]+)\s*([\s\S]*)$/.exec(raw);
+  const match = /^\s*\/(\S+)\s*([\s\S]*)$/.exec(raw);
   if (!match) return null;
-  return { name: match[1]!, args: match[2]!.trim() };
+  const name = match[1]!;
+  const args = match[2]!.trim();
+  // A standalone MCP marker disambiguates a prompt from a same-named local action.
+  if (/^\(MCP\)(?:\s|$)/.test(args)) return { name: name + ' (MCP)', args: args.slice(5).trimStart() };
+  return { name, args };
 }
 
 /** What a desktop-local command may do. Built by the composer, never imported by the table. */
@@ -73,9 +77,8 @@ export function resolveDesktopCommand(
   const parsed = parseSlashLine(raw);
   if (!parsed) return null;
   const name = parsed.name.toLocaleLowerCase();
-  const command = table.find((entry) => (
-    entry.name === name || (entry.aliases ?? []).includes(name)
-  ));
+  const command = table.find((entry) => entry.name === name)
+    ?? table.find((entry) => entry.aliases?.includes(name));
   if (!command) return null;
   if (command.args === 'required' && !parsed.args) return null;
   // A `none`-args command still resolves when arguments were supplied, deliberately,

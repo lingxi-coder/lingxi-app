@@ -114,34 +114,8 @@ pub fn exact_emoji(fragment: &str) -> Option<&'static str> {
         .find_map(|(candidate, glyph)| candidate.eq_ignore_ascii_case(name).then_some(*glyph))
 }
 
-/// A registry-backed slash command (user command, skill, plugin, or bundled
-/// skill) as a popup candidate — the NON-builtin half of claude-code's
-/// `generateCommandSuggestions` candidate set that lives in the
-/// `CommandRegistry` rather than the static [`crate::command::BUILTIN`] table.
-///
-/// Snapshotted once when the registry is wired (and refreshed on
-/// `/reload-skills`) so the per-keystroke popup never has to touch the async
-/// registry lock. Names/aliases carry the leading `/`, matching [`SlashCommand`].
-///
-/// [`SlashCommand`]: crate::command::SlashCommand
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistrySlashRow {
-    /// Command name WITH the leading `/` (e.g. `/loop`).
-    pub name: ClientTextDto,
-    /// Full description (the model-facing text; used for match candidacy).
-    pub description: ClientTextDto,
-    /// Compact `/`-menu label (reference `menuDescription`). When present the
-    /// popup shows this instead of `description` (`menuDescription ??
-    /// description`); `None` falls back to `description`. Matching still uses
-    /// `description`.
-    pub menu_description: Option<ClientTextDto>,
-    /// Alternate names WITH the leading `/`.
-    pub aliases: Vec<ClientTextDto>,
-    pub hidden: bool,
-    pub replaces_builtin: bool,
-    pub argument_hint: Option<ClientTextDto>,
-    pub argument_names: Vec<ClientTextDto>,
-}
+/// The same command snapshot feeds completion, argument hints and help.
+pub use tui_core::orchestrator_bridge::CommandCatalogEntry as RegistrySlashRow;
 
 /// A popup candidate: either a static builtin or a registry-backed command.
 /// Lets the ranking in [`command_items_merged`] operate over the two surfaces
@@ -506,6 +480,10 @@ pub(super) fn resolve_catalog_name_units(
     name: &[u16],
     registry: &[RegistrySlashRow],
 ) -> Option<Vec<u16>> {
+    resolve_candidate(name, registry).map(|candidate| candidate.name_units())
+}
+
+fn resolve_candidate<'a>(name: &[u16], registry: &'a [RegistrySlashRow]) -> Option<Cand<'a>> {
     let replaces_builtin = |builtin: &str| {
         let builtin_units: Vec<u16> = builtin.encode_utf16().collect();
         registry
@@ -525,7 +503,7 @@ pub(super) fn resolve_catalog_name_units(
         .iter()
         .filter(available)
         .find(|row| row.name.code_units.as_slice() == name)
-        .map(|row| row.name.code_units.clone())
+        .map(Cand::Registry)
         .or_else(|| {
             crate::command::BUILTIN
                 .iter()
@@ -533,7 +511,7 @@ pub(super) fn resolve_catalog_name_units(
                     command.name.encode_utf16().eq(name.iter().copied())
                         && !replaces_builtin(command.name)
                 })
-                .map(|command| command.name.encode_utf16().collect())
+                .map(Cand::Builtin)
         })
         .or_else(|| {
             registry
@@ -544,7 +522,7 @@ pub(super) fn resolve_catalog_name_units(
                         .iter()
                         .any(|alias| alias.code_units.as_slice() == name)
                 })
-                .map(|row| row.name.code_units.clone())
+                .map(Cand::Registry)
         })
         .or_else(|| {
             crate::command::BUILTIN
@@ -556,8 +534,47 @@ pub(super) fn resolve_catalog_name_units(
                             .iter()
                             .any(|alias| alias.encode_utf16().eq(name.iter().copied()))
                 })
-                .map(|command| command.name.encode_utf16().collect())
+                .map(Cand::Builtin)
         })
+}
+
+/// Exact /help lookup uses the same canonical-before-alias precedence as
+/// completion. Hidden commands are still callable by their exact name.
+pub(crate) fn command_help(query: &str, registry: &[RegistrySlashRow]) -> Option<String> {
+    let name = format!("/{}", query.strip_prefix('/').unwrap_or(query));
+    let candidate = resolve_candidate(&name.encode_utf16().collect::<Vec<_>>(), registry)?;
+    let (hint, builtin) = match &candidate {
+        Cand::Builtin(command) => (command.hint.to_owned(), true),
+        Cand::Registry(row) => (
+            row.argument_hint
+                .as_ref()
+                .map(ClientTextDto::display)
+                .unwrap_or_default(),
+            row.builtin,
+        ),
+    };
+    let mut text = candidate.source_name().display();
+    if !hint.is_empty() {
+        text.push(' ');
+        text.push_str(&hint);
+    }
+    text.push('\n');
+    text.push_str(&candidate.display_desc());
+    let aliases = candidate.aliases();
+    if !aliases.is_empty() {
+        text.push_str("\nAlso: ");
+        text.push_str(
+            &aliases
+                .iter()
+                .map(|alias| String::from_utf16_lossy(alias))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    if builtin {
+        text.push_str("\nDocs: https://lingxios.net/docs/slash-commands");
+    }
+    Some(text)
 }
 
 /// Build one popup row. The label uses safe display text, while insertion keeps
@@ -744,11 +761,39 @@ mod tests {
                 menu_description: None,
                 aliases: Vec::new(),
                 hidden: false,
+                builtin: false,
                 replaces_builtin: false,
                 argument_hint: None,
                 argument_names: Vec::new(),
             })
             .collect()
+    }
+
+    #[test]
+    fn named_help_uses_the_exact_visible_descriptor_and_declared_alias_order() {
+        assert_eq!(command_help("/new", &[]).unwrap(),
+            "/clear [name]\nStart a new session with empty context; loops carry over, and the old one stays in /resume\nAlso: /reset, /new\nDocs: https://lingxios.net/docs/slash-commands");
+        assert_eq!(command_help("stats", &[]).unwrap(),
+            "/usage\nShow session cost, plan usage, and activity stats\nAlso: /cost, /stats\nDocs: https://lingxios.net/docs/slash-commands");
+        assert!(command_help("agents", &[])
+            .unwrap()
+            .starts_with("/agents\n(removed)"));
+        assert_eq!(command_help("unknown", &[]), None);
+        let mut commands = rows(&[
+            ("/deploy", "long model prompt"),
+            ("/alias", "canonical command"),
+        ]);
+        commands[0].menu_description = Some("Deploy changes".into());
+        commands[0].argument_hint = Some("<where>".into());
+        commands[0].aliases = vec!["/ship".into(), "/alias".into()];
+        assert_eq!(
+            command_help("ship", &commands).unwrap(),
+            "/deploy <where>\nDeploy changes\nAlso: /ship, /alias"
+        );
+        assert_eq!(
+            command_help("alias", &commands).unwrap(),
+            "/alias\ncanonical command"
+        );
     }
 
     #[test]
@@ -809,6 +854,7 @@ mod tests {
             menu_description: None,
             aliases: Vec::new(),
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),
@@ -840,6 +886,7 @@ mod tests {
                 0xd800,
             ])],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),
@@ -895,6 +942,7 @@ mod tests {
             menu_description: None,
             aliases: vec!["/ΟΣ".into()],
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),
@@ -919,6 +967,7 @@ mod tests {
             menu_description: Some("Clean up the changed code".into()),
             aliases: Vec::new(),
             hidden: false,
+            builtin: false,
             replaces_builtin: false,
             argument_hint: None,
             argument_names: Vec::new(),

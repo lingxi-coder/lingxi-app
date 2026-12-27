@@ -9,7 +9,7 @@ import org.junit.Test
 import java.io.File
 
 class SlashArgumentHintTest {
-    private val reviewHint = "[low|medium|high|xhigh|max|ultra] [--fix] [--comment] [<pr#>|<branch>|<path>] [--max-findings <n>|all]"
+    private val reviewHint = "[low|medium|high|xhigh|max] [--fix] [--comment] [<pr#>|<branch>|<path>] [--stack] [--max-findings <n>|all] [--include-nits] [--include-pre-existing]"
     private val commands = listOf(
         ConversationSlashCommand("code-review", listOf("review"), reviewHint),
         ConversationSlashCommand("deploy", argumentHint = "[target] [version]", argumentNames = listOf("target", "version")),
@@ -24,6 +24,14 @@ class SlashArgumentHintTest {
         assertEquals(reviewHint, hint("/review "))
         for (draft in listOf("/code-review", "/code-review  ", "/code-review high ", "/code-review\t", "/code-review\n")) {
             assertNull(draft, hint(draft))
+        }
+    }
+
+    @Test fun compactReviewHintIsSpecificToTheBundledCommand() {
+        val bundled = commands.first().copy(source = "bundled")
+        for (text in listOf("/code-review ", "/review ")) {
+            assertEquals("[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]", slashArgumentHint(text, text.length, listOf(bundled)))
+            assertEquals(reviewHint, slashArgumentHint(text, text.length, listOf(bundled.copy(source = "project"))))
         }
     }
 

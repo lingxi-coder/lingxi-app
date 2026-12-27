@@ -141,7 +141,7 @@ pub fn dynamic_description() -> String {
     {
         return "Enable iTerm2 clipboard access for /copy".to_string();
     }
-    "Install Shift+Enter key binding for newlines".to_string()
+    "Set up Shift+Enter for newlines".to_string()
 }
 
 /// Port of `shouldOfferTerminalSetup()`: which terminals this command can
@@ -589,10 +589,7 @@ mod tests {
         });
         with_terminal(Some("tmux"), || {
             // Not under the iTerm2 bundle in the test env ⇒ install variant.
-            assert_eq!(
-                dynamic_description(),
-                "Install Shift+Enter key binding for newlines"
-            );
+            assert_eq!(dynamic_description(), "Set up Shift+Enter for newlines");
         });
         with_terminal(Some("tmux"), || {
             std::env::set_var("__CFBundleIdentifier", "com.googlecode.iterm2");

@@ -27,6 +27,18 @@ test('a slash line splits into a name and a trimmed-tail argument string', () =>
 
 test('an alias resolves to its command', () => {
   assert.equal(resolveDesktopCommand('/cost', table)?.command.name, 'usage');
+  const exact = { name: 'cost', args: 'none', run: noop } as const;
+  assert.equal(resolveDesktopCommand('/cost', [...table, exact])?.command, exact);
+});
+
+test('a path or disambiguated MCP prompt never triggers a local action', () => {
+  assert.equal(resolveDesktopCommand('/clear/project', ALL_DESKTOP_COMMANDS), null);
+  assert.equal(resolveDesktopCommand('/clear (MCP)', ALL_DESKTOP_COMMANDS), null);
+  const raw = '\uFEFF/model \t(MCP)\n Keep  the\nlines  ';
+  assert.deepEqual(parseSlashLine(raw), { name: 'model (MCP)', args: 'Keep  the\nlines' });
+  assert.equal(resolveDesktopCommand(raw, ALL_DESKTOP_COMMANDS), null);
+  assert.equal(resolveDesktopCommand('/model (MCP)name', table)?.args, '(MCP)name');
+  assert.equal(resolveDesktopCommand('/model (mcp)', table)?.args, '(mcp)');
 });
 
 test('a required-argument command invoked bare falls through to the engine', () => {
@@ -190,6 +202,7 @@ test('Desktop-owned slash commands call real GUI and IPC actions', async () => {
   assert.deepEqual(await run('/cd /tmp/work'), ['updateSessionWorkspace:cd:/tmp/work']);
   assert.deepEqual(await run('/resume'), ['resumeSession:']);
   assert.deepEqual(await run('/resume parser investigation'), ['resumeSession:parser investigation']);
+  assert.deepEqual(await run('/continue parser\ninvestigation'), ['resumeSession:parser\ninvestigation']);
   assert.deepEqual(await run('/copy'), [
     'copyLastResponse',
     'emit:ok:Copied the last response to the clipboard.',
@@ -209,6 +222,9 @@ test('workspace failures reach the composer without an invented success result',
 });
 
 test('project and plugin resume commands keep precedence over the Desktop picker', () => {
+  assert.equal(desktopCommandIsShadowed('/continue topic', [{
+    name: 'continue', description: 'Project continuation', source: 'project',
+  }]), true);
   assert.ok(resolveDesktopCommand('/resume search query', DESKTOP_COMMANDS));
   assert.equal(desktopCommandIsShadowed('/resume search query', [{
     name: 'resume', description: 'Project resume workflow', source: 'project',

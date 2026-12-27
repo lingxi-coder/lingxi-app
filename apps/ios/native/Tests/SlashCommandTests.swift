@@ -151,6 +151,21 @@ import XCTest
                 ),
             ]
             XCTAssertEqual(SlashCommandMatcher.argumentHint(for: "/review ", catalog: catalog), "[correct]")
+            XCTAssertEqual(SlashCommandMatcher.exactCommand(in: "/review high", catalog: catalog)?.name, "review")
+        }
+
+        func testBundledReviewCompactHintAndAliasAreIndependentOfProjectCommands() {
+            let bundled = ConversationSlashCommand(
+                name: "code-review", description: "", aliases: ["review"],
+                argumentHint: "[level] [--fix] [target]", menuDescription: nil, source: "bundled", hidden: false
+            )
+            for text in ["/code-review ", "/review "] {
+                XCTAssertEqual(SlashCommandMatcher.exactCommand(in: text, catalog: [bundled]), bundled)
+                XCTAssertEqual(
+                    SlashCommandMatcher.argumentHint(for: text, catalog: [bundled]),
+                    "[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]"
+                )
+            }
         }
 
         func testCommandCompletionAddsOneSpaceAndPreservesMatchedAlias() {
@@ -163,7 +178,7 @@ import XCTest
             XCTAssertEqual(SlashCommandMatcher.completedInput(for: command, in: "/r"), "/review ")
         }
 
-        func testNamedArgumentHintsUseNativeShellArgumentCount() {
+        func testNamedArgumentHintsUseNativePromptArgumentCount() {
             let catalog = [ConversationSlashCommand(
                 name: "deploy", description: "", aliases: [],
                 argumentHint: " <environment> [options] ",
@@ -179,9 +194,10 @@ import XCTest
                 ("/deploy '' ", "[region] [tag]"),
                 ("/deploy one\\ two ", "[region] [tag]"),
                 ("/deploy \"unterminated ", "[region] [tag]"),
-                ("/deploy one; ignored two ", "[region] [tag]"),
-                ("/deploy ENV=value production ", "[region] [tag]"),
-                ("/deploy one $(echo two) three ", "[region] [tag]"),
+                ("/deploy one; ignored two ", nil),
+                ("/deploy ENV=value production ", "[tag]"),
+                ("/deploy one $(echo two) three ", nil),
+                ("/deploy staging\nv1 ", "[tag]"),
                 ("/deploy one two ", "[tag]"),
                 ("/deploy one two three ", nil),
             ]

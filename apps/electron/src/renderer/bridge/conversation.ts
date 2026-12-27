@@ -1186,25 +1186,31 @@ function reduceConversationEvent(state: ConversationState, event: ClientEvent, n
 
     case 'slash_command_result': {
       // A background receipt can arrive after turn_started cleared the slash claim.
-      const reviewLaunch = !event.is_error && (state.pendingSlashName === '/code-review' || !state.pendingSlashName)
+      const reviewLaunch = !event.is_error
+        && (state.pendingSlashName === '/code-review' || state.pendingSlashName === '/review' || !state.pendingSlashName)
         && isCodeReviewReceipt(event.display);
       if (reviewLaunch || state.pendingSlashName === '/code-review' || state.pendingSlashName === '/fusion') {
-        const items = state.items.slice();
-        closeThinking(items, state.openThinkingIndex);
+        // A project command can own /review. Only a canonical launch receipt
+        // confirms the alias here, and a prior turn_started already echoed it.
+        const next = reviewLaunch && state.pendingSlashName === '/review' && state.pendingSlashPrompt
+          ? appendUserPrompt(state, state.pendingSlashPrompt, [], now)
+          : state;
+        const items = next.items.slice();
+        closeThinking(items, next.openThinkingIndex);
         const hasOutput = event.display.trim().length > 0;
         if (reviewLaunch) items.push({
-          type: 'command', id: itemId(state.nextId), name: '/code-review', output: event.display, isError: false,
+          type: 'command', id: itemId(next.nextId), name: '/code-review', output: event.display, isError: false,
         });
         else if (hasOutput) items.push({
-          type: 'narration', id: itemId(state.nextId), role: 'assistant',
+          type: 'narration', id: itemId(next.nextId), role: 'assistant',
           text: event.display, ...(event.is_error ? { tone: 'danger' as const } : {}),
         });
         return {
-          ...state, items, commandResult: null,
+          ...next, items, commandResult: null,
           running: state.pendingSlashName ? state.pendingSlashWasRunning : state.running,
           pendingSlashName: null, pendingSlashPrompt: null,
           openAssistantIndex: -1, openThinkingIndex: -1,
-          nextId: state.nextId + Number(hasOutput),
+          nextId: next.nextId + Number(hasOutput),
           ...(event.is_error ? { lastError: event.display } : {}),
         };
       }

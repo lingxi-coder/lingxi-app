@@ -231,6 +231,14 @@ test('every Desktop-only exception is real, documented, and collides with nothin
   }
 });
 
+test('aliases use the Desktop disposition of their command, except engine-owned /remote', () => {
+  const local = new Map(ALL_DESKTOP_COMMANDS.map((entry) => [entry.name, entry]));
+  for (const [alias, canonical] of engineAliases()) {
+    if (alias === 'remote' || !local.has(canonical)) continue;
+    assert.ok(local.get(canonical)?.aliases?.includes(alias), '/' + alias + ' must follow /' + canonical);
+  }
+});
+
 test('/remote stays the engine alias of /session and is not shadowed by /remote-control or /rc', () => {
   const spellings = ALL_DESKTOP_COMMANDS.flatMap((command) => [command.name, ...(command.aliases ?? [])]);
   assert.equal(spellings.includes('remote'), false);

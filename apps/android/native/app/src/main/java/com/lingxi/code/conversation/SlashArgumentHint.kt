@@ -33,7 +33,12 @@ internal fun slashArgumentHint(
     val command = commands.firstOrNull { it.name == token }
         ?: commands.firstOrNull { token in it.aliases }
         ?: return null
-    if (separator == draft.lastIndex && !command.argumentHint.isNullOrEmpty()) return command.argumentHint
+    if (separator == draft.lastIndex && !command.argumentHint.isNullOrEmpty()) {
+        if (command.source == "bundled" && command.name == "code-review") {
+            return "[low|medium|high|xhigh|max] [<pr#>|<branch>|<path>]"
+        }
+        return command.argumentHint
+    }
     if (command.argumentNames.isEmpty()) return null
     val count = argumentCount(draft.substring(separator + 1)) ?: return null
     return command.argumentNames.drop(count).joinToString(" ") { "[$it]" }.takeIf { it.isNotEmpty() }
@@ -67,5 +72,13 @@ internal fun slashCommandSuggestions(raw: String, commands: List<ConversationSla
         val exact = command.name.equals(query, true) || command.aliases.any { it.equals(query, true) }
         if (command.hidden) exact
         else exact || command.name.contains(query, true) || command.aliases.any { it.contains(query, true) } || command.description.contains(query, true)
-    }.sortedWith(compareBy<ConversationSlashCommand> { !it.name.startsWith(query, true) }.thenBy { it.name }).take(100)
+    }.sortedWith(compareBy<ConversationSlashCommand> {
+        when {
+            it.name.equals(query, true) -> 0
+            it.aliases.any { alias -> alias.equals(query, true) } -> 1
+            it.name.startsWith(query, true) -> 2
+            it.aliases.any { alias -> alias.startsWith(query, true) } -> 3
+            else -> 4
+        }
+    }.thenBy { it.name }).take(100)
 }

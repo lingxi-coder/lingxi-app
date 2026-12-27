@@ -756,12 +756,14 @@ impl ChatWidget {
     #[must_use]
     pub fn new(messages: Vec<RenderedMessage>, session: SessionInfo) -> Self {
         let theme = Theme::dark();
+        let mut bottom_pane = BottomPane::new(theme);
+        bottom_pane.set_command_model(session.models.iter().find(|m| m.is_current));
         Self {
             loop_interrupt: None,
             transcript: Transcript::from_messages(messages),
             message_anchor: None,
             history_offset: 0,
-            bottom_pane: BottomPane::new(theme),
+            bottom_pane,
             session,
             hyperlink_cwd_provider: None,
             theme,
@@ -1110,6 +1112,8 @@ impl ChatWidget {
     /// Replace the startup [`SessionInfo`] snapshot the screens and the
     /// model picker render from.
     pub fn set_session(&mut self, session: SessionInfo) {
+        self.bottom_pane
+            .set_command_model(session.models.iter().find(|m| m.is_current));
         self.session = session;
     }
 
@@ -2473,23 +2477,7 @@ impl ChatWidget {
                     .identify_assistant_text_rows(message_id, &uuids);
             }
             TurnEvent::CommandCatalogRefreshed { commands } => {
-                self.bottom_pane.set_registry_commands(
-                    commands
-                        .into_iter()
-                        .map(
-                            |command| crate::bottom_pane::completion_view::RegistrySlashRow {
-                                name: command.name,
-                                description: command.description,
-                                menu_description: command.menu_description,
-                                aliases: command.aliases,
-                                hidden: command.hidden,
-                                replaces_builtin: command.replaces_builtin,
-                                argument_hint: command.argument_hint,
-                                argument_names: command.argument_names,
-                            },
-                        )
-                        .collect(),
-                );
+                self.bottom_pane.set_registry_commands(commands);
             }
             TurnEvent::ResumeCatalogRefreshed { cwd, rows } => {
                 if self
@@ -2972,6 +2960,8 @@ impl ChatWidget {
         if selection_changed {
             self.session.model_provenance = lingxi_core::host::ModelProvenance::UserOrEnv;
         }
+        self.bottom_pane
+            .set_command_model(self.session.models.iter().find(|m| m.is_current));
     }
 
     /// Update one field of the shared statusline slot (no-op when unwired).
@@ -3579,16 +3569,40 @@ impl ChatWidget {
 
     // ===== Registry-dispatched command handlers (`crate::command::BUILTIN`) =====
 
-    /// `/help`: open the shortcuts + slash-commands screen.
-    pub(crate) fn cmd_help(&mut self, _args: &str) -> ChatOutcome {
-        let view = ScreenView::help_with_commands(self.bottom_pane.registry_commands());
+    /// Exact help requests stay local. Unknown names open the full list.
+    pub(crate) fn cmd_help(&mut self, args: &str) -> ChatOutcome {
+        if matches!(args, "effort" | "/effort") && self.orchestrator.is_some() {
+            return self.cmd_effort("--help");
+        }
+        let commands = self.bottom_pane.registry_commands();
+        if !args.is_empty() {
+            if let Some(text) = crate::bottom_pane::completion_view::command_help(args, commands) {
+                return self.show_system_text(&text, false);
+            }
+        }
+        let view = ScreenView::help_with_commands(commands);
         self.bottom_pane.show_view(Box::new(view));
         ChatOutcome::RefreshCommandCatalog
     }
 
-    /// Toggle the full-screen renderer.  The app owns terminal-mode changes so
-    /// the widget only emits an intent.
-    pub(crate) fn cmd_tui(&mut self, _args: &str) -> ChatOutcome {
+    /// Keep bare /tui as the in-process toggle. An explicit selection is
+    /// idempotent, and the old /tui default spelling still selects classic.
+    pub(crate) fn cmd_tui(&mut self, args: &str) -> ChatOutcome {
+        let fullscreen = match args.trim().to_lowercase().as_str() {
+            "" => return ChatOutcome::ToggleFullscreen,
+            "classic" | "default" => false,
+            "fullscreen" => true,
+            unknown => {
+                return self.show_system_text(
+                    &format!("Unknown renderer \"{unknown}\". Usage: /tui <classic|fullscreen>"),
+                    true,
+                )
+            }
+        };
+        if fullscreen == self.collapse_fullscreen {
+            let current = if fullscreen { "fullscreen" } else { "classic" };
+            return self.show_system_text(&format!("Already using the {current} renderer."), false);
+        }
         ChatOutcome::ToggleFullscreen
     }
 
@@ -7061,7 +7075,7 @@ fn registry_slash_rows(
         }
         client::protocol::text::ClientTextDto::from_code_units(units)
     };
-    reg.list_all()
+    reg.palette_commands()
         .into_iter()
         .filter(|c| {
             reg.mod_owner_of(&c.name).is_some()
@@ -7077,12 +7091,10 @@ fn registry_slash_rows(
         .map(|c| crate::bottom_pane::completion_view::RegistrySlashRow {
             name: with_slash(&c.name),
             description: to_text(&c.description),
-            menu_description: c
-                .menu_description
-                .as_ref()
-                .map(|text| client::protocol::text::ClientTextDto::from_utf8(text)),
+            menu_description: crate::command::menu_description(&c),
             aliases: c.aliases.iter().map(|a| with_slash(a)).collect(),
-            hidden: false,
+            hidden: c.is_hidden,
+            builtin: c.source == command_api::CommandSource::Bundled,
             replaces_builtin: false,
             argument_hint: c.argument_hint.as_ref().map(to_text),
             argument_names: if matches!(&c.kind, SlashCommandKind::Builtin { .. }) {
@@ -9047,6 +9059,50 @@ mod tests {
     }
 
     #[test]
+    fn explicit_tui_selection_does_not_flip_an_already_selected_renderer() {
+        let mut widget = widget();
+        for alias in ["/tui default", "/tui classic"] {
+            assert!(matches!(
+                submit_command(&mut widget, alias),
+                ChatOutcome::Continue
+            ));
+            assert_eq!(
+                last_system_text(&widget),
+                "Already using the classic renderer."
+            );
+        }
+        assert!(matches!(
+            submit_command(&mut widget, "/tui fullscreen"),
+            ChatOutcome::ToggleFullscreen
+        ));
+        widget.set_collapse_fullscreen(true);
+        assert!(matches!(
+            submit_command(&mut widget, "/tui FULLSCREEN"),
+            ChatOutcome::Continue
+        ));
+        assert_eq!(
+            last_system_text(&widget),
+            "Already using the fullscreen renderer."
+        );
+        assert!(matches!(
+            submit_command(&mut widget, "/tui Bad"),
+            ChatOutcome::Continue
+        ));
+        assert_eq!(
+            last_system_text(&widget),
+            "Unknown renderer \"bad\". Usage: /tui <classic|fullscreen>"
+        );
+        assert!(matches!(
+            submit_command(&mut widget, "/tui"),
+            ChatOutcome::ToggleFullscreen
+        ));
+        assert!(matches!(
+            submit_command(&mut widget, "/tui classic"),
+            ChatOutcome::ToggleFullscreen
+        ));
+    }
+
+    #[test]
     fn focus_command_requires_fullscreen_when_inline() {
         let mut widget = widget();
 
@@ -10629,6 +10685,33 @@ mod tests {
     }
 
     #[test]
+    fn model_label_follows_session_selection_and_respects_mod_descriptions() {
+        let mut widget = widget_with_models();
+        let refresh = |description: &str| TurnEvent::CommandCatalogRefreshed {
+            commands: vec![tui_core::orchestrator_bridge::CommandCatalogEntry {
+                name: "/model".into(),
+                description: description.into(),
+                menu_description: None,
+                aliases: vec![],
+                hidden: false,
+                builtin: true,
+                replaces_builtin: true,
+                argument_hint: Some("[model]".into()),
+                argument_names: Vec::new(),
+            }],
+        };
+        widget.apply_turn_event(refresh(crate::command::MODEL_DESCRIPTION));
+        widget.cmd_help("model");
+        assert!(last_system_text(&widget).contains("Switch model (currently Opus)"));
+        widget.set_current_model("claude-sonnet-5", Some("anthropic"));
+        widget.cmd_help("model");
+        assert!(last_system_text(&widget).contains("Switch model (currently Sonnet)"));
+        widget.apply_turn_event(refresh("Choose provider"));
+        widget.cmd_help("model");
+        assert!(last_system_text(&widget).contains("Choose provider"));
+    }
+
+    #[test]
     fn command_catalog_refresh_event_updates_open_popup_without_losing_input() {
         let mut widget = widget();
         for ch in "/pla".chars() {
@@ -10641,6 +10724,7 @@ mod tests {
                 menu_description: Some("plugin command".into()),
                 aliases: vec!["/pp".into()],
                 hidden: false,
+                builtin: false,
                 replaces_builtin: false,
                 argument_hint: None,
                 argument_names: Vec::new(),
@@ -12842,6 +12926,24 @@ mod tests {
     }
 
     #[test]
+    fn named_help_is_local_and_unknown_names_open_general_help() {
+        let mut widget = widget();
+        assert!(matches!(
+            submit_command(&mut widget, "/help /cost"),
+            ChatOutcome::Continue
+        ));
+        assert!(last_system_text(&widget).contains(
+            "/usage\nShow session cost, plan usage, and activity stats\nAlso: /cost, /stats"
+        ));
+        assert!(matches!(
+            submit_command(&mut widget, "/help unknown"),
+            ChatOutcome::RefreshCommandCatalog
+        ));
+        assert!(widget.bottom_pane().view_stack().contains::<ScreenView>());
+        assert!(!widget.turn_running());
+    }
+
+    #[test]
     fn slash_dispatch_routes_through_the_registry() {
         let mut widget = widget();
         // Registered command: focused view opens, no prompt turn starts.
@@ -12866,7 +12968,7 @@ mod tests {
 
         // Argument gating mirrors the registry: no-arg commands reject
         // trailing args, arg-taking commands require them.
-        assert!(widget.handle_slash("/help extra".into()).is_none());
+        assert!(widget.handle_slash("/exit extra".into()).is_none());
         assert!(widget.handle_slash("/image".into()).is_none());
     }
 

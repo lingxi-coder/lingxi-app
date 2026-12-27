@@ -182,6 +182,9 @@ pub struct CommandCatalogEntry {
     pub aliases: Vec<client::protocol::text::ClientTextDto>,
     /// Hidden entries still dispatch and may surface on an exact name match.
     pub hidden: bool,
+    /// Built-in command or bundled skill. Same-name project and plugin
+    /// commands retain their own hints and documentation.
+    pub builtin: bool,
     /// A described static TUI command replaces its original menu row.
     pub replaces_builtin: bool,
     /// Argument hint returned by `command.describe`.

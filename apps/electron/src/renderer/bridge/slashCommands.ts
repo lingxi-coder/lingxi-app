@@ -32,11 +32,10 @@ function commandScore(command: SlashCommandDto, query: string): number | undefin
   const aliases = (command.aliases ?? []).map((alias) => alias.toLocaleLowerCase());
   // A hidden command is resolvable by its EXACT name and nothing else — the
   // DTO's stated contract (client-protocol/src/listings.rs:377).
-  if (command.hidden) {
-    return normalized && (name === normalized || aliases.includes(normalized)) ? 0 : undefined;
-  }
+  if (normalized && name === normalized) return 0;
+  if (normalized && aliases.includes(normalized)) return 1;
+  if (command.hidden) return undefined;
   if (!normalized) return 0;
-  if (name === normalized || aliases.includes(normalized)) return 0;
   if (name.startsWith(normalized)) return 10;
   if (aliases.some((alias) => alias.startsWith(normalized))) return 15;
   if (name.includes(normalized)) return 20;

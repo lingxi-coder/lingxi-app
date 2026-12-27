@@ -321,6 +321,37 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("drafts/deep/other")), Data("unmodified".utf8))
     }
 
+    func testQueuedDeleteRejectsReplacedParent() async throws {
+        let folder = try await repo.createDirectory(in: paths.guestHome, name: "original")
+        try write("original/file", "retain")
+        let target = try await repo.deletionTarget(for: folder + "/file", directoryOnly: false)
+        let original = root.appendingPathComponent("original")
+        let moved = root.appendingPathComponent("moved")
+        do {
+            try await repo.deleteConfirmed(target, protectedPaths: [], hooks: .init(beforeDeleteCommit: {
+                try FileManager.default.moveItem(at: original, to: moved)
+                try FileManager.default.createDirectory(at: original, withIntermediateDirectories: false)
+            }))
+            XCTFail("The queued deletion followed the renamed parent")
+        } catch WorkspaceDirectoryError.changed {}
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent("file")), Data("retain".utf8))
+    }
+
+    func testEraseTracksOnlyItsOwnHardLinkChanges() async throws {
+        let path = try await repo.createDirectory(in: paths.guestHome, name: "aliases")
+        try write("aliases/a", "same")
+        for name in ["b", "c"] {
+            try FileManager.default.linkItem(at: root.appendingPathComponent("aliases/a"),
+                                            to: root.appendingPathComponent("aliases/" + name))
+        }
+        try await repo.deleteDirectory(path, protectedPaths: [])
+        let entries = try await repo.deletedItems()
+        let confirmation = try await repo.prepareErase(XCTUnwrap(entries.first))
+        try await repo.erase(confirmation)
+        let remaining = try await repo.deletedItems()
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     func testEraseChecksEachConfirmedChildEvenAfterTheEditorHasClosed() async throws {
         let item = try await deletedFolder("drafts", notes: 1)
         let confirmation = try await repo.prepareErase(item)

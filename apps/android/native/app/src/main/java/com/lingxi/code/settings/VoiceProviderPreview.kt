@@ -66,7 +66,7 @@ internal data class VoiceProviderSelection(
         val row = matching?.accountScope?.let { scope -> rows.singleOrNull { scope.matchesAccount(accounts, it) } }
             ?: rows.singleOrNull()?.takeIf { pin != null || profileId?.startsWith("account.") == true }
         val key = VoiceNoticeKey(kind, input, session.takeIf { follows }, accounts.storeScope,
-            rows.associate { it.accountId to it.identityGeneration })
+            (row?.let { listOf(it) } ?: rows).associate { it.accountId to it.identityGeneration })
         return VoiceNoticeRoute(key, row?.displayName?.takeIf { it.isNotBlank() },
             unavailable && matching?.accountIssue == AudioAccountIssue.Quota)
     }
@@ -90,6 +90,15 @@ internal data class VoiceProviderSelection(
         val issue = reasons.distinct().singleOrNull() ?: AudioAccountIssue.Unavailable
         return ProviderAudioCapability(true, "unavailable", null, profileId, rows.first().providerId, cloud.modelId, accountIssue = issue,
             sessionId = session?.id.takeIf { follows }, sessionAccountScope = session?.accountScope.takeIf { follows })
+    }
+
+    fun resolved(probe: ProviderAudioCapability, now: Long): ProviderAudioCapability? {
+        val local = pending(now)
+        if (!accepts(probe)) return local
+        if (!probe.supported || probe.readiness == "unsupported" || probe.readiness == "needs_configuration") return probe
+        // Keep the catalog and the host's explicit reason. A late ready result
+        // must not undo a local block observed while the probe was in flight.
+        return if (probe.available && local != null) probe.copy(accountIssue = local.accountIssue) else probe
     }
 
     fun accepts(result: ProviderAudioCapability): Boolean {

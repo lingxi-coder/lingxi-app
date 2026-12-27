@@ -33,6 +33,21 @@ class VoiceProviderPreviewTest {
     private fun selection(id: String?, directory: ProviderAccountsState = accounts, session: VoiceProbeSession? = null) =
         VoiceProviderSelection("recognition", config(id), directory, session)
 
+    @Test fun confirmedPoolAccountFencesLateFailuresAndKeepsCatalog() {
+        val pool = selection("test")
+        val first = blocked.copy(profileId = "test")
+        val second = ready.copy(profileId = "test")
+        assertNotEquals(pool.notice(first, false).key, pool.notice(second, false).key)
+        val fixed = selection("account.a")
+        for (status in listOf("unsupported", "needs_configuration")) {
+            val result = blocked.copy(readiness = status, accountIssue = null)
+            assertEquals(result, fixed.resolved(result, 1))
+        }
+        assertEquals(blocked, fixed.resolved(blocked, 1))
+        assertEquals(blocked, fixed.resolved(blocked.copy(accountIssue = null), 1))
+        assertTrue(fixed.resolved(blocked.copy(accountIssue = null), 101)!!.available)
+    }
+
     @Test fun knownQuotaAppearsBeforeTapSurvivesUnrelatedHealthAndDisappearsAfterRecovery() {
         val voice = config("account.a")
         val selected = selection("account.a")

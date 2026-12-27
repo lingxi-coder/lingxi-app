@@ -2663,12 +2663,13 @@ final class EngineConversationSource: ConversationSource {
     }
 
     /// One reviewed recording, one fresh provider connection, no microphone or Agent history.
-    private func isCurrentVoiceTarget(_ binding: AudioPromptBinding, _ target: NativeVoiceTarget) -> Bool {
+    func isCurrentVoiceTarget(_ binding: AudioPromptBinding, _ target: NativeVoiceTarget) -> Bool {
+        guard IOSAudioProviderService.shared.acceptsScope(target.accountScope, profile: target.profile) else { return false }
         if target.question == nil { return NativeVoiceTarget.current == target }
-        return target.profile == binding.profileId && model.activeModelId.split(separator: "/").last.map(String.init) == target.model
+        return target.accountScope == binding.pin && target.profile == binding.profileId && model.activeModelId.split(separator: "/").last.map(String.init) == target.model
     }
 
-    func nativeVoiceReply(binding: AudioPromptBinding, target: NativeVoiceTarget, wave: Data) async throws -> Data {
+    func nativeVoiceReply(binding: AudioPromptBinding, target: NativeVoiceTarget, wave: Data) async throws -> (pcm: Data, scope: String?) {
         guard let handle, AudioPromptDraft.valid(wave), await recordingBinding() == binding,
               isCurrentVoiceTarget(binding, target) else { throw AudioServiceFailure.unavailable }
         let op = UUID().uuidString.lowercased()
@@ -2677,7 +2678,14 @@ final class EngineConversationSource: ConversationSource {
             "cloud": ["binding": "explicit_profile", "profileId": target.profile, "modelId": target.model, "workspaceId": target.workspaceId as Any? ?? NSNull()],
             "session": ["sessionId": binding.sessionId, "profileId": target.profile, "accountScope": "unbound"]
         ]
-        if let scope = target.accountScope { request["expectedAccountScope"] = scope }
+        if let scope = target.accountScope {
+            if target.profile.hasPrefix("account.") {
+                request["expectedAccountScope"] = scope
+            } else {
+                request["cloud"] = ["binding": "follow_session", "modelId": target.model]
+                request["session"] = ["sessionId": binding.sessionId, "profileId": target.profile, "accountScope": scope]
+            }
+        }
         if let question = target.question { request["question"] = question }
         if let voice = target.voice { request["voice"] = voice }
         let json = String(decoding: try JSONSerialization.data(withJSONObject: request), as: UTF8.self)
@@ -2697,6 +2705,14 @@ final class EngineConversationSource: ConversationSource {
         do {
             var pcm = Data()
             var sent = false
+            var selectedScope: String?
+            func validateSelection() async throws {
+                guard await recordingBinding() == binding, isCurrentVoiceTarget(binding, target),
+                      IOSAudioProviderService.shared.acceptsScope(selectedScope, profile: target.profile) else {
+                    throw CancellationError()
+                }
+                try Task.checkCancellation()
+            }
             for try await raw in listener.events {
                 try Task.checkCancellation()
                 guard let event = try JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
@@ -2708,11 +2724,15 @@ final class EngineConversationSource: ConversationSource {
                           event["model"] as? String == target.model, let format = event["inputFormat"] as? [String: Any],
                           let rate = format["sampleRateHz"] as? Int, await recordingBinding() == binding,
                           isCurrentVoiceTarget(binding, target) else { throw AudioServiceFailure.unavailable }
+                    selectedScope = event["accountScope"] as? String
+                    guard let selectedScope, !selectedScope.isEmpty,
+                          target.accountScope == nil || selectedScope == target.accountScope else { throw CancellationError() }
                     let input = try NativeVoiceTarget.input(wave, rate: rate)
                     for offset in stride(from: 0, to: input.count, by: rate * 2) {
-                        try Task.checkCancellation()
+                        try await validateSelection()
                         try await socket.sendAudio(pcm: input.subdata(in: offset..<min(input.count, offset + rate * 2)))
                     }
+                    try await validateSelection()
                     try await socket.commitInput()
                     sent = true
                 case "audio_delta":
@@ -2723,9 +2743,15 @@ final class EngineConversationSource: ConversationSource {
                     pcm.append(chunk)
                 case "agent_turn_completed":
                     guard sent, !pcm.isEmpty else { throw AudioServiceFailure.unavailable }
+                    try await validateSelection()
                     await socket.abort()
-                    return pcm
-                case "closed", "error", "tool_call", "interrupted": throw AudioServiceFailure.unavailable
+                    return (pcm, selectedScope)
+                case "error":
+                    try await validateSelection()
+                    if event["kind"] as? String == "cancelled" { throw AudioServiceFailure.cancelled }
+                    if let issue = AudioAccountIssue.failure(event) { throw AudioServiceFailure.nativeFailure(issue.message) }
+                    throw AudioServiceFailure.unavailable
+                case "closed", "tool_call", "interrupted": throw AudioServiceFailure.unavailable
                 default: continue
                 }
             }

@@ -208,6 +208,35 @@ final class IOSAudioCallbackCloudTests: XCTestCase {
         XCTAssertFalse(provider.isCurrent(second, bindings: bindings, owner: nil))
     }
 
+    func testFirstSelectionRejectsRotatedDisabledAndForeignCredentials() throws {
+        let engine = CallbackTestEngine()
+        defer { withExtendedLifetime(engine) {} }
+        let attachment = try XCTUnwrap(IOSMediaAttachmentIdentity(hostID: UUID().uuidString.lowercased(), generation: 1))
+        let owner = IOSAudioOwner.attached(attachment: attachment, logicalOwner: .session(sessionID: "session-a"))
+        let request = #"{"cloud":{"binding":"follow_session"},"session":{"sessionId":"session-a","profileId":"openai","accountScope":"unbound"}}"#
+        let scope = #"{"store_scope":"home","account_id":"A","identity_generation":1}"#
+        for (store, enabled, generation) in [("home", true, 2), ("home", false, 1), ("other", true, 1), ("home", true, 1)] {
+            let row = ProviderAccount(accountId: "A", providerId: "openai", displayName: "A", authKind: "api_key",
+                executionBindingId: "openai", enabled: enabled, userPriority: 0, configRevision: 1, identityGeneration: UInt64(generation))
+            let service = IOSAudioProviderService(accounts: {
+                .init(storeScope: store, configRevision: 1, accounts: [row], health: [])
+            })
+            service.claimSessionContext(ownerID: "engine")
+            XCTAssertTrue(service.attach(engine: engine, ownerID: "engine", engineAttachmentIdentity: attachment))
+            XCTAssertTrue(service.setSessionContext(sessionID: "session-a", profileID: "openai", accountScope: "unbound",
+                ownerID: "engine", engineAttachmentIdentity: attachment, engine: engine))
+            let ready = ["type": "session_ready", "profileId": "account.A", "accountScope": scope]
+            let selected = service.bindSelectedAccount(ready, owner: owner, requestJSON: request)
+            let valid = enabled && generation == 1 && store == "home"
+            XCTAssertEqual(selected != nil, valid)
+            XCTAssertEqual(service.sessionContext(for: owner)?.accountScope, valid ? scope : "unbound")
+            XCTAssertFalse(service.acceptsScope(scope, profile: "account.B"))
+            if !valid {
+                XCTAssertNil(service.bindSelectedAccount(["usageContext": ready], owner: owner, requestJSON: request))
+            }
+        }
+    }
+
     func testKnownQuotaAndCredentialRotationOnlyAffectTheChosenVoiceAccount() async throws {
         let engine = CallbackTestEngine()
         defer { withExtendedLifetime(engine) {} }

@@ -146,6 +146,27 @@ fn accepts_response(active: &mut Option<String>, event: &RealtimeEvent) -> bool 
     true
 }
 
+// The SDK strips raw events from isolated Qwen batches. Keep only the
+// failed envelope for the existing ID-checked decoder, never for the UI.
+fn isolated_batch(model: &str, event: RealtimeEvent) -> Result<Vec<RealtimeEvent>, RealtimeError> {
+    let tail = match &event {
+        RealtimeEvent::ProviderEvent { name, native }
+            if model.starts_with("qwen")
+                && name == "response.done"
+                && native.pointer("/response/status").and_then(Value::as_str) == Some("failed") =>
+        {
+            Some(RealtimeEvent::ProviderEvent {
+                name: name.clone(),
+                native: native.clone(),
+            })
+        }
+        _ => None,
+    };
+    let mut batch = isolated_events(model, event)?;
+    batch.extend(tail);
+    Ok(batch)
+}
+
 impl IsolatedRun {
     /// Match the Agent's response.done handling. The SDK emits the failure
     /// status and error detail as separate, ordered parts of the same frame.
@@ -154,7 +175,6 @@ impl IsolatedRun {
         &mut self,
         event: RealtimeEvent,
         mut batch: impl Iterator<Item = RealtimeEvent>,
-        cancelling: bool,
     ) -> Result<RealtimeEvent, orchestrator::OrchestratorError> {
         let failed =
             || orchestrator::OrchestratorError::Internal("standalone audio provider failed".into());
@@ -163,7 +183,7 @@ impl IsolatedRun {
             RealtimeEvent::TurnCompleted {
                 turn_id,
                 status: Some(status),
-            } if !cancelling && status == "failed" => {
+            } if status == "failed" => {
                 let mut frame = orchestrator::FailedRealtimeResponse::new(turn_id);
                 loop {
                     // Some adapters expand a provider envelope into a batch;
@@ -709,17 +729,27 @@ async fn run_isolated(
         let Some(event) = event else {
             return Ok(End::Closed);
         };
-        let mut batch = isolated_events(model, event)
+        let mut batch = isolated_batch(model, event)
             .map_err(|_| invalid())?
             .into_iter();
         while let Some(event) = batch.next() {
-            if !accepts_response(&mut response_id, &event) {
+            if matches!(event, RealtimeEvent::ProviderEvent { .. })
+                || !accepts_response(&mut response_id, &event)
+            {
                 continue;
             }
-            let event = run.checked_event(event, &mut batch, cancelling).await?;
+            let event = run.checked_event(event, &mut batch).await?;
             if cancelling {
                 match event {
-                    RealtimeEvent::TurnCompleted { .. } => {
+                    RealtimeEvent::TurnCompleted { status, .. } => {
+                        if status.as_deref().is_some_and(|value| {
+                            !matches!(
+                                value,
+                                "cancelled" | "canceled" | "completed" | "succeeded" | "success"
+                            )
+                        }) {
+                            return Err(invalid());
+                        }
                         cancelling = false;
                         cancel_deadline = None;
                         awaiting = false;
@@ -1437,6 +1467,29 @@ mod failure_tests;
 mod tests {
     use super::*;
 
+    #[test]
+    fn isolated_qwen_failure_keeps_only_the_matching_response_detail() {
+        for status in ["failed", "cancelled"] {
+            let raw = RealtimeEvent::ProviderEvent {
+                name: "response.done".into(),
+                native: json!({"type":"response.done","response":{"id":"r","status":status,
+                    "status_details":{"error":{"code":"insufficient_quota"}}}}),
+            };
+            let mut batch = isolated_batch("qwen-omni", raw).unwrap().into_iter();
+            let done = batch.next().unwrap();
+            assert!(!accepts_response(&mut Some("old".into()), &done));
+            assert!(accepts_response(&mut Some("r".into()), &done));
+            if status == "failed" {
+                let mut decoder = orchestrator::FailedRealtimeResponse::new(Some("r".into()));
+                assert!(matches!(decoder.consume_provider(batch.next()),
+                    RealtimeEvent::ProviderError { code: Some(code), .. } if code == "insufficient_quota"));
+            } else {
+                assert!(matches!(batch.next(), Some(RealtimeEvent::Interrupted)));
+            }
+            assert!(batch.next().is_none());
+        }
+    }
+
     fn test_registration(
         cancel: &CancellationToken,
     ) -> (Arc<Registration>, RegistrationPart, RegistrationPart) {
@@ -1814,10 +1867,11 @@ mod tests {
     async fn isolated_sessions_exchange_pcm_and_end_turns_without_agent_work() {
         use futures::{channel::mpsc as wire, StreamExt};
         use sdk::protocol::{ProviderProfile, Region, Secret};
-        struct Echo(Arc<Mutex<Vec<String>>>, bool);
+        struct Echo(Arc<Mutex<Vec<String>>>, bool, bool);
         struct EchoSink(
             wire::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
             Arc<Mutex<Vec<String>>>,
+            bool,
             bool,
         );
         #[async_trait::async_trait]
@@ -1848,7 +1902,12 @@ mod tests {
                 if kind == "response.cancel" {
                     for event in [
                         json!({"type":"response.audio.delta","delta":"CQI=","item_id":"stale"}),
-                        json!({"type":"response.done","response":{"id":"response-1","status":"cancelled"}}),
+                        if self.3 {
+                            json!({"type":"response.done","response":{"id":"response-1","status":"failed",
+                                "status_details":{"error":{"code":"insufficient_quota"}}}})
+                        } else {
+                            json!({"type":"response.done","response":{"id":"response-1","status":"cancelled"}})
+                        },
                     ] {
                         self.0
                             .unbounded_send(Ok(RealtimeFrame::text(event.to_string())))
@@ -1895,12 +1954,12 @@ mod tests {
                 )))
                 .unwrap();
                 Ok(RealtimeConnection {
-                    outbound: Box::new(EchoSink(tx, self.0.clone(), self.1)),
+                    outbound: Box::new(EchoSink(tx, self.0.clone(), self.1, self.2)),
                     inbound: rx.boxed(),
                 })
             }
         }
-        for duplex in [false, true] {
+        for (duplex, reject_cancel) in [(false, false), (true, false), (true, true)] {
             for (vendor, url) in [
                 ("zhipu", "https://open.bigmodel.cn/api/paas/v4"),
                 ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
@@ -1919,7 +1978,7 @@ mod tests {
                     &sdk::audio::AudioRoute::new("fixture", "test"),
                     AudioRealtimeConfig::default(),
                     Secret::new("test".into()),
-                    Arc::new(Echo(sent.clone(), duplex)),
+                    Arc::new(Echo(sent.clone(), duplex, reject_cancel)),
                     RealtimeLimits::default(),
                     Some("ws-override"),
                 )
@@ -1957,6 +2016,19 @@ mod tests {
                             .await
                             .unwrap();
                             if turn == 1 {
+                                if reject_cancel {
+                                    for expected in ["interrupted", "error"] {
+                                        let event =
+                                            canonical_agent_event(rx.recv().await.unwrap(), &ready)
+                                                .unwrap()
+                                                .unwrap();
+                                        assert_eq!(event["type"], expected);
+                                        if expected == "error" {
+                                            assert_eq!(event["reasonCode"], "quota_exhausted");
+                                        }
+                                    }
+                                    return;
+                                }
                                 for expected in ["interrupted", "agent_turn_completed"] {
                                     assert_eq!(
                                         canonical_agent_event(rx.recv().await.unwrap(), &ready)
@@ -2002,7 +2074,7 @@ mod tests {
                 .await
                 .unwrap();
                 cancel.cancel();
-                task.await.unwrap().unwrap();
+                assert_eq!(task.await.unwrap().is_err(), reject_cancel);
                 driver.abort();
                 assert_eq!(
                     sent.lock()
@@ -2010,7 +2082,7 @@ mod tests {
                         .iter()
                         .filter(|kind| kind.as_str() == "response.create")
                         .count(),
-                    2
+                    if reject_cancel { 1 } else { 2 }
                 );
             }
         }

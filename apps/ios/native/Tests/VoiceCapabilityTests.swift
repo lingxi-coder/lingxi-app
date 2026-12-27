@@ -69,6 +69,19 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertEqual(reopened.modelStates[recognition.id], .notInstalled)
     }
 
+    func testRecordingReplyPinsCredentialAndSeparatesCancellationFromErrors() {
+        let first = AudioPromptBinding(sessionId: "s", profileId: "account.A", accountScope: "generation-1")
+        let rotated = AudioPromptBinding(sessionId: "s", profileId: "account.A", accountScope: "generation-2")
+        XCTAssertNotEqual(first, rotated)
+        XCTAssertNil(AudioPromptBinding(sessionId: "s", profileId: "pool", accountScope: "unbound").pin)
+        XCTAssertNil(AudioPromptBinding.replyMessage(CancellationError()))
+        XCTAssertNil(AudioPromptBinding.replyMessage(AudioServiceFailure.cancelled))
+        for issue in [AudioAccountIssue.quota, .rateLimited, .authentication] {
+            XCTAssertEqual(AudioPromptBinding.replyMessage(AudioServiceFailure.nativeFailure(issue.message)), issue.message)
+        }
+        XCTAssertEqual(AudioPromptBinding.replyMessage(AudioServiceFailure.unavailable), String(localized: "audio_reply_failed"))
+    }
+
     func testRouteAvailabilityUsesLocalizedLabels() {
         let model = VoiceCapabilityModel(defaults: defaults)
         XCTAssertEqual(model.availabilityLabel("offlineModelNotInstalled"), String(localized: "audio_model_not_installed"))

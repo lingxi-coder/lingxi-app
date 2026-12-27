@@ -103,7 +103,7 @@ fn default_limit() -> usize {
 pub struct AudioProviderHost {
     client: sdk::LlmClient,
     credential_ids: BTreeMap<String, String>,
-    managed_scopes: BTreeMap<String, AccountResourceScope>,
+    managed_scopes: Option<BTreeMap<String, AccountResourceScope>>,
     bound_services: llm_runtime::services::ProviderServices,
     #[cfg(test)]
     credential_probes: std::sync::atomic::AtomicUsize,
@@ -162,7 +162,7 @@ impl AudioProviderHost {
         Self {
             client: services.client().clone(),
             credential_ids,
-            managed_scopes: BTreeMap::new(),
+            managed_scopes: None,
             bound_services: services,
             #[cfg(test)]
             credential_probes: std::sync::atomic::AtomicUsize::new(0),
@@ -176,17 +176,20 @@ impl AudioProviderHost {
         mut self,
         accounts: &[lingxi_core::host::provider_accounts::AccountMetadata],
     ) -> Self {
-        self.managed_scopes = accounts
-            .iter()
-            .map(|account| {
-                let scope = AccountResourceScope {
-                    store_scope: account.credential_ref.store_scope.clone(),
-                    account_id: account.account_id.clone(),
-                    identity_generation: account.identity_generation,
-                };
-                (format!("account.{}", account.account_id), scope)
-            })
-            .collect();
+        self.managed_scopes = Some(
+            accounts
+                .iter()
+                .filter(|account| account.enabled)
+                .map(|account| {
+                    let scope = AccountResourceScope {
+                        store_scope: account.credential_ref.store_scope.clone(),
+                        account_id: account.account_id.clone(),
+                        identity_generation: account.identity_generation,
+                    };
+                    (format!("account.{}", account.account_id), scope)
+                })
+                .collect(),
+        );
         self
     }
 
@@ -374,7 +377,13 @@ impl AudioProviderHost {
         // A concrete profile and a supplied session pin must name the same
         // account, even on hosts without an eagerly loaded account directory.
         if let Some(id) = profile.strip_prefix("account.") {
-            let managed = self.managed_scopes.get(&profile);
+            let managed = self
+                .managed_scopes
+                .as_ref()
+                .and_then(|rows| rows.get(&profile));
+            if self.managed_scopes.is_some() && managed.is_none() {
+                return Err(invalid_account_binding());
+            }
             if account == lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE {
                 if let Some(scope) = managed {
                     account = serde_json::to_string(scope).expect("serializable account scope");
@@ -383,6 +392,15 @@ impl AudioProviderHost {
                 let supplied = serde_json::from_str::<AccountResourceScope>(&account)
                     .map_err(|_| invalid_account_binding())?;
                 if supplied.account_id != id || managed.is_some_and(|scope| scope != &supplied) {
+                    return Err(invalid_account_binding());
+                }
+            }
+        }
+        if let Some(directory) = &self.managed_scopes {
+            if account != UNBOUND_ACCOUNT_SCOPE {
+                let pin = serde_json::from_str::<AccountResourceScope>(&account)
+                    .map_err(|_| invalid_account_binding())?;
+                if directory.get(&format!("account.{}", pin.account_id)) != Some(&pin) {
                     return Err(invalid_account_binding());
                 }
             }
@@ -1241,6 +1259,7 @@ mod tests {
                 "identityGeneration":1,"configRevision":1,"userPriority":0}]
         }))
         .unwrap();
+        let host = host.with_managed_accounts(&accounts.accounts);
         for profile in ["openai".to_owned(), format!("account.{id}")] {
             let mut query = request("realtime");
             query["cloud"]["profileId"] = json!(profile);
@@ -1255,6 +1274,20 @@ mod tests {
             assert_eq!(scope.account_id, id);
             assert_eq!(scope.store_scope, "fixture");
             assert_eq!(scope.identity_generation, 1);
+            query["cloud"]["binding"] = json!("follow_session");
+            query["session"] = json!({"sessionId":"s","profileId":profile,
+                "accountScope":preview["accountScope"]});
+            assert!(host
+                .resolve(&host.parse(&query.to_string()).unwrap())
+                .is_ok());
+            query["session"]["accountScope"] = json!(json!({
+                "store_scope":"fixture","account_id":id,"identity_generation":2
+            })
+            .to_string());
+            let stale = host
+                .capability_value(&query.to_string(), Some(&accounts))
+                .await;
+            assert_eq!(stale["error"]["kind"], "invalid_request");
             assert!(!preview.to_string().contains("host-test-key"));
         }
         assert!(wire.sent.lock().unwrap().is_empty());

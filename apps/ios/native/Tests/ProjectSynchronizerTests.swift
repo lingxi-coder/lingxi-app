@@ -1355,7 +1355,7 @@ final class ProjectSynchronizerTests: XCTestCase {
         let resolver = TestBookmarkResolver()
         let stable = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
         for direction in ["export", "import"] {
-            for edit in ["control", "source", "destination", "removed", "unchanged"] {
+            for edit in ["control", "source", "destination", "removed", "unchanged", "added"] {
                 let name = direction + "-" + edit
                 for leaf in ["a", "z"] { try writeExternal(name + "/" + leaf, "base") }
                 let folder = externalRoot.appendingPathComponent(name)
@@ -1374,6 +1374,7 @@ final class ProjectSynchronizerTests: XCTestCase {
                     // a has already been reconciled by the time z is claimed.
                     if edit == "unchanged" { try v2.write(to: a, options: .atomic); return }
                     guard (try? Data(contentsOf: target)) == v1 else { return }
+                    if edit == "added" { try v2.write(to: source.appendingPathComponent("new")) }
                     if edit == "source" { try v2.write(to: a, options: .atomic) }
                     if edit == "destination" { try v2.write(to: target, options: .atomic) }
                     if edit == "removed" { try FileManager.default.removeItem(at: a) }
@@ -1385,7 +1386,9 @@ final class ProjectSynchronizerTests: XCTestCase {
                 XCTAssertEqual(try Data(contentsOf: target), edit == "destination" ? v2 :
                     (edit == "unchanged" ? Data("base".utf8) : v1))
                 let retry = try exporting ? stable.export(projectId: id) : stable.reimport(projectId: id)
-                if edit == "destination" {
+                if edit == "added" {
+                    XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("new")), v2)
+                } else if edit == "destination" {
                     XCTAssertEqual(retry.project.record.syncState, .changesPending)
                     XCTAssertEqual(try Data(contentsOf: target), v2)
                 } else if edit == "removed" {
@@ -1394,6 +1397,54 @@ final class ProjectSynchronizerTests: XCTestCase {
                     XCTAssertEqual(try Data(contentsOf: target), edit == "control" ? v1 : v2)
                 }
             }
+        }
+    }
+
+    func testFailureAfterPublicationLeavesUncertainVersionForReview() throws {
+        let repo = ProjectRepository(projectsRoot: root)
+        let resolver = TestBookmarkResolver()
+        try writeExternal("file", "base")
+        let project = try repo.createImported(name: "Interrupted", sourceBookmark: resolver.makeBookmark(for: externalRoot))
+        let stable = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
+        _ = try stable.importInitial(projectId: project.id)
+        try writeExternal("file", "updated")
+        let interrupted = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator(),
+            hooks: .init(afterInternalPublish: { throw CocoaError(.fileWriteOutOfSpace) }))
+        XCTAssertThrowsError(try interrupted.reimport(projectId: project.id))
+        XCTAssertEqual(try repo.readBaseline(projectId: project.id).pendingPaths, ["file"])
+        XCTAssertEqual(decideProjectSyncAction(direction: .externalToInternal, resolution: nil,
+            baselineSha256: "base", externalSha256: "new", internalSha256: "base", uncertain: true), .conflict)
+    }
+
+    func testInterruptedBatchPreservesRolledBackDestination() throws {
+        let repo = ProjectRepository(projectsRoot: root)
+        let resolver = TestBookmarkResolver()
+        for exporting in [true, false] {
+            let name = exporting ? "export" : "import"
+            for leaf in ["a", "z"] { try writeExternal(name + "/" + leaf, "base") }
+            let folder = externalRoot.appendingPathComponent(name)
+            let project = try repo.createImported(name: name, sourceBookmark: resolver.makeBookmark(for: folder))
+            let stable = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator())
+            _ = try stable.importInitial(projectId: project.id)
+            let source = exporting ? project.sourceWorkspace.hostURL : folder
+            let target = (exporting ? folder : project.sourceWorkspace.hostURL).appendingPathComponent("a")
+            if exporting { try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target.path) }
+            let first = Data("v1".utf8)
+            for leaf in ["a", "z"] { try first.write(to: source.appendingPathComponent(leaf)) }
+            let interrupt: @Sendable () throws -> Void = {
+                if (try? Data(contentsOf: target)) == first { throw CocoaError(.fileWriteOutOfSpace) }
+            }
+            let racing = makeSynchronizer(repository: repo, bookmarkResolver: resolver, coordinator: PassthroughCoordinator(),
+                hooks: .init(beforeInternalCommit: interrupt, beforePromoteTemp: interrupt))
+            XCTAssertThrowsError(try exporting ? racing.export(projectId: project.id) : racing.reimport(projectId: project.id))
+            XCTAssertEqual(try Data(contentsOf: target), first)
+            if exporting { XCTAssertTrue(FileManager.default.isExecutableFile(atPath: target.path)) }
+            try Data("base".utf8).write(to: target)
+            try Data("v2".utf8).write(to: source.appendingPathComponent("a"))
+            let result = try exporting ? stable.export(projectId: project.id) : stable.reimport(projectId: project.id)
+            XCTAssertEqual(result.conflicts.map(\.relativePath), ["a"])
+            XCTAssertEqual(try Data(contentsOf: target), Data("base".utf8))
+            XCTAssertEqual(try Data(contentsOf: source.appendingPathComponent("a")), Data("v2".utf8))
         }
     }
 

@@ -8,13 +8,14 @@ const provider = { id: 'current', revision: 3, generationId: 'record-3', protoco
 const pin = { providerId: provider.id, revision: provider.revision, generationId: provider.generationId };
 const wav = Buffer.from('524946462600000057415645666d74201000000001000100803e0000007d00000200100064617461020000000000', 'hex').toString('base64');
 
-function fixture(record = provider) {
+function fixture(record = provider, failure) {
   const calls = [];
   const vault = { list: async () => [record], take: async () => {}, openKey: async (uid, id) => {
     assert.equal(uid, 'alice'); assert.equal(id, 'current'); return { provider: record, apiKey: 'fixture' };
   } };
   const audio = createWebAudio({ vault, transport: async request => {
     calls.push(request);
+    if (failure) return failure;
     const transcript = request.url.includes('open.bigmodel.cn') ? { choices: [{ message: { content: '你好' } }] } : { text: 'hello' };
     const bytes = request.url.endsWith('transcriptions') ? Buffer.from(JSON.stringify(transcript)) : Buffer.from('ID3x');
     return { status: 200, body: [bytes] };
@@ -24,6 +25,23 @@ function fixture(record = provider) {
     { method: body ? 'POST' : 'GET', headers: { Authorization: 'Bearer test' }, body: JSON.stringify(body) }));
   return { calls, send };
 }
+
+test('dictation and speech return only bounded public failure codes', async () => {
+  for (const call of [{ kind: 'recognition', wav }, { kind: 'speech', text: 'hello' }]) {
+    for (const [status, code, expected] of [
+      [429, 'insufficient_quota', 'UPSTREAM_QUOTA'], [429, 'rate_limit_exceeded', 'UPSTREAM_RATE_LIMITED'],
+      [401, 'invalid_api_key', 'UPSTREAM_AUTH'], [429, 'unknown', 'UPSTREAM_RATE_LIMITED'],
+      [429, 'insufficient_quota'.padEnd(20000), 'UPSTREAM_RATE_LIMITED'],
+    ]) {
+      const bytes = Buffer.from(JSON.stringify({ error: { code, message: 'private' } }));
+      const { send, calls } = fixture(provider, { status, body: [bytes.subarray(0, 12), bytes.subarray(12)] });
+      const result = await (await send({ ...pin, ...call })).json();
+      assert.equal(result.error.code, expected);
+      assert.ok(!JSON.stringify(result).includes('private'));
+      assert.equal(calls.length, 1);
+    }
+  }
+});
 
 test('web audio capabilities are per operation and use the server catalog', async () => {
   const custom = { ...provider, baseUrl: 'https://chat.example.org' };

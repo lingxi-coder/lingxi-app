@@ -218,6 +218,21 @@ final class IOSAudioProviderService {
         return (Credential(store: snapshot.storeScope, id: id, generation: account.identityGeneration), account.displayName)
     }
 
+    // Opaque scopes belong to hosts without a managed account directory.
+    func acceptsScope(_ scope: String?, profile: String? = nil) -> Bool {
+        guard let scope, scope != "unbound" else { return true }
+        let snapshot = accounts()
+        guard !snapshot.storeScope.isEmpty else { return true }
+        guard let fields = try? JSONSerialization.jsonObject(with: Data(scope.utf8)) as? [String: Any] else {
+            return profile?.hasPrefix("account.") != true && !scope.hasPrefix("{")
+        }
+        guard fields["store_scope"] as? String == snapshot.storeScope,
+              let id = fields["account_id"] as? String,
+              let generation = fields["identity_generation"] as? UInt64,
+              profile?.hasPrefix("account.") != true || profile == "account." + id else { return false }
+        return snapshot.accounts.contains(where: Credential(store: snapshot.storeScope, id: id, generation: generation).matches)
+    }
+
     private func health(_ credential: Credential) -> ProviderAccountHealth? {
         let snapshot = accounts()
         guard snapshot.storeScope == credential.store else { return nil }
@@ -613,6 +628,9 @@ final class IOSAudioProviderService {
     func checkRoute(_ route: Route, checkQuota: Bool = false) throws {
         try Task.checkCancellation()
         guard route.revision >= observedRevision else { throw CancellationError() }
+        if let context = route.context, !acceptsScope(context.accountScope, profile: context.profileId) {
+            throw CancellationError()
+        }
         if let credential = route.credential {
             let snapshot = accounts()
             guard credential.store == snapshot.storeScope,
@@ -801,7 +819,9 @@ final class IOSAudioProviderService {
         if let operationID = usage?["operationId"] as? String, operationID != operation.id {
             throw CancellationError()
         }
-        if let expected = route.explicitScope, let scope = usage?["accountScope"] as? String, scope != expected {
+        if let scope = usage?["accountScope"] as? String,
+           !acceptsScope(scope, profile: usage?["profileId"] as? String) ||
+            (route.explicitScope != nil && route.explicitScope != scope) {
             throw CancellationError()
         }
         let selected = bindSelectedAccount(object, owner: route.owner, requestJSON: operation.requestJSON)
@@ -967,6 +987,7 @@ final class IOSAudioProviderService {
               session["sessionId"] as? String == current.sessionId,
               current.profileId == expectedProfile, current.accountScope == expectedScope else { return nil }
         if let supplied = response["sessionId"] as? String, supplied != current.sessionId { return nil }
+        guard acceptsScope(scope, profile: profile) else { return nil }
         if expectedScope != "unbound" {
             return current.profileId == profile && current.accountScope == scope ? current : nil
         }

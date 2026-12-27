@@ -4,7 +4,7 @@ import { VoicePreviewRequests, watchVoiceQuotaDeadlines } from '../src/renderer/
 import { dictationGate } from '../src/renderer/audio/audioFeatureGate';
 import type { ProviderAccountHealth } from '../src/shared/providerAccounts';
 import { defaultNativeAudioSnapshot } from '../src/shared/nativeAudio';
-import { voiceAccountName, voiceAccountOptions, voiceQuotaDeadlines, withKnownVoiceQuota } from '../src/renderer/audio/voiceAccounts';
+import { voiceAccountName, voiceAccountOptions, voiceQuotaDeadlines, voiceTrialKey, withKnownVoiceQuota } from '../src/renderer/audio/voiceAccounts';
 import { audioConfigurationDefaults, normalizeAudioConfiguration } from '../src/shared/generatedAudioConfiguration';
 
 test('two keys for one provider remain individually selectable and survive normalization', () => {
@@ -134,6 +134,12 @@ test('only selected quota deadlines recheck, and expiry cannot authorize a micro
   config.recognition.cloud = { binding: 'follow_session', profileId: null, modelId: null };
   config.speech.source = 'provider';
   config.speech.cloud = { binding: 'explicit_profile', profileId: 'account.A', modelId: null };
+  const group = { ...snapshot, sessionContext: { ...snapshot.sessionContext, accountScope: 'unbound' },
+    providerIssues: { recognition: 'quota_exhausted' as const } };
+  assert.deepEqual(voiceQuotaDeadlines(config, group, directory), [1500, 2000]);
+  const key = voiceTrialKey(config.recognition, snapshot, directory);
+  assert.equal(voiceTrialKey(config.recognition, snapshot, { ...directory, health: directory.health.slice(0, 1) }), key);
+  assert.notEqual(voiceTrialKey(config.recognition, snapshot, { ...directory, health: [] }), key);
   const deadlines = voiceQuotaDeadlines(config, snapshot, directory);
   assert.deepEqual(deadlines, [2000]);
   let requests = 0;
@@ -153,6 +159,11 @@ test('only selected quota deadlines recheck, and expiry cannot authorize a micro
   assert.equal(withKnownVoiceQuota(config, snapshot, directory, 2000).providerIssues?.recognition, undefined);
   assert.equal(withKnownVoiceQuota(config, snapshot, directory, 2000).providerIssues?.speech, 'quota_exhausted');
   off?.();
+  let overdue = 0;
+  watchVoiceQuotaDeadlines([1500, 2000], () => { overdue++; }, targets, 1000);
+  assert.equal(overdue, 1);
+  watchVoiceQuotaDeadlines([1500, 2000], () => { overdue++; }, targets, 2000);
+  assert.equal(overdue, 1);
 
   config.conversation.mode = 'realtime';
   config.conversation.cloud = { binding: 'explicit_profile', profileId: 'account.B', modelId: null };

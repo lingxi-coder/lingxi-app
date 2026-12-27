@@ -342,7 +342,7 @@ internal fun rememberVoiceCapability(
         LaunchedEffect(selection, scope, observedAt, resume, refresh) {
             val probe = AndroidAudioServiceProvider.probeProvider(context, input, kind)
             currentCoroutineContext().ensureActive()
-            result = selection.pending(System.currentTimeMillis()) ?: probe.takeIf(selection::accepts)
+            result = selection.resolved(probe, System.currentTimeMillis())
         }
         return result
     }

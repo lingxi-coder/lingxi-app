@@ -50,6 +50,7 @@ struct WorkspaceTrashEntry: Identifiable, Codable, Sendable {
 }
 
 struct WorkspaceTrashHooks: Sendable {
+    var beforeDeleteCommit: @Sendable () throws -> Void = {}
     var beforeRestoreCommit: @Sendable () throws -> Void = {}
     var beforeEraseCommit: @Sendable () throws -> Void = {}
     var afterChildRemoval: @Sendable () throws -> Void = {}
@@ -413,7 +414,7 @@ actor WorkspaceDirectoryRepository {
         try openWorkspaceParent(root: home, path: trashPath + "/item", create: create)
     }
 
-    func deleteConfirmed(_ target: WorkspaceFileTarget, protectedPaths: [String]) throws {
+    func deleteConfirmed(_ target: WorkspaceFileTarget, protectedPaths: [String], hooks: WorkspaceTrashHooks = .init()) throws {
         guard let version = target.version else { throw WorkspaceDirectoryError.changed }
         let url = try resolve(target.path, directoryOnly: false)
         try requireMutable(target.path, protectedPaths: protectedPaths)
@@ -431,8 +432,16 @@ actor WorkspaceDirectoryRepository {
         let leaf = url.lastPathComponent
         var claimed = false
         do {
+            try hooks.beforeDeleteCommit()
             try WorkspaceMutation.perform {
                 try Task.checkCancellation()
+                let current = try openWorkspaceParent(root: home, path: String(path.dropFirst(paths.guestHome.count)), create: false)
+                defer { close(current) }
+                var pinned = stat(), live = stat()
+                guard fstat(parent, &pinned) == 0, fstat(current, &live) == 0,
+                      pinned.st_dev == live.st_dev, pinned.st_ino == live.st_ino else {
+                    throw WorkspaceDirectoryError.changed
+                }
                 var info = stat()
                 guard fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0,
                       WorkspaceFileVersion(info) == version else { throw WorkspaceDirectoryError.changed }
@@ -619,12 +628,19 @@ actor WorkspaceDirectoryRepository {
         // Never recursively remove whatever happens to be at this path.
         // Walk only the confirmed names, compare each revision at its unlink,
         // and leave an unexpected child in place (rmdir requires emptiness).
+        struct Inode: Hashable {
+            let device: dev_t
+            let number: ino_t
+        }
+        var afterUnlink: [Inode: WorkspaceFileVersion] = [:]
         var removed = false
         func remove(_ path: String, name: String, from parent: Int32, version: WorkspaceFileVersion) throws {
             try Task.checkCancellation()
             var info = stat()
+            let inode = Inode(device: version.device, number: version.inode)
+            let expected = afterUnlink[inode] ?? version
             guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
-                  WorkspaceFileVersion(info) == version else { throw WorkspaceDirectoryError.changed }
+                  WorkspaceFileVersion(info) == expected else { throw WorkspaceDirectoryError.changed }
             let directory = version.mode & S_IFMT == S_IFDIR
             if directory {
                 let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -641,10 +657,27 @@ actor WorkspaceDirectoryRepository {
                 guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
                       version.sameObject(info) else { throw WorkspaceDirectoryError.changed }
             }
+            // Unlink updates ctime on every alias. Sample that exact revision
+            // through the same inode before callbacks can edit a remaining link.
+            let linked = !directory && info.st_nlink > 1
+            let fd = linked ? openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1
+            defer { if fd >= 0 { close(fd) } }
+            if linked {
+                guard fd >= 0, fstat(fd, &info) == 0, WorkspaceFileVersion(info) == expected else {
+                    throw WorkspaceDirectoryError.changed
+                }
+            }
+            let links = info.st_nlink
             guard unlinkat(parent, name, directory ? AT_REMOVEDIR : 0) == 0 else {
                 throw WorkspaceDirectoryError.unavailable
             }
             removed = true
+            if linked {
+                guard fstat(fd, &info) == 0, info.st_nlink == links - 1, expected.matchesClaim(info) else {
+                    throw WorkspaceDirectoryError.changed
+                }
+                afterUnlink[inode] = WorkspaceFileVersion(info)
+            }
             if !path.isEmpty { try hooks.afterChildRemoval() }
         }
         do {

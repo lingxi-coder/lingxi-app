@@ -496,9 +496,20 @@ final class IOSRealtimeAudioService {
         }
         switch type {
         case "session_ready":
-            if let selected = IOSAudioProviderService.shared.bindSelectedAccount(event, owner: owner, requestJSON: requestJSON) {
+            let provider = IOSAudioProviderService.shared
+            let scope = event["accountScope"] as? String
+            guard provider.acceptsScope(scope, profile: event["profileId"] as? String),
+                  activeRoute?.explicitScope == nil || scope == activeRoute?.explicitScope else {
+                await stop(abort: true)
+                return
+            }
+            if let selected = provider.bindSelectedAccount(event, owner: owner, requestJSON: requestJSON) {
                 activeRoute?.context = selected
-                activeRoute?.credential = IOSAudioProviderService.shared.account(for: AudioCloudBinding(), owner: owner)?.key
+                activeRoute?.credential = provider.account(for: AudioCloudBinding(), owner: owner)?.key
+            } else if let current = activeRoute?.context, let scope, scope != "unbound",
+                      current.accountScope != scope || current.profileId != event["profileId"] as? String {
+                await stop(abort: true)
+                return
             }
             // OpenAI reports both session.created and session.updated as ready.
             // They describe one device session, including while start is pending.

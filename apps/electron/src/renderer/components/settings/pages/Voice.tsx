@@ -1,4 +1,4 @@
-import { knownVoiceQuotaExhausted, voiceAccountName, voiceAccountOptions, voiceDirectoryKey, voiceSelection } from '../../../audio/voiceAccounts';
+import { knownVoiceQuotaExhausted, voiceAccountName, voiceAccountOptions, voiceDirectoryKey, voiceSelection, voiceTrialKey } from '../../../audio/voiceAccounts';
 import { audioAccountIssue } from '../../../../shared/audioAccountIssue';
 import { currentLocale, matchLocale, tr, translate } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
@@ -377,11 +377,14 @@ export function Voice({ bridge }: PageContentProps) {
   const previewScope = JSON.stringify([directoryKey, bridge.bootstrap?.activeSession?.sessionId,
     snapshotFromBridge.sessionContext?.accountScope, snapshotFromBridge.sessionContext?.profileId]);
   const scopeRef = useRef(previewScope);
+  const running = useRef<{ kind: 'speech' | 'recognition'; key: string } | null>(null);
+  const trialKey = (kind: 'speech' | 'recognition') => voiceTrialKey(draft[kind], snapshotFromBridge, scopedDirectory);
   useLayoutEffect(() => {
     const changed = scopeRef.current !== previewScope;
     scopeRef.current = previewScope;
     if (changed) {
-      activeTrial.current?.abort();
+      const run = running.current;
+      if (run && run.key !== trialKey(run.kind)) activeTrial.current?.abort();
       setOperationError(null);
       setSnapshot(withVoiceDeviceState({ ...EMPTY_NATIVE_AUDIO_SNAPSHOT,
         sessionContext: snapshotFromBridge.sessionContext }, snapshotFromBridge));
@@ -564,6 +567,8 @@ export function Voice({ bridge }: PageContentProps) {
   const perform = async (operation: AudioOperationDto, configurationOverride: AudioConfigurationV4) => {
     if (activeTrial.current || (operation.type !== 'listen' && operation.type !== 'speak')) return;
     const controller = new AbortController();
+    const kind = operation.type === 'listen' ? 'recognition' : 'speech';
+    running.current = { kind, key: trialKey(kind) };
     activeTrial.current = controller;
     setTrial(operation.type);
     setTranscript('');
@@ -591,6 +596,7 @@ export function Voice({ bridge }: PageContentProps) {
       window.clearTimeout(timer);
       controller.signal.removeEventListener('abort', cancel);
       if (activeTrial.current === controller) {
+        running.current = null;
         activeTrial.current = null;
         setTrial(null);
       }

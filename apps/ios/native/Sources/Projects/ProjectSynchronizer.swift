@@ -114,6 +114,7 @@ private struct SyncRoot: Equatable {
 // Only an observed absence may propagate a deletion. Skipped nodes also
 // hide their descendants, even when neither side has a file at the prefix.
 private struct DirectoryScan {
+    var names = Set<String>()
     var files: [String: ScannedFile] = [:]
     var omitted: Set<String> = []
     var unclaimedArtifacts: Set<String> = []
@@ -320,6 +321,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 throw ProjectSynchronizerError.incompleteReimport
             }
             baseline.files.removeAll()
+            baseline.pendingPaths = nil
             baseline.workspaceIdentity = nil
         }
         let longNames = recoveryNames(baseline.files.keys)
@@ -367,12 +369,15 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         syncing.sourceBookmark?.isStale = false
         syncing.sourceBookmark?.pendingReimport = bookmark.pendingReimport
         if renewal == nil && !inspectOnly { _ = try repository.updateProject(syncing) }
+        var nextBaseline = baseline.files
+        var pending = baseline.pendingPaths ?? []
+        var uncertainPublication: String?
+        var journaled = false
         var beganRenewal = false
         do {
             let internalStamp = try SyncRoot(internalRoot)
             var internalScan = try scanDirectory(root: internalRoot, enforceWorkspaceSafety: true, longNames: longNames)
             guard try directoryIdentity(internalRoot) == workspaceIdentity else { throw ProjectSynchronizerError.incompleteReimport }
-            var nextBaseline = baseline.files
             var conflicts: [ProjectSyncConflict] = []
             var copied = 0
             var skipped = 0
@@ -444,7 +449,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                         && reviewed?.internalSha256 == internalFile?.sha256 && reviewed?.externalSha256 == externalFile?.sha256
                     func choose(_ choice: ProjectConflictResolution?) -> ProjectSyncAction {
                         decideProjectSyncAction(direction: direction, resolution: choice, baselineSha256: baselineHash,
-                                                externalSha256: externalFile?.sha256, internalSha256: internalFile?.sha256)
+                                                externalSha256: externalFile?.sha256, internalSha256: internalFile?.sha256,
+                                                uncertain: pending.contains(old))
                     }
                     var action = choose(nil)
                     if excluded || (reviewed != nil && !matches) {
@@ -460,7 +466,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                         } else {
                             action = .skip
                         }
-                    } else if old != path {
+                    } else if old != path && !pending.contains(old) {
                         action = exporting ? .copyInternal : .copyExternal
                     }
                     func conflict(_ internalHash: String?, _ externalHash: String?) {
@@ -490,10 +496,20 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                                     throw ProjectSynchronizerError.sourceEscapedWorkspace
                                 }
                             }
+                            // One atomic write ahead of the batch. If even the error
+                            // checkpoint fails, a reopen must review divergent versions.
+                            if !journaled {
+                                var journal = baseline
+                                journal.pendingPaths = pending.union(paths.filter {
+                                    internalFiles[$0]?.sha256 != externalFiles[$0]?.sha256
+                                })
+                                try repository.writeBaseline(projectId: projectId, baseline: journal)
+                                journaled = true
+                            }
                             let published = try applyMutation(source: source, expected: expected, exporting: exporting,
                                               destinationRoot: exporting ? root : internalRoot, relativePath: path,
                                               projectId: projectId, destinationIdentity: exporting ? identity : workspaceIdentity,
-                                              baselineHash: baselineHash) {
+                                              baselineHash: baselineHash, didPublish: { uncertainPublication = old }) {
                                 try validateRoots()
                                 // The final commit must validate both sides, even for an
                                 // ordinary sync with no conflict review or no staged file.
@@ -510,6 +526,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                             else { conflict(edit.sha256, externalFile?.sha256) }
                             continue
                         }
+                        uncertainPublication = nil
+                        pending.remove(old)
                         if old != path { nextBaseline.removeValue(forKey: old) }
                         if let source {
                             nextBaseline[path] = ProjectSyncFile(relativePath: path, sha256: source.sha256, sizeBytes: source.sizeBytes)
@@ -518,11 +536,13 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                             nextBaseline.removeValue(forKey: path)
                         }
                     case .updateBaseline:
+                        pending.remove(path)
                         reconciled.append((path, internalFile?.version, externalFile?.version))
                         if let file = externalFile ?? internalFile {
                             nextBaseline[path] = ProjectSyncFile(relativePath: path, sha256: file.sha256, sizeBytes: file.sizeBytes)
                         }
                     case .removeBaseline:
+                        pending.remove(path)
                         reconciled.append((path, nil, nil))
                         if exporting { try assertSafeExternalMutationPath(root: root, relativePath: path) }
                         nextBaseline.removeValue(forKey: path)
@@ -536,6 +556,18 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                     changedDuringBatch = reconciled.contains { pair in
                         !matchesVersion(pair.local, at: internalRoot.appendingPathComponent(pair.path)) ||
                         !matchesVersion(pair.external, at: root.appendingPathComponent(pair.path))
+                    }
+                }
+                if !inspectOnly && !changedDuringBatch && skipped == 0 && conflicts.isEmpty {
+                    // Re-enumerate names only. Version checks above cover existing files.
+                    let expected = Set(nextBaseline.keys)
+                    for (directory, local) in [(internalRoot, true), (root, false)] {
+                        let final = try scanDirectory(root: directory, enforceWorkspaceSafety: local,
+                                                      longNames: longNames, namesOnly: true)
+                        if final.names != expected {
+                            changedDuringBatch = true
+                            break
+                        }
                     }
                 }
                 try validateRoots()
@@ -554,9 +586,11 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             guard try directoryIdentity(internalRoot) == workspaceIdentity else { throw ProjectSynchronizerError.incompleteReimport }
             let canBindWorkspace = canBind && (baseline.workspaceIdentity != nil || conflicts.isEmpty || !exporting)
             let updatedBaseline = ProjectSyncBaseline(files: nextBaseline, directoryIdentity: canBind ? identity : nil,
-                                                      workspaceIdentity: canBindWorkspace ? workspaceIdentity : nil)
-            if updatedBaseline != baseline {
+                                                      workspaceIdentity: canBindWorkspace ? workspaceIdentity : nil,
+                                                      pendingPaths: pending.isEmpty ? nil : pending)
+            if journaled || updatedBaseline != baseline {
                 try repository.writeBaseline(projectId: projectId, baseline: updatedBaseline)
+                journaled = false
             }
             var current = try repository.project(projectId: projectId).record
             current.lastSyncAt = now()
@@ -577,6 +611,14 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             return ProjectSyncResult(project: updated, conflicts: conflicts, copiedFiles: copied, skippedFiles: skipped)
         } catch {
             if inspectOnly || (renewal != nil && !beganRenewal) { throw error }
+            if journaled {
+                var checkpoint = baseline
+                if let uncertainPublication { pending.insert(uncertainPublication) }
+                checkpoint.files = nextBaseline
+                checkpoint.pendingPaths = pending.isEmpty ? nil : pending
+                // If storage is full the write-ahead marker remains authoritative.
+                try? repository.writeBaseline(projectId: projectId, baseline: checkpoint)
+            }
             var failed = syncing
             failed.syncState = .error
             _ = try repository.updateProject(failed)
@@ -584,7 +626,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
         }
     }
 
-    private func scanDirectory(root: URL, enforceWorkspaceSafety: Bool, longNames: [String: String]) throws -> DirectoryScan {
+    private func scanDirectory(root: URL, enforceWorkspaceSafety: Bool, longNames: [String: String], namesOnly: Bool = false) throws -> DirectoryScan {
         let canonicalRoot = try requireCanonicalDirectory(root)
         var budget = SyncBudget()
         var scan = DirectoryScan()
@@ -648,7 +690,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                     scan.directories.insert(path)
                     stack.append((entry, path + "/"))
                 } else if values.isRegularFile == true && isSafeRelativePath(path) && !isLocalSchedulerOwnershipPath(path) {
-                    scan.files[path] = try readFile(entry)
+                    if namesOnly { scan.names.insert(path) }
+                    else { scan.files[path] = try readFile(entry) }
                 } else {
                     scan.omitted.insert(path)
                 }
@@ -689,7 +732,8 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
 
     private func applyMutation(source: ScannedFile?, expected: ScannedFile?, exporting: Bool,
                                destinationRoot: URL, relativePath path: String, projectId: String,
-                               destinationIdentity: String, baselineHash: String?, validateRoots: () throws -> Void) throws -> OwnerCatalogVersion? {
+                               destinationIdentity: String, baselineHash: String?, didPublish: () -> Void,
+                               validateRoots: () throws -> Void) throws -> OwnerCatalogVersion? {
         guard isSafeRelativePath(path), !path.contains("\\"), !path.contains("\0") else {
             throw ProjectSynchronizerError.unsafeRelativePath(path)
         }
@@ -724,6 +768,15 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
             var info = stat()
             guard fstat(fd, &info) == 0 else { throw writeError }
             staged = try OwnerCatalogVersion(info)
+            if exporting, let expected {
+                var original = stat()
+                guard fstatat(parent, expected.url.lastPathComponent, &original, AT_SYMLINK_NOFOLLOW) == 0,
+                      (try? OwnerCatalogVersion(original)) == expected.version else {
+                    throw DestinationEdit(sha256: nil)
+                }
+                // Preserve ordinary permissions, never transfer setuid/setgid bits.
+                guard fchmod(fd, original.st_mode & 0o777) == 0 else { throw writeError }
+            }
             let input = try makeInputStream(at: source.url, error: exporting ? .cannotReadInternal(path) : .cannotReadExternal(path))
             let verified = try stream(input, hash: true) { try output.write(contentsOf: $0) }
             guard verified.sha256 == source.sha256, verified.sizeBytes == source.sizeBytes,
@@ -853,6 +906,7 @@ final class ProjectWorkspaceSynchronizer: @unchecked Sendable {
                 }
                 throw error
             }
+            didPublish()
             // A writer with a previously opened descriptor can still
             // modify the claimed inode while the new entry is published.
             if let verified {

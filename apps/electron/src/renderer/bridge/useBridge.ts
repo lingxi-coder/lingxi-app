@@ -482,8 +482,8 @@ export function useBridge(): UseBridge {
     if (!host?.audio || !cooldowns) return;
     return watchVoiceQuotaDeadlines(cooldowns.split(',').map(Number), () => {
       void refreshAudioSnapshot(true).catch(() => {});
-    }, { window, document });
-  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
+    }, { window, document }, quotaCheckedAt);
+  }, [host, quotaCheckedAt, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
   useEffect(() => {
     let cancelled = false;
     if (!host?.audio) {

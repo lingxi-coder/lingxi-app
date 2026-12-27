@@ -46,7 +46,11 @@ const manageScheduledRequest = async (request: CronRequestDto): Promise<CronJobD
   return structuredClone(jobs);
 };
 Object.assign(window, { scheduledCronFixture: {
-  tickRefresh: () => [...refreshCallbacks.values()].forEach(callback => callback()),
+  tickRefresh: () => {
+    const callbacks = [...refreshCallbacks.values()];
+    if (callbacks.length !== 1) throw new Error('Expected one scheduled refresh, got ' + callbacks.length);
+    callbacks[0]!();
+  },
   completeJob: (id: string) => { jobs = jobs.map((job) => job.id === id && job.automation ? { ...job, automation: { ...job.automation, status: 'completed', runs: [{ id: 'fixture-run', taskId: job.id, scheduledAt: Date.now(), finishedAt: Date.now(), status: 'succeeded', model: job.automation.model, reasoning: job.automation.reasoning, summary: 'Automatic result refreshed' }] } } : job); },
   state: () => ({ jobs: structuredClone(jobs), requests: structuredClone(requests) }),
   holdMutation: () => { mutationGate = new Promise<void>((resolve) => { releaseMutation = resolve; }); },

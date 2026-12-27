@@ -345,6 +345,33 @@ pub enum SdkOutputCompatibility {
     ClaudeCode,
 }
 
+/// Avoid echoing a malformed account selector in argument diagnostics.
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct DesktopAccountParser;
+
+#[cfg(target_os = "macos")]
+impl clap::builder::TypedValueParser for DesktopAccountParser {
+    type Value = uuid::Uuid;
+
+    fn parse_ref(
+        &self,
+        _: &clap::Command,
+        _: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        value
+            .to_str()
+            .and_then(|s| uuid::Uuid::parse_str(s).ok())
+            .ok_or_else(|| {
+                clap::Error::raw(
+                    clap::error::ErrorKind::ValueValidation,
+                    "--desktop-account requires an account UUID",
+                )
+            })
+    }
+}
+
 /// AI coding assistant — runs a single turn or REPL
 #[derive(Debug, Parser, Clone, Default)]
 // Section ORDER follows the oracle: `Usage:` first, then the description, then
@@ -423,6 +450,17 @@ pub struct Argv {
     /// Override the active model (e.g. claude-opus-4-7)
     #[arg(long = "model", value_name = "NAME")]
     pub model: Option<String>,
+
+    /// Use one enabled Desktop API key account for --print with --model provider/model.
+    #[cfg(target_os = "macos")]
+    #[arg(
+        long = "desktop-account",
+        value_name = "UUID",
+        value_parser = DesktopAccountParser,
+        requires_all = ["print", "model"],
+        conflicts_with = "fallback_model"
+    )]
+    pub desktop_account: Option<uuid::Uuid>,
 
     /// Enable automatic fallback to specified model when default model is overloaded (only works with --print)
     //
@@ -1347,6 +1385,21 @@ impl Argv {
         let cmd = with_excess_catchall(Self::command());
         let matches = cmd.try_get_matches_from(iter)?;
         let mut argv = Self::from_arg_matches(&matches)?;
+        #[cfg(target_os = "macos")]
+        if argv.desktop_account.is_some() {
+            let qualified = argv.model.as_deref().is_some_and(|name| {
+                !name.chars().any(char::is_whitespace)
+                    && name.split_once('/').is_some_and(|(provider, model)| {
+                        !provider.is_empty() && !model.is_empty() && !model.contains('/')
+                    })
+            });
+            if argv.command.is_some() || !qualified {
+                return Err(clap::Error::raw(
+                    clap::error::ErrorKind::ValueValidation,
+                    "--desktop-account requires a print session with --model provider/model",
+                ));
+            }
+        }
         // A positional prompt can also enter the headless runner. Drop these
         // print-only operations before import, resume selection or dispatch.
         if argv.command.is_none() && !argv.print {

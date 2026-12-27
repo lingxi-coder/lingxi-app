@@ -57,3 +57,25 @@ List and test JSON include the shared `modelEntitlements` and `modelAvailability
 For example, if account A is denied model M1, A can remain eligible for M2 while account B serves M1. After the denial expires, a real request can probe A again; a successful probe restores its original priority. Listing or testing model discovery alone does not authorize that recovery.
 
 `--file` accepts JSON `{"resource": <SDK ProviderFileRef>, "relativePath": "docs/input.txt"}` for each startup download. Pass the complete reference returned by the SDK, including its managed `accountScope`, exact account profile, protocol and endpoint fingerprint. The host rejects a removed/replaced account or changed endpoint before loading its credential; it never retries the resource through another account. Bare `file_id:path` inputs and environment API keys are rejected. Downloads are limited to 64 MiB in total and installed only after the entire batch succeeds; existing files are preserved.
+
+## Use a Desktop account for one macOS print session
+
+A signed CLI with the matching installed credential broker can use an enabled
+Desktop API key account by its UUID. Supply the provider binding and model
+explicitly. For example, with an OpenAI Desktop account, run
+
+```sh
+lingxi-cli -p --desktop-account "$ACCOUNT_UUID" --model openai/gpt-6-luna \
+  --verbose --output-format stream-json --allowedTools=Bash \
+  'Run exactly `printf hello` once and report its output.'
+```
+
+The selector reads the Desktop directory under `~/.lingxi`. The key stays
+in process memory. The CLI retains its own session directory, and the Desktop
+account remains subject to its normal usage and health tracking. The selector
+requires the built-in provider route. Custom endpoints, fallback models, OAuth
+accounts and isolated fixture stores are unsupported. Omit the selector for
+ordinary CLI accounts.
+
+Adding `--sdk-output-compatibility=claude-code` changes the displayed reason
+for an independently approved read-only Bash command. It grants no permission.

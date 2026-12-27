@@ -209,6 +209,39 @@ mod tests {
         assert_eq!(a.model.as_deref(), Some("claude-sonnet-4-6"));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_account_requires_a_single_qualified_print_route() {
+        const ACCOUNT: &str = "12345678-1234-4234-8234-123456789abc";
+        for args in [
+            vec!["--model=openai/gpt-6-luna"],
+            vec!["-p"],
+            vec!["-p", "--model=gpt-6-luna"],
+            vec!["-p", "--model=/model"],
+            vec!["-p", "--model=openai/"],
+            vec!["-p", "--model=openai/ "],
+            vec!["-p", "--model=openai/a/b"],
+            vec!["-p", "--model=openai/gpt-6-luna", "--fallback-model=other"],
+            vec!["-p", "--model=openai/gpt-6-luna", "doctor"],
+        ] {
+            let err = Argv::from_iter(
+                ["lingxi-cli", "--desktop-account", ACCOUNT]
+                    .into_iter()
+                    .chain(args),
+            )
+            .unwrap_err();
+            assert!(!err.to_string().contains(ACCOUNT));
+        }
+        let err = Argv::from_iter([
+            "lingxi-cli",
+            "-p",
+            "--desktop-account=malformed-account",
+            "--model=openai/gpt-6-luna",
+        ])
+        .unwrap_err();
+        assert!(!err.to_string().contains("malformed-account"));
+    }
+
     #[test]
     fn fallback_model_flag() {
         let a = Argv::from_iter([

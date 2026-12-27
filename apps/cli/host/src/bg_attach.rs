@@ -841,31 +841,60 @@ mod unix {
     }
 
     fn read_frame(stream: &mut UnixStream) -> io::Result<Option<(u8, Vec<u8>)>> {
-        let mut header = [0_u8; 5];
-        match stream.read_exact(&mut header) {
-            Ok(()) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::UnexpectedEof
-                        | io::ErrorKind::BrokenPipe
-                        | io::ErrorKind::ConnectionReset
-                ) =>
-            {
-                return Ok(None);
+        FrameReader::default().read(stream)
+    }
+
+    // The watchdog polls with a short socket timeout. A timeout can occur
+    // after any byte, including between the kind and length of a frame.
+    #[derive(Default)]
+    struct FrameReader {
+        header: [u8; 5],
+        payload: Vec<u8>,
+        filled: usize,
+    }
+
+    impl FrameReader {
+        fn read(&mut self, stream: &mut UnixStream) -> io::Result<Option<(u8, Vec<u8>)>> {
+            let header_len = self.header.len();
+            loop {
+                let remaining = if self.filled < header_len {
+                    &mut self.header[self.filled..]
+                } else {
+                    &mut self.payload[self.filled - header_len..]
+                };
+                match stream.read(remaining) {
+                    Ok(0) if self.filled == 0 => return Ok(None),
+                    Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                    Ok(n) => self.filled += n,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error)
+                        if self.filled == 0
+                            && matches!(
+                                error.kind(),
+                                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                            ) =>
+                    {
+                        return Ok(None)
+                    }
+                    Err(error) => return Err(error),
+                }
+                if self.filled == header_len {
+                    let [_, a, b, c, d] = self.header;
+                    let len = u32::from_be_bytes([a, b, c, d]) as usize;
+                    if len > MAX_FRAME_BYTES {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "attach frame too large",
+                        ));
+                    }
+                    self.payload.resize(len, 0);
+                }
+                if self.filled == header_len + self.payload.len() {
+                    self.filled = 0;
+                    return Ok(Some((self.header[0], std::mem::take(&mut self.payload))));
+                }
             }
-            Err(error) => return Err(error),
         }
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        if len > MAX_FRAME_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "attach frame too large",
-            ));
-        }
-        let mut payload = vec![0_u8; len];
-        stream.read_exact(&mut payload)?;
-        Ok(Some((header[0], payload)))
     }
 
     struct TerminalGuard;
@@ -974,9 +1003,14 @@ mod unix {
                             i32::try_from(CLIENT_POLL_INTERVAL.as_millis()).unwrap_or(40),
                         ) {
                             Ok(0) => false,
-                            Ok(_) => descriptors[0]
-                                .revents()
-                                .is_some_and(|events| events.contains(PollFlags::POLLIN)),
+                            Ok(_) => descriptors[0].revents().is_some_and(|events| {
+                                events.intersects(
+                                    PollFlags::POLLIN
+                                        | PollFlags::POLLHUP
+                                        | PollFlags::POLLERR
+                                        | PollFlags::POLLNVAL,
+                                )
+                            }),
                             Err(nix::errno::Errno::EINTR) => false,
                             Err(_) => {
                                 if let Ok(mut end) = input_end.lock() {
@@ -1121,13 +1155,15 @@ mod unix {
         let mut last_poll = std::time::Instant::now();
         let stall_respawns = crate::bg_attach_stall::read_stall_respawns(&jobs_dir, session_label);
 
+        let mut frames = FrameReader::default();
         let result = loop {
-            match read_frame(&mut reader) {
+            match frames.read(&mut reader) {
                 Ok(Some((FRAME_OUTPUT, payload))) => {
                     // The session is alive and painting — disarm permanently.
                     stall.saw_frame();
-                    stdout.write_all(&payload)?;
-                    stdout.flush()?;
+                    if let Err(error) = stdout.write_all(&payload).and_then(|()| stdout.flush()) {
+                        break Err(error);
+                    }
                 }
                 Ok(Some((FRAME_READY, _payload))) => {}
                 Ok(Some((FRAME_EXIT, payload))) => break decode_exit_frame(&payload),
@@ -1255,8 +1291,9 @@ mod unix {
         /// `WouldBlock | TimedOut` as retryable — this mirrors it.
         fn read_frame_waiting(stream: &mut UnixStream) -> (u8, Vec<u8>) {
             let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            let mut frames = FrameReader::default();
             loop {
-                match read_frame(stream) {
+                match frames.read(stream) {
                     Ok(Some(frame)) => return frame,
                     Ok(None) => panic!("peer closed before the expected frame arrived"),
                     Err(error)
@@ -1273,6 +1310,30 @@ mod unix {
                     Err(error) => panic!("read_frame failed: {error}"),
                 }
             }
+        }
+
+        #[test]
+        fn client_preserves_partial_headers_and_payloads_across_watchdog_ticks() {
+            let (mut writer, mut reader) = UnixStream::pair().unwrap();
+            reader.set_nonblocking(true).unwrap();
+            let mut frames = FrameReader::default();
+            for fragment in [&[FRAME_OUTPUT, 0][..], &[0, 0, 3, b'a'], b"b"] {
+                writer.write_all(fragment).unwrap();
+                assert_eq!(
+                    frames.read(&mut reader).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+            }
+            writer.write_all(b"c").unwrap();
+            write_frame(&mut writer, FRAME_READY, &[]).unwrap();
+            assert_eq!(
+                frames.read(&mut reader).unwrap(),
+                Some((FRAME_OUTPUT, b"abc".to_vec()))
+            );
+            assert_eq!(
+                frames.read(&mut reader).unwrap(),
+                Some((FRAME_READY, vec![]))
+            );
         }
 
         fn connect_client(path: &PathBuf, auth: &str) -> UnixStream {
@@ -2305,8 +2366,9 @@ mod windows {
         let result = loop {
             match read_frame(&mut stream) {
                 Ok(Some((FRAME_OUTPUT, payload))) => {
-                    stdout.write_all(&payload)?;
-                    stdout.flush()?;
+                    if let Err(error) = stdout.write_all(&payload).and_then(|()| stdout.flush()) {
+                        break Err(error);
+                    }
                 }
                 Ok(Some((FRAME_READY, _))) => {}
                 Ok(Some((FRAME_EXIT, payload))) => break decode_exit_frame(&payload),

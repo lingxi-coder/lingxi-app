@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Offline smoke for the actual CLI pane worker and its private parent protocol.
 
-Usage: python3 scripts/teammate_worker_smoke.py /tmp/lingxi-teammate-target/debug/lingxi-cli
+Usage: python3 scripts/tests/teammate_worker_smoke.py target/debug/lingxi-cli
 Uses only a fake loopback model, synthetic credentials, isolated HOME/config/cwd,
 and an authenticated Unix socket. A real PTY supplies the worker terminal.
 No environment credentials/settings are inherited. Proxy variables refuse any
 non-loopback HTTP destination. Output is retained in an optional --output folder.
 This tests the worker transport; it does not exercise tmux/iTerm2 pane creation.
---test-harness runs the exact ignored CLI test with test-only fixture storage;
-that result is a real worker/engine test, not a packaged production CLI test.
+--test-harness runs the ignored worker test and uses the matching lingxi-cli
+in the same Cargo profile to provision its disposable provider account.
 """
 from __future__ import annotations
 
@@ -50,10 +50,11 @@ def environment(root, base):
         "LANG": "en_US.UTF-8",
         "LINGXI_CONFIG_DIR": str(root / "config"),
         "CLAUDE_CONFIG_DIR": str(root / "config"),
-        "LINGXI_API_KEY": "fake-local-pane-smoke-only",
-        "ANTHROPIC_API_KEY": "sk-ant-api03-fake-local-pane-smoke-only",
         "LINGXI_API_BASE_URL": base,
+        "LINGXI_NATIVE_ANTHROPIC_ENDPOINT": base,
         "ANTHROPIC_BASE_URL": base,
+        "ANTHROPIC_MAX_RETRIES": "0",
+        "DO_NOT_TRACK": "1",
         "LINGXI_EXPERIMENTAL_AGENT_TEAMS": "1",
         "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1",
         "LINGXI_DISABLE_NONESSENTIAL_TRAFFIC": "1",
@@ -139,13 +140,31 @@ def handler(root, requests, rejected):
 
 
 def run(binary, root, timeout, test_harness=False):
+    # Keep all account data in a fresh ephemeral home, even if --output
+    # points to a persistent directory or the same test is run twice.
+    with tempfile.TemporaryDirectory(prefix="lx-smoke-", dir="/tmp") as directory:
+        return run_worker(binary, root, timeout, test_harness, Path(directory))
+
+
+def run_worker(binary, root, timeout, test_harness, private):
+    cli = binary.parent.parent / "lingxi-cli" if test_harness else binary
+    if not cli.is_file():
+        raise FileNotFoundError(f"Build the CLI in the same Cargo profile first: {cli}")
     for folder in ("home", "config", "tmp", "cwd"):
-        (root / folder).mkdir(parents=True, exist_ok=True)
-    private = Path(tempfile.mkdtemp(prefix="lx-smoke-", dir="/tmp"))
-    private.chmod(0o700)
+        (private / folder).mkdir()
+    # Exercise the terminal permission prompt. The fake model is not an
+    # auto-mode classifier and the parent only acknowledges SendMessage.
+    dump(private / "config/settings.json", {"permissions": {"defaultMode": "default"}})
     requests, rejected, frames = [], [], []
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler(root, requests, rejected))
     base = f"http://127.0.0.1:{server.server_port}"
+    env = environment(private, base)
+    subprocess.run(
+        [str(cli), "--bare", "provider", "accounts", "add", "anthropic",
+         "--name", "Loopback", "--api-key-stdin"],
+        cwd=private / "cwd", env=env, input=b"sk-ant-api03-fake-local-pane-smoke-only",
+        stdout=subprocess.DEVNULL, check=True, timeout=timeout,
+    )
     listener = socket.socket(socket.AF_UNIX)
     listener.bind(str(private / "ipc"))
     listener.listen(1)
@@ -158,7 +177,7 @@ def run(binary, root, timeout, test_harness=False):
                 "parent_session_id": parent,
                 "request": {"subagent_type": "general-purpose", "prompt": MARKER,
                             "name": "smoke", "description": "Offline pane protocol smoke",
-                            "model": "claude-sonnet-4-6", "mode": "default", "cwd": str(root / "cwd"),
+                            "model": "claude-sonnet-4-6", "mode": "default", "cwd": str(private / "cwd"),
                             "origin_session_id": parent, "depth": 1}}
     manifest_path.write_text(json.dumps(manifest))
     manifest_path.chmod(0o600)
@@ -167,16 +186,16 @@ def run(binary, root, timeout, test_harness=False):
     def attach_terminal():
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-    env = environment(root, base)
     if test_harness:
         env["LINGXI_PANE_SMOKE_MANIFEST"] = str(manifest_path)
         env["RUST_MIN_STACK"] = "33554432"
         command = [str(binary), "--exact", "teammate_worker::unix::tests::offline_worker_engine_smoke",
                    "--ignored", "--nocapture"]
     else:
-        command = [str(binary), "--bare", "--teammate-launch-file", str(manifest_path)]
+        # Bare mode intentionally omits SendMessage from the tool catalog.
+        command = [str(binary), "--teammate-launch-file", str(manifest_path)]
     process = subprocess.Popen(command,
-                               cwd=root / "cwd", env=env, stdin=slave,
+                               cwd=private / "cwd", env=env, stdin=slave,
                                stdout=slave, stderr=slave, preexec_fn=attach_terminal)
     os.close(slave)
     terminal = bytearray()
@@ -269,6 +288,7 @@ def run(binary, root, timeout, test_harness=False):
         send({"type": "shutdown"})
         process.wait(timeout=15)
         assert process.returncode == 0, f"Shutdown exit: {process.returncode}"
+        assert not rejected, f"Unexpected HTTP requests in offline worker: {rejected}"
         report.update(passed=True, hello=True, ready=True, message_rpc=True, idle=True,
                       wake=True, wake_completed_event=True, shutdown_exit=process.returncode, manifest_consumed=True,
                       model_requests=len(requests), output_bytes=len(output))
@@ -299,8 +319,6 @@ def run(binary, root, timeout, test_harness=False):
         server.server_close()
         terminal_thread.join(timeout=1)
         os.close(master)
-        import shutil
-        shutil.rmtree(private)
         (root / "terminal.log").write_bytes(terminal)
         dump(root / "frames.json", frames)
         dump(root / "requests.json", requests)

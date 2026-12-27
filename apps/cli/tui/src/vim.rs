@@ -32,10 +32,10 @@ pub enum VimMode {
 pub struct VimState {
     /// Current mode.
     pub mode: Mode,
-    /// A pending operator char (currently only `'d'` for `dd`).
-    pending: Option<char>,
-    /// Accumulating count prefix digits (e.g. `"3"` for `3w`).
-    count: String,
+    /// Count before the first `d` of a pending `dd`.
+    pending_delete: Option<usize>,
+    /// Accumulating count prefix, with zero meaning no prefix.
+    count: usize,
     /// The single yank/delete register.
     register: String,
 }
@@ -64,9 +64,7 @@ impl VimState {
 
     /// Take the pending count (default 1), clearing it.
     fn take_count(&mut self) -> usize {
-        let n = self.count.parse::<usize>().unwrap_or(1).max(1);
-        self.count.clear();
-        n
+        std::mem::take(&mut self.count).max(1)
     }
 }
 
@@ -106,8 +104,11 @@ pub fn handle_key(vim: &mut VimState, composer: &mut Composer, key: KeyEvent) ->
 /// Accumulate a count digit; returns `true` when `code` was consumed as a digit.
 fn take_digit(vim: &mut VimState, code: KeyCode) -> bool {
     if let KeyCode::Char(c) = code {
-        if c.is_ascii_digit() && !(c == '0' && vim.count.is_empty()) {
-            vim.count.push(c);
+        if c.is_ascii_digit() && !(c == '0' && vim.count == 0) {
+            vim.count = vim
+                .count
+                .saturating_mul(10)
+                .saturating_add(usize::from(c as u8 - b'0'));
             return true;
         }
     }
@@ -115,18 +116,26 @@ fn take_digit(vim: &mut VimState, code: KeyCode) -> bool {
 }
 
 /// Apply a motion `code` to `composer`; returns `true` when it was a motion.
-fn motion(composer: &mut Composer, code: KeyCode) -> bool {
-    match code {
-        KeyCode::Char('h') | KeyCode::Left => composer.move_left(),
-        KeyCode::Char('l') | KeyCode::Right => composer.move_right(),
-        KeyCode::Char('k') | KeyCode::Up => composer.cursor_line_up(),
-        KeyCode::Char('j') | KeyCode::Down => composer.cursor_line_down(),
-        KeyCode::Char('w') => composer.next_word_start(),
-        KeyCode::Char('e') => composer.word_end(),
-        KeyCode::Char('b') => composer.move_word_left(),
-        KeyCode::Char('0') | KeyCode::Home => composer.home(),
-        KeyCode::Char('$') | KeyCode::End => composer.end(),
+fn motion(composer: &mut Composer, code: KeyCode, count: usize) -> bool {
+    let step: fn(&mut Composer) = match code {
+        KeyCode::Char('h') | KeyCode::Left => Composer::move_left,
+        KeyCode::Char('l') | KeyCode::Right => Composer::move_right,
+        KeyCode::Char('k') | KeyCode::Up => Composer::cursor_line_up,
+        KeyCode::Char('j') | KeyCode::Down => Composer::cursor_line_down,
+        KeyCode::Char('w') => Composer::next_word_start,
+        KeyCode::Char('e') => Composer::word_end,
+        KeyCode::Char('b') => Composer::move_word_left,
+        KeyCode::Char('0') | KeyCode::Home => Composer::home,
+        KeyCode::Char('$') | KeyCode::End => Composer::end,
         _ => return false,
+    };
+    // A numeric prefix may be arbitrarily large. Stop at the text boundary.
+    for _ in 0..count {
+        let before = composer.cursor_index();
+        step(composer);
+        if composer.cursor_index() == before {
+            break;
+        }
     }
     true
 }
@@ -136,33 +145,33 @@ fn handle_normal(vim: &mut VimState, composer: &mut Composer, code: KeyCode) -> 
         return VimOutcome::Consumed;
     }
     // Resolve a pending `d` operator: `dd` deletes count lines.
-    if vim.pending == Some('d') {
-        vim.pending = None;
+    if let Some(prefix) = vim.pending_delete.take() {
         if code == KeyCode::Char('d') {
-            for _ in 0..vim.take_count() {
-                composer.delete_line();
+            for _ in 0..prefix.saturating_mul(vim.take_count()) {
+                if composer.delete_line().is_empty() {
+                    break;
+                }
             }
             return VimOutcome::Consumed;
         }
     }
     let count = vim.take_count();
     // Count-repeatable motions.
-    if is_motion(code) {
-        for _ in 0..count {
-            motion(composer, code);
-        }
+    if motion(composer, code, count) {
         return VimOutcome::Consumed;
     }
     match code {
         KeyCode::Char('x') => {
             for _ in 0..count {
-                composer.delete();
+                if composer.delete().is_empty() {
+                    break;
+                }
             }
         }
         KeyCode::Char('D') => {
             composer.kill_to_line_end();
         }
-        KeyCode::Char('d') => vim.pending = Some('d'),
+        KeyCode::Char('d') => vim.pending_delete = Some(count),
         KeyCode::Char('p') => {
             let reg = vim.register.clone();
             if !reg.is_empty() {
@@ -204,10 +213,7 @@ fn handle_visual(vim: &mut VimState, composer: &mut Composer, code: KeyCode) -> 
         return VimOutcome::Consumed;
     }
     let count = vim.take_count();
-    if is_motion(code) {
-        for _ in 0..count {
-            motion(composer, code);
-        }
+    if motion(composer, code, count) {
         return VimOutcome::Consumed;
     }
     match code {
@@ -231,19 +237,6 @@ fn handle_visual(vim: &mut VimState, composer: &mut Composer, code: KeyCode) -> 
         _ => {}
     }
     VimOutcome::Consumed
-}
-
-fn is_motion(code: KeyCode) -> bool {
-    matches!(
-        code,
-        KeyCode::Char('h' | 'l' | 'k' | 'j' | 'w' | 'e' | 'b' | '0' | '$')
-            | KeyCode::Left
-            | KeyCode::Right
-            | KeyCode::Up
-            | KeyCode::Down
-            | KeyCode::Home
-            | KeyCode::End
-    )
 }
 
 #[cfg(test)]
@@ -325,6 +318,35 @@ mod tests {
         send(&mut vim, &mut c, KeyCode::Char('2'));
         send(&mut vim, &mut c, KeyCode::Char('x'));
         assert_eq!(c.text(), "cdef");
+    }
+
+    #[test]
+    fn counted_line_deletes_preserve_both_operator_counts() {
+        for (keys, expected) in [("2dd", "c\nd\ne"), ("d2d", "c\nd\ne"), ("2d2d", "e")] {
+            let mut vim = normal();
+            let mut c = typed("a\nb\nc\nd\ne");
+            for _ in 0..4 {
+                c.cursor_line_up();
+            }
+            for key in keys.chars() {
+                send(&mut vim, &mut c, KeyCode::Char(key));
+            }
+            assert_eq!(c.text(), expected, "{keys}");
+        }
+    }
+
+    #[test]
+    fn huge_counts_stop_when_motion_or_deletion_makes_no_progress() {
+        let mut vim = normal();
+        let mut c = typed("abc");
+        for key in ['h', 'x'] {
+            for digit in "999999999999999999999999".chars() {
+                send(&mut vim, &mut c, KeyCode::Char(digit));
+            }
+            send(&mut vim, &mut c, KeyCode::Char(key));
+            assert_eq!(c.cursor_row_col(), (0, 0));
+        }
+        assert!(c.is_empty());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { chatAccess, pageSize, pollSQL } from './vendor/imessage/queries.ts'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { bridge, turn, channelEvents } from './bridge.mjs'
 import { EventEmitter } from 'node:events'
 import { pollTelegram } from './vendor/telegram/polling.mjs'
@@ -421,14 +421,21 @@ for (const [name, sample] of Object.entries(samples))
         return { status: 0 }
       },
     )
-    const body = JSON.stringify(sample),
-      mac = createHmac('sha256', '123').update(body)
-    const headers =
-      name === 'viber'
+    function sign(body) {
+      const mac = createHmac('sha256', '123').update(body)
+      return name === 'viber'
         ? { 'x-viber-content-signature': mac.digest('hex') }
         : name === 'line'
           ? { 'x-line-signature': mac.digest('base64') }
           : { 'x-hub-signature-256': 'sha256=' + mac.digest('hex') }
+    }
+    const body = JSON.stringify(sample), headers = sign(body)
+    const damaged = Buffer.from(body)
+    damaged[damaged.indexOf('"hi"') + 1] = 0xff
+    const invalid = await handle(
+      new Request('http://localhost/events', { method: 'POST', headers: sign(damaged), body: damaged }),
+    )
+    expect(invalid.status).toBe(400)
     for (const suffix of [' ', '']) {
       const res = await handle(
         new Request('http://localhost/events', { method: 'POST', headers, body: body + suffix }),
@@ -439,6 +446,26 @@ for (const [name, sample] of Object.entries(samples))
     expect(tasks.length).toBe(1)
     expect(JSON.stringify(sent)).toContain('answer hi')
   })
+test('Viber deduplicates string and numeric tokens without rounding 64-bit IDs', async () => {
+  const seen = [], tasks = []
+  const receive = mock()
+  const handle = webhook('viber', () => 'test', event => {
+    const task = receive(event)
+    if (task) {
+      seen.push(event.id)
+      tasks.push(task)
+    }
+  }, async () => ({ status: 0 }))
+  for (const token of ['9223372036854775806', '"9223372036854775806"', '9223372036854775807']) {
+    const body = JSON.stringify(samples.viber).replace('"message_token":123', '"message_token":' + token)
+    const headers = { 'x-viber-content-signature': createHmac('sha256', 'test').update(body).digest('hex') }
+    const response = await handle(new Request('http://localhost/events', { method: 'POST', headers, body }))
+    expect(response.status).toBe(200)
+  }
+  await Promise.all(tasks)
+  expect(seen).toEqual(['9223372036854775806', '9223372036854775807'])
+})
+
 test('CLI subprocess stdin, flags and resume', async () => {
   const answer = await turn('/hello', undefined, import.meta.dir + '/mock-cli.sh')
   expect((await turn('next', answer.session, import.meta.dir + '/mock-cli.sh')).text).toBe('ok')
@@ -832,11 +859,28 @@ test('Zulip long polls retain the queue and cursor on transient errors and repla
   expect(calls.every(p => !p.has('dont_block'))).toBe(true)
 })
 
+test('a damaged sync cursor aborts before sending a poll', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'im-cursor-'))
+  try {
+    const file = createHash('sha256').update('fixture').digest('hex') + '.cursor'
+    writeFileSync(join(root, file), Uint8Array.of(255))
+    let called = false
+    const next = async () => {
+      called = true
+      throw Object.assign(Error('unexpected poll'), { status: 401 })
+    }
+    await expect(poll(next, () => {}, root, 'fixture')).rejects.toThrow()
+    expect(called).toBe(false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 test('HTTP adapter preserves numeric iLink IDs, bounds streamed responses and reports sanitized errors', async () => {
   const original = globalThis.fetch
   try {
     globalThis.fetch = async () => new Response('{"message_id":9223372036854775807}')
     expect((await request('local', {}, true)).message_id).toBe('9223372036854775807')
+    globalThis.fetch = async () => new Response(Uint8Array.of(34, 255, 34))
+    await expect(request('local')).rejects.toThrow()
     globalThis.fetch = async () => Response.json({ code: 'BAD_EVENT_QUEUE_ID', msg: 'private' }, { status: 400 })
     await expect(request('local')).rejects.toMatchObject({ message: 'HTTP failure', code: 'BAD_EVENT_QUEUE_ID' })
     globalThis.fetch = async () => new Response('private', { status: 429, headers: { 'retry-after': '8' } })

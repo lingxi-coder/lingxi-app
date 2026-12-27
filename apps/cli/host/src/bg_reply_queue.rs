@@ -9,7 +9,7 @@
 //! is delivered on the next turn instead of being lost.
 //!
 //! Layout: one file per reply under `jobs/<short>/replies/<seq>-<uuid>.json`,
-//! each written atomically (`*.tmp.<pid>` sibling + rename) so a torn write is
+//! each written atomically (temporary sibling + rename) so a torn write is
 //! never observed. `seq` is a zero-padded monotonic counter derived from the
 //! current queue contents so lexical filename order == enqueue order.
 //!
@@ -24,6 +24,7 @@
 //! byte-parity with the real binary.
 
 use crate::agents_registry;
+use lingxi_core::host::rooted_fs;
 use std::path::{Path, PathBuf};
 
 /// A single persisted follow-up reply awaiting delivery to a background job.
@@ -54,11 +55,19 @@ fn now_millis() -> i64 {
 /// Collect the pending reply filenames under `dir`, sorted lexically (== enqueue
 /// order, thanks to the zero-padded `seq` prefix). Non-`.json` entries and the
 /// transient `*.tmp.*` siblings are ignored.
-fn pending_files(dir: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<PathBuf> = match std::fs::read_dir(dir) {
+fn pending_files(config_home: &Path, short: &str) -> Vec<PathBuf> {
+    if !agents_registry::valid_job_component(short) {
+        return Vec::new();
+    }
+    let dir = Path::new("jobs").join(short).join("replies");
+    if !std::fs::symlink_metadata(config_home.join(&dir)).is_ok_and(|m| m.is_dir()) {
+        return Vec::new();
+    }
+    let mut files: Vec<PathBuf> = match std::fs::read_dir(config_home.join(&dir)) {
         Ok(rd) => rd
             .filter_map(Result::ok)
-            .map(|e| e.path())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| dir.join(e.file_name()))
             .filter(|p| p.extension().is_some_and(|ext| ext == "json"))
             .collect(),
         Err(_) => Vec::new(),
@@ -70,21 +79,23 @@ fn pending_files(dir: &Path) -> Vec<PathBuf> {
 /// Next monotonic sequence number: one past the highest `seq` prefix already on
 /// disk (0 for an empty queue). Keeps lexical filename order == enqueue order
 /// even across process restarts.
-fn next_seq(dir: &Path) -> u64 {
-    pending_files(dir)
+fn next_seq(config_home: &Path, short: &str) -> std::io::Result<u64> {
+    pending_files(config_home, short)
         .iter()
         .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
         .filter_map(|name| name.split('-').next())
         .filter_map(|prefix| prefix.parse::<u64>().ok())
         .max()
-        .map_or(0, |max| max + 1)
+        .map_or(Ok(0), |max| {
+            max.checked_add(1)
+                .filter(|seq| *seq < 1_000_000_000_000)
+                .ok_or_else(|| std::io::Error::other("reply queue sequence exhausted"))
+        })
 }
 
 /// Persist `text` as a pending reply for job `short`, returning the stored
-/// record. The file is written to a `*.tmp.<pid>` sibling then renamed into
-/// place, so a concurrent [`drain_replies`] never observes a torn line. An
-/// empty/whitespace-only `text` is rejected (`None`) — there is nothing to
-/// deliver.
+/// record. Atomic publication keeps partially written replies invisible to
+/// readers. Empty/whitespace-only text is rejected.
 pub fn enqueue_reply(config_home: &Path, short: &str, text: &str) -> std::io::Result<QueuedReply> {
     if text.trim().is_empty() {
         return Err(std::io::Error::new(
@@ -92,23 +103,30 @@ pub fn enqueue_reply(config_home: &Path, short: &str, text: &str) -> std::io::Re
             "empty reply text",
         ));
     }
-    let dir = replies_dir(config_home, short);
-    std::fs::create_dir_all(&dir)?;
+    // Serialize sequence allocation and publication across CLI processes.
+    let _lock = agents_registry::lock_job_state(config_home, short)?;
 
     let reply = QueuedReply {
         id: uuid::Uuid::new_v4().to_string(),
         at_millis: now_millis(),
         text: text.to_string(),
     };
-    let seq = next_seq(&dir);
+    let seq = next_seq(config_home, short)?;
     // 12-digit zero-pad keeps lexical order == numeric order well past any
     // realistic queue depth.
     let name = format!("{seq:012}-{}.json", reply.id);
-    let target = dir.join(&name);
-    let tmp = dir.join(format!("{name}.tmp.{}", std::process::id()));
-    let body = serde_json::to_string(&reply).map_err(std::io::Error::other)?;
-    std::fs::write(&tmp, body.as_bytes())?;
-    std::fs::rename(&tmp, &target)?;
+    let target = Path::new("jobs").join(short).join("replies").join(name);
+    let body = serde_json::to_vec(&reply).map_err(std::io::Error::other)?;
+    rooted_fs::atomic_write(
+        config_home,
+        &target,
+        &body,
+        rooted_fs::AtomicWriteOptions {
+            overwrite: false,
+            ..Default::default()
+        },
+    )
+    .map_err(|error| std::io::Error::other(error.to_string()))?;
     Ok(reply)
 }
 
@@ -117,10 +135,9 @@ pub fn enqueue_reply(config_home: &Path, short: &str, text: &str) -> std::io::Re
 /// observed thanks to the atomic rename, but defensiveness is cheap).
 #[must_use]
 pub fn peek_replies(config_home: &Path, short: &str) -> Vec<QueuedReply> {
-    let dir = replies_dir(config_home, short);
-    pending_files(&dir)
+    pending_files(config_home, short)
         .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| rooted_fs::read_to_string(config_home, p).ok())
         .filter_map(|s| serde_json::from_str::<QueuedReply>(&s).ok())
         .collect()
 }
@@ -128,7 +145,7 @@ pub fn peek_replies(config_home: &Path, short: &str) -> Vec<QueuedReply> {
 /// Number of pending replies for `short`.
 #[must_use]
 pub fn pending_count(config_home: &Path, short: &str) -> usize {
-    pending_files(&replies_dir(config_home, short)).len()
+    pending_files(config_home, short).len()
 }
 
 /// Drain (CLAIM) every pending reply for `short`, in enqueue order, removing
@@ -137,15 +154,19 @@ pub fn pending_count(config_home: &Path, short: &str) -> usize {
 /// rationale.
 #[must_use]
 pub fn drain_replies(config_home: &Path, short: &str) -> Vec<QueuedReply> {
-    let dir = replies_dir(config_home, short);
+    let Ok(_lock) = agents_registry::lock_job_state(config_home, short) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for path in pending_files(&dir) {
+    for path in pending_files(config_home, short) {
         // Read BEFORE remove so a mid-drain crash leaves the file for the next
         // spawn; only claim (remove) once the bytes are in hand.
-        let Ok(body) = std::fs::read_to_string(&path) else {
+        let Ok(body) = rooted_fs::read_to_string(config_home, &path) else {
             continue;
         };
-        let _ = std::fs::remove_file(&path);
+        if rooted_fs::remove_file(config_home, &path).is_err() {
+            continue;
+        }
         if let Ok(reply) = serde_json::from_str::<QueuedReply>(&body) {
             out.push(reply);
         }
@@ -239,6 +260,54 @@ mod tests {
         let drained = drain_replies(&home, "j");
         assert_eq!(drained.len(), 1);
         assert_eq!(drained[0].text, "real");
+    }
+
+    #[test]
+    fn concurrent_drainers_deliver_each_claim_once() {
+        let home = tmpdir();
+        let reply = enqueue_reply(&home, "j", "one message").unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let drained = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        drain_replies(&home, "j")
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|t| t.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(drained, vec![reply]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reply_queue_rejects_redirection_and_keeps_contents_private() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let home = tmpdir();
+        let queue = replies_dir(&home, "j");
+        let reply = enqueue_reply(&home, "j", "private text").unwrap();
+        let file = std::fs::read_dir(&queue)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let other = replies_dir(&home, "other");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        symlink(&queue, &other).unwrap();
+        assert!(enqueue_reply(&home, "other", "wrong queue").is_err());
+        assert!(enqueue_reply(&home, "../escape", "wrong queue").is_err());
+        assert!(drain_replies(&home, "other").is_empty());
+        assert_eq!(drain_replies(&home, "j"), vec![reply]);
     }
 
     #[test]

@@ -131,8 +131,12 @@ pub struct ReorderArgs {
 }
 
 pub async fn run(cli: &Cli) -> i32 {
+    run_with_argv(cli, &crate::argv::Argv::default()).await
+}
+
+pub(super) async fn run_with_argv(cli: &Cli, argv: &crate::argv::Argv) -> i32 {
     let ProviderSub::Accounts(args) = &cli.command;
-    match run_accounts(args).await {
+    match run_accounts(args, argv).await {
         Ok(snapshot) => {
             output_snapshot(&snapshot, args.json);
             SUCCESS
@@ -525,7 +529,28 @@ async fn connect_account_in_store(
     }
 }
 
-async fn run_accounts(args: &AccountsCli) -> Result<AccountSnapshot, CommandError> {
+fn check_callback_input(command: &AccountSub, terminal: bool) -> Result<(), CommandError> {
+    let piped = match command {
+        AccountSub::Login(login) => login.browser.callback_stdin,
+        AccountSub::Reconnect(reconnect) => reconnect.browser.callback_stdin,
+        _ => false,
+    };
+    if piped && terminal {
+        return Err(CommandError::new(
+            "callback_input_required",
+            "Pipe the callback URL into stdin to avoid displaying it in the terminal.",
+        ));
+    }
+    Ok(())
+}
+
+async fn run_accounts(
+    args: &AccountsCli,
+    argv: &crate::argv::Argv,
+) -> Result<AccountSnapshot, CommandError> {
+    use std::io::IsTerminal;
+    // Refuse a terminal before creating an account or starting authorization.
+    check_callback_input(&args.command, std::io::stdin().is_terminal())?;
     let home = crate::run::lingxi_home_dir();
     let stack = harness_runtime::desktop::build_shared_credential_stack(&home, false)
         .await
@@ -539,10 +564,7 @@ async fn run_accounts(args: &AccountsCli) -> Result<AccountSnapshot, CommandErro
         &home,
         &format!("{:?}", stack.credentials.account_storage_backend()),
     );
-    let config = crate::init::resolve_desktop_config(
-        &crate::argv::Argv::default(),
-        permission::PermissionMode::Default,
-    );
+    let config = crate::init::resolve_desktop_config(argv, permission::PermissionMode::Default);
     let (management, execution) = configured_account_profiles(&config).await?;
     let store = Arc::new(
         ProviderAccountStore::new(home, scope.clone(), stack.credentials.clone())
@@ -773,19 +795,30 @@ async fn run_oauth(
 }
 
 async fn read_callback_stdin() -> Result<String, CommandError> {
-    use std::io::IsTerminal;
-    use tokio::io::AsyncReadExt;
-    if std::io::stdin().is_terminal() {
-        return Err(CommandError::new(
-            "callback_input_required",
-            "Pipe the callback URL into stdin to avoid displaying it in the terminal.",
-        ));
-    }
+    // Tokio's blocking stdin worker keeps runtime shutdown waiting after a
+    // timeout or Ctrl-C. The command owns stdin until process exit.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let unavailable = || {
+        CommandError::new(
+            "callback_input_unavailable",
+            "Could not read the authorization callback.",
+        )
+    };
+    std::thread::Builder::new()
+        .name("oauth-callback".into())
+        .spawn(move || {
+            let _ = tx.send(read_callback_line(std::io::stdin().lock()));
+        })
+        .map_err(|_| unavailable())?;
+    rx.await.map_err(|_| unavailable())?
+}
+
+fn read_callback_line(input: impl std::io::BufRead) -> Result<String, CommandError> {
+    use std::io::BufRead;
     let mut bytes = Vec::new();
-    tokio::io::stdin()
+    input
         .take(65537)
-        .read_to_end(&mut bytes)
-        .await
+        .read_until(b'\n', &mut bytes)
         .map_err(|_| {
             CommandError::new(
                 "callback_input_unavailable",
@@ -804,7 +837,14 @@ async fn read_callback_stdin() -> Result<String, CommandError> {
             "The authorization callback must be UTF-8.",
         )
     })?;
-    Ok(callback.trim().to_owned())
+    let callback = callback.trim();
+    if callback.is_empty() || callback.chars().any(char::is_control) {
+        return Err(CommandError::new(
+            "oauth_callback_rejected",
+            "The authorization callback must be one nonempty URL.",
+        ));
+    }
+    Ok(callback.to_owned())
 }
 
 async fn open_browser(url: &str) {
@@ -1263,6 +1303,47 @@ mod tests {
             "authorization returned a different upstream account; add a new account".into(),
         );
         assert_eq!(error.code, "oauth_subject_mismatch");
+    }
+
+    #[test]
+    fn callback_requires_a_pipe_before_starting_login_or_reconnect() {
+        for tail in [
+            vec!["login", "openai", "--name", "A"],
+            vec!["reconnect", "openai", "a"],
+        ] {
+            let parsed = Argv::from_iter(
+                ["cli", "provider", "accounts"]
+                    .into_iter()
+                    .chain(tail)
+                    .chain(["--callback-stdin"]),
+            )
+            .unwrap();
+            let Some(super::super::Commands::Provider(cli)) = parsed.command else {
+                panic!("expected provider command");
+            };
+            let ProviderSub::Accounts(args) = cli.command;
+            assert_eq!(
+                check_callback_input(&args.command, true).unwrap_err().code,
+                "callback_input_required"
+            );
+            assert!(check_callback_input(&args.command, false).is_ok());
+        }
+    }
+
+    #[test]
+    fn callback_finishes_at_newline_and_bounds_input() {
+        let mut input = b"http://localhost/callback?code=test\r\nnext".as_slice();
+        assert_eq!(
+            read_callback_line(&mut input).unwrap(),
+            "http://localhost/callback?code=test"
+        );
+        assert_eq!(input, b"next");
+        for bytes in [vec![], vec![b' '; 65537], vec![0xff], b"one\rtwo".to_vec()] {
+            assert_eq!(
+                read_callback_line(bytes.as_slice()).unwrap_err().code,
+                "oauth_callback_rejected"
+            );
+        }
     }
 
     #[test]

@@ -223,7 +223,7 @@ fn run_tag_from_cwd(
     let ref_ok = git(&["check-ref-format", &format!("refs/tags/{tag}")], repo)
         .map(|o| o.status.success())
         .unwrap_or(false);
-    if !ref_ok {
+    if !ref_ok || tag.starts_with('-') {
         return Err(finish(
             lines,
             format!(
@@ -234,18 +234,27 @@ fn run_tag_from_cwd(
         ));
     }
 
+    if remote.trim().is_empty() || remote.starts_with('-') || remote.chars().any(char::is_control) {
+        return Err(finish(lines, "✘ Invalid git remote name.".to_string()));
+    }
+
     // --- (10) dirty tree + already-exists (unless --force) ---
     if !force {
-        let dirty = git_stdout(
+        let Some(dirty) = git_stdout(
             &[
                 "status",
                 "--porcelain",
+                "--untracked-files=normal",
                 "--",
                 &plugin_root.display().to_string(),
             ],
             repo,
-        )
-        .unwrap_or_default();
+        ) else {
+            return Err(finish(
+                lines,
+                "✘ Failed to check git status for the plugin directory.".to_string(),
+            ));
+        };
         let files: Vec<&str> = dirty
             .lines()
             .filter(|l| l.len() > 3)
@@ -309,16 +318,30 @@ fn run_tag_from_cwd(
     let force_flag = if force { "-f " } else { "" };
     let push_force = if force { "--force " } else { "" };
 
+    // Previews and the push hint are copyable shell commands. Keep ordinary
+    // messages double quoted, but quote shell syntax as data in every argument.
+    let repo_arg = shell_arg(&toplevel);
+    let remote_arg = shell_arg(remote);
+    let refspec = format!("refs/tags/{tag}");
+    let ref_arg = shell_arg(&refspec);
+    let push_cmd = format!("git -C {repo_arg} push {push_force}{remote_arg} {ref_arg}");
     if dry_run {
+        let msg_arg = if msg
+            .chars()
+            .any(|c| matches!(c, '"' | '$' | '`' | '\\' | '!') || c.is_control())
+        {
+            shell_arg(&msg)
+        } else {
+            format!("\"{msg}\"")
+        };
+        let tag_arg = shell_arg(&tag);
         lines.push(format!(
             "✔ Dry run — would create tag {tag} at HEAD in {repo_d}"
         ));
         lines.push(format!(
-            "  git -C {repo_d} tag {force_flag}-a {tag} -m \"{msg}\""
+            "  git -C {repo_arg} tag {force_flag}-a {tag_arg} -m {msg_arg}"
         ));
-        lines.push(format!(
-            "  git -C {repo_d} push {push_force}{remote} refs/tags/{tag}"
-        ));
+        lines.push(format!("  {push_cmd}"));
         return Ok(lines.join("\n"));
     }
 
@@ -355,7 +378,6 @@ fn run_tag_from_cwd(
             pargs.push("--force");
         }
         pargs.push(remote);
-        let refspec = format!("refs/tags/{tag}");
         pargs.push(&refspec);
         match git(&pargs, repo) {
             Some(o) if o.status.success() => {
@@ -382,11 +404,15 @@ fn run_tag_from_cwd(
         }
     } else {
         lines.push(format!("✔ Created tag {tag}"));
-        lines.push(format!(
-            "  Push with: git -C {repo_d} push {push_force}{remote} refs/tags/{tag}"
-        ));
+        lines.push(format!("  Push with: {push_cmd}"));
         Ok(lines.join("\n"))
     }
+}
+
+fn shell_arg(value: &str) -> String {
+    shlex::try_quote(value)
+        .map(|quoted| quoted.into_owned())
+        .unwrap_or_else(|_| "'<invalid argument>'".to_string())
 }
 
 /// A resolved enclosing-marketplace entry for the plugin under test.
@@ -830,6 +856,45 @@ mod tests {
             out.contains("push --force origin refs/tags/p--v1.2.3"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn tag_refuses_unreadable_index_and_hidden_untracked_files() {
+        let r = repo_with(r#"{ "name":"p","version":"1.0.0" }"#);
+        assert!(git(&["config", "status.showUntrackedFiles", "no"], &r.root)
+            .unwrap()
+            .status
+            .success());
+        std::fs::write(r.root.join("new.txt"), "new").unwrap();
+        let result = || run_tag_from_cwd(&r.root, None, false, false, None, false, "origin");
+        assert!(result().unwrap_err().contains("new.txt"));
+        std::fs::write(r.root.join(".git/index"), "broken").unwrap();
+        assert!(result().unwrap_err().contains("Failed to check git status"));
+        assert!(!tag_exists(&r.root, "p--v1.0.0"));
+    }
+
+    #[test]
+    fn tag_previews_quote_arguments_and_reject_option_like_remotes() {
+        let r = repo_with(r#"{ "name":"p$var","version":"1.0.0" }"#);
+        let msg = r#"release "notes" $USER"#;
+        let preview =
+            run_tag_from_cwd(&r.root, None, true, false, Some(msg), false, "other repo").unwrap();
+        let commands: Vec<_> = preview
+            .lines()
+            .filter(|line| line.starts_with("  git "))
+            .map(|line| shlex::split(line).unwrap())
+            .collect();
+        assert_eq!(&commands[0][5..], &["p$var--v1.0.0", "-m", msg]);
+        assert_eq!(
+            &commands[1][4..],
+            &["other repo", "refs/tags/p$var--v1.0.0"]
+        );
+        assert!(
+            run_tag_from_cwd(&r.root, None, false, false, None, false, "--all")
+                .unwrap_err()
+                .contains("Invalid git remote")
+        );
+        assert!(!tag_exists(&r.root, "p$var--v1.0.0"));
     }
 
     #[test]

@@ -50,7 +50,8 @@ export function sessionStore(dir) {
       size = changes = journalBytes = 0
       let raw
       try {
-        raw = readFileSync(file, 'utf8')
+        // Replacement characters in a damaged ID would silently bypass a pause.
+        raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file))
       } catch (e) {
         if (e.code === 'ENOENT') return []
         throw e

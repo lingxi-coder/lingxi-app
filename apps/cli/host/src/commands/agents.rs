@@ -157,6 +157,10 @@ impl Cli {
 
 /// Run the `agents` family.
 pub async fn run(cli: &Cli) -> i32 {
+    run_with_argv(cli, &crate::argv::Argv::default()).await
+}
+
+pub(super) async fn run_with_argv(cli: &Cli, argv: &crate::argv::Argv) -> i32 {
     if cli.help {
         print!("{}", agents_help());
         return crate::exit_codes::SUCCESS;
@@ -209,7 +213,7 @@ pub async fn run(cli: &Cli) -> i32 {
     // `agent_completed`) — the binary's FleetView `hFc` diff (@222750113).
     // Built here (async context) so the sync view loop can fire through the
     // captured runtime handle.
-    let watcher = NotificationWatcher::new(&crate::run::lingxi_home_dir()).await;
+    let watcher = NotificationWatcher::new(&crate::run::lingxi_home_dir(), cli, argv).await;
     run_agents_view(cli, watcher).await
 }
 
@@ -236,37 +240,113 @@ pub(crate) struct NotificationWatcher {
     home: PathBuf,
 }
 
-impl NotificationWatcher {
-    /// Load settings hooks and arm the watcher when a `Notification` hook
-    /// exists. Best-effort: malformed settings tiers are skipped exactly like
-    /// the composition root's loader.
-    pub(crate) async fn new(home: &Path) -> Self {
-        use std::sync::Arc;
-
-        let mut registry = hooks::HookRegistry::new();
-        let user_settings = home.join("settings.json");
-        let project_settings = std::env::current_dir()
-            .unwrap_or_default()
-            .join(branding::DOT_DIR)
-            .join("settings.json");
-        for (path, source) in [
-            (
-                user_settings,
-                hooks::definition::HookSource::Settings(lingxi_core::types::SettingsScope::User),
-            ),
-            (
-                project_settings,
-                hooks::definition::HookSource::Settings(lingxi_core::types::SettingsScope::Project),
-            ),
-        ] {
-            if let Ok(raw) = std::fs::read_to_string(&path) {
-                if let Ok(defs) = hooks::parse_hooks_from_settings_json(&raw, source) {
-                    for h in defs {
-                        registry.register(h);
-                    }
+// The standalone view does not pass through the session's workspace trust
+// dialog. Never run a notification command in a directory not yet approved.
+fn notification_registry(
+    home: &Path,
+    cwd: &Path,
+    cli: &Cli,
+    argv: &crate::argv::Argv,
+    trusted: bool,
+    managed: Option<&lingxi_core::types::utf16_json::Utf16JsonProjection>,
+) -> hooks::HookRegistry {
+    use lingxi_core::settings::loader::read_settings_file_with_projection;
+    use lingxi_core::types::SettingsScope;
+    let mut registry = hooks::HookRegistry::new();
+    if !trusted || argv.restricted_enabled() || argv.customization_gates().disables_settings_hooks()
+    {
+        return registry;
+    }
+    if let Some(policy) = managed {
+        let read = |key: &str| {
+            let raw = policy.subprojection(key).ok()?.to_json_string().ok()?;
+            serde_json::from_str::<serde_json::Value>(&raw).ok()
+        };
+        if read("/disableAllHooks") == Some(true.into())
+            || read("/allowManagedHooksOnly") == Some(true.into())
+            || read("/strictPluginOnlyCustomization").is_some_and(|v| {
+                v == true
+                    || v.as_array()
+                        .is_some_and(|items| items.iter().any(|i| i == "hooks"))
+            })
+        {
+            return registry;
+        }
+    }
+    let disabled = |settings: &lingxi_core::settings::SettingsJson| {
+        settings.disable_all_hooks == Some(true) || settings.allow_managed_hooks_only == Some(true)
+    };
+    for flags in [argv.settings.as_deref(), cli.settings.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        if crate::init::parse_flag_settings(Some(flags))
+            .as_ref()
+            .is_some_and(disabled)
+        {
+            return registry;
+        }
+    }
+    let (user, project, local) = crate::init::settings_file_scope(argv);
+    let scope = crate::init::settings_file_source_flags(cli.setting_sources.as_deref());
+    let dir = cwd.join(branding::DOT_DIR);
+    for (enabled, path, source) in [
+        (
+            user && scope.0,
+            home.join("settings.json"),
+            SettingsScope::User,
+        ),
+        (
+            project && scope.1,
+            dir.join("settings.json"),
+            SettingsScope::Project,
+        ),
+        (
+            local && scope.2,
+            dir.join("settings.local.json"),
+            SettingsScope::Local,
+        ),
+    ] {
+        if !enabled {
+            continue;
+        }
+        let (settings, raw) = match read_settings_file_with_projection(&path) {
+            Ok(Some(layer)) => layer,
+            Ok(None) => continue,
+            Err(_) => return hooks::HookRegistry::new(),
+        };
+        if disabled(&settings) {
+            return hooks::HookRegistry::new();
+        }
+        // Local preferences may disable hooks. Only load commands from the
+        // user and project sources the agents view has historically supported.
+        if source != SettingsScope::Local {
+            let source = hooks::definition::HookSource::Settings(source);
+            if let Ok(defs) = hooks::parse_hooks_from_settings_projection(&raw, source) {
+                for definition in defs {
+                    registry.register(definition);
                 }
             }
         }
+    }
+    registry
+}
+
+impl NotificationWatcher {
+    async fn new(home: &Path, cli: &Cli, argv: &crate::argv::Argv) -> Self {
+        use std::sync::Arc;
+
+        let cfg = harness_runtime::desktop::DesktopConfig::default();
+        let managed = harness_runtime::desktop::managed_settings_overlay(&cfg).await;
+        let registry = match (std::env::current_dir(), managed) {
+            (Ok(cwd), Ok(policy)) => {
+                let trusted = migrations::global_config::global_config_path().is_some_and(|path| {
+                    migrations::global_config::check_has_trust_dialog_accepted(&path, &cwd)
+                });
+                notification_registry(home, &cwd, cli, argv, trusted, policy.as_ref())
+            }
+            _ => hooks::HookRegistry::new(),
+        };
         let armed = registry.has_hooks_for(&hooks::events::HookEventType::Notification);
         // H-BIN-12: no `.with_http_hook_policy(...)` here — this executor only
         // fires `Notification` hooks, and the HTTP arm supports PreToolUse /
@@ -787,10 +867,18 @@ pub(crate) fn wait_for_auto_resumed_attach(
 fn delete_agent(home: &Path, session_id: &str) {
     use crate::agents_registry as reg;
     let jobs = reg::read_jobs(&reg::jobs_dir(home));
-    if let Some((short, job)) = jobs
+    let mut matches = jobs
         .iter()
-        .find(|(_, j)| j.session_id.as_deref() == Some(session_id))
-    {
+        .filter(|(_, j)| j.session_id.as_deref() == Some(session_id));
+    if let Some((short, job)) = matches.next() {
+        // The fleet returns only a session UUID, which multiple historical
+        // jobs can share. Do not choose an arbitrary job for deletion.
+        if matches.next().is_some() {
+            eprintln!(
+                "Multiple jobs share this session. Use `lingxi-cli rm <job-id>` to select one."
+            );
+            return;
+        }
         if let Err(reason) = crate::commands::rm::perform_delete(home, short, job, "fleet") {
             eprintln!("{reason}");
         }
@@ -805,7 +893,9 @@ fn stop_all_agents(home: &Path) {
     use crate::agents_registry as reg;
     let jobs = reg::read_jobs(&reg::jobs_dir(home));
     for (short, job) in &jobs {
-        if !crate::commands::daemon::stop_background_job(home, short, job) {
+        if reg::job_is_terminal(job)
+            || !crate::commands::daemon::stop_background_job(home, short, job)
+        {
             continue;
         }
         tracing::info!(
@@ -1067,8 +1157,7 @@ async fn run_agents_view(cli: &Cli, mut watcher: NotificationWatcher) -> i32 {
                                 }
                             }
                             Ok(false) => {
-                                // No safe background job remains for this exact short.
-                                // Fall through to the legacy foreground resume path.
+                                // The exact session is terminal and has no live owner.
                             }
                             Err(e) => {
                                 eprintln!("lingxi-cli agents: auto-resume failed: {e}");
@@ -1157,6 +1246,71 @@ mod tests {
         Harness::try_parse_from(std::iter::once("agents").chain(args.iter().copied()))
             .unwrap()
             .agents
+    }
+
+    #[test]
+    fn standalone_notification_commands_require_trust_and_authorized_sources() {
+        use crate::argv::Argv;
+        let home = tempfile::tempdir().unwrap();
+        let cwd = tempfile::tempdir().unwrap();
+        let dir = cwd.path().join(branding::DOT_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{"hooks":{"Notification":[{"hooks":[{"type":"command","command":"echo test"}]}]}}"#,
+        )
+        .unwrap();
+        let enabled = |flags: &[&str], root: &[&str], trusted, policy: Option<&str>| {
+            let argv =
+                Argv::from_iter(std::iter::once("lingxi-cli").chain(root.iter().copied())).unwrap();
+            let managed = policy
+                .map(|s| lingxi_core::types::utf16_json::Utf16JsonProjection::parse(s).unwrap());
+            notification_registry(
+                home.path(),
+                cwd.path(),
+                &parse(flags),
+                &argv,
+                trusted,
+                managed.as_ref(),
+            )
+            .has_hooks_for(&hooks::events::HookEventType::Notification)
+        };
+        assert!(enabled(&[], &[], true, None));
+        assert!(!enabled(&[], &[], false, None));
+        for flag in ["--restricted", "--safe-mode", "--bare"] {
+            assert!(!enabled(&[], &[flag], true, None));
+        }
+        assert!(!enabled(&["--setting-sources", "user"], &[], true, None));
+        assert!(!enabled(&[], &["--setting-sources", "local"], true, None));
+        assert!(!enabled(
+            &[],
+            &[],
+            true,
+            Some(r#"{"allowManagedHooksOnly":true}"#)
+        ));
+        std::fs::write(
+            dir.join("settings.local.json"),
+            r#"{"disableAllHooks":true}"#,
+        )
+        .unwrap();
+        assert!(!enabled(&[], &[], true, None));
+    }
+
+    #[test]
+    fn fleet_deletion_does_not_choose_between_jobs_sharing_a_session() {
+        let home = tempfile::tempdir().unwrap();
+        let jobs = crate::agents_registry::jobs_dir(home.path());
+        for short in ["abcd0001", "abcd0002"] {
+            let dir = jobs.join(short);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("state.json"),
+                r#"{"state":"done","sessionId":"shared"}"#,
+            )
+            .unwrap();
+        }
+        delete_agent(home.path(), "shared");
+        assert_eq!(crate::agents_registry::read_jobs(&jobs).len(), 2);
     }
 
     #[test]

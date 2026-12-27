@@ -1,93 +1,121 @@
-//! Signal-driven REPL tests.  Unix-only because Windows lacks portable
-//! signal injection in stable Rust.
-//!
-//! These tests are marked `#[ignore]` — run explicitly with:
-//!   `cargo test -p lingxi-cli --test cli_repl_signals -- --ignored`
-//!
-//! See plan `docs/superpowers/plans/2026-05-25-m5-13-repl-mode.md` Task 7.
-
+//! Signal-driven REPL tests. Keep the parent input pipe open through exit.
 #![cfg(unix)]
-// `libc::kill` is the only portable way to send SIGINT from a test to a
-// child process on Unix.  The workspace lint is `deny`, not `forbid`, so we
-// can allow it locally in this test file.
-#![allow(unsafe_code)]
 
-use std::io::Write;
-use std::process::{Command, Stdio};
+use nix::sys::signal::{kill, Signal};
+use nix::unistd::Pid;
+use std::io::{Read, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
-/// Helper: spawn lingxi-cli in REPL mode.
-fn spawn_repl() -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
-        .env("ANTHROPIC_API_KEY", "sk-ant-test-signals-fake")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn lingxi-cli")
+struct Repl {
+    child: Child,
+    prompts: mpsc::Receiver<()>,
+    _home: tempfile::TempDir,
+}
+
+impl Drop for Repl {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Repl {
+    fn start() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lingxi-cli"))
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env(branding::CONFIG_DIR_ENV, home.path())
+            .env("ANTHROPIC_API_KEY", "sk-ant-test-signals-fake")
+            .args([
+                "--bare",
+                "--strict-mcp-config",
+                "--setting-sources",
+                "",
+                "--no-tui",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let (tx, prompts) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1024];
+            let mut line_start = true;
+            let mut marker = false;
+            while let Ok(count) = stderr.read(&mut buf) {
+                if count == 0 {
+                    break;
+                }
+                for &byte in &buf[..count] {
+                    if marker && byte == b' ' && tx.send(()).is_err() {
+                        return;
+                    }
+                    marker = line_start && byte == b'>';
+                    line_start = byte == b'\n';
+                }
+            }
+        });
+        let repl = Self {
+            child,
+            prompts,
+            _home: home,
+        };
+        repl.wait_for_prompt();
+        repl
+    }
+
+    fn wait_for_prompt(&self) {
+        self.prompts
+            .recv_timeout(Duration::from_secs(30))
+            .expect("missing REPL prompt");
+    }
+
+    fn interrupt(&self) {
+        let pid = Pid::from_raw(i32::try_from(self.child.id()).unwrap());
+        kill(pid, Signal::SIGINT).unwrap();
+    }
+
+    fn expect_exit(&mut self, code: i32) {
+        // Child::wait closes piped stdin, which would hide a stuck stdin reader.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(code));
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "REPL did not exit with stdin open"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 #[test]
-#[ignore = "signal-driven; slow + may be flaky in CI. Run explicitly with --ignored."]
 fn double_sigint_at_idle_exits_130() {
-    let mut child = spawn_repl();
-
-    // Allow the binary to reach the `"> "` prompt.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let pid = libc::pid_t::try_from(child.id()).expect("pid overflowed i32");
-
-    // First SIGINT — arms the idle flag.
-    unsafe {
-        libc::kill(pid, libc::SIGINT);
-    }
-    std::thread::sleep(std::time::Duration::from_millis(200));
-
-    // Second SIGINT within the 2-second window — should exit 130.
-    unsafe {
-        libc::kill(pid, libc::SIGINT);
-    }
-
-    let status = child.wait().expect("wait failed");
-    assert_eq!(
-        status.code(),
-        Some(130),
-        "expected exit code 130 after double SIGINT, got {:?}",
-        status.code()
-    );
+    let mut repl = Repl::start();
+    repl.interrupt();
+    repl.wait_for_prompt();
+    repl.interrupt();
+    repl.expect_exit(130);
 }
 
 #[test]
-#[ignore = "signal-driven; see comment on `double_sigint_at_idle_exits_130`."]
 fn single_sigint_does_not_exit() {
-    let mut child = spawn_repl();
-
-    // Allow binary to settle at the prompt.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-
-    let pid = libc::pid_t::try_from(child.id()).expect("pid overflowed i32");
-
-    // First SIGINT — arms the idle flag, but should NOT exit.
-    unsafe {
-        libc::kill(pid, libc::SIGINT);
-    }
-
-    // Wait past the 2-second arming window — the flag should have been
-    // cleared automatically.  The binary should still be alive.
-    std::thread::sleep(std::time::Duration::from_secs(3));
-
-    // Verify the process is still running, then send /exit to exit cleanly.
-    child
+    let mut repl = Repl::start();
+    repl.interrupt();
+    repl.wait_for_prompt();
+    repl.child
         .stdin
         .as_mut()
         .unwrap()
         .write_all(b"/exit\n")
-        .expect("write failed");
-
-    let status = child.wait().expect("wait failed");
-    assert_eq!(
-        status.code(),
-        Some(0),
-        "expected clean exit after single SIGINT + /exit, got {:?}",
-        status.code()
-    );
+        .unwrap();
+    repl.expect_exit(0);
 }

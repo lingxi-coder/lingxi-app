@@ -1159,6 +1159,39 @@ fn mcp_inspection_uses_authored_values_even_with_non_scalar_siblings() {
 }
 
 #[test]
+fn mcp_login_respects_source_exclusions_and_safe_mode() {
+    let temp = tempfile::tempdir().unwrap();
+    let _ = isolated_command(&temp);
+    std::fs::write(
+        temp.path()
+            .join("config")
+            .join(branding::GLOBAL_CONFIG_FILE),
+        r#"{"mcpServers":{"demo":{"command":"echo"}}}"#,
+    )
+    .unwrap();
+    for flags in [&["--setting-sources", "project"][..], &["--safe-mode"]] {
+        isolated_command(&temp)
+            .args(flags)
+            .args(["mcp", "login", "demo", "--no-browser"])
+            .assert()
+            .failure()
+            .stderr("No MCP server named \"demo\". Run `lingxi-cli mcp add` to add one.\n");
+    }
+    isolated_command(&temp)
+        .args([
+            "--setting-sources",
+            "user",
+            "mcp",
+            "login",
+            "demo",
+            "--no-browser",
+        ])
+        .assert()
+        .failure()
+        .stderr("MCP server \"demo\" does not have OAuth configuration.\n");
+}
+
+#[test]
 fn mcp_setting_sources_filter_before_precedence_and_plugin_deduplication() {
     use serde_json::json;
     let temp = tempfile::tempdir().unwrap();

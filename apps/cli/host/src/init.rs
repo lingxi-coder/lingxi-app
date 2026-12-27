@@ -27,8 +27,6 @@ use async_trait::async_trait;
 use client::protocol::permission::PermissionRequest as PermissionRequestDto;
 use harness_runtime::desktop::{build, DesktopConfig, DesktopRuntime};
 use lingxi_core::host::{OrchestratorHandle, OutputStream};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 struct CliDesktopDiagnostics;
@@ -334,28 +332,13 @@ pub fn resolve_api_base() -> String {
     std::env::var("LINGXI_API_BASE_URL").unwrap_or_else(|_| "https://api.anthropic.com".to_string())
 }
 
-/// Which file setting-sources to load, from claude-code `--setting-sources
-/// <user,project,local>`. `None` (flag absent) ⟶ ALL sources (the default:
-/// both layers). A comma-separated list gates the user / project layers; the
-/// `env` + `defaults` layers always apply.
-///
-/// NOTE: lingxi has no separate "local" (`settings.local.json`) layer; claude's
-/// `local` source is mapped onto the project layer here (so `--setting-sources
-/// local` still loads the project `.lingxi/settings.json`).
-#[must_use]
-pub(crate) fn setting_source_flags(setting_sources: Option<&str>) -> (bool, bool) {
-    match setting_sources {
-        None => (true, true),
-        Some(s) => {
-            let listed: Vec<String> = s
-                .split(',')
-                .map(|x| x.trim().to_ascii_lowercase())
-                .collect();
-            let include_user = listed.iter().any(|x| x == "user");
-            // `local` has no distinct lingxi layer → fold onto `project`.
-            let include_project = listed.iter().any(|x| x == "project" || x == "local");
-            (include_user, include_project)
-        }
+/// The same file sources must apply to boot settings, process launches and
+/// interactive commands. Explicit flag and managed settings are separate layers.
+pub(crate) fn settings_file_scope(argv: &Argv) -> (bool, bool, bool) {
+    if argv.restricted_enabled() {
+        (false, false, false)
+    } else {
+        settings_file_source_flags(argv.setting_sources.as_deref())
     }
 }
 
@@ -418,233 +401,51 @@ pub(crate) fn parse_cli_mcp_servers(entries: Option<&Vec<String>>) -> Vec<mcp::M
     out
 }
 
-/// Load merged settings once per `(cwd, include_user, include_project)` and
-/// reuse the snapshot for every boot helper below.
-fn load_scoped_settings(
-    include_user: bool,
-    include_project: bool,
-) -> Option<lingxi_core::settings::EffectiveSettings> {
-    let project_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    load_scoped_settings_at(&project_dir, include_user, include_project)
-}
-
+/// Read one settings snapshot for the selected workspace. Never fold a local
+/// file into the project layer or use the launch directory for a resumed UI.
 fn load_scoped_settings_at(
     project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<lingxi_core::settings::EffectiveSettings> {
-    type Key = (std::path::PathBuf, bool, bool, u64);
-    static CACHE: std::sync::Mutex<Option<(Key, lingxi_core::settings::EffectiveSettings)>> =
-        std::sync::Mutex::new(None);
-    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-    let revision = settings_revision(project_dir, include_user, include_project, &env);
-    let key = (
-        project_dir.to_path_buf(),
-        include_user,
-        include_project,
-        revision,
-    );
-    {
-        let guard = CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some((cached_key, settings)) = guard.as_ref() {
-            if *cached_key == key {
-                return Some(settings.clone());
-            }
-        }
-    }
-    let inputs = lingxi_core::settings::LoadInputs {
-        env: &env,
-        project_dir,
-        defaults: lingxi_core::settings::schema::SettingsJson::default(),
-    };
-    let loaded =
-        lingxi_core::settings::Settings::load_scoped(inputs, include_user, include_project).ok()?;
-    *CACHE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, loaded.clone()));
-    Some(loaded)
+    argv: &Argv,
+    cli_layer: Option<&lingxi_core::settings::SettingsJson>,
+) -> lingxi_core::settings::SettingsJson {
+    use lingxi_core::settings::{FileLayerScope, LoadInputs, Settings, SupplementalLayers};
+    let (include_user, include_project, include_local) = settings_file_scope(argv);
+    // A non-UTF-8 entry in an unrelated environment variable must not panic
+    // the CLI. The settings loader accepts only Unicode strings.
+    let env = std::env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    Settings::load_with_layers(
+        LoadInputs {
+            env: &env,
+            project_dir,
+            defaults: Default::default(),
+        },
+        FileLayerScope {
+            include_user,
+            include_project,
+            include_local,
+        },
+        SupplementalLayers {
+            cli_layer,
+            managed_layers: &[],
+        },
+    )
+    .map(|effective| effective.settings)
+    .unwrap_or_else(|_| cli_layer.cloned().unwrap_or_default())
 }
 
-fn settings_revision(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-    env: &std::collections::BTreeMap<String, String>,
-) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    include_user.hash(&mut hasher);
-    include_project.hash(&mut hasher);
-    if include_user {
-        settings_file_revision(
-            lingxi_core::settings::loader::user_settings_path().as_deref(),
-            &mut hasher,
-        );
-    }
-    if include_project {
-        settings_file_revision(
-            Some(lingxi_core::settings::loader::project_settings_path(project_dir).as_path()),
-            &mut hasher,
-        );
-        settings_file_revision(
-            Some(lingxi_core::settings::loader::local_settings_path(project_dir).as_path()),
-            &mut hasher,
-        );
-    }
-    for (key, value) in env {
-        key.hash(&mut hasher);
-        value.hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-fn settings_file_revision(path: Option<&std::path::Path>, hasher: &mut DefaultHasher) {
-    let Some(path) = path else {
-        0u8.hash(hasher);
-        return;
-    };
-    path.hash(hasher);
-    match std::fs::metadata(path) {
-        Ok(metadata) => {
-            metadata.len().hash(hasher);
-            metadata
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|duration| duration.as_nanos())
-                .hash(hasher);
-        }
-        Err(_) => 0u8.hash(hasher),
-    }
-}
-
-/// Load the merged settings `providers` object, honoring `--setting-sources`.
-///
-/// Uses the resolved session project directory, matching the hook loader even
-/// when a pane worker's inherited process directory differs. Returns `None` on any load failure or
-/// when no `providers` block is set; callers then fall back to built-in
-/// profiles only.
-fn load_provider_profiles(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<std::collections::BTreeMap<String, serde_json::Value>> {
-    load_scoped_settings_at(project_dir, include_user, include_project)
-        .and_then(|eff| eff.settings.providers)
-}
-
-/// Load the merged `settings.axScreenReader` (project + user + env layers,
-/// gated by `--setting-sources`) — the lowest-precedence source for the
-/// [`crate::ax_screen_reader`] gate (below the env var and `--ax-screen-reader`
-/// flag). `None` when unset / on any load failure, so the gate falls back to
-/// its "off" default.
 pub(crate) fn load_settings_ax_screen_reader(argv: &Argv) -> Option<bool> {
-    if argv.restricted_enabled() {
-        return parse_flag_settings(argv.settings.as_deref())
-            .and_then(|settings| settings.ax_screen_reader);
-    }
-    let (include_user, include_project) = setting_source_flags(argv.setting_sources.as_deref());
-    load_scoped_settings(include_user, include_project)
-        .and_then(|eff| eff.settings.ax_screen_reader)
+    let cwd = std::env::current_dir().ok()?;
+    let flags = parse_flag_settings(argv.settings.as_deref());
+    load_scoped_settings_at(&cwd, argv, flags.as_ref()).ax_screen_reader
 }
 
-/// Load the merged `settings.alwaysThinkingEnabled` (project + user + env
-/// layers) — claude-code `qIe()`'s `if(e.alwaysThinkingEnabled===!1)return!1`.
-/// Folded into the boot session `ThinkingConfig` by
-/// [`llm_runtime::model::thinking::session_thinking_from_env`] (a `MAX_THINKING_TOKENS`
-/// env var / `--max-thinking-tokens` flag budget pre-empts it). `None` when
-/// unset / on any load failure → the resolver keeps thinking on (adaptive).
-fn load_always_thinking_enabled(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<bool> {
-    load_scoped_settings_at(project_dir, include_user, include_project)
-        .and_then(|eff| eff.settings.always_thinking_enabled)
-}
-
-/// Load the persisted `settings.model` (the `/model` picker writes it via
-/// `crate::model_selection`, wired in `mode.rs`'s
-/// `on_switch_model`). Used as the default model when
-/// `--model` is absent, so the picker choice survives a restart. `None` when
-/// unset / on any load failure → the caller keeps the built-in default.
-fn load_settings_model(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<String> {
-    load_scoped_settings_at(project_dir, include_user, include_project)
-        .and_then(|eff| eff.settings.model)
-        .filter(|m| !m.trim().is_empty())
-}
-
-/// Load the merged `settings.plansDirectory` (project + user + env layers) —
-/// the custom plan-file directory (206 `iT`). `None` when unset/blank; the
-/// orchestrator resolves + containment-checks it against the project root.
-fn load_settings_plans_directory(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<String> {
-    load_scoped_settings_at(project_dir, include_user, include_project)
-        .and_then(|eff| eff.settings.plans_directory)
-        .filter(|d| !d.trim().is_empty())
-}
-
-/// Load the merged `settings.companyAnnouncements` (project + user + env
-/// layers) — the startup announcement strings CC shows via `LVs`/`oip()`.
-/// `None` when unset; the TUI composition root selects one (memoized) and
-/// renders it in the startup banner.
-fn load_settings_company_announcements(
-    include_user: bool,
-    include_project: bool,
-) -> Option<Vec<String>> {
-    load_scoped_settings(include_user, include_project)
-        .and_then(|eff| eff.settings.company_announcements)
-}
-
-/// Load the merged `settings.emojiCompletionEnabled`, honoring the same
-/// `--setting-sources` scope as the rest of the interactive UI settings.
-fn load_settings_emoji_completion_enabled(
-    include_user: bool,
-    include_project: bool,
-) -> Option<bool> {
-    load_scoped_settings(include_user, include_project)
-        .and_then(|eff| eff.settings.emoji_completion_enabled)
-}
-
-/// Load the merged `settings.viewMode`, honoring the same `--setting-sources`
-/// scope as the rest of the interactive UI settings.
-fn load_settings_view_mode(include_user: bool, include_project: bool) -> Option<String> {
-    load_scoped_settings(include_user, include_project).and_then(|eff| eff.settings.view_mode)
-}
-
-/// Load the merged `settings.claudeMdExcludes` (project + user + env layers) —
-/// glob patterns / absolute paths of `LINGXI.md` files to exclude from the
-/// system prompt (claude-code `isLingxiMdExcluded`). Empty when unset.
-pub(crate) fn load_lingxi_md_excludes_at(
-    cwd: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Vec<String> {
-    load_scoped_settings_at(cwd, include_user, include_project)
-        .and_then(|eff| eff.settings.lingxi_md_excludes)
+pub(crate) fn load_lingxi_md_excludes_at(cwd: &std::path::Path, argv: &Argv) -> Vec<String> {
+    let flags = parse_flag_settings(argv.settings.as_deref());
+    load_scoped_settings_at(cwd, argv, flags.as_ref())
+        .lingxi_md_excludes
         .unwrap_or_default()
-}
-
-/// Load the merged settings `routing` object (project + user + env layers).
-///
-/// Mirrors [`load_provider_profiles`] but reads the `routing` field. Returns
-/// `None` on any load failure or when no `routing` block is set; callers then
-/// fall back to the default (empty) routing config.
-fn load_routing(
-    project_dir: &std::path::Path,
-    include_user: bool,
-    include_project: bool,
-) -> Option<serde_json::Value> {
-    load_scoped_settings_at(project_dir, include_user, include_project)
-        .and_then(|eff| eff.settings.routing)
 }
 
 /// Forward supported CLI rules to the policy gate. A comma inside a
@@ -811,8 +612,8 @@ fn cli_read_rules_retain_scope_and_ignore_nested_or_malformed_grants() {
 /// - `fallback_model` ← `Argv::fallback_model`, but ONLY in `--print` mode
 ///   (claude-code restricts `--fallback-model` to non-interactive runs); the
 ///   interactive TUI path resolves it to `None`.
-/// - `provider_profiles` ← settings `providers` block (`load_provider_profiles`).
-/// - `routing` ← settings `routing` block (`load_routing`).
+/// - `provider_profiles` ← settings `providers` block.
+/// - `routing` ← settings `routing` block.
 /// - `mcp_paths` ← `[<cwd>/.mcp.json, ~/.lingxi.json]` (project `.mcp.json`
 ///   preferred over the user/global `mcpServers` inside `~/.lingxi.json`, matching
 ///   claude-code's user/project MCP scopes).
@@ -854,9 +655,6 @@ pub(crate) fn resolve_desktop_config_at(
 ) -> DesktopConfig {
     let lingxi_home = crate::run::lingxi_home_dir();
     let restricted = argv.restricted_enabled();
-    if let Some(settings) = argv.settings.as_deref() {
-        let _ = mcp::enterprise_policy::install_flag_settings_env(flag_settings_env(settings));
-    }
     let mut project_mcp_path = cwd.join(".mcp.json");
     // User/global-scope MCP servers live INSIDE `~/.lingxi.json` (top-level
     // `mcpServers`), exactly like claude-code — NOT a standalone file under the
@@ -869,16 +667,7 @@ pub(crate) fn resolve_desktop_config_at(
     // binary's `Ql()`/`xd()` predicates: flag OR truthy env (`run_cli` exports
     // the env for children; a pre-set env also activates the mode, e.g. a
     // subagent inheriting `CLAUDE_CODE_SAFE_MODE`).
-    let gates = harness_runtime::desktop::CustomizationGates {
-        safe_mode: argv.safe_mode
-            || lingxi_core::host::env::is_env_truthy(
-                std::env::var("LINGXI_SAFE_MODE").ok().as_deref(),
-            ),
-        bare: argv.bare
-            || lingxi_core::host::env::is_env_truthy(
-                std::env::var("LINGXI_SIMPLE").ok().as_deref(),
-            ),
-    };
+    let gates = argv.customization_gates();
 
     // `--strict-mcp-config` (claude-code main.tsx:1586): "Only use MCP servers
     // from --mcp-config, ignoring all other MCP configurations." Null the
@@ -906,14 +695,6 @@ pub(crate) fn resolve_desktop_config_at(
     // `build()` merges OVER the discovered servers (CLI wins on name collision).
     let cli_mcp_servers = parse_cli_mcp_servers(argv.mcp_config.as_ref());
 
-    // `--setting-sources <user,project,local>`: gate which file setting layers
-    // the provider/routing/claudeMdExcludes loaders read (env + defaults always
-    // apply). `None` ⟶ all sources (default behavior).
-    let (incl_user, incl_project) = if restricted {
-        (false, false)
-    } else {
-        setting_source_flags(argv.setting_sources.as_deref())
-    };
     let flag_settings_source = read_flag_settings_source_checked(argv.settings.as_deref())
         .ok()
         .flatten();
@@ -921,6 +702,10 @@ pub(crate) fn resolve_desktop_config_at(
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok());
 
+    if let Some(source) = flag_settings_source.as_deref() {
+        let _ = mcp::enterprise_policy::install_flag_settings_env(flag_settings_env(source));
+    }
+    let settings = load_scoped_settings_at(&cwd, argv, flag_settings.as_ref());
     let mut default_model = DesktopConfig::default().default_model;
     // Persisted `model` from settings.json (written by the `/model` picker) so the
     // last choice survives a restart. `--model` still wins below.
@@ -932,7 +717,7 @@ pub(crate) fn resolve_desktop_config_at(
     // (kept — deliberate lingxi design); the literal `ANTHROPIC_MODEL` name is
     // added here because this repo keeps `ANTHROPIC_*` env names verbatim
     // (ANTHROPIC_DEFAULT_*_MODEL) and CC honors it directly.
-    if let Some(persisted) = load_settings_model(&cwd, incl_user, incl_project) {
+    if let Some(persisted) = settings.model.filter(|model| !model.trim().is_empty()) {
         default_model = persisted;
     }
     if let Some(flag_model) = flag_settings
@@ -1052,20 +837,8 @@ pub(crate) fn resolve_desktop_config_at(
         __desktop_config.custom_betas = argv.betas.clone().unwrap_or_default();
         __desktop_config.flag_settings = flag_settings.clone();
         __desktop_config.flag_settings_source = flag_settings_source.clone();
-        __desktop_config.provider_profiles = if restricted {
-            flag_settings
-                .as_ref()
-                .and_then(|settings| settings.providers.clone())
-        } else {
-            load_provider_profiles(&cwd, incl_user, incl_project)
-        };
-        __desktop_config.routing = if restricted {
-            flag_settings
-                .as_ref()
-                .and_then(|settings| settings.routing.clone())
-        } else {
-            load_routing(&cwd, incl_user, incl_project)
-        };
+        __desktop_config.provider_profiles = settings.providers;
+        __desktop_config.routing = settings.routing;
         __desktop_config.mcp_paths = vec![project_mcp_path, global_mcp_path];
         __desktop_config.use_noop_permission_gate = true;
         // HEADLESS deny-on-ask (claude-code `--print` parity): in `-p`/`--print`
@@ -1074,9 +847,7 @@ pub(crate) fn resolve_desktop_config_at(
         // The interactive TUI (`build_runtime_for_tui`) now PROMPTS for an
         // unresolved ask via the injected `TuiPermissionGate`, so it leaves this
         // `false`. The `--no-tui` stdio REPL still routes through `build_runtime`
-        // (no injected gate), so an unresolved ask there resolves via the
-        // `NoOpPermissionGate` (allow) — a known limitation of the v0.6.0
-        // fallback REPL, not the primary interactive surface.
+        // with a TTY prompt or explicitly denies unresolved asks for pipes.
         //
         // (2.1.259) `--permission-prompts none` forces the same headless
         // deny-on-ask composition in ANY mode, which is the whole point: an
@@ -1105,14 +876,9 @@ pub(crate) fn resolve_desktop_config_at(
         // `settings.json` `plansDirectory` (206 `iT`): custom plan-file directory
         // threaded to `OrchestratorConfig::plans_directory`, resolved against the
         // project root with a within-root containment check by the orchestrator.
-        __desktop_config.plans_directory = if restricted {
-            flag_settings
-                .as_ref()
-                .and_then(|settings| settings.plans_directory.clone())
-                .filter(|dir| !dir.trim().is_empty())
-        } else {
-            load_settings_plans_directory(&cwd, incl_user, incl_project)
-        };
+        __desktop_config.plans_directory = settings
+            .plans_directory
+            .filter(|dir| !dir.trim().is_empty());
         __desktop_config.max_budget_usd = max_budget_usd;
         // `--json-schema` structured output (print-gated above): `build()` forces
         // the StructuredOutput tool + surfaces a capture slot when this is `Some`.
@@ -1142,16 +908,7 @@ pub(crate) fn resolve_desktop_config_at(
                 None
             } else {
                 Some(orchestrator::prompt::real_provider_with_excludes(
-                    if restricted {
-                        flag_settings
-                            .as_ref()
-                            .and_then(|settings| settings.lingxi_md_excludes.clone())
-                            .unwrap_or_default()
-                    } else {
-                        load_scoped_settings_at(&cwd, incl_user, incl_project)
-                            .and_then(|settings| settings.settings.lingxi_md_excludes)
-                            .unwrap_or_default()
-                    },
+                    settings.lingxi_md_excludes.unwrap_or_default(),
                 ))
             };
         // CLI-resolved session permission mode (`initialPermissionModeFromCLI`),
@@ -1221,15 +978,7 @@ pub(crate) fn resolve_desktop_config_at(
         // sections out of the cacheable system prompt into the first user message.
         __desktop_config.exclude_dynamic_system_prompt_sections =
             argv.exclude_dynamic_system_prompt_sections;
-        // `--setting-sources` scope: also gate the engine-side hook + permission
-        // tier loaders in `build()` (not just the provider/routing/claudeMdExcludes
-        // loaders above), so `--setting-sources project` does NOT load user-level
-        // hooks or permission rules. `(true, true)` when the flag is absent.
-        __desktop_config.set_settings_file_scope(if restricted {
-            (false, false, false)
-        } else {
-            settings_file_source_flags(argv.setting_sources.as_deref())
-        });
+        __desktop_config.set_settings_file_scope(settings_file_scope(argv));
         // (M3 cc2.1.198) `--safe-mode` / `--bare` gates, consumed at each
         // registration site in `build()` (settings hooks, plugins + plugin LSP,
         // skill/custom-command dirs, custom agents).
@@ -1271,13 +1020,7 @@ pub(crate) fn resolve_desktop_config_at(
         __desktop_config.session_thinking = llm_runtime::model::thinking::session_thinking_from_cli(
             argv.thinking.as_deref(),
             argv.max_thinking_tokens,
-            if restricted {
-                flag_settings
-                    .as_ref()
-                    .and_then(|settings| settings.always_thinking_enabled)
-            } else {
-                load_always_thinking_enabled(&cwd, incl_user, incl_project)
-            },
+            settings.always_thinking_enabled,
         );
         // (worktree-tmux-launch plan, Task 3) `-w`/`--worktree [name]`:
         // `argv.worktree` is `None` when the flag is absent (inert boot),
@@ -1330,20 +1073,9 @@ pub(crate) fn resolve_desktop_config_at(
     // settings `permissions.additionalDirectories` entry).
 }
 
-/// Read the `env` object from `--settings` (inline JSON or file path) for the
-/// MCP deny-policy fallback tier. Only string values participate; terminal
-/// color controls are intentionally excluded, matching managed/user parsing.
-fn flag_settings_env(settings: &str) -> std::collections::BTreeMap<String, String> {
-    let trimmed = settings.trim();
-    let text = if trimmed.starts_with('{') {
-        trimmed.to_string()
-    } else {
-        match std::fs::read_to_string(trimmed) {
-            Ok(text) => text,
-            Err(_) => return std::collections::BTreeMap::new(),
-        }
-    };
-    serde_json::from_str::<serde_json::Value>(&text)
+/// Read only string env values from the same size-checked settings snapshot.
+fn flag_settings_env(source: &str) -> std::collections::BTreeMap<String, String> {
+    serde_json::from_str::<serde_json::Value>(source)
         .ok()
         .and_then(|value| {
             value
@@ -1381,6 +1113,38 @@ pub(crate) fn parse_flag_settings_checked(
         .and_then(|text| serde_json::from_str(&text).ok()))
 }
 
+/// Keep CLI boot readers within the Runtime's file limit, including a file
+/// that grows between the initial metadata check and the read.
+pub(crate) fn read_settings_text(path: &std::path::Path) -> Result<Option<String>, &'static str> {
+    use lingxi_core::settings::loader::{
+        MAX_SETTINGS_FILE_BYTES, SETTINGS_FILE_SIZE_LIMIT_MESSAGE,
+    };
+    use std::io::Read;
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return Ok(None);
+    };
+    if !metadata.is_file() {
+        return Ok(None);
+    }
+    if metadata.len() > MAX_SETTINGS_FILE_BYTES {
+        return Err(SETTINGS_FILE_SIZE_LIMIT_MESSAGE);
+    }
+    let mut bytes = Vec::new();
+    if std::fs::File::open(path)
+        .and_then(|file| {
+            file.take(MAX_SETTINGS_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+        })
+        .is_err()
+    {
+        return Ok(None);
+    }
+    if bytes.len() as u64 > MAX_SETTINGS_FILE_BYTES {
+        return Err(SETTINGS_FILE_SIZE_LIMIT_MESSAGE);
+    }
+    Ok(String::from_utf8(bytes).ok())
+}
+
 /// Read the exact parsed source text for `--settings`, preserving unknown
 /// fields such as the permission classifier's `autoMode` categories.
 pub(crate) fn read_flag_settings_source_checked(
@@ -1392,18 +1156,10 @@ pub(crate) fn read_flag_settings_source_checked(
     let text = if raw.starts_with('{') {
         raw.to_string()
     } else {
-        let path = std::path::Path::new(raw);
-        let metadata = match std::fs::metadata(path) {
-            Ok(meta) => meta,
-            Err(_) => return Ok(None),
+        let Some(text) = read_settings_text(std::path::Path::new(raw))? else {
+            return Ok(None);
         };
-        if metadata.len() > lingxi_core::settings::loader::MAX_SETTINGS_FILE_BYTES {
-            return Err(lingxi_core::settings::loader::SETTINGS_FILE_SIZE_LIMIT_MESSAGE);
-        }
-        match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(_) => return Ok(None),
-        }
+        text
     };
     let source = lingxi_core::types::utf16_json::Utf16JsonProjection::parse(&text).ok();
     let is_settings_object = source
@@ -2322,7 +2078,9 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
     cfg.ask_user_question_tx = Some(ask_user_question_tx);
     let (computer_access_tx, computer_access_rx) =
         tokio::sync::mpsc::channel::<permission::computer_access::ComputerAccessExchange>(16);
-    cfg.computer_access_tx = Some(computer_access_tx);
+    if !argv.permission_prompts_none() {
+        cfg.computer_access_tx = Some(computer_access_tx);
+    }
     let session_allow_rules = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::new()));
     // (/permissions) The interactive editor reuses BOTH the gate's live
     // allow-rule bucket (for this-session effect of an added allow rule) and
@@ -2337,8 +2095,10 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         tui::permission_gate::TuiPermissionGate::new(perm_tx, session_allow_rules)
             .with_persist(permission_paths.clone()),
     );
-    cfg.injected_permission_gate =
-        Some(gate.clone() as std::sync::Arc<dyn permission::gate::PermissionGate>);
+    // An injected gate takes precedence over deny_unresolved_ask in Runtime.
+    if !argv.permission_prompts_none() {
+        cfg.injected_permission_gate = Some(gate.clone());
+    }
 
     // Capture the model-picker policy from the exact config snapshot that will
     // be consumed by desktop::build below. Keep the projection intact so lone
@@ -2387,17 +2147,10 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
     auto_connect_ide_if_requested(argv, &runtime).await;
     let workflow_events = runtime.workflow_events.take();
     crate::startup_trace::mark("tui_runtime_build_end");
-    // (companyAnnouncements) Read the merged array honoring `--setting-sources`;
-    // the composition root (`run_ratatui`) selects + renders it at startup.
-    let (incl_user, incl_project) = if argv.restricted_enabled() {
-        (false, false)
-    } else {
-        setting_source_flags(argv.setting_sources.as_deref())
-    };
-    let company_announcements = load_settings_company_announcements(incl_user, incl_project);
-    let emoji_completion_enabled =
-        load_settings_emoji_completion_enabled(incl_user, incl_project).unwrap_or(true);
-    let startup_view_mode = load_settings_view_mode(incl_user, incl_project);
+    let settings = load_scoped_settings_at(&permission_paths.cwd, argv, flag_settings.as_ref());
+    let company_announcements = settings.company_announcements;
+    let emoji_completion_enabled = settings.emoji_completion_enabled.unwrap_or(true);
+    let startup_view_mode = settings.view_mode;
     let permission_mode = runtime
         .orchestrator
         .permission_mode()
@@ -2439,7 +2192,7 @@ async fn build_runtime_for_tui_inner_with_parent_impl(
         emoji_completion_enabled,
         startup_view_mode,
         flag_settings,
-        status_line_source_scope: settings_file_source_flags(argv.setting_sources.as_deref()),
+        status_line_source_scope: settings_file_scope(argv),
     })
 }
 
@@ -2544,20 +2297,62 @@ mod tests {
     }
 
     #[test]
-    fn setting_source_flags_default_and_scoped() {
-        // Flag absent ⟶ all sources (both layers).
-        assert_eq!(setting_source_flags(None), (true, true));
-        // Single source.
-        assert_eq!(setting_source_flags(Some("user")), (true, false));
-        assert_eq!(setting_source_flags(Some("project")), (false, true));
-        // `local` folds onto the project layer (no distinct lingxi layer).
-        assert_eq!(setting_source_flags(Some("local")), (false, true));
-        // Combined + whitespace + case-insensitive.
-        assert_eq!(setting_source_flags(Some(" User , Project ")), (true, true));
-        assert_eq!(setting_source_flags(Some("project,local")), (false, true));
-        // Unknown / empty ⟶ neither file layer (env + defaults still apply).
-        assert_eq!(setting_source_flags(Some("bogus")), (false, false));
-        assert_eq!(setting_source_flags(Some("")), (false, false));
+    fn file_sources_are_independent_and_restricted_mode_excludes_all_three() {
+        assert_eq!(settings_file_source_flags(None), (true, true, true));
+        assert_eq!(
+            settings_file_source_flags(Some("user")),
+            (true, false, false)
+        );
+        assert_eq!(
+            settings_file_source_flags(Some(" User , Project ")),
+            (true, true, false)
+        );
+        assert_eq!(
+            settings_file_source_flags(Some("project,local")),
+            (false, true, true)
+        );
+        for sources in ["", "bogus"] {
+            assert_eq!(
+                settings_file_source_flags(Some(sources)),
+                (false, false, false)
+            );
+        }
+        let project = tempfile::tempdir().unwrap();
+        let dir = project.path().join(branding::DOT_DIR);
+        std::fs::create_dir(&dir).unwrap();
+        for (file, label) in [
+            ("settings.json", "shared"),
+            ("settings.local.json", "local"),
+        ] {
+            std::fs::write(dir.join(file), serde_json::json!({
+                "plansDirectory":label,
+                "routing":{"marker":label},
+                "providers":{(label):{"type":"openai","baseUrl":"https://example.invalid","apiKeyEnv":"TEST"}}
+            }).to_string()).unwrap();
+        }
+        for (sources, expected) in [("project", "shared"), ("local", "local")] {
+            let argv = argv_of(&["--setting-sources", sources]);
+            let config = resolve_desktop_config_at(
+                &argv,
+                permission::PermissionMode::Default,
+                project.path().into(),
+            );
+            assert_eq!(config.plans_directory.as_deref(), Some(expected));
+            assert_eq!(config.routing.unwrap()["marker"], expected);
+            let profiles = config.provider_profiles.unwrap();
+            assert_eq!(profiles.len(), 1);
+            assert!(profiles.contains_key(expected));
+        }
+        let argv = argv_of(&["--restricted", "--settings", r#"{"plansDirectory":"flag"}"#]);
+        assert_eq!(settings_file_scope(&argv), (false, false, false));
+        let config = resolve_desktop_config_at(
+            &argv,
+            permission::PermissionMode::Default,
+            project.path().into(),
+        );
+        assert_eq!(config.plans_directory.as_deref(), Some("flag"));
+        assert!(config.routing.is_none());
+        assert!(config.provider_profiles.is_none());
     }
 
     /// §27a: the oracle's `--mcp-config` handler (`Tl = {...ws, scope:"dynamic"}`)
@@ -3514,6 +3309,16 @@ mod tests {
         assert!(std::fs::read_to_string(home.path().join("settings.json"))
             .unwrap()
             .contains("Grep"));
+    }
+
+    #[tokio::test]
+    async fn no_permission_prompts_does_not_install_interactive_approval_channels() {
+        let argv = argv_of(&["--permission-prompts", "none"]);
+        let build = build_runtime_for_tui(&argv).await.unwrap();
+        assert!(build.permission_rx.is_closed());
+        assert!(build.computer_access_rx.is_closed());
+        assert!(!build.ask_user_question_rx.is_closed());
+        build.runtime.session_lifecycle.shutdown_and_drain().await;
     }
 
     #[tokio::test]

@@ -105,7 +105,7 @@ pub(crate) fn render_line_with_hyperlinks(line: &Line<'_>, area: Rect, buf: &mut
     }
     buf.set_style(area, line.style);
 
-    let mut cells: Vec<BufferedHyperlinkCell> = Vec::new();
+    let mut cells: Vec<BufferedHyperlinkCell<'_>> = Vec::new();
     let mut target = None;
     for span in &line.spans {
         let style = span.style.patch(line.style);
@@ -120,6 +120,12 @@ pub(crate) fn render_line_with_hyperlinks(line: &Line<'_>, area: Rect, buf: &mut
                 break;
             };
             let next = cursor + ch.len_utf8();
+            // Only the OSC parser above may consume a terminal control.
+            // Malformed escapes are not combining marks on the preceding cell.
+            if ch.is_control() {
+                cursor = next;
+                continue;
+            }
             let width = ch.width().unwrap_or(0);
             if width == 0 {
                 if let Some(previous) = cells.last_mut() {
@@ -128,7 +134,7 @@ pub(crate) fn render_line_with_hyperlinks(line: &Line<'_>, area: Rect, buf: &mut
             } else {
                 cells.push(BufferedHyperlinkCell {
                     text: ch.to_string(),
-                    target: target.clone(),
+                    target,
                     style,
                     width,
                 });
@@ -155,7 +161,6 @@ pub(crate) fn render_line_with_hyperlinks(line: &Line<'_>, area: Rect, buf: &mut
         }
         let symbol = cell
             .target
-            .as_deref()
             .map_or_else(|| cell.text.clone(), |target| hyperlink(&cell.text, target));
         buf[Position::new(x, area.top())]
             .set_symbol(&symbol)
@@ -173,9 +178,9 @@ pub(crate) fn render_line_with_hyperlinks(line: &Line<'_>, area: Rect, buf: &mut
 }
 
 #[derive(Debug)]
-struct BufferedHyperlinkCell {
+struct BufferedHyperlinkCell<'a> {
     text: String,
-    target: Option<String>,
+    target: Option<&'a str>,
     style: Style,
     width: usize,
 }
@@ -184,30 +189,23 @@ struct BufferedHyperlinkCell {
 /// after the sequence and `Some(target)` for an opener, or `None` for the
 /// empty-target closer. Both BEL and ST terminators are accepted because the
 /// terminal protocol permits either form.
-pub(crate) fn osc8_control_at(text: &str, start: usize) -> Option<(usize, Option<String>)> {
+pub(crate) fn osc8_control_at(text: &str, start: usize) -> Option<(usize, Option<&str>)> {
     const PREFIX: &str = "\x1b]8;;";
-    if !text[start..].starts_with(PREFIX) {
+    let payload = text.get(start..)?.strip_prefix(PREFIX)?;
+    // Only a valid terminator is allowed as the first control character.
+    // In particular an embedded control must never reach a terminal as URL data.
+    let end = payload.find(char::is_control)?;
+    let terminator = if payload[end..].starts_with('\x07') {
+        1
+    } else if payload[end..].starts_with("\x1b\\") {
+        2
+    } else {
         return None;
-    }
-    let payload_start = start + PREFIX.len();
-    let bytes = text.as_bytes();
-    let mut cursor = payload_start;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            b'\x07' => {
-                let target = (!text[payload_start..cursor].is_empty())
-                    .then(|| text[payload_start..cursor].to_string());
-                return Some((cursor + 1, target));
-            }
-            b'\x1b' if bytes.get(cursor + 1) == Some(&b'\\') => {
-                let target = (!text[payload_start..cursor].is_empty())
-                    .then(|| text[payload_start..cursor].to_string());
-                return Some((cursor + 2, target));
-            }
-            _ => cursor += 1,
-        }
-    }
-    None
+    };
+    Some((
+        start + PREFIX.len() + end + terminator,
+        (end > 0).then_some(&payload[..end]),
+    ))
 }
 
 #[cfg(test)]
@@ -260,6 +258,18 @@ mod tests {
         let text: String = out.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(text, "hello world");
         assert_eq!(out.spans[1].style.fg, Some(Color::LightGreen));
+    }
+
+    #[test]
+    fn malformed_link_controls_are_not_combined_into_visible_cells() {
+        let line = Line::from("e\u{301}\x1b]8;;bad\x1b[2J\x07a\u{9c}b");
+        let area = Rect::new(0, 0, 20, 1);
+        let mut buffer = Buffer::empty(area);
+        render_line_with_hyperlinks(&line, area, &mut buffer);
+        assert_eq!(buffer[Position::new(0, 0)].symbol(), "e\u{301}");
+        for cell in &buffer.content {
+            assert!(!cell.symbol().contains(char::is_control));
+        }
     }
 
     #[test]

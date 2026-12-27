@@ -7,9 +7,8 @@ use std::path::Path;
 const KEY: &str = "cliLastPermissionMode";
 
 pub(crate) fn load(argv: &Argv) -> Option<PermissionMode> {
-    if argv.restricted_enabled()
-        || crate::permission_settings::subprocess_env_scrubbed()
-        || !crate::init::setting_source_flags(argv.setting_sources.as_deref()).0
+    if crate::permission_settings::subprocess_env_scrubbed()
+        || !crate::init::settings_file_scope(argv).0
     {
         return None;
     }

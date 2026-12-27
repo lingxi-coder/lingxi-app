@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { post } from './polling.mjs'
 
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
 function equal(a, b) {
   return (
     !!a &&
@@ -61,7 +63,7 @@ export function webhook(name, get, enqueue, send = post) {
     )
       return deny()
     try {
-      const data = JSON.parse(raw.toString())
+      const data = JSON.parse(utf8.decode(raw))
       if (line) {
         if (data.destination !== account) return deny()
         for (const e of data.events) {
@@ -151,8 +153,8 @@ function viber(token, receive, send) {
     )
       return new Response(null, { status: 403 })
     try {
-      const data = JSON.parse(raw.toString(), (key, value, ctx) =>
-        key === 'message_token' ? (ctx?.source ?? value) : value,
+      const data = JSON.parse(utf8.decode(raw), (key, value, ctx) =>
+        key === 'message_token' && typeof value === 'number' ? (ctx?.source ?? value) : value,
       )
       if (data.event === 'message' && data.message?.type === 'text' && data.message_token != null) {
         const sender = data.sender?.id

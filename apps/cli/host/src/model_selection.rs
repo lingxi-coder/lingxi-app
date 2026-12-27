@@ -38,22 +38,25 @@ pub(crate) async fn apply(
 
 fn remember_at(path: &Path, model: &str, profile: Option<&str>) -> Result<(), String> {
     let qualified = profile.map_or_else(|| model.to_string(), |p| format!("{p}/{model}"));
-    let mut updates = vec![("model".into(), Some(Value::String(qualified)))];
-    if let Some(profile) = profile {
-        let config = migrations::settings_update::read_settings_map(path)?;
-        let mut recents = config
-            .get("recentModels")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        recents.retain(|entry| entry.get("model").and_then(Value::as_str) != Some(model));
-        recents.insert(0, json!({"provider": profile, "model": model}));
-        recents.truncate(tui_core::recent_models::MAX_RECENT);
-        updates.push(("recentModels".into(), Some(Value::Array(recents))));
-    }
-    // Reuse the settings writer's path lock and atomic replacement, preserving
-    // concurrent updates of unrelated settings rather than rewriting a snapshot.
-    migrations::settings_update::update_settings(path, updates)
+    // Read the recents under the same lock as the final model selection.
+    migrations::settings_update::transform_settings_with_before_publish(
+        path,
+        |config| {
+            config.insert("model".into(), Value::String(qualified));
+            if let Some(profile) = profile {
+                let mut recents = match config.remove("recentModels") {
+                    Some(Value::Array(list)) => list,
+                    _ => Vec::new(),
+                };
+                recents.retain(|entry| entry.get("model").and_then(Value::as_str) != Some(model));
+                recents.insert(0, json!({"provider": profile, "model": model}));
+                recents.truncate(tui_core::recent_models::MAX_RECENT);
+                config.insert("recentModels".into(), Value::Array(recents));
+            }
+            Ok(())
+        },
+        || {},
+    )
 }
 
 #[cfg(test)]
@@ -83,6 +86,29 @@ mod tests {
         let settings: lingxi_core::settings::SettingsJson =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(settings.model.as_deref(), Some("provider-b/latest"));
+    }
+
+    #[test]
+    fn simultaneous_picks_keep_all_recent_models_and_the_last_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for model in ["a", "b", "c", "d"] {
+                let (path, barrier) = (&path, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    remember_at(path, model, Some("provider")).unwrap();
+                });
+            }
+        });
+        let saved = migrations::settings_update::read_settings_map(&path).unwrap();
+        let models = saved["recentModels"].as_array().unwrap();
+        assert_eq!(models.len(), 4);
+        assert_eq!(
+            saved["model"],
+            format!("provider/{}", models[0]["model"].as_str().unwrap())
+        );
     }
 
     #[test]

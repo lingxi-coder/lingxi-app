@@ -209,27 +209,40 @@ impl Drop for TerminalSession {
     }
 }
 
-/// Display width of a cell symbol, ignoring OSC escape sequences (which consume
-/// no display columns). Wide glyphs contribute their full width.
-fn display_width(s: &str) -> usize {
-    if !s.contains('\x1B') {
-        return s.width();
-    }
-    let mut visible = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1B' && chars.clone().next() == Some(']') {
-            chars.next();
-            for c in chars.by_ref() {
-                if c == '\x07' {
-                    break;
-                }
+/// Text spans may contain untrusted transcript or tool output. Styling,
+/// images and terminal modes are emitted separately. Only complete OSC 8
+/// links may pass through this text channel. Track links across styled spans.
+fn terminal_text<'a>(s: &'a str, mut link_open: Option<&mut bool>) -> std::borrow::Cow<'a, str> {
+    let Some(mut cursor) = s.find(char::is_control) else {
+        return s.into();
+    };
+    let mut filtered = String::with_capacity(s.len());
+    filtered.push_str(&s[..cursor]);
+    while cursor < s.len() {
+        if let Some((end, target)) = crate::render::osc8_control_at(s, cursor) {
+            if let Some(open) = link_open.as_deref_mut() {
+                *open = target.is_some();
+                filtered.push_str(&s[cursor..end]);
             }
+            cursor = end;
             continue;
         }
-        visible.push(ch);
+        let Some(ch) = s[cursor..].chars().next() else {
+            break;
+        };
+        if !ch.is_control() {
+            filtered.push(ch);
+        } else if ch == '\t' {
+            filtered.push(' ');
+        }
+        cursor += ch.len_utf8();
     }
-    visible.width()
+    filtered.into()
+}
+
+/// Measure exactly what is printed, excluding link metadata.
+fn display_width(s: &str) -> usize {
+    terminal_text(s, None).width()
 }
 
 /// Display width of a ratatui line, ignoring raw OSC 8 sequences embedded in
@@ -996,6 +1009,7 @@ where
     let mut fg = Color::Reset;
     let mut bg = Color::Reset;
     let mut last_modifier = Modifier::empty();
+    let mut link_open = false;
     for span in content {
         let mut modifier = Modifier::empty();
         modifier.insert(span.style.add_modifier);
@@ -1022,7 +1036,13 @@ where
             )?;
             (fg, bg) = next;
         }
-        queue!(writer, Print(span.content.clone()))?;
+        queue!(
+            writer,
+            Print(terminal_text(&span.content, Some(&mut link_open)))
+        )?;
+    }
+    if link_open {
+        queue!(writer, Print("\x1b]8;;\x07"))?;
     }
     queue!(
         writer,
@@ -1154,7 +1174,14 @@ where
                     fg = cell.fg;
                     bg = cell.bg;
                 }
-                queue!(writer, Print(cell.symbol()))?;
+                let mut link_open = false;
+                queue!(
+                    writer,
+                    Print(terminal_text(cell.symbol(), Some(&mut link_open)))
+                )?;
+                if link_open {
+                    queue!(writer, Print("\x1b]8;;\x07"))?;
+                }
             }
             DrawCommand::ClearToEnd { bg: clear_bg, .. } => {
                 queue!(writer, SetAttribute(crossterm::style::Attribute::Reset))?;
@@ -1589,6 +1616,27 @@ mod tests {
         // history occupies the rows above it.
         assert_eq!(terminal.viewport_area, Rect::new(0, 2, 80, 4));
         assert!(out.contains("aaa") && out.contains("bbb"));
+    }
+
+    #[test]
+    fn text_output_allows_only_complete_hyperlinks_and_closes_unfinished_labels() {
+        let mut raw = Vec::new();
+        let spans = [
+            Span::raw("safe\r\x1b[2J\u{009c}text"),
+            Span::raw("\x1b]8;;https://example.com\x1b\\"),
+            Span::raw("ab"),
+        ];
+        write_spans(&mut raw, spans.iter()).unwrap();
+        let out = String::from_utf8(raw).unwrap();
+        assert!(out.starts_with("safe[2Jtext\x1b]8;;https://example.com\x1b\\ab\x1b]8;;\x07"));
+        assert_eq!(
+            display_width("\x1b]8;;https://example.com\x1b\\ab\x1b]8;;\x1b\\"),
+            2
+        );
+        let malformed = "\x1b]8;;https://example.com\x1b[2J\x07test";
+        let filtered = terminal_text(malformed, Some(&mut false));
+        assert!(!filtered.contains(char::is_control));
+        assert_eq!(display_width(malformed), filtered.width());
     }
 
     #[test]

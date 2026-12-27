@@ -1597,12 +1597,33 @@ mod tests {
             vec!["lingxi-cli", "--rewind-files", "m1", "hello"],
         ] {
             let parsed = Argv::from_iter(argv.clone()).unwrap();
+            assert!(parsed.resume_session_at.is_none());
+            assert!(parsed.resume_drops_turn.is_none());
+            assert!(parsed.rewind_files.is_none());
             assert_eq!(
                 parsed.validate_truncating_resume_args(),
                 Ok(()),
                 "{argv:?} must be ignored outside --print"
             );
         }
+    }
+
+    #[test]
+    fn rewind_cannot_select_the_latest_session_in_place_of_the_named_target() {
+        let parsed = Argv::from_iter([
+            "lingxi-cli",
+            "-p",
+            "--continue",
+            "--resume",
+            "s1",
+            "--rewind-files",
+            "m1",
+        ])
+        .unwrap();
+        assert_eq!(
+            parsed.validate_truncating_resume_args(),
+            Err("--rewind-files cannot be used with --continue".to_string())
+        );
     }
 
     // (CLI-17) The hidden root-flag surface. Each of these carries `.hideHelp()`
@@ -1706,7 +1727,22 @@ mod tests {
         // (`-1` is not in this list: clap rejects a leading-hyphen VALUE before
         // the parser ever runs, so it would assert commander's message against
         // clap's "unexpected argument" — a different gate.)
-        for raw in ["0", "1.5", "abc", ""] {
+        for raw in [
+            "0",
+            "1.5",
+            "abc",
+            "",
+            "18446744073709551616",
+            "1e30",
+            "1.00000000000000001",
+            "9007199254740993.1",
+            "0e5",
+            "1e-9223372036854775808",
+            "1e9223372036854775807",
+            "1..0",
+            "1e2e1",
+            "++10",
+        ] {
             let error = Argv::from_iter(["lingxi-cli", "--task-budget", raw])
                 .expect_err("value must be rejected")
                 .to_string();
@@ -1717,6 +1753,18 @@ mod tests {
         }
         let ok = Argv::from_iter(["lingxi-cli", "--task-budget", "4096"]).unwrap();
         assert_eq!(ok.task_budget, Some(4096));
+        for (value, tokens) in [
+            ("4.096e3", 4096),
+            ("+.04096E+5", 4096),
+            ("409600e-2", 4096),
+            ("9007199254740993.0", 9_007_199_254_740_993),
+            ("18446744073709551615.0", u64::MAX),
+            ("9007199254740993", 9_007_199_254_740_993),
+            ("18446744073709551615", u64::MAX),
+        ] {
+            let parsed = Argv::from_iter(["lingxi-cli", "--task-budget", value]).unwrap();
+            assert_eq!(parsed.task_budget, Some(tokens));
+        }
     }
 
     // `--prefill-b64` / `--deep-link-cwd-b64` use Node's

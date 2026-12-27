@@ -280,11 +280,14 @@ pub fn stall_request_path(jobs_dir: &std::path::Path, short: &str) -> std::path:
 /// otherwise untouched, which is strictly better than the client trying to kill
 /// a supervised worker behind the daemon's back.
 pub fn request_stall_respawn(jobs_dir: &std::path::Path, short: &str) {
-    let path = stall_request_path(jobs_dir, short);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if crate::agents_registry::valid_job_component(short) {
+        let _ = lingxi_core::host::rooted_fs::atomic_write(
+            jobs_dir,
+            &std::path::Path::new(short).join("stall-respawn"),
+            b"stall\n",
+            Default::default(),
+        );
     }
-    let _ = std::fs::write(&path, b"stall\n");
 }
 
 /// Read the durable number of attach-stall respawns already performed.
@@ -294,23 +297,33 @@ pub fn request_stall_respawn(jobs_dir: &std::path::Path, short: &str) {
 /// budget across endpoint rotation.
 #[must_use]
 pub fn read_stall_respawns(jobs_dir: &std::path::Path, short: &str) -> i64 {
-    std::fs::read_to_string(jobs_dir.join(short).join("respawns"))
-        .ok()
-        .and_then(|raw| raw.trim().parse::<i64>().ok())
-        .filter(|count| *count >= 0)
-        .unwrap_or(0)
+    if !crate::agents_registry::valid_job_component(short) {
+        return 0;
+    }
+    lingxi_core::host::rooted_fs::read_to_string_limited(
+        jobs_dir,
+        &std::path::Path::new(short).join("respawns"),
+        64,
+    )
+    .ok()
+    .and_then(|raw| raw.trim().parse::<i64>().ok())
+    .filter(|count| *count >= 0)
+    .unwrap_or(0)
 }
 
 /// Consume a pending stall-respawn request. `true` when one was present.
 #[must_use]
 pub fn take_stall_request(jobs_dir: &std::path::Path, short: &str) -> bool {
-    let path = stall_request_path(jobs_dir, short);
-    if !path.exists() {
+    if !crate::agents_registry::valid_job_component(short) {
         return false;
     }
     // Remove BEFORE acting: a request that survived its own handling would
     // restart the worker again on the next heartbeat, forever.
-    std::fs::remove_file(&path).is_ok()
+    lingxi_core::host::rooted_fs::remove_file(
+        jobs_dir,
+        &std::path::Path::new(short).join("stall-respawn"),
+    )
+    .is_ok()
 }
 
 /// `tengu_bg_attach_stall_respawn` — a stalled worker is being restarted.
@@ -551,6 +564,19 @@ mod tests {
         for _ in 0..1_000 {
             assert_eq!(d.advance(1_000, open(), 0), StallDecision::Wait);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn stall_requests_cannot_write_or_delete_through_a_redirected_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(other.path(), dir.path().join("cafe0001")).unwrap();
+        let file = other.path().join("stall-respawn");
+        std::fs::write(&file, "keep").unwrap();
+        request_stall_respawn(dir.path(), "cafe0001");
+        assert!(!take_stall_request(dir.path(), "cafe0001"));
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
     }
 
     #[test]

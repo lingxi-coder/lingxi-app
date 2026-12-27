@@ -102,8 +102,17 @@ impl WorkerSpawner for RealWorkerSpawner {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
         }
-        let child = cmd.spawn()?;
-        Ok(i32::try_from(child.id()).unwrap_or(i32::MAX))
+        // Wait on this exact child. A global waitpid(-1) reaper can steal
+        // the exit status of concurrent PID-start probes (ps).
+        let mut child = tokio::process::Command::from(cmd).spawn()?;
+        let pid = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .ok_or_else(|| std::io::Error::other("background worker did not expose a valid PID"))?;
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        Ok(pid)
     }
 }
 
@@ -150,13 +159,7 @@ fn bg_worker_env(
 /// (a plain-integer sibling of `state.json`, so the byte-faithful `state.json`
 /// schema is untouched). Absent/unparseable ⇒ 0.
 fn read_respawn_count(runtime_dir: &Path, short: &str) -> i64 {
-    let path = agents_registry::jobs_dir(runtime_dir)
-        .join(short)
-        .join("respawns");
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok())
-        .unwrap_or(0)
+    crate::bg_attach_stall::read_stall_respawns(&agents_registry::jobs_dir(runtime_dir), short)
 }
 
 /// `tengu_bg_worker_vanished` — a recorded worker pid is no longer alive and
@@ -178,11 +181,11 @@ fn emit_worker_vanished(short: &str) {
 /// in-worker drain site (`bg_worker::execute_job` at spawn) will never run for
 /// this job again. Emitted once per stranded reply so the user's input is
 /// recorded, not silently lost.
-fn emit_reply_undelivered(short: &str, text: &str) {
+fn emit_reply_undelivered(short: &str) {
     tracing::warn!(
         event = "tengu_bg_reply_undelivered",
         short,
-        "undelivered queued reply: {text}"
+        "undelivered queued reply"
     );
 }
 
@@ -203,8 +206,8 @@ fn drain_undelivered_replies(runtime_dir: &Path, short: &str) -> Option<String> 
     if replies.is_empty() {
         return None;
     }
-    for reply in &replies {
-        emit_reply_undelivered(short, &reply.text);
+    for _ in &replies {
+        emit_reply_undelivered(short);
     }
     let mut joined = replies
         .iter()
@@ -374,11 +377,6 @@ pub async fn run(_cli: &Cli) -> i32 {
     // it each heartbeat, so shutdown lands within one HEARTBEAT_MS of the signal.
     let stop = Arc::new(AtomicBool::new(false));
     spawn_signal_watch(stop.clone());
-    // Reap exited `__bg-run` worker children so finished workers don't pile up
-    // as `<defunct>` zombies in the daemon's process table (see
-    // [`spawn_child_reaper`]).
-    #[cfg(unix)]
-    spawn_child_reaper(stop.clone());
 
     let stop_for_loop = stop.clone();
     let loop_runtime_dir = runtime_dir.clone();
@@ -919,12 +917,13 @@ fn read_stall_pty_runtime(runtime_dir: &Path, short: &str) -> Option<ObservedPty
     if let Ok(runtime) = crate::background_launch::read_pty_runtime(runtime_dir, short) {
         return Some(ObservedPtyRuntime::Verified(runtime));
     }
-    std::fs::symlink_metadata(crate::background_launch::pty_runtime_path(
+    match std::fs::symlink_metadata(crate::background_launch::pty_runtime_path(
         runtime_dir,
         short,
-    ))
-    .ok()
-    .map(|_| ObservedPtyRuntime::UnverifiedPresent)
+    )) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        _ => Some(ObservedPtyRuntime::UnverifiedPresent),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -963,6 +962,17 @@ fn pty_runtime_state<PP: ProcProbe>(runtime: &ObservedPtyRuntime, probe: &PP) ->
 
 fn pty_runtime_is_gone<PP: ProcProbe>(runtime: &ObservedPtyRuntime, probe: &PP) -> bool {
     pty_runtime_state(runtime, probe) == PtyRuntimeState::Gone
+}
+
+/// A missing worker does not establish that its PTY child stopped writing.
+pub(crate) fn pty_may_still_be_live<PP: ProcProbe>(
+    runtime_dir: &Path,
+    short: &str,
+    probe: &PP,
+) -> bool {
+    read_stall_pty_runtime(runtime_dir, short)
+        .as_ref()
+        .is_some_and(|runtime| !pty_runtime_is_gone(runtime, probe))
 }
 
 fn identities_are_gone<PP: ProcProbe>(
@@ -1132,59 +1142,6 @@ fn spawn_signal_watch(stop: Arc<AtomicBool>) {
     });
 }
 
-/// Reap exited worker children so they don't accumulate as zombies.
-///
-/// The daemon spawns detached `__bg-run` workers (see [`RealWorkerSpawner`])
-/// but never `wait(2)`s on them, so each exited worker would linger as a
-/// `<defunct>` zombie in the daemon's process table until the daemon itself
-/// exits. On Linux+macOS setting the `SIGCHLD` disposition to `SIG_IGN` makes
-/// the kernel auto-reap children — but every disposition-setting API
-/// (`nix::sys::signal::{signal, sigaction}`, `libc::signal`) is `unsafe`, and
-/// this crate is `#![forbid(unsafe_code)]`. So we get the same no-zombie
-/// guarantee the safe way: a task that wakes on each `SIGCHLD` and drains every
-/// reapable child with a non-blocking `waitpid(-1, WNOHANG)` loop (the daemon's
-/// only OS children are its workers, so a blanket reap is correct).
-#[cfg(unix)]
-fn spawn_child_reaper(stop: Arc<AtomicBool>) {
-    tokio::spawn(async move {
-        use tokio::signal::unix::{signal, SignalKind};
-        // If the SIGCHLD stream can't be installed, fall back to relying on the
-        // OS to reap at daemon exit (best-effort, mirrors spawn_signal_watch).
-        let Ok(mut sigchld) = signal(SignalKind::child()) else {
-            return;
-        };
-        loop {
-            // SIGCHLD can coalesce when several workers exit at once, so drain
-            // all currently-reapable children on every wake.
-            reap_exited_children();
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            if sigchld.recv().await.is_none() {
-                return;
-            }
-        }
-    });
-}
-
-/// Non-blocking drain of all exited children: `waitpid(-1, WNOHANG)` until it
-/// reports `StillAlive` (nothing more to reap right now) or errors (`ECHILD`
-/// when the daemon has no children). Fully safe — `nix::sys::wait::waitpid` is a
-/// safe wrapper (the `signal` feature already pulls in nix's `process` module).
-#[cfg(unix)]
-fn reap_exited_children() {
-    use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
-    loop {
-        match waitpid(None, Some(WaitPidFlag::WNOHANG)) {
-            // Nothing more to reap right now (`StillAlive`) or no children at
-            // all (`Err` = ECHILD, or an interrupted call) → stop draining.
-            Ok(WaitStatus::StillAlive) | Err(_) => break,
-            // Reaped an exited child; keep draining (SIGCHLD can coalesce).
-            Ok(_) => continue,
-        }
-    }
-}
-
 /// The testable supervisor core: `sleep` and `should_stop` are injected so the
 /// loop runs with no real time and a deterministic shutdown. `lock_probe` drives
 /// [`daemon_lock::acquire_or_yield`]; `proc_probe` drives
@@ -1255,9 +1212,14 @@ fn run_supervisor<LP: LockProbe, PP: ProcProbe, WS: WorkerSpawner>(
 
 /// Durable respawn-attempt counter writer (sibling of [`read_respawn_count`]).
 fn write_respawn_count(runtime_dir: &Path, short: &str, count: i64) {
-    let dir = agents_registry::jobs_dir(runtime_dir).join(short);
-    let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(dir.join("respawns"), format!("{count}\n"));
+    if agents_registry::valid_job_component(short) {
+        let _ = lingxi_core::host::rooted_fs::atomic_write(
+            runtime_dir,
+            &Path::new("jobs").join(short).join("respawns"),
+            format!("{count}\n").as_bytes(),
+            Default::default(),
+        );
+    }
 }
 
 /// P1-12 — service stall-respawn requests left by attach clients.
@@ -1494,8 +1456,8 @@ fn signal_pty_tree<PP: ProcProbe>(
     }
     #[cfg(unix)]
     {
-        let group = runtime.process_group_id.unwrap_or(runtime.child_pid);
-        if let Ok(group) = i32::try_from(group) {
+        // Only the verified child leads this PTY's process group.
+        if let Ok(group) = i32::try_from(runtime.child_pid) {
             let target = nix::unistd::Pid::from_raw(-group);
             let signal = if hard {
                 nix::sys::signal::Signal::SIGKILL
@@ -1863,6 +1825,12 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
         ) {
             continue;
         }
+        // A live process is visible in the roster before its worker binds
+        // the launch token. Repairing state here would consume that token
+        // and make a slow-starting worker exit without executing its job.
+        if phase == crate::commands::respawn::PHASE_LAUNCHING && job.claim_token.is_some() {
+            continue;
+        }
         if let Some(identity) = roster
             .workers
             .get(&short)
@@ -1931,11 +1899,8 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
             // Cross-restart guard: a recorded, still-live worker pid means a
             // worker is already running this job — adopt (claim) it, don't
             // re-spawn.
-            if identity.matches_live_process(proc_probe) {
+            if !identity.is_gone(proc_probe) {
                 claimed.insert(short.clone());
-                continue;
-            }
-            if proc_probe.is_alive(identity.pid) && identity.proc_start.is_none() {
                 continue;
             }
             // The recorded worker DIED without writing a terminal state. LingXi
@@ -1944,6 +1909,11 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
             // closed rather than replaying the original launch prompt.
             emit_worker_vanished(&short);
             cleanup_orphaned_pty(runtime_dir, &short, Some(identity.pid), proc_probe);
+            // A vanished supervisor is not proof that its PTY child stopped
+            // writing. Wait until its recorded identity is verifiably gone.
+            if pty_may_still_be_live(runtime_dir, &short, proc_probe) {
+                continue;
+            }
             let attempt = read_respawn_count(runtime_dir, &short);
             let budget_spent = attempt >= crate::bg_attach_stall::STALL_RESPAWN_BUDGET;
             let queued = if !budget_spent {
@@ -4628,6 +4598,95 @@ mod tests {
             job.worker_generation.as_ref(),
             "the non-secret generation attestation must survive roster sanitization"
         );
+    }
+
+    #[test]
+    fn heartbeat_preserves_the_token_until_the_spawned_worker_binds() {
+        let dir = tmpdir();
+        let short = "cafe0002";
+        seed_working_job(&dir, short);
+        let mut claimed = HashSet::new();
+        let mut spawner = FakeWorkerSpawner::default();
+        let mut proc = FakeProc {
+            alive: HashMap::new(),
+            start: HashMap::new(),
+        };
+        heartbeat(&dir, 4242, "0.0.0", &proc, &mut spawner, &mut claimed);
+        let launch = agents_registry::read_job(&dir, short).unwrap();
+        assert!(launch.claim_token.is_some());
+        let mut roster = read_roster(&dir, 4242, false).into_roster();
+        let record = roster.workers.get_mut(short).unwrap();
+        record.proc_start = Some("START".into());
+        proc.alive.insert(record.pid, true);
+        proc.start.insert(record.pid, "START".into());
+        daemon_roster::write_roster(&dir, &roster).unwrap();
+
+        heartbeat(&dir, 4242, "0.0.0", &proc, &mut NeverSpawner, &mut claimed);
+        let current = agents_registry::read_job(&dir, short).unwrap();
+        assert_eq!(current.phase.as_deref(), Some("launching"));
+        assert_eq!(current.claim_token, launch.claim_token);
+        assert_eq!(current.worker_pid, None);
+    }
+
+    #[test]
+    fn unreadable_live_worker_start_does_not_authorize_a_second_writer() {
+        let dir = tmpdir();
+        let short = "cafe0002";
+        seed_working_job(&dir, short);
+        seed_resumable_launch_spec(&dir, short);
+        agents_registry::update_job_state_with_generation(
+            &dir,
+            short,
+            "working",
+            Some(7777),
+            Some("original-start"),
+        )
+        .unwrap();
+        let proc = FakeProc {
+            alive: HashMap::from([(7777, true)]),
+            start: HashMap::new(),
+        };
+        heartbeat(
+            &dir,
+            4242,
+            "0.0.0",
+            &proc,
+            &mut NeverSpawner,
+            &mut HashSet::new(),
+        );
+        let current = agents_registry::read_job(&dir, short).unwrap();
+        assert_eq!(current.worker_pid, Some(7777));
+        assert_eq!(current.worker_proc_start.as_deref(), Some("original-start"));
+        assert_eq!(read_respawn_count(&dir, short), 0);
+    }
+
+    #[test]
+    fn vanished_worker_cannot_restart_over_an_unverified_pty() {
+        let dir = tmpdir();
+        let short = "cafe0002";
+        seed_working_job(&dir, short);
+        seed_resumable_launch_spec(&dir, short);
+        agents_registry::update_job_state(&dir, short, "working", Some(7777)).unwrap();
+        std::fs::write(
+            crate::background_launch::pty_runtime_path(&dir, short),
+            "{}",
+        )
+        .unwrap();
+        let proc = FakeProc {
+            alive: HashMap::new(),
+            start: HashMap::new(),
+        };
+        heartbeat(
+            &dir,
+            4242,
+            "0.0.0",
+            &proc,
+            &mut NeverSpawner,
+            &mut HashSet::new(),
+        );
+        let current = agents_registry::read_job(&dir, short).unwrap();
+        assert_eq!(current.worker_pid, Some(7777));
+        assert_eq!(read_respawn_count(&dir, short), 0);
     }
 
     #[test]

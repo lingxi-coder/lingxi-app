@@ -21,7 +21,8 @@ impl Drop for StartupResourceGuard {
 
 pub(crate) async fn prepare(argv: &mut Argv) -> Result<StartupResourceGuard, String> {
     let mut guard = StartupResourceGuard { roots: Vec::new() };
-    if !argv.plugin_url.is_empty() {
+    let safe_mode = argv.customization_gates().safe_mode;
+    if !argv.plugin_url.is_empty() && !safe_mode {
         let root = owner_only_temp_dir("lingxi-plugin-url")?;
         let paths = match download_plugin_urls(&argv.plugin_url, &root).await {
             Ok(paths) => paths,
@@ -33,8 +34,8 @@ pub(crate) async fn prepare(argv: &mut Argv) -> Result<StartupResourceGuard, Str
         argv.plugin_dir.extend(paths);
         guard.roots.push(root);
     }
-    if let Some(specs) = argv.file.clone() {
-        materialize_files(argv, &specs).await?;
+    if let Some(specs) = &argv.file {
+        materialize_files(argv, specs).await?;
     }
     Ok(guard)
 }
@@ -72,7 +73,22 @@ fn validate_relative_path(raw: &str) -> Result<PathBuf, String> {
     {
         return Err(format!("invalid --file relative path `{raw}`"));
     }
-    Ok(path)
+    // Path::components normalizes internal dots but leaves a leading "./".
+    // Normalize both forms before checking for duplicate destinations.
+    let normalized: PathBuf = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .collect();
+    if normalized.as_os_str().is_empty()
+        || raw.contains('\0')
+        || raw
+            .rsplit(std::path::is_separator)
+            .next()
+            .is_some_and(|leaf| leaf.is_empty() || leaf == ".")
+    {
+        return Err(format!("invalid --file relative path `{raw}`"));
+    }
+    Ok(normalized)
 }
 
 fn ensure_no_symlink_components(root: &Path, relative: &Path) -> Result<(), String> {
@@ -157,8 +173,11 @@ async fn download_files(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("--file target is unavailable".into()),
         }
-        if destinations.contains(&relative) {
-            return Err("--file destinations must be unique".into());
+        if destinations
+            .iter()
+            .any(|other: &PathBuf| other.starts_with(&relative) || relative.starts_with(other))
+        {
+            return Err("--file destinations must be unique and cannot contain each other".into());
         }
         destinations.push(relative);
     }
@@ -347,6 +366,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn safe_mode_never_downloads_explicit_plugin_urls() {
+        let mut argv = Argv {
+            safe_mode: true,
+            plugin_url: vec!["not-a-url".into()],
+            ..Argv::default()
+        };
+        let guard = prepare(&mut argv).await.unwrap();
+        assert!(guard.roots.is_empty());
+        assert!(argv.plugin_dir.is_empty());
+    }
+
+    #[tokio::test]
+    async fn overlapping_download_targets_are_rejected_before_installation() {
+        let (services, resource) = fixture_services();
+        let root = tempfile::tempdir().unwrap();
+        for pair in [["a", "./a"], ["a/b", "a"], ["a", "a/b"]] {
+            let specs = pair
+                .into_iter()
+                .map(|relative| StartupFileSpec {
+                    resource: resource.clone(),
+                    relative_path: relative.into(),
+                })
+                .collect();
+            let error = download_files(&services, specs, root.path())
+                .await
+                .unwrap_err();
+            assert!(error.contains("unique"));
+        }
+    }
+
+    #[tokio::test]
     async fn startup_file_download_uses_exact_account_and_stages_before_install() {
         let (services, resource) = fixture_services();
         let root = tempfile::tempdir().unwrap();
@@ -388,5 +438,9 @@ mod tests {
         assert!(validate_relative_path("../secret").is_err());
         assert!(validate_relative_path("/tmp/secret").is_err());
         assert!(validate_relative_path("").is_err());
+        assert!(validate_relative_path(".").is_err());
+        assert!(validate_relative_path("docs/").is_err());
+        assert!(validate_relative_path("docs/.").is_err());
+        assert!(validate_relative_path("docs/a\0b").is_err());
     }
 }

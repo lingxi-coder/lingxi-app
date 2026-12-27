@@ -69,6 +69,17 @@ fn open_debug_log() -> Option<FileSink> {
     open_debug_log_in(&debug_dir()?)
 }
 
+fn open_log_file(path: &Path, exclusive: bool) -> std::io::Result<FileSink> {
+    let mut options = File::options();
+    options.append(true).create(true).create_new(exclusive);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok(FileSink(Arc::new(Mutex::new(options.open(path)?))))
+}
+
 /// The testable half: everything except resolving the directory.
 ///
 /// The env read stays in [`debug_dir`] so tests never need `set_var`, which
@@ -80,13 +91,14 @@ fn open_debug_log_in(dir: &std::path::Path) -> Option<FileSink> {
         .map(|d| d.as_secs())
         .unwrap_or_default();
     let path = dir.join(format!("{stamp}-{}.log", std::process::id()));
-    let file = File::options().create(true).append(true).open(&path).ok()?;
-    // `latest` is the name `memory::retention` preserves, so it is the stable
-    // entry point for "the log for the run I am in".
-    let latest = dir.join(LATEST);
-    let _ = std::fs::remove_file(&latest);
-    let _ = std::fs::write(&latest, path.to_string_lossy().as_bytes());
-    Some(FileSink(Arc::new(Mutex::new(file))))
+    let sink = open_log_file(&path, true).ok()?;
+    // Publish a complete pointer in one rename, even with concurrent launches.
+    if let Ok(mut pointer) = tempfile::NamedTempFile::new_in(dir) {
+        if pointer.write_all(path.to_string_lossy().as_bytes()).is_ok() {
+            let _ = pointer.persist(dir.join(LATEST));
+        }
+    }
+    Some(sink)
 }
 
 /// Initialise the global tracing subscriber. Idempotent — subsequent calls
@@ -169,8 +181,7 @@ fn open_debug_log_at(path: &Path) -> Option<FileSink> {
     {
         std::fs::create_dir_all(parent).ok()?;
     }
-    let file = File::options().create(true).append(true).open(path).ok()?;
-    Some(FileSink(Arc::new(Mutex::new(file))))
+    open_log_file(path, false).ok()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -386,6 +397,32 @@ mod tests {
     #[test]
     fn init_with_debug_does_not_panic() {
         init(true, false);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_logs_are_private_and_explicit_logs_append() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let explicit = dir.path().join("custom.log");
+        open_debug_log_at(&explicit)
+            .unwrap()
+            .write_all(b"one")
+            .unwrap();
+        open_debug_log_at(&explicit)
+            .unwrap()
+            .write_all(b"two")
+            .unwrap();
+        assert_eq!(std::fs::read(&explicit).unwrap(), b"onetwo");
+        open_debug_log_in(dir.path()).unwrap();
+        let generated = std::fs::read_to_string(dir.path().join(LATEST)).unwrap();
+        for path in [explicit, PathBuf::from(generated)] {
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+                0
+            );
+            assert!(open_log_file(&path, true).is_err());
+        }
     }
 
     #[test]

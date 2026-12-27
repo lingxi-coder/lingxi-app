@@ -377,6 +377,11 @@ impl Composer {
         (row, col)
     }
 
+    /// Check whether a repeated motion made progress without scanning the text.
+    pub(crate) fn cursor_index(&self) -> usize {
+        self.cursor
+    }
+
     /// Insert a character at the cursor (adopts the browsed history line as the
     /// live buffer first).
     pub fn insert(&mut self, c: char) -> EditDelta {
@@ -910,6 +915,7 @@ impl Composer {
         self.chars.clear();
         self.source_segments.clear();
         self.cursor = 0;
+        self.anchor = None;
         self.browse = None;
         self.stash.clear();
         self.preferred_col = None;
@@ -1066,32 +1072,39 @@ impl<'a> ComposerView<'a> {
         cursor_row.saturating_sub(visible_rows.saturating_sub(1))
     }
 
+    /// Reserve one editable row and its padding even when a resize leaves
+    /// less space than requested for attachments.
+    fn attachment_rows(&self, area: Rect) -> u16 {
+        u16::try_from(self.attached_images.len())
+            .unwrap_or(u16::MAX)
+            .min(area.height.saturating_sub(3))
+    }
+
     /// Render attachment indicator lines above the text input. Each line is a
     /// dim `📎 label`. The attachment rows consume the TOP of the area, and the
     /// text prompt + gutter shift down by the row count. Returns the number of
     /// rows consumed.
     fn render_attachments(&self, area: Rect, buf: &mut Buffer) -> u16 {
-        if self.attached_images.is_empty() {
+        let rows = self.attachment_rows(area);
+        if rows == 0 || area.width <= 3 {
             return 0;
         }
         let dim = ratatui::style::Style::default().fg(ratatui::style::Color::Rgb(0x88, 0x88, 0x88));
-        let style = crate::style::user_message_style();
-        for (i, label) in self.attached_images.iter().enumerate() {
-            let y = area.y + u16::try_from(i).unwrap_or(0);
-            // Background-fill the row with user-message style so it sits inside
-            // the composer block visually.
-            ratatui::widgets::Block::default()
-                .style(style)
-                .render(Rect::new(area.x, y, area.width, 1), buf);
-            let line = format!("📎 {}", label);
-            let truncated: String = line
-                .chars()
-                .take(usize::from(area.width.saturating_sub(4)))
-                .collect();
-            let span = Span::styled(truncated, dim);
-            buf.set_span(area.x + 2, y, &span, area.width.saturating_sub(3));
+        for row in 0..rows {
+            let i = usize::from(row);
+            let line = if row + 1 == rows && i + 1 < self.attached_images.len() {
+                format!("📎 {} attachments", self.attached_images.len() - i)
+            } else {
+                format!("📎 {}", self.attached_images[i])
+            };
+            buf.set_span(
+                area.x + 2,
+                area.y + row,
+                &Span::styled(line, dim),
+                area.width - 3,
+            );
         }
-        u16::try_from(self.attached_images.len()).unwrap_or(0)
+        rows
     }
 }
 
@@ -1208,17 +1221,11 @@ impl Renderable for ComposerView<'_> {
             .rows_for(inner_w)
             .len()
             .clamp(1, MAX_VISIBLE_LINES);
-        let attach_rows = u16::try_from(self.attached_images.len()).unwrap_or(0);
-        u16::try_from(content + 2 + attach_rows as usize).unwrap_or(u16::MAX)
+        u16::try_from((content + 2).saturating_add(self.attached_images.len())).unwrap_or(u16::MAX)
     }
 
     fn cursor_pos(&self, area: Rect) -> Option<(u16, u16)> {
-        let attach_rows = self
-            .attached_images
-            .is_empty()
-            .then_some(0u16)
-            .map(|_| 0)
-            .unwrap_or(u16::try_from(self.attached_images.len()).unwrap_or(0));
+        let attach_rows = self.attachment_rows(area);
         let text_area = Rect {
             x: area.x,
             y: area.y + attach_rows,
@@ -1234,9 +1241,10 @@ impl Renderable for ComposerView<'_> {
         let disp_col = self.composer.display_col_in(&rows[cursor_row]);
         let first_row = Self::first_visible_row(cursor_row, usize::from(inner.height));
         let cursor_y = inner.y + u16::try_from(cursor_row - first_row).unwrap_or(0);
-        let cursor_x = inner.x + u16::try_from(disp_col).unwrap_or(0);
+        let cursor_x =
+            inner.x + u16::try_from(disp_col.min(usize::from(inner.width - 1))).unwrap_or(0);
         Some((
-            cursor_x.min(inner.x + inner.width.saturating_sub(1)),
+            cursor_x,
             cursor_y.min(inner.y + inner.height.saturating_sub(1)),
         ))
     }
@@ -1995,6 +2003,33 @@ mod tests {
         assert_eq!(c.cursor_row_col(), (1, 2));
         c.down();
         assert_eq!(c.cursor_row_col(), (2, 6), "sticky col restored downward");
+    }
+
+    #[test]
+    fn clipped_attachments_keep_the_editor_and_cursor_in_their_area() {
+        let c = typed("hi");
+        let imgs = vec!["image.png".to_string(); 8];
+        let view = ComposerView::new(&c).with_attached_images(&imgs);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 40, 10));
+        let area = Rect::new(0, 0, 40, 4);
+        view.render(area, &mut buf);
+        assert!(buffer_row(&buf, 0).contains("8 attachments"));
+        assert!(buffer_row(&buf, 2).contains("› hi"));
+        assert!(buffer_row(&buf, 4).trim().is_empty());
+        assert_eq!(view.cursor_pos(area), Some((4, 2)));
+        for height in 0..=3 {
+            let tiny = Rect::new(0, 0, 2, height);
+            view.render(tiny, &mut Buffer::empty(tiny));
+            assert_eq!(view.cursor_pos(tiny), None);
+        }
+    }
+
+    #[test]
+    fn long_trailing_spaces_clamp_to_the_last_column() {
+        let mut c = Composer::default();
+        c.insert_str(&" ".repeat(usize::from(u16::MAX)));
+        let view = ComposerView::new(&c);
+        assert_eq!(view.cursor_pos(Rect::new(0, 0, 12, 3)), Some((10, 1)));
     }
 
     #[test]

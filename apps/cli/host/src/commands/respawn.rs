@@ -134,14 +134,6 @@ pub(crate) struct JobClaim {
     pub token: String,
 }
 
-fn claimed_state(expected_state: &str) -> &str {
-    if expected_state == "stopped" {
-        "working"
-    } else {
-        expected_state
-    }
-}
-
 fn now_millis() -> i64 {
     use std::time::{SystemTime, UNIX_EPOCH};
     match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -178,7 +170,9 @@ pub(crate) fn claim_resume_if_matches(
             claim_lease_ms: None,
         },
         crate::agents_registry::JobStatePatch {
-            state: Some(claimed_state(expected_state)),
+            // Both activation and rollback match a working restart claim,
+            // including explicit respawns of completed or failed sessions.
+            state: Some("working"),
             tempo: None,
             cwd: None,
             detail: Some(None),
@@ -413,17 +407,32 @@ fn respawn_one(
     if !crate::commands::daemon::stop_background_job(home, short, job) {
         return Err("still running — couldn't confirm restart, retry in a moment".to_string());
     }
-    let Some(job) = crate::agents_registry::read_job(home, short) else {
+    let Some(stopped) = crate::agents_registry::read_job(home, short) else {
         return Err("background job not found".to_string());
     };
+    // Another control command may have restarted this short since stop
+    // released the roster lock. Never take ownership of that new writer.
+    if stopped.session_id != job.session_id
+        || !crate::agents_registry::job_is_terminal(&stopped)
+        || stopped.worker_pid.is_some()
+        || stopped.worker_proc_start.is_some()
+        || stopped.phase.as_deref() == Some(PHASE_DELETING)
+    {
+        return Err("session state changed while restart was being queued".to_string());
+    }
+    // Stopping an already-terminal row is a no-op. Its worker or PTY
+    // could still be winding down, even though state.json no longer has a PID.
+    if proven_live_worker_conflicts(home, short, &stopped)? {
+        return Err("session is still running in the background".to_string());
+    }
     if !queue_resume_if_matches(
         home,
         short,
-        &job.state,
-        job.phase.as_deref(),
-        job.worker_pid,
-        job.worker_proc_start.as_deref(),
-        job.worker_generation.as_deref(),
+        &stopped.state,
+        stopped.phase.as_deref(),
+        stopped.worker_pid,
+        stopped.worker_proc_start.as_deref(),
+        stopped.worker_generation.as_deref(),
     )? {
         return Err("session state changed while restart was being queued".to_string());
     }
@@ -437,6 +446,9 @@ fn proven_live_worker_conflicts(
 ) -> Result<bool, String> {
     use crate::daemon_roster::ProcProbe as _;
     let probe = crate::daemon_roster::SystemProbe;
+    if crate::commands::daemon::pty_may_still_be_live(home, short, &probe) {
+        return Err("background PTY exit could not be confirmed".to_string());
+    }
     let roster = crate::daemon_roster::read_roster(home, 0, false).into_roster();
     if let Some(record) = roster.workers.get(short) {
         let verified = record.proc_start.as_deref().is_some_and(|stored| {
@@ -457,17 +469,10 @@ fn proven_live_worker_conflicts(
         if !probe.is_alive(pid) {
             return Ok(false);
         }
-        let live_start = probe.start_time(pid);
-        if job
-            .worker_proc_start
-            .as_deref()
-            .zip(live_start.as_deref())
-            .is_some_and(|(expected, live)| expected == live)
+        if let (Some(expected), Some(live)) =
+            (job.worker_proc_start.as_deref(), probe.start_time(pid))
         {
-            return Ok(true);
-        }
-        if job.worker_proc_start.is_some() {
-            return Ok(false);
+            return Ok(expected == live);
         }
         return Err("background worker generation could not be verified".to_string());
     }
@@ -479,21 +484,30 @@ pub(crate) fn queue_resume_for_short_if_safe(
     short: &str,
     session_id: &str,
 ) -> Result<bool, String> {
-    let Some(job) = jobs(home)
+    // Ok(false) authorizes the agents view to resume in the foreground.
+    // Only a matching terminal row without any current owner permits it.
+    let changed = || "session state changed while restart was being queued".to_string();
+    let job = jobs(home)
         .into_iter()
         .find(|(candidate, job)| {
-            candidate == short
-                && job.session_id.as_deref() == Some(session_id)
-                && !crate::agents_registry::job_is_terminal(job)
+            candidate == short && job.session_id.as_deref() == Some(session_id)
         })
         .map(|(_, job)| job)
-    else {
-        return Ok(false);
-    };
+        .ok_or_else(changed)?;
+    if job.phase.as_deref() == Some(PHASE_DELETING) || job.claim_token.is_some() {
+        return Err(changed());
+    }
     if proven_live_worker_conflicts(home, short, &job)? {
         return Err("session is still running in the background".to_string());
     }
-    queue_resume_if_matches(
+    if crate::agents_registry::job_is_terminal(&job) {
+        return if job.worker_pid.is_none() && job.worker_proc_start.is_none() {
+            Ok(false)
+        } else {
+            Err(changed())
+        };
+    }
+    if !queue_resume_if_matches(
         home,
         short,
         &job.state,
@@ -501,7 +515,10 @@ pub(crate) fn queue_resume_for_short_if_safe(
         job.worker_pid,
         job.worker_proc_start.as_deref(),
         job.worker_generation.as_deref(),
-    )
+    )? {
+        return Err(changed());
+    }
+    Ok(true)
 }
 
 fn print_single_error(short: &str, reason: &str) {
@@ -809,6 +826,75 @@ mod tests {
             before
         );
         assert_eq!(std::fs::read_to_string(sibling).unwrap(), "sibling history");
+    }
+
+    #[test]
+    fn manual_respawn_reopens_terminal_jobs_without_leaving_a_stale_claim() {
+        let session = "33333333-3333-3333-3333-333333333333";
+        for outcome in ["failed", "done", "stopped"] {
+            let home = tempfile::tempdir().unwrap();
+            let home = home.path();
+            let short = "cafe0001";
+            seed_job(home, short, session);
+            seed_launch_spec(home, short, session, home, "initial prompt");
+            crate::agents_registry::update_job_state(home, short, outcome, None).unwrap();
+            let job = crate::agents_registry::read_job(home, short).unwrap();
+            respawn_one(home, short, &job).unwrap();
+            let current = crate::agents_registry::read_job(home, short).unwrap();
+            assert_eq!(current.state, "working");
+            assert_eq!(current.phase.as_deref(), Some(PHASE_QUEUED));
+            assert_eq!(current.claim_token, None);
+            assert_eq!(read_launch_spec(home, short).initial_prompt, None);
+        }
+    }
+
+    #[test]
+    fn unverified_pty_blocks_manual_and_agents_resume_without_rewriting_the_job() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let short = "cafe0001";
+        let session = "33333333-3333-3333-3333-333333333333";
+        seed_job(home, short, session);
+        seed_launch_spec(home, short, session, home, "initial prompt");
+        std::fs::write(
+            crate::background_launch::pty_runtime_path(home, short),
+            "{}",
+        )
+        .unwrap();
+        assert!(queue_resume_for_short_if_safe(home, short, session).is_err());
+        crate::agents_registry::update_job_state(home, short, "failed", None).unwrap();
+        let job = crate::agents_registry::read_job(home, short).unwrap();
+        assert!(respawn_one(home, short, &job).is_err());
+        assert!(queue_resume_for_short_if_safe(home, short, session).is_err());
+        let current = crate::agents_registry::read_job(home, short).unwrap();
+        assert_eq!(current.state, "failed");
+        assert_eq!(current.claim_token, None);
+        assert_eq!(
+            read_launch_spec(home, short).launch,
+            BackgroundLaunchKind::Fresh
+        );
+    }
+
+    #[test]
+    fn foreground_resume_is_allowed_only_for_the_verified_terminal_session() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let short = "cafe0001";
+        let session = "33333333-3333-3333-3333-333333333333";
+        assert!(queue_resume_for_short_if_safe(home, short, session).is_err());
+        seed_job(home, short, session);
+        crate::agents_registry::update_job_state(home, short, "done", None).unwrap();
+        assert!(queue_resume_for_short_if_safe(home, short, "other").is_err());
+        assert!(!queue_resume_for_short_if_safe(home, short, session).unwrap());
+        let job = crate::agents_registry::read_job(home, short).unwrap();
+        let claim =
+            claim_resume_if_matches(home, short, "done", job.phase.as_deref(), None, None, None)
+                .unwrap()
+                .unwrap();
+        assert!(queue_resume_for_short_if_safe(home, short, session).is_err());
+        assert!(respawn_one(home, short, &job).is_err());
+        let current = crate::agents_registry::read_job(home, short).unwrap();
+        assert_eq!(current.claim_token, Some(claim.token));
     }
 
     #[test]

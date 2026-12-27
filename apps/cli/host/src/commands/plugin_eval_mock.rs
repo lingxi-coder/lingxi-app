@@ -627,9 +627,18 @@ fn render_body_template(
     while let Some(start) = rest.find("{{") {
         rendered.push_str(&rest[..start]);
         let after_start = &rest[start + 2..];
-        let Some(end) = after_start.find("}}") else {
+        let Some(mut end) = after_start.find("}}") else {
             return Err("unterminated template placeholder".to_string());
         };
+        // In {{file:fixtures/{input.name}}} the first closing brace
+        // terminates the nested input, not the outer placeholder.
+        if after_start[end..].starts_with("}}}")
+            && after_start[..end]
+                .rsplit_once("{input.")
+                .is_some_and(|(_, tail)| !tail.contains('}'))
+        {
+            end += 1;
+        }
         let expression = after_start[..end].trim();
         let replacement = if let Some(path_template) = expression.strip_prefix("file:") {
             let resolved_path = resolve_file_template(path_template, arguments)?;
@@ -715,6 +724,12 @@ fn ensure_within_base_dir(base_dir: &Path, candidate: &Path) -> Result<(), Strin
         .canonicalize()
         .map_err(|error| format!("failed to resolve base dir {}: {error}", base_dir.display()))?;
     if full.starts_with(&root) {
+        if !full.is_file() {
+            return Err(format!(
+                "fixture must be a regular file: {}",
+                candidate.display()
+            ));
+        }
         Ok(())
     } else {
         Err(format!(
@@ -795,9 +810,15 @@ impl CallLog {
                 )
             })?;
         }
+        if fs::symlink_metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+            return Err(format!(
+                "call log must be a regular file: {}",
+                path.display()
+            ));
+        }
         let file = open_append_only(path)
             .map_err(|error| format!("failed to open call log {}: {error}", path.display()))?;
-        set_private_permissions(path)?;
+        set_private_permissions(&file, path)?;
         Ok(Self { file })
     }
 
@@ -821,6 +842,7 @@ fn open_append_only(path: &Path) -> std::io::Result<std::fs::File> {
             .create(true)
             .append(true)
             .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW)
             .open(path)
     }
     #[cfg(not(unix))]
@@ -829,20 +851,21 @@ fn open_append_only(path: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-fn set_private_permissions(path: &Path) -> Result<(), String> {
+fn set_private_permissions(file: &std::fs::File, path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
-            format!(
-                "failed to set call log permissions {}: {error}",
-                path.display()
-            )
-        })
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|error| {
+                format!(
+                    "failed to set call log permissions {}: {error}",
+                    path.display()
+                )
+            })
     }
     #[cfg(not(unix))]
     {
-        let _ = path;
+        let _ = (file, path);
         Ok(())
     }
 }
@@ -973,6 +996,32 @@ mod tests {
             json!(["summary", "channel"])
         );
         assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn file_template_accepts_an_input_as_the_final_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("data.md"), "result").unwrap();
+        let render = |file: &str| {
+            render_body_template(
+                "{{file:{input.file}}} / {{input.file}}",
+                Some(dir.path()),
+                &json!({"file":file}),
+            )
+        };
+        assert_eq!(render("data.md").unwrap(), "result / data.md");
+        assert!(render("../data.md").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mock_log_refuses_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        let link = dir.path().join("calls");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(CallLog::open(&link).is_err());
+        assert!(!target.exists());
     }
 
     #[tokio::test]

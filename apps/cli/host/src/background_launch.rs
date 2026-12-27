@@ -82,6 +82,25 @@ pub struct BackgroundPtyRuntime {
     pub process_group_id: Option<u32>,
 }
 
+impl BackgroundPtyRuntime {
+    fn valid_for(&self, short: &str) -> bool {
+        // The PTY backend starts a new process group led by its child.
+        // The child's start time cannot attest to any other group.
+        self.schema_version == 1
+            && self.short == short
+            && self.worker_pid > 1
+            && self.child_pid > 1
+            && i32::try_from(self.child_pid).is_ok()
+            && self
+                .process_group_id
+                .is_none_or(|group| group == self.child_pid)
+            && self
+                .child_proc_start
+                .as_deref()
+                .is_some_and(|s| !s.is_empty())
+    }
+}
+
 impl Default for TerminalSize {
     fn default() -> Self {
         Self { cols: 80, rows: 24 }
@@ -166,6 +185,8 @@ pub struct BackgroundLaunchOptions {
     pub mcp_debug: bool,
     pub ide: bool,
     pub permission_prompt_tool: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub permission_prompts: Option<String>,
     pub allow_dangerously_skip_permissions: bool,
     pub disable_slash_commands: bool,
     pub chrome: bool,
@@ -251,6 +272,7 @@ impl BackgroundLaunchOptions {
             mcp_debug: argv.mcp_debug,
             ide: argv.ide,
             permission_prompt_tool: argv.permission_prompt_tool.clone(),
+            permission_prompts: argv.permission_prompts.clone(),
             allow_dangerously_skip_permissions: argv.allow_dangerously_skip_permissions,
             disable_slash_commands: argv.disable_slash_commands,
             chrome: argv.chrome,
@@ -367,6 +389,7 @@ impl BackgroundLaunchOptions {
         argv.ide = self.ide;
         argv.permission_prompt_tool
             .clone_from(&self.permission_prompt_tool);
+        argv.permission_prompts.clone_from(&self.permission_prompts);
         argv.allow_dangerously_skip_permissions = self.allow_dangerously_skip_permissions;
         argv.disable_slash_commands = self.disable_slash_commands;
         argv.chrome = self.chrome;
@@ -620,14 +643,7 @@ pub fn write_pty_runtime(
     runtime: &BackgroundPtyRuntime,
 ) -> std::io::Result<()> {
     validate_short(short)?;
-    if runtime.schema_version != 1
-        || runtime.short != short
-        || runtime.child_pid <= 1
-        || runtime
-            .child_proc_start
-            .as_deref()
-            .is_none_or(str::is_empty)
-    {
+    if !runtime.valid_for(short) {
         return Err(Error::new(
             ErrorKind::InvalidInput,
             "background PTY runtime identity is invalid",
@@ -660,14 +676,7 @@ pub fn read_pty_runtime(config_home: &Path, short: &str) -> std::io::Result<Back
     reject_insecure_mode(&metadata, "background PTY runtime identity")?;
     let runtime: BackgroundPtyRuntime =
         serde_json::from_str(&body).map_err(|e| Error::new(ErrorKind::InvalidData, e))?;
-    if runtime.schema_version != 1
-        || runtime.short != short
-        || runtime.child_pid <= 1
-        || runtime
-            .child_proc_start
-            .as_deref()
-            .is_none_or(str::is_empty)
-    {
+    if !runtime.valid_for(short) {
         return Err(Error::new(
             ErrorKind::InvalidData,
             "background PTY runtime identity mismatch",
@@ -1174,6 +1183,18 @@ mod tests {
         restored.apply(&mut child);
         assert_eq!(child.plugin_dir, args.plugin_dir);
         assert_eq!(child.plugin_dir_no_mcp.unwrap(), ["owned-a", "owned-b"]);
+    }
+
+    #[test]
+    fn background_launch_preserves_disabled_permission_prompts() {
+        let argv = Argv::from_iter(["lingxi-cli", "--bg", "--permission-prompts", "none"]).unwrap();
+        let mut spec = sample("abcd1234", BackgroundLaunchKind::Fresh);
+        spec.options = BackgroundLaunchOptions::from_argv(&argv);
+        let bytes = serde_json::to_vec(&spec).unwrap();
+        let restored: BackgroundLaunchSpec = serde_json::from_slice(&bytes).unwrap();
+        assert!(restored.tui_argv().permission_prompts_none());
+        let legacy: BackgroundLaunchOptions = serde_json::from_str("{}").unwrap();
+        assert!(legacy.permission_prompts.is_none());
     }
 
     #[test]
@@ -1923,6 +1944,26 @@ mod tests {
                 .mode()
                 & 0o777;
             assert_eq!(mode, 0o600);
+        }
+
+        for group in [0, 1, runtime.child_pid + 1] {
+            let mut invalid = runtime.clone();
+            invalid.process_group_id = Some(group);
+            assert_eq!(
+                write_pty_runtime(&home, short, &invalid)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidInput
+            );
+            std::fs::write(
+                pty_runtime_path(&home, short),
+                serde_json::to_vec(&invalid).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                read_pty_runtime(&home, short).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
         }
 
         let mut missing_start = runtime.clone();

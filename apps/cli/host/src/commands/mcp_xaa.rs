@@ -115,47 +115,18 @@ pub async fn run(sub: &Sub) -> i32 {
 // Issuer validation (mcpXaaIdp.ts, the `setup` action).
 // ---------------------------------------------------------------------------
 
-/// A parsed issuer, reduced to the two pieces the validation messages need.
-struct ParsedIssuer {
-    scheme: String,
-    host: String,
-    /// Host without a port, lowercased — what the loopback exemption tests.
-    hostname: String,
-}
-
-/// Minimal absolute-URL split. Avoids a `url` dep in `apps/cli` for what is a
-/// scheme/authority check; anything without a `scheme://host` is rejected as
-/// invalid, which is the only distinction the caller draws.
-fn parse_issuer(raw: &str) -> Option<ParsedIssuer> {
-    let (scheme, rest) = raw.split_once("://")?;
-    if scheme.is_empty()
-        || !scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '.')
-    {
+/// Use the OAuth transport's URL parser for the loopback exception. A manual
+/// split can disagree about the host when an authority contains a backslash.
+fn parse_issuer(raw: &str) -> Option<reqwest::Url> {
+    let (_, rest) = raw.split_once("://")?;
+    if rest.starts_with('/') || raw.contains('\\') || raw.chars().any(char::is_whitespace) {
         return None;
     }
-    // Authority ends at the first `/`, `?` or `#`.
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() {
+    let url = reqwest::Url::parse(raw).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
         return None;
     }
-    // Strip userinfo, then split off the port. An IPv6 literal keeps its
-    // brackets, since that is how the oracle's `hostname` compares `[::1]`.
-    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let hostname = if let Some(end) = hostport.find(']') {
-        &hostport[..=end]
-    } else {
-        hostport.split(':').next().unwrap_or(hostport)
-    };
-    if hostname.is_empty() {
-        return None;
-    }
-    Some(ParsedIssuer {
-        scheme: scheme.to_ascii_lowercase(),
-        host: hostport.to_string(),
-        hostname: hostname.to_ascii_lowercase(),
-    })
+    Some(url)
 }
 
 /// Is this a loopback host, for which plain `http://` is permitted?
@@ -187,16 +158,22 @@ pub(crate) fn check_setup(
     client_secret_env: Option<&str>,
 ) -> SetupCheck {
     let Some(parsed) = parse_issuer(issuer) else {
+        let display = if issuer.contains(['@', '?', '#']) || issuer.chars().any(char::is_control) {
+            "[redacted]"
+        } else {
+            issuer
+        };
         return SetupCheck::Err(format!(
-            "Error: --issuer must be a valid URL (got \"{issuer}\")"
+            "Error: --issuer must be a valid URL (got \"{display}\")"
         ));
     };
-    let scheme_ok =
-        parsed.scheme == "https" || (parsed.scheme == "http" && is_loopback(&parsed.hostname));
+    let host = parsed.host_str().unwrap_or_default();
+    let scheme_ok = parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback(host));
     if !scheme_ok {
+        let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
         return SetupCheck::Err(format!(
-            "Error: --issuer must use https:// (got \"{}://{}\")",
-            parsed.scheme, parsed.host
+            "Error: --issuer must use https:// (got \"{}://{host}{port}\")",
+            parsed.scheme()
         ));
     }
     let port = match callback_port {
@@ -369,10 +346,15 @@ async fn run_login(a: &LoginArgs) -> i32 {
             return RUNTIME_ERROR;
         }
     };
-    let idp_secret = mcp::xaa_idp::get_idp_client_secret(&storage, &cfg.issuer)
-        .await
-        .unwrap_or(None);
+    let idp_secret = match mcp::xaa_idp::get_idp_client_secret(&storage, &cfg.issuer).await {
+        Ok(secret) => secret,
+        Err(_) => {
+            eprintln!("IdP login failed: cannot read the client secret from credential storage.");
+            return RUNTIME_ERROR;
+        }
+    };
     let on_url: mcp::oauth::OnAuthorizationUrl = Arc::new(|url: &str| {
+        super::mcp::open_native_browser(url);
         print!("If the browser did not open, visit:\n  {url}\n");
         let _ = std::io::Write::flush(&mut std::io::stdout());
     });
@@ -494,49 +476,16 @@ fn read_xaa_settings() -> Option<mcp::xaa_idp::XaaIdpSettings> {
     mcp::xaa_idp::XaaIdpSettings::from_settings_tiers(&[&raw])
 }
 
-/// Set (or with `None`, remove) the `xaaIdp` key in user settings, preserving
-/// every other key.
-///
-/// Read-modify-write of the whole document: a settings file carries unrelated
-/// user configuration, so writing only our key would destroy it. A file that is
-/// absent or not a JSON object starts from an empty object; a file that is
-/// present but unparseable is an error rather than something to overwrite,
-/// since silently discarding a user's malformed settings loses data they can
-/// still fix by hand.
-pub(crate) fn apply_xaa_to_settings(
-    existing: Option<&str>,
-    value: Option<serde_json::Value>,
-) -> Result<String, String> {
-    let mut doc = match existing {
-        None => serde_json::Map::new(),
-        Some(raw) if raw.trim().is_empty() => serde_json::Map::new(),
-        Some(raw) => match serde_json::from_str::<serde_json::Value>(raw) {
-            Ok(serde_json::Value::Object(m)) => m,
-            Ok(_) => serde_json::Map::new(),
-            Err(e) => return Err(format!("{} is not valid JSON: {e}", "settings.json")),
-        },
-    };
-    match value {
-        Some(v) => {
-            doc.insert("xaaIdp".into(), v);
-        }
-        None => {
-            doc.remove("xaaIdp");
-        }
-    }
-    serde_json::to_string_pretty(&serde_json::Value::Object(doc))
-        .map(|s| s + "\n")
-        .map_err(|e| e.to_string())
+fn write_xaa_settings(value: Option<serde_json::Value>) -> Result<(), String> {
+    write_xaa_settings_at(&user_settings_path(), value)
 }
 
-fn write_xaa_settings(value: Option<serde_json::Value>) -> Result<(), String> {
-    let path = user_settings_path();
-    let existing = std::fs::read_to_string(&path).ok();
-    let next = apply_xaa_to_settings(existing.as_deref(), value)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(&path, next).map_err(|e| e.to_string())
+/// Share the locked, atomic writer and refuse to replace unreadable settings.
+fn write_xaa_settings_at(
+    path: &std::path::Path,
+    value: Option<serde_json::Value>,
+) -> Result<(), String> {
+    migrations::settings_update::update_settings(path, vec![("xaaIdp".into(), value)])
 }
 
 async fn storage_and_clock() -> Result<
@@ -653,6 +602,22 @@ mod tests {
     }
 
     #[test]
+    fn rejects_ambiguous_or_invalid_authorities_without_echoing_credentials() {
+        for issuer in [
+            "https://localhost:bad",
+            "https://host:65536",
+            "http://[::1]suffix",
+            r"http://remote.example\@localhost",
+            "https://user:private@idp.example",
+        ] {
+            let SetupCheck::Err(message) = check_setup(issuer, None, false, None) else {
+                panic!("unexpectedly accepted {issuer}");
+            };
+            assert!(!message.contains("private"));
+        }
+    }
+
+    #[test]
     fn issuer_error_precedes_port_error() {
         // Both are wrong; the issuer must be reported, since fixing the port
         // alone would not have helped.
@@ -766,48 +731,44 @@ mod tests {
     // ---- settings read-modify-write --------------------------------------
 
     #[test]
-    fn setting_xaa_preserves_unrelated_keys() {
-        let before = r#"{"model":"opus","permissions":{"defaultMode":"acceptEdits"}}"#;
-        let after = apply_xaa_to_settings(
-            Some(before),
-            Some(serde_json::json!({"issuer":"https://i.example","clientId":"c"})),
-        )
-        .expect("write");
-        let v: serde_json::Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(v["model"], "opus");
-        assert_eq!(v["permissions"]["defaultMode"], "acceptEdits");
-        assert_eq!(v["xaaIdp"]["issuer"], "https://i.example");
-    }
-
-    #[test]
-    fn clearing_xaa_leaves_the_rest_intact() {
-        let before = r#"{"model":"opus","xaaIdp":{"issuer":"https://i.example","clientId":"c"}}"#;
-        let after = apply_xaa_to_settings(Some(before), None).expect("write");
-        let v: serde_json::Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(v["model"], "opus");
-        assert!(v.get("xaaIdp").is_none(), "xaaIdp must be removed");
+    fn setting_and_clearing_xaa_preserve_unrelated_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let before =
+            serde_json::json!({"model":"opus","permissions":{"defaultMode":"acceptEdits"}});
+        std::fs::write(&path, before.to_string()).unwrap();
+        let settings = serde_json::json!({"issuer":"https://i.example","clientId":"c"});
+        write_xaa_settings_at(&path, Some(settings.clone())).unwrap();
+        let read =
+            || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let after = read();
+        assert_eq!(after["model"], "opus");
+        assert_eq!(after["permissions"], before["permissions"]);
+        assert_eq!(after["xaaIdp"], settings);
+        write_xaa_settings_at(&path, None).unwrap();
+        assert_eq!(read(), before);
+        write_xaa_settings_at(&path, None).unwrap();
+        assert_eq!(read(), before);
     }
 
     #[test]
     fn absent_settings_file_starts_from_an_empty_object() {
-        let after =
-            apply_xaa_to_settings(None, Some(serde_json::json!({"issuer":"x"}))).expect("write");
-        let v: serde_json::Value = serde_json::from_str(&after).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("new").join("settings.json");
+        write_xaa_settings_at(&path, Some(serde_json::json!({"issuer":"x"}))).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(v["xaaIdp"]["issuer"], "x");
     }
 
     #[test]
-    fn malformed_settings_are_an_error_not_an_overwrite() {
-        // Overwriting would silently destroy configuration the user can still
-        // repair by hand.
-        assert!(apply_xaa_to_settings(Some("{ broken"), None).is_err());
-    }
-
-    #[test]
-    fn clearing_an_absent_key_is_a_no_op_not_a_failure() {
-        let after = apply_xaa_to_settings(Some(r#"{"model":"opus"}"#), None).expect("write");
-        let v: serde_json::Value = serde_json::from_str(&after).unwrap();
-        assert_eq!(v["model"], "opus");
+    fn unreadable_or_non_object_settings_are_never_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        for before in [b"{ broken".as_slice(), b"[1,2]", b"\xff"] {
+            std::fs::write(&path, before).unwrap();
+            assert!(write_xaa_settings_at(&path, None).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     // ---- show rendering ---------------------------------------------------

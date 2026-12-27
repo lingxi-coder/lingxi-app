@@ -43,6 +43,9 @@ pub enum BypassDialogOutcome {
 /// Handle one key. `Some(outcome)` ends the dialog; `None` keeps it open.
 #[must_use]
 pub fn handle_key(state: &mut BypassDialogState, key: KeyEvent) -> Option<BypassDialogOutcome> {
+    if key.kind != crossterm::event::KeyEventKind::Press {
+        return None;
+    }
     match key.code {
         KeyCode::Up
         | KeyCode::Down
@@ -170,6 +173,18 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn bypass_requires_a_fresh_press() {
+        use crossterm::event::KeyEventKind;
+        let mut state = BypassDialogState::default();
+        for kind in [KeyEventKind::Release, KeyEventKind::Repeat] {
+            for code in [KeyCode::Down, KeyCode::Enter] {
+                assert_eq!(handle_key(&mut state, KeyEvent { kind, ..key(code) }), None);
+            }
+        }
+        assert_eq!(state.selected, BypassChoice::Decline);
     }
 
     #[test]

@@ -46,6 +46,19 @@ class AndroidFailureTests(unittest.TestCase):
         detail.set("message", "Agent gateway failed: method=agent.chats.private, code=private")
         self.assertEqual(android_failure_location(detail, case), "failure")
 
+    def test_skill_recovery_reports_only_fixed_phase_and_category(self):
+        case = "example.apps.LocalAppAgentAcceptanceTest"
+        for phase in ("replay", "task-get", "events", "validation", "history"):
+            with self.subTest(phase=phase):
+                detail = Element("failure", message=f"Browser-side acceptance failed: phase={phase}, code=agent_st, private")
+                self.assertEqual(android_failure_location(detail, case), f"failure, phase={phase}, category=agent_st")
+        detail = Element("failure", message="Browser-side acceptance failed: phase=W, code=host_una, private")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=W, category=host_una")
+        detail = Element("failure", message="Browser-side acceptance failed: phase=history-private, code=busy")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+        detail.set("message", "Browser-side acceptance failed: phase=events, code=chat_sto-private")
+        self.assertEqual(android_failure_location(detail, case), "failure, phase=events")
+
     def test_browser_timeout_discloses_only_a_known_phase(self):
         case = "com.example.UnifiedLocalAppsAcceptanceTest"
         detail = Element("failure", message="Browser fixture timed out at picker-ready: private page")

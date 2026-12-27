@@ -1,8 +1,9 @@
+import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow, protocol, session, webContents } from 'electron';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
+import { configureFixtureWindow, settleFixtureAnimations, waitForFixture } from './electron-test-environment.mjs';
 
 const url = process.argv.find(argument => argument.startsWith('http://'));
 if (!url || !process.env.LINGXI_TEST_USER_DATA || !process.env.LINGXI_VISUALIZATION_GUEST_PRELOAD) throw new Error('isolated fixture configuration required');
@@ -124,12 +125,17 @@ async function main() {
         const before = await run('window.reviewFixture.writes.length');
         await click(button);
         assert.equal(await run('window.reviewFixture.writes.length'), before);
+        // The guest can resize the frame as the review opens. Wait for the
+        // actual hit target before sending a trusted press and release.
+        await run(`document.querySelector('${button}').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+        await settleFixtureAnimations(contents, confirmSelector);
         const point = await run(`(() => {
           const save = document.querySelector('${button}');
-          save.scrollIntoView({ block: 'center', behavior: 'instant' });
           const rect = save.getBoundingClientRect();
           return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
         })()`);
+        await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+        await wait(`document.elementFromPoint(${point.x}, ${point.y})?.closest('${button}:enabled')`);
         for (const type of ['mousePressed', 'mouseReleased']) {
           await contents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
         }
@@ -164,8 +170,7 @@ async function main() {
       await waitForFixture(reportFrame(), resultText('Review unavailable'));
       assert.equal(await run(`!!document.querySelector(${JSON.stringify(confirmSelector)})`), false);
       assert.deepEqual(await run('window.reviewFixture.writes'), []);
-      process.stdout.write(JSON.stringify({ passed: true, teamConfirmation: true }) + '\n');
-      return;
+      return { passed: true, teamConfirmation: true };
     }
     await wait('document.querySelector(".visualization-title")?.textContent === "A calmer week"');
     await wait('document.querySelector(".visualization-content")?.getAttribute("aria-busy") === "false"');
@@ -319,10 +324,10 @@ async function main() {
     await run('window.visualizationFixture.mode("ready")');
     await click('.visualization-retry');
     await wait('document.querySelector(".visualization-state") === null');
-    process.stdout.write(JSON.stringify({ passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null }) + '\n');
+    return { passed: true, preservedGuest: true, guestId, screenshots: process.env.LINGXI_VISUALIZATION_SCREENSHOTS ?? null };
   } finally {
     trace('closing window');
     window.destroy();
   }
 }
-main().then(() => app.exit(0)).catch(error => { process.stderr.write(`${error.stack ?? error}\n`); app.exit(1); });
+void runSettingsFixture(app, main);

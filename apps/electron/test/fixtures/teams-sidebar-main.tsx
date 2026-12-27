@@ -6,6 +6,9 @@ import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
 import { App } from '../../src/renderer/App';
+// The restore scenario navigates repeatedly, including through a signed-out
+// document. Load the real Teams module before navigation can cancel its fetch.
+import '../../src/renderer/components/TeamsMain';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { CHANNEL_DUTIES, DEFAULT_POSTING } from '../../../../packages/teams/channel-settings';
 import { FakeTeams, botCard, conversation, message, team } from '../../../web/test/support/fakeTeams';

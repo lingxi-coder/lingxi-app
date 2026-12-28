@@ -86,8 +86,26 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
                                    env=environment, capture_output=True, text=True)
     assert missing_patch.returncode and 'RootfsPatch.bundle is missing' in missing_patch.stderr
 
-    simulator = dict(environment, PLATFORM_NAME='iphonesimulator', SRCROOT=str(root / 'no-stage'))
-    subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
-                   env=simulator, check=True, capture_output=True, text=True)
+    # Simulator builds validate the same manifest, in a separate product directory.
+    simulator_product = root / 'simulator' / destination.name
+    simulator_receipt = root / 'derived-sim/alpine-rootfs-inventory.json'
+    simulator = dict(environment, PLATFORM_NAME='iphonesimulator',
+                     TARGET_BUILD_DIR=str(simulator_product.parent),
+                     SCRIPT_OUTPUT_FILE_0=str(simulator_receipt))
+    patch.mkdir()
+    (patch / 'change').write_bytes(b'simulator')
+    (stage / 'manifest.json').unlink()
+    missing_manifest = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                                      env=simulator, capture_output=True, text=True)
+    assert missing_manifest.returncode and 'Linux runtime manifest is missing' in missing_manifest.stderr
+    assert not simulator_receipt.exists()
+
+    (stage / 'manifest.json').write_bytes(current)
+    subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script], env=simulator, check=True)
+    assert (simulator_product / 'linux-runtime-manifest.json').read_bytes() == current
+    assert (simulator_product / 'alpine-rootfs.zip').read_bytes() == archive
+    assert (simulator_product / 'RootfsPatch.bundle/change').read_bytes() == b'simulator'
+    assert simulator_receipt.is_file()
+    assert (staged / 'change').read_bytes() == b'two'
 
 print('Rootfs staging passed for required inputs, incremental synchronization, recovery and simulator builds.')

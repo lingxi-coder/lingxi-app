@@ -141,7 +141,30 @@ struct RootView: View {
     @State private var workspaceWidth: CGFloat = 0
     @State private var sessionInspectorOpen = false
     @State private var sessionDetailsSheetOpen = false
-    @State private var workspacePickerOpen = false
+    // Present the owner and its paths together. A Boolean sheet can otherwise
+    // render a frame from before the separate source and session writes.
+    struct WorkspacePickerRequest: Identifiable {
+        let id = UUID()
+        let source: any ConversationSource
+        let sessionID: String
+        let mode: SessionMode
+        let paths: WorkspaceDirectoryPaths
+
+        @MainActor
+        init(source: any ConversationSource, mode: SessionMode, paths: WorkspaceDirectoryPaths) {
+            self.source = source
+            self.sessionID = source.model.activeSessionId
+            self.mode = mode
+            self.paths = paths
+        }
+
+        @MainActor
+        func matches(_ current: any ConversationSource, mode: SessionMode, paths: WorkspaceDirectoryPaths) -> Bool {
+            source === current && sessionID == current.model.activeSessionId && self.mode == mode
+                && self.paths.managedWorkspaces == paths.managedWorkspaces
+        }
+    }
+    @State private var workspacePickerRequest: WorkspacePickerRequest?
     private struct FilesBrowserRequest: Identifiable {
         let id = UUID()
         let source: any ConversationSource
@@ -150,8 +173,6 @@ struct RootView: View {
     }
     @State private var filesBrowserRequest: FilesBrowserRequest?
     @State private var liveWorkspaceState: SessionWorkspaceState?
-    @State private var workspacePickerSource: (any ConversationSource)?
-    @State private var workspacePickerSessionID = ""
     @State private var openTerminalAfterSessionDetails = false
     @State private var selectedPlanDocument: PlanDocument?
     @State private var providerCatalogBootstrapped = false
@@ -1777,9 +1798,7 @@ struct RootView: View {
                 onSelectNewChatMode: selectSessionMode,
                 onSelectSessionMode: selectSessionMode,
                 onPickWorkspace: {
-                    workspacePickerSource = source
-                    workspacePickerSessionID = source.model.activeSessionId
-                    workspacePickerOpen = true
+                    workspacePickerRequest = .init(source: source, mode: activeMode, paths: workspaceDirectoryPaths)
                 },
                 onContinueInOtherMode: continueCurrentSessionInOtherMode,
                 onTogglePinned: { toggleSessionPinned(activeSession) },
@@ -1933,12 +1952,9 @@ struct RootView: View {
                     workspaceDirectoryPaths.managedWorkspaces == paths.managedWorkspaces &&
                     !source.model.requiresBackgroundExecution && !source.model.isCancelling && !source.model.sessionTransitionPending })
         }
-        .sheet(isPresented: $workspacePickerOpen, onDismiss: {
-            workspacePickerSource = nil
-            workspacePickerSessionID = ""
-        }) {
-            let paths = workspaceDirectoryPaths
-            let pickerMode = activeMode
+        .sheet(item: $workspacePickerRequest) { request in
+            let paths = request.paths
+            let pickerMode = request.mode
             WorkspaceDirectoryPickerSheet(
                 paths: paths,
                 projects: RecentSessionsBuilder.sortedProjects(
@@ -1949,13 +1965,11 @@ struct RootView: View {
                 contextDirectories: source.model.workspaceState?.additionalDirectories
                     ?? projectStore.activeProject?.record.additionalDirectories ?? [],
                 protectedPaths: { workspaceProtectedDirectories },
-                canMutate: { workspacePickerSource === source && workspacePickerSessionID == source.model.activeSessionId &&
-                    workspaceDirectoryPaths.managedWorkspaces == paths.managedWorkspaces &&
+                canMutate: { request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) &&
                     !source.model.requiresBackgroundExecution && !source.model.isCancelling && !source.model.sessionTransitionPending },
                 runtimeStatus: settingsStore.linuxRuntime.rootfsState.label,
                 onSelectScope: { scope in
-                    guard workspacePickerSource === source, workspacePickerSessionID == source.model.activeSessionId,
-                          activeMode == pickerMode else { return }
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else { return }
                     if case let .project(id) = scope,
                        !projectStore.projects.contains(where: { $0.id == id && $0.record.visibleModes.contains(pickerMode) }) {
                         return
@@ -1963,12 +1977,14 @@ struct RootView: View {
                     startNewChat(in: scope, mode: pickerMode)
                 },
                 onPickDirectory: { path in
-                    guard let pickerSource = workspacePickerSource, pickerSource === source else {
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else {
                         throw WorkspaceDirectoryError.sessionChanged
                     }
-                    try await pickerSource.setWorkspaceDirectory(path, expectedSessionID: workspacePickerSessionID)
-                    guard pickerSource === source else { throw WorkspaceDirectoryError.sessionChanged }
-                    liveWorkspaceState = pickerSource.model.workspaceState
+                    try await request.source.setWorkspaceDirectory(path, expectedSessionID: request.sessionID)
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else {
+                        throw WorkspaceDirectoryError.sessionChanged
+                    }
+                    liveWorkspaceState = request.source.model.workspaceState
                 }
             )
             .environment(\.theme, theme)

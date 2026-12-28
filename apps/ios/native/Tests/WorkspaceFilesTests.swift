@@ -37,6 +37,43 @@ final class WorkspaceFilesTests: XCTestCase {
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: root) }
     private func write(_ name: String, _ text: String) throws { try Data(text.utf8).write(to: root.appendingPathComponent(name)) }
+    @MainActor
+    func testWorkspacePickerRejectsReplacementSourceSessionModeOrRoots() {
+        let original = MockConversationSource(persistDisclosures: false)
+        original.model.activeSessionId = "first"
+        let request = RootView.WorkspacePickerRequest(source: original, mode: .code, paths: paths)
+        XCTAssertTrue(request.matches(original, mode: .code, paths: paths))
+        let replacement = MockConversationSource(persistDisclosures: false)
+        replacement.model.activeSessionId = "first"
+        XCTAssertFalse(request.matches(replacement, mode: .code, paths: paths))
+        XCTAssertFalse(request.matches(original, mode: .chat, paths: paths))
+        let other = WorkspaceDirectoryPaths(
+            home: root, guestHome: paths.guestHome, workspace: "/other", chatWorkspace: "/other/chat",
+            codeWorkspace: "/other/code", projects: "/other/projects", scheduled: "/other/scheduled", settings: ".config"
+        )
+        XCTAssertFalse(request.matches(original, mode: .code, paths: other))
+        original.model.activeSessionId = "second"
+        XCTAssertFalse(request.matches(original, mode: .code, paths: paths))
+    }
+
+    #if DEBUG
+    @MainActor
+    func testRecreatingUIFixturePreservesSelectedFilesAndRenames() async throws {
+        let directory = root.appendingPathComponent("ui-files-fixture", isDirectory: true)
+        try MockConversationSource.prepareUIFiles(at: directory)
+        let note = paths.guestHome + "/ui-files-fixture/note2.txt"
+        let selected = try await repo.deletionTarget(for: note, directoryOnly: false)
+        let other = directory.appendingPathComponent("note10.txt")
+        let renamed = directory.appendingPathComponent("renamed.txt")
+        try FileManager.default.moveItem(at: other, to: renamed)
+        try MockConversationSource.prepareUIFiles(at: directory)
+        _ = try await repo.renameDirectory(note, name: "confirmed.txt", protectedPaths: [], selected: selected)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent("confirmed.txt").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: other.path))
+        XCTAssertEqual(try String(contentsOf: renamed, encoding: .utf8), "Another file")
+    }
+    #endif
+
     func testMetadataNaturalSortRecursiveSearchAndHiddenFiles() async throws {
         let sub = try await repo.createDirectory(in: paths.guestHome, name: "sub")
         try write("file10.txt", "ten"); try write("file2.txt", "two"); try write(".hidden", "secret"); try write("sub/needle.txt", "match")

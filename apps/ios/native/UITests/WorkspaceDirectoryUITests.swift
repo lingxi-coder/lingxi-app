@@ -1,21 +1,45 @@
 import XCTest
 
 final class WorkspaceDirectoryUITests: XCTestCase {
+    private func openNewWorkspacePicker(_ app: XCUIApplication) -> XCUIElement {
+        app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.launchEnvironment["LINGXI_UI_TEST_OWNER_PROBE"] = "1"
+        app.launch()
+        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15))
+        let owner = app.staticTexts["test.owner.current"]
+        let navigation = app.staticTexts["test.owner.navigation"]
+        XCTAssertTrue(owner.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(navigation.waitForExistence(timeout: 5), app.debugDescription)
+        let idle = NSPredicate(format: "label BEGINSWITH %@", "busy=false|")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: idle, object: navigation)],
+                                      timeout: 15), .completed, app.debugDescription)
+        let previous = owner.label.components(separatedBy: "|")
+        app.buttons["conversation.new-chat"].tap()
+        // The picker binds to the session at presentation. Opening it while
+        // the previous owner is still retiring can correctly disable changes.
+        let admitted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let fields = owner.label.components(separatedBy: "|")
+            return navigation.label.hasPrefix("busy=false|") && fields.count == 4
+                && fields[3] == "ready" && UUID(uuidString: fields[2]) != nil
+                && (previous.count != 4 || fields[1] != previous[1])
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [admitted], timeout: 20), .completed, app.debugDescription)
+        let workspace = app.buttons["newchat.workspace"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 8), app.debugDescription)
+        workspace.tap()
+        return workspace
+    }
+
     func testPickerAdaptsToDarkAppearanceAndLargeText() {
         continueAfterFailure = false
         for theme in ["light", "dark"] {
             let app = XCUIApplication()
-            app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
             app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-theme", theme]
             if theme == "dark" {
                 app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
             }
-            app.launch()
-            XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15))
-            app.buttons["conversation.new-chat"].tap()
-            let workspace = app.buttons["newchat.workspace"]
-            XCTAssertTrue(workspace.waitForExistence(timeout: 8))
-            workspace.tap()
+            _ = openNewWorkspacePicker(app)
             let browse = app.buttons["workspace.browse"]
             for _ in 0..<4 {
                 if browse.isHittable { break }
@@ -37,21 +61,21 @@ final class WorkspaceDirectoryUITests: XCTestCase {
     func testCreatePickEditUnlinkAndDeleteFolder() {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
         app.launchArguments = ["-AppleLanguages", "(en)", "-theme", "light"]
-        app.launch()
-        XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15))
-        app.buttons["conversation.new-chat"].tap()
-        let workspace = app.buttons["newchat.workspace"]
-        XCTAssertTrue(workspace.waitForExistence(timeout: 8), app.debugDescription)
-        workspace.tap()
+        let workspace = openNewWorkspacePicker(app)
         XCTAssertTrue(app.descendants(matching: .any)["workspace.runtime-user"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["workspace.browse"].tap()
+        // The toolbar can appear before the first directory load completes.
+        let choose = app.buttons["workspace.browser.choose"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(choose.wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
         app.buttons["workspace.browser.actions"].tap()
-        app.buttons["workspace.browser.new-folder"].tap()
+        let create = app.buttons["workspace.browser.new-folder"]
+        XCTAssertTrue(create.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+        create.tap()
         let folder = "UI-Folder-" + String(UUID().uuidString.prefix(4))
         let name = app.alerts.textFields.firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        XCTAssertTrue(name.waitForExistence(timeout: 5), app.debugDescription)
         name.tap()
         name.typeText(folder)
         app.alerts.buttons["Save"].tap()

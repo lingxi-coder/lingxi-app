@@ -170,6 +170,7 @@ fun ChatScreen(
     voiceInputSupported: Boolean = true,
     voiceConversationSupported: Boolean = true,
     audioGuidance: com.lingxi.code.voice.AudioSetupGuidance? = null,
+    audioQuotaLabel: String? = null,
     onOpenVoiceSettings: () -> Unit = {},
     onDismissAudioGuidance: () -> Unit = {},
     flowModePanel: (@Composable () -> Unit)? = null,
@@ -564,7 +565,7 @@ fun ChatScreen(
             }
             state.compaction?.let { CompactionProgressRow(it) }
             if (audioGuidance != null) {
-                AudioSetupBanner(audioGuidance, onOpenVoiceSettings, onDismissAudioGuidance)
+                AudioSetupBanner(audioGuidance, onOpenVoiceSettings, onDismissAudioGuidance, audioQuotaLabel)
             } else {
                 flowModePanel?.invoke()
             }

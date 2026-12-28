@@ -32,6 +32,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.voice.AudioSetupGuidance
+import com.lingxi.code.settings.LocalVoiceInput
+import com.lingxi.code.settings.VoiceNoticeKey
+import com.lingxi.code.settings.VoiceNoticeRoute
+import com.lingxi.code.settings.VoiceNoticeRoutes
+import com.lingxi.code.settings.rememberVoiceNotices
+import com.lingxi.code.settings.quotaLabel
 import com.lingxi.code.voice.VoiceCapturePhase
 import com.lingxi.code.voice.VoiceCaptureStore
 import com.lingxi.code.voice.cancelActiveHeldVoiceSession
@@ -44,12 +50,15 @@ internal val LocalOpenVoiceSettings = staticCompositionLocalOf<() -> Unit> { {} 
  * Voice in the Team composer: [listening] while the microphone takes words, [guidance] when it could not (the box stays usable for
  * typing), [toggle] to start and to end, [dismiss] to put the guidance away.
  */
-internal class TeamVoice(val listening: Boolean, val guidance: AudioSetupGuidance?, val toggle: () -> Unit, val dismiss: () -> Unit)
+internal class TeamVoice(val listening: Boolean, val guidance: AudioSetupGuidance?, val toggle: () -> Unit, val dismiss: () -> Unit, val quotaLabel: String? = null)
 
 /** What becomes of words that were being spoken. Plain rules, tested on the JVM. */
 internal object TeamVoiceLogic {
     /** Whether words that were spoken for [spokenFor] are put in the box that is for [current] now. Words for anything else are dropped. */
     fun delivers(spokenFor: String?, current: String): Boolean = spokenFor != null && spokenFor == current
+
+    fun accepts(spokenFor: String?, current: String, started: VoiceNoticeKey?, route: VoiceNoticeRoute) =
+        delivers(spokenFor, current) && !route.exhausted && started == route.key
 
     /**
      * What the microphone's own end means while nobody asked it to stop: [VoiceCapturePhase.Completed] has the words,
@@ -77,20 +86,24 @@ internal object TeamVoiceLogic {
 @Composable
 internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamVoice {
     var listening by remember { mutableStateOf(false) }
-    var guidance by remember { mutableStateOf<AudioSetupGuidance?>(null) }
+    val input = LocalVoiceInput.current?.value ?: VoiceNoticeRoute()
+    val notices = rememberVoiceNotices(target, VoiceNoticeRoutes(input))
+    val currentNotices = rememberUpdatedState(notices)
+    var captureRoute by remember { mutableStateOf<VoiceNoticeKey?>(null) }
     /** The target the words being spoken, or being recognized, are for. */
     var spokenFor by remember { mutableStateOf<String?>(null) }
     val current = rememberUpdatedState(target)
     val heard = rememberUpdatedState(onHeard)
+    fun ownsCapture() = TeamVoiceLogic.accepts(spokenFor, current.value, captureRoute, currentNotices.value.routes.input)
     fun deliver(text: String) {
-        val owner = spokenFor
+        val valid = ownsCapture()
         spokenFor = null
-        if (TeamVoiceLogic.delivers(owner, current.value)) heard.value(text)
+        if (valid) heard.value(text)
     }
     val (start, stop) = rememberVoiceCapture(
         onTranscript = { deliver(it) },
         onError = { kind, message ->
-            guidance = AudioSetupGuidance.fromError(kind, message)
+            if (ownsCapture()) currentNotices.value.request(AudioSetupGuidance.fromError(kind, message))
             spokenFor = null
             listening = false
         },
@@ -100,7 +113,10 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
         listening = false
         when (end) {
             TeamVoiceLogic.End.Heard -> deliver(state.finalTranscript)
-            TeamVoiceLogic.End.Failed -> { spokenFor = null; guidance = AudioSetupGuidance.fromError(message = state.errorMessage ?: state.statusText) }
+            TeamVoiceLogic.End.Failed -> {
+                if (ownsCapture()) currentNotices.value.request(AudioSetupGuidance.fromError(message = state.errorMessage ?: state.statusText))
+                spokenFor = null
+            }
             TeamVoiceLogic.End.Quiet -> spokenFor = null
         }
     }
@@ -111,21 +127,24 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
             else if (spokenFor != null && TeamVoiceLogic.abandoned(state.phase)) spokenFor = null
         }
     }
-    LaunchedEffect(target) {
-        if (spokenFor != null && spokenFor != target) {
+    LaunchedEffect(target, input.key, input.exhausted) {
+        if (spokenFor != null && !ownsCapture()) {
             cancelActiveHeldVoiceSession()
             spokenFor = null
             listening = false
         }
     }
     return TeamVoice(
-        listening = listening, guidance = guidance,
+        listening = listening, guidance = notices.visible, quotaLabel = notices.quotaLabel(),
         toggle = {
             if (listening) {
                 listening = false
                 stop()
+            } else if (input.exhausted) {
+                notices.request(AudioSetupGuidance.Quota)
             } else if (spokenFor == null) {
-                guidance = null
+                notices.request(null)
+                captureRoute = input.key
                 spokenFor = current.value
                 listening = true
                 start()
@@ -134,7 +153,7 @@ internal fun rememberTeamVoice(target: String, onHeard: (String) -> Unit): TeamV
                 TeamVoiceLogic.end(state.phase)?.takeIf { it != TeamVoiceLogic.End.Heard }?.let { ended(it, state) }
             }
         },
-        dismiss = { guidance = null },
+        dismiss = notices::dismiss,
     )
 }
 

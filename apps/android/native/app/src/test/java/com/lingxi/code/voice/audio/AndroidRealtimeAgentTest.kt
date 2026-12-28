@@ -202,7 +202,56 @@ class AndroidRealtimeAgentTest {
         assertFalse(cloud.aborted)
     }
 
+    @Test
+    fun failedTurnNeverAcknowledgesOrResumesAndReportsBeforeAbort() = runTest {
+        for ((frame, expected) in listOf(
+            """{"type":"turn_completed","status":"failed","status_details":{"error":{"code":"insufficient_quota"}}}""" to AudioAccountIssue.Quota.message,
+            """{"type":"turn_completed","status":"failed"}""" to "Realtime conversation failed.",
+            """{"type":"error","reasonCode":"quota_exhausted"}""" to AudioAccountIssue.Quota.message,
+            """{"type":"error","reasonCode":"rate_limited"}""" to AudioAccountIssue.RateLimited.message,
+            """{"type":"error","reasonCode":"needs_auth"}""" to AudioAccountIssue.Authentication.message,
+        )) {
+            val gate = CompletableDeferred<Unit>()
+            val cloud = Cloud().apply { abortGate = gate }
+            val driver = Driver()
+            val callbacks = Callbacks()
+            val core = AndroidAudioServiceCore(Runtime(), driver, 64, provider = cloud)
+            core.openRealtimeAgent(request, config, callbacks)
+            driver.captureStarted.await()
+            cloud.event("""{"type":"audio_delta","audioBase64":"AQACAA==","itemId":"one","sampleRateHz":24000,"channels":1,"encoding":"pcm16"}""")
+            driver.playbackStarted.await()
+            cloud.event(frame)
+            assertEquals(expected, callbacks.failure.await())
+            assertFalse(callbacks.closed.isCompleted)
+            assertFalse(cloud.acknowledged.isCompleted)
+            gate.complete(Unit)
+            callbacks.closed.await()
+            assertEquals(1, callbacks.errors)
+            assertFalse(callbacks.turnCompleted.isCompleted)
+            assertEquals(0, core.diagnostics().activeLeaseCount)
+        }
+    }
+
+    @Test
+    fun cancelledProviderBoundaryDoesNotReportQuotaOrAcknowledgeAudio() = runTest {
+        val cloud = Cloud()
+        val driver = Driver()
+        val callbacks = Callbacks()
+        val core = AndroidAudioServiceCore(Runtime(), driver, 64, provider = cloud)
+        core.openRealtimeAgent(request, config, callbacks)
+        driver.captureStarted.await()
+        cloud.event("""{"type":"audio_delta","audioBase64":"AQACAA==","itemId":"one","sampleRateHz":24000,"channels":1,"encoding":"pcm16"}""")
+        driver.playbackStarted.await()
+        cloud.event("""{"type":"turn_completed","status":"cancelled"}""")
+        cloud.event("""{"type":"closed"}""")
+        callbacks.closed.await()
+        assertFalse(cloud.acknowledged.isCompleted)
+        assertFalse(callbacks.failure.isCompleted)
+    }
+
     private class Callbacks : RealtimeAgentCallbacks {
+        val failure = CompletableDeferred<String>()
+        var errors = 0
         val transcripts = mutableListOf<String>()
         val closed = CompletableDeferred<Unit>()
         val turnCompleted = CompletableDeferred<Unit>()
@@ -210,7 +259,7 @@ class AndroidRealtimeAgentTest {
         override fun onTranscript(text: String, assistant: Boolean, final: Boolean) { transcripts += text }
         override fun onPlayback(playing: Boolean) = Unit
         override fun onAgentTurnCompleted() { turnCompleted.complete(Unit) }
-        override fun onError(message: String) = Unit
+        override fun onError(message: String) { errors++; failure.complete(message) }
         override fun onClosed() { closed.complete(Unit) }
     }
 
@@ -252,7 +301,8 @@ class AndroidRealtimeAgentTest {
             if (acknowledgementIds.size == 2) allItemsAcknowledged.complete(Unit)
         }
         override suspend fun close() { closed = true }
-        override suspend fun abort() { aborted = true }
+        var abortGate: CompletableDeferred<Unit>? = null
+        override suspend fun abort() { aborted = true; abortGate?.await() }
     }
 
     private class Driver : AndroidAudioDeviceDriver {

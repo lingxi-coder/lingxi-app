@@ -165,6 +165,11 @@ import com.lingxi.code.voice.VoiceFlowOverlay
 import com.lingxi.code.voice.cancelActiveHeldVoiceSession
 import com.lingxi.code.voice.rememberVoiceCapture
 import com.lingxi.code.voice.setupGuidance
+import com.lingxi.code.settings.noticeRoutes
+import com.lingxi.code.settings.rememberVoiceNotices
+import com.lingxi.code.settings.quotaLabel
+import com.lingxi.code.settings.provideVoiceInput
+import com.lingxi.code.settings.VoiceNoticeKey
 import com.lingxi.code.voice.audio.AndroidAudioServiceProvider
 import com.lingxi.code.voice.audio.VoiceSpeechPlayer
 import android.graphics.BitmapFactory
@@ -934,15 +939,8 @@ internal fun RootScreen(
     // releasing the held finger flips it off. The overlay renders above the
     // drawer + conversation.
     var voiceActive by remember { mutableStateOf(false) }
-    var audioGuidance by remember { mutableStateOf<com.lingxi.code.voice.AudioSetupGuidance?>(null) }
     val captureState by com.lingxi.code.voice.VoiceCaptureStore.state.collectAsState()
-    LaunchedEffect(captureState.phase, captureState.errorMessage) {
-        // The capture state is the app's, not this screen's: a failure while another tab is using the microphone is that tab's to explain.
-        if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.Failed && (tabState == null || tabState.selected == com.lingxi.code.tabs.AppTab.Chats)) {
-            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(message = captureState.errorMessage ?: captureState.statusText)
-            voiceActive = false
-        }
-    }
+    var captureRoute by remember { mutableStateOf<VoiceNoticeKey?>(null) }
 
     // FlowMode (心流) voice-orb overlay visibility — a TAP on the composer mic
     // flips it on (the long-press STT path still drives `voiceActive`). The
@@ -963,11 +961,6 @@ internal fun RootScreen(
         obtain = { create -> if (viewModel == null) sessionHost.flowController(chatViewModel, create) else create() },
     )
     val flowVoiceState by flowVoiceController.state.collectAsState()
-    LaunchedEffect(flowVoiceState.error) {
-        flowVoiceState.error?.let { error ->
-            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message)
-        }
-    }
     val orbAssistantText = (state.streamingMessage ?: state.messages.lastOrNull())
         ?.let { if (it.role == Role.Ai) it.text else "" } ?: ""
     LaunchedEffect(flowVoiceController, state.model.id, state.model.providerId) {
@@ -1008,9 +1001,6 @@ internal fun RootScreen(
         settingsStore ?: viewModel(factory = SettingsStore.factory(context))
     val settingsState by resolvedSettingsStore.state.collectAsState()
     val providerAccountState by resolvedSettingsStore.providerAccounts.state.collectAsState()
-    LaunchedEffect(settingsState.voice, settingsState.llmProviders, state.session.id, state.model.id, providerAccountState) {
-        audioGuidance = null
-    }
     // The notifier holds ARMED TIMERS (upstream's 60s idle delay, 6s permission
     // delay), so a preference change has to be pushed at it rather than polled.
     // Keyed on the value, not just the ViewModel, so every edit lands.
@@ -1025,8 +1015,16 @@ internal fun RootScreen(
         context.applicationContext, settingsState, providerAccountState, currentEngineSource,
         state.session.id, state.model.id, appInForeground, voiceProbeRevision, publishToService = true,
     )
+    val voiceNotices = rememberChatVoiceNotices(
+        voiceCapability, settingsState.voice, providerAccountState, state.session.id,
+        flowVoiceController, flowVoiceState, flowActive, voiceSpeechPlayer,
+    ) { flowActive = false }
+    val inputRoute = voiceNotices.routes.input
+    fun ownsInput() = voiceCaptureOwner === chatViewModel && inputRoute.key == captureRoute && !inputRoute.exhausted
     fun showVoiceSetup(realtime: Boolean = false, flow: Boolean = false) {
-        audioGuidance = voiceCapability.setupGuidance(settingsState.voice, realtime, flow)
+        val blocked = if (flow) voiceNotices.routes.forFlow(realtime) else inputRoute.takeIf { it.exhausted }
+        voiceNotices.request(if (blocked != null) com.lingxi.code.voice.AudioSetupGuidance.Quota
+            else voiceCapability.setupGuidance(settingsState.voice, realtime, flow), blocked)
         voiceProbeRevision++
     }
     var pendingHandoffRequest by remember { mutableStateOf<PendingHandoffRequest?>(null) }
@@ -1035,7 +1033,7 @@ internal fun RootScreen(
     RootAutomaticSpeech(
         sessionHost, chatViewModel, viewModel, flowVoiceController, voiceSpeechPlayer,
         settingsState.voice.autoPlayReplies, flowActive, appInForeground,
-    ) { audioGuidance = it }
+    ) { voiceNotices.request(it, voiceNotices.routes.speech) }
     val modelProviderStatuses = rememberRootProviderStatuses(
         chatViewModel, resolvedSettingsStore, settingsState, reconnectToken,
     )
@@ -1054,8 +1052,20 @@ internal fun RootScreen(
     val visualizationHost = conversationSource.visualizationHost
     var voiceDraftBase by remember { mutableStateOf("") }
     var voiceGestureOwner by remember { mutableStateOf<ChatViewModel?>(null) }
-    LaunchedEffect(captureState.phase) {
-        if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.PermissionRequired) {
+    LaunchedEffect(captureState.phase, captureState.errorMessage, inputRoute.key, inputRoute.exhausted) {
+        if (voiceCaptureOwner !== chatViewModel) return@LaunchedEffect
+        if (!ownsInput()) {
+            cancelActiveHeldVoiceSession()
+            voiceCaptureOwner = null
+            voiceGestureOwner = null
+            voiceActive = false
+        } else if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.Failed) {
+            voiceNotices.request(com.lingxi.code.voice.AudioSetupGuidance.fromError(
+                message = captureState.errorMessage ?: captureState.statusText))
+            voiceCaptureOwner = null
+            voiceGestureOwner = null
+            voiceActive = false
+        } else if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.PermissionRequired) {
             voiceCaptureOwner = null
             voiceGestureOwner = null
             voiceActive = false
@@ -1169,6 +1179,7 @@ internal fun RootScreen(
     // running; the final result replaces that same suffix on release.
     fun updateVoiceOwnerDraft(transcript: String) {
         val owner = voiceCaptureOwner ?: return
+        if (owner === chatViewModel && !ownsInput()) return
         val text = appendVoiceTranscript(voiceDraftBase, transcript)
         if (owner === chatViewModel) updateCurrentDraft(text)
         else if (viewModel == null) {
@@ -1186,8 +1197,8 @@ internal fun RootScreen(
             updateVoiceOwnerDraft(partial)
         },
         onError = { kind, message ->
-            if (voiceCaptureOwner === chatViewModel) {
-                audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(kind, message)
+            if (ownsInput()) {
+                voiceNotices.request(com.lingxi.code.voice.AudioSetupGuidance.fromError(kind, message))
                 voiceActive = false
             }
             voiceCaptureOwner = null
@@ -1199,9 +1210,10 @@ internal fun RootScreen(
         if (voiceCaptureOwner != null) {
             voiceGestureOwner = null
             voiceActive = false
-            audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.Retry
+            voiceNotices.request(com.lingxi.code.voice.AudioSetupGuidance.Retry)
         } else {
-            audioGuidance = null
+            voiceNotices.request(null)
+            captureRoute = inputRoute.key
             voiceCaptureOwner = chatViewModel
             voiceGestureOwner = chatViewModel
             voiceDraftBase = draft
@@ -3243,7 +3255,7 @@ internal fun RootScreen(
                             showVoiceSetup()
                             return@ChatScreen
                         }
-                        if (!voiceActive) { audioGuidance = null; voiceSpeechPlayer.stop() }
+                        if (!voiceActive) { voiceNotices.request(null); voiceSpeechPlayer.stop() }
                         voiceActive = !voiceActive
                         if (voiceActive) onVoiceHoldStart() else onVoiceHoldRelease()
                     },
@@ -3253,7 +3265,7 @@ internal fun RootScreen(
                             showVoiceSetup()
                             return@ChatScreen
                         }
-                        audioGuidance = null
+                        voiceNotices.request(null)
                         voiceSpeechPlayer.stop()
                         voiceActive = true
                         onVoiceHoldStart()
@@ -3289,7 +3301,7 @@ internal fun RootScreen(
                             chatViewModel.reportHostError(resources.getString(R.string.chat_turn_preparing_retry))
                             return@ChatScreen
                         }
-                        audioGuidance = null
+                        voiceNotices.request(null)
                         flowActive = !flowActive
                         if (flowActive) {
                             if (viewModel == null) sessionHost.yieldOtherOwnersAutomaticSpeech(chatViewModel)
@@ -3300,9 +3312,10 @@ internal fun RootScreen(
                     // Unavailable actions stay reachable to explain how to configure them.
                     voiceInputSupported = true,
                     voiceConversationSupported = true,
-                    audioGuidance = audioGuidance,
+                    audioGuidance = voiceNotices.visible,
+                    audioQuotaLabel = voiceNotices.quotaLabel(),
                     onOpenVoiceSettings = onOpenVoiceSettings,
-                    onDismissAudioGuidance = { audioGuidance = null },
+                    onDismissAudioGuidance = voiceNotices::dismiss,
                     flowModePanel = {
                         FlowModeOverlay(
                             visible = flowActive,
@@ -3936,6 +3949,52 @@ private fun RootAudioOwners(
 }
 
 @Composable
+private fun rememberChatVoiceNotices(
+    capability: com.lingxi.code.settings.VoiceCapabilitySnapshot,
+    configuration: com.lingxi.code.voice.audio.AudioConfigurationV4,
+    accounts: com.lingxi.code.settings.ProviderAccountsState,
+    session: String,
+    controller: com.lingxi.code.voice.FlowVoiceController,
+    flowState: com.lingxi.code.voice.FlowVoiceState,
+    active: Boolean,
+    player: VoiceSpeechPlayer,
+    stopFlow: () -> Unit,
+): com.lingxi.code.settings.VoiceNoticeController {
+    val routes = remember(capability, configuration, accounts) { capability.noticeRoutes(configuration, accounts) }
+    provideVoiceInput(routes.input)
+    val native = configuration.conversation.mode == "realtime"
+    val notices = rememberVoiceNotices(session, routes, if (active) routes.forFlow(native) else routes.blocked)
+    val selection = if (native) routes.realtime.key to null else routes.input.key to routes.speech.key
+    var previous by remember(controller) { mutableStateOf(selection) }
+    var speech by remember(player) { mutableStateOf(routes.speech.key) }
+    LaunchedEffect(controller, selection, routes.flowBlocked(native), active, player, routes.speech.key, routes.speech.exhausted) {
+        if (active && (previous != selection || routes.flowBlocked(native))) {
+            controller.pause()
+            stopFlow()
+        }
+        if (speech != routes.speech.key || routes.speech.exhausted) player.stop()
+        previous = selection
+        speech = routes.speech.key
+    }
+    val admitted = remember(controller, active) { routes }
+    val error = flowState.error
+    LaunchedEffect(controller, error) {
+        if (active && error != null && controller.state.value.error === error) {
+            val operation = routes.failureForFlow(admitted, native, flowState.failedDuringSpeech)
+                ?: return@LaunchedEffect
+            val guidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message)
+            notices.request(guidance, operation)
+            // Dismissing the error must not remount an active overlay and recapture audio.
+            if (guidance == com.lingxi.code.voice.AudioSetupGuidance.Quota) {
+                controller.pause()
+                stopFlow()
+            }
+        }
+    }
+    return notices
+}
+
+@Composable
 private fun RootAutomaticSpeech(
     sessionHost: SessionHost,
     chatViewModel: ChatViewModel,
@@ -3947,6 +4006,7 @@ private fun RootAutomaticSpeech(
     appInForeground: Boolean,
     onGuidance: (com.lingxi.code.voice.AudioSetupGuidance?) -> Unit,
 ) {
+    val latestGuidance = rememberUpdatedState(onGuidance)
     val currentAutoPlayReplies = rememberUpdatedState(autoPlayReplies)
     val currentFlowActive = rememberUpdatedState(flowActive)
     val currentAppInForeground = rememberUpdatedState(appInForeground)
@@ -3963,7 +4023,7 @@ private fun RootAutomaticSpeech(
         if (viewModel != null) return@LaunchedEffect
         sessionHost.automaticSpeechErrors.collect { (owner, error) ->
             if (sessionHost.selected.value === owner) {
-                onGuidance(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
+                latestGuidance.value(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
             }
         }
     }
@@ -3984,7 +4044,7 @@ private fun RootAutomaticSpeech(
             if (text.isEmpty()) return@collect
             voiceSpeechPlayer.speakAsync(text, onError = { error ->
                 if (viewModel != null || sessionHost.selected.value === chatViewModel) {
-                    onGuidance(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
+                    latestGuidance.value(com.lingxi.code.voice.AudioSetupGuidance.fromError(error.kind.name, error.message))
                 }
             })
         }

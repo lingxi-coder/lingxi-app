@@ -239,7 +239,7 @@ internal fun TeamComposer(
 
     Column(modifier.fillMaxWidth()) {
         val openVoiceSettings = LocalOpenVoiceSettings.current
-        voice?.guidance?.let { AudioSetupBanner(it, onConfigure = openVoiceSettings, onDismiss = voice.dismiss) }
+        voice?.guidance?.let { AudioSetupBanner(it, onConfigure = openVoiceSettings, onDismiss = voice.dismiss, quotaLabel = voice.quotaLabel) }
         if (voice?.listening == true) TeamVoiceListening()
         if (people.isNotEmpty() || candidates.isNotEmpty()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {

@@ -21,6 +21,25 @@ class ProviderAudioSessionBindingsTest {
         assertEquals("unbound", initial.getString("accountScope"))
     }
 
+    @Test fun returningToUnboundAfterExplicitSwitchNeverReusesTheLastAccount() {
+        for (automaticFirst in listOf(false, true)) {
+            val routes = ProviderAudioSessionBindings<String>()
+            val start = routes.context("owner", context())
+            if (automaticFirst) routes.record("owner", start, "account.A", "a")
+            fun select(id: String) = routes.context("owner", context(profile = "account.$id").put("accountScope", id.lowercase()))
+            select("A")
+            val second = select("B")
+            val returned = routes.context("owner", context())
+            assertEquals("openai", returned.value.getString("profileId"))
+            assertEquals("unbound", returned.value.getString("accountScope"))
+            routes.record("owner", start, "account.A", "a")
+            routes.record("owner", second, "account.B", "b")
+            assertEquals("unbound", routes.context("owner", context()).value.getString("accountScope"))
+            routes.record("owner", returned, "account.C", "c")
+            assertEquals("c", routes.context("owner", context()).value.getString("accountScope"))
+        }
+    }
+
     @Test fun anotherOwnerDoesNotInheritAccountB() {
         val routes = ProviderAudioSessionBindings<String>()
         val snapshot = routes.context("owner", context())

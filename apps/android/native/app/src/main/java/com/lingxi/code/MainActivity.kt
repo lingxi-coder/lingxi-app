@@ -631,6 +631,7 @@ class MainActivity : ComponentActivity() {
             }
             LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId, messageFontSize = prefs.fontSize) {
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
+                    val voiceInput = remember { mutableStateOf(com.lingxi.code.settings.VoiceNoticeRoute()) }
                     val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null
                     val terminalVisibility = remember { androidx.compose.animation.core.MutableTransitionState(terminalOpen) }
                     terminalVisibility.targetState = terminalOpen
@@ -640,6 +641,7 @@ class MainActivity : ComponentActivity() {
                         inboxNotice?.takeIf(inbox::isNoticeAuthorized)
                     }
                     androidx.compose.runtime.CompositionLocalProvider(
+                        com.lingxi.code.settings.LocalVoiceInput provides voiceInput,
                         com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
                         com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen || inboxService != null),
                     ) {
@@ -837,6 +839,7 @@ class MainActivity : ComponentActivity() {
 
                     inboxService?.let { ref ->
                         androidx.compose.runtime.CompositionLocalProvider(
+                            com.lingxi.code.settings.LocalVoiceInput provides voiceInput,
                             com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
                             com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen),
                         ) {

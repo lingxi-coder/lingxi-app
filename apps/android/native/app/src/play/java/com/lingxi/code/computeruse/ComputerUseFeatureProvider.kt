@@ -38,7 +38,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature {
 
     override fun resolveApproval(id: String, allowed: Boolean) = Unit
 
-    override fun clearAudit(context: Context) = Unit
+    override suspend fun clearAudit(context: Context): Boolean = false
 
     override fun updateConfiguration(
         context: Context,

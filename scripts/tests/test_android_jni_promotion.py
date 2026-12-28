@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -40,6 +41,8 @@ elif tool == "cargo":
         with log.open("a") as stream:
             stream.write(args[0] + "\n")
     if args[0] == "ndk":
+        if os.environ.get("JNI_FIXTURE_EXPECT_DEV") == "1" and args[-2:] != ["--profile", "dev"]:
+            sys.exit("missing Cargo dev profile")
         if os.environ.get("JNI_FIXTURE_LOCKFILE_DRIFT") == "1":
             if "--locked" in args:
                 print("fixture lock file needs updating but --locked was passed", file=sys.stderr)
@@ -116,11 +119,19 @@ class AndroidJniPromotionTests(unittest.TestCase):
         script = self.native / "scripts/build-jni.sh"
         script.parent.mkdir(parents=True)
         shutil.copy2(SCRIPT, script)
+        self.provenance = script.with_name("jni-provenance.py")
+        shutil.copy2(SCRIPT.with_name(self.provenance.name), self.provenance)
         self.script = script
         # These transaction tests mock Cargo/NDK, not SDK resolution. Keep the
         # platform wrapper boundary transparent; its SDK validation has its own suite.
         sdk_wrapper = self.repo / "scripts/lib/mobile_gstreamer_cargo.py"
         sdk_wrapper.parent.mkdir(parents=True)
+        sdk_wrapper.with_name("runtime_source.py").write_text(
+            "import os\n"
+            "def resolve_runtime():\n"
+            "    return dict(revision=os.environ.get('JNI_FIXTURE_REVISION', 'a' * 40),\n"
+            "                source='git+fixture', development=False)\n"
+        )
         sdk_wrapper.write_text("import subprocess, sys\n"
                                "raise SystemExit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))\n")
         ffi = self.repo / "apps/android/ffi/uniffi.toml"
@@ -152,9 +163,9 @@ class AndroidJniPromotionTests(unittest.TestCase):
             mock = self.bin / tool
             mock.write_text(MOCK_TOOL)
             mock.chmod(0o755)
-        self.jni = self.native / "app/src/play/jniLibs"
+        self.jni = self.native / "app/build/jni/play/release"
         self.kotlin = self.native / "app/src/main/java"
-        self.symbols = self.native / "app/build/nativeSymbols/play"
+        self.symbols = self.native / "app/build/nativeSymbols/play/release"
         self.failure_marker = self.root / "promotion-failed"
         self.aar = archive
         self.download_count = self.root / "download-count"
@@ -169,6 +180,10 @@ class AndroidJniPromotionTests(unittest.TestCase):
         self.env.pop("LINGXI_ANDROID_NATIVE_SYMBOLS_DIR", None)
         self.env.pop("LINGXI_KOTLIN_OUT", None)
         self.env.pop("LINGXI_BINDGEN_PATH", None)
+        self.env.pop("LINGXI_FFI_PROFILE", None)
+        self.env.pop("LINGXI_ANDROID_ABI", None)
+        self.env.pop("CI", None)
+        self.env.pop("GITHUB_ACTIONS", None)
         self.handwritten = self.kotlin / "com/lingxi/code/Handwritten.kt"
         self.handwritten.parent.mkdir(parents=True)
         self.handwritten.write_text("handwritten app source")
@@ -181,6 +196,7 @@ class AndroidJniPromotionTests(unittest.TestCase):
     def seed_previous_pair(self):
         for abi in ABIS:
             (self.jni / abi / LIBRARY).write_bytes(f"old-library-{abi}".encode())
+            (self.jni / abi / "jni-provenance.json").write_text("previous manifest")
             symbol = self.symbols / abi / LIBRARY
             symbol.parent.mkdir(parents=True)
             symbol.write_bytes(f"old-symbols-{abi}".encode())
@@ -211,11 +227,76 @@ class AndroidJniPromotionTests(unittest.TestCase):
         self.assertFalse(self.download_count.exists())
         self.assertEqual((self.root / "generator-calls").read_text().splitlines(), ["run"])
         for abi in ABIS:
-            self.assertTrue((self.native / "app/src/direct/jniLibs" / abi / LIBRARY).is_file())
+            self.assertTrue((self.native / "app/build/jni/direct/release" / abi / LIBRARY).is_file())
         local = self.run_script("direct")
         self.assertEqual(local.returncode, 0, local.stdout + local.stderr)
         self.assertTrue(self.aar.exists())
         self.assertEqual((self.root / "generator-calls").read_text().splitlines(), ["run", "run"])
+
+    def verify(self, *, variant="play", profile="release", build_type="release",
+               qa=False, abis=ABIS, jni=None, **settings):
+        return subprocess.run([
+            sys.executable, str(self.provenance), "verify", "--variant", variant,
+            "--profile", profile, "--build-type", build_type, "--abis", ",".join(abis),
+            "--jni-root", str(jni or self.jni), *(["--direct-qa"] if qa else []),
+        ], env={**self.env, **settings}, cwd=self.root, text=True, capture_output=True, timeout=10)
+
+    def test_dev_is_isolated_per_profile_flavor_and_abi_and_requires_local_qa_opt_in(self):
+        self.seed_previous_pair()
+        before = files(self.jni), files(self.symbols)
+        result = self.run_script("direct", LINGXI_FFI_PROFILE="debug", LINGXI_ANDROID_ABI=ABIS[0],
+                                 JNI_FIXTURE_EXPECT_DEV="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(before, (files(self.jni), files(self.symbols)))
+        root = self.native / "app/build/jni/direct/debug"
+        self.assertFalse((root / ABIS[1]).exists())
+        self.assertTrue((self.native / "app/build/nativeSymbols/direct/debug" / ABIS[0] / LIBRARY).is_file())
+        manifest = json.loads((root / ABIS[0] / "jni-provenance.json").read_text())
+        self.assertEqual(manifest["cargo_profile"], "dev")
+        params = dict(variant="direct", profile="debug", abis=ABIS[:1], jni=root)
+        self.assertEqual(self.verify(**params, build_type="debug").returncode, 0)
+        self.assertNotEqual(self.verify(**params).returncode, 0)
+        self.assertEqual(self.verify(**params, qa=True).returncode, 0)
+        self.assertNotEqual(self.verify(**params, qa=True, CI="true").returncode, 0)
+        self.assertNotEqual(self.verify(**params, qa=True, GITHUB_ACTIONS="true").returncode, 0)
+        self.assertNotEqual(self.verify(variant="direct", jni=root, abis=ABIS[:1]).returncode, 0)
+
+    def test_release_checks_stripped_bytes_runtime_and_every_selected_manifest(self):
+        result = self.run_script(JNI_FIXTURE_MARK_STRIPPED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.verify().returncode, 0)
+        self.assertNotEqual(self.verify(variant="direct").returncode, 0)
+        self.assertNotEqual(self.verify(JNI_FIXTURE_REVISION="b" * 40).returncode, 0)
+        manifest = self.jni / ABIS[1] / "jni-provenance.json"
+        original = json.loads(manifest.read_text())
+        self.assertEqual(original["sha256"], hashlib.sha256(b"stripped runtime").hexdigest())
+        for key, replacement in (("abi", ABIS[0]), ("cargo_profile", "dev"), ("sha256", "wrong")):
+            with self.subTest(key=key):
+                manifest.write_text(json.dumps({**original, key: replacement}))
+                self.assertNotEqual(self.verify().returncode, 0)
+        manifest.unlink()
+        self.assertNotEqual(self.verify().returncode, 0)
+        self.assertEqual(self.verify(abis=ABIS[:1]).returncode, 0)
+        (self.jni / ABIS[0] / LIBRARY).write_bytes(b"unexpected")
+        self.assertNotEqual(self.verify(abis=ABIS[:1]).returncode, 0)
+
+    def test_runtime_path_patch_is_bound_to_checkout_and_never_public_release(self):
+        (self.repo / "scripts/lib/runtime_source.py").write_text(
+            "def resolve_runtime():\n"
+            "    return dict(revision='a' * 40, source='path+fixture', development=True, root='.')\n"
+        )
+        git = self.bin / "git"
+        git.write_text('#!/bin/sh\ntest "$*" = "rev-parse HEAD" || exit 1\necho "$JNI_FIXTURE_HEAD"\n')
+        git.chmod(0o755)
+        self.env["JNI_FIXTURE_HEAD"] = "b" * 40
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.verify().returncode, 0)
+        self.assertEqual(self.verify(build_type="debug").returncode, 0)
+        self.assertNotEqual(self.verify(build_type="debug", JNI_FIXTURE_HEAD="c" * 40).returncode, 0)
+        result = self.run_script(LINGXI_FFI_PROFILE="debug")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.verify(qa=True, profile="debug", jni=self.jni.parent / "debug").returncode, 0)
 
     def test_failed_bindgen_preserves_previous_pair(self):
         self.seed_previous_pair()

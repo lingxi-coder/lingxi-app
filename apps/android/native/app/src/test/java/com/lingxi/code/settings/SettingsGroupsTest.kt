@@ -88,6 +88,13 @@ class SettingsGroupsTest {
     fun `computer use is listed only where the device offers it`() {
         assertTrue(SettingsRoutes.COMPUTER_USE in settingsGroupEntries(true).map { it.route })
         assertFalse(SettingsRoutes.COMPUTER_USE in settingsGroupEntries(false).map { it.route })
+        for (query in listOf("android_use", "accessibility", "无障碍", "手机控制", "应用控制", "アプリ操作", "앱 제어")) {
+            assertTrue(query, search(query).any { it.route == SettingsRoutes.COMPUTER_USE })
+            assertTrue(query, searchDesktopSettings(query, true).any { it.route == SettingsRoutes.COMPUTER_USE })
+            assertFalse(query, searchDesktopSettings(query, false).any { it.route == SettingsRoutes.COMPUTER_USE })
+        }
+        assertFalse(searchDesktopSettings("", false).any { it.route == SettingsRoutes.COMPUTER_USE })
+        assertTrue(searchDesktopSettings("Browser", false).any { it.route == SettingsRoutes.BROWSER })
     }
 
     @Test

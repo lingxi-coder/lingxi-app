@@ -5,7 +5,6 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
@@ -26,19 +25,18 @@ import com.lingxi.code.settings.AudioConfigurationRepository
 import com.lingxi.code.settings.settingsKey
 import com.lingxi.code.voice.audio.AudioOperationException
 import com.lingxi.code.voice.audio.DeviceAudioErrorKind
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.TimeoutCancellationException
 import org.json.JSONArray
@@ -52,28 +50,32 @@ import javax.crypto.spec.SecretKeySpec
 
 object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     private val engineOwners = ComputerUseOwnerRegistry()
-    private const val SYSTEM_UI_PACKAGE = "com.android.systemui"
-    private const val MAX_NODES = 500
-    private const val MAX_DEPTH = 50
-    private const val MAX_SECURITY_SCAN_NODES = 2_000
-    private const val MAX_TREE_BYTES = 512 * 1024
     private const val APPROVAL_TIMEOUT_MS = 60_000L
+    private const val SURFACE_VIOLATION = "检测到密码、支付、系统授权或无法完整检查的界面"
     private val ACCESSIBILITY_DISCONNECT_ERRORS = setOf(
         "无障碍服务已断开",
         "系统中断了无障碍服务",
         "无障碍服务断开，控制会话已停止",
     )
 
-    private val mutableState = MutableStateFlow(ComputerUseUiState())
-    private val mutableApproval = MutableStateFlow<ComputerUseApproval?>(null)
+    private val session = ComputerUseSession(::hasInMemoryGrants)
+    private val mutableState = session.state
     private val mutableConfiguration = MutableStateFlow(ComputerUseConfiguration())
     private val generation = AtomicLong(1)
+    @Volatile private var snapshotWindowId: Int = -1
+    private val sessionEpoch = session.epoch
+    private val windowChanges = ComputerUseChanges()
+    private val surfaceReviews = ComputerUseSurfaceReviews(
+        scope = CoroutineScope(Dispatchers.Default),
+        currentEpoch = sessionEpoch::get,
+        reject = { epoch -> stopForSecurityViolation(SURFACE_VIOLATION, epoch) },
+    )
     private val lastEventAt = AtomicLong(System.currentTimeMillis())
     private val lastInteractionAt = AtomicLong(System.currentTimeMillis())
     private val tokenKey = ByteArray(32).also(SecureRandom()::nextBytes)
     private val grantLock = Any()
     private val grants = linkedMapOf<String, ComputerUseGrant>()
-    private val operationMutex = Mutex()
+    private val operationMutex = session.operationMutex
 
     @Volatile
     private var accessibility: LingXiAccessibilityService? = null
@@ -96,18 +98,12 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     @Volatile
     private var microphoneForegroundReady = false
 
-    @Volatile
-    private var approvalDeferred: CompletableDeferred<Boolean>? = null
-
-    @Volatile
-    private var stopping = false
-
     private val audit by lazy { ComputerUseAuditStore(checkNotNull(applicationContext)) }
-    private val auditScope = CoroutineScope(Dispatchers.Main.immediate)
+    private val auditGate = ComputerUseAuditGate(::reportAuditFailure)
 
     override val available: Boolean = true
     override val state: StateFlow<ComputerUseUiState> = mutableState
-    override val pendingApproval: StateFlow<ComputerUseApproval?> = mutableApproval
+    override val pendingApproval: StateFlow<ComputerUseApproval?> = session.approval
     override val configuration: StateFlow<ComputerUseConfiguration> = mutableConfiguration
 
     override fun attach(context: Context, onEmergencyStop: () -> Unit) {
@@ -126,24 +122,29 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
 
     override fun listLaunchableApps(context: Context): List<ComputerUseApp> {
         val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val inputMethod = Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        // Most launchers do not declare CATEGORY_DEFAULT. Android package
+        // visibility remains limited by Direct's MAIN/LAUNCHER manifest query.
         val apps = context.packageManager
-            .queryIntentActivities(launcherIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            .queryIntentActivities(launcherIntent, 0)
             .asSequence()
+            .filter { it.activityInfo.exported && it.activityInfo.enabled }
+            .filterNot { ComputerUseSecurity.isConfiguredInputMethodPackage(it.activityInfo.packageName, inputMethod) }
+            .filter { ComputerUseSecurity.isSelectableApp(it.activityInfo.packageName, context.packageName) }
+            .distinctBy { it.activityInfo.packageName }
             .map { info ->
                 ComputerUseApp(
                     packageName = info.activityInfo.packageName,
                     label = info.loadLabel(context.packageManager).toString(),
                 )
             }
-            .filterNot { it.packageName == context.packageName }
-            .distinctBy(ComputerUseApp::packageName)
             .sortedBy { it.label.lowercase() }
             .toMutableList()
         apps.add(
             0,
             ComputerUseApp(
                 packageName = SYSTEM_UI_PACKAGE,
-                label = "系统界面（主屏幕 / 通知 / 最近任务）",
+                label = context.getString(R.string.settings_cu_system_ui),
                 systemUi = true,
             ),
         )
@@ -162,49 +163,44 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         includeSystemUi: Boolean,
         projectionResultCode: Int?,
         projectionData: Intent?,
+    ): Result<Unit> {
+        val selected = grants.toList()
+        val epoch = runCatching { session.beginStart() }.getOrElse { return Result.failure(it) }
+        return startSession(context, selected, includeSystemUi, projectionResultCode, projectionData, epoch)
+    }
+
+    private fun startSession(
+        context: Context,
+        grants: List<ComputerUseGrant>,
+        includeSystemUi: Boolean,
+        projectionResultCode: Int?,
+        projectionData: Intent?,
+        epoch: Long,
     ): Result<Unit> = runCatching {
         attach(context, emergencyStop ?: {})
         check(accessibility != null) { "请先在系统设置中启用灵犀 Computer Use 无障碍服务" }
         check(grants.isNotEmpty()) { "至少选择一个允许控制的应用" }
-        if (
-            Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            error("Android 13+ 必须允许通知，才能显示不可静默关闭的控制提示")
+        check(computerUseNotificationsEnabled(context)) {
+            context.getString(R.string.settings_cu_notification_required)
         }
-        check(NotificationManagerCompat.from(context).areNotificationsEnabled()) {
-            "通知已被系统关闭，不能启动 Computer Use"
+        check(ComputerUseSecurity.validGrants(grants, context.packageName, includeSystemUi)) {
+            "请重新选择允许控制的应用和系统界面"
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             check(projectionResultCode != null && projectionData != null) {
                 "Android 10 及以下需要一次屏幕捕获授权"
             }
         }
-        synchronized(grantLock) {
-            this.grants.clear()
-            grants
-                .filterNot { ComputerUseSecurity.isHardBlockedPackage(it.packageName) }
-                .forEach { this.grants[it.packageName] = it }
-            if (includeSystemUi) {
-                check(this.grants[SYSTEM_UI_PACKAGE]?.systemUi == true) {
-                    "系统界面授权必须包含用户明确选择的权限等级"
-                }
-            }
-            check(this.grants.isNotEmpty()) { "所选应用均属于不可控制界面" }
-        }
-        val persistedSelections = currentGrants().associate {
+        check(sessionEpoch.get() == epoch) { "控制会话已停止" }
+        val persistedSelections = grants.associate {
             it.packageName to it.tier
         }
         val configurationWithSelections = mutableConfiguration.value.copy(
             appSelections = persistedSelections,
         )
         settingsStore?.save(configurationWithSelections)
-        mutableConfiguration.value = configurationWithSelections
-        stopping = false
         val now = System.currentTimeMillis()
-        lastInteractionAt.set(now)
-        mutableState.value = ComputerUseUiState(
+        val starting = ComputerUseUiState(
             serviceEnabled = true,
             sessionState = ComputerUseSessionState.Starting,
             captureMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -212,71 +208,84 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
             } else {
                 ComputerUseCaptureMode.MediaProjection
             },
-            grants = currentGrants(),
+            grants = grants,
             sessionStartedAtMs = now,
             expiresAtMs = now + ComputerUseSessionService.MAX_SESSION_MS,
         )
         val intent = Intent(context, ComputerUseSessionService::class.java)
             .setAction(ComputerUseSessionService.ACTION_START)
+            .putExtra(ComputerUseSessionService.EXTRA_SESSION_EPOCH, epoch)
         projectionResultCode?.let {
             intent.putExtra(ComputerUseSessionService.EXTRA_PROJECTION_RESULT_CODE, it)
         }
         projectionData?.let {
             intent.putExtra(ComputerUseSessionService.EXTRA_PROJECTION_DATA, it)
         }
+        synchronized(session) {
+            check(sessionEpoch.get() == epoch && accessibility != null) { "控制会话已停止" }
+            synchronized(grantLock) {
+                this.grants.clear()
+                starting.grants.associateByTo(this.grants, ComputerUseGrant::packageName)
+            }
+            snapshotWindowId = -1
+            generation.incrementAndGet()
+            mutableConfiguration.value = configurationWithSelections
+            lastInteractionAt.set(now)
+            mutableState.value = starting
+        }
         ContextCompat.startForegroundService(context, intent)
     }.onFailure { error ->
-        clearGrants()
-        mutableState.value = mutableState.value.copy(
-            sessionState = ComputerUseSessionState.Inactive,
-            lastError = error.message,
-        )
+        synchronized(session) {
+            if (sessionEpoch.get() != epoch) return@synchronized
+            clearGrants()
+            mutableState.value = ComputerUseUiState(
+                serviceEnabled = accessibility != null,
+                lastError = error.message,
+            )
+        }
     }
 
     override fun stop(context: Context, reason: String) {
-        if (
-            stopping ||
-            (
-                mutableState.value.sessionState == ComputerUseSessionState.Inactive &&
-                    !hasInMemoryGrants()
-                )
-        ) {
-            return
+        stopSession(context, reason, sessionEpoch.get())
+    }
+
+    private fun stopSession(
+        context: Context,
+        reason: String,
+        epoch: Long,
+        message: String? = if (reason == "user") null else stopReason(reason),
+        start: ComputerUseServiceStart? = null,
+    ) {
+        if (!session.beginStop(epoch, message, start)) return
+        try {
+            signalComputerUseChange()
+            runCatching { emergencyStop?.invoke() }
+            runCatching { accessibility?.cancelPendingGestures() }
+            runCatching { audioController?.stop() }
+            if (reason != "service-destroyed") {
+                runCatching {
+                    context.applicationContext.stopService(Intent(context, ComputerUseSessionService::class.java))
+                }.onFailure {
+                    mutableState.update { state ->
+                        state.copy(lastError = state.lastError ?: "控制授权已撤销，前台服务停止失败")
+                    }
+                }
+            }
+        } finally {
+            finishStoppedState()
         }
-        stopping = true
-        mutableState.value = mutableState.value.copy(
-            sessionState = ComputerUseSessionState.Stopping,
-            lastError = when (reason) {
-                "user" -> null
-                "security-violation" ->
-                    mutableState.value.lastError ?: "检测到未授权或受保护界面，控制会话已停止"
-                else -> stopReason(reason)
-            },
-        )
-        approvalDeferred?.complete(false)
-        approvalDeferred = null
-        mutableApproval.value = null
-        emergencyStop?.invoke()
-        accessibility?.cancelPendingGestures()
-        audioController?.stop()
-        context.applicationContext.stopService(
-            Intent(context, ComputerUseSessionService::class.java),
-        )
-        finishStoppedState(reason)
     }
 
     override fun resolveApproval(id: String, allowed: Boolean) {
-        val approval = mutableApproval.value ?: return
-        if (approval.id != id || System.currentTimeMillis() > approval.expiresAtMs) {
-            approvalDeferred?.complete(false)
-        } else {
-            approvalDeferred?.complete(allowed)
-        }
+        session.resolve(id, allowed, System.currentTimeMillis())
     }
 
-    override fun clearAudit(context: Context) {
-        attach(context, emergencyStop ?: {})
-        auditScope.launch(start = CoroutineStart.UNDISPATCHED) { audit.clear() }
+    override suspend fun clearAudit(context: Context): Boolean = try {
+        if (applicationContext == null) applicationContext = context.applicationContext
+        audit.clear()
+    } catch (_: SecurityException) {
+        // Access to filesDir can fail before the lazy store has been constructed.
+        false
     }
 
     override fun updateConfiguration(
@@ -290,6 +299,11 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         )
         settingsStore?.save(sanitized)
         mutableConfiguration.value = sanitized
+        if ((previous.listenEnabled && !sanitized.listenEnabled) ||
+            (previous.speakEnabled && !sanitized.speakEnabled)
+        ) {
+            audioController?.stop()
+        }
         if (
             previous.listenEnabled != sanitized.listenEnabled &&
             mutableState.value.sessionState in setOf(
@@ -298,13 +312,16 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
                 ComputerUseSessionState.AwaitingApproval,
             )
         ) {
-            runCatching { ComputerUseSessionService.refreshForegroundTypes(context) }
+            val epoch = sessionEpoch.get()
+            runCatching { ComputerUseSessionService.refreshForegroundTypes(context, epoch) }
                 .onFailure { error ->
-                    microphoneForegroundReady = false
-                    mutableState.value = mutableState.value.copy(
-                        lastError = error.message
-                            ?: "无法更新 Computer Use 麦克风前台服务状态",
-                    )
+                    synchronized(session) {
+                        if (epoch != sessionEpoch.get()) return@synchronized
+                        microphoneForegroundReady = false
+                        mutableState.update {
+                            it.copy(lastError = error.message ?: "无法更新 Computer Use 麦克风前台服务状态")
+                        }
+                    }
                 }
         }
     }
@@ -332,115 +349,114 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         service: LingXiAccessibilityService,
         reason: String,
     ) {
+        val epoch = sessionEpoch.get()
         if (accessibility !== service) return
         accessibility = null
         generation.incrementAndGet()
-        if (mutableState.value.sessionState != ComputerUseSessionState.Inactive && !stopping) {
-            applicationContext?.let { stop(it, "accessibility-disconnected") }
+        applicationContext?.let { stopSession(it, "accessibility-disconnected", epoch, reason) }
+        mutableState.update {
+            if (accessibility == null) it.copy(serviceEnabled = false, lastError = reason) else it
         }
-        mutableState.value = mutableState.value.copy(serviceEnabled = false, lastError = reason)
     }
 
-    internal fun onAccessibilityEvent(
-        service: LingXiAccessibilityService,
-        packageName: String?,
-        eventType: Int,
-    ) {
-        if (accessibility !== service) {
-            accessibility = service
-            refreshServiceStatus()
-        }
-        generation.incrementAndGet()
-        lastEventAt.set(System.currentTimeMillis())
-        val observedPackage = packageName?.takeIf(String::isNotBlank) ?: return
-        if (
-            !ComputerUseSecurity.hasActiveAuthorization(
-                mutableState.value.sessionState,
-                hasInMemoryGrants(),
-            )
-        ) {
-            return
-        }
+    internal fun onAccessibilityEvent(service: LingXiAccessibilityService, event: AccessibilityEvent) {
+        val epoch = sessionEpoch.get()
+        surfaceReviews.begin(epoch)
+        try {
+            if (accessibility !== service) {
+                accessibility = service
+                refreshServiceStatus()
+            }
+            // A clock or notification updating another window must not expire a node.
+            if (invalidatesComputerUseSnapshot(snapshotWindowId, event.windowId, event.eventType)) {
+                generation.incrementAndGet()
+                lastEventAt.set(System.currentTimeMillis())
+                windowChanges.signal()
+            }
+            if (epoch != sessionEpoch.get() ||
+                !ComputerUseSecurity.hasActiveAuthorization(mutableState.value.sessionState, hasInMemoryGrants())
+            ) return
 
-        // LingXi itself is needed to render one-shot confirmations and the stop
-        // controls. It remains non-controllable through requireTarget(), but
-        // merely foregrounding it must not tear down an otherwise valid session.
-        if (observedPackage == applicationContext?.packageName) return
-
-        // The visible software keyboard owns its AccessibilityEvent package.
-        // Keep the app behind it as the active target; the IME never receives a
-        // grant and therefore cannot be targeted through requireTarget().
-        if (isCurrentInputMethodPackage(observedPackage)) {
-            runCatching { currentSurfaceViolation() }
-                .getOrNull()
-                ?.let(::stopForSecurityViolation)
-            return
-        }
-
-        mutableState.value = mutableState.value.copy(activePackage = observedPackage)
-        when (
-            ComputerUseSecurity.observedPackagePolicy(
-                packageName = observedPackage,
-                isAllowed = isPackageAllowed(observedPackage),
-            )
-        ) {
-            ComputerUseObservedPackagePolicy.StopSession -> {
-                stopForSecurityViolation("控制目标切换到了受保护应用 $observedPackage")
+            val observed = event.packageName?.toString().orEmpty()
+            if (observed == applicationContext?.packageName) return // Host confirmations and stop controls.
+            if (ComputerUseSecurity.isHardBlockedPackage(observed)) {
+                stopForSecurityViolation("控制目标切换到了受保护应用", epoch)
                 return
             }
-            ComputerUseObservedPackagePolicy.BlockActions -> return
-            ComputerUseObservedPackagePolicy.Allowed -> Unit
-        }
+            val keyboard = observed.isNotBlank() && isCurrentInputMethodPackage(observed)
+            if (!keyboard && observed.isNotBlank()) {
+                val allowed = isPackageAllowed(observed)
+                mutableState.update {
+                    if (sessionEpoch.get() == epoch) it.copy(activePackage = observed.takeIf { allowed }) else it
+                }
+                if (!allowed) return // Transient OEM overlays remain non-controllable.
+            }
 
-        if (
-            eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
-            eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        ) {
-            runCatching { currentSurfaceViolation() }
-                .getOrNull()
-                ?.let(::stopForSecurityViolation)
+            // Inspect event-local evidence before Android recycles it or another event can
+            // supersede it. Decoration text is not evidence about the underlying target.
+            if (event.isPassword ||
+                (observed.isNotBlank() && observed != SYSTEM_UI_PACKAGE && unsafeComputerUseEvent(event))
+            ) {
+                stopForSecurityViolation(SURFACE_VIOLATION, epoch)
+                return
+            }
+            if (keyboard || event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+                event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+            ) {
+                queueSurfaceReview(service, epoch)
+            }
+        } catch (_: Exception) {
+            stopForSecurityViolation(SURFACE_VIOLATION, epoch)
+        } finally {
+            surfaceReviews.end(epoch)
         }
     }
 
-    internal fun onServiceStarted(capture: MediaProjectionCapture?) {
-        projectionCapture = capture
-        val now = System.currentTimeMillis()
-        mutableState.value = mutableState.value.copy(
-            sessionState = ComputerUseSessionState.Active,
-            captureMode = if (capture == null) {
-                ComputerUseCaptureMode.Accessibility
-            } else {
-                ComputerUseCaptureMode.MediaProjection
-            },
-            sessionStartedAtMs = mutableState.value.sessionStartedAtMs ?: now,
-            expiresAtMs = (mutableState.value.sessionStartedAtMs ?: now) +
-                ComputerUseSessionService.MAX_SESSION_MS,
-            lastError = null,
-        )
-    }
+    internal fun onServiceStarting(start: ComputerUseServiceStart): Boolean = session.claim(start)
 
-    internal fun onServiceDestroyed() {
-        projectionCapture = null
-        microphoneForegroundReady = false
-        val wasActive = mutableState.value.sessionState != ComputerUseSessionState.Inactive
-        if (!stopping && wasActive) {
-            emergencyStop?.invoke()
+    internal fun ownsService(start: ComputerUseServiceStart): Boolean = session.owns(start)
+
+    internal fun onServiceStarted(start: ComputerUseServiceStart, capture: MediaProjectionCapture?): Boolean =
+        synchronized(session) {
+            if (!session.owns(start) || mutableState.value.sessionState != ComputerUseSessionState.Starting) {
+                return@synchronized false
+            }
+            projectionCapture = capture
+            session.activate(start)
         }
-        if (wasActive) finishStoppedState("service-destroyed")
+
+    internal fun onServiceDestroyed(context: Context, start: ComputerUseServiceStart) {
+        stopFromService(context, start, "service-destroyed")
     }
 
-    internal fun failAndStop(context: Context, message: String) {
-        mutableState.value = mutableState.value.copy(lastError = message)
-        stop(context, "service-error")
+    internal fun stopFromService(
+        context: Context,
+        start: ComputerUseServiceStart,
+        reason: String,
+        message: String = stopReason(reason),
+    ) {
+        stopSession(context, reason, start.epoch, message, start)
+    }
+
+    private fun reportAuditFailure(epoch: Long, message: String) {
+        synchronized(session) {
+            if (epoch == sessionEpoch.get() &&
+                ComputerUseSecurity.hasActiveAuthorization(mutableState.value.sessionState, hasInMemoryGrants())
+            ) {
+                mutableState.update { it.copy(lastError = message) }
+            }
+        }
     }
 
     internal fun hasInMemoryGrants(): Boolean = synchronized(grantLock) { grants.isNotEmpty() }
 
     internal fun isListenConfigured(): Boolean = mutableConfiguration.value.listenEnabled
 
-    internal fun onForegroundTypesUpdated(microphoneReady: Boolean) {
-        microphoneForegroundReady = microphoneReady
+    internal fun onForegroundTypesUpdated(start: ComputerUseServiceStart, microphoneReady: Boolean) {
+        synchronized(session) {
+            if (session.owns(start)) microphoneForegroundReady = microphoneReady
+        }
     }
 
     internal fun lastInteractionMs(): Long = lastInteractionAt.get()
@@ -448,13 +464,16 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     override suspend fun statusJson(): String {
         refreshServiceStatus()
         val current = mutableState.value
+        val activePackage = if (ComputerUseSecurity.hasActiveAuthorization(current.sessionState, hasInMemoryGrants())) {
+            runCatching { currentPackage().takeIf(::isPackageAllowed) }.getOrNull()
+        } else null
         val audioConfiguration = applicationContext
             ?.let { AudioConfigurationRepository(it).load().snapshot.configuration }
         return JSONObject()
             .put("service_enabled", current.serviceEnabled)
             .put("session_state", current.sessionState.name.toSnakeCase())
             .put("capture_mode", current.captureMode.name.toSnakeCase())
-            .putNullable("active_package", current.activePackage)
+            .putNullable("active_package", activePackage)
             .put("display_width", displaySize().first)
             .put("display_height", displaySize().second)
             .putNullable(
@@ -481,122 +500,145 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     }
 
     override suspend fun requestAccessJson(requestJson: String): String {
-        requireActive()
+        val epoch = sessionEpoch.get()
+        requireActive(epoch)
         val request = JSONObject(requestJson)
         val requestedTier = request.optString("tier").toTier()
         val requested = request.optJSONArray("apps").orEmptyStrings()
         val includeSystemUi = request.optBoolean("include_system_ui", false)
-        val current = currentGrants()
-        val appsAllowed = requested.all { packageName ->
-            current.any { grant ->
-                grant.packageName == packageName && grant.tier.ordinal >= requestedTier.ordinal
-            }
+        if (request.optBoolean("clipboard_read") || request.optBoolean("clipboard_write")) {
+            throw AndroidComputerUseFfiException.Unsupported("Android 应用操作不提供剪贴板授权")
         }
-        val systemUiAllowed = !includeSystemUi || current.any { grant ->
-            grant.systemUi && grant.tier.ordinal >= requestedTier.ordinal
-        }
-        if (!appsAllowed || !systemUiAllowed) {
+        val current = synchronized(grantLock) { grants.toMap() }
+        if (!current.coversRequest(requested, requestedTier, includeSystemUi)) {
             throw AndroidComputerUseFfiException.PermissionDenied(
                 "请在灵犀 Computer Use 设置页由用户选择应用和权限等级",
             )
         }
-        return grantedAppsJson(current)
+        requireActiveState(epoch)
+        return grantedAppsJson(current.values)
     }
 
-    override suspend fun listGrantedAppsJson(): String = grantedAppsJson(currentGrants())
+    override suspend fun listGrantedAppsJson(): String {
+        requireActive()
+        return grantedAppsJson(currentGrants())
+    }
 
-    override suspend fun screenshot(): AndroidScreenshotFfi = operationMutex.withLock {
-        requireReadAccess()
-        assertCurrentSurfaceSafe()
-        val capture = runCatching {
+    private suspend fun <T> withActiveOperation(
+        dispatcher: CoroutineDispatcher? = null,
+        block: suspend (Long) -> T,
+    ): T = session.withActiveOperation(dispatcher, ::requireActive, block)
+
+    override suspend fun screenshot(): AndroidScreenshotFfi = withActiveOperation { epoch ->
+        val service = requireService()
+        val target = checkedWindow(ComputerUseTier.Read, epoch = epoch)
+        val capture = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                requireService().captureWithAccessibility()
+                service.captureWithAccessibility(target)
             } else {
-                projectionCapture?.capturePng()
+                projectionCapture?.capturePng(service, target)
                     ?: throw AndroidComputerUseFfiException.SessionInactive()
             }
-        }.getOrElse { error ->
-            if (error is AndroidComputerUseFfiException) throw error
-            throw AndroidComputerUseFfiException.ProtectedSurface(
-                "当前窗口拒绝屏幕捕获，可能设置了 FLAG_SECURE",
-            )
+        } catch (_: TimeoutCancellationException) {
+            throw AndroidComputerUseFfiException.Timeout("截图超时")
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: AndroidComputerUseFfiException) {
+            throw error
+        } catch (_: Exception) {
+            throw AndroidComputerUseFfiException.ProtectedSurface("当前窗口无法安全截图")
         }
+        requireActive(epoch)
+        checkedWindow(ComputerUseTier.Read, target, epoch)
         touch()
-        return AndroidScreenshotFfi(
+        AndroidScreenshotFfi(
             width = capture.width.toUInt(),
             height = capture.height.toUInt(),
             pngBytes = capture.pngBytes,
         )
     }
 
-    override suspend fun uiTreeJson(): String = operationMutex.withLock {
-        snapshot().json.toString()
+    override suspend fun uiTreeJson(): String = withActiveOperation { epoch ->
+        val snapshot = snapshot(epoch)
+        snapshot.tree.encode(snapshot.nodes.map(NodeSnapshot::encoded))
     }
 
-    override suspend fun findNodesJson(queryJson: String): String = operationMutex.withLock {
+    override suspend fun findNodesJson(queryJson: String): String = withActiveOperation { epoch ->
         val query = JSONObject(queryJson)
-        val result = snapshot().nodes.filter { node ->
-            query.matches(node.json)
-        }.take(query.optInt("limit", 20).coerceIn(1, 100))
-        JSONArray(result.map(NodeSnapshot::json)).toString()
+        snapshot(epoch).nodes.asSequence()
+            .filter { query.matches(it.json) }
+            .take(query.optInt("limit", 20).coerceIn(1, 100))
+            .joinToString(separator = ",", prefix = "[", postfix = "]", transform = NodeSnapshot::encoded)
     }
 
-    override suspend fun inspectNodeJson(nodeId: String): String = operationMutex.withLock {
-        val snapshot = snapshot()
-        snapshot.nodes.firstOrNull { it.token == nodeId }?.json?.toString()
+    override suspend fun inspectNodeJson(nodeId: String): String = withActiveOperation { epoch ->
+        snapshot(epoch).nodes.firstOrNull { it.token == nodeId }?.encoded
             ?: throw AndroidComputerUseFfiException.StaleNode("节点已过期，请重新读取 ui_tree")
     }
 
-    override suspend fun performJson(actionJson: String): String = withContext(Dispatchers.Default) {
-        operationMutex.withLock {
+    override suspend fun performJson(actionJson: String): String =
+        withActiveOperation(Dispatchers.Default) { epoch ->
             val action = JSONObject(actionJson)
-            performAction(action).toString()
+            if (action.optString("type") == "set_text") checkComputerUseText(action.getString("text"))
+            performAction(action, epoch).toString()
         }
-    }
 
     override suspend fun waitForJson(conditionJson: String, timeoutMs: ULong): String {
-        val timeout = timeoutMs.toLong().coerceIn(1, 30_000)
+        val epoch = sessionEpoch.get()
+        val timeout = timeoutMs.coerceIn(1uL, 30_000uL).toLong()
         val condition = JSONObject(conditionJson)
+        val type = condition.getString("type")
+        val quiet = condition.optLong("quiet_ms", 500).coerceIn(50, 5_000)
         return try {
             withTimeout(timeout) {
                 while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val version = windowChanges.version
+                    var fallbackMs = 500L
                     val met = operationMutex.withLock {
-                        requireActive()
-                        when (condition.getString("type")) {
-                            "node_appears" -> snapshot().nodes.any {
-                                condition.getJSONObject("query").matches(it.json)
-                            }
-                            "node_disappears" -> snapshot().nodes.none {
-                                condition.getJSONObject("query").matches(it.json)
-                            }
+                        requireActive(epoch)
+                        when (type) {
+                            "node_appears", "node_disappears" ->
+                                nodeCondition(epoch, condition.getJSONObject("query"), type == "node_appears")
                             "activity" -> {
-                                val currentPackage = currentPackage()
-                                currentPackage == condition.getString("package_name")
+                                val expected = condition.getString("package_name")
+                                requireTarget(expected, ComputerUseTier.Read)
+                                if (!condition.isNull("activity_name")) {
+                                    // Accessibility reports widget and dialog classes too.
+                                    // A package match cannot establish an Activity match.
+                                    throw AndroidComputerUseFfiException.Unsupported("仅支持按应用包名等待，请改用界面节点判断页面")
+                                }
+                                currentPackage() == expected
                             }
                             "idle" -> {
-                                val quiet = condition.optLong("quiet_ms", 500).coerceIn(50, 5_000)
-                                System.currentTimeMillis() - lastEventAt.get() >= quiet
+                                val remaining = quiet - (System.currentTimeMillis() - lastEventAt.get())
+                                fallbackMs = minOf(fallbackMs, remaining.coerceAtLeast(1))
+                                remaining <= 0
                             }
-                            else -> throw AndroidComputerUseFfiException.Unsupported(
-                                "未知等待条件",
-                            )
+                            else -> throw AndroidComputerUseFfiException.Unsupported("未知等待条件")
                         }
                     }
                     if (met) {
-                        return@withTimeout actionResult(true, "条件已满足").toString()
+                        val result = actionResult(true, "条件已满足").toString()
+                        requireActive(epoch)
+                        if (version == windowChanges.version) return@withTimeout result
                     }
-                    delay(50)
+                    // No lock during sleep. An event racing the scan wakes this immediately.
+                    windowChanges.awaitAfter(version, fallbackMs)
                 }
                 @Suppress("UNREACHABLE_CODE")
                 ""
             }
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+        } catch (_: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             throw AndroidComputerUseFfiException.Timeout("等待条件超时")
         }
     }
 
     override suspend fun listenJson(requestJson: String): String {
-        requireActive()
+        val epoch = sessionEpoch.get()
+        requireActive(epoch)
+        auditGate.requireWritable(epoch)
         val config = mutableConfiguration.value
         if (!config.listenEnabled) {
             throw AndroidComputerUseFfiException.PermissionDenied(
@@ -631,14 +673,15 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
             val result = requireNotNull(audioController) {
                 "Computer Use audio controller is unavailable"
             }.listen(requireComputerUseAudioOwner(), language, timeoutMs)
+            requireActive(epoch)
+            if (!mutableConfiguration.value.listenEnabled) {
+                throw AndroidComputerUseFfiException.PermissionDenied("音频授权已撤销")
+            }
             touch()
-            audit.append(
-                "device_audio",
-                "listen",
-                ComputerUseRisk.Normal,
-                "session-setting",
-                "completed",
-            )
+            auditGate.write(epoch) {
+                audit.append("device_audio", "listen", ComputerUseRisk.Normal, "session-setting", "completed")
+            }
+            requireActive(epoch)
             JSONObject()
                 .put("text", result.text)
                 .putNullable("language", result.language)
@@ -661,7 +704,9 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     }
 
     override suspend fun speakJson(requestJson: String): String {
-        requireActive()
+        val epoch = sessionEpoch.get()
+        requireActive(epoch)
+        auditGate.requireWritable(epoch)
         if (!mutableConfiguration.value.speakEnabled) {
             throw AndroidComputerUseFfiException.PermissionDenied(
                 "请先在 Computer Use 设置中启用“允许语音播报”",
@@ -687,14 +732,15 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
             val result = requireNotNull(audioController) {
                 "Computer Use audio controller is unavailable"
             }.speak(requireComputerUseAudioOwner(), text, voice, speed)
+            requireActive(epoch)
+            if (!mutableConfiguration.value.speakEnabled) {
+                throw AndroidComputerUseFfiException.PermissionDenied("音频授权已撤销")
+            }
             touch()
-            audit.append(
-                "device_audio",
-                "speak",
-                ComputerUseRisk.Normal,
-                "session-setting",
-                "completed",
-            )
+            auditGate.write(epoch) {
+                audit.append("device_audio", "speak", ComputerUseRisk.Normal, "session-setting", "completed")
+            }
+            requireActive(epoch)
             JSONObject()
                 .put("completed", result.completed)
                 .put("duration_ms", result.durationMs)
@@ -735,8 +781,9 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         stop(context, "tool-stop")
     }
 
-    private suspend fun performAction(action: JSONObject): JSONObject {
-        requireActive()
+    private suspend fun performAction(action: JSONObject, epoch: Long): JSONObject {
+        requireActive(epoch)
+        auditGate.requireWritable(epoch)
         val actionType = action.getString("type")
         val requiredTier = ComputerUseSecurity.requiredTier(actionType)
         val targetPackage = when {
@@ -747,145 +794,179 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         }
         requireTarget(targetPackage, requiredTier)
         val originalPackage = currentPackage()
-        val currentSnapshot = if (
-            actionType == "open_app" ||
-            (actionType == "global" && targetPackage == SYSTEM_UI_PACKAGE)
-        ) {
-            TreeSnapshot(JSONObject(), mutableListOf(), false)
-        } else {
-            snapshot()
+        val needsWindow = actionType != "open_app" &&
+            !(actionType == "global" && action.optString("action") in SYSTEM_UI_GLOBAL_ACTIONS)
+        val currentSnapshot = if (needsWindow) snapshot(epoch) else null
+        val target = currentSnapshot?.target
+        if (target != null && target.packageName != targetPackage) {
+            throw AndroidComputerUseFfiException.StaleNode("目标应用已变化，请重新读取界面")
         }
-        val nodeSnapshot = action.optString("node_id")
-            .takeIf(String::isNotBlank)
-            ?.let { id -> currentSnapshot.nodes.firstOrNull { it.token == id } }
-            ?: action.coordinateTarget(currentSnapshot.nodes)
-        if (action.has("node_id") && action.optString("node_id").isNotBlank() && nodeSnapshot == null) {
-            throw AndroidComputerUseFfiException.StaleNode("节点已过期，请重新读取 ui_tree")
+        val nodes = currentSnapshot?.nodes.orEmpty()
+        val nodeSnapshot = ComputerUseSecurity.actionTarget(
+            action,
+            byId = { id -> nodes.firstOrNull { it.token == id } },
+            fallback = {
+                if (actionType in setOf("enter", "set_text", "clear_text")) {
+                    nodes.singleOrNull { it.focused && it.json.optBoolean("editable") }
+                } else {
+                    action.coordinateTarget(nodes)
+                }
+            },
+        )
+        if (actionType in setOf("enter", "set_text", "clear_text") && nodeSnapshot == null) {
+            throw AndroidComputerUseFfiException.StaleNode("请先聚焦输入框或指定当前的节点")
         }
         val summary = buildString {
             append(nodeSnapshot?.summary.orEmpty())
             append(' ')
             append(action.optString("package_name"))
         }
-        val semanticsReliable = nodeSnapshot?.summary
-            ?.takeUnless { it.isBlank() || it == "[REDACTED]" } != null
+        val semanticsReliable = nodeSnapshot != null &&
+            ComputerUseSecurity.hasActionLabel(action, nodeSnapshot.json)
+        if (actionType == "swipe" && !ComputerUseSecurity.isDistinctSwipe(
+                action, android.view.ViewConfiguration.get(checkNotNull(applicationContext)).scaledTouchSlop,
+            )
+        ) {
+            throw AndroidComputerUseFfiException.Unsupported("滑动距离过短，请使用点击操作")
+        }
         val risk = ComputerUseSecurity.riskFor(
             actionType,
             summary,
             semanticsReliable = semanticsReliable,
         )
-        if (risk == ComputerUseRisk.Blocked) {
-            audit.append(targetPackage, actionType, risk, "not-allowed", "blocked")
-            throw AndroidComputerUseFfiException.ProtectedSurface("该操作位于不可解除禁止的安全界面")
-        }
-        var confirmation = "not-required"
-        var executableNode = nodeSnapshot
-        if (risk == ComputerUseRisk.ConfirmEveryTime) {
-            val allowed = awaitHighRiskApproval(targetPackage, actionType, summary)
-            confirmation = if (allowed) "allowed" else "denied"
-            if (!allowed) {
-                audit.append(targetPackage, actionType, risk, confirmation, "blocked")
-                throw AndroidComputerUseFfiException.PermissionDenied("用户未确认高风险操作")
+        val (success, detail) = auditGate.track(epoch, record = { receipt ->
+            audit.append(targetPackage, actionType, risk, receipt.confirmation, receipt.result)
+        }) { receipt ->
+            if (risk == ComputerUseRisk.Blocked) {
+                receipt.confirmation = "not-allowed"
+                receipt.result = "blocked"
+                throw AndroidComputerUseFfiException.ProtectedSurface("该操作位于不可解除禁止的安全界面")
             }
-            restoreTargetPackage(targetPackage)
-            requireActive()
+            var executableNode = nodeSnapshot
+            if (risk == ComputerUseRisk.ConfirmEveryTime) {
+                receipt.confirmation = "pending"
+                val allowed = awaitHighRiskApproval(targetPackage, actionType, summary, epoch)
+                receipt.confirmation = if (allowed) "allowed" else "denied"
+                if (!allowed) {
+                    receipt.result = "blocked"
+                    throw AndroidComputerUseFfiException.PermissionDenied("用户未确认高风险操作")
+                }
+                requireActive(epoch)
+                auditGate.requireWritable(epoch)
+                if (target != null) {
+                    restoreTargetPackage(target, requiredTier, epoch, receipt)
+                    val refreshed = snapshot(epoch, expected = target)
+                    ComputerUseSecurity.requireSameTarget(target, refreshed.target)
+                    executableNode = rebindApprovedNode(action, nodeSnapshot, refreshed.nodes)
+                }
+            }
+            requireActive(epoch)
+            requireTarget(targetPackage, requiredTier)
+            val checkedGeneration = generation.get()
+            if (target != null) checkedWindow(requiredTier, target, epoch)
+            val executed = executeAction(action, executableNode, target, epoch, receipt, checkedGeneration)
+            val outcome = receipt.complete(executed)
+            val afterPackage = currentPackage()
             if (
                 actionType != "open_app" &&
-                !(actionType == "global" && targetPackage == SYSTEM_UI_PACKAGE)
+                afterPackage != originalPackage &&
+                afterPackage != applicationContext?.packageName
             ) {
-                executableNode = rebindApprovedNode(
-                    action = action,
-                    original = nodeSnapshot,
-                    refreshed = snapshot().nodes,
-                )
-            }
-        }
-        val success = executeAction(action, executableNode)
-        val afterPackage = currentPackage()
-        if (
-            actionType != "open_app" &&
-            afterPackage != originalPackage &&
-            afterPackage != applicationContext?.packageName
-        ) {
-            when (
-                ComputerUseSecurity.observedPackagePolicy(
-                    packageName = afterPackage,
-                    isAllowed = isPackageAllowed(afterPackage),
-                )
-            ) {
-                ComputerUseObservedPackagePolicy.StopSession -> {
-                    audit.append(targetPackage, actionType, risk, confirmation, "protected-target")
-                    stopForSecurityViolation("操作后跳入受保护应用 $afterPackage")
-                    throw AndroidComputerUseFfiException.ProtectedSurface(
-                        "操作后跳入受保护应用 $afterPackage",
+                when (
+                    ComputerUseSecurity.observedPackagePolicy(
+                        packageName = afterPackage,
+                        isAllowed = isPackageAllowed(afterPackage),
                     )
+                ) {
+                    ComputerUseObservedPackagePolicy.StopSession -> {
+                        receipt.protectedTarget { stopForSecurityViolation("操作后跳入受保护应用", epoch) }
+                        throw AndroidComputerUseFfiException.ProtectedSurface("操作后跳入受保护应用")
+                    }
+                    ComputerUseObservedPackagePolicy.BlockActions -> {
+                        receipt.result = "target-changed"
+                        throw AndroidComputerUseFfiException.TargetNotAllowed("操作后跳入未授权应用")
+                    }
+                    ComputerUseObservedPackagePolicy.Allowed -> Unit
                 }
-                ComputerUseObservedPackagePolicy.BlockActions -> {
-                    audit.append(targetPackage, actionType, risk, confirmation, "target-changed")
-                    throw AndroidComputerUseFfiException.TargetNotAllowed(
-                        "操作后跳入未授权应用 $afterPackage",
-                    )
-                }
-                ComputerUseObservedPackagePolicy.Allowed -> Unit
             }
+            touch()
+            executed to outcome
         }
-        touch()
-        audit.append(
-            targetPackage,
-            actionType,
-            risk,
-            confirmation,
-            if (success) "success" else "failed",
-        )
-        return actionResult(success, if (success) "操作已执行" else "Android 拒绝了该操作")
+        return actionResult(success, auditGate.warning(epoch)?.let { "$detail。$it" } ?: detail)
     }
 
     private suspend fun executeAction(
         action: JSONObject,
         nodeSnapshot: NodeSnapshot?,
+        target: ComputerUseWindowTarget?,
+        epoch: Long,
+        receipt: ComputerUseActionReceipt,
+        checkedGeneration: Long,
     ): Boolean {
-        requireActive()
+        requireActive(epoch)
         val service = requireService()
         val type = action.getString("type")
         val node = nodeSnapshot?.let { resolveNode(it.ref) }
         return try {
-            when (type) {
-                "tap" -> {
-                    if (node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) {
-                        true
-                    } else {
-                        val (x, y) = coordinates(action, node)
-                        service.tap(x, y, 50)
-                    }
+            if (node != null) {
+                ComputerUseSecurity.requireSameTarget(checkNotNull(target), service.windowTarget(node))
+                if (node.visibleBounds(displaySize()) == null) {
+                    throw AndroidComputerUseFfiException.StaleNode("节点不再可见，请重新读取界面")
                 }
-                "long_press" -> {
-                    if (node?.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK) == true) {
-                        true
+                if (ComputerUseSecurity.isSensitiveNode(node)) {
+                    throw AndroidComputerUseFfiException.ProtectedSurface("无法操作敏感控件")
+                }
+                if (type == "tap" || type == "long_press") {
+                    val (x, y) = coordinates(action, node)
+                    service.requireTouchable(target, x, y)
+                }
+            }
+            requireActive(epoch)
+            auditGate.requireWritable(epoch)
+            currentCoroutineContext().ensureActive()
+            // Surface review can suspend even after the node has been resolved.
+            if (target != null && (nodeSnapshot?.ref?.generation ?: checkedGeneration) != generation.get()) {
+                throw AndroidComputerUseFfiException.StaleNode("窗口内容已变化，请重新读取界面")
+            }
+            if (type != "open_app") receipt.dispatched()
+            when (type) {
+                "tap", "long_press" -> {
+                    val longPress = type == "long_press"
+                    if (!action.isNull("node_id")) {
+                        // A failed semantic action must not become a blind tap
+                        // on a different control underneath the node.
+                        checkNotNull(node).performAction(
+                            if (longPress) AccessibilityNodeInfo.ACTION_LONG_CLICK
+                            else AccessibilityNodeInfo.ACTION_CLICK,
+                        )
                     } else {
                         val (x, y) = coordinates(action, node)
-                        service.tap(x, y, action.optLong("duration_ms", 600))
+                        val duration = if (longPress) action.optLong("duration_ms", 600) else 50L
+                        service.tap(x, y, duration, checkNotNull(target))
                     }
                 }
                 "set_text" -> setEditableText(node, action.getString("text"))
                 "clear_text" -> setEditableText(node, "")
                 "global" -> performGlobal(service, action.getString("action"))
                 "enter" -> performImeEnter(node)
-                "direction" -> performDirection(service, action.getString("direction"))
-                "scroll" -> performScroll(service, action, node)
+                "direction" -> performDirection(service, action.getString("direction"), checkNotNull(target))
+                "scroll" -> performScroll(service, action, node, checkNotNull(target), epoch, receipt)
                 "swipe" -> service.swipe(
                     action.getDouble("start_x").toFloat(),
                     action.getDouble("start_y").toFloat(),
                     action.getDouble("end_x").toFloat(),
                     action.getDouble("end_y").toFloat(),
                     action.optLong("duration_ms", 350),
+                    checkNotNull(target),
                 )
                 "pinch" -> service.pinch(
                     action.getDouble("center_x").toFloat(),
                     action.getDouble("center_y").toFloat(),
                     action.getDouble("scale").toFloat(),
                     action.optLong("duration_ms", 500),
+                    checkNotNull(target),
                 )
-                "open_app" -> openAllowedApp(action.getString("package_name"))
+                "open_app" -> openAllowedApp(action.getString("package_name"), ComputerUseTier.Full, epoch, receipt)
                 else -> throw AndroidComputerUseFfiException.Unsupported("不支持的动作 $type")
             }
         } finally {
@@ -894,18 +975,11 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     }
 
     private fun setEditableText(node: AccessibilityNodeInfo?, text: String): Boolean {
-        val target = node ?: focusedEditable() ?: return false
-        return try {
-            val args = Bundle().apply {
-                putCharSequence(
-                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-                    text,
-                )
-            }
-            target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        } finally {
-            if (target !== node) target.recycle()
+        if (node == null || !node.isEditable) return false
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     private fun performGlobal(service: LingXiAccessibilityService, action: String): Boolean {
@@ -926,24 +1000,21 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
                 "Android 11 以下无法通过无障碍 API 可靠执行 Enter",
             )
         }
-        val target = node ?: focusedEditable()
-            ?: throw AndroidComputerUseFfiException.Unsupported("当前没有可执行 Enter 的输入框")
-        return try {
-            val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
-            if (target.actionList.none { it.id == imeEnter.id }) {
-                throw AndroidComputerUseFfiException.Unsupported(
-                    "当前输入框没有暴露 IME Enter 动作",
-                )
-            }
-            target.performAction(imeEnter.id)
-        } finally {
-            if (target !== node) target.recycle()
+        val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER
+        if (node == null || node.actionList.none { it.id == imeEnter.id }) {
+            throw AndroidComputerUseFfiException.Unsupported("当前输入框没有暴露 IME Enter 动作")
         }
+        return node.performAction(imeEnter.id)
     }
 
-    private fun performDirection(service: LingXiAccessibilityService, direction: String): Boolean {
+    private fun performDirection(
+        service: LingXiAccessibilityService,
+        direction: String,
+        window: ComputerUseWindowTarget,
+    ): Boolean {
         val root = service.activeRoot() ?: return false
         return try {
+            ComputerUseSecurity.requireSameTarget(window, service.windowTarget(root))
             val focusDirection = when (direction) {
                 "up" -> View.FOCUS_UP
                 "down" -> View.FOCUS_DOWN
@@ -955,6 +1026,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
             try {
                 val target = focused.focusSearch(focusDirection) ?: return false
                 try {
+                    ComputerUseSecurity.requireSameTarget(window, service.windowTarget(target))
                     target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
                 } finally {
                     target.recycle()
@@ -971,21 +1043,27 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         service: LingXiAccessibilityService,
         action: JSONObject,
         node: AccessibilityNodeInfo?,
+        window: ComputerUseWindowTarget,
+        epoch: Long,
+        receipt: ComputerUseActionReceipt,
     ): Boolean {
         val direction = action.optString("direction", "down")
-        val target = node ?: findScrollable()
+        if (!action.isNull("node_id") && node?.isScrollable != true) return false
+        val target = node?.takeIf { it.isScrollable } ?: findScrollable()
         if (target != null) {
             return try {
+                ComputerUseSecurity.requireSameTarget(window, service.windowTarget(target))
                 val actionCode = if (direction in setOf("down", "right")) {
                     AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                 } else {
                     AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                 }
-                var success = true
-                repeat(action.optInt("amount", 1).coerceIn(1, 10)) {
-                    success = target.performAction(actionCode) && success
+                receipt.performScrollSteps(action.optInt("amount", 1)) {
+                    requireActive(epoch)
+                    auditGate.requireWritable(epoch)
+                    currentCoroutineContext().ensureActive()
+                    currentWindow() == window && target.performAction(actionCode)
                 }
-                success
             } finally {
                 if (target !== node) target.recycle()
             }
@@ -993,21 +1071,37 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         val (width, height) = displaySize()
         val x = action.optDouble("x", width / 2.0).toFloat()
         val y = action.optDouble("y", height / 2.0).toFloat()
-        val delta = height * 0.35f
-        val endY = if (direction == "down") y - delta else y + delta
-        return service.swipe(x, y, x, endY.coerceIn(0f, height.toFloat()), 350)
+        val (endX, endY) = when (direction) {
+            "left" -> x + width * 0.35f to y
+            "right" -> x - width * 0.35f to y
+            "up" -> x to y + height * 0.35f
+            "down" -> x to y - height * 0.35f
+            else -> throw AndroidComputerUseFfiException.Unsupported("未知滚动方向")
+        }
+        return service.swipe(x, y, endX, endY, 350, window)
     }
 
-    private suspend fun openAllowedApp(packageName: String): Boolean {
-        requireTarget(packageName, ComputerUseTier.Full)
+    private suspend fun openAllowedApp(
+        packageName: String,
+        tier: ComputerUseTier,
+        epoch: Long,
+        receipt: ComputerUseActionReceipt,
+        restoring: ComputerUseWindowTarget? = null,
+    ): Boolean {
+        requireActive(epoch)
+        requireTarget(packageName, tier)
         val context = checkNotNull(applicationContext)
         val intent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: throw AndroidComputerUseFfiException.Unsupported("应用不可启动")
+        requireActive(epoch)
+        auditGate.requireWritable(epoch)
+        currentCoroutineContext().ensureActive()
         context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        if (restoring != null) receipt.result = "restore-unconfirmed" else receipt.dispatched()
         try {
             withTimeout(5_000) {
                 while (true) {
-                    requireActive()
+                    requireActive(epoch)
                     val foregroundPackage = currentPackage()
                     if (
                         foregroundPackage == packageName ||
@@ -1023,11 +1117,11 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
                             )
                         ) {
                             ComputerUseObservedPackagePolicy.StopSession -> {
-                                stopForSecurityViolation(
-                                    "启动 $packageName 时跳入受保护应用 $foregroundPackage",
-                                )
+                                receipt.protectedTarget {
+                                    stopForSecurityViolation("启动 $packageName 时跳入受保护应用", epoch)
+                                }
                                 throw AndroidComputerUseFfiException.ProtectedSurface(
-                                    foregroundPackage,
+                                    "目标切换到了受保护应用",
                                 )
                             }
                             // OEM overlays can briefly own the active window while
@@ -1042,17 +1136,21 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
                 }
             }
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             val foregroundPackage = currentPackage()
             if (
                 foregroundPackage.isNotBlank() &&
                 foregroundPackage != context.packageName &&
                 !isPackageAllowed(foregroundPackage)
             ) {
-                throw AndroidComputerUseFfiException.TargetNotAllowed(foregroundPackage)
+                throw AndroidComputerUseFfiException.TargetNotAllowed("已发出启动请求，前台应用未授权")
             }
-            throw AndroidComputerUseFfiException.Timeout("等待 $packageName 进入前台超时")
+            throw AndroidComputerUseFfiException.Timeout("已发出启动请求，等待 $packageName 进入前台超时，请先查看界面确认结果")
         }
-        assertCurrentSurfaceSafe()
+        val foreground = checkedWindow(tier, restoring, epoch).packageName
+        if (foreground != packageName && !isSystemUi(foreground, packageName)) {
+            throw AndroidComputerUseFfiException.TargetNotAllowed("已发出启动请求，目标应用已切换，请先查看界面确认结果")
+        }
         return true
     }
 
@@ -1060,40 +1158,27 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         packageName: String,
         action: String,
         summary: String,
+        epoch: Long,
     ): Boolean {
         val context = checkNotNull(applicationContext)
         val id = UUID.randomUUID().toString()
-        val deferred = CompletableDeferred<Boolean>()
-        approvalDeferred?.complete(false)
-        approvalDeferred = deferred
-        mutableApproval.value = ComputerUseApproval(
+        val approval = ComputerUseApproval(
             id = id,
             targetPackage = packageName,
             action = action,
             summary = safeApprovalSummary(action, summary),
             expiresAtMs = System.currentTimeMillis() + APPROVAL_TIMEOUT_MS,
         )
-        mutableState.value = mutableState.value.copy(
-            sessionState = ComputerUseSessionState.AwaitingApproval,
-        )
-        postApprovalNotification(context)
         return try {
-            withTimeout(APPROVAL_TIMEOUT_MS) { deferred.await() }
-        } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
-            false
-        } finally {
-            approvalDeferred = null
-            mutableApproval.value = null
-            NotificationManagerCompat.from(context).cancel(APPROVAL_NOTIFICATION_ID)
-            if (mutableState.value.sessionState == ComputerUseSessionState.AwaitingApproval) {
-                mutableState.value = mutableState.value.copy(
-                    sessionState = ComputerUseSessionState.Active,
-                )
+            session.awaitApproval(epoch, approval, APPROVAL_TIMEOUT_MS) {
+                postApprovalNotification(context, id)
             }
+        } finally {
+            runCatching { NotificationManagerCompat.from(context).cancel(id, APPROVAL_NOTIFICATION_ID) }
         }
     }
 
-    private fun postApprovalNotification(context: Context) {
+    private fun postApprovalNotification(context: Context, id: String) {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(
@@ -1113,90 +1198,158 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
             intent,
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
-        val notification = NotificationCompat.Builder(context, "computer_use_session")
+        val notification = NotificationCompat.Builder(context, COMPUTER_USE_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher_foreground)
-            .setContentTitle("Computer Use 操作需要确认")
-            .setContentText("返回灵犀查看目标应用和操作影响")
+            .setContentTitle(context.getString(R.string.computeruse_approval_title))
+            .setContentText(context.getString(R.string.settings_title_computer_use))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .build()
         try {
-            notificationManager.notify(APPROVAL_NOTIFICATION_ID, notification)
+            notificationManager.notify(id, APPROVAL_NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
             // Permission can be revoked between the check and notify call.
         }
     }
 
-    private suspend fun restoreTargetPackage(packageName: String) {
+    private suspend fun restoreTargetPackage(
+        target: ComputerUseWindowTarget,
+        tier: ComputerUseTier,
+        epoch: Long,
+        receipt: ComputerUseActionReceipt,
+    ) {
+        val packageName = target.packageName
         if (currentPackage() == packageName) return
         if (packageName != SYSTEM_UI_PACKAGE) {
-            openAllowedApp(packageName)
-            return
+            // Returning from a one-shot confirmation only restores the exact
+            // previously focused target. Independent open_app still needs Full.
+            openAllowedApp(packageName, tier, epoch, receipt, restoring = target)
+        } else {
+            restoreSystemUi(target, tier, epoch, receipt)
         }
+        receipt.result = "restored-not-dispatched"
+        // Android can report the correct foreground window while still animating
+        // its bounds. Wait before taking the single snapshot used to rebind.
+        val settled = windowChanges.awaitApprovalWindowIdle {
+            requireActiveState(epoch)
+            val service = requireService()
+            val root = service.activeRoot() ?: throw AndroidComputerUseFfiException.StaleNode("目标窗口已关闭")
+            try {
+                ComputerUseSecurity.requireSameTarget(target, service.windowTarget(root))
+            } finally {
+                root.recycle()
+            }
+        }
+        if (!settled) throw AndroidComputerUseFfiException.StaleNode("确认后界面未稳定，请重新读取界面")
+        requireActive(epoch)
+    }
+
+    private suspend fun restoreSystemUi(
+        target: ComputerUseWindowTarget,
+        tier: ComputerUseTier,
+        epoch: Long,
+        receipt: ComputerUseActionReceipt,
+    ) {
+        requireActive(epoch)
+        auditGate.requireWritable(epoch)
+        currentCoroutineContext().ensureActive()
         requireService().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        receipt.result = "restore-unconfirmed"
         try {
             withTimeout(5_000) {
-                while (!isSystemUi(currentPackage(), packageName)) {
-                    requireActive()
+                while (!isSystemUi(currentPackage(), target.packageName)) {
+                    requireActive(epoch)
                     delay(50)
                 }
             }
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
             throw AndroidComputerUseFfiException.Timeout("等待系统界面进入前台超时")
         }
-        assertCurrentSurfaceSafe()
+        checkedWindow(tier, target, epoch)
     }
 
-    private fun snapshot(): TreeSnapshot {
-        requireReadAccess()
-        val service = requireService()
-        val root = service.activeRoot()
-            ?: throw AndroidComputerUseFfiException.Other("当前窗口没有可访问的 UI 树")
-        val packageName = root.packageName?.toString().orEmpty()
-        requireTarget(packageName, ComputerUseTier.Read)
-        val surfaceScan = scanSurface(root)
-        if (
-            ComputerUseSecurity.isHardBlockedSurface(
-                packageName = packageName,
-                visibleText = surfaceScan.visibleText,
-                containsSensitiveNode = surfaceScan.containsSensitiveNode,
-                scanTruncated = surfaceScan.truncated,
-            )
-        ) {
-            root.recycle()
-            stopForSecurityViolation("当前界面包含密码、支付、系统授权或无法完整检查的内容")
-            throw AndroidComputerUseFfiException.ProtectedSurface("当前界面包含密码、支付或系统授权内容")
-        }
-        val currentGeneration = generation.get()
-        val windowId = root.windowId
-        val nodes = mutableListOf<NodeSnapshot>()
-        var truncated = false
-        fun walk(
-            node: AccessibilityNodeInfo,
-            path: IntArray,
-            parentToken: String?,
-            depth: Int,
-        ) {
-            if (nodes.size >= MAX_NODES || depth > MAX_DEPTH) {
-                truncated = true
-                return
+    // Null means a child vanished during layout. Retry the whole observation on the
+    // same target. Never return a partial set of nodes or switch authorized windows.
+    private suspend fun <T : Any> readWindow(
+        epoch: Long,
+        tier: ComputerUseTier = ComputerUseTier.Read,
+        expected: ComputerUseWindowTarget? = null,
+        observing: Boolean = true,
+        read: (AccessibilityNodeInfo, ComputerUseWindowTarget, Long) -> T?,
+    ): T {
+        var original = expected
+        repeat(2) { attempt ->
+            if (attempt > 0) {
+                delay(40)
+                requireActive(epoch)
             }
-            val ref = NodeRef(currentGeneration, windowId, path)
+            // The caller already checked notifications under the operation lock.
+            requireActiveState(epoch)
+            val service = requireService()
+            val version = generation.get()
+            val root = service.activeRoot()
+                ?: throw AndroidComputerUseFfiException.Other("当前窗口没有可访问的 UI 树")
+            val target: ComputerUseWindowTarget
+            val result = try {
+                target = service.windowTarget(root)
+                original?.let { ComputerUseSecurity.requireSameTarget(it, target) }
+                original = target
+                requireTarget(target.packageName, tier)
+                if (observing) snapshotWindowId = target.windowId
+                read(root, target, version)
+            } finally {
+                root.recycle()
+            } ?: return@repeat
+            requireActiveState(epoch)
+            if (observing) {
+                val latest = service.activeRoot() ?: throw AndroidComputerUseFfiException.StaleNode("窗口已关闭")
+                try {
+                    ComputerUseSecurity.requireSameTarget(target, service.windowTarget(latest))
+                } finally {
+                    latest.recycle()
+                }
+                touch()
+            }
+            return result
+        }
+        stopForSecurityViolation(SURFACE_VIOLATION, epoch)
+        throw AndroidComputerUseFfiException.ProtectedSurface(SURFACE_VIOLATION)
+    }
+
+    private suspend fun nodeCondition(epoch: Long, query: JSONObject, appears: Boolean): Boolean =
+        readWindow(epoch) { root, target, _ ->
+            val display = displaySize()
+            val match = ComputerUseNodeWait(target, query) { it.visibleBounds(display) != null }
+            val complete = checkSafeSurface(root, target.packageName, epoch) { node, _, _ -> match.observe(node) }
+            if (complete) match.satisfied(appears) else null
+        }
+
+    private suspend fun snapshot(
+        epoch: Long,
+        expected: ComputerUseWindowTarget? = null,
+    ): TreeSnapshot = readWindow(epoch, expected = expected) { root, target, currentGeneration ->
+        val tree = ComputerUseTree(target, currentGeneration, System.currentTimeMillis())
+        val nodes = mutableListOf<NodeSnapshot>()
+        val display = displaySize()
+        val parents = arrayOfNulls<String>(COMPUTER_USE_MAX_DEPTH + 2)
+        val complete = checkSafeSurface(root, target.packageName, epoch) { node, depth, path ->
+            if (!tree.visit(node.belongsTo(target))) return@checkSafeSurface false
+            val bounds = node.visibleBounds(display)
+            if (bounds == null) {
+                // Visible virtual children retain their real path and nearest exposed ancestor.
+                parents[depth + 1] = parents[depth]
+                return@checkSafeSurface true
+            }
+            val ref = NodeRef(currentGeneration, target.windowId, path.copyOf(depth))
             val token = encodeNodeRef(ref)
-            val bounds = Rect().also(node::getBoundsInScreen)
-            val sensitive = ComputerUseSecurity.isSensitiveNode(node)
+            // Only nodes that passed the complete per-node sensitivity check reach the visitor.
             val item = JSONObject()
                 .put("node_id", token)
-                .putNullable("parent_id", parentToken)
+                .putNullable("parent_id", parents[depth])
                 .put("package_name", node.packageName?.toString().orEmpty())
-                .put("class_name", node.className?.toString().orEmpty())
-                .putNullable("resource_id", node.viewIdResourceName)
-                .putNullable("text", if (sensitive) "[REDACTED]" else node.text?.toString())
-                .putNullable(
-                    "content_description",
-                    if (sensitive) "[REDACTED]" else node.contentDescription?.toString(),
-                )
+                .putMatchFields(node)
                 .put(
                     "bounds",
                     JSONObject()
@@ -1205,74 +1358,36 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
                         .put("right", bounds.right)
                         .put("bottom", bounds.bottom),
                 )
-                .put("clickable", node.isClickable)
                 .put("long_clickable", node.isLongClickable)
                 .put("scrollable", node.isScrollable)
-                .put("editable", node.isEditable)
-                .put("enabled", node.isEnabled)
                 .put("selected", node.isSelected)
                 .putNullable("checked", if (node.isCheckable) node.isChecked else null)
                 .put("password", node.isPassword)
+            val encoded = item.toString()
+            if (!tree.append(encoded)) return@checkSafeSurface false
             nodes += NodeSnapshot(
+                focused = node.isFocused,
                 token = token,
                 ref = ref,
                 json = item,
-                summary = if (sensitive) "[REDACTED]" else listOfNotNull(
+                encoded = encoded,
+                summary = listOfNotNull(
                     node.text?.toString(),
                     node.contentDescription?.toString(),
                     node.viewIdResourceName,
                 ).joinToString(" "),
             )
-            for (index in 0 until node.childCount) {
-                if (nodes.size >= MAX_NODES) {
-                    truncated = true
-                    break
-                }
-                val child = node.getChild(index) ?: continue
-                try {
-                    walk(child, path + index, token, depth + 1)
-                } finally {
-                    child.recycle()
-                }
-            }
+            parents[depth + 1] = token
+            true
         }
-        try {
-            walk(root, intArrayOf(), null, 0)
-        } finally {
-            root.recycle()
-        }
-        val json = JSONObject()
-            .put("package_name", packageName)
-            .putNullable("activity_name", null)
-            .put("window_id", windowId)
-            .put("generation", currentGeneration)
-            .put("captured_at_ms", System.currentTimeMillis())
-            .put("nodes", JSONArray(nodes.map(NodeSnapshot::json)))
-            .put("truncated", truncated)
-        if (json.toString().toByteArray().size > MAX_TREE_BYTES) {
-            truncated = true
-            while (
-                nodes.isNotEmpty() &&
-                JSONObject(json.toString())
-                    .put("nodes", JSONArray(nodes.map(NodeSnapshot::json)))
-                    .toString()
-                    .toByteArray()
-                    .size > MAX_TREE_BYTES
-            ) {
-                nodes.removeAt(nodes.lastIndex)
-            }
-            json.put("nodes", JSONArray(nodes.map(NodeSnapshot::json)))
-            json.put("truncated", true)
-        }
-        touch()
-        return TreeSnapshot(json, nodes, truncated)
+        if (complete) TreeSnapshot(tree, nodes, target) else null
     }
 
-    private fun resolveNode(ref: NodeRef): AccessibilityNodeInfo? {
+    private fun resolveNode(ref: NodeRef): AccessibilityNodeInfo {
         if (ref.generation != generation.get()) {
             throw AndroidComputerUseFfiException.StaleNode("窗口内容已变化")
         }
-        var node = requireService().activeRoot() ?: return null
+        var node = requireService().activeRoot() ?: throw AndroidComputerUseFfiException.StaleNode("窗口已关闭")
         if (node.windowId != ref.windowId) {
             node.recycle()
             throw AndroidComputerUseFfiException.StaleNode("窗口已变化")
@@ -1280,82 +1395,82 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         for (index in ref.path) {
             val child = node.getChild(index)
             node.recycle()
-            node = child ?: return null
+            node = child ?: throw AndroidComputerUseFfiException.StaleNode("节点已失效")
         }
         return node
     }
 
-    private fun focusedEditable(): AccessibilityNodeInfo? {
-        val root = requireService().activeRoot() ?: return null
-        return try {
-            root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        } finally {
-            root.recycle()
-        }
-    }
-
     private fun findScrollable(): AccessibilityNodeInfo? {
         val root = requireService().activeRoot() ?: return null
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        while (queue.isNotEmpty()) {
-            val node = queue.removeFirst()
-            if (node.isScrollable) {
-                queue.forEach(AccessibilityNodeInfo::recycle)
-                return node
+        val queue = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        queue.add(root to 0)
+        val display = displaySize()
+        var childReads = 0
+        var nodes = 1
+        try {
+            while (queue.isNotEmpty()) {
+                val (node, depth) = queue.first()
+                if (node.isScrollable && node.visibleBounds(display) != null) {
+                    queue.removeFirst()
+                    return node // The caller owns the selected node.
+                }
+                for (index in 0 until node.childCount) {
+                    if (depth >= COMPUTER_USE_MAX_DEPTH || nodes >= MAX_SECURITY_NODES ||
+                        ++childReads > MAX_SECURITY_CHILD_READS
+                    ) throw AndroidComputerUseFfiException.ProtectedSurface(SURFACE_VIOLATION)
+                    val child = node.getChild(index) ?: continue
+                    nodes++
+                    queue.add(child to (depth + 1))
+                }
+                queue.removeFirst()
+                node.recycle()
             }
-            for (index in 0 until node.childCount) {
-                node.getChild(index)?.let(queue::add)
-            }
-            node.recycle()
+            return null
+        } finally {
+            queue.forEach { (node, _) -> node.recycle() }
         }
-        return null
     }
 
     private fun coordinates(
         action: JSONObject,
         node: AccessibilityNodeInfo?,
     ): Pair<Float, Float> {
-        if (action.has("x") && action.has("y") && !action.isNull("x") && !action.isNull("y")) {
+        if (action.isNull("node_id") && !action.isNull("x") && !action.isNull("y")) {
             return action.getDouble("x").toFloat() to action.getDouble("y").toFloat()
         }
         val target = node
             ?: throw AndroidComputerUseFfiException.Other("动作缺少节点或坐标")
-        val bounds = Rect().also(target::getBoundsInScreen)
+        val bounds = target.visibleBounds(displaySize())
+            ?: throw AndroidComputerUseFfiException.StaleNode("节点不再可见，请重新读取界面")
         return bounds.exactCenterX() to bounds.exactCenterY()
     }
 
-    private fun requireActive() {
-        if (
-            !ComputerUseSecurity.hasActiveAuthorization(
-                mutableState.value.sessionState,
-                hasInMemoryGrants(),
-            )
-        ) {
-            throw AndroidComputerUseFfiException.SessionInactive()
+    private fun requireActiveState(epoch: Long = sessionEpoch.get()) = session.requireActiveState(epoch)
+
+    private suspend fun requireActive(epoch: Long = sessionEpoch.get()) {
+        requireActiveState(epoch)
+        val context = applicationContext ?: throw AndroidComputerUseFfiException.SessionInactive()
+        if (!computerUseNotificationsEnabled(context)) {
+            val message = context.getString(R.string.settings_cu_notification_required)
+            stopSession(context, "service-error", epoch, message)
+            throw AndroidComputerUseFfiException.PermissionDenied(message)
         }
         requireService()
+        requireSurfaceReviewed(epoch)
+        requireActiveState(epoch)
     }
 
     private fun requireService(): LingXiAccessibilityService =
         accessibility ?: throw AndroidComputerUseFfiException.ServiceDisabled()
 
-    private fun requireReadAccess() {
-        requireActive()
-        requireTarget(currentPackage(), ComputerUseTier.Read)
-    }
-
     private fun requireTarget(packageName: String, tier: ComputerUseTier) {
-        if (ComputerUseSecurity.isHardBlockedPackage(packageName)) {
+        if (packageName.isBlank() || packageName == applicationContext?.packageName ||
+            ComputerUseSecurity.isHardBlockedPackage(packageName) || isCurrentInputMethodPackage(packageName)
+        ) {
             throw AndroidComputerUseFfiException.ProtectedSurface("不可控制灵犀授权、密钥或系统安全页面")
         }
-        val grant = synchronized(grantLock) {
-            grants[packageName] ?: if (isSystemSurfacePackage(packageName)) {
-                grants[SYSTEM_UI_PACKAGE]
-            } else {
-                null
-            }
-        } ?: throw AndroidComputerUseFfiException.TargetNotAllowed(packageName)
+        val grant = grantForPackage(packageName)
+            ?: throw AndroidComputerUseFfiException.TargetNotAllowed("目标应用未授权")
         if (grant.tier.ordinal < tier.ordinal) {
             throw AndroidComputerUseFfiException.TierInsufficient(
                 "$packageName 需要 ${tier.name} 权限",
@@ -1363,9 +1478,20 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         }
     }
 
-    private fun isPackageAllowed(packageName: String): Boolean = synchronized(grantLock) {
-        grants.containsKey(packageName) ||
-            (isSystemSurfacePackage(packageName) && grants.containsKey(SYSTEM_UI_PACKAGE))
+    private fun isPackageAllowed(packageName: String) = grantForPackage(packageName) != null
+
+    private fun grantForPackage(packageName: String): ComputerUseGrant? {
+        val epoch = sessionEpoch.get()
+        synchronized(grantLock) {
+            grants[packageName]?.let { return it }
+            if (SYSTEM_UI_PACKAGE !in grants) return null
+        }
+        // Resolving the current launcher may call PackageManager over Binder.
+        // Never hold up stop/revoke, or reuse an identity across sessions.
+        if (!isSystemSurfacePackage(packageName)) return null
+        return synchronized(grantLock) {
+            if (sessionEpoch.get() == epoch) grants[SYSTEM_UI_PACKAGE] else null
+        }
     }
 
     private fun isCurrentInputMethodPackage(packageName: String): Boolean {
@@ -1380,16 +1506,17 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         )
     }
 
-    private fun currentPackage(): String =
-        requireService().activeRoot()?.let { root ->
-            try {
-                root.packageName?.toString().orEmpty()
-            } finally {
-                root.recycle()
-            }
-        }.orEmpty().ifBlank {
-            mutableState.value.activePackage.orEmpty()
+    private fun currentPackage(): String = currentWindow()?.packageName.orEmpty()
+
+    private fun currentWindow(): ComputerUseWindowTarget? {
+        val service = requireService()
+        val root = service.activeRoot() ?: return null
+        return try {
+            service.windowTarget(root)
+        } finally {
+            root.recycle()
         }
+    }
 
     private fun currentGrants(): List<ComputerUseGrant> = synchronized(grantLock) {
         grants.values.toList()
@@ -1400,31 +1527,24 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
     }
 
     private fun refreshServiceStatus() {
-        val serviceEnabled = accessibility != null
-        val lastError = mutableState.value.lastError
-        mutableState.value = mutableState.value.copy(
-            serviceEnabled = serviceEnabled,
-            lastError = lastError.takeUnless {
-                serviceEnabled && it in ACCESSIBILITY_DISCONNECT_ERRORS
-            },
-        )
+        mutableState.update { current ->
+            val serviceEnabled = accessibility != null
+            current.copy(
+                serviceEnabled = serviceEnabled,
+                lastError = current.lastError.takeUnless {
+                    serviceEnabled && it in ACCESSIBILITY_DISCONNECT_ERRORS
+                },
+            )
+        }
     }
 
-    private fun finishStoppedState(reason: String) {
-        audioController?.stop()
+    private fun finishStoppedState() = synchronized(session) {
+        snapshotWindowId = -1
+        generation.incrementAndGet()
         microphoneForegroundReady = false
         clearGrants()
         projectionCapture = null
-        val error = mutableState.value.lastError ?: if (reason in setOf("user", "tool-stop")) {
-            null
-        } else {
-            stopReason(reason)
-        }
-        mutableState.value = ComputerUseUiState(
-            serviceEnabled = accessibility != null,
-            lastError = error,
-        )
-        stopping = false
+        session.finishStop(accessibility != null)
     }
 
     private fun stopReason(reason: String): String = when (reason) {
@@ -1442,7 +1562,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         lastInteractionAt.set(System.currentTimeMillis())
     }
 
-    private fun grantedAppsJson(items: List<ComputerUseGrant>): String = JSONArray(
+    private fun grantedAppsJson(items: Collection<ComputerUseGrant>): String = JSONArray(
         items.map { grant ->
             JSONObject()
                 .put("package_name", grant.packageName)
@@ -1454,7 +1574,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
 
     private fun actionResult(success: Boolean, detail: String): JSONObject = JSONObject()
         .put("success", success)
-        .putNullable("package_name", currentPackage().ifBlank { null })
+        .putNullable("package_name", currentPackage().takeIf(::isPackageAllowed))
         .put("generation", generation.get())
         .put("detail", detail)
 
@@ -1478,105 +1598,104 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         return metrics.widthPixels to metrics.heightPixels
     }
 
-    private fun scanSurface(root: AccessibilityNodeInfo): SurfaceScan {
-        val parts = ArrayList<String>(32)
-        var visited = 0
-        var containsSensitiveNode = false
-        var truncated = false
-
-        fun collect(node: AccessibilityNodeInfo, depth: Int) {
-            if (depth > MAX_DEPTH || visited >= MAX_SECURITY_SCAN_NODES) {
-                truncated = true
-                return
-            }
-            visited += 1
-            val sensitive = ComputerUseSecurity.isSensitiveNode(node)
-            containsSensitiveNode = containsSensitiveNode || sensitive
-            if (!sensitive && parts.size < 64) {
-                node.text?.toString()?.takeIf(String::isNotBlank)?.let(parts::add)
-                if (parts.size < 64) {
-                    node.contentDescription
-                        ?.toString()
-                        ?.takeIf(String::isNotBlank)
-                        ?.let(parts::add)
-                }
-            }
-            for (index in 0 until node.childCount) {
-                if (visited >= MAX_SECURITY_SCAN_NODES) {
-                    truncated = true
-                    break
-                }
-                val child = node.getChild(index) ?: continue
-                try {
-                    collect(child, depth + 1)
-                } finally {
-                    child.recycle()
-                }
-            }
+    private fun checkSafeSurface(
+        root: AccessibilityNodeInfo,
+        packageName: String,
+        epoch: Long,
+        visitor: ((AccessibilityNodeInfo, Int, IntArray) -> Boolean)? = null,
+    ): Boolean {
+        val scan = scanComputerUseSurface(root, visitor = visitor)
+        if (scan == ComputerUseSurfaceScan.MissingChild) return false
+        if (ComputerUseSecurity.isHardBlockedSurface(
+                packageName,
+                containsSensitiveNode = scan == ComputerUseSurfaceScan.Sensitive,
+                scanTruncated = scan == ComputerUseSurfaceScan.Incomplete,
+            )
+        ) {
+            stopForSecurityViolation(SURFACE_VIOLATION, epoch)
+            throw AndroidComputerUseFfiException.ProtectedSurface(SURFACE_VIOLATION)
         }
-        collect(root, 0)
-        return SurfaceScan(
-            visibleText = parts.joinToString(" ").take(8_192),
-            containsSensitiveNode = containsSensitiveNode,
-            truncated = truncated,
-        )
+        return true
     }
 
-    private fun assertCurrentSurfaceSafe() {
-        val root = requireService().activeRoot()
-            ?: throw AndroidComputerUseFfiException.Other("当前窗口不可访问")
+    private suspend fun checkedWindow(
+        tier: ComputerUseTier,
+        expected: ComputerUseWindowTarget? = null,
+        epoch: Long,
+    ): ComputerUseWindowTarget = readWindow(epoch, tier, expected, observing = false) { root, target, _ ->
+        if (checkSafeSurface(root, target.packageName, epoch)) target else null
+    }
+
+    private fun signalComputerUseChange() {
+        windowChanges.signal()
+        surfaceReviews.sessionChanged()
+    }
+
+    private suspend fun requireSurfaceReviewed(epoch: Long) {
+        if (withTimeoutOrNull(5_000L) { surfaceReviews.await(epoch) } != true) {
+            throw AndroidComputerUseFfiException.ProtectedSurface("界面安全检查未通过，操作已暂停")
+        }
+    }
+
+    private fun queueSurfaceReview(service: LingXiAccessibilityService, epoch: Long) {
+        // Capture the root now. Looking it up only on the worker can lose an entire
+        // short-lived window. Never retain the AccessibilityEvent itself.
+        val root = service.activeRoot()
+        var transferred = false
         try {
-            val packageName = root.packageName?.toString().orEmpty()
-            val scan = scanSurface(root)
-            if (
-                ComputerUseSecurity.isHardBlockedSurface(
-                    packageName = packageName,
-                    visibleText = scan.visibleText,
-                    containsSensitiveNode = scan.containsSensitiveNode,
-                    scanTruncated = scan.truncated,
-                )
-            ) {
-                stopForSecurityViolation("当前界面包含密码、支付、系统授权或无法完整检查的内容")
-                throw AndroidComputerUseFfiException.ProtectedSurface(
-                    "当前界面包含密码、支付或系统授权内容",
-                )
+            val target = root?.let { service.windowTarget(it) }
+            if (root != null && target != null) {
+                if (target.packageName == applicationContext?.packageName) return
+                if (ComputerUseSecurity.isHardBlockedPackage(target.packageName) ||
+                    ComputerUseTextBudget(MAX_EVENT_CHARACTERS).checkNode(root) != ComputerUseSurfaceScan.Safe
+                ) {
+                    stopForSecurityViolation(SURFACE_VIOLATION, epoch)
+                    return
+                }
             }
+            transferred = true
+            surfaceReviews.enqueue(
+                epoch = epoch,
+                generation = generation.get(),
+                target = target,
+                inspect = { reviewSurface(service, epoch, root) },
+                release = { root?.recycle() },
+            )
         } finally {
-            root.recycle()
+            if (!transferred) root?.recycle()
         }
     }
 
-    private fun currentSurfaceViolation(): String? {
-        val root = accessibility?.activeRoot() ?: return null
-        return try {
-            val packageName = root.packageName?.toString().orEmpty()
-            if (
-                !shouldInspectComputerUseSurface(
-                    hostPackage = applicationContext?.packageName,
-                    rootPackage = packageName,
-                )
-            ) {
-                return null
+    private suspend fun reviewSurface(
+        service: LingXiAccessibilityService,
+        epoch: Long,
+        captured: AccessibilityNodeInfo?,
+    ): Boolean {
+        // A root or a child can be briefly unavailable during a layout transition.
+        // Retry only absence, never a positive match, error or exceeded budget.
+        repeat(3) { attempt ->
+            if (attempt != 0) delay(40)
+            if (sessionEpoch.get() != epoch || accessibility !== service) return false
+            val root = if (attempt == 0) captured else service.activeRoot()
+            if (root == null) return@repeat
+            try {
+                val packageName = root.packageName?.toString().orEmpty()
+                if (packageName.isBlank()) return@repeat
+                if (!shouldInspectComputerUseSurface(applicationContext?.packageName, packageName)) return true
+                if (ComputerUseSecurity.isHardBlockedPackage(packageName)) return false
+                when (scanComputerUseSurface(root)) {
+                    ComputerUseSurfaceScan.Safe -> return true
+                    ComputerUseSurfaceScan.MissingChild -> Unit
+                    ComputerUseSurfaceScan.Sensitive, ComputerUseSurfaceScan.Incomplete -> return false
+                }
+            } finally {
+                if (attempt != 0) root.recycle()
             }
-            val scan = scanSurface(root)
-            if (
-                ComputerUseSecurity.isHardBlockedSurface(
-                    packageName = packageName,
-                    visibleText = scan.visibleText,
-                    containsSensitiveNode = scan.containsSensitiveNode,
-                    scanTruncated = scan.truncated,
-                )
-            ) {
-                "检测到密码、支付、系统授权或无法完整检查的界面"
-            } else {
-                null
-            }
-        } finally {
-            root.recycle()
         }
+        return false
     }
 
-    private fun stopForSecurityViolation(message: String) {
+    private fun stopForSecurityViolation(message: String, epoch: Long) {
         val context = applicationContext ?: return
         if (
             !ComputerUseSecurity.hasActiveAuthorization(
@@ -1586,25 +1705,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         ) {
             return
         }
-        mutableState.value = mutableState.value.copy(lastError = message)
-        stop(context, "security-violation")
-    }
-
-    private fun JSONObject.matches(node: JSONObject): Boolean {
-        fun optionalContains(key: String, nodeKey: String = key): Boolean {
-            if (!has(key) || isNull(key)) return true
-            val query = optString(key)
-            return node.optString(nodeKey).contains(query, ignoreCase = true)
-        }
-        fun optionalBoolean(key: String): Boolean =
-            !has(key) || isNull(key) || optBoolean(key) == node.optBoolean(key)
-        return optionalContains("text") &&
-            optionalContains("content_description") &&
-            optionalContains("resource_id") &&
-            optionalContains("class_name") &&
-            optionalBoolean("clickable") &&
-            optionalBoolean("editable") &&
-            optionalBoolean("enabled")
+        stopSession(context, "security-violation", epoch, message)
     }
 
     private fun JSONObject.coordinateTarget(nodes: List<NodeSnapshot>): NodeSnapshot? {
@@ -1614,8 +1715,8 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         return nodes.asSequence()
             .filter { node ->
                 val bounds = node.json.getJSONObject("bounds")
-                x in bounds.getInt("left")..bounds.getInt("right") &&
-                    y in bounds.getInt("top")..bounds.getInt("bottom")
+                x in bounds.getInt("left") until bounds.getInt("right") &&
+                    y in bounds.getInt("top") until bounds.getInt("bottom")
             }
             .minByOrNull { node ->
                 val bounds = node.json.getJSONObject("bounds")
@@ -1629,11 +1730,15 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         original: NodeSnapshot?,
         refreshed: List<NodeSnapshot>,
     ): NodeSnapshot? {
-        if (original == null) return action.coordinateTarget(refreshed)
+        if (original == null) {
+            if (action.coordinateTarget(refreshed) != null) {
+                throw AndroidComputerUseFfiException.StaleNode("确认期间目标已变化")
+            }
+            return null
+        }
 
         val candidate = if (
-            action.has("x") &&
-            action.has("y") &&
+            action.isNull("node_id") &&
             !action.isNull("x") &&
             !action.isNull("y")
         ) {
@@ -1655,7 +1760,7 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
 
         val resourceId = json.stableString("resource_id")
         val otherResourceId = other.json.stableString("resource_id")
-        if (resourceId != otherResourceId) return false
+        if (resourceId != otherResourceId || focused != other.focused) return false
         if (json.optString("class_name") != other.json.optString("class_name")) return false
         if (summary != other.summary) return false
 
@@ -1725,28 +1830,33 @@ object ComputerUseFeatureProvider : ComputerUseFeature, AndroidComputerUseHost {
         val token: String,
         val ref: NodeRef,
         val json: JSONObject,
+        val encoded: String,
         val summary: String,
+        val focused: Boolean,
     )
 
     private data class TreeSnapshot(
-        val json: JSONObject,
-        val nodes: MutableList<NodeSnapshot>,
-        val truncated: Boolean,
-    )
-
-    private data class SurfaceScan(
-        val visibleText: String,
-        val containsSensitiveNode: Boolean,
-        val truncated: Boolean,
+        val tree: ComputerUseTree,
+        val nodes: List<NodeSnapshot>,
+        val target: ComputerUseWindowTarget,
     )
 
     private const val APPROVAL_NOTIFICATION_ID = 0x4356
-    private val SYSTEM_UI_GLOBAL_ACTIONS = setOf(
-        "home",
-        "recents",
-        "notifications",
-        "quick_settings",
-    )
+}
+
+/** A rejected step ends this action and the enclosing batch, even after earlier progress. */
+internal suspend fun ComputerUseActionReceipt.performScrollSteps(
+    amount: Int,
+    dispatch: suspend () -> Boolean,
+): Boolean {
+    val planned = amount.coerceIn(1, 10)
+    repeat(planned) { accepted ->
+        if (!dispatch()) {
+            if (accepted > 0) partialScroll(accepted, planned)
+            return false
+        }
+    }
+    return true
 }
 
 internal fun AudioOperationException.toComputerUseAudioFfiException(): AndroidComputerUseFfiException = when (kind) {

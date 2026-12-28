@@ -7,6 +7,7 @@ import com.lingxi.code.R
 @Composable
 internal fun settingsLabel(text: String): String = when (text) {
     "Connect" -> stringResource(R.string.settings_group_connect)
+    "Computer use" -> stringResource(R.string.settings_title_computer_use)
     "Browser" -> stringResource(R.string.settings_browser_title)
     "Protocol" -> stringResource(R.string.settings_provider_protocol)
     "Models" -> stringResource(R.string.settings_group_models_hub)

@@ -24,23 +24,11 @@ import com.lingxi.code.R
 class ComputerUseSessionService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var projectionCapture: MediaProjectionCapture? = null
-    private val stopAtMaximum = Runnable {
-        ComputerUseFeatureProvider.stop(this, "maximum-duration")
-    }
-    private val stopWhenIdle = object : Runnable {
-        override fun run() {
-            val idleFor = System.currentTimeMillis() - ComputerUseFeatureProvider.lastInteractionMs()
-            if (idleFor >= IDLE_TIMEOUT_MS) {
-                ComputerUseFeatureProvider.stop(this@ComputerUseSessionService, "idle-timeout")
-            } else {
-                handler.postDelayed(this, IDLE_TIMEOUT_MS - idleFor)
-            }
-        }
-    }
+    private var owner: ComputerUseServiceStart? = null
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) {
-                ComputerUseFeatureProvider.stop(context, "screen-locked")
+                owner?.let { ComputerUseFeatureProvider.stopFromService(context, it, "screen-locked") }
             }
         }
     }
@@ -52,68 +40,107 @@ class ComputerUseSessionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            ComputerUseFeatureProvider.stop(this, "notification-stop")
+        val epoch = intent?.getLongExtra(EXTRA_SESSION_EPOCH, -1L) ?: return ignoreCommand(startId)
+        val start = when (intent.action) {
+            ACTION_STOP -> {
+                val current = owner ?: return ignoreCommand(startId)
+                if (current.epoch != epoch || intent.identifier != current.stopIdentifier) return ignoreCommand(startId)
+                ComputerUseFeatureProvider.stopFromService(this, current, "notification-stop")
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH_FOREGROUND_TYPES -> {
+                val current = owner ?: return ignoreCommand(startId)
+                if (current.epoch != epoch || !ComputerUseFeatureProvider.ownsService(current)) {
+                    return ignoreCommand(startId)
+                }
+                current
+            }
+            ACTION_START -> {
+                val next = ComputerUseServiceStart(epoch, startId)
+                if (!ComputerUseFeatureProvider.onServiceStarting(next)) return ignoreCommand(startId)
+                handler.removeCallbacksAndMessages(null)
+                owner = next
+                closeCapture()
+                next
+            }
+            else -> return ignoreCommand(startId)
+        }
+        if (!refreshForegroundNotification(start)) {
+            fail(start, "Computer Use 前台服务无法启用所需的控制或麦克风类型")
             return START_NOT_STICKY
         }
-        if (!ComputerUseFeatureProvider.hasInMemoryGrants()) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (!refreshForegroundNotification()) {
-            ComputerUseFeatureProvider.failAndStop(
-                this,
-                "Computer Use 前台服务无法启用所需的控制或麦克风类型",
-            )
-            return START_NOT_STICKY
-        }
-        if (intent?.action == ACTION_REFRESH_FOREGROUND_TYPES) {
+        if (intent.action == ACTION_REFRESH_FOREGROUND_TYPES) {
             return START_NOT_STICKY
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            val resultCode = intent?.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE)
-                ?: Int.MIN_VALUE
+            val resultCode = intent.getIntExtra(EXTRA_PROJECTION_RESULT_CODE, Int.MIN_VALUE)
             @Suppress("DEPRECATION")
-            val data = if (Build.VERSION.SDK_INT >= 33) {
-                intent?.getParcelableExtra(EXTRA_PROJECTION_DATA, Intent::class.java)
-            } else {
-                intent?.getParcelableExtra(EXTRA_PROJECTION_DATA)
-            }
+            val data = intent.getParcelableExtra<Intent>(EXTRA_PROJECTION_DATA)
             if (resultCode == Int.MIN_VALUE || data == null) {
-                ComputerUseFeatureProvider.failAndStop(this, "缺少屏幕捕获授权")
+                fail(start, "缺少屏幕捕获授权")
                 return START_NOT_STICKY
             }
             runCatching {
-                MediaProjectionCapture(this).also {
+                MediaProjectionCapture(this) {
+                    ComputerUseFeatureProvider.stopFromService(this, start, "media-projection-stopped")
+                }.also {
                     it.start(resultCode, data)
                     projectionCapture = it
                 }
             }.onFailure {
-                ComputerUseFeatureProvider.failAndStop(this, it.message ?: "屏幕捕获启动失败")
+                fail(start, it.message ?: "屏幕捕获启动失败")
                 return START_NOT_STICKY
             }
         }
-        ComputerUseFeatureProvider.onServiceStarted(projectionCapture)
-        handler.removeCallbacks(stopAtMaximum)
-        handler.removeCallbacks(stopWhenIdle)
-        handler.postDelayed(stopAtMaximum, MAX_SESSION_MS)
-        handler.postDelayed(stopWhenIdle, IDLE_TIMEOUT_MS)
+        if (!ComputerUseFeatureProvider.onServiceStarted(start, projectionCapture)) {
+            closeCapture()
+            return ignoreCommand(startId)
+        }
+        handler.postDelayed({
+            ComputerUseFeatureProvider.stopFromService(this, start, "maximum-duration")
+        }, MAX_SESSION_MS)
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                if (!ComputerUseFeatureProvider.ownsService(start)) return
+                val idleFor = System.currentTimeMillis() - ComputerUseFeatureProvider.lastInteractionMs()
+                if (idleFor >= IDLE_TIMEOUT_MS) {
+                    ComputerUseFeatureProvider.stopFromService(this@ComputerUseSessionService, start, "idle-timeout")
+                } else {
+                    handler.postDelayed(this, IDLE_TIMEOUT_MS - idleFor)
+                }
+            }
+        }, IDLE_TIMEOUT_MS)
         return START_NOT_STICKY
     }
 
+    private fun ignoreCommand(startId: Int): Int {
+        // A delayed command must not stop a newer session on this instance.
+        if (owner?.let(ComputerUseFeatureProvider::ownsService) != true) stopSelf(startId)
+        return START_NOT_STICKY
+    }
+
+    private fun fail(start: ComputerUseServiceStart, message: String) {
+        ComputerUseFeatureProvider.stopFromService(this, start, "service-error", message)
+    }
+
     override fun onDestroy() {
-        handler.removeCallbacks(stopAtMaximum)
-        handler.removeCallbacks(stopWhenIdle)
+        handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(screenReceiver) }
-        projectionCapture?.close()
-        projectionCapture = null
-        ComputerUseFeatureProvider.onServiceDestroyed()
+        owner?.let { ComputerUseFeatureProvider.onServiceDestroyed(this, it) }
+        owner = null
+        closeCapture()
         super.onDestroy()
+    }
+
+    private fun closeCapture() {
+        runCatching { projectionCapture?.close() }
+        projectionCapture = null
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun refreshForegroundNotification(): Boolean {
+    private fun refreshForegroundNotification(start: ComputerUseServiceStart): Boolean {
+        if (!computerUseNotificationsEnabled(this)) return false
         val microphoneReady = shouldActivateMicrophoneForegroundService(
             listenEnabled = ComputerUseFeatureProvider.isListenConfigured(),
             microphoneGranted =
@@ -135,25 +162,26 @@ class ComputerUseSessionService : Service() {
             ServiceCompat.startForeground(
                 this,
                 NOTIFICATION_ID,
-                buildNotification(microphoneReady),
+                buildNotification(start, microphoneReady),
                 foregroundType,
             )
         }.onSuccess {
-            ComputerUseFeatureProvider.onForegroundTypesUpdated(microphoneReady)
+            ComputerUseFeatureProvider.onForegroundTypesUpdated(start, microphoneReady)
         }.onFailure {
-            ComputerUseFeatureProvider.onForegroundTypesUpdated(false)
+            ComputerUseFeatureProvider.onForegroundTypesUpdated(start, false)
         }.isSuccess
     }
 
-    private fun buildNotification(microphoneReady: Boolean) =
-        NotificationCompat.Builder(this, CHANNEL_ID)
+    private fun buildNotification(start: ComputerUseServiceStart, microphoneReady: Boolean) =
+        NotificationCompat.Builder(this, COMPUTER_USE_CHANNEL_ID)
         .setSmallIcon(R.mipmap.ic_launcher_foreground)
-        .setContentTitle("Computer Use 正在控制设备")
+        .setContentTitle(getString(R.string.cron_computer_use_notification_title))
+        .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         .setContentText(
             if (microphoneReady) {
-                "仅允许所选应用；本会话已允许语音听取。点击可返回灵犀。"
+                getString(R.string.settings_cu_mic_granted)
             } else {
-                "仅允许本次会话选中的应用。点击可返回灵犀。"
+                getString(R.string.settings_cu_live_grants)
             },
         )
         .setOngoing(true)
@@ -170,11 +198,14 @@ class ComputerUseSessionService : Service() {
         )
         .addAction(
             0,
-            "立即停止",
+            getString(R.string.cron_computer_use_notification_stop),
             PendingIntent.getService(
                 this,
                 1,
-                Intent(this, ComputerUseSessionService::class.java).setAction(ACTION_STOP),
+                Intent(this, ComputerUseSessionService::class.java)
+                    .setAction(ACTION_STOP)
+                    .setIdentifier(start.stopIdentifier)
+                    .putExtra(EXTRA_SESSION_EPOCH, start.epoch),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             ),
         )
@@ -184,11 +215,11 @@ class ComputerUseSessionService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(
-                CHANNEL_ID,
-                "Computer Use 控制会话",
+                COMPUTER_USE_CHANNEL_ID,
+                getString(R.string.settings_title_computer_use),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "显示正在进行的 Android Computer Use 控制会话"
+                description = getString(R.string.settings_computer_use_sub)
                 setShowBadge(false)
             },
         )
@@ -201,15 +232,16 @@ class ComputerUseSessionService : Service() {
             "com.lingxi.code.computeruse.REFRESH_FOREGROUND_TYPES"
         internal const val EXTRA_PROJECTION_RESULT_CODE = "projection_result_code"
         internal const val EXTRA_PROJECTION_DATA = "projection_data"
+        internal const val EXTRA_SESSION_EPOCH = "session_epoch"
         internal const val IDLE_TIMEOUT_MS = 30 * 60 * 1000L
         internal const val MAX_SESSION_MS = 2 * 60 * 60 * 1000L
-        private const val CHANNEL_ID = "computer_use_session"
         private const val NOTIFICATION_ID = 0x4355
 
-        internal fun refreshForegroundTypes(context: Context) {
+        internal fun refreshForegroundTypes(context: Context, epoch: Long) {
             context.startService(
                 Intent(context, ComputerUseSessionService::class.java)
-                    .setAction(ACTION_REFRESH_FOREGROUND_TYPES),
+                    .setAction(ACTION_REFRESH_FOREGROUND_TYPES)
+                    .putExtra(EXTRA_SESSION_EPOCH, epoch),
             )
         }
     }

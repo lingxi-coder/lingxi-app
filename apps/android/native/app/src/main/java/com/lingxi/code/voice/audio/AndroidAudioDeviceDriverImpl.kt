@@ -425,7 +425,7 @@ internal class AndroidAudioDeviceDriverImpl(
             currentCoroutineContext().ensureActive()
             if (state.stopped.get()) throw CancellationException("playback was stopped before output began")
             track.play()
-            withTimeout(playbackTimeoutMs(frameCount, sampleRateHz)) {
+            withTimeout(audioPlaybackTimeoutMs(frameCount, sampleRateHz)) {
                 var offset = 0
                 while (offset < pcm.size) {
                     currentCoroutineContext().ensureActive()
@@ -587,15 +587,8 @@ internal class AndroidAudioDeviceDriverImpl(
     private fun newMediaRecorder(context: Context): MediaRecorder =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(context) else MediaRecorder()
 
-    private fun playbackTimeoutMs(frameCount: Int, sampleRateHz: Int): Long {
-        val expectedMs = (frameCount.toLong() * 1_000L + sampleRateHz - 1L) / sampleRateHz
-        return (expectedMs + PLAYBACK_TIMEOUT_GRACE_MS).coerceIn(PLAYBACK_TIMEOUT_GRACE_MS, MAX_PLAYBACK_TIMEOUT_MS)
-    }
-
     private companion object {
         const val AUDIO_WRITE_RETRY_MS = 10L
-        const val PLAYBACK_TIMEOUT_GRACE_MS = 5_000L
-        const val MAX_PLAYBACK_TIMEOUT_MS = 10 * 60 * 1_000L
         const val MEDIA_PREPARE_TIMEOUT_MS = 30_000L
     }
 }

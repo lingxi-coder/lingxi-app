@@ -42,6 +42,7 @@ import com.lingxi.code.model.CatalogModelDetails
 import com.lingxi.code.model.ConnStatus
 import com.lingxi.code.model.GenericProvider
 import com.lingxi.code.model.ModelMetadata
+import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.theme.LingXiTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -96,6 +97,52 @@ class ProviderModelUiTest {
         rule.onNodeWithText(text(R.string.settings_provider_custom_model_id)).performClick()
         rule.onNodeWithTag("provider.models.custom").performTextReplacement("custom-model")
         rule.runOnIdle { assertEquals("custom-model", provider.model) }
+    }
+
+    @Test fun customModelImageInputSwitchPreservesEachModelAndSavesThroughProviderEditor() {
+        val store = SettingsStore()
+        val id = store.addProvider(ProviderKind.Llm, "custom")
+        store.updateProvider(ProviderKind.Llm, id) { it.copy(url = initial.url, model = "vendor/vision") }
+        store.applyLlmConfiguration { true }
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                val state by store.state.collectAsState()
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                    ProviderEditPage(ProviderKind.Llm, id, state, store, onPop = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("provider.models.open").performScrollTo().performClick()
+        val imageInput = rule.onNodeWithTag("provider.models.image-input")
+        imageInput.assertIsOff().performClick().assertIsOn()
+        rule.runOnIdle { assertEquals(setOf(id), store.state.value.pendingLlmProviderChanges) }
+        val custom = rule.onNodeWithTag("provider.models.custom")
+        custom.performTextReplacement("other/vision")
+        imageInput.assertIsOff().performClick().assertIsOn()
+        custom.performTextReplacement("vendor/vision")
+        imageInput.assertIsOn().performClick().assertIsOff()
+        rule.runOnIdle {
+            val saved = store.state.value.llmProviders.single { it.id == id }
+            assertEquals(setOf("other/vision"), saved.visionModels)
+            assertEquals("vendor/vision", saved.model)
+            assertNull(saved.visibleModelIds)
+        }
+    }
+
+    @Test fun imageInputIsHiddenForBuiltInProfilesAndEmptyCustomModelIds() {
+        val editing = mutableStateOf(initial.copy(preset = "openai", catalogBaseUrl = initial.url))
+        rule.setContent {
+            LingXiTheme(darkTheme = true) {
+                ProviderModelSheet(editing.value, emptyList(), true, false, onUpdate = {}, onSelect = {}, onDismiss = {})
+            }
+        }
+        val imageInput = rule.onNodeWithTag("provider.models.image-input")
+        rule.onNodeWithTag("provider.models.custom").assertIsDisplayed()
+        imageInput.assertDoesNotExist()
+        rule.runOnIdle { editing.value = initial.copy(model = " ") }
+        imageInput.assertDoesNotExist()
+        rule.runOnIdle { editing.value = initial }
+        imageInput.assertIsOff()
     }
 
     @Test fun visibilityCheckboxesAndProviderSwitchPreserveTheDefaultModel() {

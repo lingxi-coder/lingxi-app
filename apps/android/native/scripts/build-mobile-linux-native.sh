@@ -46,6 +46,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ANDROID_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${ANDROID_DIR}/../../.." && pwd)"
 PYTHON="${PYTHON:-python3}"
+PROFILE="${LINGXI_FFI_PROFILE:-release}"
+case "${PROFILE}" in
+  release|debug) ;;
+  *) echo "ERROR: LINGXI_FFI_PROFILE must be release or debug" >&2; exit 2 ;;
+esac
 SDK_ROOT="$("$PYTHON" "${REPO_ROOT}/scripts/lib/mobile_linux_source.py" --root)"
 # Both distributions consume one Maven coordinate for the SDK helpers. Build
 # those helpers once per invocation and stage the exact same bytes for each
@@ -94,7 +99,7 @@ done
 # Remove obsolete helper copies and validate the requested FFI distributions.
 if [[ "${SUPPORT_ONLY}" == false ]]; then
   for distribution in "${VARIANTS[@]}"; do
-    jni_root="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/src/${distribution}/jniLibs}"
+    jni_root="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/build/jni/${distribution}/${PROFILE}}"
     for abi in arm64-v8a x86_64; do
       for name in libproot.so libproot-loader.so libmobile_linux_policy_launcher.so libpty_bridge.so libmksh.so libtoybox.so; do
         rm -f "${jni_root}/${abi}/${name}"

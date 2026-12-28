@@ -211,10 +211,11 @@ fun ChatScreen(
     remoteModelSelection: Boolean = false,
     /** Opens the matching provider editor, or the provider list for null. */
     onOpenProviderSettings: (String?) -> Unit = { onOpenModelSettings() },
-    /** Missing Direct-build Computer Use prerequisites, or null when ready/unavailable. */
+    /** Direct-build setup guidance or a live device-control session. */
     computerUseSetup: ComputerUseSetupStatus? = null,
     /** Opens settings directly at the Computer Use configuration page. */
-    onOpenComputerUseSettings: () -> Unit = {},
+    onOpenComputerUseSettings: (() -> Unit)? = null,
+    onStopComputerUse: () -> Unit = {},
     /** Hides the setup banner until readiness changes or a new android_use call needs it. */
     onDismissComputerUseSetup: () -> Unit = {},
     /** Opens the full-screen terminal with [initCommand] prefilled, not run. */
@@ -472,6 +473,7 @@ fun ChatScreen(
                     onNewChat = onNewChat,
                     onOpenSideChats = onOpenSideChats,
                     onOpenFiles = onOpenFiles,
+                    onOpenComputerUseSettings = onOpenComputerUseSettings,
                     state = state,
                     onResumeWorkflow = onResumeWorkflow,
                     onToggleToolCall = onToggleToolCall,
@@ -549,12 +551,16 @@ fun ChatScreen(
                     }
                 }
             }
-            computerUseSetup?.let {
-                ComputerUseSetupBanner(
-                    status = it,
-                    onOpenComputerUseSettings = onOpenComputerUseSettings,
-                    onDismiss = onDismissComputerUseSetup,
-                )
+            if (computerUseSetup != null && onOpenComputerUseSettings != null) {
+                if (computerUseSetup.sessionActive || computerUseSetup.sessionStarting) {
+                    ComputerUseSessionRow(computerUseSetup, onOpenComputerUseSettings, onStopComputerUse)
+                } else {
+                    ComputerUseSetupBanner(
+                        status = computerUseSetup,
+                        onOpenComputerUseSettings = onOpenComputerUseSettings,
+                        onDismiss = onDismissComputerUseSetup,
+                    )
+                }
             }
             if (modelSetupRequired) {
                 ModelSetupBanner(onOpenModelSettings = onOpenModelSettings, availabilityNotice = modelAvailabilityNotice)
@@ -683,39 +689,29 @@ fun ChatScreen(
 internal fun pendingQuestionSheetAllowsTransition(target: SheetValue): Boolean =
     target != SheetValue.Hidden
 
-/**
- * Real Direct-build Computer Use readiness projected into the conversation UI.
- *
- * The feature is usable only when Accessibility is connected, a browser is
- * authorized, and the user-started session is active.
- */
+/** Setup guidance is scoped to the apps requested by the current tool call. */
 data class ComputerUseSetupStatus(
     val accessibilityEnabled: Boolean,
-    val browserAuthorized: Boolean,
+    val appAuthorized: Boolean,
     val sessionActive: Boolean,
     val sessionStarting: Boolean = false,
+    val browserRequired: Boolean = false,
+    val tierInsufficient: Boolean = false,
 ) {
     val ready: Boolean
-        get() = accessibilityEnabled && browserAuthorized && sessionActive
+        get() = accessibilityEnabled && appAuthorized && sessionActive
 
-    /**
-     * Human-readable list of the still-missing setup steps, joined by "、".
-     *
-     * A plain function (not a property) because it needs [strings] to resolve
-     * real localized copy at the ONE production render site
-     * ([ComputerUseSetupBanner]); [strings] defaults to
-     * [DefaultConversationStrings] (the exact zh-Hans literals) so
-     * `ComputerUseSetupStatusTest` — which asserts this from a plain JVM test
-     * with no Android `Context` — keeps passing unmodified but for the added
-     * `()` call syntax.
-     */
     fun missingSteps(strings: ConversationStrings = DefaultConversationStrings): String =
         buildList {
             if (!accessibilityEnabled) {
                 add(strings.resolve(R.string.chat_computer_use_missing_accessibility, "启用 LingXi 无障碍服务"))
             }
-            if (!browserAuthorized) {
-                add(strings.resolve(R.string.chat_computer_use_missing_browser, "授权浏览器"))
+            if (!appAuthorized) {
+                add(when {
+                    tierInsufficient -> strings.resolve(R.string.chat_computer_use_missing_tier, "调整目标应用权限")
+                    browserRequired -> strings.resolve(R.string.chat_computer_use_missing_browser, "授权浏览器")
+                    else -> strings.resolve(R.string.chat_computer_use_missing_app, "授权目标应用")
+                })
             }
             if (!sessionActive) {
                 add(if (sessionStarting) {
@@ -736,6 +732,7 @@ private fun TopBar(
     onOpenInbox: (() -> Unit)?,
     onOpenSettings: (() -> Unit)?,
     onOpenFiles: (() -> Unit)?,
+    onOpenComputerUseSettings: (() -> Unit)?,
     state: ChatState,
     onResumeWorkflow: (String) -> Unit,
     onToggleToolCall: (String) -> Unit,
@@ -771,7 +768,7 @@ private fun TopBar(
                     stringResource(R.string.side_chats_title), Modifier.testTag("conversation.side-chats"))
             }
             IconButton(LXIconName.Edit, t.text, 22.dp, onNewChat, stringResource(R.string.chat_new_chat))
-            ConversationSummaryMenu(state, onResumeWorkflow, onToggleToolCall, onOpenFiles)
+            ConversationSummaryMenu(state, onResumeWorkflow, onToggleToolCall, onOpenFiles, onOpenComputerUseSettings)
             onOpenSettings?.let { open ->
                 IconButton(LXIconName.Cog, t.text, 22.dp, open,
                     stringResource(R.string.settings_title_main), Modifier.testTag("settings.gear"))
@@ -1164,21 +1161,43 @@ private fun ModelSetupBanner(onOpenModelSettings: () -> Unit, availabilityNotice
     )
 }
 
-/**
- * Composable-context localized rendering of [ComputerUseSetupStatus.missingSteps] —
- * the real [stringResource] lookup counterpart, since the pure member function
- * has no `Context` to resolve the user's actual selected language from.
- */
+/** Keep one-tap stop available even when a new request needs a different grant. */
 @Composable
-private fun missingStepsLabel(status: ComputerUseSetupStatus): String {
-    val accessibility = stringResource(R.string.chat_computer_use_missing_accessibility)
-    val browser = stringResource(R.string.chat_computer_use_missing_browser)
-    val session = stringResource(R.string.settings_cu_start_session)
-    return buildList {
-        if (!status.accessibilityEnabled) add(accessibility)
-        if (!status.browserAuthorized) add(browser)
-        if (!status.sessionActive) add(session)
-    }.joinToString("、")
+internal fun ComputerUseSessionRow(
+    status: ComputerUseSetupStatus,
+    onOpenSettings: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val palette = LingXiTheme.palette
+    val detail = when {
+        status.sessionStarting -> stringResource(R.string.settings_cu_state_starting)
+        status.ready -> stringResource(R.string.settings_cu_state_active)
+        else -> status.missingSteps(conversationStrings(LocalContext.current))
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onOpenSettings)
+                .testTag("conversation.computer-use.status"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LXIcon(LXIconName.Computer, size = 18.dp, color = palette.accent)
+            Text(
+                text = stringResource(R.string.settings_title_computer_use) + " · " + detail,
+                color = palette.text,
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TextButton(onClick = onStop, modifier = Modifier.testTag("conversation.computer-use.stop")) {
+            Text(stringResource(R.string.cron_computer_use_notification_stop), color = palette.danger)
+        }
+    }
 }
 
 /** Direct link from an unavailable Computer Use state to its complete setup page. */
@@ -1190,8 +1209,11 @@ internal fun ComputerUseSetupBanner(
 ) {
     SetupNotice(
         title = stringResource(R.string.chat_computer_use_unavailable_title),
-        detail = stringResource(R.string.chat_computer_use_unavailable_detail, missingStepsLabel(status)),
-        icon = LXIconName.Sparkle,
+        detail = stringResource(
+            R.string.chat_computer_use_unavailable_detail,
+            status.missingSteps(conversationStrings(LocalContext.current)),
+        ),
+        icon = LXIconName.Computer,
         action = stringResource(R.string.chat_go_enable),
         onAction = onOpenComputerUseSettings,
         tag = UiTags.COMPUTER_USE_SETUP_BANNER,
@@ -1212,6 +1234,7 @@ private fun ErrorBanner(error: ChatError, onDismiss: () -> Unit, modifier: Modif
     val headline = if (error.message.startsWith(resumeFailure)) resumeFailure else when (error.kind) {
         ChatErrorKind.AUTH -> stringResource(R.string.chat_error_auth_headline)
         ChatErrorKind.NETWORK -> stringResource(R.string.chat_error_transport)
+        ChatErrorKind.IMAGE_INPUT -> stringResource(R.string.chat_error_image_input)
         ChatErrorKind.GENERIC -> stringResource(R.string.chat_error_generic_headline)
     }
     var showDetails by remember(error) { mutableStateOf(false) }

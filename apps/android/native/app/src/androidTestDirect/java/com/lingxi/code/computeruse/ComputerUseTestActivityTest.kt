@@ -5,14 +5,17 @@ import android.text.InputType
 import android.view.WindowManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.replaceText
+import androidx.test.espresso.action.ViewActions.scrollTo
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withInputType
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.lingxi.code.R
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -34,8 +37,9 @@ class ComputerUseTestActivityTest {
                     ),
                 )
             onView(withId(R.id.computer_use_test_scroll)).check(matches(isDisplayed()))
-            onView(withId(R.id.computer_use_test_webview)).check(matches(isDisplayed()))
-            onView(withId(R.id.computer_use_test_canvas)).check(matches(isDisplayed()))
+            closeSoftKeyboard()
+            onView(withId(R.id.computer_use_test_webview)).perform(scrollTo()).check(matches(isDisplayed()))
+            onView(withId(R.id.computer_use_test_canvas)).perform(scrollTo()).check(matches(isDisplayed()))
         }
     }
 
@@ -46,7 +50,7 @@ class ComputerUseTestActivityTest {
             .putExtra(ComputerUseTestActivity.EXTRA_FLAG_SECURE, true)
         ActivityScenario.launch<ComputerUseTestActivity>(intent).use { scenario ->
             scenario.onActivity { activity ->
-                assert(
+                assertTrue(
                     activity.window.attributes.flags and
                         WindowManager.LayoutParams.FLAG_SECURE != 0,
                 )

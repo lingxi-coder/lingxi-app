@@ -5,6 +5,10 @@ import android.content.Intent
 import com.lingxi.code.bindings.android.AndroidComputerUseHost
 import kotlinx.coroutines.flow.StateFlow
 
+internal const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+
+internal val SYSTEM_UI_GLOBAL_ACTIONS = setOf("home", "recents", "notifications", "quick_settings")
+
 enum class ComputerUseTier {
     Read,
     Click,
@@ -99,7 +103,8 @@ interface ComputerUseFeature {
 
     fun resolveApproval(id: String, allowed: Boolean)
 
-    fun clearAudit(context: Context)
+    /** Completes after all prior writes and returns true only once every audit file is gone. */
+    suspend fun clearAudit(context: Context): Boolean
 
     fun updateConfiguration(context: Context, configuration: ComputerUseConfiguration)
 

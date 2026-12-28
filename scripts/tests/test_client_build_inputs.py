@@ -86,6 +86,13 @@ cp response "$2"
         self.assertNotIn("bash scripts/verify-mobile-linux-native.sh --variant direct", workflow)
         self.assertIn("bash scripts/build-jni.sh --variant direct --jni-only", workflow)
         self.assertIn("Restored Android voice runtime checksum mismatch", workflow)
+        for flavor in ("play", "direct"):
+            self.assertIn(f"app/build/jni/{flavor}/release", workflow)
+            self.assertIn(f'getByName("{flavor}").jniLibs.setSrcDirs(listOf(jniRoot("{flavor}")))', gradle)
+            self.assertNotIn(f'"src/{flavor}/jniLibs"', gradle)
+        self.assertIn('rootProject.file("scripts/jni-provenance.py").absolutePath, "verify"', gradle)
+        self.assertIn('it.name == "merge${variantName}NativeLibs"', gradle)
+        self.assertIn('dependsOn(verifyJni)', gradle)
 
     def test_reuse_resolves_once_and_rejects_missing_device_slice(self):
         for tool in ("xcrun", "xcodebuild", "cargo", "rustc"):

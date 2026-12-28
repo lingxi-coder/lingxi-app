@@ -60,8 +60,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val ANDROID_COMPUTER_USE_TOOL = "android_use"
-
 private object DurableConversationTurnIds {
     private val next = AtomicLong(
         SecureRandom().nextLong().and(Long.MAX_VALUE).coerceAtLeast(1L),
@@ -2708,6 +2706,8 @@ class ChatViewModel(
                 sessionReady = true,
                 statusLine = null,
                 shellTools = emptyList(),
+                computerUseRequestKey = null,
+                computerUseTargets = emptyMap(),
                 agentRun = null,
                 contextUsage = null,
                 agentRunsByMessageId = reconstructTerminalAgentRuns(restored.transcript),
@@ -2987,6 +2987,8 @@ class ChatViewModel(
                 statusLine = status,
                 compaction = null,
                 shellTools = emptyList(),
+                computerUseRequestKey = null,
+                computerUseTargets = emptyMap(),
                 agentRun = null,
                 contextUsage = null,
                 agentRunsByMessageId = emptyMap(),
@@ -3395,6 +3397,8 @@ class ChatViewModel(
                 isNew = false,
                 statusLine = null,
                 compaction = null,
+                computerUseRequestKey = null,
+                computerUseTargets = emptyMap(),
                 error = null, // a fresh turn clears the prior turn's error banner
                 streaming = true, // gate the composer immediately, before the first event
                 liveTurnWaitingForUser = false,
@@ -3754,15 +3758,18 @@ class ChatViewModel(
             }
 
             is ReplyEvent.ToolActivity -> _state.update {
+                val requestKey = event.id?.takeIf {
+                    event.tool.equals(ANDROID_COMPUTER_USE_TOOL, ignoreCase = true)
+                }?.let { id -> "$token:$id" }
                 it.copy(
                     statusLine = event.label,
-                    computerUseRequestKey = if (
-                        event.tool.equals(ANDROID_COMPUTER_USE_TOOL, ignoreCase = true) &&
-                        event.id != null
-                    ) {
-                        "$token:${event.id}"
+                    computerUseRequestKey = requestKey ?: it.computerUseRequestKey,
+                    // Heartbeats and results omit the original input. Keep the
+                    // target only until the next distinct android_use request.
+                    computerUseTargets = if (requestKey != null && requestKey != it.computerUseRequestKey) {
+                        event.computerUseTargets
                     } else {
-                        it.computerUseRequestKey
+                        it.computerUseTargets
                     },
                     agentRun = (it.agentRun ?: AgentRunState(turnId = token))
                         .reduceTool(event),

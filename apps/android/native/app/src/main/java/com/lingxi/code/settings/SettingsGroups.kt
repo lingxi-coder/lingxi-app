@@ -61,6 +61,12 @@ internal val connectSearchKeys = listOf("IM connections", "IM 连接", "channels
     "Slack", "Discord", "iMessage", "企业微信 · WeCom", "飞书", "Feishu", "Lark", "钉钉 · DingTalk", "WhatsApp Business",
     "Messenger", "Instagram", "LINE", "Viber", "Matrix", "Zulip")
 
+internal val computerUseSearchKeys = listOf(
+    "computer-use", "android_use", "accessibility", "app control", "phone control",
+    "无障碍", "無障礙", "手机控制", "手機控制", "应用控制", "應用程式控制", "电脑操控", "电脑控制",
+    "用户界面", "ユーザー補助", "アプリ操作", "접근성", "앱 제어",
+)
+
 internal val toolsAgentSearchKeys = listOf(
     "Now", "Next", "Later", "pendingMessagePriority", "Pending messages", "待发送消息", "待傳送訊息",
     "送信待ちのメッセージ", "대기 중인 메시지", "promptSuggestionEnabled", "enabledTools", "thinking", "outputStyle",
@@ -93,7 +99,7 @@ private val allEntries = listOf(
     SettingsGroupEntry(SettingsGroup.Modes, SettingsRoutes.PERMISSION_MODE, "Permission mode"),
 
     SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.LINUX_RUNTIME, "Linux runtime", listOf("terminal", "rootfs")),
-    SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.COMPUTER_USE, "Computer use", listOf("accessibility")),
+    SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.COMPUTER_USE, "Computer use", computerUseSearchKeys),
     SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.BROWSER, "Browser", listOf("browser", "浏览器", "瀏覽器", "chrome", "chromium", "edge", "brave", "firefox", "samsung", "computer use", "extension", "扩展")),
     SettingsGroupEntry(SettingsGroup.Phone, SettingsRoutes.TYPESCRIPT_LSP, "TypeScript language server", listOf("lsp")),
 

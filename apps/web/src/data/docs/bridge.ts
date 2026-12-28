@@ -310,6 +310,34 @@ try {
         ],
       },
       {
+        id: 'computer-use',
+        title: { en: 'Computer Use and the execution host', zh: 'Computer Use 与执行设备' },
+        paragraphs: [
+          {
+            en: 'Where available, /lingxi-api devices explains device tools. Check the actual session catalog and target host before requesting an action. Reading this guide or viewing a remote session does not grant access.',
+            zh: '在支持 Skill 的会话中，用 /lingxi-api devices 查看设备工具说明。发起操作前请核对本次会话的工具清单和执行设备。阅读指南或查看远程会话不会授予控制权限。',
+          },
+        ],
+        bullets: [
+          {
+            en: 'Android Direct supplies AndroidComputerUseHost for android_use. Open Settings → Computer Use, enable Accessibility and notifications, select apps and tiers, then review and start the session. Android 10 also asks for screen capture. Screen content can reach the selected model. Stop from the control notification to revoke access.',
+            zh: 'Android Direct 通过 AndroidComputerUseHost 提供 android_use。在设置 → Computer Use 开启无障碍服务与通知，选择应用和权限等级，核对后启动会话。Android 10 还需同意屏幕捕获。所选模型可能收到屏幕内容，可从控制通知停止并撤销权限。',
+          },
+          {
+            en: 'Check status and list_granted_apps first. Read and Click require the app in the foreground. Full also permits open_app and text input. request_access only verifies current grants. A browser needs its own grant. Saved choices never start a session.',
+            zh: '先查 status 和 list_granted_apps。只读、点击需要用户把目标应用切到前台。完整权限还允许 open_app 和输入文字。request_access 仅校验本次授权。浏览器也要单独授权，保存选择不会启动会话。',
+          },
+          {
+            en: 'Android Play and iOS have no local cross-app Computer Use host. Standalone Web Chat does not control the device. In a remote session, the paired computer executes actions and handles Computer Use approvals.',
+            zh: 'Android Play 和 iOS 没有本机跨应用控制能力。独立 Web 聊天不能操控本机。远程会话由配对电脑执行操作，Computer Use 的审批也在该电脑处理。',
+          },
+          {
+            en: 'On macOS Desktop, check Computer use in Coding settings, system permissions and per-app grants. Browser access is separate. In the CLI, check for the native tools and an interactive approval path. Headless sessions may omit the tools or deny actions that require approval.',
+            zh: 'macOS 桌面端请检查设置 → 编码 → Computer use、系统权限和逐应用授权。浏览器另行配置。CLI 需确认已加载原生工具并有交互审批入口。无界面会话可能不提供相关工具，或拒绝需要审批的操作。',
+          },
+        ],
+      },
+      {
         id: 'callbacks-and-commands',
         title: { en: 'Native callbacks and command flow', zh: '原生回调与命令流' },
         paragraphs: [

@@ -612,5 +612,6 @@ internal fun providerLaunchConfigurationChanged(
 ): Boolean =
     before.url.trim() != after.url.trim() ||
         before.model.trim() != after.model.trim() ||
+        before.visionModels != after.visionModels ||
         before.enabled != after.enabled ||
         before.connections != after.connections

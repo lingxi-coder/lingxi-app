@@ -15,6 +15,46 @@ class BrowserSettingsPolicyTest {
     )
 
     @Test
+    fun bulkBrowserDiscoveryUsesOneQueryAndPreservesOnlyOrderedCandidates() {
+        val candidates = (0 until 500).mapTo(linkedSetOf()) { "app.$it" }
+        var queries = 0
+        val matches = selectBrowserPackages(
+            candidates,
+            queryHandlers = {
+                queries++
+                setOf("app.200", "not.launchable", "app.1")
+            },
+            resolvePackage = { throw AssertionError("Unexpected per-package lookup") },
+        )
+        assertEquals(1, queries)
+        assertEquals(listOf("app.1", "app.200"), matches.toList())
+    }
+
+    @Test
+    fun singleTargetAndFailedBulkQueriesUseScopedResolution() {
+        var queries = 0
+        val checked = mutableListOf<String>()
+        fun resolve(candidates: Set<String>) = selectBrowserPackages(
+            candidates,
+            queryHandlers = {
+                queries++
+                throw SecurityException()
+            },
+            resolvePackage = {
+                checked += it
+                if (it == "blocked") throw SecurityException()
+                it == "browser"
+            },
+        )
+        assertEquals(emptySet<String>(), resolve(emptySet()))
+        assertEquals(setOf("browser"), resolve(setOf("browser")))
+        assertEquals(0, queries)
+        assertEquals(setOf("browser"), resolve(setOf("editor", "blocked", "browser")))
+        assertEquals(1, queries)
+        assertEquals(listOf("browser", "editor", "blocked", "browser"), checked)
+    }
+
+    @Test
     fun browserChoicesShareAppPermissionsAndPreserveOtherAppsAndAudio() {
         val selected = browserAppSelection(
             configuration, ComputerUseSessionState.Inactive, browsers,
@@ -24,6 +64,12 @@ class BrowserSettingsPolicyTest {
         assertEquals(ComputerUseTier.Full, selected.appSelections["org.example.editor"])
         assertEquals(true, selected.listenEnabled)
         assertEquals(30, selected.maxListenSeconds)
+        assertSame(selected, browserAppSelection(
+            selected, ComputerUseSessionState.Inactive, browsers, "vendor.other.browser", ComputerUseTier.Click,
+        ))
+        assertSame(selected, browserAppSelection(
+            selected, ComputerUseSessionState.Inactive, browsers, "org.example.browser", null,
+        ))
         val removed = browserAppSelection(
             selected, ComputerUseSessionState.Inactive, browsers, "vendor.other.browser", null,
         )

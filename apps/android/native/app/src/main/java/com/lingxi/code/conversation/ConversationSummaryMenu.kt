@@ -41,6 +41,7 @@ internal fun ConversationSummaryMenu(
     onResumeWorkflow: (String) -> Unit = {},
     onToggleToolCall: (String) -> Unit = {},
     onOpenFiles: (() -> Unit)? = null,
+    onOpenComputerUseSettings: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var selected by rememberSaveable(state.session.id) { mutableStateOf<ConversationSummaryCategory?>(null) }
@@ -54,6 +55,14 @@ internal fun ConversationSummaryMenu(
             onOpenFiles?.let { open -> DropdownMenuItem(text = { Text(stringResource(R.string.files_files)) },
                 leadingIcon = { LXIcon(LXIconName.Folder) }, modifier = Modifier.testTag("conversation.files"),
                 onClick = { expanded = false; open() }) }
+            onOpenComputerUseSettings?.let { open ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.settings_title_computer_use)) },
+                    leadingIcon = { LXIcon(LXIconName.Computer) },
+                    modifier = Modifier.testTag("conversation.computer-use"),
+                    onClick = { expanded = false; open() },
+                )
+            }
             ConversationSummaryCategory.entries.forEach { category ->
                 DropdownMenuItem(text = { Text(stringResource(category.title)) },
                     leadingIcon = { LXIcon(category.icon) },

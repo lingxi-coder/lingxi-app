@@ -80,6 +80,7 @@ const EVENT_SLOTS: usize = 2048;
 struct Incoming {
     data: Bytes,
     _permit: OwnedSemaphorePermit,
+    _slot: OwnedSemaphorePermit,
 }
 
 impl AsRef<[u8]> for Incoming {
@@ -88,11 +89,40 @@ impl AsRef<[u8]> for Incoming {
     }
 }
 
+/// Both transports retain the charge while a fragment is waiting for
+/// ordering, crossing a channel, or held by the RPC reader.
+pub(crate) struct ReceiveBudget {
+    bytes: Arc<Semaphore>,
+    slots: Arc<Semaphore>,
+}
+
+impl Default for ReceiveBudget {
+    fn default() -> Self {
+        Self {
+            bytes: Arc::new(Semaphore::new(RECEIVE_BYTES)),
+            slots: Arc::new(Semaphore::new(EVENT_SLOTS)),
+        }
+    }
+}
+
+impl ReceiveBudget {
+    pub(crate) fn charge(&self, data: Bytes, capacity: usize) -> Option<Bytes> {
+        let charge = u32::try_from(capacity.max(data.len()).max(MIN_CHARGE)).ok()?;
+        let slot = self.slots.clone().try_acquire_owned().ok()?;
+        let permit = self.bytes.clone().try_acquire_many_owned(charge).ok()?;
+        Some(Bytes::from_owner(Incoming {
+            data,
+            _permit: permit,
+            _slot: slot,
+        }))
+    }
+}
+
 /// Single producer for a direct peer. A send error ends the stream, including
 /// an explicit close reason when a slow consumer exhausts either limit.
 pub struct PeerEventSender {
     events: mpsc::Sender<PeerEvent>,
-    budget: Arc<Semaphore>,
+    budget: ReceiveBudget,
     ended: bool,
 }
 
@@ -105,7 +135,7 @@ impl PeerEvents {
         let (events, receiver) = mpsc::channel(EVENT_SLOTS + 1);
         let sender = PeerEventSender {
             events,
-            budget: Arc::new(Semaphore::new(RECEIVE_BYTES)),
+            budget: ReceiveBudget::default(),
             ended: false,
         };
         (sender, Self(receiver))
@@ -150,16 +180,10 @@ impl PeerEventSender {
                 if data.len() > FRAGMENT_MAX_BYTES {
                     return self.fail("protocol_error");
                 }
-                let Ok(charge) = u32::try_from(capacity.max(data.len()).max(MIN_CHARGE)) else {
+                let Some(data) = self.budget.charge(data, capacity) else {
                     return self.fail("receive_overflow");
                 };
-                let Ok(permit) = self.budget.clone().try_acquire_many_owned(charge) else {
-                    return self.fail("receive_overflow");
-                };
-                PeerEvent::Message(Bytes::from_owner(Incoming {
-                    data,
-                    _permit: permit,
-                }))
+                PeerEvent::Message(data)
             }
             other => other,
         };
@@ -256,9 +280,12 @@ mod tests {
         assert_eq!(data.as_ptr(), original);
         let copy = data.clone();
         drop(data);
-        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES - capacity);
+        assert_eq!(
+            sender.budget.bytes.available_permits(),
+            RECEIVE_BYTES - capacity
+        );
         drop(copy);
-        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES);
+        assert_eq!(sender.budget.bytes.available_permits(), RECEIVE_BYTES);
     }
 
     #[tokio::test]
@@ -272,7 +299,7 @@ mod tests {
             .await
             .unwrap();
         let (mut sender, events) = PeerEvents::channel();
-        sender.budget = Arc::new(Semaphore::new(2 * FRAGMENT_MAX_BYTES));
+        sender.budget.bytes = Arc::new(Semaphore::new(2 * FRAGMENT_MAX_BYTES));
         let (link, mut rpc) = DirectLink::start(peer.peer, events);
         let message = |id| PeerEvent::Message(Bytes::from(vec![id; FRAGMENT_MAX_BYTES]));
         sender.send(message(1)).unwrap();
@@ -280,12 +307,12 @@ mod tests {
         // Seeing Open guarantees the first fragment is in the second queue.
         link.wait_open().await.unwrap();
         sender.send(message(2)).unwrap();
-        assert_eq!(sender.budget.available_permits(), 0);
+        assert_eq!(sender.budget.bytes.available_permits(), 0);
         let Some(LinkEvent::Fragment(first)) = rpc.recv().await else {
             panic!()
         };
         assert_eq!(first[0], 1);
-        assert_eq!(sender.budget.available_permits(), 0);
+        assert_eq!(sender.budget.bytes.available_permits(), 0);
         drop(first);
         sender.send(message(3)).unwrap();
         assert_eq!(sender.send(message(4)), Err("receive_overflow"));
@@ -302,7 +329,10 @@ mod tests {
         );
         link.close("closed");
         assert_eq!(rpc.recv().await, None);
-        assert_eq!(sender.budget.available_permits(), 2 * FRAGMENT_MAX_BYTES);
+        assert_eq!(
+            sender.budget.bytes.available_permits(),
+            2 * FRAGMENT_MAX_BYTES
+        );
     }
 
     #[tokio::test]
@@ -312,7 +342,7 @@ mod tests {
             sender.send(PeerEvent::Message(Bytes::new())).unwrap();
         }
         assert_eq!(
-            sender.budget.available_permits(),
+            sender.budget.bytes.available_permits(),
             RECEIVE_BYTES - EVENT_SLOTS * MIN_CHARGE
         );
         assert_eq!(sender.send(PeerEvent::Open), Err("receive_overflow"));
@@ -323,7 +353,7 @@ mod tests {
             events.recv().await,
             Some(PeerEvent::Closed("receive_overflow".into()))
         );
-        assert_eq!(sender.budget.available_permits(), RECEIVE_BYTES);
+        assert_eq!(sender.budget.bytes.available_permits(), RECEIVE_BYTES);
         let (mut replacement, mut events) = PeerEvents::channel();
         replacement.send(PeerEvent::Open).unwrap();
         assert_eq!(events.recv().await, Some(PeerEvent::Open));

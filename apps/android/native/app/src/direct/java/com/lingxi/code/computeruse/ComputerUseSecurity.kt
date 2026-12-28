@@ -1,6 +1,9 @@
 package com.lingxi.code.computeruse
 
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
+import com.lingxi.code.bindings.android.AndroidComputerUseFfiException
+import org.json.JSONObject
 
 internal enum class ComputerUseRisk {
     Normal,
@@ -15,6 +18,35 @@ internal enum class ComputerUseObservedPackagePolicy {
 }
 
 internal object ComputerUseSecurity {
+    fun isSelectableApp(packageName: String, host: String): Boolean =
+        packageName.isNotBlank() && packageName != host && packageName != SYSTEM_UI_PACKAGE &&
+            !isHardBlockedPackage(packageName)
+
+    fun validGrants(grants: List<ComputerUseGrant>, host: String, includeSystemUi: Boolean): Boolean =
+        grants.isNotEmpty() && grants.distinctBy { it.packageName }.size == grants.size &&
+            grants.any { it.systemUi } == includeSystemUi && grants.all {
+                if (it.systemUi) it.packageName == SYSTEM_UI_PACKAGE else isSelectableApp(it.packageName, host)
+            }
+
+    // Optional Rust fields are serialized as JSON null. Android's optString
+    // would turn that into the literal token "null". An explicit token, even
+    // with coordinates, must never silently select a different node.
+    fun <T> actionTarget(
+        action: JSONObject,
+        byId: (String) -> T?,
+        fallback: () -> T?,
+    ): T? {
+        if (action.isNull("node_id")) return fallback()
+        return byId(action.getString("node_id"))
+            ?: throw AndroidComputerUseFfiException.StaleNode("节点已过期，请重新读取 ui_tree")
+    }
+
+    fun requireSameTarget(expected: ComputerUseWindowTarget, actual: ComputerUseWindowTarget) {
+        if (expected != actual) {
+            throw AndroidComputerUseFfiException.StaleNode("目标应用或窗口已变化，请重新读取界面")
+        }
+    }
+
     private val protectedPackagePrefixes = listOf(
         "com.lingxi.code",
         "com.android.packageinstaller",
@@ -64,7 +96,7 @@ internal object ComputerUseSecurity {
 
     fun isHardBlockedSurface(
         packageName: String,
-        visibleText: String,
+        visibleText: String = "",
         containsSensitiveNode: Boolean = false,
         scanTruncated: Boolean = false,
     ): Boolean =
@@ -73,7 +105,11 @@ internal object ComputerUseSecurity {
             scanTruncated ||
             hardBlockedText.containsMatchIn(visibleText)
 
+    fun hasProtectedText(text: CharSequence?): Boolean =
+        text != null && hardBlockedText.containsMatchIn(text)
+
     fun isSensitiveNode(node: AccessibilityNodeInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) return true
         if (node.isPassword) return true
         val identity = buildString {
             append(node.viewIdResourceName.orEmpty())
@@ -88,13 +124,27 @@ internal object ComputerUseSecurity {
     internal fun isSensitiveIdentity(identity: String): Boolean =
         sensitiveFieldText.containsMatchIn(identity)
 
+    fun hasActionLabel(action: JSONObject, node: JSONObject): Boolean {
+        if (action.isNull("node_id")) return false
+        val clickable = if (action.optString("type") == "long_press") "long_clickable" else "clickable"
+        return node.optBoolean(clickable) && listOf("text", "content_description").any {
+            !node.isNull(it) && node.optString(it).isNotBlank() && node.optString(it) != "[REDACTED]"
+        }
+    }
+
+    fun isDistinctSwipe(action: JSONObject, touchSlop: Int): Boolean {
+        val dx = action.getDouble("end_x") - action.getDouble("start_x")
+        val dy = action.getDouble("end_y") - action.getDouble("start_y")
+        return kotlin.math.hypot(dx, dy) > touchSlop
+    }
+
     fun riskFor(
         actionType: String,
         nodeSummary: String,
         semanticsReliable: Boolean = true,
     ): ComputerUseRisk {
         if (hardBlockedText.containsMatchIn(nodeSummary)) return ComputerUseRisk.Blocked
-        if (highRiskText.containsMatchIn(nodeSummary)) {
+        if (actionType == "enter" || highRiskText.containsMatchIn(nodeSummary)) {
             return ComputerUseRisk.ConfirmEveryTime
         }
         if (!semanticsReliable && actionType in setOf("tap", "long_press", "enter")) {
@@ -139,5 +189,24 @@ internal object ComputerUseSecurity {
             ComputerUseTier.Read
         "tap", "long_press", "scroll", "swipe", "pinch" -> ComputerUseTier.Click
         else -> ComputerUseTier.Full
+    }
+}
+
+internal fun Map<String, ComputerUseGrant>.coversRequest(
+    packages: Collection<String>,
+    tier: ComputerUseTier,
+    includeSystemUi: Boolean,
+): Boolean {
+    fun covers(name: String) = get(name)?.let { it.tier >= tier } == true
+    return (!includeSystemUi || (get(SYSTEM_UI_PACKAGE)?.systemUi == true && covers(SYSTEM_UI_PACKAGE))) &&
+        packages.all(::covers)
+}
+
+// One action crosses the JNI boundary at a time. Runtime separately validates the
+// total payload before starting any batch.
+internal fun checkComputerUseText(text: String) {
+    val limit = 16 * 1024
+    if (text.length > limit || text.toByteArray(Charsets.UTF_8).size > limit) {
+        throw AndroidComputerUseFfiException.Unsupported("set_text 最多支持 16 KiB UTF-8 文本")
     }
 }

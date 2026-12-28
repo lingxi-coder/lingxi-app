@@ -92,6 +92,17 @@ pub fn build_android_engine(
 
 Verification method: API excerpt
 
+<a id="computer-use"></a>
+
+## Computer Use and the execution host
+
+Where available, /lingxi-api devices explains device tools. Check the actual session catalog and target host before requesting an action. Reading this guide or viewing a remote session does not grant access.
+
+- Android Direct supplies AndroidComputerUseHost for android_use. Open Settings → Computer Use, enable Accessibility and notifications, select apps and tiers, then review and start the session. Android 10 also asks for screen capture. Screen content can reach the selected model. Stop from the control notification to revoke access.
+- Check status and list_granted_apps first. Read and Click require the app in the foreground. Full also permits open_app and text input. request_access only verifies current grants. A browser needs its own grant. Saved choices never start a session.
+- Android Play and iOS have no local cross-app Computer Use host. Standalone Web Chat does not control the device. In a remote session, the paired computer executes actions and handles Computer Use approvals.
+- On macOS Desktop, check Computer use in Coding settings, system permissions and per-app grants. Browser access is separate. In the CLI, check for the native tools and an interactive approval path. Headless sessions may omit the tools or deny actions that require approval.
+
 <a id="callbacks-and-commands"></a>
 
 ## Native callbacks and command flow

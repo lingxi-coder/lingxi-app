@@ -31,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -80,6 +81,7 @@ import com.lingxi.code.conversation.PermissionPromptDialog
 import com.lingxi.code.computeruse.ComputerUseApprovalDialog
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
 import com.lingxi.code.computeruse.ComputerUseSessionState
+import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.computeruse.ComputerUseUiState
 import com.lingxi.code.computeruse.resolveBrowserPackages
 import com.lingxi.code.connectivity.rememberOnlineState
@@ -702,56 +704,47 @@ internal fun RootScreen(
         }
         onDispose { }
     }
-    val computerUseApproval by ComputerUseFeatureProvider.pendingApproval.collectAsState()
     val computerUseState by ComputerUseFeatureProvider.state.collectAsState()
     val computerUseConfiguration by ComputerUseFeatureProvider.configuration.collectAsState()
-    val authorizedComputerUsePackages =
-        computerUseConfiguration.appSelections.keys +
-            computerUseState.grants.map { it.packageName }
-    val computerUseBrowserPackages = remember(appContext, authorizedComputerUsePackages) {
-        if (ComputerUseFeatureProvider.available) {
-            resolveBrowserPackages(
-                context = appContext,
-                candidatePackages = authorizedComputerUsePackages,
-            )
-        } else {
-            emptySet()
-        }
+    // Browser-specific guidance needs only the packages the tool actually
+    // requested. Avoid querying every configured app on the UI thread.
+    val requestedPackages = state.computerUseTargets.keys
+    val computerUseBrowserPackages by produceState<Set<String>>(emptySet(), appContext, requestedPackages) {
+        value = if (ComputerUseFeatureProvider.available && requestedPackages.isNotEmpty()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                resolveBrowserPackages(appContext, requestedPackages)
+            }
+        } else emptySet()
     }
     val computerUseReadiness = if (ComputerUseFeatureProvider.available) {
-        computerUseSetupStatus(
-            state = computerUseState,
-            configuredPackages = computerUseConfiguration.appSelections.keys,
-            browserPackages = computerUseBrowserPackages,
-        )
+        remember(
+            computerUseState.serviceEnabled,
+            computerUseState.sessionState,
+            computerUseState.grants,
+            computerUseConfiguration.appSelections,
+            state.computerUseTargets,
+            computerUseBrowserPackages,
+        ) {
+            computerUseSetupStatus(
+                state = computerUseState,
+                configuredPackages = computerUseConfiguration.appSelections,
+                requestedPackages = state.computerUseTargets,
+                browserPackages = computerUseBrowserPackages,
+            )
+        }
     } else {
         null
     }
-    // Computer Use authorization is app-scoped, so a manual dismissal remains
-    // quiet across chat switches. A fresh android_use request below deliberately
-    // overrides it when the capability is actually needed.
-    var computerUseSetupDismissed by rememberSaveable { mutableStateOf(false) }
-    var handledComputerUseRequestKey by rememberSaveable { mutableStateOf<String?>(null) }
+    // A settings shortcut remains in the More menu. Only surface setup for
+    // a real tool request and keep the active session's stop control visible.
+    var dismissedComputerUseRequest by rememberSaveable { mutableStateOf<String?>(null) }
     val computerUseRequestKey = state.computerUseRequestKey
-    LaunchedEffect(computerUseReadiness?.ready) {
-        if (computerUseReadiness?.ready != false) {
-            computerUseSetupDismissed = false
-        }
-    }
-    LaunchedEffect(computerUseRequestKey) {
-        if (
-            shouldReshowComputerUseSetup(
-                readiness = computerUseReadiness,
-                requestKey = computerUseRequestKey,
-                handledRequestKey = handledComputerUseRequestKey,
-            )
-        ) {
-            handledComputerUseRequestKey = computerUseRequestKey
-            computerUseSetupDismissed = false
-        }
+    LaunchedEffect(computerUseReadiness?.ready, computerUseRequestKey) {
+        if (computerUseReadiness?.ready == true) dismissedComputerUseRequest = computerUseRequestKey
     }
     val computerUseSetup = computerUseReadiness?.takeIf {
-        shouldShowComputerUseSetup(it, computerUseSetupDismissed)
+        it.sessionActive || it.sessionStarting ||
+            shouldReshowComputerUseSetup(it, computerUseRequestKey, dismissedComputerUseRequest)
     }
     // The engine's REAL resumable-session catalog (out-of-band, sibling of the
     // model catalog). The drawer renders its loading / empty / error states
@@ -3407,8 +3400,12 @@ internal fun RootScreen(
                     accountModelAvailability = providerAccountState.modelAvailability,
                     onOpenProviderSettings = onOpenProviderSettings,
                     computerUseSetup = computerUseSetup,
-                    onOpenComputerUseSettings = onOpenComputerUseSettings,
-                    onDismissComputerUseSetup = { computerUseSetupDismissed = true },
+                    onOpenComputerUseSettings = onOpenComputerUseSettings.takeIf { ComputerUseFeatureProvider.available },
+                    onDismissComputerUseSetup = { dismissedComputerUseRequest = computerUseRequestKey },
+                    onStopComputerUse = {
+                        dismissedComputerUseRequest = computerUseRequestKey
+                        ComputerUseFeatureProvider.stop(appContext)
+                    },
                     onOpenTerminal = { sessionId, command ->
                         openCurrentOwnerTerminal(sessionId, command)
                     },
@@ -3461,10 +3458,7 @@ internal fun RootScreen(
                 scope.launch { chatViewModel.denyPermission(requestId) }
             },
         )
-        ComputerUseApprovalDialog(
-            approval = computerUseApproval,
-            onResolve = ComputerUseFeatureProvider::resolveApproval,
-        )
+        ComputerUseApprovalDialog()
 
         val sectionState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
         // Save the list's scroll position while a project owns focus and accessibility.
@@ -4135,22 +4129,33 @@ private fun rememberRootInboxEntries(
 
 internal fun computerUseSetupStatus(
     state: ComputerUseUiState,
-    configuredPackages: Set<String> = emptySet(),
-    browserPackages: Set<String>,
-): ComputerUseSetupStatus =
-    ComputerUseSetupStatus(
+    configuredPackages: Map<String, ComputerUseTier> = emptyMap(),
+    requestedPackages: Map<String, ComputerUseTier> = emptyMap(),
+    browserPackages: Set<String> = emptySet(),
+): ComputerUseSetupStatus {
+    // A saved selection can simplify setup, but only the current session's
+    // grants count once starting. No browser is required for a native app.
+    val choices = if (state.sessionState == ComputerUseSessionState.Inactive) {
+        configuredPackages
+    } else {
+        state.grants.associate { it.packageName to it.tier }
+    }
+    val missing = requestedPackages.keys - choices.keys
+    val insufficientTier = requestedPackages.any { (name, required) ->
+        choices[name]?.let { it < required } == true
+    }
+    return ComputerUseSetupStatus(
         accessibilityEnabled = state.serviceEnabled,
-        browserAuthorized = if (state.sessionState == ComputerUseSessionState.Inactive) {
-            configuredPackages.any { it in browserPackages }
-        } else {
-            state.grants.any { it.packageName in browserPackages }
-        },
+        appAuthorized = choices.isNotEmpty() && missing.isEmpty() && !insufficientTier,
+        browserRequired = missing.isNotEmpty() && missing.all { it in browserPackages },
+        tierInsufficient = missing.isEmpty() && insufficientTier,
         sessionActive = state.sessionState in setOf(
             ComputerUseSessionState.Active,
             ComputerUseSessionState.AwaitingApproval,
         ),
         sessionStarting = state.sessionState == ComputerUseSessionState.Starting,
     )
+}
 
 internal fun shouldShowComputerUseSetup(
     readiness: ComputerUseSetupStatus?,
@@ -4162,9 +4167,8 @@ internal fun shouldReshowComputerUseSetup(
     requestKey: String?,
     handledRequestKey: String?,
 ): Boolean =
-    readiness?.ready == false &&
-        requestKey != null &&
-        requestKey != handledRequestKey
+    requestKey != null &&
+        shouldShowComputerUseSetup(readiness, dismissed = requestKey == handledRequestKey)
 
 private fun formatCronTime(epochMs: Long): String =
     java.time.Instant.ofEpochMilli(epochMs)

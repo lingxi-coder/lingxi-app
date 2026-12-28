@@ -5,19 +5,38 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
-import android.hardware.HardwareBuffer
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.annotation.RequiresApi
+import com.lingxi.code.bindings.android.AndroidComputerUseFfiException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
-import java.util.concurrent.Executor
 
 class LingXiAccessibilityService : AccessibilityService() {
     private val gestureGate = ComputerUseGestureGate()
+
+    @Volatile
+    internal var windowTransition: Long = 0
+        private set
+
+    internal val screenManager: WindowManager by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+            createDisplayContext(checkNotNull(display))
+                .createWindowContext(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, null)
+                .getSystemService(WindowManager::class.java)
+        } else {
+            getSystemService(WindowManager::class.java)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -40,11 +59,13 @@ class LingXiAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        ComputerUseFeatureProvider.onAccessibilityEvent(
-            service = this,
-            packageName = event.packageName?.toString(),
-            eventType = event.eventType,
-        )
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            // A display capture may have observed a transient window that is gone by delivery.
+            windowTransition++
+        }
+        ComputerUseFeatureProvider.onAccessibilityEvent(this, event)
     }
 
     override fun onInterrupt() {
@@ -63,9 +84,8 @@ class LingXiAccessibilityService : AccessibilityService() {
 
     internal fun activeRoot(): AccessibilityNodeInfo? = rootInActiveWindow
 
-    internal suspend fun gesture(
+    private suspend fun gesture(
         strokes: List<GestureDescription.StrokeDescription>,
-        timeoutMs: Long = 5_000,
     ): Boolean {
         val gestureToken = gestureGate.begin() ?: return false
         val deferred = CompletableDeferred<Boolean>()
@@ -73,6 +93,7 @@ class LingXiAccessibilityService : AccessibilityService() {
             val description = GestureDescription.Builder().also { builder ->
                 strokes.forEach(builder::addStroke)
             }.build()
+            currentCoroutineContext().ensureActive()
             val accepted = dispatchGesture(
                 description,
                 object : GestureResultCallback() {
@@ -87,13 +108,21 @@ class LingXiAccessibilityService : AccessibilityService() {
                 null,
             )
             if (!accepted) return false
-            withTimeout(timeoutMs) { deferred.await() }
+            val lastEnd = strokes.maxOf { it.startTime + it.duration }
+            kotlinx.coroutines.withTimeoutOrNull(gestureCallbackTimeoutMs(lastEnd)) { deferred.await() }
+                ?: throw AndroidComputerUseFfiException.Timeout("手势结果未知，请先核对界面，不要直接重试")
         } finally {
             gestureGate.finish(gestureToken)
         }
     }
 
-    internal suspend fun tap(x: Float, y: Float, durationMs: Long): Boolean {
+    internal suspend fun tap(
+        x: Float,
+        y: Float,
+        durationMs: Long,
+        target: ComputerUseWindowTarget,
+    ): Boolean {
+        requireTouchable(target, x, y)
         val path = Path().apply { moveTo(x, y) }
         return gesture(
             listOf(
@@ -112,7 +141,9 @@ class LingXiAccessibilityService : AccessibilityService() {
         endX: Float,
         endY: Float,
         durationMs: Long,
+        target: ComputerUseWindowTarget,
     ): Boolean {
+        requireTouchable(target, startX, startY, endX, endY)
         val path = Path().apply {
             moveTo(startX, startY)
             lineTo(endX, endY)
@@ -133,9 +164,12 @@ class LingXiAccessibilityService : AccessibilityService() {
         centerY: Float,
         scale: Float,
         durationMs: Long,
+        target: ComputerUseWindowTarget,
     ): Boolean {
         val radius = 120f
         val endRadius = radius * scale.coerceIn(0.1f, 10f)
+        val span = maxOf(radius, endRadius)
+        requireTouchable(target, centerX - span, centerY, centerX + span, centerY)
         val left = Path().apply {
             moveTo(centerX - radius, centerY)
             lineTo(centerX - endRadius, centerY)
@@ -163,48 +197,73 @@ class LingXiAccessibilityService : AccessibilityService() {
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    internal suspend fun captureWithAccessibility(): CapturedScreen {
+    internal suspend fun captureWithAccessibility(target: ComputerUseWindowTarget): CapturedScreen {
+        val windowOnly = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+        val purpose = if (windowOnly) ComputerUseFramePurpose.WindowCapture else ComputerUseFramePurpose.DisplayCapture
+        val before = windowFrame(target, purpose)
         val deferred = CompletableDeferred<CapturedScreen>()
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            Executor { command -> command.run() },
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    runCatching {
-                        val hardwareBuffer: HardwareBuffer = screenshot.hardwareBuffer
-                        try {
-                            val wrapped = Bitmap.wrapHardwareBuffer(
-                                hardwareBuffer,
-                                screenshot.colorSpace,
-                            ) ?: error("Unable to wrap accessibility screenshot")
-                            val bitmap = try {
-                                wrapped.copy(Bitmap.Config.ARGB_8888, false)
-                            } finally {
-                                wrapped.recycle()
-                            }
-                            try {
-                                val bytes = ByteArrayOutputStream().use { output ->
-                                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
-                                    output.toByteArray()
-                                }
-                                CapturedScreen(bitmap.width, bitmap.height, bytes)
-                            } finally {
-                                bitmap.recycle()
-                            }
+        val callback = object : TakeScreenshotCallback {
+            override fun onSuccess(screenshot: ScreenshotResult) {
+                runCatching {
+                    screenshot.hardwareBuffer.use { buffer ->
+                        if (!deferred.isActive) return
+                        val wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                            ?: error("Unable to wrap accessibility screenshot")
+                        val bitmap = try {
+                            wrapped.copy(Bitmap.Config.ARGB_8888, false)
                         } finally {
-                            hardwareBuffer.close()
+                            wrapped.recycle()
                         }
-                    }.onSuccess(deferred::complete)
-                        .onFailure(deferred::completeExceptionally)
-                }
+                        try {
+                            before.encode(bitmap, windowOnly)
+                        } finally {
+                            bitmap.recycle()
+                        }
+                    }
+                }.onSuccess(deferred::complete)
+                    .onFailure(deferred::completeExceptionally)
+            }
 
-                override fun onFailure(errorCode: Int) {
-                    deferred.completeExceptionally(
-                        IllegalStateException("Accessibility screenshot failed: $errorCode"),
-                    )
-                }
-            },
-        )
-        return withTimeout(5_000) { deferred.await() }
+            override fun onFailure(errorCode: Int) {
+                deferred.completeExceptionally(
+                    when (errorCode) {
+                        ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT ->
+                            AndroidComputerUseFfiException.Other("截图请求过于频繁，请稍后重试")
+                        ERROR_TAKE_SCREENSHOT_SECURE_WINDOW ->
+                            AndroidComputerUseFfiException.ProtectedSurface("目标窗口禁止截图")
+                        else -> AndroidComputerUseFfiException.Other("Android 截图失败（$errorCode）")
+                    },
+                )
+            }
+        }
+        val executor = Dispatchers.Default.asExecutor()
+        // Never fall back to a full-display screenshot if window capture fails.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            takeScreenshotOfWindow(target.windowId, executor, callback)
+        } else {
+            takeScreenshot(Display.DEFAULT_DISPLAY, executor, callback)
+        }
+        return try {
+            val result = withTimeout(5_000) { deferred.await() }
+            if (before != windowFrame(target, purpose)) {
+                throw AndroidComputerUseFfiException.StaleNode("截图期间目标窗口已变化")
+            }
+            result
+        } finally {
+            deferred.cancel()
+        }
     }
 }
+
+internal fun invalidatesComputerUseSnapshot(windowId: Int, eventWindowId: Int, eventType: Int): Boolean =
+    windowId < 0 || eventWindowId < 0 || windowId == eventWindowId || when (eventType) {
+        AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
+        AccessibilityEvent.TYPE_VIEW_SCROLLED,
+        AccessibilityEvent.TYPE_VIEW_FOCUSED -> false
+        else -> true
+    }
+
+/** Include callback scheduling time even when the longest stroke lasts five seconds. */
+internal fun gestureCallbackTimeoutMs(lastStrokeEndMs: Long): Long =
+    maxOf(5_000L, lastStrokeEndMs.coerceIn(0, 5_000) + 1_500)

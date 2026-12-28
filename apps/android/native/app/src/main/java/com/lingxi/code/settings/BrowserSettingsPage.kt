@@ -23,16 +23,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.lingxi.code.R
 import com.lingxi.code.components.LXToggle
-import com.lingxi.code.computeruse.ComputerUseApp
 import com.lingxi.code.computeruse.ComputerUseFeatureProvider
 import com.lingxi.code.computeruse.ComputerUseSessionState
 import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.computeruse.browserAppSelection
 import com.lingxi.code.computeruse.browserControlTier
-import com.lingxi.code.computeruse.resolveBrowserPackages
 import com.lingxi.code.theme.LingXiTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -42,20 +39,13 @@ fun BrowserSettingsPage(onOpenComputerUse: () -> Unit) {
     val feature = ComputerUseFeatureProvider
     val state by feature.state.collectAsState()
     val configuration by feature.configuration.collectAsState()
-    var browsers by remember(context) { mutableStateOf(emptyList<ComputerUseApp>()) }
+    var refresh by remember { mutableStateOf(0) }
+    val inventory = if (feature.available) rememberComputerUseApps(browsersOnly = true, refresh = refresh) else null
+    val browsers = inventory?.getOrNull().orEmpty()
     var openingSettingsFailed by remember { mutableStateOf(false) }
     val t = LingXiTheme.palette
     val sessionRunning = state.sessionState != ComputerUseSessionState.Inactive
     val browserPackages = remember(browsers) { browsers.mapTo(linkedSetOf()) { it.packageName } }
-
-    LifecycleResumeEffect(context) {
-        if (feature.available) {
-            val apps = feature.listLaunchableApps(context).filterNot { it.systemUi }
-            val packages = resolveBrowserPackages(context, apps.mapTo(linkedSetOf()) { it.packageName })
-            browsers = apps.filter { it.packageName in packages }
-        }
-        onPauseOrDispose { }
-    }
 
     fun changePermission(packageName: String, tier: ComputerUseTier?) {
         val previous = feature.configuration.value
@@ -112,8 +102,17 @@ fun BrowserSettingsPage(onOpenComputerUse: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().sizeIn(minHeight = 48.dp),
                 ) { Text(stringResource(R.string.settings_cu_stop_now)) }
             }
-            if (browsers.isEmpty()) {
-                Text(stringResource(R.string.settings_browser_no_installed), color = t.text3)
+            when {
+                inventory == null -> Text(stringResource(R.string.remote_loading), color = t.text3)
+                inventory.isFailure -> SettingsSection {
+                    SettingsRow(
+                        label = stringResource(R.string.settings_cu_apps_error),
+                        value = stringResource(R.string.common_retry),
+                        onTap = { refresh++ },
+                        isLast = true,
+                    )
+                }
+                browsers.isEmpty() -> Text(stringResource(R.string.settings_browser_no_installed), color = t.text3)
             }
             browsers.forEach { browser ->
                 val tier = browserControlTier(state, configuration, browser.packageName)
@@ -147,12 +146,8 @@ fun BrowserSettingsPage(onOpenComputerUse: () -> Unit) {
                                 FilterChip(
                                     selected = tier == permission,
                                     enabled = !sessionRunning,
-                                    onClick = { changePermission(browser.packageName, permission) },
-                                    label = { Text(stringResource(when (permission) {
-                                        ComputerUseTier.Read -> R.string.settings_linux_read_only
-                                        ComputerUseTier.Click -> R.string.computer_use_tier_click
-                                        ComputerUseTier.Full -> R.string.settings_cu_tier_full
-                                    })) },
+                                    onClick = { if (tier != permission) changePermission(browser.packageName, permission) },
+                                    label = { Text(permission.label()) },
                                     modifier = Modifier.sizeIn(minHeight = 48.dp),
                                 )
                             }

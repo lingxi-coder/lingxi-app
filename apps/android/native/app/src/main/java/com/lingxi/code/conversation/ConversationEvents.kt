@@ -19,6 +19,7 @@ import com.lingxi.code.bindings.client.ToolResultDisplayDto
 import com.lingxi.code.bindings.client.ToolSubLineDto
 import com.lingxi.code.bindings.client.ToolVerbDto
 import com.lingxi.code.bindings.client.VisualizationRefDto
+import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.canonicalSessionId
 import com.lingxi.code.model.toUi
@@ -69,6 +70,7 @@ sealed interface ReplyEvent {
          */
         val display: ToolResultDisplayUi? = null,
         val images: List<ToolImage> = emptyList(),
+        val computerUseTargets: Map<String, ComputerUseTier> = emptyMap(),
     ) : ReplyEvent
 
     /** Correlated shell lifecycle update rendered as an expandable terminal card. */
@@ -312,6 +314,7 @@ fun clientEventToReply(
                 tool = event.tool,
                 status = AgentToolStatus.Running,
                 planMarkdown = toolPlanMarkdown(event.tool, event.inputJson),
+                computerUseTargets = computerUseTargets(event.tool, event.inputJson),
                 header = event.header?.toUi(),
             )
         }

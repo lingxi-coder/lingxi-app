@@ -3,6 +3,7 @@ package com.lingxi.code.conversation
 import com.lingxi.code.bindings.client.AskUserQuestionRequestDto
 import com.lingxi.code.bindings.client.ClientEvent
 import com.lingxi.code.bindings.client.ClientTextDto
+import com.lingxi.code.computeruse.ComputerUseTier
 import com.lingxi.code.model.Message
 import com.lingxi.code.model.ModelOption
 import com.lingxi.code.model.SessionRef
@@ -70,6 +71,7 @@ data class ChatState(
     val shellTools: List<ShellToolCardState> = emptyList(),
     /** Latest android_use invocation, used to reopen setup guidance after dismissal. */
     val computerUseRequestKey: String? = null,
+    val computerUseTargets: Map<String, ComputerUseTier> = emptyMap(),
     /** The latest turn's live trace; terminal copies are anchored in the transcript. */
     val agentRun: AgentRunState? = null,
     /** Latest API input footprint, retained between turns and cleared on session switches. */
@@ -173,6 +175,9 @@ enum class ChatErrorKind {
     /** Network / transport blip (timeout, connection reset). */
     NETWORK,
 
+    /** No route from the selected model to an image-capable model. */
+    IMAGE_INPUT,
+
     /** Anything else. */
     GENERIC,
 }
@@ -199,6 +204,8 @@ data class ConversationTurnCompletion(
 internal fun classifyError(message: String): ChatErrorKind {
     val m = message.lowercase()
     return when {
+        "media delegation unavailable" in m &&
+            ("cannot accept images" in m || "vision delegation is disabled" in m) -> ChatErrorKind.IMAGE_INPUT
         "401" in m || "api key" in m || "apikey" in m || "unauthorized" in m ||
             "authentication" in m || "未授权" in m || "密钥" in m -> ChatErrorKind.AUTH
         "timeout" in m || "timed out" in m || "connection" in m || "network" in m ||

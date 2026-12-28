@@ -6,130 +6,108 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Handler
-import android.os.HandlerThread
-import android.util.DisplayMetrics
-import android.view.WindowManager
+import android.os.Looper
+import com.lingxi.code.bindings.android.AndroidComputerUseFfiException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
 
-internal class MediaProjectionCapture(private val context: Context) {
-    private val thread = HandlerThread("lingxi-projection").apply { start() }
-    private val handler = Handler(thread.looper)
-    private var projection: MediaProjection? = null
-    private var reader: ImageReader? = null
-    private var display: VirtualDisplay? = null
-    private var width = 0
-    private var height = 0
-    private var density = 0
+/** Android 10 only. Never reuse the image queue across application or window changes. */
+internal class MediaProjectionCapture(
+    private val context: Context,
+    private val onStopped: () -> Unit,
+) {
+    private val handler = Handler(Looper.getMainLooper())
+
+    @Volatile private var projection: MediaProjection? = null
+    @Volatile private var pending: CompletableDeferred<Unit>? = null
 
     fun start(resultCode: Int, resultData: Intent) {
         check(resultCode == Activity.RESULT_OK) { "MediaProjection permission was not granted" }
-        stop()
+        close()
         val manager = context.getSystemService(MediaProjectionManager::class.java)
-        val projection = manager.getMediaProjection(resultCode, resultData)
+        val current = manager.getMediaProjection(resultCode, resultData)
             ?: error("MediaProjection token is unavailable")
-        projection.registerCallback(
+        current.registerCallback(
             object : MediaProjection.Callback() {
                 override fun onStop() {
-                    releaseDisplay()
-                    ComputerUseFeatureProvider.stop(context, "media-projection-stopped")
+                    if (projection !== current) return
+                    projection = null
+                    pending?.completeExceptionally(AndroidComputerUseFfiException.SessionInactive())
+                    onStopped()
                 }
             },
             handler,
         )
-        this.projection = projection
-        configureDisplay()
+        projection = current
     }
 
-    suspend fun capturePng(): CapturedScreen {
-        val projection = projection ?: error("MediaProjection is not active")
-        if (reader == null) configureDisplay()
-        val imageReader = checkNotNull(reader)
-        val next = CompletableDeferred<CapturedScreen>()
-        imageReader.setOnImageAvailableListener({ source ->
-            val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-            runCatching {
-                image.use {
-                    val plane = it.planes[0]
-                    val pixelStride = plane.pixelStride
-                    val rowStride = plane.rowStride
-                    val rowPadding = rowStride - pixelStride * width
-                    val padded = Bitmap.createBitmap(
-                        width + rowPadding / pixelStride,
-                        height,
-                        Bitmap.Config.ARGB_8888,
-                    )
-                    padded.copyPixelsFromBuffer(plane.buffer)
-                    val cropped = Bitmap.createBitmap(padded, 0, 0, width, height)
-                    if (cropped !== padded) padded.recycle()
-                    val bytes = ByteArrayOutputStream().use { output ->
-                        cropped.compress(Bitmap.CompressFormat.PNG, 100, output)
-                        output.toByteArray()
+    suspend fun capturePng(
+        service: LingXiAccessibilityService,
+        target: ComputerUseWindowTarget,
+    ): CapturedScreen = withContext(Dispatchers.Default) {
+        val current = projection ?: throw AndroidComputerUseFfiException.SessionInactive()
+        val frame = service.windowFrame(target, ComputerUseFramePurpose.DisplayCapture)
+        val width = frame.display.width()
+        val height = frame.display.height()
+        val available = CompletableDeferred<Unit>()
+        val result = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2).use { reader ->
+            reader.setOnImageAvailableListener({ available.complete(Unit) }, handler)
+            pending = available
+            try {
+                if (projection !== current) throw AndroidComputerUseFfiException.SessionInactive()
+                val display = current.createVirtualDisplay(
+                    "LingXiComputerUse",
+                    width,
+                    height,
+                    context.resources.displayMetrics.densityDpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    reader.surface,
+                    null,
+                    handler,
+                ) ?: error("Cannot create screen capture display")
+                try {
+                    withTimeout(5_000) { available.await() }
+                    checkNotNull(reader.acquireLatestImage()).use { image ->
+                        val plane = image.planes[0]
+                        check(plane.pixelStride == 4 && plane.rowStride % plane.pixelStride == 0)
+                        val padded = Bitmap.createBitmap(
+                            plane.rowStride / plane.pixelStride,
+                            height,
+                            Bitmap.Config.ARGB_8888,
+                        )
+                        try {
+                            padded.copyPixelsFromBuffer(plane.buffer)
+                            frame.encodePaddedDisplay(padded)
+                        } finally {
+                            padded.recycle()
+                        }
                     }
-                    cropped.recycle()
-                    CapturedScreen(width, height, bytes)
+                } finally {
+                    display.release()
                 }
-            }.onSuccess(next::complete)
-                .onFailure(next::completeExceptionally)
-            imageReader.setOnImageAvailableListener(null, null)
-        }, handler)
-        display?.release()
-        display = projection.createVirtualDisplay(
-            "LingXiComputerUse",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader.surface,
-            null,
-            handler,
-        )
-        return try {
-            withTimeout(5_000) { next.await() }
-        } finally {
-            // A timed-out request must not retain a listener that can capture a
-            // later frame, and every per-capture VirtualDisplay is released even
-            // when image conversion fails.
-            imageReader.setOnImageAvailableListener(null, null)
-            display?.release()
-            display = null
+            } finally {
+                reader.setOnImageAvailableListener(null, null)
+                pending = null
+            }
         }
-    }
-
-    fun stop() {
-        releaseDisplay()
-        val current = projection
-        projection = null
-        current?.stop()
+        if (projection !== current) throw AndroidComputerUseFfiException.SessionInactive()
+        if (frame != service.windowFrame(target, ComputerUseFramePurpose.DisplayCapture)) {
+            throw AndroidComputerUseFfiException.StaleNode("截图期间目标窗口已变化")
+        }
+        result
     }
 
     fun close() {
-        stop()
-        thread.quitSafely()
-    }
-
-    private fun configureDisplay() {
-        releaseDisplay()
-        val metrics = DisplayMetrics()
-        @Suppress("DEPRECATION")
-        context.getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(metrics)
-        width = metrics.widthPixels
-        height = metrics.heightPixels
-        density = metrics.densityDpi
-        reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-    }
-
-    private fun releaseDisplay() {
-        display?.release()
-        display = null
-        reader?.close()
-        reader = null
+        val current = projection
+        projection = null
+        pending?.completeExceptionally(AndroidComputerUseFfiException.SessionInactive())
+        current?.stop()
     }
 }
 

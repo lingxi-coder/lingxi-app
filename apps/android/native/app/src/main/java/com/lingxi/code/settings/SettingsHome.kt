@@ -64,7 +64,11 @@ internal fun SettingsHomePage(onNavigate: (String) -> Unit) {
                 SettingsGroup.entries.forEachIndexed { index, group ->
                     SettingsRow(
                         label = stringResource(group.title),
-                        sub = stringResource(group.summary),
+                        sub = stringResource(
+                            if (group == SettingsGroup.Phone && !ComputerUseFeatureProvider.available) {
+                                R.string.settings_cu_play_summary
+                            } else group.summary,
+                        ),
                         icon = group.icon,
                         isLast = index == SettingsGroup.entries.lastIndex,
                         modifier = Modifier.testTag(UiTags.settingsGroup(group.key)),

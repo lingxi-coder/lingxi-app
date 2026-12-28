@@ -33,6 +33,21 @@ DIRECT_APPS = (
 )
 OWNER_DEATH = "UnifiedLocalAppProcessDeathTest#hostSigkillRequiresFreshRunAndPreservesData"
 APP_TEST_PACKAGE = "com.lingxi.code.apps."
+COMPUTER_USE_PACKAGE = "com.lingxi.code.computeruse"
+# Keep a minimum inventory independent of discovery. A renamed/missing source
+# or an ignored test must not silently reduce the Direct regression suite.
+DIRECT_COMPUTER_USE = {
+    "ComputerUseAppDiscoveryTest#allEligibleLauncherAppsAreOfferedOnceWithoutGrantingAccess",
+    "ComputerUseWindowIsolationTest#excludesHiddenOrInvertedScrollChildrenAndClipsVisibleEdges",
+    "ComputerUseWindowIsolationTest#onlyWindowCaptureKeepsAppPixelsAlongBackGestureEdges",
+    "ComputerUseWindowIsolationTest#gestureMayNotCrossAnOverlayEvenWithBothEndsInTheApp",
+    "ComputerUseWindowIsolationTest#capturePreservesScreenCoordinatesAndMasksOtherPixels",
+    "ComputerUseWindowIsolationTest#paddedDisplayPreservesPixelCoordinatesAndMasksOverlays",
+    "ComputerUseWindowIsolationTest#mismatchedDisplayGeometryFailsClosed",
+    "ComputerUseTestActivityTest#fixture_exposes_editable_password_scroll_webview_and_canvas_targets",
+    "ComputerUseTestActivityTest#fixture_can_present_a_flag_secure_window",
+}
+DIRECT_RUNNER = "com.lingxi.code.direct.debug.test/androidx.test.runner.AndroidJUnitRunner"
 ANDROID_TEST_NAMESPACE = APP_TEST_PACKAGE.removesuffix("code.apps.")
 IOS_ISOLATION_KEY = "LINGXI_ISOLATED_SIM_TEST"
 IOS_GOAL_TEST = "LingxiCodeTests/GoalNativeLifecycleTests/testWorkspaceTrustAndGoalLifecycle"
@@ -49,6 +64,42 @@ def run_goal(command, *, cwd, timeout):
             except ProcessLookupError:
                 pass
             raise
+
+
+def android_direct_computer_use(adb):
+    result = subprocess.run([
+        *adb, "shell", "am", "instrument", "-w", "-r", "-e", "package", COMPUTER_USE_PACKAGE, DIRECT_RUNNER,
+    ], capture_output=True, text=True, timeout=300)
+    # AndroidJUnitRunner can exit successfully with zero tests or a skipped
+    # method. Match each terminal status with its own class and method fields.
+    passed = set()
+    fields = {}
+    failed = bool(result.returncode)
+    lines = result.stdout.splitlines()
+    for line in lines:
+        field = re.fullmatch(r"INSTRUMENTATION_STATUS: (class|test)=(.*)", line)
+        if field:
+            fields[field[1]] = field[2]
+        elif line.startswith("INSTRUMENTATION_STATUS_CODE: "):
+            code = line.removeprefix("INSTRUMENTATION_STATUS_CODE: ")
+            if code != "1":  # Ignore the start event.
+                cls, method = fields.get("class", ""), fields.get("test", "")
+                case = f"{cls.removeprefix(COMPUTER_USE_PACKAGE + '.')}#{method}"
+                if code != "0" or not cls.startswith(COMPUTER_USE_PACKAGE + ".") or not method or case in passed:
+                    failed = True
+                else:
+                    passed.add(case)
+            fields.clear()
+    missing = DIRECT_COMPUTER_USE - passed
+    if (failed or missing or f"OK ({len(passed)} tests)" not in lines
+            or "INSTRUMENTATION_CODE: -1" not in lines):
+        # Only report our fixed identifiers. Instrumentation can include app
+        # lists and UI text in assertion failures.
+        print(f"Direct Computer Use failed: exit={result.returncode}, passed={len(passed)}, "
+              f"missing={sorted(missing)}", flush=True)
+        return False
+    print(f"Direct Computer Use passed {len(passed)} tests, including all {len(DIRECT_COMPUTER_USE)} required", flush=True)
+    return True
 
 
 def android_direct_apps(market_args=None):
@@ -81,7 +132,7 @@ def android_direct_apps(market_args=None):
                 extra.extend(["-e", key, value])
         result = subprocess.run([
             *adb, "shell", "am", "instrument", "-w", "-r", *extra, "-e", "class", APP_TEST_PACKAGE + case,
-            "com.lingxi.code.direct.debug.test/androidx.test.runner.AndroidJUnitRunner",
+            DIRECT_RUNNER,
         ], capture_output=True, text=True, timeout=300)
         if result.returncode and "device offline" in result.stderr:
             raise RuntimeError(f"Android emulator {serial} went offline during {case}")
@@ -96,6 +147,8 @@ def android_direct_apps(market_args=None):
             print(f"Failed {case} ({reason}{location})", flush=True)
         else:
             print(f"Passed {case}", flush=True)
+    if not android_direct_computer_use(adb):
+        failed.append(COMPUTER_USE_PACKAGE)
     with tempfile.TemporaryDirectory() as output:
         subprocess.run([sys.executable, ANDROID / "scripts/test-local-app-owner-death.py",
                         "--serial", serial, "--output-dir", output], check=True, timeout=300)

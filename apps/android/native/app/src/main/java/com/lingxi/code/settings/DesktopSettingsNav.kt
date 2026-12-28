@@ -6,7 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.lingxi.code.model.ProviderKind
+import com.lingxi.code.computeruse.ComputerUseFeatureProvider
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.lingxiOutlinedColors
 
@@ -22,6 +22,8 @@ val desktopSettingsEntries = listOf(
     DesktopSettingsEntry(SettingsRoutes.PROVIDER_ACCOUNTS, "Provider credentials", "Models & services", listOf("api key", "auth")),
     DesktopSettingsEntry(SettingsRoutes.CUSTOM_PROVIDERS, "Custom providers & routing", "Models & services", listOf("providers", "aliases", "fallback", "retry")),
     DesktopSettingsEntry(SettingsRoutes.ENGINE_PERMISSIONS, "Permissions", "Coding", listOf("allow", "deny", "ask")),
+    DesktopSettingsEntry(SettingsRoutes.COMPUTER_USE, "Computer use", "Coding", computerUseSearchKeys),
+    DesktopSettingsEntry(SettingsRoutes.BROWSER, "Browser", "Coding", listOf("浏览器", "瀏覽器")),
     DesktopSettingsEntry(SettingsRoutes.TOOLS_AGENT, "Tools & agent behavior", "Coding", toolsAgentSearchKeys),
     DesktopSettingsEntry(SettingsRoutes.ENGINE_SKILLS, "Skills", "Coding"),
     DesktopSettingsEntry(SettingsRoutes.ENGINE_MCP, "MCP servers", "Coding"),
@@ -30,9 +32,12 @@ val desktopSettingsEntries = listOf(
     DesktopSettingsEntry(SettingsRoutes.DIAGNOSTICS, "Diagnostics", "Advanced", listOf("settings.json", "logs")),
     DesktopSettingsEntry(SettingsRoutes.ABOUT, "About", "Advanced", listOf("version", "licenses")),
 )
-fun searchDesktopSettings(query: String): List<DesktopSettingsEntry> {
+fun searchDesktopSettings(query: String, computerUseAvailable: Boolean = true): List<DesktopSettingsEntry> {
     val needle = query.trim()
-    return desktopSettingsEntries.filter { needle.isEmpty() || (listOf(it.title, it.route) + it.keys).any { value -> value.contains(needle, ignoreCase = true) } }
+    return desktopSettingsEntries.filter { entry ->
+        (computerUseAvailable || entry.route != SettingsRoutes.COMPUTER_USE) &&
+            (needle.isEmpty() || (listOf(entry.title, entry.route) + entry.keys).any { it.contains(needle, ignoreCase = true) })
+    }
 }
 
 /**
@@ -44,8 +49,12 @@ fun DesktopSettingsNavigation(onNavigate: (String) -> Unit, selected: String? = 
     var query by rememberSaveable { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(query, { query = it }, label = { Text(settingsLabel("Search settings")) }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = lingxiOutlinedColors())
-        val translated = desktopSettingsEntries.map { it to settingsLabel(it.title) }
-        val entries = translated.filter { (page, title) -> query.isBlank() || title.contains(query.trim(), true) || page in searchDesktopSettings(query) }.map { it.first }
+        val available = ComputerUseFeatureProvider.available
+        val matches = searchDesktopSettings(query, available)
+        val entries = searchDesktopSettings("", available)
+            .map { it to settingsLabel(it.title) }
+            .filter { (page, title) -> title.contains(query.trim(), true) || page in matches }
+            .map { it.first }
         if (entries.isEmpty()) Text(settingsLabel("No settings match “$query”"), color = LingXiTheme.palette.text4)
         entries.groupBy { it.group }.forEach { (group, pages) ->
             SettingsSection(label = settingsLabel(group)) {

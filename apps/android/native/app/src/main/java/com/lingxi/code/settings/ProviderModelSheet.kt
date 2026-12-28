@@ -41,6 +41,34 @@ import com.lingxi.code.model.ProviderModelVisibilityRules
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.lingxiOutlinedColors
 
+// The built-in catalog owns its capabilities. A preset with a custom
+// endpoint, however, emits a user profile just like a custom provider.
+internal fun GenericProvider.editableImageInputModel(): String? =
+    model.trim().takeIf { it.isNotEmpty() && !ProviderSettingsRepository.usesBuiltInProfile(this) }
+
+internal fun GenericProvider.withModelImageInput(enabled: Boolean): GenericProvider {
+    val id = editableImageInputModel() ?: return this
+    return copy(visionModels = if (enabled) visionModels + id else visionModels - id)
+}
+
+/** Preserve catalog order and the first account row for each ID, including host-only models. */
+internal class ProviderModelIndex(
+    catalogIds: List<String>,
+    accountAvailability: List<ProviderAccountModelAvailability>,
+) {
+    val availabilityById = buildMap<String, ProviderAccountModelAvailability> {
+        accountAvailability.forEach { putIfAbsent(it.modelId, it) }
+    }
+    val projectedModels: List<ProviderAccountModelAvailability>
+    val allModelIds: List<String>
+
+    init {
+        val ids = catalogIds.toCollection(linkedSetOf())
+        projectedModels = availabilityById.values.filter { ids.add(it.modelId) }
+        allModelIds = ids.toList()
+    }
+}
+
 /** One catalog, with separate single-select and visibility-management tasks. */
 @Composable
 internal fun ProviderModelSheet(
@@ -57,15 +85,26 @@ internal fun ProviderModelSheet(
     var query by remember { mutableStateOf("") }
     var customExpanded by remember { mutableStateOf(models.isEmpty()) }
     var details by remember { mutableStateOf<CatalogModelDetails?>(null) }
-    val matches = remember(models, query) {
-        models.filter { query.isBlank() || it.modelId.contains(query.trim(), ignoreCase = true) || it.displayName.contains(query.trim(), ignoreCase = true) }
+    val catalog = remember(models) { models.distinctBy { it.modelId } }
+    val index = remember(catalog, accountAvailability) {
+        ProviderModelIndex(catalog.map { it.modelId }, accountAvailability)
     }
-    val projectedModels = accountAvailability.filter { row -> models.none { it.modelId == row.modelId } }
-    val projectedMatches = projectedModels.filter { query.isBlank() || it.modelId.contains(query.trim(), ignoreCase = true) }
-    val allModelIds = (models.map { it.modelId } + projectedModels.map { it.modelId }).distinct()
-    val selectedIds = ProviderModelVisibilityRules.selectedCatalogModelIds(
-        allModelIds, ProviderModelVisibility(showInModelPicker = provider.showInModelPicker, visibleModelIds = provider.visibleModelIds),
-    )
+    val needle = query.trim()
+    val matches = remember(catalog, needle) {
+        if (needle.isEmpty()) catalog else catalog.filter {
+            it.modelId.contains(needle, ignoreCase = true) || it.displayName.contains(needle, ignoreCase = true)
+        }
+    }
+    val projectedMatches = remember(index, needle) {
+        if (needle.isEmpty()) index.projectedModels
+        else index.projectedModels.filter { it.modelId.contains(needle, ignoreCase = true) }
+    }
+    val allModelIds = index.allModelIds
+    val selectedIds = remember(allModelIds, provider.showInModelPicker, provider.visibleModelIds) {
+        ProviderModelVisibilityRules.selectedCatalogModelIds(
+            allModelIds, ProviderModelVisibility(showInModelPicker = provider.showInModelPicker, visibleModelIds = provider.visibleModelIds),
+        ).toHashSet()
+    }
     ModelSelectionSheet(
         title = stringResource(if (manageVisibility) R.string.settings_provider_visible_models else R.string.settings_provider_default_model),
         onDismiss = onDismiss,
@@ -110,10 +149,22 @@ internal fun ProviderModelSheet(
                             )
                             Text(stringResource(R.string.settings_provider_custom_model_hint), style = MaterialTheme.typography.bodySmall, color = t.text3)
                         }
+                        provider.editableImageInputModel()?.let { modelId ->
+                            val enabled = modelId in provider.visionModels
+                            ListItem(
+                                headlineContent = { Text(stringResource(R.string.settings_model_image_input)) },
+                                supportingContent = { Text(stringResource(R.string.settings_model_image_input_hint)) },
+                                trailingContent = { Switch(checked = enabled, onCheckedChange = null) },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .toggleable(enabled, role = Role.Switch) { onUpdate(provider.withModelImageInput(it)) }
+                                    .testTag("provider.models.image-input"),
+                            )
+                        }
                     }
                 }
             }
-            if (models.isEmpty() && projectedModels.isEmpty()) {
+            if (allModelIds.isEmpty()) {
                 item {
                     Text(
                         stringResource(if (catalogLoaded) R.string.settings_provider_model_catalog_unavailable else R.string.settings_provider_catalog_loading),
@@ -135,7 +186,7 @@ internal fun ProviderModelSheet(
                     ListItem(
                         headlineContent = { Text(model.displayName) },
                         supportingContent = {
-                            val availability = accountAvailability.firstOrNull { it.modelId == model.modelId }
+                            val availability = index.availabilityById[model.modelId]
                             Column {
                                 if (model.displayName != model.modelId) Text(model.modelId)
                                 Text(accountModelPermissionLabel(availability?.permissionStatus ?: "unverified"))
@@ -157,7 +208,7 @@ internal fun ProviderModelSheet(
                 }
             }
             if (!manageVisibility || provider.showInModelPicker) {
-                items(projectedMatches, key = { "host-model.${it.modelId}" }) { model ->
+                items(projectedMatches, key = { it.modelId }) { model ->
                     val selected = if (manageVisibility) model.modelId in selectedIds else model.modelId == provider.model
                     val select = {
                         if (manageVisibility) {

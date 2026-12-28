@@ -648,7 +648,11 @@ fun ProviderEditPage(
             manageVisibility = modelSheet == "visibility",
             onUpdate = { next ->
                 store.updateProvider(kind, providerId) {
-                    it.copy(showInModelPicker = next.showInModelPicker, visibleModelIds = next.visibleModelIds)
+                    if (modelSheet == "visibility") {
+                        it.copy(showInModelPicker = next.showInModelPicker, visibleModelIds = next.visibleModelIds)
+                    } else {
+                        it.copy(visionModels = next.visionModels)
+                    }
                 }
             },
             onSelect = { model ->

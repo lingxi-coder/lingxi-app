@@ -844,7 +844,7 @@ class GStreamerSDKTests(unittest.TestCase):
         store = job_block(clients, "android-store-native")
         self.assertLess(store.index("--variant play"), store.index("actions/upload-artifact"))
         for required_input in (
-            "app/src/play/jniLibs", "app/src/main/java/com/lingxi/code/bindings",
+            "app/build/jni/play/release", "app/src/main/java/com/lingxi/code/bindings",
             "app/libs/sherpa-onnx", "app/build/mobileLinuxNative/play",
             "build/mobileLinuxSdk/maven", "sdk-rootfs",
         ):

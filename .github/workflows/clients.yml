@@ -211,7 +211,7 @@ jobs:
         working-directory: apps/android/native
         run: |
           tar -cf "$RUNNER_TEMP/android-store.tar" \
-            app/src/play/jniLibs app/src/main/java/com/lingxi/code/bindings \
+            app/build/jni/play/release app/src/main/java/com/lingxi/code/bindings \
             app/libs/sherpa-onnx-static-link-onnxruntime-*.aar \
             app/build/mobileLinuxNative/play build/mobileLinuxSdk/maven \
             -C "$RUNNER_TEMP" sdk-rootfs
@@ -264,7 +264,7 @@ jobs:
         working-directory: apps/android/native
         run: |
           bash scripts/build-jni.sh --variant direct --jni-only
-          tar -cf "$RUNNER_TEMP/android-direct.tar" app/src/direct/jniLibs app/src/main/java/com/lingxi/code/bindings
+          tar -cf "$RUNNER_TEMP/android-direct.tar" app/build/jni/direct/release app/src/main/java/com/lingxi/code/bindings
       - uses: actions/upload-artifact@v4
         with:
           name: android-direct
@@ -366,7 +366,7 @@ jobs:
           ssh-key: ${{ secrets.LOCAL_APP_MARKET_READ_SSH_KEY }}
           persist-credentials: false
 
-      - name: Full distribution app lifecycle, repair and process recovery
+      - name: Full distribution app lifecycle, repair, process recovery and Computer Use
         # Keep collecting independent failures if the private checkout failed.
         if: "!cancelled() && (success() || steps.market.outcome == 'failure')"
         env:

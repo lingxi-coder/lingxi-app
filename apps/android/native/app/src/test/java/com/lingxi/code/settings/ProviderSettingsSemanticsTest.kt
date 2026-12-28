@@ -121,6 +121,40 @@ class ProviderSettingsSemanticsTest {
     }
 
     @Test
+    fun imageInputFollowsExactCustomModelAndRequiresReconnect() {
+        val store = SettingsStore()
+        val id = store.addProvider(ProviderKind.Llm, "custom")
+        fun update(change: (GenericProvider) -> GenericProvider) = store.updateProvider(ProviderKind.Llm, id, change)
+        fun current() = store.state.value.llmProviders.single { it.id == id }
+        update { it.copy(model = "  vendor/Image  ", url = "https://gateway.example/v1") }
+        store.applyLlmConfiguration { true }
+        assertTrue(current().visionModels.isEmpty())
+        update { it.withModelImageInput(true) }
+        assertEquals(setOf("vendor/Image"), current().visionModels)
+        assertTrue(id in store.state.value.pendingLlmProviderChanges)
+        update { it.copy(model = "vendor/image").withModelImageInput(true) }
+        assertEquals(setOf("vendor/Image", "vendor/image"), current().visionModels)
+        update { it.copy(model = "vendor/Image") }
+        store.applyLlmConfiguration { true }
+        update { it.withModelImageInput(false) }
+        assertEquals(setOf("vendor/image"), current().visionModels)
+        assertTrue(id in store.state.value.pendingLlmProviderChanges)
+    }
+
+    @Test
+    fun imageInputIsOnlyEditableOnANonBlankCustomProfileModel() {
+        val catalog = provider().copy(catalogBaseUrl = "https://api.openai.com/v1/")
+        assertEquals(null, catalog.editableImageInputModel())
+        assertEquals(catalog, catalog.withModelImageInput(true))
+        val custom = catalog.copy(url = "https://gateway.example/v1")
+        assertEquals(custom.model, custom.editableImageInputModel())
+        assertEquals(setOf(custom.model), custom.withModelImageInput(true).visionModels)
+        val empty = custom.copy(model = "   ")
+        assertEquals(null, empty.editableImageInputModel())
+        assertEquals(empty, empty.withModelImageInput(true))
+    }
+
+    @Test
     fun credentialPresenceChangesDoNotRebuildProviderRouting() {
         val unconfigured = provider().copy(credentialConfigured = false)
         val configured = unconfigured.copy(credentialConfigured = true)

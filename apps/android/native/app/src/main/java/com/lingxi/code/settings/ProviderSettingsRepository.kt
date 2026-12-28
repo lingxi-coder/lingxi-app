@@ -192,7 +192,7 @@ class ProviderSettingsRepository(context: Context) {
             )
         }
 
-        private fun usesBuiltInProfile(provider: GenericProvider): Boolean {
+        internal fun usesBuiltInProfile(provider: GenericProvider): Boolean {
             // Connections make this entry describe something the built-in
             // catalog does not: several endpoints under one group. Treating it
             // as a built-in would drop it from the emitted providers map and
@@ -226,6 +226,10 @@ class ProviderSettingsRepository(context: Context) {
             if (models.isEmpty()) return null
             fun modelProfile(id: String) = JSONObject().apply {
                 put("id", id)
+                if (id in provider.visionModels) {
+                    // Runtime defaults streaming and tools to true even for a partial capability map.
+                    put("capabilities", JSONObject().put("vision", true))
+                }
                 provider.contextWindows[id]?.takeIf { it > 0 }?.let { tokens ->
                     put("metadata", JSONObject().put("contextWindowTokens", tokens))
                 }
@@ -305,6 +309,13 @@ class ProviderSettingsRepository(context: Context) {
                 showInModelPicker = obj.optBoolean("showInModelPicker", true),
                 visibleModelIds = distinctModelIds(obj.optJSONArray("visibleModelIds")),
                 connections = readConnections(obj.optJSONArray("connections")),
+                visionModels = buildSet {
+                    val ids = obj.optJSONArray("visionModels") ?: return@buildSet
+                    for (index in 0 until ids.length()) {
+                        val id = ids.opt(index) as? String ?: continue
+                        if (id.isNotBlank()) add(id.trim())
+                    }
+                },
                 contextWindows = buildMap {
                     val limits = obj.optJSONObject("contextWindows") ?: return@buildMap
                     limits.keys().forEach { id ->
@@ -352,6 +363,9 @@ class ProviderSettingsRepository(context: Context) {
                 put("model", provider.model)
                 if (provider.contextWindows.isNotEmpty()) {
                     put("contextWindows", JSONObject(provider.contextWindows))
+                }
+                if (provider.visionModels.isNotEmpty()) {
+                    put("visionModels", JSONArray(provider.visionModels.sorted()))
                 }
                 put("cx", provider.cx)
                 put("isDefault", provider.isDefault)

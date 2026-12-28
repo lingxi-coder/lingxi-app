@@ -110,6 +110,8 @@ data class GenericProvider(
     val catalogProtocol: String? = null,
     /** Explicit token limits keyed by the exact request model, including namespace. */
     val contextWindows: Map<String, Int> = emptyMap(),
+    /** Exact request model IDs explicitly enabled for image input on custom endpoints. */
+    val visionModels: Set<String> = emptySet(),
 )
 
 data class Skill(

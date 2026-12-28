@@ -1,10 +1,12 @@
 # Desktop Computer Use and Browser permissions
 
-This change connects the settings pages to Electron main, the Computer Use
-execution path, and a LingXi Chrome native-messaging extension. Claude Code
-2.1.310 is the pinned permission-behavior reference. LingXi retains its combined
-`computer` and `browser` tool adapters; their schemas and browser transport are
-not Anthropic's separate MCP interfaces.
+Electron manages device policy and the Chrome native messaging connection.
+For macOS application control, inspect the session's individual
+`mcp__computer-use__*` tools. The internal combined adapter is not a
+public command. Browser control follows a separate route and can expose
+`browser` or `mcp__claude-in-chrome__*`. The host, settings and available
+approval mechanism determine which actions the session can use.
+[Android Computer Use](android-computer-use.md) has a separate local host.
 
 ## Device authority and revocation
 

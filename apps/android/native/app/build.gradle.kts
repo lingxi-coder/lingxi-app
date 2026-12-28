@@ -102,6 +102,13 @@ val targetAbis = providers.gradleProperty("lingxiTargetAbis").orNull
 require(targetAbis.isNotEmpty() && targetAbis.all { it in setOf("arm64-v8a", "x86_64") }) {
     "lingxiTargetAbis must contain arm64-v8a, x86_64, or both"
 }
+// Keep the CI default of release Rust for Android Debug as well. A development
+// profile is never enough by itself to opt a Release APK into local QA.
+val directQaDevJni = providers.gradleProperty("lingxiDirectQaDevJni").map(String::toBooleanStrict).getOrElse(false)
+val ffiProfile = System.getenv("LINGXI_FFI_PROFILE")?.takeIf { it.isNotEmpty() } ?: "release"
+require(ffiProfile in setOf("release", "debug")) { "LINGXI_FFI_PROFILE must be release or debug" }
+fun jniProfile(distribution: String) = if (directQaDevJni && distribution == "direct") "debug" else ffiProfile
+fun jniRoot(distribution: String) = file("build/jni/$distribution/${jniProfile(distribution)}")
 val mobileLinuxRootfsEvidenceDir = providers.gradleProperty("lingxiRootfsEvidenceDir")
     .map { rootProject.file(it) }
     .orElse(layout.buildDirectory.dir("mobileLinuxRootfs").map { it.asFile })
@@ -157,7 +164,7 @@ android {
             buildConfigField("boolean", "MOBILE_LINUX_FULL", "false")
             buildConfigField("boolean", "HIGH_RISK_NATIVE_OFFLOADS", "false")
             configure<CrashlyticsExtension> {
-                unstrippedNativeLibsDir = file("build/nativeSymbols/play")
+                unstrippedNativeLibsDir = file("build/nativeSymbols/play/${jniProfile("play")}")
             }
         }
         create("direct") {
@@ -169,7 +176,7 @@ android {
             buildConfigField("boolean", "MOBILE_LINUX_FULL", "true")
             buildConfigField("boolean", "HIGH_RISK_NATIVE_OFFLOADS", "true")
             configure<CrashlyticsExtension> {
-                unstrippedNativeLibsDir = file("build/nativeSymbols/direct")
+                unstrippedNativeLibsDir = file("build/nativeSymbols/direct/${jniProfile("direct")}")
             }
         }
     }
@@ -274,8 +281,10 @@ android {
         // Native libraries are built independently so the Play artifact never
         // links the Direct-only android_use implementation.
         getByName("main").jniLibs.setSrcDirs(emptyList<String>())
-        getByName("play").jniLibs.srcDir("src/play/jniLibs")
-        getByName("direct").jniLibs.srcDir("src/direct/jniLibs")
+        // Replace the implicit src/<flavor>/jniLibs path too. Old checkouts
+        // can retain unversioned libraries there after a profile change.
+        getByName("play").jniLibs.setSrcDirs(listOf(jniRoot("play")))
+        getByName("direct").jniLibs.setSrcDirs(listOf(jniRoot("direct")))
         // Source-built rootfs archives and corresponding-source notices are
         // staged under build/ (gitignored), never copied from reference
         // binaries into the repository.
@@ -359,6 +368,7 @@ listOf("play", "direct").forEach { distribution ->
             rootProject.file("scripts/verify-mobile-linux-native.sh").absolutePath,
             "--variant",
             distribution,
+            "--jni-root", jniRoot(distribution),
             "--abis",
             targetAbis.joinToString(","),
         )
@@ -382,13 +392,30 @@ listOf("play", "direct").forEach { distribution ->
                 "python3", rootProject.file("scripts/verify-mobile-linux-apk.py").absolutePath,
                 "--apk-dir", layout.buildDirectory.dir("outputs/apk/$distribution/$buildType").get().asFile,
                 "--source", layout.buildDirectory.dir("mobileLinuxNative/$distribution/native-support").get().asFile,
-                "--jni-root", file("src/$distribution/jniLibs"),
+                "--jni-root", jniRoot(distribution),
                 "--assets-source", layout.buildDirectory.dir("generated/mobileLinux/$distribution/assets/mobile-linux").get().asFile,
                 "--abis", targetAbis.joinToString(","),
             )
         }
-        tasks.matching { it.name == "pre${variantName}Build" }.configureEach {
+        val verifyJni = tasks.register<Exec>("verify${variantName}JniProvenance") {
+            group = "verification"
+            description = "Verify the JNI Cargo profile, Runtime revision and library digests ($variantName)."
             dependsOn("verify${capitalized}MobileLinuxNative")
+            commandLine(
+                "python3", rootProject.file("scripts/jni-provenance.py").absolutePath, "verify",
+                "--variant", distribution, "--profile", jniProfile(distribution),
+                "--build-type", buildType, "--jni-root", jniRoot(distribution),
+                "--abis", targetAbis.joinToString(","),
+            )
+            if (directQaDevJni && distribution == "direct") args("--direct-qa")
+        }
+        // Gate both APK and bundle inputs, without forcing Kotlin-only unit
+        // tests to provision a release JNI library.
+        tasks.matching {
+            it.name == "merge${variantName}JniLibFolders" || it.name == "merge${variantName}NativeLibs" ||
+                it.name == "package$variantName" || it.name == "bundle$variantName"
+        }.configureEach {
+            dependsOn(verifyJni)
         }
         tasks.matching { it.name == "assemble$variantName" }.configureEach {
             finalizedBy(verifyApk)

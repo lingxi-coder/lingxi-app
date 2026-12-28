@@ -5,12 +5,69 @@ import com.lingxi.code.model.LlmProviderCatalogEntry
 import com.lingxi.code.model.CatalogModelDetails
 import com.lingxi.code.model.ModelMetadata
 import com.lingxi.code.model.GenericProvider
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProviderProfileMappingTest {
+    private fun model(row: GenericProvider): JSONObject {
+        val config = ProviderSettingsRepository.buildEngineLaunchConfig(listOf(row))
+        return JSONObject(config.providerProfilesJson).getJSONObject(row.id)
+            .getJSONArray("models").getJSONObject(0)
+    }
+
+    @Test
+    fun customVisionRoundTripsForExactRequestIdsWithoutOverridingOtherCapabilities() {
+        val row = provider(preset = "custom", url = "http://127.0.0.1:18891/v1").copy(
+            model = "vendor/cu-vision",
+            contextWindows = mapOf("vendor/cu-vision" to 128_000),
+            visionModels = setOf("vendor/cu-vision", "other/image"),
+        )
+        val saved = ProviderSettingsRepository.encodeProvidersJson(listOf(row))
+        val restored = ProviderSettingsRepository.decodeProvidersJson(saved).single()
+        assertEquals(row.visionModels, restored.visionModels)
+        val selected = model(restored)
+        val capabilities = selected.getJSONObject("capabilities")
+        assertTrue(capabilities.getBoolean("vision"))
+        assertEquals(1, capabilities.length())
+        assertEquals(128_000, selected.getJSONObject("metadata").getInt("contextWindowTokens"))
+        assertTrue(model(restored.copy(model = "other/image")).getJSONObject("capabilities").getBoolean("vision"))
+        assertFalse(model(restored.copy(model = "other/cu-vision")).has("capabilities"))
+        assertFalse(model(restored.copy(model = "vendor/CU-VISION")).has("capabilities"))
+        assertFalse(model(restored.copy(visionModels = emptySet())).has("capabilities"))
+    }
+
+    @Test
+    fun oldAndMalformedProviderSettingsDoNotGrantImageInput() {
+        val row = provider(preset = "custom", url = "https://gateway.example/v1").copy(model = "7")
+        val saved = ProviderSettingsRepository.encodeProvidersJson(listOf(row))
+        assertFalse(saved.contains("visionModels"))
+        val old = ProviderSettingsRepository.decodeProvidersJson(saved).single()
+        assertTrue(old.visionModels.isEmpty())
+        assertFalse(model(old).has("capabilities"))
+        val invalid = org.json.JSONArray(saved)
+        invalid.getJSONObject(0).put("visionModels", org.json.JSONArray("""[7,null,false,"","  "]"""))
+        val restored = ProviderSettingsRepository.decodeProvidersJson(invalid.toString()).single()
+        assertTrue(restored.visionModels.isEmpty())
+        assertFalse(model(restored).has("capabilities"))
+    }
+
+    @Test
+    fun customVisionOverrideDoesNotShadowBuiltInCatalogProfile() {
+        val row = provider(preset = "openai", url = "https://api.openai.com/v1/").copy(
+            visionModels = setOf("model"),
+        )
+        val saved = ProviderSettingsRepository.encodeProvidersJson(listOf(row))
+        val restored = ProviderSettingsRepository.decodeProvidersJson(saved).single()
+        val catalog = ProviderSettingsRepository.buildEngineLaunchConfig(listOf(restored))
+        assertEquals("openai/model", catalog.defaultModel)
+        assertEquals(0, JSONObject(catalog.providerProfilesJson).length())
+        val custom = restored.copy(url = "https://gateway.example/v1")
+        assertTrue(model(custom).getJSONObject("capabilities").getBoolean("vision"))
+    }
+
     @Test
     fun customContextWindowIsScopedToExactRequestModel() {
         val profile = provider(preset = "custom", url = "http://127.0.0.1:8790/v1").copy(
@@ -19,11 +76,6 @@ class ProviderProfileMappingTest {
         )
         val saved = ProviderSettingsRepository.encodeProvidersJson(listOf(profile))
         val restored = ProviderSettingsRepository.decodeProvidersJson(saved).single()
-        fun model(row: GenericProvider): org.json.JSONObject {
-            val config = ProviderSettingsRepository.buildEngineLaunchConfig(listOf(row))
-            return org.json.JSONObject(config.providerProfilesJson).getJSONObject(row.id)
-                .getJSONArray("models").getJSONObject(0)
-        }
         assertEquals(128_000, model(restored).getJSONObject("metadata").getInt("contextWindowTokens"))
         assertFalse(model(restored.copy(model = "other/model")).has("metadata"))
         assertFalse(model(restored.copy(contextWindows = mapOf("test/model" to 0))).has("metadata"))

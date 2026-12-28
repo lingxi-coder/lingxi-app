@@ -7,7 +7,10 @@
 #
 #   1. cargo-ndk cross-compiles the `android-aar` crate's `cdylib`
 #      (`libandroid_aar.so`) for every target ABI into
-#        apps/android/native/app/src/<play|direct>/jniLibs/<abi>/libandroid_aar.so
+#        apps/android/native/app/build/jni/<play|direct>/<release|debug>/<abi>/libandroid_aar.so
+#      The adjacent jni-provenance.json records the Cargo profile, Runtime and
+#      stripped library digest. Local Direct Release QA with debug JNI requires
+#      an explicit Gradle -PlingxiDirectQaDevJni=true.
 #      ABIs: arm64-v8a (aarch64-linux-android) + x86_64 (x86_64-linux-android).
 #   2. Generates the Kotlin UniFFI bindings from the built `.so` in `--library`
 #      mode into
@@ -65,9 +68,6 @@ VOICE_MANIFEST="${REPO_ROOT}/resources/voice/models.json"
 # this is not a globally atomic replacement of multiple directories.
 # Optional output roots keep a complete JNI/bindings refresh isolated from
 # concurrent Gradle builds until the caller promotes the verified pair.
-FINAL_JNILIBS_DIR="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/src/${VARIANT}/jniLibs}"
-FINAL_NATIVE_SYMBOLS_DIR="${LINGXI_ANDROID_NATIVE_SYMBOLS_DIR:-${ANDROID_DIR}/app/build/nativeSymbols/${VARIANT}}"
-STAGING_PARENT="${ANDROID_DIR}/app/build/nativeStaging/${VARIANT}"
 KOTLIN_OUT="${LINGXI_KOTLIN_OUT:-${ANDROID_DIR}/app/src/main/java}"   # bindgen writes <pkg-path>/*.kt under here
 
 # Match the iOS FFI builder: debug is useful for constrained local acceptance;
@@ -78,6 +78,9 @@ case "${PROFILE}" in
   debug) PROFILE_ARGS=(--profile dev) ;;
   *) echo "ERROR: LINGXI_FFI_PROFILE must be release or debug" >&2; exit 1 ;;
 esac
+FINAL_JNILIBS_DIR="${LINGXI_ANDROID_JNILIBS_DIR:-${ANDROID_DIR}/app/build/jni/${VARIANT}/${PROFILE}}"
+FINAL_NATIVE_SYMBOLS_DIR="${LINGXI_ANDROID_NATIVE_SYMBOLS_DIR:-${ANDROID_DIR}/app/build/nativeSymbols/${VARIANT}/${PROFILE}}"
+STAGING_PARENT="${ANDROID_DIR}/app/build/nativeStaging/${VARIANT}/${PROFILE}"
 
 # Rust target triple → Android ABI directory name. (Portable to bash 3.2 — macOS
 # ships no associative arrays, so map via a case function instead of `declare -A`.)
@@ -101,7 +104,7 @@ abi_of() {
 
 log() { printf '\033[1;34m[build-jni]\033[0m %s\n' "$*"; }
 
-# These arrays own only the generated package and libandroid_aar.so per ABI.
+# These arrays own the generated package and each ABI's library, symbols and manifest.
 # Never move an entire Java or jniLibs root: it includes handwritten sources and
 # native support libraries published by other build steps.
 PROMOTION_COUNT=0
@@ -305,8 +308,11 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 mkdir -p "${JNILIBS_DIR}"
 
+RUNTIME_SNAPSHOT="$(python3 "${SCRIPT_DIR}/jni-provenance.py" snapshot)"
+BUILT_ABIS=""
 for t in "${TARGETS[@]}"; do
   abi="$(abi_of "${t}")"
+  BUILT_ABIS="${BUILT_ABIS:+${BUILT_ABIS},}${abi}"
   log "Building ${abi} with its configured GStreamer SDK slice…"
   if [[ "${VARIANT}" == "direct" ]]; then
     ( cd "${CARGO_DIR}" && CARGO_PROFILE_RELEASE_DEBUG=1 python3 "${REPO_ROOT}/scripts/lib/mobile_gstreamer_cargo.py" \
@@ -408,10 +414,13 @@ fi
 # another invocation's successfully published pair. Gradle readers should use
 # isolated output roots when they need to avoid the brief promotion window.
 # ---------------------------------------------------------------------------
+python3 "${SCRIPT_DIR}/jni-provenance.py" record --snapshot "${RUNTIME_SNAPSHOT}" \
+  --variant "${VARIANT}" --profile "${PROFILE}" --jni-root "${JNILIBS_DIR}" --abis "${BUILT_ABIS}"
 prepare_artifact "${BINDINGS_STAGE}/${PKG_REL_PATH}" "${GEN_PKG_DIR}"
 for t in "${TARGETS[@]}"; do
   abi="$(abi_of "${t}")"
   prepare_artifact "${JNILIBS_DIR}/${abi}/${SONAME}" "${FINAL_JNILIBS_DIR}/${abi}/${SONAME}"
+  prepare_artifact "${JNILIBS_DIR}/${abi}/jni-provenance.json" "${FINAL_JNILIBS_DIR}/${abi}/jni-provenance.json"
 done
 
 index=0
@@ -431,6 +440,7 @@ PROMOTION_COMMITTED=true
 
 log "OK"
 echo "variant        : ${VARIANT}"
+echo "profile        : ${PROFILE}"
 echo "jniLibs        : ${FINAL_JNILIBS_DIR}"
 echo "native symbols : ${FINAL_NATIVE_SYMBOLS_DIR}"
 echo "Kotlin bindings: ${GEN_PKG_DIR} (${KT_COUNT} .kt file(s))"

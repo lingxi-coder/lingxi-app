@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 @Composable
 internal fun SettingsNavigationIcon(route: String) {
     val icon = when (route) {
+        SettingsRoutes.COMPUTER_USE -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Computer)
+        SettingsRoutes.BROWSER -> return com.lingxi.code.components.LXIcon(com.lingxi.code.components.LXIconName.Globe)
         SettingsRoutes.GENERAL -> Icons.Outlined.Settings
         SettingsRoutes.APPEARANCE -> Icons.Outlined.Palette
         SettingsRoutes.VOICE -> Icons.Outlined.Mic

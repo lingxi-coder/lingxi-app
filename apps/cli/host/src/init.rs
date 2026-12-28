@@ -2415,6 +2415,20 @@ mod tests {
         assert!(config.provider_profiles.is_none());
     }
 
+    #[test]
+    fn parse_cli_mcp_servers_preserves_sdk_admission_order() {
+        let entries = vec![
+            r#"{"mcpServers":{"other":{"command":"a"},"fixture":{"command":"b"},"12":{"command":"c"},"2":{"command":"d"}}}"#.to_owned(),
+            r#"{"alpha":{"command":"e"}}"#.to_owned(),
+        ];
+        let configs = parse_cli_mcp_servers(Some(&entries));
+        assert_eq!(
+            configs.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["2", "12", "other", "fixture", "alpha"]
+        );
+        assert!(configs.iter().all(|c| c.metadata.cli_owned));
+    }
+
     /// §27a: the oracle's `--mcp-config` handler (`Tl = {...ws, scope:"dynamic"}`)
     /// stamps every explicit entry `dynamic`, never `project` — so an
     /// unapproved `--mcp-config` server in a fresh project (no

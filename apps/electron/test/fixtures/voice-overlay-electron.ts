@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, screen } from 'electron';
@@ -181,17 +182,20 @@ async function main(): Promise<unknown> {
   // So does one whose page reloads.
   await update(owner, view('listening', ''));
   await until('third overlay', () => overlay.visible());
+  const reloaded = once(owner.webContents, 'did-finish-load');
   owner.webContents.reload();
   await until('reload ends it', () => released === 2 && !find());
 
+  await reloaded;
+
   if (process.platform === 'darwin') {
-    await delay(300);
+    await showOwner('after reload');
+    assert.deepEqual(await actions(), [], 'the reloaded owner starts with no actions');
     await update(owner, view('listening', ''));
     await until('fourth overlay', () => overlay.visible());
     app.hide();
-    await delay(600);
-    assert.equal(overlay.visible(), false);
-    assert.equal((await actions()).at(-1), 'close', 'hiding the app ends the conversation');
+    await until('app and overlay hidden', () => app.isHidden() && !overlay.visible());
+    await until('hiding the app ends the conversation', async () => (await actions()).at(-1) === 'close');
   }
   overlay.dispose();
   return { passed: true };

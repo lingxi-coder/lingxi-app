@@ -5,7 +5,14 @@ import type { VaultProvider } from '../../../packages/llm-vault/contracts';
 import { createRequire } from 'node:module';
 import { createElement, Fragment } from 'react';
 import { createLlmClient } from '../src/chat/agent/client';
-import { useWebAudio, webAudioRoute } from '../src/chat/agent/WebAudio';
+import { useWebAudio, voiceFailurePanel, webAudioRoute } from '../src/chat/agent/WebAudio';
+
+test('voice guidance distinguishes account issues from browser failures', () => {
+  assert.equal(voiceFailurePanel({ code: 'UPSTREAM_QUOTA' }), 'quota');
+  assert.equal(voiceFailurePanel({ code: 'UPSTREAM_RATE_LIMITED' }), 'rate');
+  assert.equal(voiceFailurePanel({ code: 'UPSTREAM_AUTH' }), 'auth');
+  assert.equal(voiceFailurePanel(new Error('private')), 'failed');
+});
 
 const providers = [
   { id: 'other', webUsable: true, audio: { speech: 'tts', recognition: 'asr' } },
@@ -103,20 +110,23 @@ test('provider dictation caps GLM capture at the sample boundary and cancels whe
     connect() {}
     disconnect() {}
   });
+  browser('Audio', class {});
+  let failure: string | undefined;
   const sent: Record<string, string>[] = [];
   const drafts: string[] = [];
   const client = createLlmClient(async () => 'test', 'https://example.test', async (_url, init) => {
     sent.push(JSON.parse(String(init?.body)));
+    if (failure) return Response.json({ error: { code: failure } }, { status: 429 });
     return Response.json({ text: 'hello' });
   });
-  const glm = { ...providers[1], revision: 4, generationId: 'v1', audio: { recognition: 'glm-asr-2512' } };
+  const glm = { ...providers[1], revision: 4, generationId: 'v1', audio: { recognition: 'glm-asr-2512', speech: 'glm-tts' } };
   function Controls({ scope }: { scope: string }) {
     const audio = useWebAudio({ client, locale: 'en', uid: 'user', scope, active: glm.id, providers: [glm],
       insert: text => drafts.push(text) });
-    return createElement(Fragment, null, audio.controls);
+    return createElement(Fragment, null, audio.controls, audio.notice, audio.readButton('reply', 'test'));
   }
   let tree: any;
-  const click = (label: string) => act(async () => { tree.root.findByProps({ 'aria-label': label }).props.onClick(); });
+  const click = (label: string) => act(async () => { tree.root.findByProps({ 'aria-label': label, type: 'button' }).props.onClick(); });
   await act(async () => { tree = create(createElement(Controls, { scope: 'one' })); });
   t.after(() => { act(() => tree.unmount()); });
   await click('Dictate');
@@ -132,6 +142,20 @@ test('provider dictation caps GLM capture at the sample boundary and cancels whe
   assert.deepEqual(pin, { providerId: glm.id, revision: 4, generationId: 'v1', kind: 'recognition' });
   assert.equal(Buffer.from(wav, 'base64').length, 44 + 30 * 32_000);
   assert.deepEqual(drafts, ['hello']);
+  for (const [code, message] of [
+    ['UPSTREAM_QUOTA', /quota exhausted/], ['UPSTREAM_RATE_LIMITED', /Too many audio/], ['UPSTREAM_AUTH', /credentials/],
+  ] as const) {
+    failure = code;
+    await click('Dictate');
+    await click('Finish dictation');
+    assert.match(tree.root.findByProps({ role: 'status' }).children.join(''), message);
+    await click('Read aloud');
+    assert.match(tree.root.findByProps({ role: 'status' }).children.join(''), message);
+  }
+  assert.equal(sent.length, 7);
+  assert.deepEqual(drafts, ['hello']);
+  await act(async () => { tree.update(createElement(Controls, { scope: 'three' })); });
+  assert.equal(tree.root.findAllByProps({ role: 'status' }).length, 0);
 });
 
 test('voice settings show the automatic service, update a long selection and flag a missing provider', async t => {

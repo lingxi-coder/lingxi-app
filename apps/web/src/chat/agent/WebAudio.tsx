@@ -6,6 +6,16 @@ import { startBrowserTeamVoice, VOICE_SECONDS } from '../../../../../packages/te
 import { resolveAudioRoute, type AudioProviderKind } from '../../../../electron/src/shared/generatedAudioConfiguration';
 import type { LlmClient } from './client';
 
+export function voiceFailurePanel(error: unknown): 'quota' | 'rate' | 'auth' | 'failed' {
+  const code = (error as { code?: unknown } | null)?.code;
+  switch (code) {
+    case 'UPSTREAM_QUOTA': return 'quota';
+    case 'UPSTREAM_RATE_LIMITED': return 'rate';
+    case 'UPSTREAM_AUTH': return 'auth';
+    default: return 'failed';
+  }
+}
+
 type Choices = Record<AudioProviderKind, string>;
 const defaults: Choices = { recognition: 'automatic', speech: 'automatic' };
 type BrowserRecognition = {
@@ -83,7 +93,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
   const key = uid ? 'lingxi.agent.audio.' + uid : undefined;
   const [choices, setChoices] = useState(() => readChoices(key));
-  const [panel, setPanel] = useState<'audio' | 'realtime' | 'failed'>();
+  const [panel, setPanel] = useState<'audio' | 'realtime' | ReturnType<typeof voiceFailurePanel>>();
   const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'playing'>();
   const [playing, setPlaying] = useState<string>();
   const current = useRef<Operation>();
@@ -119,6 +129,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     setPlaying(undefined);
   };
   useEffect(() => {
+    setPanel(previous => previous === 'audio' || previous === 'realtime' ? previous : undefined);
     const hide = () => { if (document.hidden) stop(); };
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', hide);
     return () => {
@@ -127,14 +138,18 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     };
   }, [binding]);
   useEffect(() => { setChoices(readChoices(key)); setPanel(undefined); }, [key, scope]);
-  const setup = (kind: 'audio' | 'realtime' | 'failed') => { setPanel(kind); refresh?.(); };
+  const setup = (kind: NonNullable<typeof panel>) => { setPanel(kind); refresh?.(); };
   const begin = (): Operation => {
     stop(); setPanel(undefined);
     const operation = { controller: new AbortController() };
     current.current = operation;
     return operation;
   };
-  const fail = (op: Operation) => { if (current.current === op) { stop(); setup('failed'); } };
+  const fail = (op: Operation, error?: unknown) => {
+    if (current.current !== op || op.controller.signal.aborted) return;
+    stop();
+    setup(voiceFailurePanel(error));
+  };
   const pin = (p: VaultProvider) => ({ providerId: p.id, revision: p.revision, generationId: p.generationId ?? null });
   const dictate = async () => {
     if (current.current) {
@@ -167,7 +182,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
             signal.throwIfAborted();
             const result = await transcribe({ ...pin(provider), kind: 'recognition', wav: wavBase64(new Uint8Array(wav)) }, signal);
             complete(result.text);
-          } catch { fail(op); }
+          } catch (error) { fail(op, error); }
         };
       } else if (Recognition && routes['recognition']?.source === 'system') {
         const recognition = new Recognition();
@@ -211,7 +226,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
         signal.addEventListener('abort', () => speechSynthesis.cancel(), { once: true });
         speechSynthesis.speak(utterance);
       } else fail(op);
-    } catch { fail(op); }
+    } catch (error) { fail(op, error); }
   };
 
   const label = phase === 'recording' ? t('Finish dictation', '结束听写') : phase ? t('Cancel audio', '取消语音') : t('Dictate', '听写');
@@ -231,6 +246,9 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
       <button type="button" autoFocus onClick={closePanel}>{t('Close', '关闭')}</button>
     </header>
     <span role="status">{panel === 'realtime' ? t('Live voice is unavailable in this browser.', '此浏览器暂不支持实时语音。')
+      : panel === 'quota' ? t('Audio quota exhausted. Check billing or choose another provider.', '语音额度已用完，请检查余额或更换服务商。')
+      : panel === 'rate' ? t('Too many audio requests. Try again later.', '语音请求过于频繁，请稍后重试。')
+      : panel === 'auth' ? t('Check the selected audio provider’s credentials.', '请检查所选语音服务商的凭据。')
       : panel === 'failed' ? t('Voice failed. Check permissions and the selected source.', '语音处理失败，请检查权限和所选来源。')
       : t('Voice unavailable. Refresh settings or choose another source.', '语音不可用，请刷新配置或更换语音来源。')}</span>
     {key && (['recognition', 'speech'] as const).map(kind => {

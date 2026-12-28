@@ -38,13 +38,9 @@ struct ProviderAccountsPage: View {
         List {
             Section {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, account in
-                    NavigationLink {
-                        ProviderAccountDetailPage(accountId: account.accountId, allowsOAuth: allowsOAuth && repository.oauthSupported)
-                    } label: {
-                        ProviderAccountSummary(account: account, rank: index + 1,
-                            refreshID: refreshID)
-                            .id("\(generation)-\(repository.snapshot.storeScope)-\(account.id)-\(account.identityGeneration)")
-                    }
+                    ProviderAccountSummary(account: account, rank: index + 1,
+                        refreshID: refreshID, allowsOAuth: allowsOAuth)
+                        .id("\(generation)-\(repository.snapshot.storeScope)-\(account.id)-\(account.identityGeneration)")
                     .swipeActions(edge: .leading, allowsFullSwipe: false) {
                         if index > 0 {
                             Button("provider_account_move_first", systemImage: "arrow.up.to.line") {
@@ -52,13 +48,14 @@ struct ProviderAccountsPage: View {
                             }.tint(.accentColor)
                         }
                     }
+                    .moveDisabled(pendingOrder != nil)
                     .accessibilityIdentifier("provider.account.\(account.accountId)")
                 }
                 .onMove { from, to in
                     reorder(from: from, to: to, rows: rows, generation: generation, revision: revision)
                 }
                 Button("provider_account_add_title", systemImage: "person.crop.circle.badge.plus") { sheet = .add }
-                    .disabled(!repository.available || repository.snapshot.storeScope.isEmpty || (!allowsAPIKey && !(allowsOAuth && repository.oauthSupported)))
+                    .disabled(repository.busy || !repository.available || repository.snapshot.storeScope.isEmpty || (!allowsAPIKey && !(allowsOAuth && repository.oauthSupported)))
                     .accessibilityIdentifier("provider.account.add")
             } header: {
                 if accounts.count > 1 { Text("provider_accounts_priority") }
@@ -75,6 +72,7 @@ struct ProviderAccountsPage: View {
                                 }
                             }
                         ))
+                        .disabled(repository.busy)
                         ProviderInfoButton(message: String(localized: "provider_account_metered_fee_hint"))
                     }
                 }
@@ -91,10 +89,13 @@ struct ProviderAccountsPage: View {
         .navigationTitle("provider_accounts_title")
         .toolbar {
             if !guidance.isEmpty { ProviderInfoButton(message: guidance) }
+            if pendingOrder != nil {
+                ProgressView().controlSize(.small).accessibilityLabel(Text("provider_accounts_priority"))
+            }
             EditButton().disabled(repository.busy)
         }
         .providerMessage($feedback)
-        .disabled(repository.busy)
+        .disabled(repository.busy && pendingOrder == nil)
         .overlay { if repository.busy && pendingOrder == nil { ProgressView() } }
         .task {
             await refresh()
@@ -150,10 +151,33 @@ struct ProviderAccountsPage: View {
     }
 }
 
-private struct ProviderAccountSummary: View {
+struct ChatAccountUsage: Equatable {
+    let provider: String
+    let id: String
+    let generation: UInt64
+    let tokens: UInt64
+    let nanoUSD: UInt64
+
+    static func summary(_ rows: [Self], for account: ProviderAccount) -> String {
+        let matches = rows.filter { $0.provider == account.providerId && $0.id == account.accountId &&
+            $0.generation == account.identityGeneration }
+        guard !matches.isEmpty else { return "—" }
+        let tokens = matches.reduce(UInt64.zero) { $0 + $1.tokens }
+        let usd = matches.reduce(0.0) { $0 + Double($1.nanoUSD) } / 1e9
+        return String(localized: "teams_usage_tokens_total \(tokens.formatted())") + " · " + usd.formatted(.currency(code: "USD").precision(.fractionLength(4)))
+    }
+}
+
+struct ProviderAccountSummary: View {
+    @Environment(\.theme) private var theme
     let account: ProviderAccount
     let rank: Int
     let refreshID: Int
+    var usage: [ChatAccountUsage]? = nil
+    var allowsOAuth = true
+    var onDeviceCode: (() -> Void)? = nil
+    @State private var confirmingRemoval = false
+    @State private var feedback: String?
     private let repository = ProviderAccountRepository.shared
     @Environment(\.scenePhase) private var phase
     @State private var limits: AccountLimitReport?
@@ -170,13 +194,57 @@ private struct ProviderAccountSummary: View {
         if canRead && limits?.status == "needs_auth" || health?.status == "needs_auth" && health?.reason != "credential_missing" {
             return (account.authKind == "oauth" ? String(localized: "provider_account_auth_invalid") : String(localized: "provider_account_key_invalid"), .red)
         }
-        if canRead && (limits?.hours?.usedPercent == 100 || limits?.weekly?.usedPercent == 100) {
-            return (String(localized: "provider_account_quota"), .red)
+        if health?.status == "quota_exhausted" || (canRead && (limits?.hours?.usedPercent == 100 || limits?.weekly?.usedPercent == 100)) {
+            return (String(localized: "provider_account_quota"), theme.statusTesting)
         }
         guard let health else { return (String(localized: "provider_account_status_unverified"), .secondary) }
         return (health.displayStatus, health.status == "ready" ? .green : health.status == "disabled" ? .secondary : .red)
     }
+    private var requiresAuth: Bool {
+        account.enabled && !inactive && (health?.status == "needs_auth" || (canRead && limits?.status == "needs_auth"))
+    }
+
     var body: some View {
+        Group {
+            if requiresAuth && account.authKind == "oauth" && allowsOAuth && repository.oauthSupported {
+                Button { run("begin_oauth") } label: { summary.contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(Text("mcp_reconnect"))
+            } else {
+                NavigationLink {
+                    ProviderAccountDetailPage(accountId: account.accountId, allowsOAuth: allowsOAuth && repository.oauthSupported,
+                        focusKey: requiresAuth && account.authKind == "api_key", onDeviceCode: onDeviceCode)
+                } label: { summary }
+            }
+        }
+        .disabled(repository.busy)
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button("provider_account_remove", systemImage: "trash") { confirmingRemoval = true }
+                .tint(.red)
+        }
+        .confirmationDialog("provider_account_remove_confirm_title", isPresented: $confirmingRemoval, titleVisibility: .visible) {
+            Button("provider_account_remove", role: .destructive) { run("remove") }
+            Button("common_cancel", role: .cancel) {}
+        } message: {
+            Text(account.displayName)
+        }
+        .providerMessage($feedback)
+    }
+
+    private func run(_ action: String) {
+        let generation = repository.generation
+        let scope = repository.snapshot.storeScope
+        Task {
+            guard repository.generation == generation, repository.snapshot.storeScope == scope,
+                  repository.snapshot.accounts.contains(where: { $0.accountId == account.accountId &&
+                      $0.identityGeneration == account.identityGeneration }) else { return }
+            if await repository.perform(.init(action: action, accountId: account.accountId)) {
+                if action == "begin_oauth" { onDeviceCode?() }
+            } else { feedback = repository.errorMessage }
+        }
+    }
+
+    private var summary: some View {
         HStack(alignment: .top, spacing: 10) {
             Text(rank.formatted()).font(.caption.monospacedDigit()).foregroundStyle(.secondary).padding(.top, 6)
             ProviderBrandMark(providerID: account.providerId, name: account.displayName)
@@ -186,6 +254,10 @@ private struct ProviderAccountSummary: View {
                     HStack(spacing: 10) { authentication; healthLabel }.fixedSize()
                     VStack(alignment: .leading, spacing: 4) { authentication; healthLabel }
                 }
+                if account.authKind == "api_key", let usage {
+                    Text(String(localized: "provider_account_chat_usage") + " · " + ChatAccountUsage.summary(usage, for: account))
+                        .monospacedDigit().foregroundStyle(.secondary)
+                }
                 if let until = health?.cooldownUntilMs, Double(until) > Date.now.timeIntervalSince1970 * 1000 {
                     HStack(spacing: 4) {
                         Text("provider_account_retry_after")
@@ -193,16 +265,16 @@ private struct ProviderAccountSummary: View {
                     }.foregroundStyle(.secondary)
                 }
                 if canRead && limits?.status != "needs_auth" {
-                    if let short = limits?.hours, let minutes = short.durationMins {
-                        let hours = (Double(minutes) / 60).formatted()
-                        meter(String(localized: "provider_account_usage_hours \(hours)"), short)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: 16) { meters }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) { meters }
                     }
-                    if let week = limits?.weekly { meter(String(localized: "provider_account_usage_week"), week) }
-                    if unavailable { Text("provider_account_usage_unavailable").foregroundStyle(.secondary) }
+                    if limits == nil && !unavailable { ProgressView().controlSize(.small) }
+                    if unavailable { Text("provider_account_usage_unavailable").foregroundStyle(theme.danger) }
                 }
                 if account.enabled && health?.status != "disabled" {
                     ForEach(repository.scopedHealth(for: account).filter { $0.isLive }) { row in
-                        Text(row.summary).foregroundStyle(.secondary)
+                        Text(row.summary).foregroundStyle(row.reason == "quota_exhausted" ? theme.statusTesting : Color.secondary)
                     }
                 }
                 if repository.wasLastUsed(account) { Text("provider_account_last_selected").foregroundStyle(.secondary) }
@@ -238,8 +310,16 @@ private struct ProviderAccountSummary: View {
     private var healthLabel: some View {
         HStack(spacing: 5) {
             Circle().fill(status.1).frame(width: 6, height: 6).accessibilityHidden(true)
-            Text(status.0)
+            Text(status.0).foregroundStyle(status.1 == .red || status.1 == theme.statusTesting ? status.1 : Color.primary)
         }
+    }
+
+    @ViewBuilder private var meters: some View {
+        if let short = limits?.hours, let minutes = short.durationMins {
+            let hours = (Double(minutes) / 60).formatted()
+            meter(String(localized: "provider_account_usage_hours \(hours)"), short)
+        }
+        if let week = limits?.weekly { meter(String(localized: "provider_account_usage_week"), week) }
     }
 
     private func meter(_ title: String, _ window: AccountLimitReport.Window) -> some View {
@@ -247,7 +327,7 @@ private struct ProviderAccountSummary: View {
             let used = window.usedPercent.formatted() + "%"
             Text(title + " · " + String(localized: "provider_account_usage_used \(used)"))
                 .fontWeight(.medium).monospacedDigit()
-            ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? Color.red : Color.accentColor)
+            ProgressView(value: window.usedPercent, total: 100).tint(window.usedPercent == 100 ? theme.statusTesting : Color.accentColor)
                 .accessibilityHidden(true)
             if let reset = window.resetsAt {
                 let time = Date(timeIntervalSince1970: reset / 1000).formatted(.dateTime.month().day().hour().minute())
@@ -270,7 +350,7 @@ private extension ProviderAccountScopedHealth {
     }
 }
 
-private struct ProviderDeviceCodePage: View {
+struct ProviderDeviceCodePage: View {
     @State private var repository = ProviderAccountRepository.shared
     @State private var feedback: String?
     var body: some View {
@@ -496,6 +576,9 @@ private struct ProviderAccountDetailPage: View {
     @Environment(\.dismiss) private var dismiss
     let accountId: String
     let allowsOAuth: Bool
+    var focusKey = false
+    var onDeviceCode: (() -> Void)? = nil
+    @FocusState private var editingKey: Bool
     @State private var repository = ProviderAccountRepository.shared
     @State private var name = ""
     @State private var secret = ""
@@ -531,6 +614,7 @@ private struct ProviderAccountDetailPage: View {
                         Button("provider_account_logout", role: .destructive) { run(.init(action: "logout", accountId: accountId)) }
                     } else {
                         SecureField("provider_account_replacement_key", text: $secret)
+                            .focused($editingKey)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                         if let url = providerCredentialManagementURL(account.executionBindingId) {
                             Link("provider_account_manage_api_key", destination: url)
@@ -578,7 +662,7 @@ private struct ProviderAccountDetailPage: View {
         .providerMessage($feedback)
         .disabled(repository.busy)
         .navigationTitle(account?.displayName ?? String(localized: "provider_accounts_title"))
-        .task { name = account?.displayName ?? "" }
+        .task { name = account?.displayName ?? ""; editingKey = focusKey }
         .onChange(of: repository.snapshot.storeScope) { _, _ in secret = ""; name = ""; dismiss() }
         .onDisappear { secret = "" }
         .confirmationDialog("provider_account_remove_confirm_title", isPresented: $confirmingDelete, titleVisibility: .visible) {
@@ -594,6 +678,7 @@ private struct ProviderAccountDetailPage: View {
     private func run(_ command: ProviderAccountCommand) {
         Task {
             if await repository.perform(command) {
+                if command.action == "begin_oauth" { onDeviceCode?() }
                 if command.action == "test" { feedback = String(localized: "provider_account_test_success") }
             } else {
                 feedback = repository.errorMessage

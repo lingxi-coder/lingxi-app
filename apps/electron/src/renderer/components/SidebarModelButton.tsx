@@ -1,5 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { logicalProviderId, type ProviderDisplayIdentity } from '../../shared/providerAccounts';
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { AccountStatus } from './AccountStatus';
+import { AccountKeyUsage } from './AccountKeyUsage';
+import { accountUsageByAccount } from '../../shared/accountUsage';
+import { canDisplayProviderIdentity, logicalProviderId, type ProviderDisplayIdentity } from '../../shared/providerAccounts';
 import { providerById } from '../../shared/providers';
 import { identityOf, isSubscription, modelBinding, needsMeteredConfirmation, sameAccount, sessionAccountRows,
   type AccountIdentity, type SessionAccountRequest, type SessionAccountState } from '../../shared/sessionModelAccount';
@@ -12,8 +15,14 @@ import { Icon } from './Icon';
 import { ProviderBrandIcon } from './settings/pages/ProviderBrandIcon';
 import './SidebarModelButton.css';
 
+import type { AccountDialogRequest } from './settings/pages/ProviderAccounts';
+
+const AccountDialog = lazy(async () => ({ default: (await import('./settings/pages/ProviderAccounts')).ProviderAccounts }));
+
+const brandNames = new Map([['qwen', 'Qwen'], ['minimax', 'MiniMax'], ['xai', 'xAI']]);
+
 type Props = {
-  bridge: Pick<UseBridge, 'desktop' | 'activeSession' | 'bootstrap' | 'providerAccounts' | 'running' | 'connected'>;
+  bridge: Pick<UseBridge, 'desktop' | 'cost' | 'activeSession' | 'bootstrap' | 'providerAccounts' | 'running' | 'connected' | 'refreshModelPicker'>;
   onOpenSettings(pageId: string, providerId?: string): void;
 };
 
@@ -25,8 +34,15 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
   const requestId = useRef(0);
   const [state, setState] = useState<SessionAccountState>();
   const [open, setOpen] = useState(false);
+  const queuedOrder = useRef<SessionAccountRequest | undefined>(undefined);
+  const [pendingOrder, setPendingOrder] = useState<{ sessionId: string; request: SessionAccountRequest }>();
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [dialog, setDialog] = useState<AccountDialogRequest>();
+  const [revealed, setRevealed] = useState<string>();
+  const [authRequired, setAuthRequired] = useState<Set<string>>(() => new Set());
+  const swipe = useRef<{ id: string; x: number; y: number; moved: boolean }>();
+  const wheel = useRef({ id: '', distance: 0, time: 0 });
   const [confirm, setConfirm] = useState<{ request: SessionAccountRequest; name: string; model?: string }>();
   const { desktop } = bridge;
   const sessionId = bridge.activeSession?.sessionId;
@@ -45,6 +61,10 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     const toggle = () => {
       const visible = !!element?.matches(':popover-open');
       setOpen(visible);
+      setRevealed(undefined);
+      setAuthRequired(new Set());
+      swipe.current = undefined;
+      setDrag(undefined);
       setConfirm(undefined);
       setFailed(false);
     };
@@ -67,31 +87,72 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     if (open) void bridge.providerAccounts?.snapshot?.().catch(() => setFailed(true));
   }, [open, bridge.providerAccounts?.snapshot]);
 
-  const savedNames = bridge.providerAccounts?.displayIdentities;
+  const readNames = bridge.providerAccounts?.displayIdentities;
   const scope = snapshot?.storeScope;
   const revision = snapshot?.configRevision;
   const [profiles, setProfiles] = useState<{ scope: string; revision: number; rows: ProviderDisplayIdentity[] }>();
+  // A snapshot refresh on open can return a new object for the same directory.
+  // Do not issue a second round of profile requests for unchanged slots.
+  const profileSlots = JSON.stringify(snapshot?.accounts.filter(a => ['openai', 'github-copilot'].includes(a.providerId)
+    && canDisplayProviderIdentity(snapshot, a)).map(a => ({ ...identityOf(a), provider: a.providerId,
+      lookup: a.enabled && a.authKind === 'api_key' })) ?? []);
   useEffect(() => {
-    if (!open || !savedNames || !scope || revision === undefined) return;
+    if (!open || !readNames || !scope || revision === undefined) return;
     let current = true;
-    const providers = [...new Set(snapshot?.accounts.map(account => account.providerId))]
-      .filter(id => id === 'openai' || id === 'github-copilot');
-    void Promise.all(providers.map(id => savedNames(id, scope, revision, 'saved').catch(() => [])))
-      .then(groups => { if (current) setProfiles({ scope, revision, rows: groups.flat() }); });
+    const slots: (AccountIdentity & { provider: string; lookup: boolean })[] = JSON.parse(profileSlots);
+    const providers = [...new Set(slots.map(slot => slot.provider))];
+    const results = new Map<string, ProviderDisplayIdentity[]>();
+    const publish = (id: string, rows: ProviderDisplayIdentity[]) => {
+      results.set(id, rows);
+      setProfiles({ scope, revision, rows: Array.from(results.values()).flat() });
+    };
+    for (const id of providers) {
+      void readNames(id, scope, revision, 'saved').catch(() => []).then(async saved => {
+        if (!current) return;
+        publish(id, saved);
+        if (!slots.some(slot => slot.provider === id && slot.lookup && !saved.some(row => sameAccount(row, slot)))) return;
+        const found = await readNames(id, scope, revision).catch(() => []);
+        if (current && found.length) publish(id, found);
+      });
+    }
     return () => { current = false; };
-  }, [open, savedNames, scope, revision, snapshot?.accounts]);
+  }, [open, readNames, scope, revision, profileSlots]);
 
   const choice = state?.choice && state.choice.executionBindingId === modelBinding(model.reference) ? state.choice : undefined;
+  const preview = pendingOrder && pendingOrder.sessionId === sessionId && pendingOrder.request.model === model.reference
+    && pendingOrder.request.storeScope === scope && pendingOrder.request.configRevision === revision ? pendingOrder.request : undefined;
+  const order = preview?.order ?? choice?.order;
   const visibility = bridge.bootstrap?.settings.modelPickerVisibility;
   const identities = profiles && profiles.scope === scope && profiles.revision === revision ? profiles.rows : undefined;
   const { rows, available } = useMemo(() => sessionProviders(model.reference, snapshot, desktop.providerModelCatalog,
-    visibility, choice?.order, identities), [model.reference, snapshot, desktop.providerModelCatalog, visibility, choice?.order, identities]);
-  const currentRows = useMemo(() => sessionAccountRows(model.reference, snapshot, choice?.order),
-    [model.reference, snapshot, choice?.order]);
+    visibility, order, identities), [model.reference, snapshot, desktop.providerModelCatalog, visibility, order, identities]);
+  const currentRows = useMemo(() => sessionAccountRows(model.reference, snapshot, order),
+    [model.reference, snapshot, order]);
+  const usage = useMemo(() => {
+    const ids = new Set(open ? rows.filter(row => row.account.authKind === 'api_key').map(row => row.account.providerId) : []);
+    return new Map([...ids].map(id => [id, accountUsageByAccount(bridge.cost?.by_account, id)]));
+  }, [rows, open, bridge.cost?.by_account]);
   const subscriptions = currentRows.filter(row => isSubscription(row.account) && row.account.enabled).map(row => identityOf(row.account));
+  const [drag, setDrag] = useState<{ context: string; from: number; over?: number }>();
+  const positions = useRef(new Map<HTMLElement, number>());
+  const orderKey = JSON.stringify(subscriptions);
+  const dragContext = JSON.stringify([sessionId, scope, revision, model.reference, orderKey]);
+  useLayoutEffect(() => {
+    const before = positions.current;
+    positions.current = new Map();
+    if (!open || !popup.current || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    for (const row of popup.current.querySelectorAll<HTMLElement>('.session-account-row')) {
+      const start = before.get(row);
+      if (start === undefined) continue;
+      row.getAnimations().forEach(animation => animation.cancel());
+      const delta = start - row.getBoundingClientRect().top;
+      if (delta) row.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+        { duration: 240, easing: 'cubic-bezier(.2,.85,.25,1)' });
+    }
+  }, [open, orderKey]);
   const pinned = choice?.pinned;
   const selected = rows.find(row => sameAccount(row.account, pinned) && choice?.storeScope === scope);
-  const lastUsed = rows.find(row => sameAccount(row.account, state?.lastUsed));
+  const lastUsed = preview ? undefined : rows.find(row => sameAccount(row.account, state?.lastUsed));
   const automatic = currentRows.find(row => row.eligible)?.account;
   const active = pinned ? selected : lastUsed ?? rows.find(row => row.targetModel === model.reference);
   const subscriptionHint = snapshot?.providerPolicies?.openai?.allowSubscriptionToMetered
@@ -105,20 +166,32 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     }
   }, [open, ready, confirm, saving, active?.account.accountId]);
 
-  const locked = !state || saving || bridge.running || !bridge.connected || !sessionAccount || !sessionId;
+  const unavailable = !state || bridge.running || !bridge.connected || !sessionAccount || !sessionId;
+  const locked = unavailable || saving;
   const close = () => { popup.current?.hidePopover(); trigger.current?.focus(); };
 
   async function save(request: SessionAccountRequest, keepOpen = false) {
-    if (locked || !sessionId || !sessionAccount) return;
+    if (unavailable || !sessionId || !sessionAccount) return;
+    if (keepOpen) {
+      setPendingOrder({ sessionId, request });
+      if (saving) {
+        queuedOrder.current = request;
+        return;
+      }
+    } else if (saving) return;
     setSaving(true);
     setFailed(false);
     setConfirm(undefined);
     try {
-      const result = await sessionAccount(sessionId, request);
-      setState(result);
+      let next: SessionAccountRequest | undefined = request;
+      while (next) {
+        queuedOrder.current = undefined;
+        setState(await sessionAccount(sessionId, next));
+        next = queuedOrder.current;
+      }
       if (!keepOpen) close();
     } catch { setFailed(true); }
-    finally { setSaving(false); }
+    finally { queuedOrder.current = undefined; setPendingOrder(undefined); setSaving(false); }
   }
 
   function choose(row?: typeof rows[number], order: AccountIdentity[] = choice?.order.filter(
@@ -135,13 +208,35 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     } else void save(request, reorder);
   }
 
-  function move(index: number, by: number) {
+  const canReorder = !pinned && subscriptions.length > 1 && !unavailable && (!saving || !!preview)
+    && !!automatic && isSubscription(automatic);
+
+  function move(from: number, to: number) {
+    if (!canReorder || !subscriptions[from] || !subscriptions[to] || from === to) return;
+    // Sample the live presentation so reversing a move never jumps to its destination.
+    popup.current?.querySelectorAll<HTMLElement>('.session-account-row').forEach(row => {
+      positions.current.set(row, row.getBoundingClientRect().top);
+    });
     const order = [...subscriptions];
-    [order[index], order[index + by]] = [order[index + by], order[index]];
+    order.splice(to, 0, ...order.splice(from, 1));
     choose(undefined, order, true);
   }
 
+  useEffect(() => {
+    if (dialog && dialog.snapshot.storeScope !== scope) setDialog(undefined);
+  }, [dialog, scope]);
+  const dialogId = dialog && logicalProviderId(dialog.account.executionBindingId);
+  const dialogProvider = dialogId && (providerById(dialogId) ?? {
+    ...providerById('openai')!, id: dialogId, label: dialogId, credentialManagementUrl: '',
+    authMethod: 'api_key' as const, authMethods: ['api_key'] as const,
+  });
   return <>
+    {dialog && dialogProvider && bridge.providerAccounts && dialog.snapshot.storeScope === scope &&
+      <Suspense fallback={null}>
+        <AccountDialog api={bridge.providerAccounts} provider={dialogProvider} running={bridge.running}
+          dialogRequest={dialog} onDismiss={() => { setDialog(undefined); trigger.current?.focus(); }}
+          onConfigured={() => bridge.refreshModelPicker('manual')} onModelsChanged={() => bridge.refreshModelPicker('manual')} />
+      </Suspense>}
     <button ref={trigger} type="button" className="desktop-rail-button desktop-rail-model" title={title}
       aria-label={tr('session_account_title') + ' · ' + title} aria-haspopup="dialog" aria-expanded={open}
       {...{ popovertarget: id }}>
@@ -149,7 +244,7 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
     </button>
     <div ref={popup} id={id} {...{ popover: 'auto' }} role="dialog" aria-label={tr('session_account_title')}
       className="session-account-popup no-drag" aria-busy={saving}
-      style={{ background: t.surface, color: t.text, borderColor: t.border, '--account-muted': t.text3,
+      style={{ '--account-surface': t.surface, '--account-danger': t.danger, '--account-warn': t.warn, color: t.text, borderColor: t.border, '--account-muted': t.text2,
         '--account-hover': t.surfaceHover, '--account-line': t.border, '--account-accent': t.accent } as CSSProperties}
       onKeyDown={event => {
         if (event.key === 'Escape') {
@@ -161,6 +256,7 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
       }}>
       {open && <>
         <header><strong>{tr('session_account_title')}</strong>
+          {saving && <small role="status">{tr('provider_accounts_saving')}</small>}
           <button type="button" aria-label={tr('common_close')} onClick={close}><Icon name="x" size={14} /></button>
         </header>
         {confirm ? <div className="session-account-confirm">
@@ -177,50 +273,139 @@ export function SidebarModelButton({ bridge, onOpenSettings }: Props) {
               const { account, provider: entry, label: name, targetModel, modelLabel } = row;
               const index = subscriptions.findIndex(item => sameAccount(item, account));
               const checked = active === row;
-              const methodLabel = isSubscription(account) ? tr('provider_accounts_subscription')
-                : entry.label + (account.authKind === 'api_key' ? ' · ' + tr('provider_accounts_key') : '');
+              const sortable = canReorder && index >= 0;
+              const currentDrag = sortable && drag?.context === dragContext ? drag : undefined;
+              const drop = currentDrag?.over === index && currentDrag.from !== index
+                ? (index < currentDrag.from ? 'before' : 'after') : undefined;
               const caption = targetModel ? modelLabel : tr('session_account_unavailable');
-              return <div className="session-account-row" key={account.accountId}>
+              const health = snapshot?.health.filter(h => sameAccount(h, account)).sort((a, b) => b.healthRevision - a.healthRevision)[0];
+              const contact = row.email && row.email !== name ? row.email : undefined;
+              const summary = contact && name.endsWith(' · ' + contact) ? name.slice(0, -contact.length - 3) : name;
+              const methodLabel = isSubscription(account) ? tr('provider_accounts_subscription')
+                : [summary !== entry.label && entry.label, account.authKind === 'api_key' && tr('provider_accounts_key')]
+                    .filter(Boolean).join(' · ');
+              const usageApi = account.authKind === 'api_key' && account.enabled && bridge.providerAccounts;
+              const rowId = JSON.stringify([scope, account.accountId, account.identityGeneration]);
+              const reconnect = account.enabled && (health?.status === 'needs_auth' || authRequired.has(rowId));
+              const showDialog = (action: AccountDialogRequest['action']) => {
+                if (locked || !snapshot || !bridge.providerAccounts) return;
+                close();
+                setDialog({ action, account, snapshot });
+              };
+              return <div className="session-account-row" key={rowId}
+                onWheel={event => {
+                  const { deltaX, deltaY, timeStamp } = event;
+                  if (locked || Math.abs(deltaX) <= Math.abs(deltaY)) return;
+                  const previous = wheel.current;
+                  const distance = deltaX + (previous.id === rowId && timeStamp - previous.time < 200 &&
+                    previous.distance * deltaX > 0 ? previous.distance : 0);
+                  wheel.current = { id: rowId, distance, time: timeStamp };
+                  if (Math.abs(distance) >= 32) setRevealed(distance > 0 ? rowId : undefined);
+                }}>
                 {i > 0 && rows[i - 1].provider.id !== entry.id && <hr />}
-                <button type="button" className="session-account-choice" disabled={locked || !targetModel}
-                  aria-current={checked || undefined} aria-pressed={selected === row} title={[methodLabel, name, caption].join(' · ')}
-                  onClick={() => selected === row && targetModel === model.reference ? close() : choose(row)}>
+                <button type="button" className="session-account-choice"
+                  disabled={locked && !sortable} aria-disabled={locked || (!targetModel && !reconnect)}
+                  onPointerDown={event => {
+                    swipe.current = { id: rowId, x: event.clientX, y: event.clientY, moved: false };
+                  }}
+                  onPointerMove={event => {
+                    const start = swipe.current;
+                    if (locked || !start || start.id !== rowId || event.buttons !== 1) return;
+                    const dx = event.clientX - start.x;
+                    if (Math.abs(dx) < 3 || Math.abs(dx) <= Math.abs(event.clientY - start.y)) return;
+                    // Chromium starts native drag after a few pixels. Reserve horizontal movement for swipe.
+                    event.currentTarget.draggable = false;
+                    start.moved = true;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                    if (Math.abs(dx) >= 36) setRevealed(dx < 0 ? rowId : undefined);
+                  }}
+                  onPointerUp={event => { event.currentTarget.draggable = sortable; }}
+                  onPointerCancel={event => { event.currentTarget.draggable = sortable; }}
+                  draggable={sortable} data-drop={drop} data-dragging={currentDrag?.from === index || undefined}
+                  aria-keyshortcuts={sortable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+                  onKeyDown={event => {
+                    if (event.key === 'Delete' && !locked) { event.preventDefault(); setRevealed(rowId); return; }
+                    if (!sortable || !event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                    event.preventDefault();
+                    move(index, index + (event.key === 'ArrowUp' ? -1 : 1));
+                  }}
+                  onDragStart={event => {
+                    if (!sortable || swipe.current?.moved) { event.preventDefault(); return; }
+                    setRevealed(undefined);
+                    event.dataTransfer.effectAllowed = 'move';
+                    setDrag({ context: dragContext, from: index });
+                  }}
+                  onDragOver={event => {
+                    if (!currentDrag) return;
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = 'move';
+                    if (currentDrag.over !== index) setDrag({ ...currentDrag, over: index });
+                  }}
+                  onDragLeave={event => {
+                    if (currentDrag?.over === index && !event.currentTarget.contains(event.relatedTarget as Node | null))
+                      setDrag({ ...currentDrag, over: undefined });
+                  }}
+                  onDrop={event => {
+                    if (!currentDrag) return;
+                    event.preventDefault();
+                    setDrag(undefined);
+                    move(currentDrag.from, index);
+                  }}
+                  onDragEnd={() => setDrag(undefined)}
+                  aria-current={checked || undefined} aria-pressed={selected === row} title={[methodLabel, summary, contact, caption].filter(Boolean).join(' · ')}
+                  onClick={event => {
+                    if (event.detail && swipe.current?.moved) return;
+                    if (revealed) { setRevealed(undefined); return; }
+                    if (reconnect) { showDialog('reconnect'); return; }
+                    if (locked || !targetModel) return;
+                    if (selected === row && targetModel === model.reference) close();
+                    else choose(row);
+                  }}>
                   <ProviderBrandIcon provider={entry} className="desktop-rail-model-brand" />
                   <span className="session-provider-label">
-                    <strong>{methodLabel}</strong>
-                    <span className="session-provider-summary"><small>{name}</small><small>{caption}</small></span>
+                    <span className="session-provider-summary">
+                      <strong dir="auto">{summary}</strong>
+                      {checked && <Icon name="check" size={15} color={t.accent} stroke={2.1} />}
+                      <small>{caption}</small>
+                    </span>
+                    {usageApi ? <AccountKeyUsage api={usageApi} account={account} method={methodLabel} contact={contact}
+                      session={usage.get(account.providerId)?.get(account.accountId)?.get(account.identityGeneration)} />
+                      : (methodLabel || contact) && <small>{methodLabel}{contact && <>{methodLabel && ' · '}<bdi>{contact}</bdi></>}</small>}
+                    {bridge.providerAccounts && isSubscription(account) &&
+                      <AccountStatus compact api={bridge.providerAccounts} account={account} health={health} onAuthRequired={required => {
+                        setAuthRequired(previous => {
+                          if (previous.has(rowId) === required) return previous;
+                          const next = new Set(previous);
+                          if (required) next.add(rowId); else next.delete(rowId);
+                          return next;
+                        });
+                      }} />}
+                    {account.authKind === 'api_key' && account.enabled && health && health.status !== 'ready' &&
+                      <small data-status={health.status}>{tr(health.status === 'needs_auth' ? 'provider_accounts_limit_invalid' : 'provider_accounts_health_' + health.status)}</small>}
+                    {account.authKind === 'api_key' && !account.enabled && <small>{tr('provider_accounts_health_disabled')}</small>}
                   </span>
-                  {checked && <Icon name="check" size={15} color={t.accent} stroke={2.1} />}
                 </button>
-                {!pinned && index >= 0 && subscriptions.length > 1 && [-1, 1].map(by =>
-                  index + by >= 0 && index + by < subscriptions.length &&
-                  <button key={by} type="button" className="session-account-move" disabled={locked || !automatic || !isSubscription(automatic)}
-                    title={tr(by < 0 ? 'provider_accounts_move_up' : 'provider_accounts_move_down', name)}
-                    aria-label={tr(by < 0 ? 'provider_accounts_move_up' : 'provider_accounts_move_down', name)}
-                    onClick={() => move(index, by)}>
-                    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                      <path d={by < 0 ? 'm4 10 4-4 4 4' : 'm4 6 4 4 4-4'} />
-                    </svg>
-                  </button>)}
+                {revealed === rowId && <button type="button" className="session-account-remove" disabled={locked}
+                  onClick={() => showDialog('remove')}>{tr('provider_accounts_remove')}</button>}
               </div>;
             })}
             {!!available.length && <>
               <h4>{tr('provider_accounts_configuration_unconfigured')}</h4>
-              {available.map(entry => <button type="button" key={entry.id} className="session-provider-connect"
-                title={tr('desktop_chat_connect_provider', entry.label)}
-                onClick={() => { close(); onOpenSettings(entry.custom ? 'custom-providers' : 'provider-credentials', entry.id); }}>
-                <ProviderBrandIcon provider={entry} className="desktop-rail-model-brand" />
-                <span>{entry.label}</span><Icon name="plus" size={14} />
-              </button>)}
+              {available.map(entry => {
+                const label = entry.custom ? entry.label : brandNames.get(entry.label) ?? entry.label;
+                return <button type="button" key={entry.id} className="session-provider-connect"
+                  title={tr('desktop_chat_connect_provider', label)}
+                  onClick={() => { close(); onOpenSettings(entry.custom ? 'custom-providers' : 'provider-credentials', entry.id); }}>
+                  <ProviderBrandIcon provider={entry} className="desktop-rail-model-brand" />
+                  <span>{label}</span><Icon name="plus" size={15} />
+                </button>;
+              })}
             </>}
           </div>
           {sessionAccount && sessionId && currentRows.length > 0 && <>
             <hr />
             <button className="session-account-auto" type="button" disabled={locked || !automatic}
               aria-pressed={!!state && !pinned} onClick={() => choose()}>
-              <svg aria-hidden="true" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6 16V4m-3 3 3-3 3 3m5-3v12m-3-3 3 3 3-3" />
-              </svg>
               <span>{tr('session_account_auto')}{!pinned && active && ' · ' + active.label}
                 {automatic && isSubscription(automatic) && <small>{subscriptionHint}</small>}
               </span>

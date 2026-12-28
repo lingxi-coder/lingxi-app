@@ -64,6 +64,16 @@ test('session account changes await the engine, survive resume, and leave other 
     s.client.emit('event', { type: 'provider_accounts_updated', operation_id: command.operation_id, snapshot_json: '{}', error });
     return JSON.parse(command.request_json).selection;
   };
+  const sorted = connect(new SettingsStore(join(dir, 'order')));
+  const load = sorted.instance.refreshProviderAccounts();
+  await tick();
+  ack(sorted, 'inject_credentials');
+  await load;
+  const reorder = sorted.instance.changeSessionAccount({ ...request, pinned: null }, () => {});
+  await tick();
+  assert.deepEqual(ack(sorted, 'set_session_account').order, [work, personal]);
+  await reorder;
+  assert.deepEqual(sorted.instance.sessionAccountState().choice?.order, [work, personal]);
   const originalCheck = session.instance.audioSessionSignal;
   const priorCount = session.audioChecks.length;
   const switching = session.instance.changeSessionAccount(request, () => {});

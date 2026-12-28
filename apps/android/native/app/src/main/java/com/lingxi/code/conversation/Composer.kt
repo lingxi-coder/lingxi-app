@@ -159,6 +159,8 @@ fun Composer(
     onOpenModelSettings: () -> Unit = {},
     /** Current settings/credential state keyed by the engine provider profile. */
     modelProviderStatuses: List<ModelProviderStatus> = emptyList(),
+    accountUsage: List<com.lingxi.code.bindings.client.AccountUsageRowDto> = emptyList(),
+    accountRepository: com.lingxi.code.settings.ProviderAccountsRepository? = null,
     accountModelAvailability: List<ProviderAccountModelAvailability> = emptyList(),
     remoteModelSelection: Boolean = false,
     /** Opens a specific provider editor, or the provider list when id is null. */
@@ -446,6 +448,7 @@ fun Composer(
                     model = model, models = availableModels, modelSetupRequired = modelSetupRequired,
                     modelAvailabilityNotice = modelAvailabilityNotice,
                     onOpenModelSettings = onOpenModelSettings, providerStatuses = modelProviderStatuses,
+                    accountRepository = accountRepository, accountUsage = accountUsage,
                     accountAvailability = accountModelAvailability,
                     remoteModelSelection = remoteModelSelection,
                     onOpenProviderSettings = onOpenProviderSettings, onModelChange = onModelChange,
@@ -610,6 +613,7 @@ private fun ModelChip(
     modelAvailabilityNotice: String?,
     onOpenModelSettings: () -> Unit,
     providerStatuses: List<ModelProviderStatus>,
+    accountRepository: com.lingxi.code.settings.ProviderAccountsRepository?, accountUsage: List<com.lingxi.code.bindings.client.AccountUsageRowDto>,
     accountAvailability: List<ProviderAccountModelAvailability>,
     remoteModelSelection: Boolean,
     onOpenProviderSettings: (String?) -> Unit,
@@ -690,6 +694,16 @@ private fun ModelChip(
             ) {
                 ModelSearchField(query = query, onQueryChange = { query = it })
                 LazyColumn(Modifier.weight(1f).selectableGroup()) {
+                    if (query.isBlank() && !remoteModelSelection && accountRepository != null) {
+                        item(key = "model-accounts") {
+                            com.lingxi.code.settings.ModelAccountOverview(
+                                model.id.substringBefore('/'), accountRepository, accountUsage,
+                            ) {
+                                open = false
+                                onOpenProviderSettings(EngineModelCatalog.providerStatus(model.providerId, providerStatuses)?.settingsId)
+                            }
+                        }
+                    }
                     if (query.isBlank() && reasoning != null) {
                         item {
                             var expanded by remember { mutableStateOf(false) }

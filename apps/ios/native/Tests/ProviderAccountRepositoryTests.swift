@@ -4,6 +4,20 @@ import XCTest
 
 @MainActor
 final class ProviderAccountRepositoryTests: XCTestCase {
+    func testChatUsageCombinesModelsOnlyForTheCurrentProviderAndCredential() {
+        let account = ProviderAccount(accountId: "key", providerId: "openai", displayName: "Work", authKind: "api_key",
+            executionBindingId: "openai", enabled: true, userPriority: 0, configRevision: 4, identityGeneration: 2)
+        let other = [ChatAccountUsage(provider: "openai", id: "key", generation: 1, tokens: 100, nanoUSD: 1),
+                     ChatAccountUsage(provider: "gemini", id: "key", generation: 2, tokens: 100, nanoUSD: 1),
+                     ChatAccountUsage(provider: "openai", id: "different", generation: 2, tokens: 100, nanoUSD: 1)]
+        XCTAssertEqual(ChatAccountUsage.summary(other, for: account), "—")
+        let rows = other + [ChatAccountUsage(provider: "openai", id: "key", generation: 2, tokens: 12, nanoUSD: 42),
+                            ChatAccountUsage(provider: "openai", id: "key", generation: 2, tokens: 25, nanoUSD: 38)]
+        let combined = ChatAccountUsage(provider: "openai", id: "key", generation: 2, tokens: 37, nanoUSD: 80)
+        XCTAssertNotEqual(ChatAccountUsage.summary(rows, for: account), "—")
+        XCTAssertEqual(ChatAccountUsage.summary(rows, for: account), ChatAccountUsage.summary([combined], for: account))
+    }
+
     func testAccountLimitsKeepZeroUsageAndDiscardStaleOrMalformedWindows() throws {
         let json = #"{"shortWindow":{"durationMins":300,"usedPercent":0},"week":{"usedPercent":68,"resetsAt":1000}}"#
         let report = try JSONDecoder().decode(AccountLimitReport.self, from: Data(json.utf8))

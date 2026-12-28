@@ -98,7 +98,7 @@ sealed interface ReplyEvent {
     ) : ReplyEvent
 
     /** The engine's pre-formatted cumulative session cost. */
-    data class Cost(val formatted: String) : ReplyEvent
+    data class Cost(val formatted: String, val accounts: List<com.lingxi.code.bindings.client.AccountUsageRowDto> = emptyList()) : ReplyEvent
 
     /** A completed context compaction. */
     data class Compaction(
@@ -372,7 +372,7 @@ fun clientEventToReply(
         maxRetries = event.maxRetries.toInt(),
         delayMs = event.delayMs.toLong(),
     )
-    is ClientEvent.CostUpdate -> ReplyEvent.Cost(event.formatted)
+    is ClientEvent.CostUpdate -> ReplyEvent.Cost(event.formatted, event.byAccount)
     is ClientEvent.CompactionCompleted -> ReplyEvent.Compaction(
         messagesBefore = event.messagesBefore.toInt(),
         messagesAfter = event.messagesAfter.toInt(),

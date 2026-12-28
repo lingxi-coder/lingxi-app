@@ -39,6 +39,9 @@ struct ModelPickerSheet: View {
     var onSetFastMode: (Bool) -> Void = { _ in }
     var showsFastMode = true
     var usesLocalAccountCatalog = true
+    var accountUsage: [ChatAccountUsage]? = nil
+    @State private var expandedAccounts = false
+    @State private var showingAccountCode = false
 
     @State private var requestedModel: String?
     @State private var detent: PresentationDetent = .large
@@ -77,6 +80,9 @@ struct ModelPickerSheet: View {
                             }
                         }
                         .accessibilityIdentifier("composer.model.options")
+                        if usesLocalAccountCatalog, let accountUsage {
+                            accountOverview(accountUsage)
+                        }
                         if modelSwitchPending {
                             ProgressView("composer_model_updating")
                         }
@@ -139,6 +145,12 @@ struct ModelPickerSheet: View {
         }
         .task { if usesLocalAccountCatalog { await ProviderAccountRepository.shared.refresh() } }
         .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showingAccountCode) {
+            NavigationStack { ProviderDeviceCodePage() }
+                .onChange(of: ProviderAccountRepository.shared.deviceFlow?.id, initial: true) { _, id in
+                    if id == nil { showingAccountCode = false }
+                }
+        }
         .sheet(item: $selectedDetails) { details in
             ModelDetailsSheet(
                 details: details,
@@ -182,6 +194,48 @@ struct ModelPickerSheet: View {
     private var modelSwitchPending: Bool {
         (requestedModel != nil && requestedModel != activeModelId)
             || (reasoningModelId != nil && reasoningModelId != activeModelId)
+    }
+
+    @ViewBuilder private func accountOverview(_ usage: [ChatAccountUsage]) -> some View {
+        let binding = String(activeModelId.prefix { $0 != "/" })
+        let directory = ProviderAccountRepository.shared
+        let provider = directory.snapshot.accounts.first { $0.executionBindingId == binding }?.providerId ?? binding
+        let accounts = directory.accounts(providerId: provider)
+        if !accounts.isEmpty {
+            Button {
+                expandedAccounts.toggle()
+            } label: {
+                HStack {
+                    LabeledContent("provider_accounts_title") {
+                        Text(accounts.map(\.displayName).joined(separator: " · ")).lineLimit(1)
+                    }
+                    Image(systemName: expandedAccounts ? "minus" : "plus").foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("composer.model.accounts")
+            if expandedAccounts {
+                ForEach(Array(accounts.enumerated()), id: \.element.id) { index, account in
+                    ProviderAccountSummary(account: account, rank: index + 1, refreshID: 0, usage: usage,
+                        onDeviceCode: { showingAccountCode = true })
+                        .id("\(directory.generation)-\(directory.snapshot.storeScope)-\(account.id)-\(account.identityGeneration)")
+                }
+                if let profile = repository.profiles.map(\.profile).first(where: {
+                    repository.logicalProviderID(for: $0) == provider &&
+                    (repository.engineProfileID(for: $0) == binding || repository.executionBindingIDs(for: $0).contains(binding))
+                }) {
+                    NavigationLink {
+                        ProviderAccountsPage(providerId: provider, executionBindingId: repository.engineProfileID(for: profile),
+                            providerName: profile.name, executionBindingIds: repository.executionBindingIDs(for: profile),
+                            allowsAPIKey: profile.presetID != "openai-chatgpt",
+                            allowsOAuth: repository.accountOAuthAvailable(for: profile))
+                    } label: {
+                        Label("provider_accounts_manage", systemImage: "person.2")
+                    }
+                }
+            }
+        }
     }
 
     static func modelReferences(available: [String], projected: [String], usesLocalAccountCatalog: Bool,

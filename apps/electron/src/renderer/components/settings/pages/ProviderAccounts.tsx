@@ -3,7 +3,9 @@ import { providerAccountPoll } from './providerAccountPoll';
 import { DragDropProvider } from '@dnd-kit/react';
 import { isSortable, useSortable } from '@dnd-kit/react/sortable';
 import { PointerActivationConstraints, PointerSensor } from '@dnd-kit/dom';
-import { currentLocale, tr } from '../../../i18n/locale';
+import { AccountStatus, formatReset } from '../../AccountStatus';
+export { providerAccountHealthLabel } from '../../AccountStatus';
+import { tr } from '../../../i18n/locale';
 import { useI18n } from '../../../i18n/useI18n';
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { AccountUsageRowDto } from '@lingxi/bridge-client';
@@ -20,98 +22,9 @@ import type { AccountApi } from '../../../../shared/account';
 import { readVaultSyncPreference, vaultCodeText, writeVaultSyncPreference } from './CloudProviders';
 import { vaultSyncResult, watchVaultSyncs } from '../../../bridge/vaultSync';
 
-export function providerAccountHealthLabel(health?: ProviderAccountHealth): string {
-  if (!health) return tr('provider_accounts_health_unknown');
-  const recovery = health.cooldownUntilMs && health.cooldownUntilMs > Date.now() ? ` · ${tr('provider_accounts_retry_after', formatReset(health.cooldownUntilMs))}` : '';
-  return `${tr(`provider_accounts_health_${health.status}`)}${recovery}`;
-}
-
-function formatReset(ms: number) {
-  return new Date(ms).toLocaleString(currentLocale(), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-}
-
-type Limits = Awaited<ReturnType<NonNullable<ProviderAccountsApi['accountLimits']>>>;
-
-function AccountStatus({ api, account, health, refresh }: {
-  api: ProviderAccountsApi; account: ProviderAccountMetadata; health?: ProviderAccountHealth; refresh: number;
-}) {
-  const { accountId: id, identityGeneration: generation, credentialRef: { storeScope: scope } } = account;
-  const inactive = health?.reason === 'account_inactive' || health?.reason === 'inactive';
-  const read = account.enabled && !inactive && health?.reason !== 'credential_missing' && account.executionBindingId === 'openai-chatgpt' && account.authKind === 'oauth'
-    && health?.status !== 'storage_unavailable' && health?.status !== 'disabled' ? api.accountLimits : undefined;
-  const [limits, setLimits] = useState<Limits | null>();
-  useEffect(() => {
-    if (!read) { setLimits(undefined); return; }
-    let disposed = false;
-    let timer: number | undefined;
-    let loading = false;
-    const load = async () => {
-      window.clearTimeout(timer);
-      if (loading || document.hidden) return;
-      loading = true;
-      const result = await read({ id, generation, scope }).catch(() => null);
-      loading = false;
-      if (disposed) return;
-      setLimits(result);
-      if (document.hidden || (result && 'status' in result)) return;
-      const now = Date.now();
-      const next = [result?.shortWindow, result?.week].reduce((delay, row) =>
-        row?.resetsAt && row.resetsAt > now ? Math.min(delay, row.resetsAt - now) : delay, 60_000);
-      timer = window.setTimeout(load, Math.max(1000, next));
-    };
-    document.addEventListener('visibilitychange', load);
-    void load();
-    return () => {
-      disposed = true;
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', load);
-    };
-  }, [read, id, generation, scope, refresh]);
-
-  let status = health?.status;
-  let label = providerAccountHealthLabel(health);
-  const windows: ReactNode[] = [];
-  if (!account.enabled) {
-    status = 'disabled';
-    label = tr('provider_accounts_health_disabled');
-  } else if (inactive) {
-    status = 'disabled';
-    label = tr('provider_accounts_limit_inactive');
-  } else if ((read && limits && 'status' in limits) || (status === 'needs_auth' && health?.reason !== 'credential_missing')) {
-    status = 'needs_auth';
-    label = tr(account.authKind === 'oauth' ? 'provider_accounts_limit_auth' : 'provider_accounts_limit_invalid');
-  } else if (read && limits && !('status' in limits)) {
-    const short = limits.shortWindow && Number.isInteger(limits.shortWindow.durationMins) &&
-      limits.shortWindow.durationMins > 0 && limits.shortWindow.durationMins < 1440 ? limits.shortWindow : undefined;
-    for (const [name, quota] of [
-      [short && tr('provider_accounts_limit_hours', (short.durationMins / 60).toLocaleString(currentLocale())), short],
-      [tr('provider_accounts_limit_week'), limits.week],
-    ] as const) {
-      if (!name || !quota || !Number.isFinite(quota.usedPercent) || quota.usedPercent < 0 || quota.usedPercent > 100 ||
-          (quota.resetsAt !== null && !(quota.resetsAt > Date.now()))) continue;
-      if (quota.usedPercent === 100 && status === 'ready') {
-        status = 'quota_exhausted';
-        label = tr('provider_accounts_health_quota_exhausted');
-      }
-      const used = tr('provider_accounts_limit_used', quota.usedPercent + '%');
-      windows.push(<span className="pa-window" key={name} data-full={quota.usedPercent === 100}>
-        <strong>{name} · {used}</strong>
-        <span className="pa-track" aria-hidden="true"><span style={{ width: quota.usedPercent + '%' }} /></span>
-        {quota.resetsAt && <span>{tr('provider_accounts_limit_reset', formatReset(quota.resetsAt))}</span>}
-      </span>);
-    }
-  }
-  return <>
-    <span className="pa-health" data-status={status} role="status"><i />{label}</span>
-    {windows.length > 0 && <span className="pa-windows">{windows}</span>}
-    {read && limits !== undefined && !windows.length && status !== 'needs_auth' && status !== 'disabled' &&
-      <span>{tr('provider_accounts_limit_unavailable')}</span>}
-  </>;
-}
-
 function ScopedLimits({ account, rows }: { account: ProviderAccountMetadata; rows: ProviderAccountSnapshot['scopedHealth'] }) {
   if (!account.enabled || !rows?.length) return null;
-  const lines = new Set<string>();
+  const lines = new Map<string, string>();
   for (const row of rows) {
     if (row.accountId !== account.accountId || row.identityGeneration !== account.identityGeneration ||
         (row.unavailableUntilMs ?? Infinity) <= Date.now()) continue;
@@ -122,9 +35,9 @@ function ScopedLimits({ account, rows }: { account: ProviderAccountMetadata; row
     // Only display model IDs, never raw endpoint URLs or provider errors.
     const model = row.scopeKind === 'model' ? row.scopeId : undefined;
     const retry = row.unavailableUntilMs && tr('provider_accounts_retry_after', formatReset(row.unavailableUntilMs));
-    lines.add([model, tr(reason), retry].filter(Boolean).join(' · '));
+    lines.set([model, tr(reason), retry].filter(Boolean).join(' · '), row.reason);
   }
-  return Array.from(lines, line => <span key={line}>{line}</span>);
+  return Array.from(lines, ([line, reason]) => <span key={line} data-status={reason}>{line}</span>);
 }
 
 function AccountSessionUsageLines({ usage }: { usage: AccountSessionUsage }) {
@@ -196,8 +109,15 @@ function AccountRow({ account, title, index, locked, single, sortable, onTest, c
   </article>;
 }
 
+export interface AccountDialogRequest {
+  action: 'remove' | 'reconnect';
+  account: ProviderAccountMetadata;
+  snapshot: ProviderAccountSnapshot;
+}
+
 /** User priority stays stable; observed availability is shown independently. */
-export function ProviderAccounts({ api, provider, running, providerBusy = false, onConfigured, onModelsChanged, usageRows, cloudSyncable = false, account }: {
+export function ProviderAccounts({ api, provider, running, providerBusy = false, onConfigured, onModelsChanged, usageRows, cloudSyncable = false, account, dialogRequest, onDismiss }: {
+  dialogRequest?: AccountDialogRequest; onDismiss?: () => void;
   api: ProviderAccountsApi; provider: ProviderDefinition; running: boolean; providerBusy?: boolean; onConfigured?: () => Promise<unknown>;
   onModelsChanged?: () => Promise<unknown>;
   usageRows?: readonly AccountUsageRowDto[];
@@ -212,20 +132,26 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
   /** A cloud sync that failed: the key is saved on this Mac, so this is a warning beside the success, not instead of it. */
   const [syncWarning, setSyncWarning] = useState<string>();
   const [routing, setRouting] = useState<ProviderAccountRouting>();
-  const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot>();
+  const [snapshot, setSnapshot] = useState<ProviderAccountSnapshot | undefined>(dialogRequest?.snapshot);
   const [identities, setIdentities] = useState<{ key: string; refresh: number; rows: ProviderDisplayIdentity[] }>();
   const [identityRefresh, setIdentityRefresh] = useState(0);
   const [editingAlias, setEditingAlias] = useState<string>();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(dialogRequest?.account.displayName ?? '');
   const [showName, setShowName] = useState(false);
   const [key, setKey] = useState('');
   const [target, setTarget] = useState<{
     action: 'remove' | 'reconnect'; scope: string; accountId: string; identityGeneration: number;
-  }>();
+  } | undefined>(dialogRequest && {
+    action: dialogRequest.action, scope: dialogRequest.snapshot.storeScope,
+    accountId: dialogRequest.account.accountId, identityGeneration: dialogRequest.account.identityGeneration,
+  });
+  useEffect(() => {
+    if (dialogRequest && !target) onDismiss?.();
+  }, [dialogRequest, target, onDismiss]);
   const replacementId = target?.action === 'reconnect' ? target.accountId : undefined;
   const removalId = target?.action === 'remove' ? target.accountId : undefined;
-  const [formOpen, setFormOpen] = useState(false);
-  const [authKind, setAuthKind] = useState<'api_key' | 'oauth'>('api_key');
+  const [formOpen, setFormOpen] = useState(dialogRequest?.action === 'reconnect');
+  const [authKind, setAuthKind] = useState<'api_key' | 'oauth'>(dialogRequest?.account.authKind ?? 'api_key');
   const [busy, setBusy] = useState(false);
   const [signInPhase, setSignInPhase] = useState<'browser' | Exclude<ProviderSignInProgress['phase'], 'saved'>>();
   const [pending, setPending] = useState<{ action: string; accountId?: string; accountIds?: string[] }>();
@@ -247,7 +173,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     const current = ++generation.current;
     busyRef.current = false;
     setBusy(false); setSignInPhase(undefined); setPending(undefined);
-    setSnapshot(undefined); setIdentities(undefined); setRouting(undefined); setError(undefined);
+    setSnapshot(dialogRequest?.snapshot); setIdentities(undefined); setRouting(undefined); setError(undefined);
     const reader = providerAccountPoll(() => api.snapshot(), (value, reloadIdentity) => {
       setSnapshot(value);
       if (reloadIdentity) setIdentityRefresh(n => n + 1);
@@ -263,7 +189,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
       if (operation && busyRef.current) void api.cancel(operation.id).catch(() => undefined);
       activeOperation.current = undefined;
     };
-  }, [api, provider.id]);
+  }, [api, provider.id, dialogRequest]);
   useEffect(() => {
     if (removalId) { if (!confirmation.current?.open) confirmation.current?.showModal(); }
     else confirmation.current?.close();
@@ -402,7 +328,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
       }
       setSnapshot(next);
       if (command.action === 'set_additional_openai_models') await onModelsChanged?.();
-      if (command.action === 'remove') setTarget(undefined);
+      if (command.action === 'remove') { setTarget(undefined); if (dialogRequest) await onModelsChanged?.(); }
       if (command.action === 'test') setNotice(tr('provider_accounts_test_success'));
     } catch (cause) {
       if (isCurrent()) {
@@ -463,7 +389,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
       ...(offerCloudSync && cloudSync ? { cloudSync: true } : {}),
     }, authKind === 'api_key' ? key : undefined);
   };
-  const theme = { '--pa-bg': t.surface, '--pa-text': t.text, '--pa-secondary': t.text2, '--pa-border': t.border, '--pa-accent': t.accent, '--pa-link': t.link ?? t.accent, '--pa-ok': t.ok, '--pa-danger': t.danger } as CSSProperties;
+  const theme = { '--pa-bg': t.surface, '--pa-text': t.text, '--pa-secondary': t.text2, '--pa-border': t.border, '--pa-accent': t.accent, '--pa-link': t.link ?? t.accent, '--pa-ok': t.ok, '--pa-danger': t.danger, '--pa-warn': t.warn } as CSSProperties;
   const closeMenu = (menu: HTMLDetailsElement) => {
     menu.open = false;
     menu.querySelector('summary')?.focus({ preventScroll: true });
@@ -473,7 +399,8 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     if (menu) closeMenu(menu);
     action();
   };
-  return <section className="pa-panel" style={theme} aria-label={tr('provider_accounts_accounts')}>
+  return <section className="pa-panel" style={dialogRequest ? { ...theme, display: 'contents' } : theme} aria-label={tr('provider_accounts_accounts')}>
+    {!dialogRequest && <>
     <header className="pa-section-heading">
       <div className="pa-heading-with-info">
         <h3>{tr('provider_accounts_accounts')} {snapshot && <span className="pa-count">{accounts.length}</span>}</h3>
@@ -581,6 +508,7 @@ export function ProviderAccounts({ api, provider, running, providerBusy = false,
     </DragDropProvider>
     {logicalProviderId(provider.id) === 'openai' && snapshot && accounts.length > 0 && <div className="pa-billing"><div className="pa-heading-with-info"><h4>{tr('provider_accounts_billing')}</h4><ProviderInfo label={tr('provider_accounts_billing')}><p>{tr('provider_accounts_billing_desc')}</p></ProviderInfo></div><label className="pa-switch"><input type="checkbox" role="switch" aria-label={tr('provider_accounts_billing_allow')} checked={snapshot.providerPolicies?.openai?.allowSubscriptionToMetered === true} disabled={locked} onChange={event => void perform({ action: 'set_policy', providerId: 'openai', allowSubscriptionToMetered: event.currentTarget.checked })} /><span /></label></div>}
     <ProviderFeedback error={showForm || removalId ? undefined : [error, syncWarning].filter(Boolean).join('\n')} notice={showForm || removalId ? undefined : notice} />
+    </>}
     <dialog ref={accountDialog} className="pa-dialog pa-account-dialog" aria-labelledby="pa-form-title" data-dark={t.dark}
       onCancel={event => { event.preventDefault(); dismissForm(); }}>
       {showForm && <form ref={form} aria-labelledby="pa-form-title"

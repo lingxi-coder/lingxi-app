@@ -28,6 +28,7 @@ struct Composer: View {
     var availableModels: [String] = []
     var availableModelDetails: [String: ModelRuntimeDetails] = [:]
     var usesLocalAccountCatalog = true
+    var accountUsage: [ChatAccountUsage] = []
     var contextUsage: ConversationUsageSnapshot? = nil
     var activeModelId: String = ""
     var activeModelDisplay: String? = nil
@@ -141,6 +142,7 @@ struct Composer: View {
         usesLocalAccountCatalog: Bool = true,
         activeModelId: String = "",
         activeModelDisplay: String? = nil,
+        accountUsage: [ChatAccountUsage] = [],
         contextUsage: ConversationUsageSnapshot? = nil,
         providerConfigured: Bool,
         onSelectModel: @escaping (String) -> Void = { _ in },
@@ -211,6 +213,7 @@ struct Composer: View {
         self.usesLocalAccountCatalog = usesLocalAccountCatalog
         self.activeModelId = activeModelId
         self.activeModelDisplay = activeModelDisplay
+        self.accountUsage = accountUsage
         self.contextUsage = contextUsage
         self.providerConfigured = providerConfigured
         self.onSelectModel = onSelectModel
@@ -428,7 +431,7 @@ struct Composer: View {
                 fastModeError: fastModeError,
                 onSetFastMode: onSetFastMode,
                 showsFastMode: showsFastMode,
-                usesLocalAccountCatalog: usesLocalAccountCatalog)
+                usesLocalAccountCatalog: usesLocalAccountCatalog, accountUsage: accountUsage)
 
         }
         .sheet(isPresented: $controlsOpen) {

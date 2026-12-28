@@ -345,7 +345,7 @@ export class DesktopProviderAccounts {
     return null;
   }
 
-  // The rail reads saved data only. Settings can explicitly refresh the profile.
+  // The rail reads saved data first. Only Settings forces a profile refresh.
   async displayIdentities(providerId: string, scope: string, revision: number, mode?: IdentityRead): Promise<ProviderDisplayIdentity[]> {
     const directory = this.latestSnapshot;
     if (this.closing || !directory || directory.storeScope !== scope || directory.configRevision !== revision

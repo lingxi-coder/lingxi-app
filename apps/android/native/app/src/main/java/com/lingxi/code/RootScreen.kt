@@ -3397,6 +3397,7 @@ internal fun RootScreen(
                     },
                     onOpenModelSettings = onOpenModelSettings,
                     modelProviderStatuses = modelProviderStatuses,
+                    accountRepository = resolvedSettingsStore.providerAccounts,
                     accountModelAvailability = providerAccountState.modelAvailability,
                     onOpenProviderSettings = onOpenProviderSettings,
                     computerUseSetup = computerUseSetup,
@@ -3442,6 +3443,8 @@ internal fun RootScreen(
         com.lingxi.code.conversation.SideChatSheet(
             chatViewModel.sideChats, isDark, onCreate = chatViewModel::createSideChat,
             modelProviderStatuses = modelProviderStatuses,
+            onOpenProviderSettings = onOpenProviderSettings,
+            accountRepository = resolvedSettingsStore.providerAccounts,
             accountModelAvailability = providerAccountState.modelAvailability,
         )
 

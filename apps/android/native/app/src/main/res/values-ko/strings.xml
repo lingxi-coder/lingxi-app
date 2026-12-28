@@ -4091,4 +4091,5 @@
     <string name="teams_data_revoke">공유 중지</string>
     <string name="teams_data_stop">공유 중지</string>
     <string name="teams_data_view">보기 전용</string>
+    <string name="provider_account_chat_usage">이 채팅</string>
 </resources>

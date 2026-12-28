@@ -2224,7 +2224,7 @@ class ChatViewModel(
         _sourceProjectId.value = (scope as? ConversationScope.Project)?.projectId
         setNavigationOwner(ref.id, scope)
         _state.update {
-            it.copy(session = ref, messages = emptyList(), isNew = ref.id == "new",
+            it.copy(session = ref, accountUsage = emptyList(), messages = emptyList(), isNew = ref.id == "new",
                 sessionTransitioning = true, sessionReady = false, error = null,
                 statusLine = strings.resolve(R.string.chat_status_reconnecting, "正在重新连接…"))
         }
@@ -2709,6 +2709,7 @@ class ChatViewModel(
                 computerUseRequestKey = null,
                 computerUseTargets = emptyMap(),
                 agentRun = null,
+                accountUsage = emptyList(),
                 contextUsage = null,
                 agentRunsByMessageId = reconstructTerminalAgentRuns(restored.transcript),
                 error = null,
@@ -2990,6 +2991,7 @@ class ChatViewModel(
                 computerUseRequestKey = null,
                 computerUseTargets = emptyMap(),
                 agentRun = null,
+                accountUsage = emptyList(),
                 contextUsage = null,
                 agentRunsByMessageId = emptyMap(),
                 error = null,
@@ -3894,6 +3896,7 @@ class ChatViewModel(
 
             is ReplyEvent.Cost -> _state.update {
                 it.copy(
+                    accountUsage = event.accounts,
                     agentRun = (it.agentRun ?: AgentRunState(turnId = token))
                         .updateCost(event.formatted),
                 )

@@ -10,7 +10,7 @@ import { canResume } from './remoteControl/snapshot.js';
 import { historyOverview, initialDisplayPage, initialHistory, recentTranscript } from '../shared/sessionHistory.js';
 import type { TranscriptHistoryCursor } from '../shared/sessionHistory.js';
 import { parseProviderAccountRouting, type ProviderAccountSnapshot } from '../shared/providerAccounts.js';
-import { resolveSessionAccount, sameAccount, type SessionAccountState, type SessionModelAccount } from '../shared/sessionModelAccount.js';
+import { modelBinding, resolveSessionAccount, sameAccount, type SessionAccountRequest, type SessionAccountState, type SessionModelAccount } from '../shared/sessionModelAccount.js';
 import type { ProviderAccountConfiguration } from './session-catalog.js';
 import type { DesktopTelemetry } from './telemetry.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
@@ -5205,7 +5205,17 @@ export class SessionRuntime {
     this.audioContextLifetime.abort();
     this.notifyActivityChanged();
     try {
-      await this.refreshProviderAccounts(true);
+      // Reordering existing subscriptions changes no credentials. The runtime
+      // checks the directory revision and validates the selection before ack.
+      const cached = this.accountSnapshot;
+      const request = input as Partial<SessionAccountRequest> | null;
+      const reorder = cached && !this.providerAccountsRefresh && !this.sessionAccountState().choice?.pinned
+        && request?.pinned === null && request.targetModel === undefined && request.model === model
+        && request.storeScope === cached.storeScope && request.configRevision === cached.configRevision
+        && Array.isArray(request.order) && request.order.length > 0
+        && modelBinding(model) === 'openai-chatgpt'
+        && resolveSessionAccount(model, cached, input).model === model;
+      if (!reorder) await this.refreshProviderAccounts(true);
       assertCurrent();
       const snapshot = this.accountSnapshot;
       if (!snapshot || this.remoteModel !== model) throw new Error('Model or account directory changed.');

@@ -74,6 +74,8 @@ data class ChatState(
     val computerUseTargets: Map<String, ComputerUseTier> = emptyMap(),
     /** The latest turn's live trace; terminal copies are anchored in the transcript. */
     val agentRun: AgentRunState? = null,
+    /** The latest cumulative account breakdown for this session. */
+    val accountUsage: List<com.lingxi.code.bindings.client.AccountUsageRowDto> = emptyList(),
     /** Latest API input footprint, retained between turns and cleared on session switches. */
     val contextUsage: AgentRunUsage? = null,
     /** Terminal Agent results, anchored after the assistant message they produced. */

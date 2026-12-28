@@ -206,6 +206,7 @@ fun ChatScreen(
     onOpenPermissionSettings: () -> Unit = {},
     /** Settings/credential state displayed alongside each provider section. */
     modelProviderStatuses: List<ModelProviderStatus> = emptyList(),
+    accountRepository: com.lingxi.code.settings.ProviderAccountsRepository? = null,
     accountModelAvailability: List<ProviderAccountModelAvailability> = emptyList(),
     /** Remote choices are validated by the host, independently of local credentials. */
     remoteModelSelection: Boolean = false,
@@ -653,6 +654,8 @@ fun ChatScreen(
                 modelAvailabilityNotice = modelAvailabilityNotice,
                 onOpenModelSettings = onOpenModelSettings,
                 modelProviderStatuses = modelProviderStatuses,
+                accountRepository = accountRepository,
+                accountUsage = state.accountUsage,
                 accountModelAvailability = accountModelAvailability,
                 remoteModelSelection = remoteModelSelection,
                 onOpenProviderSettings = onOpenProviderSettings,

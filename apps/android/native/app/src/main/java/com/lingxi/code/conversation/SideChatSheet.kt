@@ -30,6 +30,8 @@ internal fun SideChatSheet(
     isDark: Boolean,
     onCreate: () -> Unit,
     modelProviderStatuses: List<ModelProviderStatus> = emptyList(),
+    onOpenProviderSettings: (String?) -> Unit = {},
+    accountRepository: com.lingxi.code.settings.ProviderAccountsRepository? = null,
     accountModelAvailability: List<ProviderAccountModelAvailability> = emptyList(),
 ) {
     val chats by manager.chats.collectAsState()
@@ -115,6 +117,8 @@ internal fun SideChatSheet(
                         onNewChat = { manager.visible.value = false },
                         onSelectModel = entry.viewModel::selectModel,
                         modelProviderStatuses = modelProviderStatuses,
+                        onOpenProviderSettings = { id -> manager.visible.value = false; onOpenProviderSettings(id) },
+                        accountRepository = accountRepository,
                         accountModelAvailability = accountModelAvailability,
                         isDark = isDark, modifier = Modifier.weight(1f), showTopBar = false, showNewChatControls = false,
                         effectivePermissionMode = controls?.permission?.effective ?: "auto",

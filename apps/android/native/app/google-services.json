@@ -94,6 +94,14 @@
       },
       "oauth_client": [
         {
+          "client_id": "55470483519-8l52pn45ec6r33ni2jphslcnugf0lflp.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.lingxi.code.direct",
+            "certificate_hash": "dc19663a32bfa6a70d7c6103759c69c1f0d97cdc"
+          }
+        },
+        {
           "client_id": "55470483519-pbdiha5hp4fnojvd247i5vqv4coginr6.apps.googleusercontent.com",
           "client_type": 3
         }

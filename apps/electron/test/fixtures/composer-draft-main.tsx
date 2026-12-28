@@ -328,20 +328,46 @@ function FixtureAccountRail({ bridge }: { bridge: ReturnType<typeof bridgeFixtur
   const snapshot = fixtureAccountSnapshot(['openai', 'openai-chatgpt', 'openai-chatgpt', 'gemini'],
     ['openai/gpt-6.1-sol', 'openai-chatgpt/gpt-6.1-sol', 'gemini/gemini-pro']);
   ['Work', 'OpenAI', 'Team', 'Studio'].forEach((name, i) => { snapshot.accounts[i].displayName = name; });
+  const quotaFixture = new URLSearchParams(location.search).has('quota-status');
+  if (quotaFixture) snapshot.health[0].status = 'quota_exhausted';
+  if (!choice) snapshot.health[3].status = 'needs_auth';
   snapshot.modelAvailability![1].eligibleAccountIds.push(snapshot.accounts[2].accountId);
   const sessionAccount = async (sessionId: string, input?: SessionAccountRequest) => {
     if (sessionId !== bridge.activeSession?.sessionId) throw new Error('Wrong session');
     if (!input) return { choice };
+    if (!input.pinned && input.order.length && (window as any).__holdOrder) {
+      await new Promise<void>((resolve, reject) => {
+        (window as any).__finishOrder = (ok: boolean) => {
+          (window as any).__holdOrder = false;
+          (window as any).__finishOrder = undefined;
+          if (ok) resolve(); else reject(new Error('Rejected order'));
+        };
+      });
+    }
     const result = resolveSessionAccount(model, snapshot, input);
     setModel(result.model);
     setChoice(result.choice);
     return { choice: result.choice };
   };
   const displayIdentities = async (_provider: string, _scope: string, _revision: number, mode: string) =>
-    mode === 'saved' ? [{ accountId: snapshot.accounts[1].accountId, identityGeneration: 1, name: 'Ari' }] : [];
+    [{ accountId: snapshot.accounts[1].accountId, identityGeneration: 1, name: 'Ari' },
+      ...(mode === 'saved' ? [] : [{ accountId: snapshot.accounts[0].accountId, identityGeneration: 1, email: 'work@example.test' }])];
+  const accountLimits = async ({ id }: { id: string }) => id === snapshot.accounts[1].accountId
+    ? { shortWindow: { durationMins: 300, usedPercent: 21, resetsAt: null }, week: { usedPercent: 63, resetsAt: null } }
+    : quotaFixture || choice ? {} : { status: 'needs_auth' };
+  const dailyUsage = async ({ id }: { id: string }) => id === snapshot.accounts[0].accountId
+    ? [{ day: new Date().toISOString().slice(0, 10), provider: 'key', input: 2300, output: 100, cacheRead: 500, cacheWrite: 0 }] : [];
   return <nav className="desktop-nav-rail" style={{ width: 44 }}>
-    <SidebarModelButton bridge={{ ...bridge, desktop: { ...bridge.desktop, currentModel: model },
-      bootstrap: { ...bridge.bootstrap, providerAccountSnapshot: snapshot }, providerAccounts: { sessionAccount, displayIdentities } } as any}
+    <SidebarModelButton bridge={{ ...bridge, cost: { by_account: [
+      { attribution: { provider_id: 'openai', account_id: snapshot.accounts[0].accountId, identity_generation: 1, auth_kind: 'api_key' },
+        model: 'gpt', input_tokens: 12, cache_read_input_tokens: 2, cache_creation_input_tokens: 3, output_tokens: 5,
+        reasoning_tokens: 2, total_nano_usd: 1000000000, web_search_requests: 0, request_count: 1 },
+    ] }, desktop: { ...bridge.desktop, currentModel: model },
+      bootstrap: { ...bridge.bootstrap, providerAccountSnapshot: snapshot }, providerAccounts: { sessionAccount, displayIdentities, accountLimits, dailyUsage,
+        snapshot: async () => snapshot, command: async (command: { action: string; accountId: string }) => {
+          (window as any).__accountAction = [command.action, snapshot.accounts.find(a => a.accountId === command.accountId)?.displayName];
+          return snapshot;
+        } } } as any}
       onOpenSettings={page => openedSettings.push(page)} />
     <button className="desktop-rail-settings desktop-rail-button">FT</button>
   </nav>;

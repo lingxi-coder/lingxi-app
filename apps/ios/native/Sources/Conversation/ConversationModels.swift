@@ -635,6 +635,7 @@ final class ConversationModel: ObservableObject {
     }
     private(set) var visualizationChipRevision: UInt64 = 0
 
+    @Published var accountUsage: [ChatAccountUsage] = []
     @Published var contextUsage: ConversationUsageSnapshot? = nil
     /// The engine validates this immutable mode when the session is opened.
     @Published var sessionMode: SessionMode = .code
@@ -645,6 +646,7 @@ final class ConversationModel: ObservableObject {
             promptSuggestionSourceCodeUnits = nil
             promptSuggestionUuid = nil
             if oldValue != activeSessionId {
+                accountUsage = []
                 contextUsage = nil
                 if !agentTranscripts.isEmpty { clearAgentState() }
             }

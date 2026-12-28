@@ -4091,4 +4091,5 @@
     <string name="teams_data_revoke">共有を停止</string>
     <string name="teams_data_stop">共有を停止</string>
     <string name="teams_data_view">閲覧のみ</string>
+    <string name="provider_account_chat_usage">このチャット</string>
 </resources>

@@ -4091,4 +4091,5 @@
     <string name="teams_data_revoke">停止共享</string>
     <string name="teams_data_stop">停止共享</string>
     <string name="teams_data_view">仅查看</string>
+    <string name="provider_account_chat_usage">本次对话</string>
 </resources>

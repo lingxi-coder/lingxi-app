@@ -973,6 +973,7 @@ final class EngineConversationSource: ConversationSource {
         model.promptSuggestionSourceCodeUnits = nil
         model.promptSuggestionUuid = nil
         model.clearAgentState()
+        model.accountUsage = []
         model.contextUsage = nil
         if isNew {
             model.messages = []
@@ -5177,8 +5178,14 @@ final class EngineConversationSource: ConversationSource {
             }
             model.statusLine = String(localized: "chat_retrying \(attempt) \(maxRetries)")
 
-        case let .costUpdate(_, _, _, _, _, formatted, _):
+        case let .costUpdate(_, _, _, _, _, formatted, byAccount):
             guard acceptTurnEvent(event) else { return }
+            model.accountUsage = byAccount.compactMap { row in
+                guard let key = row.attribution, key.authKind == "api_key" else { return nil }
+                let input = row.inputTokens + row.cacheReadInputTokens + row.cacheCreationInputTokens
+                return ChatAccountUsage(provider: key.providerId, id: key.accountId, generation: key.identityGeneration,
+                                        tokens: input + row.outputTokens + row.reasoningTokens, nanoUSD: row.totalNanoUsd)
+            }
             updateActiveRun { $0.costFormatted = formatted }
 
         case let .compactionStatus(phase, error):

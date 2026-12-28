@@ -1,6 +1,23 @@
 package com.lingxi.code.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.lingxi.code.bindings.client.AccountUsageRowDto
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -82,17 +99,46 @@ private fun providerCredentialManagementUrl(providerId: String): String? = when 
     else -> null
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeAccount(enabled: Boolean, requestRemoval: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val palette = LingXiTheme.palette
+    val swipe = rememberSwipeToDismissBoxState()
+    LaunchedEffect(swipe.settledValue) {
+        if (swipe.settledValue == SwipeToDismissBoxValue.EndToStart) {
+            if (enabled) requestRemoval()
+            swipe.reset()
+        }
+    }
+    SwipeToDismissBox(
+        modifier = modifier, state = swipe, enableDismissFromStartToEnd = false, gesturesEnabled = enabled,
+        backgroundContent = {
+            if (swipe.dismissDirection == SwipeToDismissBoxValue.EndToStart) {
+                Box(Modifier.fillMaxSize().background(palette.danger.copy(alpha = 0.12f)).padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterEnd) {
+                    Text(stringResource(R.string.provider_account_remove), color = palette.danger)
+                }
+            }
+        },
+    ) { content() }
+}
+
+private fun Int.requiresAccountAuth() = this == R.string.provider_account_auth_invalid ||
+    this == R.string.provider_account_key_invalid || this == R.string.provider_account_needs_auth
+
 /** Stable user order is rendered directly; the Host owns temporary health and request scheduling. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAccountsRepository, onChanged: () -> Unit, canAddAccounts: Boolean = true, providerName: String = bindingId) {
+internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAccountsRepository, onChanged: () -> Unit, canAddAccounts: Boolean = true, providerName: String = bindingId, overviewUsage: List<AccountUsageRowDto>? = null) {
     val context = LocalContext.current
     val state by repository.state.collectAsState()
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val logicalProviderId = if (bindingId == "openai-chatgpt") "openai" else bindingId
     val rendered = state
-    val stored = state.accounts.filter { it.providerId == logicalProviderId }
+    val stored = if (overviewUsage != null) {
+        state.providerAccounts(bindingId).sortedWith(compareBy({ it.userPriority }, { it.accountId }))
+    } else state.accounts.filter { it.providerId == logicalProviderId }
     val orderKey = stored.map { it.accountId to it.identityGeneration }
     var pendingOrder by remember(bindingId, state.bindingGeneration, orderKey) { mutableStateOf<List<String>?>(null) }
     val accounts = pendingOrder?.let { ids -> stored.sortedBy { ids.indexOf(it.accountId) } } ?: stored
@@ -102,16 +148,16 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
     var destination by remember(bindingId, orderKey) { mutableStateOf(0) }
     var busy by remember(bindingId) { mutableStateOf(false) }
     var message by remember(bindingId, state.bindingGeneration) { mutableStateOf<String?>(null) }
-    var edit by remember(bindingId) { mutableStateOf<ProviderAccountRow?>(null) }
+    var edit by remember(bindingId, state.bindingGeneration, state.storeScope, orderKey) { mutableStateOf<ProviderAccountRow?>(null) }
     var showAccountOptions by remember(bindingId) { mutableStateOf(false) }
     var adding by remember(bindingId) { mutableStateOf(false) }
     var oauth by remember(bindingId) { mutableStateOf(false) }
-    var confirmRemove by remember(bindingId) { mutableStateOf<ProviderAccountRow?>(null) }
+    var confirmRemove by remember(bindingId, state.bindingGeneration, state.storeScope, orderKey) { mutableStateOf<ProviderAccountRow?>(null) }
     var detailMessage by remember(bindingId) { mutableStateOf<String?>(null) }
     var dismissedError by remember(bindingId, state.error) { mutableStateOf(false) }
     var confirmMetered by remember(bindingId) { mutableStateOf(false) }
     var name by remember(bindingId) { mutableStateOf("") }
-    var key by remember(bindingId) { mutableStateOf("") }
+    var key by remember(bindingId, state.bindingGeneration, state.storeScope, edit?.accountId, edit?.identityGeneration) { mutableStateOf("") }
     var loginJob by remember(bindingId) { mutableStateOf<Job?>(null) }
     var deviceAuthorization by remember(bindingId, state.bindingGeneration) { mutableStateOf<ProviderDeviceAuthorization?>(null) }
     val palette = LingXiTheme.palette
@@ -140,6 +186,21 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
             }
         }
     }
+    fun reconnect(account: ProviderAccountRow) {
+        if (busy || accounts.none { it.accountId == account.accountId && it.identityGeneration == account.identityGeneration }) return
+        if (account.authKind == "api_key") {
+            edit = account; name = account.displayName; key = ""; adding = false; oauth = false
+            return
+        }
+        busy = true
+        message = null
+        loginJob = scope.launch {
+            try {
+                message = repository.login(account) { deviceAuthorization = it }
+                if (message == null) onChanged()
+            } finally { busy = false; loginJob = null; deviceAuthorization = null }
+        }
+    }
     fun move(from: Int, to: Int) {
         if (busy || from == to || to !in accounts.indices) return
         val ids = accounts.map { it.accountId }.toMutableList()
@@ -154,14 +215,19 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
         if (state.allAccountsUnavailable) stringResource(R.string.provider_account_all_unavailable) else null,
         if (logicalProviderId == "openai") stringResource(R.string.provider_account_metered_fee_hint) else null,
     )
-    SettingsSection(label = stringResource(R.string.provider_accounts_title)) {
+    if (overviewUsage != null) {
+        OverviewRows(accounts, repository, state, overviewUsage, busy, ::reconnect) { confirmRemove = it }
+        if (loginJob != null && deviceAuthorization == null) TextButton(onClick = { loginJob?.cancel() }) {
+            Text(stringResource(R.string.provider_account_cancel_signin))
+        }
+    } else SettingsSection(label = stringResource(R.string.provider_accounts_title)) {
         if (!state.loaded && state.error == null) Text(stringResource(R.string.provider_accounts_loading), color = palette.text3)
         if (state.loaded && accounts.isEmpty()) Text(stringResource(R.string.provider_accounts_empty), color = palette.text3)
         if (guidance.isNotEmpty()) TextButton(onClick = { detailMessage = guidance.joinToString("\n\n") }) {
             Text(stringResource(R.string.session_details_button))
         }
         accounts.forEachIndexed { index, account ->
-            key(state.bindingGeneration, account.accountId, account.identityGeneration) {
+            key(state.bindingGeneration, state.storeScope, account.accountId, account.identityGeneration) {
                 var menu by remember { mutableStateOf(false) }
                 val active = dragging == index
                 val from = dragging
@@ -172,137 +238,107 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                     index in destination until from -> (heights[accounts[from].accountId] ?: 0).toFloat()
                     else -> 0f
                 }
-                val inactive = account.reason in listOf("inactive", "account_inactive")
-                val query = state.oauthSupported && account.canQueryLimits()
-                var limits by remember(query, state.storeScope) { mutableStateOf<AccountLimits?>(null) }
-                LaunchedEffect(query, lifecycleOwner, state.storeScope) {
-                    if (query) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        while (true) {
-                            limits = limits?.live(System.currentTimeMillis())
-                            val report = repository.limits(account, rendered.storeScope)
-                            limits = report
-                            if (report?.needsAuth == true) break
-                            delay(report?.refreshDelay(System.currentTimeMillis()) ?: 60_000L)
-                        }
-                    }
-                }
-                val status = when {
-                    !account.enabled -> R.string.provider_account_disabled
-                    inactive -> R.string.provider_account_inactive
-                    limits?.needsAuth == true || (account.status == "needs_auth" && account.reason != "credential_missing") ->
-                        if (account.authKind == "oauth") R.string.provider_account_auth_invalid else R.string.provider_account_key_invalid
-                    limits?.hours?.used == 100.0 || limits?.week?.used == 100.0 -> R.string.provider_account_quota
-                    account.status == "ready" -> R.string.provider_account_ready
-                    account.status == "needs_auth" -> R.string.provider_account_needs_auth
-                    account.status == "cooling_down" -> R.string.provider_account_cooldown
-                    account.status == "quota_exhausted" -> R.string.provider_account_quota
-                    account.status == "disabled" -> R.string.provider_account_disabled
-                    account.status == "storage_unavailable" -> R.string.provider_account_storage_unavailable
-                    else -> R.string.provider_account_status_unknown
-                }
-                Column(Modifier.fillMaxWidth().onSizeChanged { heights[account.accountId] = it.height }
-                    .zIndex(if (active) 1f else 0f).graphicsLayer { translationY = if (active) dragOffset else shift }
-                    .background(if (active) palette.surfaceActive else palette.surface)) {
-                    SettingsRow(
-                        label = "${index + 1}. ${account.displayName}",
-                        sub = stringResource(when {
-                            account.authKind == "api_key" -> R.string.provider_account_auth_api_key
-                            account.executionBindingId == "openai-chatgpt" -> R.string.provider_account_auth_chatgpt
-                            else -> R.string.provider_account_auth_oauth
-                        }),
-                        value = stringResource(status) + account.cooldownUntilMs?.takeIf { it > System.currentTimeMillis() }
-                            ?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
-                        valueColor = when (status) {
-                            R.string.provider_account_ready -> palette.ok
-                            R.string.provider_account_disabled, R.string.provider_account_inactive, R.string.provider_account_status_unknown -> palette.text2
-                            else -> palette.danger
-                        },
-                        isLast = true, chevron = false,
-                        leading = {
-                            if (accounts.size == 1) ProviderBrandMark(logicalProviderId, 32.dp) { Text(providerName.take(1), color = palette.text2) }
-                            else Box {
-                                IconButton(onClick = { menu = true }, enabled = !busy,
-                                    modifier = Modifier.size(48.dp).pointerInput(orderKey, busy, state.configRevision, state.storeScope) {
-                                        if (!busy) awaitEachGesture {
-                                            val down = awaitFirstDown(requireUnconsumed = false)
-                                            var distance = 0f
-                                            try {
-                                                while (true) {
-                                                    // Include the release sample even if a fast swipe was coalesced.
-                                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                    val change = event.changes.singleOrNull { it.id == down.id } ?: break
-                                                    if (change.isConsumed || event.changes.size != 1) break
-                                                    distance += change.position.y - change.previousPosition.y
-                                                    if (dragging == null && kotlin.math.abs(distance) > viewConfiguration.touchSlop) {
-                                                        dragging = index
+                val limits = rememberAccountLimits(repository, state, account)
+                val status = accountStatus(account, limits)
+                SwipeAccount(!busy && dragging == null, { confirmRemove = account },
+                    Modifier.fillMaxWidth().onSizeChanged { heights[account.accountId] = it.height }
+                        .zIndex(if (active) 1f else 0f).graphicsLayer { translationY = if (active) dragOffset else shift }) {
+                    Column(Modifier.fillMaxWidth().background(if (active) palette.surfaceActive else palette.surface)) {
+                        SettingsRow(
+                            label = "${index + 1}. ${account.displayName}",
+                            sub = stringResource(when {
+                                account.authKind == "api_key" -> R.string.provider_account_auth_api_key
+                                account.executionBindingId == "openai-chatgpt" -> R.string.provider_account_auth_chatgpt
+                                else -> R.string.provider_account_auth_oauth
+                            }),
+                            value = stringResource(status) + account.cooldownUntilMs?.takeIf { it > System.currentTimeMillis() }
+                                ?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
+                            valueColor = when (status) {
+                                R.string.provider_account_ready -> palette.ok
+                                R.string.provider_account_quota -> palette.statusTesting
+                                R.string.provider_account_disabled, R.string.provider_account_inactive, R.string.provider_account_status_unknown -> palette.text2
+                                else -> palette.danger
+                            },
+                            isLast = true, chevron = false,
+                            onTap = if (!busy && status.requiresAccountAuth()) ({ reconnect(account) }) else null,
+                            leading = {
+                                if (accounts.size == 1) ProviderBrandMark(logicalProviderId, 32.dp) { Text(providerName.take(1), color = palette.text2) }
+                                else Box {
+                                    IconButton(onClick = { menu = true }, enabled = !busy,
+                                        modifier = Modifier.size(48.dp).pointerInput(orderKey, busy, state.configRevision, state.storeScope) {
+                                            if (!busy) awaitEachGesture {
+                                                val down = awaitFirstDown(requireUnconsumed = false)
+                                                var distance = 0f
+                                                try {
+                                                    while (true) {
+                                                        // Include the release sample even if a fast swipe was coalesced.
+                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                        val change = event.changes.singleOrNull { it.id == down.id } ?: break
+                                                        if (change.isConsumed || event.changes.size != 1) break
+                                                        distance += change.position.y - change.previousPosition.y
+                                                        if (dragging == null && kotlin.math.abs(distance) > viewConfiguration.touchSlop) {
+                                                            dragging = index
+                                                        }
+                                                        if (dragging == index) {
+                                                            change.consume()
+                                                            dragOffset = distance
+                                                            destination = accountDropIndex(accounts.map { heights[it.accountId] ?: 0 }, index, distance)
+                                                            if (!change.pressed) move(index, destination)
+                                                        }
+                                                        if (!change.pressed) break
                                                     }
-                                                    if (dragging == index) {
-                                                        change.consume()
-                                                        dragOffset = distance
-                                                        destination = accountDropIndex(accounts.map { heights[it.accountId] ?: 0 }, index, distance)
-                                                        if (!change.pressed) move(index, destination)
-                                                    }
-                                                    if (!change.pressed) break
+                                                } finally {
+                                                    dragging = null
                                                 }
-                                            } finally {
-                                                dragging = null
                                             }
-                                        }
-                                    }) {
-                                    LXIcon(LXIconName.Menu, size = 20.dp, color = palette.text2, contentDescription = stringResource(R.string.provider_accounts_priority))
+                                        }) {
+                                        LXIcon(LXIconName.Menu, size = 20.dp, color = palette.text2, contentDescription = stringResource(R.string.provider_accounts_priority))
+                                    }
+                                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                        if (index > 0) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_move_first)) }, onClick = { menu = false; move(index, 0) })
+                                        if (index > 1) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_up)) }, onClick = { menu = false; move(index, index - 1) })
+                                        if (index < accounts.lastIndex) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_down)) }, onClick = { menu = false; move(index, index + 1) })
+                                    }
                                 }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    if (index > 0) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_move_first)) }, onClick = { menu = false; move(index, 0) })
-                                    if (index > 1) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_up)) }, onClick = { menu = false; move(index, index - 1) })
-                                    if (index < accounts.lastIndex) DropdownMenuItem(text = { Text(stringResource(R.string.provider_account_down)) }, onClick = { menu = false; move(index, index + 1) })
-                                }
+                            },
+                            trailing = { com.lingxi.code.components.LXToggle(checked = account.enabled, enabled = !busy,
+                                onCheckedChange = { execute("set_enabled", JSONObject().put("accountId", account.accountId).put("enabled", it)) }) },
+                        )
+                        Column(Modifier.padding(horizontal = 16.dp)) {
+                            limits?.takeUnless { it.needsAuth }?.let { report ->
+                                AccountMeters(report)
+                                if (report.hours == null && report.week == null) Text(stringResource(R.string.provider_account_usage_unavailable), style = MaterialTheme.typography.bodySmall, color = palette.danger)
                             }
-                        },
-                        trailing = { com.lingxi.code.components.LXToggle(checked = account.enabled, enabled = !busy,
-                            onCheckedChange = { execute("set_enabled", JSONObject().put("accountId", account.accountId).put("enabled", it)) }) },
-                    )
-                    Column(Modifier.padding(horizontal = 16.dp)) {
-                        limits?.takeUnless { it.needsAuth }?.let { report ->
-                            report.hours?.let { LimitMeter(it) }
-                            report.week?.let { LimitMeter(it) }
-                            if (report.hours == null && report.week == null) Text(stringResource(R.string.provider_account_usage_unavailable), style = MaterialTheme.typography.bodySmall, color = palette.text2)
-                        }
-                        if (state.lastSelectedAccountId == account.accountId) Text(
-                            stringResource(R.string.provider_account_last_selected) + state.lastSelectedModel?.let { " · $it" }.orEmpty(),
-                            color = palette.text2, style = MaterialTheme.typography.bodySmall)
-                        if (account.enabled && account.status != "disabled") state.scopedHealth.filter { it.accountId == account.accountId && it.identityGeneration == account.identityGeneration &&
-                            (it.unavailableUntilMs ?: Long.MAX_VALUE) > System.currentTimeMillis() }.forEach { health ->
-                            val reason = stringResource(when (health.reason) {
-                                "rate_limited" -> R.string.provider_account_rate_limited
-                                "quota_exhausted" -> R.string.provider_account_quota
-                                "model_permission_denied" -> R.string.provider_account_model_forbidden
-                                "authentication_rejected", "credential_missing", "authentication_required" -> R.string.provider_account_needs_auth
-                                else -> R.string.provider_account_temporarily_unavailable
-                            })
-                            val model = if (health.scopeKind == "model") health.scopeId + " · " else ""
-                            Text(model + reason + health.unavailableUntilMs?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall, color = palette.text2)
-                        }
-                    }
-                    FlowRow(Modifier.padding(horizontal = 8.dp)) {
-                        TextButton(enabled = !busy, onClick = { edit = account; name = account.displayName; key = ""; adding = false; oauth = account.authKind == "oauth" }) {
-                            Text(stringResource(R.string.provider_account_edit))
-                        }
-                        TextButton(enabled = !busy, onClick = { execute("test", JSONObject().put("accountId", account.accountId)) { message = context.getString(R.string.provider_account_test_success) } }) {
-                            Text(stringResource(R.string.settings_provider_test_connection))
-                        }
-                        if (account.authKind == "oauth" && state.oauthSupported) TextButton(enabled = !busy, onClick = {
-                            busy = true
-                            message = null
-                            loginJob = scope.launch {
-                                try {
-                                    message = repository.login(account) { deviceAuthorization = it }
-                                    if (message == null) onChanged()
-                                } finally { busy = false; loginJob = null; deviceAuthorization = null }
+                            if (state.lastSelectedAccountId == account.accountId) Text(
+                                stringResource(R.string.provider_account_last_selected) + state.lastSelectedModel?.let { " · $it" }.orEmpty(),
+                                color = palette.text2, style = MaterialTheme.typography.bodySmall)
+                            if (account.enabled && account.status != "disabled") state.scopedHealth.filter { it.accountId == account.accountId && it.identityGeneration == account.identityGeneration &&
+                                (it.unavailableUntilMs ?: Long.MAX_VALUE) > System.currentTimeMillis() }.forEach { health ->
+                                val reason = stringResource(when (health.reason) {
+                                    "rate_limited" -> R.string.provider_account_rate_limited
+                                    "quota_exhausted" -> R.string.provider_account_quota
+                                    "model_permission_denied" -> R.string.provider_account_model_forbidden
+                                    "authentication_rejected", "credential_missing", "authentication_required" -> R.string.provider_account_needs_auth
+                                    else -> R.string.provider_account_temporarily_unavailable
+                                })
+                                val model = if (health.scopeKind == "model") health.scopeId + " · " else ""
+                                Text(model + reason + health.unavailableUntilMs?.let { " · " + DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall, color = if (health.reason == "quota_exhausted") palette.statusTesting else palette.text2)
                             }
-                        }) { Text(stringResource(R.string.provider_account_signin)) }
+                        }
+                        FlowRow(Modifier.padding(horizontal = 8.dp)) {
+                            TextButton(enabled = !busy, onClick = { edit = account; name = account.displayName; key = ""; adding = false; oauth = account.authKind == "oauth" }) {
+                                Text(stringResource(R.string.provider_account_edit))
+                            }
+                            TextButton(enabled = !busy, onClick = { execute("test", JSONObject().put("accountId", account.accountId)) { message = context.getString(R.string.provider_account_test_success) } }) {
+                                Text(stringResource(R.string.settings_provider_test_connection))
+                            }
+                            if (account.authKind == "oauth" && state.oauthSupported) TextButton(enabled = !busy, onClick = {
+                                reconnect(account)
+                            }) { Text(stringResource(R.string.provider_account_signin)) }
+                        }
+                        HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 16.dp))
                     }
-                    HorizontalDivider(color = palette.border, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             }
         }
@@ -386,7 +422,7 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
             containerColor = palette.surface,
         ) {
                 Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(if (adding) R.string.provider_account_add_title else R.string.provider_account_edit), style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
                     if (adding) Text(providerName, color = palette.text3)
                     if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -438,7 +474,7 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                             confirmRemove = account
                         }) { Text(stringResource(R.string.provider_account_remove), color = palette.danger) }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = androidx.compose.foundation.layout.Arrangement.End) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(enabled = !busy, onClick = { adding = false; edit = null; key = "" }) { Text(stringResource(android.R.string.cancel)) }
                     TextButton(enabled = !busy && (adding || name.isNotBlank()) && (!adding || oauth || key.isNotBlank()), onClick = {
                 val account = edit
@@ -517,19 +553,143 @@ internal fun accountDropIndex(heights: List<Int>, start: Int, offset: Float): In
 }
 
 @Composable
-private fun LimitMeter(window: LimitWindow) {
+private fun LimitMeter(window: LimitWindow, modifier: Modifier = Modifier) {
     val palette = LingXiTheme.palette
     val number = java.text.NumberFormat.getNumberInstance()
     val title = window.minutes?.let { stringResource(R.string.provider_account_usage_hours_fmt, number.format(it / 60.0)) }
         ?: stringResource(R.string.provider_account_usage_week)
     val used = stringResource(R.string.provider_account_usage_used_fmt, number.format(window.used) + "%")
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text("$title · $used", color = palette.text, style = MaterialTheme.typography.labelMedium)
         LinearProgressIndicator(progress = { window.used.toFloat() / 100f }, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            color = if (window.used == 100.0) palette.danger else palette.accent, trackColor = palette.border)
+            color = if (window.used == 100.0) palette.statusTesting else palette.accent, trackColor = palette.border)
         window.reset?.let {
             Text(stringResource(R.string.provider_account_usage_reset_fmt, DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it))),
                 style = MaterialTheme.typography.bodySmall, color = palette.text2)
+        }
+    }
+}
+
+@Composable
+private fun rememberAccountLimits(repository: ProviderAccountsRepository, state: ProviderAccountsState, account: ProviderAccountRow): AccountLimits? {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val query = state.oauthSupported && account.canQueryLimits()
+    var limits by remember(query, state.storeScope) { mutableStateOf<AccountLimits?>(null) }
+    LaunchedEffect(query, lifecycleOwner, state.storeScope) {
+        if (query) lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                limits = limits?.live(System.currentTimeMillis())
+                val report = repository.limits(account, state.storeScope)
+                limits = report
+                if (report?.needsAuth == true) break
+                delay(report?.refreshDelay(System.currentTimeMillis()) ?: 60_000L)
+            }
+        }
+    }
+    return limits
+}
+
+private fun accountStatus(account: ProviderAccountRow, limits: AccountLimits?): Int {
+    val inactive = account.reason in listOf("inactive", "account_inactive")
+    return when {
+        !account.enabled -> R.string.provider_account_disabled
+        inactive -> R.string.provider_account_inactive
+        limits?.needsAuth == true || (account.status == "needs_auth" && account.reason != "credential_missing") ->
+            if (account.authKind == "oauth") R.string.provider_account_auth_invalid else R.string.provider_account_key_invalid
+        limits?.hours?.used == 100.0 || limits?.week?.used == 100.0 -> R.string.provider_account_quota
+        account.status == "ready" -> R.string.provider_account_ready
+        account.status == "needs_auth" -> R.string.provider_account_needs_auth
+        account.status == "cooling_down" -> R.string.provider_account_cooldown
+        account.status == "quota_exhausted" -> R.string.provider_account_quota
+        account.status == "disabled" -> R.string.provider_account_disabled
+        account.status == "storage_unavailable" -> R.string.provider_account_storage_unavailable
+        else -> R.string.provider_account_status_unknown
+    }
+}
+
+@Composable
+private fun AccountMeters(report: AccountLimits) {
+    val windows = listOfNotNull(report.hours, report.week)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (windows.size == 2 && maxWidth >= 280.dp * LocalDensity.current.fontScale) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                windows.forEach { LimitMeter(it, Modifier.weight(1f)) }
+            }
+        } else Column { windows.forEach { LimitMeter(it) } }
+    }
+}
+
+@Composable
+internal fun ModelAccountOverview(
+    binding: String, repository: ProviderAccountsRepository,
+    usage: List<AccountUsageRowDto>, manage: () -> Unit,
+) {
+    val state by repository.state.collectAsState()
+    val accounts = state.providerAccounts(binding).sortedWith(compareBy({ it.userPriority }, { it.accountId }))
+    if (accounts.isEmpty()) return
+    var expanded by remember(binding, state.bindingGeneration, state.storeScope) { mutableStateOf(false) }
+    val palette = LingXiTheme.palette
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.provider_accounts_title)) },
+        supportingContent = { Text(accounts.joinToString(" · ") { it.displayName }, maxLines = 1,
+            overflow = TextOverflow.Ellipsis) },
+        trailingContent = { Text(if (expanded) "−" else "+", color = palette.text2, style = MaterialTheme.typography.titleLarge) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = Modifier.clickable { expanded = !expanded },
+    )
+    if (!expanded) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        ProviderAccountsSection(binding, repository, onChanged = {}, overviewUsage = usage)
+        TextButton(onClick = manage) { Text(stringResource(R.string.provider_accounts_manage)) }
+    }
+}
+
+@Composable
+private fun OverviewRows(
+    accounts: List<ProviderAccountRow>, repository: ProviderAccountsRepository, state: ProviderAccountsState,
+    usage: List<AccountUsageRowDto>, busy: Boolean, reconnect: (ProviderAccountRow) -> Unit, remove: (ProviderAccountRow) -> Unit,
+) {
+    val palette = LingXiTheme.palette
+    accounts.forEachIndexed { index, account ->
+        key(state.bindingGeneration, state.storeScope, account.accountId, account.identityGeneration) {
+            val limits = rememberAccountLimits(repository, state, account)
+            val auth = if (account.authKind == "api_key") R.string.provider_account_auth_api_key
+                else if (account.executionBindingId == "openai-chatgpt") R.string.provider_account_auth_chatgpt else R.string.provider_account_auth_oauth
+            val status = accountStatus(account, limits)
+            SwipeAccount(!busy, { remove(account) }) {
+                Column(Modifier.fillMaxWidth().background(palette.surface)
+                    .then(if (!busy && status.requiresAccountAuth()) Modifier.clickable { reconnect(account) } else Modifier)
+                    .padding(vertical = 8.dp)) {
+                    Text("${index + 1}. ${account.displayName}", style = MaterialTheme.typography.titleSmall, color = palette.text)
+                    val statusText = stringResource(status)
+                    val statusColor = when (status) {
+                        R.string.provider_account_auth_invalid, R.string.provider_account_key_invalid -> palette.danger
+                        R.string.provider_account_quota -> palette.statusTesting
+                        else -> palette.text2
+                    }
+                    val method = stringResource(auth)
+                    Text(buildAnnotatedString {
+                        append(method)
+                        append(" · ")
+                        withStyle(SpanStyle(color = statusColor)) { append(statusText) }
+                    }, style = MaterialTheme.typography.bodySmall, color = palette.text2)
+                    if (account.authKind == "api_key") {
+                        val totals = remember(usage, account) { account.chatUsage(usage) }
+                        val value = totals?.let {
+                            stringResource(R.string.teams_usage_tokens_total_fmt, "%,d".format(it.tokens.toLong())) +
+                                " · " + "$%.4f".format(it.nanoUsd.toDouble() / 1e9)
+                        } ?: "—"
+                        Text(stringResource(R.string.provider_account_chat_usage) + " · " + value,
+                            style = MaterialTheme.typography.bodySmall, color = palette.text2)
+                    } else if (limits == null && state.oauthSupported && account.canQueryLimits()) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), color = palette.accent)
+                    } else if (limits != null && !limits.needsAuth) {
+                        AccountMeters(limits)
+                        if (limits.hours == null && limits.week == null)
+                            Text(stringResource(R.string.provider_account_usage_unavailable), style = MaterialTheme.typography.bodySmall, color = palette.danger)
+                    }
+                }
+            }
         }
     }
 }

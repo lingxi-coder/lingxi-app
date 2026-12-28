@@ -6,10 +6,13 @@
   position: fixed;
   inset: auto auto max(8px, anchor(bottom)) calc(anchor(right) + 8px);
   margin: 0;
-  width: min(334px, calc(100vw - 68px));
-  max-height: min(480px, calc(100dvh - 115px));
+  width: min(396px, calc(100vw - 68px));
+  max-height: min(560px, calc(100dvh - 115px));
   overflow: auto;
-  padding: 6px;
+  background: var(--account-surface);
+  font-optical-sizing: auto;
+  transform-origin: left bottom;
+  padding: 7px;
   border: 1px solid;
   border-radius: 15px;
   box-shadow: 0 6px 24px #0002;
@@ -21,7 +24,7 @@
   display: flex;
   align-items: center;
 }
-.session-account-popup header { justify-content: space-between; padding: 1px 3px 3px 10px; }
+.session-account-popup header { justify-content: space-between; padding: 2px 5px 6px 10px; }
 .session-account-popup strong { font-weight: 600; }
 .session-account-popup button {
   border: none;
@@ -40,30 +43,97 @@
   .session-account-popup button:focus-visible { outline: 1px solid Highlight; }
 }
 .session-account-popup button:disabled { cursor: default; opacity: .55; }
-.session-account-popup :is(header button, .session-account-move) {
-  padding: 7px;
+.session-account-popup header button {
+  padding: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--account-muted) 9%, transparent);
   color: var(--account-muted);
 }
 .session-account-popup svg { flex-shrink: 0; }
 .session-account-popup hr { margin: 4px 8px; border: none; border-top: 1px solid var(--account-line); }
-.session-account-row { flex-wrap: wrap; padding-right: 3px; }
-.session-account-row hr { width: 100%; }
+.session-account-row { flex-wrap: wrap; }
+.session-account-row hr { flex: 1 0 calc(100% - 52px); margin: 2px 10px 2px 41px; }
 .session-account-popup:popover-open { display: flex; flex-direction: column; }
-.session-provider-list { min-height: 92px; overflow-y: auto; overscroll-behavior: contain; }
-.session-provider-list h4 { padding: 12px 10px 4px; font-size: 11px; font-weight: 550; color: var(--account-muted); }
+.session-provider-list {
+  min-height: 92px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 12px;
+  padding-block: 2px;
+}
+@supports (animation-timeline: scroll()) {
+  .session-provider-list {
+    animation: provider-edge linear both;
+    animation-timeline: scroll(self);
+    animation-range: 0px 12px;
+  }
+  @keyframes provider-edge {
+    from { mask-image: linear-gradient(#000, #000 12px); }
+    to { mask-image: linear-gradient(transparent, #000 12px); }
+  }
+}
+.session-provider-list h4 {
+  margin: 10px 10px 3px;
+  padding-top: 12px;
+  border-top: 1px solid var(--account-line);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--account-muted);
+}
+.session-provider-list h4:first-child { margin-top: 0; padding-top: 4px; border: none; }
+.session-account-popup .session-provider-connect { min-height: 38px; font-weight: 500; }
+.session-account-popup .session-provider-connect > svg:last-child {
+  color: var(--account-accent);
+  margin-inline-end: 2px;
+}
+@media (pointer: coarse) {
+  .session-account-popup .session-provider-connect { min-height: 44px; }
+}
 .session-account-popup .desktop-rail-model-brand { flex: none; color: inherit; font-weight: 600; }
 .session-provider-connect, .session-account-choice, .session-account-auto, .session-account-manage { width: 100%; }
 .session-provider-connect > span:nth-child(2), .session-account-row .session-account-choice, .session-provider-label,
 .session-account-auto > span { flex: 1; min-width: 0; }
 .session-provider-label strong, .session-account-popup .session-provider-label small, .session-account-auto > span,
 .session-provider-connect > span:nth-child(2) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-provider-summary { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; }
-.session-provider-summary > small:first-child { min-width: 0; }
-.session-provider-summary > small:last-child { flex: none; max-width: 56%; text-align: right; }
+.session-provider-summary { display: flex; gap: 6px; align-items: center; }
+.session-provider-summary > strong { min-width: 0; }
+.session-provider-summary > small { flex: none; margin-block: 0; margin-inline-start: auto; max-width: 47%; }
+.session-account-popup .session-account-choice[draggable="true"] { position: relative; cursor: grab; }
+.session-account-choice img { -webkit-user-drag: none; }
+.session-account-choice[data-dragging] { opacity: .55; }
+.session-account-choice[data-drop]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--account-accent);
+}
+.session-account-choice[data-drop="before"]::after { top: 0; }
+.session-account-choice[data-drop="after"]::after { bottom: 0; }
+.session-account-popup .session-provider-label small:is([data-status="needs_auth"], [data-status="quota_exhausted"], [data-status="limits_unavailable"]) {
+  color: var(--account-danger);
+  font-weight: 500;
+  white-space: normal;
+}
+.session-account-popup .session-provider-label small[data-status="quota_exhausted"],
+.session-account-limits [data-full="true"] { color: var(--account-warn); }
+.session-account-popup .session-account-choice:has([data-status="needs_auth"], [data-status="quota_exhausted"], [data-status="limits_unavailable"]):disabled { opacity: 1; }
+.session-account-popup button:enabled:active { background: color-mix(in srgb, var(--account-accent) 15%, transparent); }
+.session-account-popup .session-account-choice { align-items: flex-start; padding-block: 9px; }
+.session-account-choice .desktop-rail-model-brand { margin-top: 0; }
+.session-account-popup header > strong { font-size: 14px; letter-spacing: -.015em; }
+.session-account-popup[aria-busy="true"] .session-account-choice:disabled { opacity: .8; }
 .session-account-choice[aria-current='true'] { background: color-mix(in srgb, var(--account-accent) 8%, transparent); }
 .session-account-auto[aria-pressed='true'] { color: var(--account-accent); }
 .session-account-popup .session-account-auto { padding-block: 6px; }
-.session-provider-connect svg { color: var(--account-muted); }
+.session-account-popup .session-account-auto[aria-pressed="true"] {
+  font-weight: 550;
+}
+.session-account-auto small { font-weight: 400; }
+.session-account-popup .session-account-manage { color: var(--account-muted); }
+.session-usage > span { display: inline-block; max-width: 100%; }
 .session-account-popup small, .session-account-note {
   display: block;
   margin-top: 2px;
@@ -76,3 +146,55 @@
 .session-account-confirm p { margin: 6px 0 12px; color: var(--account-muted); }
 .session-account-popup footer { justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .session-account-popup footer button:last-child { color: var(--account-accent); font-weight: 600; }
+.session-account-popup .session-provider-label small.session-account-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-block: 6px 1px;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.session-account-popup .session-provider-label .session-usage {
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.session-account-limits > span { flex: 1 0 0; min-width: max-content; }
+.session-limit-track, .session-limit-track > span {
+  display: block;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--account-accent);
+}
+.session-limit-track {
+  margin-top: 4px;
+  background: color-mix(in srgb, var(--account-muted) 15%, transparent);
+}
+.session-account-limits [data-full="true"] .session-limit-track > span { background: currentColor; }
+@media (prefers-reduced-transparency: no-preference) and (prefers-contrast: no-preference) {
+  .session-account-popup {
+    background: color-mix(in srgb, var(--account-surface) 94%, transparent);
+    backdrop-filter: saturate(135%) blur(24px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .session-account-popup:popover-open { transition: opacity 140ms ease-out, scale 160ms ease-out; }
+  @starting-style {
+    .session-account-popup:popover-open { opacity: 0; scale: .985; }
+  }
+}
+@media (prefers-contrast: more) {
+  .session-account-popup { border-color: currentColor !important; }
+  .session-account-popup small { color: inherit; }
+}
+.session-account-popup .session-account-remove {
+  align-self: stretch;
+  justify-content: center;
+  max-width: 38%;
+  color: var(--account-danger);
+  background: color-mix(in srgb, var(--account-danger) 12%, transparent);
+}
+.session-account-popup .session-account-remove:enabled:is(:hover, :focus-visible) {
+  color: var(--account-danger);
+  background: color-mix(in srgb, var(--account-danger) 20%, transparent);
+}

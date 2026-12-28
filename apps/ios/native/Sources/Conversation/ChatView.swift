@@ -339,6 +339,7 @@ struct ChatView: View {
                          usesLocalAccountCatalog: usesLocalAccountCatalog,
                          activeModelId: convo.activeModelId,
                          activeModelDisplay: convo.activeModelSource,
+                         accountUsage: convo.sessionTransitionPending ? [] : convo.accountUsage,
                          contextUsage: convo.sessionTransitionPending ? nil : convo.contextUsage,
                          providerConfigured: convo.providerConfigured,
                          onSelectModel: { reference in

@@ -1,5 +1,14 @@
 import XCTest
 
+extension XCUIApplication {
+    func trashConfirmation(for name: String) -> XCUIElement {
+        staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@ AND label ENDSWITH %@",
+            "Move these items to Recently deleted?", "You can restore them", "/" + name
+        )).firstMatch
+    }
+}
+
 final class WorkspaceFilesUITests: XCTestCase {
     private func launchFiles(_ theme: String = "light") -> XCUIApplication {
         continueAfterFailure = false
@@ -71,7 +80,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         capture(app, "ios-files-list-dark")
         let other = app.buttons["workspace.folder.note10.txt"]
         other.press(forDuration: 1); app.buttons["Delete"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "cannot be undone")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.trashConfirmation(for: "note10.txt").waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["Delete"].tap()
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: other)
         XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)

@@ -95,7 +95,7 @@ final class WorkspaceDirectoryUITests: XCTestCase {
         XCTAssertTrue(saved.waitForExistence(timeout: 5))
         saved.press(forDuration: 1)
         app.buttons["Delete folder"].tap()
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Permanently delete")).firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.trashConfirmation(for: folder).waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["Delete folder"].tap()
         XCTAssertTrue(gone(saved), app.debugDescription)
     }

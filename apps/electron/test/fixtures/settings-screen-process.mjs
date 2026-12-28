@@ -20,7 +20,7 @@ export async function runSettingsFixture(app, main) {
 // On macOS the native process can stay alive long after Electron emits quit.
 // A helper can also outlive the main process and hold the stdout pipe open.
 export async function runSettingsScreenProcess(executable, args, {
-  cwd, env, scenario, timeoutMs = 60_000, shutdownMs = 1500,
+  cwd, env, scenario, timeoutMs = 60_000, shutdownMs = process.platform === 'darwin' ? 8000 : 1500,
 }) {
   const group = process.platform !== 'win32';
   const child = spawn(executable, args, { cwd, env, detached: group, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -46,20 +46,22 @@ export async function runSettingsScreenProcess(executable, args, {
     child.stderr.destroy();
   };
   let timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
-  const beginShutdown = () => {
-    if (shuttingDown || timedOut) return;
+  // Native quit and pipe closure are separate events. A late quit line
+  // buffered on stdout must not extend the post-exit drain deadline.
+  const beginShutdown = (exited) => {
+    if (timedOut || (shuttingDown && !exited)) return;
     shuttingDown = true;
     clearTimeout(timer);
-    timer = setTimeout(stop, shutdownMs);
+    timer = setTimeout(stop, exited ? 1500 : shutdownMs);
   };
-  child.once('exit', beginShutdown);
+  child.once('exit', () => beginShutdown(true));
   const lines = createInterface({ input: child.stdout });
   child.stderr.setEncoding('utf8').on('data', chunk => { errors += chunk; });
   lines.on('line', line => {
     if (quitCode !== undefined) return;
     if (line.startsWith(SETTINGS_QUIT)) {
       quitCode = line.slice(SETTINGS_QUIT.length);
-      beginShutdown();
+      beginShutdown(false);
     } else if (line.trim()) {
       output = line;
     }

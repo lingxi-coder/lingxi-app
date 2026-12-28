@@ -26,8 +26,9 @@ test('guardian reaps only its app process group after abrupt host death', { skip
   const parentSource = join(root, 'parent.mjs'), receipt = join(root, 'child.json');
   const module = pathToFileURL(resolve('src/main/local-apps/processGuardian.ts')).href;
   await fs.writeFile(parentSource, `import {spawn} from 'node:child_process'; import {writeFileSync} from 'node:fs'; import {guardedProcessArguments} from ${JSON.stringify(module)};
-const app = spawn('/bin/bash', guardedProcessArguments(${JSON.stringify('/bin/bash -c \'trap "" TERM; exec /bin/sleep 120\' & wait')}), {detached:true,stdio:['ignore','pipe','pipe','pipe']});
-app.once('spawn',()=>writeFileSync(${JSON.stringify(receipt)},JSON.stringify({pid:app.pid}))); setInterval(()=>{},1000);`);
+const app = spawn('/bin/bash', guardedProcessArguments(${JSON.stringify('/bin/bash -c \'trap "" TERM; printf ready; exec /bin/sleep 120\' & wait')}), {detached:true,stdio:['ignore','pipe','pipe','pipe']});
+// Only report readiness after the child has installed its TERM trap.
+app.stdout.once('data',()=>writeFileSync(${JSON.stringify(receipt)},JSON.stringify({pid:app.pid}))); setInterval(()=>{},1000);`);
   const host = spawn(process.execPath, ['--import', resolve('../../packages/bridge-client/node_modules/tsx/dist/loader.mjs'), parentSource], { stdio: 'ignore' });
   let appPid: number | undefined;
   t.after(() => { host.kill('SIGKILL'); if (appPid) { try { process.kill(-appPid, 'SIGKILL'); } catch { /* already reaped */ } } });
@@ -38,7 +39,18 @@ app.once('spawn',()=>writeFileSync(${JSON.stringify(receipt)},JSON.stringify({pi
   process.kill(appPid!, 0);
   host.kill('SIGKILL');
   for (let i = 0; i < 150; i++) {
-    try { process.kill(-appPid!, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') return; throw error; }
+    try {
+      process.kill(-appPid, 0);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ESRCH') {
+        appPid = undefined; // Disarm cleanup once the owned group is gone.
+        return;
+      }
+      // Darwin may briefly deny the group probe during teardown. Only
+      // ESRCH confirms disappearance. Persistent EPERM still fails the test.
+      if (process.platform !== 'darwin' || code !== 'EPERM' || i === 149) throw error;
+    }
     await delay(40);
   }
   assert.fail('app process group survived its parent-owned pipe closing');

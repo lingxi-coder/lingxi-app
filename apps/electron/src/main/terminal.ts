@@ -93,10 +93,10 @@ export class TerminalManager {
   constructor(private readonly options: TerminalManagerOptions = {}) {}
 
   get(id: string): TerminalSnapshot | undefined { const row = this.rows.get(id); return row && clone(row); }
+  statusOf(id: string): TerminalTab['status'] | undefined { return this.rows.get(id)?.status; }
   scopeOf(id: string): TerminalScope | undefined { const row = this.rows.get(id); return row && { ...row.scope }; }
   private scoped(scope: TerminalScope): TerminalRow[] { return [...this.rows.values()].filter(row => sameScope(row.scope, scope)); }
   hasScope(scope: TerminalScope): boolean { return this.scoped(scope).length > 0; }
-  list(scope: TerminalScope): TerminalSnapshot[] { return this.scoped(scope).map(clone); }
   listTabs(scope: TerminalScope): TerminalTab[] {
     return this.scoped(scope).map(({ output: _, ...tab }) => ({ ...tab, scope: { ...tab.scope } }));
   }

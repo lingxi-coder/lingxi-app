@@ -953,7 +953,7 @@ export class HostController {
     return delivery;
   }
 
-  private async validateSessionScope(value: unknown, purpose: 'project' | 'list' | 'create'): Promise<TerminalScope> {
+  private async validateSessionScope(value: unknown, purpose: 'project' | 'read' | 'create'): Promise<TerminalScope> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid workspace scope');
     const candidate = value as Record<string, unknown>;
     const projectPath = this.requireProject(candidate['projectPath']);
@@ -1180,10 +1180,10 @@ export class HostController {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
       const kind = request['kind'];
-      if (kind === 'list' || kind === 'listTabs' || kind === 'snapshot' || kind === 'create') {
+      if (kind === 'listTabs' || kind === 'snapshot' || kind === 'create') {
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
-          const scope = await this.validateSessionScope(request['scope'], kind === 'create' ? 'create' : 'list');
+          const scope = await this.validateSessionScope(request['scope'], kind === 'create' ? 'create' : 'read');
           this.assertSender(event);
           // A queued read for the old draft must not attach to a migrated shell.
           if (kind !== 'create' && scope.sessionId === TERMINAL_DRAFT_SESSION
@@ -1200,46 +1200,48 @@ export class HostController {
             return snapshot;
           }
           const delivery = this.terminalDelivery(event.sender);
-          if (kind === 'list' || kind === 'listTabs') {
-            const snapshots = kind === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
-            for (const snapshot of snapshots) delivery.watch(snapshot, kind === 'listTabs' ? 'metadata' : 'output');
-            return snapshots;
+          if (kind === 'listTabs') {
+            const tabs = this.terminals!.listTabs(scope);
+            for (const tab of tabs) delivery.watch(tab, 'metadata');
+            return tabs;
           }
           const snapshot = await this.terminals!.create(scope);
           delivery.watch(snapshot);
           return snapshot;
         });
       }
+      if (kind !== 'input' && kind !== 'resize' && kind !== 'close' && kind !== 'acknowledge') {
+        throw new Error('unsupported terminal request');
+      }
       const id = request['terminalId'];
-      if (typeof id !== 'string' || id.length > 128) throw new Error('invalid terminal id');
-      if (request['kind'] === 'acknowledge') {
+      if (typeof id !== 'string' || !id || id.length > 128) throw new Error('invalid terminal id');
+      if (kind === 'acknowledge') {
         const sequence = request['sequence'];
         if (!Number.isSafeInteger(sequence) || (sequence as number) < 0) throw new Error('invalid terminal sequence');
         this.terminalDeliveries.get(event.sender)?.acknowledge(id, sequence as number);
         return;
       }
-      const terminal = this.terminals.get(id);
+      const status = this.terminals.statusOf(id);
       // A final ResizeObserver tick can be in flight when a PTY exits or
       // closes. It has no effect once the PTY is gone. Input still fails.
-      if (request['kind'] === 'resize') {
+      if (kind === 'resize') {
         if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
           || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
           || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
-        if (!terminal) return;
+        if (!status) return;
       }
-      if (!terminal) throw new Error('terminal no longer exists');
+      if (!status) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
       const scope = this.terminals.scopeOf(id);
       if (!scope || !this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
-      switch (request['kind']) {
+      switch (kind) {
         case 'input':
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
           return this.terminals.input(id, request['data']);
         case 'resize':
-          if (terminal.status !== 'running') return;
+          if (status !== 'running') return;
           return this.terminals.resize(id, request['cols'] as number, request['rows'] as number);
         case 'close': return this.terminals.close(id);
-        default: throw new Error('unsupported terminal request');
       }
     });
     this.ipc.handle(CH_BOOTSTRAP, async (event: IpcMainInvokeEvent) => {

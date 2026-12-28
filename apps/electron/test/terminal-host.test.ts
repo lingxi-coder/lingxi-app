@@ -27,9 +27,9 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     setOutputPaused() {}, onEvent: (listener: typeof emit) => { emit = listener; return () => {}; }, scopeOf: (id: string) => rows.get(id)?.scope,
     hasScope: (owner: TerminalScope) => [...rows.values()].some(row => row.scope.sessionId === owner.sessionId),
     get: (id: string) => rows.get(id),
+    statusOf: (id: string) => rows.get(id)?.status,
     listTabs: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId)
       .map(({ output: _, ...tab }) => tab),
-    list: (owner: TerminalScope) => [...rows.values()].filter(row => row.scope.sessionId === owner.sessionId),
     create: async (owner: TerminalScope) => { const row: TerminalSnapshot = { id: 'terminal-a', scope: owner, title: 'test', status: 'running', output: '', sequence: 0, exitCode: null }; rows.set(row.id, row); return row; },
     input: async (_id: string, data: string) => { input.push(data); }, resize: async (id: string) => { resized.push(id); }, close: async (id: string) => { rows.delete(id); },
   };
@@ -55,9 +55,9 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     const terminal = await invoke({ kind: 'create', scope });
     assert.equal(terminal.scope.sessionId, sessionId);
     const draft = { ...scope, sessionId: '__draft__' };
-    assert.deepEqual(await invoke({ kind: 'list', scope: draft }, second), []);
-    await assert.rejects(invoke({ kind: 'list', scope: draft }, { ...second, senderFrame: { url: second.senderFrame.url } }), /unauthorized/);
-    await assert.rejects(invoke({ kind: 'list', scope: { ...draft, projectPath: tmpdir() } }), /project is not in the project list/);
+    await assert.rejects(invoke({ kind: 'list', scope }, second), /unsupported terminal request/);
+    await assert.rejects(invoke({ kind: 'listTabs', scope: draft }, { ...second, senderFrame: { url: second.senderFrame.url } }), /unauthorized/);
+    await assert.rejects(invoke({ kind: 'listTabs', scope: { ...draft, projectPath: tmpdir() } }), /project is not in the project list/);
     const resize = { kind: 'resize', terminalId: terminal.id, rows: 24, cols: 80 };
     await assert.rejects(invoke(resize, second), /not attached/);
     await invoke(resize);
@@ -88,9 +88,9 @@ test('terminal IPC validates sender, scope and window attachment without a conne
     assert.deepEqual(event.received, [reset], 'relisting must preserve an existing stream');
     assert.deepEqual(second.received, [], 'a tab list alone has no output consumer');
     rows.set(terminal.id, { ...terminal, sequence: 1 });
-    await invoke({ kind: 'list', scope }, second);
+    assert.deepEqual(await invoke({ kind: 'snapshot', scope, terminalId: terminal.id }, second), rows.get(terminal.id));
     emit({ ...reset, sequence: 2 });
-    assert.deepEqual(second.received, [{ ...reset, sequence: 2 }], 'the full list subscribes to output');
+    assert.deepEqual(second.received, [{ ...reset, sequence: 2 }], 'a scoped snapshot subscribes to output');
     await invoke({ kind: 'input', terminalId: terminal.id, data: 'echo hello\r' }, second);
     rows.set(terminal.id, { ...terminal, status: 'exited' });
     await invoke(resize);

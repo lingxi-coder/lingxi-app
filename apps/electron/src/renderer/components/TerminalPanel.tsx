@@ -7,19 +7,6 @@ import { useT } from '../theme/ThemeContext';
 import { Icon } from './Icon';
 import { terminalCommandInput } from '../deepLinkRoutes';
 
-// Old preloads only offer the full list. Current windows transfer scrollback
-// once per mounted surface, after subscribing to that terminal's live output.
-function listTabs(scope: TerminalScope): Promise<TerminalTab[]> {
-  const api = window.lingxi!.terminal;
-  return api.listTabs?.(scope) ?? api.list(scope);
-}
-
-async function terminalSnapshot(scope: TerminalScope, id: string) {
-  const api = window.lingxi!.terminal;
-  if (api.snapshot) return api.snapshot(scope, id);
-  return (await api.list(scope)).find(tab => tab.id === id);
-}
-
 const HEIGHT_KEY = 'lingxi.terminal.height.v1';
 export const terminalScopeKey = (scope: TerminalScope) => JSON.stringify([scope.projectPath, scope.sessionId]);
 export const clampTerminalHeight = (height: number, available: number) => Math.max(100, Math.min(height, Math.max(100, available - 240)));
@@ -69,7 +56,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
     setError(null);
     if (!scope || !window.lingxi?.terminal) return;
     let cancelled = false;
-    void listTabs(scope).then(records => { if (!cancelled) merge(records); }).catch(reason => { if (!cancelled) setError(String(reason)); });
+    void window.lingxi.terminal.listTabs(scope).then(records => { if (!cancelled) merge(records); }).catch(reason => { if (!cancelled) setError(String(reason)); });
     return () => { cancelled = true; };
   }, [key, merge]);
   const create = async () => {
@@ -102,7 +89,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
   });
   const openLink = async (owner: TerminalScope, terminalId: string, command?: string) => {
     if (!window.lingxi?.terminal) throw new Error(tr('desktop_interaction_terminal_unavailable'));
-    const records = await listTabs(owner);
+    const records = await window.lingxi.terminal.listTabs(owner);
     merge(records);
     const existing = terminalId === 'interactive' ? undefined : records.find(tab => tab.id === terminalId);
     if (terminalId !== 'interactive' && !existing) throw new Error(tr('desktop_interaction_terminal_gone'));
@@ -124,7 +111,7 @@ export function useTerminalPanel(scope: TerminalScope | null, enabled: boolean) 
     try {
       const input = terminalCommandInput(commandReview.command);
       const tab = commandReview.terminalId
-        ? (await listTabs(commandReview.scope)).find(tab => tab.id === commandReview.terminalId)
+        ? (await window.lingxi!.terminal.listTabs(commandReview.scope)).find(tab => tab.id === commandReview.terminalId)
         : await window.lingxi!.terminal.create(commandReview.scope);
       if (!tab || tab.status !== 'running') throw new Error(tr('desktop_interaction_shell_not_running'));
       merge([tab]);
@@ -250,9 +237,9 @@ function TerminalSurface({ tab, active, focusRequest, dark, background }: { tab:
       observer = new ResizeObserver(() => fit.current?.()); observer.observe(element.current);
       // Subscribe before taking a fresh snapshot: discard queued chunks covered by its sequence.
       const owner = scopeRef.current;
-      let snapshot = await terminalSnapshot(owner, tab.id);
+      let snapshot = await window.lingxi!.terminal.snapshot(owner, tab.id);
       if (!snapshot && !disposed && terminalScopeKey(owner) !== terminalScopeKey(scopeRef.current)) {
-        snapshot = await terminalSnapshot(scopeRef.current, tab.id);
+        snapshot = await window.lingxi!.terminal.snapshot(scopeRef.current, tab.id);
       }
       if (disposed) return;
       if (!snapshot) throw new Error(tr('desktop_interaction_terminal_gone'));

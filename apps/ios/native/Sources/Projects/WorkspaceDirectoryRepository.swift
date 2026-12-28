@@ -43,6 +43,17 @@ struct WorkspaceTrashEntry: Identifiable, Codable, Sendable {
     let version: WorkspaceFileVersion
     var metadata: String { id.uuidString + ".json" }
     var item: String { id.uuidString + ".item" }
+    fileprivate var eraseMarker: String { id.uuidString + ".erasing" }
+    // Derived from the on-disk marker. Existing manifests carry no such field.
+    fileprivate(set) var interrupted = false
+    private enum CodingKeys: String, CodingKey { case id, path, date, version }
+}
+
+struct WorkspaceTrashHooks: Sendable {
+    var beforeDeleteCommit: @Sendable () throws -> Void = {}
+    var beforeRestoreCommit: @Sendable () throws -> Void = {}
+    var beforeEraseCommit: @Sendable () throws -> Void = {}
+    var afterChildRemoval: @Sendable () throws -> Void = {}
 }
 
 struct WorkspaceFileTarget: Equatable, Sendable {
@@ -156,7 +167,7 @@ struct WorkspaceDirectoryPaths: Sendable {
 }
 
 enum WorkspaceDirectoryError: LocalizedError {
-    case changed, destinationChanged, outsideHome, invalidName, protectedDirectory, notDirectory, alreadyExists, sessionChanged, unavailable, busy
+    case changed, destinationChanged, outsideHome, invalidName, protectedDirectory, notDirectory, alreadyExists, sessionChanged, unavailable, busy, trashBusy
 
     var errorDescription: String? {
         switch self {
@@ -170,6 +181,7 @@ enum WorkspaceDirectoryError: LocalizedError {
         case .sessionChanged: String(localized: "workspace_session_changed")
         case .unavailable: WorkspaceBrowserStrings.text("unavailable")
         case .busy: WorkspaceBrowserStrings.text("busy")
+        case .trashBusy: FilesStrings.text("trash_busy")
         }
     }
 }
@@ -402,7 +414,7 @@ actor WorkspaceDirectoryRepository {
         try openWorkspaceParent(root: home, path: trashPath + "/item", create: create)
     }
 
-    func deleteConfirmed(_ target: WorkspaceFileTarget, protectedPaths: [String]) throws {
+    func deleteConfirmed(_ target: WorkspaceFileTarget, protectedPaths: [String], hooks: WorkspaceTrashHooks = .init()) throws {
         guard let version = target.version else { throw WorkspaceDirectoryError.changed }
         let url = try resolve(target.path, directoryOnly: false)
         try requireMutable(target.path, protectedPaths: protectedPaths)
@@ -413,13 +425,23 @@ actor WorkspaceDirectoryRepository {
         defer { close(bin) }
         let manifest = trash.appendingPathComponent(record.metadata)
         try JSONEncoder().encode(record).write(to: manifest, options: .atomic)
+        let lock = try claim(record, in: bin)
+        defer { close(lock) }
         let parent = try openWorkspaceParent(root: home, path: String(path.dropFirst(paths.guestHome.count)), create: false)
         defer { close(parent) }
         let leaf = url.lastPathComponent
         var claimed = false
         do {
+            try hooks.beforeDeleteCommit()
             try WorkspaceMutation.perform {
                 try Task.checkCancellation()
+                let current = try openWorkspaceParent(root: home, path: String(path.dropFirst(paths.guestHome.count)), create: false)
+                defer { close(current) }
+                var pinned = stat(), live = stat()
+                guard fstat(parent, &pinned) == 0, fstat(current, &live) == 0,
+                      pinned.st_dev == live.st_dev, pinned.st_ino == live.st_ino else {
+                    throw WorkspaceDirectoryError.changed
+                }
                 var info = stat()
                 guard fstatat(parent, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0,
                       WorkspaceFileVersion(info) == version else { throw WorkspaceDirectoryError.changed }
@@ -451,6 +473,24 @@ actor WorkspaceDirectoryRepository {
         }
     }
 
+    // Different windows can create different repositories. Keep an exclusive,
+    // non-blocking claim on this manifest until restore or erase has finished.
+    // Closing the descriptor (including process death) releases the claim.
+    private func claim(_ entry: WorkspaceTrashEntry, in bin: Int32) throws -> Int32 {
+        let fd = openat(bin, entry.metadata, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK)
+        guard fd >= 0 else {
+            throw errno == EWOULDBLOCK ? WorkspaceDirectoryError.trashBusy : WorkspaceDirectoryError.changed
+        }
+        return fd
+    }
+
+    private func hasEraseMarker(_ entry: WorkspaceTrashEntry, in bin: Int32) throws -> Bool {
+        var info = stat()
+        if fstatat(bin, entry.eraseMarker, &info, AT_SYMLINK_NOFOLLOW) == 0 { return true }
+        guard errno == ENOENT else { throw WorkspaceDirectoryError.unavailable }
+        return false
+    }
+
     func deletedItems() throws -> [WorkspaceTrashEntry] {
         guard fm.fileExists(atPath: trash.path) else { return [] }
         let bin = try openTrash(create: false)
@@ -459,30 +499,54 @@ actor WorkspaceDirectoryRepository {
         for file in try fm.contentsOfDirectory(at: trash, includingPropertiesForKeys: []) where file.pathExtension == "json" {
             try Task.checkCancellation()
             guard let version = try? readVersion(file), version.mode & S_IFMT == S_IFREG,
-                  let entry = try? JSONDecoder().decode(WorkspaceTrashEntry.self, from: Data(contentsOf: file)),
+                  var entry = try? JSONDecoder().decode(WorkspaceTrashEntry.self, from: Data(contentsOf: file)),
                   entry.metadata == file.lastPathComponent, (try? checkTrashEntry(entry, in: bin)) != nil else { continue }
+            entry.interrupted = try hasEraseMarker(entry, in: bin)
             entries.append(entry)
         }
         return entries.sorted { $0.date > $1.date }
     }
 
-    func restore(_ entry: WorkspaceTrashEntry, protectedPaths: [String]) throws {
+    func restore(_ entry: WorkspaceTrashEntry, protectedPaths: [String], allowPartial: Bool = false,
+                 hooks: WorkspaceTrashHooks = .init()) throws {
         let parentPath = (entry.path as NSString).deletingLastPathComponent
         try requireWritable(parentPath)
         let name = (entry.path as NSString).lastPathComponent
         guard !paths.protects(entry.path, additional: protectedPaths),
               !name.isEmpty, name != ".", name != "..", !name.contains("\0"),
               child(name, of: parentPath) == entry.path else { throw WorkspaceDirectoryError.protectedDirectory }
-        let parent = try openWorkspaceParent(root: home, path: String(entry.path.dropFirst(paths.guestHome.count)), create: false)
-        defer { close(parent) }
+        let relative = String(entry.path.dropFirst(paths.guestHome.count))
+        let selected = try openWorkspaceParent(root: home, path: relative, create: false)
+        defer { close(selected) }
         let bin = try openTrash(create: false)
         defer { close(bin) }
+        try hooks.beforeRestoreCommit()
         try WorkspaceMutation.perform {
+            try Task.checkCancellation()
+            let lock = try claim(entry, in: bin)
+            defer { close(lock) }
             try checkTrashEntry(entry, in: bin)
+            if try hasEraseMarker(entry, in: bin), !allowPartial || !entry.interrupted {
+                throw FileBrowserError.message(FilesStrings.text("erase_incomplete"))
+            }
+            // Reopen through the original route after waiting for the lock. The
+            // earlier descriptor can now point into a renamed directory.
+            guard let parent = try? openWorkspaceParent(root: home, path: relative, create: false) else {
+                throw WorkspaceDirectoryError.destinationChanged
+            }
+            defer { close(parent) }
+            var before = stat(), current = stat()
+            guard fstat(selected, &before) == 0, fstat(parent, &current) == 0,
+                  WorkspaceFileVersion(before).sameObject(current) else {
+                throw WorkspaceDirectoryError.destinationChanged
+            }
+            try requireWritable(parentPath)
+            try Task.checkCancellation()
             guard renameatx_np(bin, entry.item, parent, name, UInt32(RENAME_EXCL)) == 0 else {
                 throw errno == EEXIST ? WorkspaceDirectoryError.alreadyExists : WorkspaceDirectoryError.unavailable
             }
             unlinkat(bin, entry.metadata, 0)
+            unlinkat(bin, entry.eraseMarker, 0)
         }
     }
 
@@ -491,6 +555,8 @@ actor WorkspaceDirectoryRepository {
     func prepareErase(_ entry: WorkspaceTrashEntry) throws -> WorkspaceEraseConfirmation {
         let bin = try openTrash(create: false)
         defer { close(bin) }
+        let lock = try claim(entry, in: bin)
+        defer { close(lock) }
         try checkTrashEntry(entry, in: bin)
         let url = trash.appendingPathComponent(entry.item)
         let version = try readVersion(url)
@@ -499,19 +565,130 @@ actor WorkspaceDirectoryRepository {
         return .init(entry: entry, target: .init(path: entry.item, version: version, children: children))
     }
 
-    // Permanent cleanup is separate and explicit. Never present a partially purged
-    // directory as an intact rollback of a failed workspace operation.
-    func erase(_ confirmation: WorkspaceEraseConfirmation) throws {
-        let entry = confirmation.entry
+    // Guest editors can still write through a descriptor opened before the
+    // move. Inspect only file identities, once per explicit purge, outside the
+    // shared workspace lock. A pre-existing writer must close before retry.
+    private func rejectOpenWriters(_ target: WorkspaceFileTarget, in bin: Int32) throws {
+        struct Identity: Hashable {
+            let device: dev_t
+            let inode: ino_t
+        }
+        var writers = Set<Identity>()
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0, let end = Int32(exactly: limit.rlim_cur) else {
+            throw WorkspaceDirectoryError.unavailable
+        }
+        func collect(_ fd: Int32) {
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, flags & O_ACCMODE != O_RDONLY else { return }
+            var info = stat()
+            if fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
+                writers.insert(Identity(device: info.st_dev, inode: info.st_ino))
+            }
+        }
+        // On hosts with very large descriptor limits (e.g. Simulator), use
+        // the live descriptor list where available. Sandboxed devices may
+        // have no such directory, so do not rely on it for correctness.
+        if end > 4096, let live = try? fm.contentsOfDirectory(atPath: "/dev/fd"), live.contains(String(bin)) {
+            for name in live { if let fd = Int32(name) { collect(fd) } }
+        } else {
+            for fd in 0..<end {
+                if fd % 1024 == 0 { try Task.checkCancellation() }
+                collect(fd)
+            }
+        }
+        func writable(_ file: WorkspaceFileVersion) -> Bool {
+            writers.contains(Identity(device: file.device, inode: file.inode))
+        }
+        if target.version.map(writable) == true || target.children?.values.contains(where: writable) == true {
+            throw WorkspaceDirectoryError.trashBusy
+        }
+    }
+
+    func erase(_ confirmation: WorkspaceEraseConfirmation, hooks: WorkspaceTrashHooks = .init()) throws {
+        let entry = confirmation.entry, target = confirmation.target
         let bin = try openTrash(create: false)
         defer { close(bin) }
-        try verify(confirmation.target, at: trash.appendingPathComponent(entry.item))
+        let lock = try claim(entry, in: bin)
+        defer { close(lock) }
         try checkTrashEntry(entry, in: bin)
-        let result = entry.version.mode & S_IFMT == S_IFDIR
-            ? removefileat(bin, entry.item, nil, removefile_flags_t(REMOVEFILE_RECURSIVE))
-            : unlinkat(bin, entry.item, 0)
-        guard result == 0 else { throw FileBrowserError.message(FilesStrings.text("erase_incomplete")) }
+        try verify(target, at: trash.appendingPathComponent(entry.item))
+        try hooks.beforeEraseCommit()
+        try rejectOpenWriters(target, in: bin)
+        guard let root = target.version else { throw WorkspaceDirectoryError.changed }
+        let children = target.children ?? [:]
+        let byParent = Dictionary(grouping: children.keys) { ($0 as NSString).deletingLastPathComponent }
+        let interrupted = try hasEraseMarker(entry, in: bin)
+        if !interrupted {
+            let marker = openat(bin, entry.eraseMarker, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard marker >= 0 else { throw WorkspaceDirectoryError.unavailable }
+            close(marker)
+        }
+
+        // Never recursively remove whatever happens to be at this path.
+        // Walk only the confirmed names, compare each revision at its unlink,
+        // and leave an unexpected child in place (rmdir requires emptiness).
+        struct Inode: Hashable {
+            let device: dev_t
+            let number: ino_t
+        }
+        var afterUnlink: [Inode: WorkspaceFileVersion] = [:]
+        var removed = false
+        func remove(_ path: String, name: String, from parent: Int32, version: WorkspaceFileVersion) throws {
+            try Task.checkCancellation()
+            var info = stat()
+            let inode = Inode(device: version.device, number: version.inode)
+            let expected = afterUnlink[inode] ?? version
+            guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                  WorkspaceFileVersion(info) == expected else { throw WorkspaceDirectoryError.changed }
+            let directory = version.mode & S_IFMT == S_IFDIR
+            if directory {
+                let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+                guard fd >= 0 else { throw WorkspaceDirectoryError.unavailable }
+                defer { close(fd) }
+                guard fstat(fd, &info) == 0, WorkspaceFileVersion(info) == version else {
+                    throw WorkspaceDirectoryError.changed
+                }
+                for child in byParent[path] ?? [] {
+                    guard let childVersion = children[child] else { throw WorkspaceDirectoryError.changed }
+                    try remove(child, name: (child as NSString).lastPathComponent, from: fd, version: childVersion)
+                }
+                try Task.checkCancellation()
+                guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      version.sameObject(info) else { throw WorkspaceDirectoryError.changed }
+            }
+            // Unlink updates ctime on every alias. Sample that exact revision
+            // through the same inode before callbacks can edit a remaining link.
+            let linked = !directory && info.st_nlink > 1
+            let fd = linked ? openat(parent, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1
+            defer { if fd >= 0 { close(fd) } }
+            if linked {
+                guard fd >= 0, fstat(fd, &info) == 0, WorkspaceFileVersion(info) == expected else {
+                    throw WorkspaceDirectoryError.changed
+                }
+            }
+            let links = info.st_nlink
+            guard unlinkat(parent, name, directory ? AT_REMOVEDIR : 0) == 0 else {
+                throw WorkspaceDirectoryError.unavailable
+            }
+            removed = true
+            if linked {
+                guard fstat(fd, &info) == 0, info.st_nlink == links - 1, expected.matchesClaim(info) else {
+                    throw WorkspaceDirectoryError.changed
+                }
+                afterUnlink[inode] = WorkspaceFileVersion(info)
+            }
+            if !path.isEmpty { try hooks.afterChildRemoval() }
+        }
+        do {
+            try remove("", name: entry.item, from: bin, version: root)
+        } catch {
+            if removed { throw FileBrowserError.message(FilesStrings.text("erase_incomplete")) }
+            if !interrupted { unlinkat(bin, entry.eraseMarker, 0) }
+            throw error
+        }
         unlinkat(bin, entry.metadata, 0)
+        unlinkat(bin, entry.eraseMarker, 0)
     }
 
     private func guestPath(for url: URL) -> String {

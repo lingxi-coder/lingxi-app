@@ -127,6 +127,7 @@ private struct VersionedBaseline: Codable {
     var files: [ProjectSyncFile]
     var directoryIdentity: String?
     var workspaceIdentity: String?
+    var pendingPaths: Set<String>?
 }
 
 final class ProjectRepository: @unchecked Sendable {
@@ -988,7 +989,8 @@ final class ProjectRepository: @unchecked Sendable {
             return file
         }
         return ProjectSyncBaseline(files: Dictionary(uniqueKeysWithValues: files.map { ($0.relativePath, $0) }),
-                                   directoryIdentity: stored.directoryIdentity, workspaceIdentity: stored.workspaceIdentity)
+                                   directoryIdentity: stored.directoryIdentity, workspaceIdentity: stored.workspaceIdentity,
+                                   pendingPaths: stored.pendingPaths)
     }
 
     func writeBaseline(projectId: String, baseline: ProjectSyncBaseline) throws {
@@ -1001,7 +1003,7 @@ final class ProjectRepository: @unchecked Sendable {
         }
         try write(
             VersionedBaseline(files: files, directoryIdentity: baseline.directoryIdentity,
-                              workspaceIdentity: baseline.workspaceIdentity),
+                              workspaceIdentity: baseline.workspaceIdentity, pendingPaths: baseline.pendingPaths),
             to: projectDirectory(projectId).appendingPathComponent(projectSyncBaselineFileName)
         )
     }

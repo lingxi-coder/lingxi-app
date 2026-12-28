@@ -7,7 +7,7 @@ enum AudioAccountIssue: Equatable {
 
     static func code(_ value: String?) -> Self? {
         switch value {
-        case "quota_exhausted", "insufficient_quota", "quota_exceeded": .quota
+        case "quota_exhausted", "insufficient_quota", "quota_exceeded", "billing_hard_limit_reached": .quota
         case "rate_limited", "rate_limit_exceeded": .rateLimited
         case "needs_auth", "authentication", "authentication_failed", "access_denied": .authentication
         case "accounts_unavailable", "all_accounts_unavailable", "storage_unavailable": .unavailable
@@ -45,7 +45,7 @@ enum AudioAccountIssue: Equatable {
     }
 
     static func failure(_ error: [String: Any], selected: String? = nil) -> Self? {
-        let reason = error["reasonCode"] as? String
+        let reason = error["reasonCode"] as? String ?? error["code"] as? String
         if let issue = code(reason), issue != .unavailable { return issue }
         if let entries = error["accounts"] as? [Any], !entries.isEmpty {
             let rows = entries.map { $0 as? [String: Any] }
@@ -54,7 +54,7 @@ enum AudioAccountIssue: Equatable {
             guard let first = issues.first, issues.allSatisfy({ $0 == first }) else { return .unavailable }
             return first
         }
-        if let reason, !reason.isEmpty { return code(reason) ?? .unavailable }
+        if let reason, !reason.isEmpty, error["reasonCode"] != nil { return code(reason) ?? .unavailable }
         return code(error["kind"] as? String) ?? legacy(error["message"] as? String ?? "")
     }
 }
@@ -113,12 +113,16 @@ struct AudioSetupBanner: View {
     let guidance: AudioSetupGuidance
     let onConfigure: () -> Void
     let onDismiss: () -> Void
+    var accountName: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(guidance.title, systemImage: "mic")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(theme.text)
+            if guidance == .quota, let accountName, !accountName.isEmpty {
+                Text(verbatim: accountName).font(.footnote.weight(.semibold)).lineLimit(2)
+            }
             Text(guidance.detail)
                 .font(.footnote)
                 .foregroundStyle(theme.text2)

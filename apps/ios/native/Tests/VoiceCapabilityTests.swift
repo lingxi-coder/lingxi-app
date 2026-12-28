@@ -69,6 +69,19 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertEqual(reopened.modelStates[recognition.id], .notInstalled)
     }
 
+    func testRecordingReplyPinsCredentialAndSeparatesCancellationFromErrors() {
+        let first = AudioPromptBinding(sessionId: "s", profileId: "account.A", accountScope: "generation-1")
+        let rotated = AudioPromptBinding(sessionId: "s", profileId: "account.A", accountScope: "generation-2")
+        XCTAssertNotEqual(first, rotated)
+        XCTAssertNil(AudioPromptBinding(sessionId: "s", profileId: "pool", accountScope: "unbound").pin)
+        XCTAssertNil(AudioPromptBinding.replyMessage(CancellationError()))
+        XCTAssertNil(AudioPromptBinding.replyMessage(AudioServiceFailure.cancelled))
+        for issue in [AudioAccountIssue.quota, .rateLimited, .authentication] {
+            XCTAssertEqual(AudioPromptBinding.replyMessage(AudioServiceFailure.nativeFailure(issue.message)), issue.message)
+        }
+        XCTAssertEqual(AudioPromptBinding.replyMessage(AudioServiceFailure.unavailable), String(localized: "audio_reply_failed"))
+    }
+
     func testRouteAvailabilityUsesLocalizedLabels() {
         let model = VoiceCapabilityModel(defaults: defaults)
         XCTAssertEqual(model.availabilityLabel("offlineModelNotInstalled"), String(localized: "audio_model_not_installed"))
@@ -469,6 +482,19 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertEqual(capture.phase, .idle)
         XCTAssertEqual(session.cancelCalls, 1)
         XCTAssertTrue(deliveredResults.isEmpty)
+    }
+
+    func testRevokedAudioRouteSettlesCaptureWithoutSubmittingATranscript() async {
+        let session = StubVoiceTranscriptionSession(transcript: "must not submit")
+        let capture = VoiceCapture(makeSession: { session })
+        let completed = expectation(description: "route revocation settles microphone")
+        var deliveredResults: [VoiceCaptureResult] = []
+        capture.start { deliveredResults.append($0); completed.fulfill() }
+        await Task.yield()
+        session.cancelRecognition()
+        await fulfillment(of: [completed], timeout: 2)
+        XCTAssertEqual(deliveredResults, [.failed(String(localized: "voice_turn_cancelled_retry"))])
+        XCTAssertEqual(capture.phase, .idle)
     }
 
     func testStartingNewCaptureCancelsPreviousSessionAndIgnoresItsLateResult() async {

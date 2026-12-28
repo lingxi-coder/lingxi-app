@@ -19,6 +19,9 @@ struct IOSAudioAttachmentSessionRoutes {
         let ownerID: String
         var context: IOSAudioSessionContext?
         var requestedProfileID: String?
+        // An external switch, including A → B → A, invalidates outstanding calls.
+        // Binding the first selected account within this route is not a switch.
+        var version = UUID()
     }
 
     private var entries: [IOSMediaAttachmentIdentity: Entry] = [:]
@@ -49,6 +52,7 @@ struct IOSAudioAttachmentSessionRoutes {
            current.requestedProfileID == context.profileId {
             return true
         }
+        if current.context != context { current.version = UUID() }
         current.context = context
         current.requestedProfileID = context?.profileId
         entries[attachment] = current
@@ -98,6 +102,11 @@ struct IOSAudioAttachmentSessionRoutes {
 
     func context(for attachment: IOSMediaAttachmentIdentity) -> IOSAudioSessionContext? {
         entries[attachment]?.context
+    }
+
+    func version(for owner: IOSAudioOwner?) -> UUID? {
+        guard case let .attached(attachment, _)? = owner, context(for: owner) != nil else { return nil }
+        return entries[attachment]?.version
     }
 
     func context(for owner: IOSAudioOwner?) -> IOSAudioSessionContext? {
@@ -169,8 +178,137 @@ struct IOSAudioCloudCapability {
 @Observable
 @MainActor
 final class IOSAudioProviderService {
-    static let shared = IOSAudioProviderService()
+    static let shared = IOSAudioProviderService(accounts: { ProviderAccountRepository.shared.snapshot })
+    private let accounts: @MainActor () -> ProviderAccountSnapshot
+
+    init(accounts: @escaping @MainActor () -> ProviderAccountSnapshot = { .empty }) {
+        self.accounts = accounts
+    }
+
+    struct Credential: Equatable {
+        let store: String
+        let id: String
+        let generation: UInt64
+
+        func matches(_ row: ProviderAccount) -> Bool {
+            row.enabled && row.accountId == id && row.identityGeneration == generation
+        }
+    }
+
+    /// No account is inferred for a provider pool. A pinned voice account is
+    /// independent of the chat account, including on credential rotation.
+    func account(for binding: AudioCloudBinding, owner: IOSAudioOwner?) -> (key: Credential, name: String)? {
+        let snapshot = accounts()
+        guard !snapshot.storeScope.isEmpty else { return nil }
+        let id: String
+        var expectedGeneration: UInt64?
+        if binding.binding == "explicit_profile", let profile = binding.profileId, profile.hasPrefix("account.") {
+            id = String(profile.dropFirst("account.".count))
+        } else if binding.binding == "follow_session",
+                  let scope = sessionRoutes.context(for: owner)?.accountScope,
+                  let fields = try? JSONSerialization.jsonObject(with: Data(scope.utf8)) as? [String: Any],
+                  fields["store_scope"] as? String == snapshot.storeScope,
+                  let identifier = fields["account_id"] as? String,
+                  let generation = fields["identity_generation"] as? UInt64 {
+            id = identifier
+            expectedGeneration = generation
+        } else { return nil }
+        guard let account = snapshot.accounts.first(where: { $0.accountId == id && $0.enabled }),
+              expectedGeneration == nil || expectedGeneration == account.identityGeneration else { return nil }
+        return (Credential(store: snapshot.storeScope, id: id, generation: account.identityGeneration), account.displayName)
+    }
+
+    // Opaque scopes belong to hosts without a managed account directory.
+    func acceptsScope(_ scope: String?, profile: String? = nil) -> Bool {
+        guard let scope, scope != "unbound" else { return true }
+        let snapshot = accounts()
+        guard !snapshot.storeScope.isEmpty else { return true }
+        guard let fields = try? JSONSerialization.jsonObject(with: Data(scope.utf8)) as? [String: Any] else {
+            return profile?.hasPrefix("account.") != true && !scope.hasPrefix("{")
+        }
+        guard fields["store_scope"] as? String == snapshot.storeScope,
+              let id = fields["account_id"] as? String,
+              let generation = fields["identity_generation"] as? UInt64,
+              profile?.hasPrefix("account.") != true || profile == "account." + id else { return false }
+        return snapshot.accounts.contains(where: Credential(store: snapshot.storeScope, id: id, generation: generation).matches)
+    }
+
+    private func health(_ credential: Credential) -> ProviderAccountHealth? {
+        let snapshot = accounts()
+        guard snapshot.storeScope == credential.store else { return nil }
+        return snapshot.health.filter { $0.accountId == credential.id && $0.identityGeneration == credential.generation }
+            .max { $0.healthRevision < $1.healthRevision }
+    }
+
+    private static func exhausted(_ health: ProviderAccountHealth?) -> Bool {
+        guard let health, health.status == "quota_exhausted" else { return false }
+        return health.cooldownUntilMs.map { $0 > UInt64(Date.now.timeIntervalSince1970 * 1_000) } ?? true
+    }
+
+    func exhausted(_ credential: Credential) -> Bool { Self.exhausted(health(credential)) }
+
     typealias HostBuilder = (String, String) throws -> any IOSAudioProviderHostDriving
+
+    /// A provider can fail before its directory entry is updated. Track the
+    /// evidence for this one notice, not the revision of the entire directory.
+    @MainActor
+    final class QuotaNotice {
+        let account: Credential
+        let name: String
+        private var revision: UInt64?
+        private var confirmed: Bool
+        private var retired = false
+
+        init(account: Credential, name: String, health: ProviderAccountHealth?) {
+            self.account = account
+            self.name = name
+            revision = health?.healthRevision
+            confirmed = IOSAudioProviderService.exhausted(health)
+        }
+
+        func remainsBlocked(by health: ProviderAccountHealth?) -> Bool {
+            guard !retired else { return false }
+            if let health, let revision, health.healthRevision < revision { return true }
+            if IOSAudioProviderService.exhausted(health) {
+                revision = health?.healthRevision
+                confirmed = true
+                return true
+            }
+            // An old ready snapshot, another account's refresh, or a missing
+            // health record alone cannot disprove a provider's direct failure.
+            let recovered = health.map { row in
+                (row.status == "ready" || row.status == "quota_exhausted")
+                    && (revision.map { row.healthRevision > $0 } ?? true)
+            } ?? false
+            if confirmed || recovered { retired = true }
+            return !retired
+        }
+    }
+
+    func quotaNotice(bindings: [AudioCloudBinding], owner: IOSAudioOwner?, knownOnly: Bool) -> QuotaNotice? {
+        let selected = bindings.compactMap { account(for: $0, owner: owner) }
+        if knownOnly {
+            guard let row = selected.first(where: { exhausted($0.key) }) else { return nil }
+            return QuotaNotice(account: row.key, name: row.name, health: health(row.key))
+        }
+        guard selected.count == bindings.count, let row = selected.first,
+              selected.allSatisfy({ $0.key == row.key }) else { return nil }
+        return QuotaNotice(account: row.key, name: row.name, health: health(row.key))
+    }
+
+    func isCurrent(_ notice: QuotaNotice, bindings: [AudioCloudBinding], owner: IOSAudioOwner?) -> Bool {
+        bindings.contains { account(for: $0, owner: owner)?.key == notice.account }
+            && notice.remainsBlocked(by: health(notice.account))
+    }
+
+    struct Route {
+        let owner: IOSAudioOwner?
+        let version: UUID?
+        var context: IOSAudioSessionContext?
+        let revision: UInt64
+        var explicitScope: String?
+        var credential: Credential?
+    }
 
     struct PinnedOperation {
         var id: String
@@ -180,6 +318,7 @@ final class IOSAudioProviderService {
         let modelID: String?
         var maxDurationSeconds: UInt32? = nil
         var owner: IOSAudioOwner? = nil
+        var route: Route? = nil
 
         func captureBudgetMs(_ requested: UInt64?) -> UInt64? {
             guard let seconds = maxDurationSeconds, seconds > 0 else { return requested }
@@ -209,6 +348,7 @@ final class IOSAudioProviderService {
     private var refreshEpoch: UInt64 = 0
     private var latestConfiguration: AudioConfigurationSnapshot?
     private var latestConfigurationRevision: UInt64? { latestConfiguration?.revision }
+    private var observedRevision: UInt64 = 0
     private var generation: UInt64 = 0
     private(set) var usageRecords: [IOSAudioUsageRecord] = []
     private(set) var sessionContext: IOSAudioSessionContext?
@@ -424,7 +564,8 @@ final class IOSAudioProviderService {
             // A broken explicit preview must not block the engine-bound route.
             _ = try? obtainHost()
         }
-        if let latestConfigurationRevision, snapshot.revision < latestConfigurationRevision { return }
+        guard snapshot.revision >= observedRevision else { return }
+        observedRevision = snapshot.revision
         if latestConfigurationRevision != snapshot.revision {
             capabilities.removeAll()
             capabilityErrors.removeAll()
@@ -474,20 +615,62 @@ final class IOSAudioProviderService {
         IOSAudioService.shared.publishCapabilitySnapshot()
     }
 
-    func pinRealtime(snapshot: AudioConfigurationSnapshot, owner: IOSAudioOwner) async throws -> (host: IosAudioProviderHost, requestJSON: String, owner: IOSAudioOwner?) {
+    private func route(for binding: AudioCloudBinding, owner: IOSAudioOwner?, revision: UInt64) throws -> Route {
+        let routeOwner = binding.binding == "follow_session" ? owner : nil
+        try validateOwner(routeOwner, binding: binding)
+        let route = Route(owner: routeOwner, version: sessionRoutes.version(for: routeOwner),
+                          context: sessionRoutes.context(for: routeOwner), revision: revision,
+                          credential: account(for: binding, owner: owner)?.key)
+        try checkRoute(route, checkQuota: true)
+        return route
+    }
+
+    func checkRoute(_ route: Route, checkQuota: Bool = false) throws {
+        try Task.checkCancellation()
+        guard route.revision >= observedRevision else { throw CancellationError() }
+        if let context = route.context, !acceptsScope(context.accountScope, profile: context.profileId) {
+            throw CancellationError()
+        }
+        if let credential = route.credential {
+            let snapshot = accounts()
+            guard credential.store == snapshot.storeScope,
+                  snapshot.accounts.contains(where: credential.matches) else { throw CancellationError() }
+            if checkQuota, exhausted(credential) {
+                throw AudioServiceFailure.nativeFailure(AudioAccountIssue.quota.message)
+            }
+        }
+        guard let owner = route.owner else { return }
+        guard case let .attached(attachment, _) = owner, sessionEngines[attachment]?.value != nil,
+              route.version != nil, sessionRoutes.version(for: owner) == route.version,
+              sessionRoutes.context(for: owner) == route.context else { throw CancellationError() }
+    }
+
+    /// Check rejected previews too. A stale native error must not be shown for a new account.
+    private func preview(host: any IOSAudioProviderHostDriving, request: String, route: Route) async throws -> String {
+        try checkRoute(route)
+        do {
+            let response = try await host.capabilities(requestJson: request)
+            try checkRoute(route, checkQuota: true)
+            return response
+        } catch {
+            try checkRoute(route)
+            throw error
+        }
+    }
+
+    func pinRealtime(snapshot: AudioConfigurationSnapshot, owner: IOSAudioOwner) async throws -> (host: IosAudioProviderHost, requestJSON: String, route: Route) {
         guard ["turn_based", "interruptible"].contains(snapshot.configuration.conversation.interaction) else {
             throw AudioServiceFailure.nativeFailure("Interruptible realtime capture is unavailable. Select turn-based conversation.")
         }
         let binding = snapshot.configuration.conversation.cloud
-        let routeOwner: IOSAudioOwner? = binding.binding == "follow_session" ? owner : nil
-        let capturedContext = sessionRoutes.context(for: routeOwner)
-        try validateOwner(routeOwner, binding: binding)
+        var route = try route(for: binding, owner: owner, revision: snapshot.revision)
+        let routeOwner = route.owner
+        let capturedContext = route.context
         guard let profileID = profileID(for: binding, owner: routeOwner), !profileID.isEmpty else { throw AudioServiceFailure.unavailable }
         let transport = try obtainHost(binding: binding, owner: routeOwner)
         guard let adapter = transport as? IOSAudioProviderHost else { throw AudioServiceFailure.unsupported }
         let request = try requestJSON(binding: binding, kind: "realtime", operationID: UUID().uuidString.lowercased(), snapshot: snapshot, voice: snapshot.configuration.conversation.voice?.id, sessionContext: capturedContext)
-        let response = try await transport.capabilities(requestJson: request)
-        guard sessionRoutes.context(for: routeOwner) == capturedContext else { throw CancellationError() }
+        let response = try await preview(host: transport, request: request, route: route)
         var object = try Self.object(response, request: request)
         let capability = Self.parseRealtimeCapability(object)
         let modelID = binding.modelId ?? capability.modelID
@@ -506,8 +689,9 @@ final class IOSAudioProviderService {
         if binding.binding == "explicit_profile", profileID.hasPrefix("account.") {
             guard let scope = capability.accountScope else { throw AudioServiceFailure.unavailable }
             object["expectedAccountScope"] = scope
+            route.explicitScope = scope
         }
-        return (adapter.host, String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self), routeOwner)
+        return (adapter.host, String(decoding: try JSONSerialization.data(withJSONObject: object, options: .sortedKeys), as: UTF8.self), route)
     }
 
     private static func parseRealtimeCapability(_ object: [String: Any]) -> IOSRealtimeCapability {
@@ -543,6 +727,8 @@ final class IOSAudioProviderService {
         } catch let failure as AudioServiceFailure where source == .automatic {
             try Task.checkCancellation()
             switch failure {
+            case .nativeFailure(let message) where AudioAccountIssue.legacy(message) == .quota:
+                throw failure
             case .unsupported, .unavailable, .nativeFailure, .modelMissing: return nil
             default: throw failure
             }
@@ -551,20 +737,19 @@ final class IOSAudioProviderService {
 
     func pin(kind: AudioProviderKind, snapshot: AudioConfigurationSnapshot, voice: String? = nil, owner: IOSAudioOwner? = nil, operationID: String? = nil, maximumBytes: UInt64? = nil, timeoutBudgetMs: UInt64? = nil) async throws -> PinnedOperation {
         let binding = Self.binding(for: kind, configuration: snapshot.configuration)
-        try validateOwner(owner, binding: binding)
+        var route = try route(for: binding, owner: owner, revision: snapshot.revision)
         let host = try obtainHost(binding: binding, owner: owner)
         guard let profile = profileID(for: binding, owner: owner), !profile.isEmpty else {
             throw AudioServiceFailure.nativeFailure("Choose a provider profile or open a session before using cloud audio.")
         }
         let id = operationID ?? UUID().uuidString.lowercased()
-        let capturedContext = binding.binding == "follow_session" ? sessionRoutes.context(for: owner) : nil
+        let capturedContext = route.context
         let request = try requestJSON(
             binding: binding, kind: kind.rawValue, operationID: id, snapshot: snapshot,
             voice: voice, maximumBytes: maximumBytes, timeoutBudgetMs: timeoutBudgetMs,
             sessionContext: capturedContext
         )
-        let response = try await host.capabilities(requestJson: request)
-        if let capturedContext, sessionRoutes.context(for: owner) != capturedContext { throw CancellationError() }
+        let response = try await preview(host: host, request: request, route: route)
         let capability = try Self.parseCapability(response, kind: kind, profileID: profile, request: request)
         guard capability.route.supported, capability.route.profileId == profile else { throw AudioServiceFailure.unsupported }
         if let issue = capability.accountIssue { throw AudioServiceFailure.nativeFailure(issue.message) }
@@ -585,9 +770,10 @@ final class IOSAudioProviderService {
         if binding.binding == "explicit_profile", profile.hasPrefix("account.") {
             guard let scope = capability.accountScope else { throw AudioServiceFailure.unavailable }
             pinnedRequest["expectedAccountScope"] = scope
+            route.explicitScope = scope
         }
         let pinnedJSON = String(decoding: try JSONSerialization.data(withJSONObject: pinnedRequest, options: .sortedKeys), as: UTF8.self)
-        return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, maxDurationSeconds: capability.maxDurationSeconds, owner: owner)
+        return PinnedOperation(id: id, host: host, requestJSON: pinnedJSON, profileID: profile, modelID: model, maxDurationSeconds: capability.maxDurationSeconds, owner: owner, route: route)
     }
 
     func transcribe(
@@ -605,14 +791,51 @@ final class IOSAudioProviderService {
         }
     }
 
+    /// Usage belongs to the credential that actually handled a call. Even if the user
+    /// changed accounts meanwhile, keep the numeric ledger but never bind or deliver.
+    private func response(
+        for operation: PinnedOperation,
+        send: () async throws -> String
+    ) async throws -> ([String: Any], IOSAudioSessionContext?) {
+        guard let route = operation.route else { throw CancellationError() }
+        try checkRoute(route, checkQuota: true)
+        let payload: String
+        do {
+            payload = try await send()
+        } catch {
+            try checkRoute(route)
+            throw error
+        }
+        let object: [String: Any]
+        do {
+            object = try Self.object(payload, request: operation.requestJSON)
+        } catch {
+            try checkRoute(route)
+            throw error
+        }
+        recordUsage(object, operation: operation)
+        try checkRoute(route)
+        let usage = object["usageContext"] as? [String: Any]
+        if let operationID = usage?["operationId"] as? String, operationID != operation.id {
+            throw CancellationError()
+        }
+        if let scope = usage?["accountScope"] as? String,
+           !acceptsScope(scope, profile: usage?["profileId"] as? String) ||
+            (route.explicitScope != nil && route.explicitScope != scope) {
+            throw CancellationError()
+        }
+        let selected = bindSelectedAccount(object, owner: route.owner, requestJSON: operation.requestJSON)
+        if route.context != nil, usage != nil, selected == nil { throw CancellationError() }
+        return (object, selected)
+    }
+
     private func transcribeBody(
         _ operation: PinnedOperation,
         recording: IOSAudioRecording
     ) async throws -> IOSCloudTranscript {
-        let response = try await operation.host.transcribe(requestJson: operation.requestJSON, audio: recording.audioBytes, mimeType: recording.mimeType)
-        let object = try Self.object(response, request: operation.requestJSON)
-        recordUsage(object, operation: operation)
-        try Task.checkCancellation()
+        let (object, _) = try await response(for: operation) {
+            try await operation.host.transcribe(requestJson: operation.requestJSON, audio: recording.audioBytes, mimeType: recording.mimeType)
+        }
         guard let text = object["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AudioServiceFailure.noSpeech
         }
@@ -654,6 +877,10 @@ final class IOSAudioProviderService {
                 session["accountScope"] = scope
                 request["session"] = session
                 operation.profileID = current.profileId
+                operation.route?.context = current
+                if operation.route?.credential == nil {
+                    operation.route?.credential = account(for: AudioCloudBinding(), owner: cloud.owner)?.key
+                }
             }
         }
         operation.id = UUID().uuidString.lowercased()
@@ -676,10 +903,9 @@ final class IOSAudioProviderService {
         text: String,
         maximumBytes: UInt64
     ) async throws -> (audio: AudioPcmOutput, selected: IOSAudioSessionContext?) {
-        let response = try await operation.host.synthesize(requestJson: operation.requestJSON, text: text)
-        let object = try Self.object(response, request: operation.requestJSON)
-        let selected = recordUsage(object, operation: operation)
-        try Task.checkCancellation()
+        let (object, selected) = try await response(for: operation) {
+            try await operation.host.synthesize(requestJson: operation.requestJSON, text: text)
+        }
         guard let base64 = object["pcmBase64"] as? String,
               UInt64(base64.utf8.count) <= (maximumBytes + 2) / 3 * 4,
               let pcm = Data(base64Encoded: base64),
@@ -761,6 +987,7 @@ final class IOSAudioProviderService {
               session["sessionId"] as? String == current.sessionId,
               current.profileId == expectedProfile, current.accountScope == expectedScope else { return nil }
         if let supplied = response["sessionId"] as? String, supplied != current.sessionId { return nil }
+        guard acceptsScope(scope, profile: profile) else { return nil }
         if expectedScope != "unbound" {
             return current.profileId == profile && current.accountScope == scope ? current : nil
         }
@@ -785,16 +1012,13 @@ final class IOSAudioProviderService {
         return selected
     }
 
-    @discardableResult
-    private func recordUsage(_ response: [String: Any], operation: PinnedOperation) -> IOSAudioSessionContext? {
-        let selected = bindSelectedAccount(response, owner: operation.owner, requestJSON: operation.requestJSON)
+    private func recordUsage(_ response: [String: Any], operation: PinnedOperation) {
         guard let raw = response["usage"] as? [String: Any],
               let context = response["usageContext"] as? [String: Any],
               let profile = context["profileId"] as? String, !profile.isEmpty,
-              let scope = context["accountScope"] as? String, !scope.isEmpty, scope != "unbound" else { return selected }
+              let scope = context["accountScope"] as? String, !scope.isEmpty, scope != "unbound" else { return }
         appendUsage(raw, operationID: operation.id, profileID: profile, accountScope: scope,
             modelID: (context["modelId"] as? String).flatMap { $0.isEmpty ? nil : $0 })
-        return selected
     }
 
     func recordRealtimeUsage(_ json: String) {

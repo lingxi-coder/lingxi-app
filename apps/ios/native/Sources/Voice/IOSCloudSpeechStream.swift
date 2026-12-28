@@ -52,11 +52,23 @@ final class IOSCloudSpeechStream: VoiceSpeechStreamingSession {
             guard !stopped else { return .interrupted }
             let (operation, followsSession) = try provider.speechSegment(cloud, previous: selected, first: index == 0)
             activeOperation = operation
-            let (output, account) = try await provider.synthesizeSegment(operation, text: text, maximumBytes: maximumBytes)
+            let output: AudioPcmOutput
+            let account: IOSAudioSessionContext?
+            do {
+                (output, account) = try await provider.synthesizeSegment(operation, text: text, maximumBytes: maximumBytes)
+            } catch is CancellationError where !Task.isCancelled {
+                // The native call settled after this operation lost its route.
+                return .interrupted
+            }
             activeOperation = nil
             guard !stopped else { return .interrupted }
             while paused, !stopped { try await Task.sleep(for: .milliseconds(40)) }
             guard !stopped else { return .interrupted }
+            if var route = operation.route {
+                if followsSession { route.context = account }
+                do { try provider.checkRoute(route) }
+                catch is CancellationError { return .interrupted }
+            }
             if followsSession {
                 guard let account, provider.sessionContext(for: operation.owner) == account,
                       index == 0 || account == selected else { return .interrupted }

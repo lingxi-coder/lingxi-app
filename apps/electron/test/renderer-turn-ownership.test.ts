@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { ComputerApprovals } from '../src/renderer/bridge/computerApproval';
 import { isGoalClearCommand } from '../src/shared/clientCommands.js';
 import { SlashCommandTerminalRegistry } from '../src/renderer/bridge/slashCommandTerminals';
 import * as tracked from '../src/renderer/bridge/trackedTurns';
@@ -41,7 +42,7 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 function eventHarness(purpose: 'flow' | 'composer' = 'flow') {
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...tracked, useCallback: (fn: any) => fn,
     activeTrackedTurns: { current: new Map() }, pendingTrackedTurns: { current: new Map() }, trackedSpeechListeners: { current: new Map() },
-    approvalListeners: { current: new Set() }, removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: null }, pendingSessionRef: { current: null }, sharedDesktopCacheRef: { current: new Map() },
+    computerApprovals: { current: new ComputerApprovals() }, removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: null }, pendingSessionRef: { current: null }, sharedDesktopCacheRef: { current: new Map() },
     turnActiveRefs: { current: new Map() }, engineTurnActiveRefs: { current: new Map() }, slashPendingRefs: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, sideQuestionTurns: { current: new Map() },
     cancellingRefs: { current: new Map() }, cancellationTasks: { current: new Map() }, activeSessionIdRef: { current: 'A' },
     cancelledTrackedTokens: { current: new Set() }, pendingTrackedDispatches: { current: new Set() },

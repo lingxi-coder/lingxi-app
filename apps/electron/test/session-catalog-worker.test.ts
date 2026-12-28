@@ -28,9 +28,11 @@ function project(t: TestContext) {
 }
 
 // History canonicalizes asynchronously before worker admission.
-async function waitForQuery(ready: () => boolean) {
+async function waitForQuery<T>(query: () => T) {
   const deadline = Date.now() + 5000;
-  while (!ready()) {
+  for (;;) {
+    const result = query();
+    if (result) return result;
     if (Date.now() > deadline) assert.fail('timed out waiting for the catalog query');
     await new Promise(resolve => setTimeout(resolve, 2));
   }
@@ -225,8 +227,7 @@ test('exact cold open lets startup reuse the selected reader before preview take
   assert.deepEqual((await startup).environment, settings.environment);
   directory.reply();
   await listing;
-  await nextTurn();
-  const history = children.calls.find(call => call.queries.at(-1)?.historyLatest);
+  const history = await waitForQuery(() => children.calls.find(call => call.queries.at(-1)?.historyLatest));
   assert.ok(history);
   const messages = [{ role: 'user', transcript_uuid: uuid, blocks: [{ type: 'text', text: 'recent' }] }];
   history.reply(JSON.stringify({ messages, before: null }));

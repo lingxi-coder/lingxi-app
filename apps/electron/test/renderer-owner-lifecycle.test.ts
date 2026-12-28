@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import React, { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
+import { ComputerApprovals } from '../src/renderer/bridge/computerApproval';
 import { isRuntimeRemovedState, isRuntimeReplacementState, shouldClearPendingPermissions, clearSlashTurnClaim } from '../src/renderer/bridge/bridgeRuntimeState';
 import { SlashCommandTerminalRegistry } from '../src/renderer/bridge/slashCommandTerminals';
 import { SettingsScreen } from '../src/renderer/components/settings/SettingsScreen';
@@ -227,7 +228,7 @@ test('the real useBridge event handler settles A after the UI navigates to B', a
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
     removedRuntimeIds: { current: new Set() }, bootstrapRef: { current: { runtimes: [] } }, pendingSessionRef: { current: null },
     sideQuestionTurns: { current: new Map() }, pendingFusionDispatches: { current: new Map() }, isPendingFusionSessionRestore: () => false,
-    host: {}, approvalListeners: { current: new Set() },
+    host: {}, computerApprovals: { current: new ComputerApprovals() },
     updateRuntime: () => {}, activeSessionIdRef: { current: 'B' }, pendingConfigurationOperations: { current: pending }, settleConfigurationOperation,
     setConfigurationOperations: () => { throw new Error('A result cannot paint B UI'); },
   };
@@ -274,7 +275,7 @@ test('the real connection-disposal handler rejects its pending configuration ope
   const call = findNode(file, (node) => ts.isCallExpression(node)
     && node.expression.getText(file) === 'host.onConnectionStateChanged') as ts.CallExpression;
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() },
-    bootstrapRequest: 0,
+    bootstrapRequest: 0, computerApprovals: { current: new ComputerApprovals() },
     pendingConfigurationOperations: { current: pending }, interruptConfigurationOperations,
     removedRuntimeIds: { current: new Set() }, isRuntimeRemovedState: () => true,
     setBootstrap: () => {}, setRuntimeStates: () => {}, removeRuntimeFromMaps: () => {}, completeTrackedSpeech: () => {},
@@ -337,6 +338,7 @@ test('an intentional runtime replacement remains routable and does not surface a
     && node.expression.getText(file) === 'host.onConnectionStateChanged') as ts.CallExpression;
   const errors: string[] = [];
   const context: any = { pendingConfigurationOperations: { current: new Map() }, interruptConfigurationOperations,
+    computerApprovals: { current: new ComputerApprovals() },
     removedRuntimeIds: { current: new Set() }, isRuntimeRemovedState, isRuntimeReplacementState,
     bootstrapRef: { current: { runtimes: [{ sessionId: 'A', projectPath: '/A' }] } }, pendingSessionRef: { current: null },
     sharedDesktopCacheRef: { current: new Map() }, updateRuntime: () => {}, shouldClearPendingPermissions,

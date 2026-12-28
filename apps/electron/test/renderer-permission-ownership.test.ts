@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import { ComputerApprovals } from '../src/renderer/bridge/computerApproval';
 import { SlashCommandTerminalRegistry } from '../src/renderer/bridge/slashCommandTerminals';
 import * as runtime from '../src/renderer/bridge/bridgeRuntimeState';
 import * as conversation from '../src/renderer/bridge/conversation';
@@ -50,7 +51,7 @@ function harness() {
     ['B', runtime.emptyRuntimeState({ status: 'connected' })]]);
   const calls: Array<{ action: string; sessionId: string; requestId?: number }> = [], visibleErrors: string[] = [];
   const context: any = { goalClearTerminals: { current: new SlashCommandTerminalRegistry() }, slashCommandTerminals: { current: new SlashCommandTerminalRegistry() }, ...runtime, ...conversation, ...desktop, ...center, ...tracked,
-    approvalListeners: { current: new Set() }, bootstrapRequest: 0,
+    computerApprovals: { current: new ComputerApprovals() }, bootstrapRequest: 0,
     accountSnapshotRefresh: { refresh: async () => {} },
     useCallback: (callback: any) => callback, isPermissionRequestGone, messageFrom,
     runtimeStatesRef: { current: states }, activeSessionIdRef: { current: 'A' }, sessionLoadingRef: { current: false },

@@ -658,3 +658,67 @@ test('large text previews use one bounded read and reject damaged or revoked dat
   assert.equal(sha(await downloadAttachment(api, scope, file)), file.sha256);
   assert.equal(pages.length, 6);
 });
+
+test('attachments: immutable picker files are hashed once and uploaded in bounded slices', async () => {
+  const size = 3 * ATTACHMENT_PART_BYTES + 17, service = uploads();
+  const ranges: [number, number][] = [];
+  let reads = 0;
+  class ObservedFile extends File {
+    override arrayBuffer() { reads++; return super.arrayBuffer(); }
+    override slice(start = 0, end = this.size) {
+      ranges.push([start, end]);
+      return super.slice(start, end);
+    }
+  }
+  const data = new Uint8Array(size).fill(23);
+  const blob = new ObservedFile([data], 'a.png', { type: 'image/png' });
+  await uploadAttachment({ messages: async <T>(cmd: MessageCommand) => await service.handle(cmd) as T },
+    scope, 'test-chat', 'bounded-01', { name: blob.name, mime: 'image/png', blob });
+  assert.equal(reads, 1);
+  assert.deepEqual(ranges, [[0, size - 17], [size - 17, size]]);
+  assert.equal(sha(service.whole('bounded-01')), sha(data));
+});
+
+test('attachments: all conversations share read slots and queued removal does no I/O', async t => {
+  const fake = new FakeTeams('alice');
+  fake.teams = [team('team-test', { role: 'owner' })];
+  const ids = ['test-chat', 'other-chat', 'more-chat', 'last-chat'];
+  fake.conversations.set('team-test', ids.map(id => conversation(id, { kind: 'group' })));
+  const service = uploads();
+  let resume!: () => void;
+  const pending = new Promise<void>(resolve => { resume = resolve; });
+  let reads = 0, creates = 0, cancels = 0;
+  fake.messages = async <T>(command: MessageCommand) => {
+    if (command.action === 'listTasks') return { tasks: [] } as T;
+    if (command.action === 'listSharedBots') return { bots: [] } as T;
+    if (command.action === 'createUpload') { creates++; await pending; }
+    if (command.action === 'cancelUpload') cancels++;
+    return await service.handle(command) as T;
+  };
+  const workspace = new TeamsWorkspace(fake.api, 'alice', { storage: memoryStorage, environment: new EventTarget() });
+  t.after(() => { resume(); workspace.close(); });
+  await workspace.refresh();
+  workspace.selectConversation(ids[0]!);
+  await until(() => workspace.getSnapshot().selectedConversationId === ids[0], 'first draft');
+  class MeasuredFile extends File {
+    override arrayBuffer() { reads++; return super.arrayBuffer(); }
+  }
+  const file = new MeasuredFile([new Uint8Array(5 * 1024 * 1024)], 'attachment.png', { type: 'image/png' });
+  for (const id of ids) assert.deepEqual(workspace.addFiles(id, [file, file]), []);
+  assert.equal(reads, 2);
+  await until(() => creates === 2, 'first pair awaiting creation');
+  for (const id of ids) {
+    workspace.selectConversation(id);
+    await until(() => workspace.getSnapshot().selectedConversationId === id, 'draft');
+    const files = workspace.getSnapshot().draftFiles;
+    assert.equal(files.length, 2);
+    for (const item of files) workspace.removeFile(id, item.uploadId);
+  }
+  assert.deepEqual([reads, creates, cancels], [2, 2, 0]);
+  resume();
+  await until(() => cancels === 2, 'only the two in-flight creates require cancellation');
+  assert.deepEqual([reads, creates], [2, 2]);
+  workspace.addFiles(ids[3]!, [new MeasuredFile(['tiny'], 'tiny.png', { type: 'image/png' })]);
+  await until(() => workspace.getSnapshot().draftFiles[0]?.state === 'ready', 'slots released');
+  assert.equal(reads, 3);
+});

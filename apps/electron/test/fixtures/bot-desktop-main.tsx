@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { BotDesktop } from '../../src/renderer/components/BotDesktop';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
+import { loadLocaleCatalog } from '../../src/renderer/i18n/locale';
 
 localStorage.setItem('lingxi.desktop.language', 'zh-Hans');
 function Fixture() {
@@ -14,4 +15,4 @@ function Fixture() {
       ready devices={() => setChat(false)} />
   </Theme.Provider>;
 }
-createRoot(document.getElementById('root')!).render(<Fixture />);
+void loadLocaleCatalog('zh-Hans').then(() => createRoot(document.getElementById('root')!).render(<Fixture />));

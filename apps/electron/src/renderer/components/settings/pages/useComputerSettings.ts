@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { desktopHost } from '../../../bridge/bridgeConnection';
+import { tr } from '../../../i18n/locale';
 import type { ComputerSettingsCommand, ComputerSettingsSnapshot } from '../../../../shared/computerSettings';
 
 export type ComputerSettingsMutation = Exclude<ComputerSettingsCommand, { action: 'get' }>;
@@ -26,7 +27,7 @@ export function useComputerSettings(): ComputerSettingsController {
     const read = ++reads.current;
     const observedEvents = events.current;
     if (!api) {
-      if (alive.current) setError('Computer access settings are unavailable in this window.');
+      if (alive.current) setError(tr('desktop_computer_load_failed'));
       return;
     }
     if (alive.current) setError(null);
@@ -34,7 +35,7 @@ export function useComputerSettings(): ComputerSettingsController {
       const next = await api.execute({ action: 'get' });
       if (alive.current && read === reads.current && observedEvents === events.current) setState(next);
     } catch (cause) {
-      if (alive.current && read === reads.current) setError(cause instanceof Error ? cause.message : 'Could not load computer access settings.');
+      if (alive.current && read === reads.current && observedEvents === events.current) setError(cause instanceof Error ? cause.message : tr('desktop_computer_load_failed'));
     }
   }, []);
 
@@ -52,6 +53,7 @@ export function useComputerSettings(): ComputerSettingsController {
     const api = desktopHost()?.computerSettings;
     if (!api || busy.current) return false;
     busy.current = true;
+    ++reads.current;
     setPending(true);
     setError(null);
     const observedEvents = events.current;
@@ -60,11 +62,11 @@ export function useComputerSettings(): ComputerSettingsController {
       if (alive.current && observedEvents === events.current) setState(next);
       // A push may describe another window's newer policy. Re-read instead of
       // replacing it with the result of an earlier mutation.
-      if (observedEvents !== events.current) await refresh();
+      if (alive.current && observedEvents !== events.current) await refresh();
       return true;
     } catch (cause) {
-      await refresh();
-      if (alive.current) setError(cause instanceof Error ? cause.message : 'Could not update computer access settings.');
+      if (alive.current) await refresh();
+      if (alive.current) setError(cause instanceof Error ? cause.message : tr('desktop_computer_save_failed'));
       return false;
     } finally {
       busy.current = false;

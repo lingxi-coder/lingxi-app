@@ -15,6 +15,7 @@ import type { ProviderAccountConfiguration } from './session-catalog.js';
 import type { DesktopTelemetry } from './telemetry.js';
 import { protectBridgeTelemetryEnvironment, resolveDesktopTelemetry, telemetryPrivacyDisabled } from './telemetryPolicy.js';
 import { assertComputerAccessSubset } from './computerAccessApproval.js';
+import { isPermissionModeId } from '../shared/permission.js';
 import {
   BridgeClient,
   BridgeEventValidationError,
@@ -301,6 +302,12 @@ export class SessionRuntime {
   /** A command owns its session before the engine's first lifecycle event. */
   private readonly pendingSlashCommands = new Map<number, PendingSlashCommand>();
   private computerAccessInTurn = false;
+  private sessionFullAccess = false;
+
+  /** A Bot's permission mode belongs to this session, independently of project preferences. */
+  get desktopAssistanceBlocked(): boolean {
+    return this.sessionFullAccess || this.pendingPermissionSwitch !== undefined;
+  }
   private activeTurnGeneration: number | undefined;
   private disconnectedForegroundPending = false;
   private liveConnectionRecovered = false;
@@ -3385,6 +3392,7 @@ export class SessionRuntime {
   private wireClient(client: BridgeClient, generation: number): void {
     let connectedBeforeError = false;
     if (generation === this.generation && !this.disposed) {
+      this.sessionFullAccess = false;
       if (this.activeRealtime && (this.activeRealtime.client !== client || this.activeRealtime.generation !== generation)) {
         this.finishRealtime(true);
       }
@@ -3833,6 +3841,9 @@ export class SessionRuntime {
       if (event.type === 'error' && event.message.startsWith('set_plan_mode failed:')) {
         this.pendingPlanSwitch?.finish(new Error(sanitizeDiagnostic(event.message)));
       }
+      const effectiveMode = event.type === 'conversation_controls_changed' ? event.controls.permission?.effective
+        : event.type === 'permission_mode_changed' ? event.mode : undefined;
+      if (isPermissionModeId(effectiveMode)) this.sessionFullAccess = effectiveMode === 'bypassPermissions';
       if (event.type === 'permission_mode_changed' && event.mode === this.pendingPermissionSwitch?.mode) {
         this.pendingPermissionSwitch.complete();
       }
@@ -3899,7 +3910,8 @@ export class SessionRuntime {
           else this.finishPendingSlashCommand(event.turn_id, pending);
         }
       }
-      if (event.type === 'tool_use_started' && (event.tool.startsWith('mcp__computer-use__') || event.tool === 'computer' || event.tool === 'browser')) this.computerAccessInTurn = true;
+      if (event.type === 'tool_use_started' && (event.tool.startsWith('mcp__computer-use__')
+        || event.tool.startsWith('mcp__claude-in-chrome__') || event.tool === 'computer' || event.tool === 'browser')) this.computerAccessInTurn = true;
       // An untagged end can settle the desktop owner only when its own
       // matching start is still the latest foreground start.
       const desktopForeground = this.desktopTurn && this.activeTurnId === this.desktopTurn.id;
@@ -4415,6 +4427,7 @@ export class SessionRuntime {
       ? undefined
       : parseVisualizationReference(visualizationContext);
     const desktop = admission?.requireIdleFor === 'desktop';
+    if (desktop && this.desktopAssistanceBlocked) throw new Error('Desktop assistance requires permission checks');
     if (desktop && this.hasNonTurnWork) throw new Error('Desktop session busy');
     if (desktop && (!id || validatedImages.length || admission.recording || context || typeof admission.observeOnly !== 'boolean'
         || !admission.authorize || !admission.desktopSent || !admission.desktopUpdate))
@@ -4473,6 +4486,7 @@ export class SessionRuntime {
     this.assertTurnStartAllowed();
     // Exclude only this admission's hydration token, never concurrent work
     // opened while awaiting the capabilities reply or provider credentials.
+    if (admission?.requireIdleFor === 'desktop' && this.desktopAssistanceBlocked) throw new Error('Desktop assistance requires permission checks');
     if (admission?.requireIdleFor === 'desktop' && this.hasNonTurnWork) throw new Error('Desktop session busy');
     if (admission?.requireIdleFor && (this.activeTurn || this.pendingModelSwitch !== undefined
       || [...this.pendingPromptHydrations.keys()].some(token => token !== hydrationToken))) {

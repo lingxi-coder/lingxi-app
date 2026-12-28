@@ -128,6 +128,51 @@ try {
   assert.equal(await run(`Boolean(document.querySelector('.beta-rich-prompt'))`), true);
   result.chatOpens = true;
 
+  // The global page and a Bot's settings share device policy, but authorizing
+  // one Bot must never authorize the other. Only the fixture handles OS links.
+  const chatComputer = '.desktop-main .bot-desktop:not(.bd-edit)';
+  await wait(`document.querySelector('${chatComputer} button[aria-expanded]')?.textContent.includes('Computer Use')`);
+  await click(chatComputer + ' button[aria-expanded]');
+  await run(`[...document.querySelectorAll('${chatComputer} button')].find(b => b.textContent === 'Settings for this computer').click()`);
+  const botChoice = '.computer-use-bots select';
+  await wait(`document.querySelectorAll('${botChoice} option').length === 3`);
+  const chooseBot = bot => run(`(() => { const picker = document.querySelector('${botChoice}'); picker.value = '${bot}'; picker.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  assert.equal(await run(`document.querySelector('${botChoice}').value`), '');
+  await chooseBot('alpha');
+  await wait(`document.querySelector('.computer-use-bots .bd-copy')?.textContent.includes("Not authorized")`);
+  await click('.computer-use-bots .bd-row:has(.bd-copy) button');
+  await wait(`document.querySelector('.computer-use-bots .bd-copy')?.textContent.includes("Authorized")`);
+  assert.equal(await run(`document.querySelector('.settings-content-scroll').scrollWidth > document.querySelector('.settings-content-scroll').clientWidth`), false);
+  if (process.env.LINGXI_BOT_SETTINGS_SHOTS) {
+    await delay(100);
+    const image = await win.webContents.capturePage();
+    await writeFile(join(process.env.LINGXI_BOT_SETTINGS_SHOTS, 'computer-use-with-bot.png'), image.resize({ width: 1280 }).toPNG());
+  }
+  await chooseBot('beta');
+  await wait(`document.querySelector('.computer-use-bots .bd-copy')?.textContent.includes("Not authorized")`);
+  await click('[aria-label="Open System Settings → Accessibility"]');
+  await click('[aria-label="Open System Settings → Screen Recording"]');
+  assert.deepEqual((await calls()).filter(call => call[0] === 'systemSettings').map(call => call[1]), ['accessibility', 'screen_recording']);
+  await click('[aria-label="Manage browser"]');
+  await wait(`document.querySelector('[aria-label="Enable full CDP access"]')?.disabled === false`);
+  await click('[aria-label="Enable full CDP access"]');
+  await wait(`document.querySelector('[aria-label="Enable full CDP access"]')?.getAttribute('aria-checked') === 'true'`);
+  await click('.settings-back-button');
+  await wait(`!document.querySelector('.settings-back-button') && document.querySelector('${chatComputer} option[value=local]')`);
+  await run(`(() => { const picker = document.querySelector('${chatComputer} select'); picker.value = 'local'; picker.dispatchEvent(new Event('change', {bubbles:true})); })()`);
+  await wait(`document.querySelector('${chatComputer} .bd-modes button')?.getAttribute('aria-pressed') === 'true'`);
+  await run(`[...document.querySelectorAll('${chatComputer} button')].find(b => b.textContent === 'Controlled devices').click()`);
+  await wait(`document.querySelector('.bots-tabs [aria-selected=true]')?.textContent.trim() === 'Computer Use' && document.querySelector('.bd-edit .bd-copy')?.textContent.includes("Authorized")`);
+  await click('.bd-edit .bd-row:has(.bd-copy) button');
+  await wait(`document.querySelector('.bd-edit .bd-copy')?.textContent.includes("Not authorized")`);
+  await click('.bots-settings-scroll [aria-label="Manage browser"]');
+  await wait(`document.querySelector('[aria-label="Enable full CDP access"]')?.getAttribute('aria-checked') === 'true'`);
+  await click('[aria-label="Enable full CDP access"]');
+  await wait(`document.querySelector('[aria-label="Enable full CDP access"]')?.getAttribute('aria-checked') === 'false'`);
+  await click(closeSettings);
+  await wait(`!document.querySelector('${settings}') && !document.querySelector('${chatComputer} option[value=local]')`);
+  await click(chatComputer + ' button[aria-expanded]');
+
   const failedChat = `${sidebar} [data-session-id="a-5"]`;
   const rowTop = () => run(`document.querySelector('${failedChat}').getBoundingClientRect().top`);
   const beforeFailure = await rowTop();
@@ -193,7 +238,7 @@ try {
   assert.equal(await shown('.bots-page'), false, 'opening the popup does not switch to the Bots page');
   assert.equal(await run(`document.querySelector('${settings}').querySelector('h1').textContent`), 'Bot settings');
   assert.deepEqual(await marked(), ['Bots']);
-  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Controlled devices', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Voice', 'Package & Market'];
+  const expectedTabs = ['Routines', 'Tasks', 'General', 'Persona', 'Memory', 'Skills', 'Folders', 'Computer Use', 'Permissions', 'Sandbox', 'Scope', 'Auto-reply', 'Voice', 'Package & Market'];
   assert.deepEqual(await run(`Array.from(document.querySelectorAll('.bots-tabs button')).map(button => button.textContent.trim())`), expectedTabs);
   // The sections are a tablist: one tab in the tab order, the selected one, which the panel is labelled by; the arrow keys, Home and End move to a tab and select it.
   const tabs = '.bots-tabs[role="tablist"] [role="tab"]';
@@ -259,6 +304,31 @@ try {
     assert.equal(sharedLayout.x, sharedLayout.titleX);
     for (const name of expectedTabs) {
       await selectSettingsTab(name);
+      if (name === 'Computer Use') {
+        await wait(`document.querySelector('.bots-settings-scroll [aria-label="Allow computer use"]')?.disabled === false`);
+        await wait(`document.querySelector('.bd-edit .bd-copy')?.textContent.includes("This Mac")`);
+        assert.equal(await shown('.bots-savebar'), false, 'device settings save independently');
+        assert.equal(await shown('.bots-settings-scroll [aria-label="App permission for Docker"]'), true);
+        assert.equal(await shown('.bots-settings-scroll [aria-label="Revoke permanent access to Finder"]'), true);
+        await click('.bd-edit .bd-row:has(.bd-copy) button');
+        await wait(`document.querySelector('.bd-edit .bd-copy')?.textContent.includes("Authorized")`);
+        await click('.bd-edit .bd-row:has(.bd-copy) button');
+        await wait(`document.querySelector('.bd-edit .bd-copy')?.textContent.includes("Not authorized")`);
+        await run('window.computerSettingsFixture.external(false)');
+        await wait(`document.querySelector('.bots-settings-scroll [aria-label="Allow computer use"]').getAttribute('aria-checked') === 'false'`);
+        await wait(`document.querySelector('.bd-edit .bd-row:has(.bd-copy) button')?.disabled === true`);
+        await click('.bots-settings-scroll [aria-label="Allow computer use"]');
+        await wait(`document.querySelector('.bots-settings-scroll [aria-label="Allow computer use"]').getAttribute('aria-checked') === 'true'`);
+        assert.equal(await run('window.computerSettingsFixture.commands.at(-1)?.action'), 'setEnabled');
+        await click('.bots-settings-scroll [aria-label="Manage browser"]');
+        await wait(`document.activeElement?.textContent === 'Browser'`);
+        assert.equal(await shown('.bots-settings-scroll [aria-label="Default browsing permission"]'), true);
+        assert.equal((await layout()).overflow, false, 'browser settings fit the dialog');
+        await snapshot(width + '-Browser');
+        await click('.bots-settings-scroll .computer-browser-breadcrumb button');
+        await wait(`document.activeElement?.getAttribute('aria-label') === 'Manage browser'`);
+        await run('document.querySelector(".bots-settings-scroll").scrollTop = 0');
+      }
       if (name === 'Scope') {
         await wait(`document.querySelector('.bots-scope')?.textContent.includes('Weekly briefs') && document.querySelector('.bots-scope')?.textContent.includes('#weekly')`);
         assert.equal(await run(`document.querySelector('.bots-scope section').querySelectorAll('button, input').length`), 0);
@@ -276,6 +346,7 @@ try {
   await wait(`document.querySelector('.bots-detail-section-title')?.textContent !== 'General'`);
   for (const [index, name] of expectedTabs.entries()) {
     await run(`document.querySelectorAll('${tabs}')[${index}].click()`);
+    if (name === 'Computer Use') await wait(`document.querySelector('.bots-settings-scroll [aria-label="允许电脑控制"]')?.disabled === false`);
     if (name === 'Scope') await wait(`document.querySelector('.bots-scope')?.textContent.includes('Weekly briefs')`);
     assert.equal((await layout()).overflow, false, name);
     await snapshot('zh-' + name);

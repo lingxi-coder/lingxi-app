@@ -9,7 +9,7 @@ import { browserCatalog, browserDefinition } from '../../../../shared/browserCat
 const supportedBrowsers = browserCatalog.filter(browser => browser.profileDirectory).map(browser => browser.name).join(', ');
 const unsupportedBrowsers = browserCatalog.filter(browser => !browser.profileDirectory).map(browser => browser.name).join(', ');
 
-function PermissionSelect({ label, value, disabled, onChange, history = false }: {
+export function PermissionSelect({ label, value, disabled, onChange, history = false }: {
   label: string; value: ComputerPermission; disabled: boolean; onChange(value: ComputerPermission): void; history?: boolean;
 }) {
   const { tr } = useI18n();
@@ -20,7 +20,7 @@ function PermissionSelect({ label, value, disabled, onChange, history = false }:
   </select>;
 }
 
-export function BrowserSettings({ onBack, settings, feedback }: { onBack(): void; settings: ComputerSettingsController; feedback: ReactNode }) {
+export function BrowserSettings({ onBack, settings, feedback, embedded }: { onBack(): void; settings: ComputerSettingsController; feedback: ReactNode; embedded?: boolean }) {
   const { tr } = useI18n();
   const { state, pending } = settings;
   const browser = state?.browser;
@@ -40,9 +40,17 @@ export function BrowserSettings({ onBack, settings, feedback }: { onBack(): void
   const update = (key: 'history' | 'siteTools' | 'fullCdp' | 'defaultBrowsing' | 'defaultDownloads', value: ComputerPermission | boolean) => {
     if (state) void settings.execute({ action: 'setBrowser', revision: state.revision, key, value });
   };
+  const connection = (action: 'retryBrowser' | 'installBrowser' | 'removeBrowser' | 'showExtension') => {
+    if (state) void settings.execute({ action, revision: state.revision });
+  };
+  const Heading = embedded ? 'h3' : 'h1';
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
-    heading.current?.closest<HTMLElement>('.settings-content-scroll')?.scrollTo(0, 0);
+    const panel = heading.current?.closest<HTMLElement>('.bots-settings-scroll');
+    const article = heading.current?.closest('.computer-use-settings');
+    if (panel && article) {
+      panel.scrollTop += article.getBoundingClientRect().top - panel.getBoundingClientRect().top - 8;
+    } else heading.current?.closest<HTMLElement>('.settings-content-scroll')?.scrollTo(0, 0);
     heading.current?.focus({ preventScroll: true });
   }, []);
 
@@ -56,15 +64,16 @@ export function BrowserSettings({ onBack, settings, feedback }: { onBack(): void
 
       <header className="computer-browser-heading computer-use-page-heading">
         <div>
-          <h1 tabIndex={-1} ref={heading}>{tr('desktop_computer_browser_title')}</h1>
+          <Heading tabIndex={-1} ref={heading}>{tr('desktop_computer_browser_title')}</Heading>
           <p>{selectedBrowser ? `${selectedBrowser.name} · ${status?.connected ? tr('desktop_computer_browser_connected') : status?.installed ? tr('desktop_computer_browser_waiting') : tr('desktop_computer_browser_not_setup')}` : tr('desktop_computer_browser_choose_description')}</p>
         </div>
         <div className="computer-browser-toolbar" aria-label={tr('desktop_computer_browser_actions')}>
-          <button type="button" className="computer-use-manage" disabled={connectionUnavailable || !status?.installed} onClick={() => void settings.execute({ action: 'retryBrowser' })}>{tr('common_retry')}</button>
-          <button type="button" className="computer-use-manage" disabled={connectionUnavailable} onClick={() => void settings.execute({ action: 'installBrowser' })}>{status?.installed ? tr('desktop_computer_repair_connection') : tr('desktop_computer_setup_extension')}</button>
-          <button type="button" className="computer-use-manage computer-browser-remove" disabled={unavailable || !status?.installed} onClick={() => void settings.execute({ action: 'removeBrowser' })}>{tr('desktop_computer_disconnect_extension')}</button>
+          <button type="button" className="computer-use-manage" disabled={connectionUnavailable || !status?.installed} onClick={() => connection('retryBrowser')}>{tr('common_retry')}</button>
+          <button type="button" className="computer-use-manage" disabled={connectionUnavailable} onClick={() => connection('installBrowser')}>{status?.installed ? tr('desktop_computer_repair_connection') : tr('desktop_computer_setup_extension')}</button>
+          <button type="button" className="computer-use-manage computer-browser-remove" disabled={connectionUnavailable || !status?.installed} onClick={() => connection('removeBrowser')}>{tr('desktop_computer_disconnect_extension')}</button>
         </div>
       </header>
+      {embedded && <p className="computer-use-scope">{tr('desktop_computer_shared_scope')}</p>}
       {feedback}
       <div className="computer-browser-choice">
         <label htmlFor="computer-browser-choice">{tr('desktop_computer_browser_select')}</label>
@@ -81,7 +90,7 @@ export function BrowserSettings({ onBack, settings, feedback }: { onBack(): void
       <div className="computer-browser-status">
         {status?.error ? <p role="status">{status.error}</p> : null}
         <p>{!selectedBrowser ? tr('desktop_computer_browser_choose_description') : status?.connected ? tr('desktop_computer_browser_connected_description', selectedBrowser.name) : status?.installed ? tr('desktop_computer_browser_setup_steps', selectedBrowser.name, selectedBrowser.extensionsPage ?? '') : tr('desktop_computer_browser_setup_description', selectedBrowser.name)}</p>
-        {status?.installed ? <button type="button" className="computer-use-manage" disabled={unavailable} onClick={() => void settings.execute({ action: 'showExtension' })}>{tr('desktop_computer_show_extension')}</button> : null}
+        {status?.installed ? <button type="button" className="computer-use-manage" disabled={connectionUnavailable} onClick={() => connection('showExtension')}>{tr('desktop_computer_show_extension')}</button> : null}
         {state && !state.enabled ? <p>{tr('desktop_computer_browser_disabled_description')}</p> : null}
       </div>
 
@@ -167,24 +176,31 @@ function SitePermissionForm({ settings, onClose }: { settings: ComputerSettingsC
   const { state, pending } = settings;
   const unavailable = !state?.capabilities.browser || pending;
   const [origin, setOrigin] = useState('');
-  const [browsing, setBrowsing] = useState<ComputerPermission>('ask');
-  const [downloads, setDownloads] = useState<ComputerPermission>('ask');
+  const [browsing, setBrowsing] = useState<ComputerPermission>(state?.browser.defaultBrowsing ?? 'ask');
+  const [downloads, setDownloads] = useState<ComputerPermission>(state?.browser.defaultDownloads ?? 'ask');
+  const [revision] = useState(state?.revision);
+  let duplicate = false;
+  try {
+    const normalized = new URL(origin.trim()).origin;
+    duplicate = state?.browser.sites.some(site => site.origin === normalized) ?? false;
+  } catch { /* Let the URL field and the host validate an incomplete origin. */ }
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => { input.current?.focus(); }, []);
   return <form id="computer-browser-add-site" className="computer-settings-add-form computer-browser-site-form" onSubmit={(event) => {
     event.preventDefault();
-    if (state) void settings.execute({ action: 'setSite', revision: state.revision, origin: origin.trim(), browsing, downloads }).then((saved) => { if (saved) onClose(); });
+    if (!unavailable && !duplicate && revision && state?.revision === revision) void settings.execute({ action: 'setSite', revision, origin: origin.trim(), browsing, downloads }).then((saved) => { if (saved) onClose(); });
   }} onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && !pending) { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
     <label htmlFor="computer-browser-site-origin">{tr('desktop_computer_origin')}</label>
     <input id="computer-browser-site-origin" ref={input} type="url" value={origin} onChange={(event) => setOrigin(event.target.value)} placeholder="https://example.com" required disabled={unavailable} maxLength={2048} spellCheck={false} autoCorrect="off" autoCapitalize="none" />
-    <p>{tr('desktop_computer_origin_description')}</p>
+    <p aria-live="polite">{tr(duplicate ? 'desktop_computer_duplicate_site' : 'desktop_computer_origin_description')}</p>
+    {!pending && state?.revision !== revision && <p role="alert">{tr('desktop_computer_site_changed')}</p>}
     <div className="computer-settings-form-controls">
       <label>{tr('desktop_computer_browsing')} <PermissionSelect label={tr('desktop_computer_new_browsing')} value={browsing} disabled={unavailable} onChange={setBrowsing} /></label>
       <label>{tr('desktop_computer_downloads')} <PermissionSelect label={tr('desktop_computer_new_download')} value={downloads} disabled={unavailable} onChange={setDownloads} /></label>
     </div>
     <div className="computer-settings-form-controls computer-settings-form-actions">
       <button type="button" className="computer-use-manage" disabled={pending} onClick={onClose}>{tr('common_cancel')}</button>
-      <button type="submit" className="computer-use-manage" disabled={unavailable || !origin.trim()}>{tr('desktop_computer_save_site')}</button>
+      <button type="submit" className="computer-use-manage" disabled={unavailable || duplicate || !origin.trim() || state?.revision !== revision}>{tr('desktop_computer_save_site')}</button>
     </div>
   </form>;
 }

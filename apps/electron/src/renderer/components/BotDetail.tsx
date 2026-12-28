@@ -1,7 +1,7 @@
-import { BotDesktop, devicesLabel } from './BotDesktop';
+import { BotDesktop } from './BotDesktop';
 import { BotMarketPanel } from './BotMarketPanel';
 import { Dialog } from '../../../../../packages/teams/ui';
-import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import type { BotUi, BotsApi } from '../../shared/bots';
 import { tr } from '../i18n/locale';
 import { botDraftProblems, botPeers, hasBotDraftProblems, sameFolders } from '../bridge/botForm';
@@ -36,12 +36,14 @@ import { BotScopeTab } from './BotScopeField';
 import { BotVoiceTab, type BotVoiceBridge } from './BotVoiceTab';
 import { BotAutoReplyTab } from './BotAutoReplyField';
 
+const ComputerUse = lazy(() => import('./settings/pages/ComputerUse').then(page => ({ default: page.ComputerUse })));
+
 export type BotTab = 'routines' | 'tasks' | 'general' | 'persona' | 'memory' | 'skills' | 'folders' | 'permissions' | 'sandbox' | 'scope' | 'autoreply' | 'voice' | 'devices' | 'market';
 
 const TABS: readonly BotTab[] = ['routines', 'tasks', 'general', 'persona', 'memory', 'skills', 'folders', 'devices', 'permissions', 'sandbox', 'scope', 'autoreply', 'voice', 'market'];
 const TAB_ICONS: Record<BotTab, string> = {
   routines: 'clock', tasks: 'summary-list', general: 'sliders', persona: 'user', memory: 'brain',
-  skills: 'bulb', devices: 'topbar-inspector-closed', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', voice: 'waveform', market: 'archive',
+  skills: 'bulb', devices: 'pointer', folders: 'folder', permissions: 'shieldCheck', sandbox: 'box', scope: 'plug', autoreply: 'chat', voice: 'waveform', market: 'archive',
 };
 /** The tabs whose fields are one draft, saved together. */
 const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', 'skills', 'folders', 'permissions', 'sandbox', 'scope', 'autoreply', 'voice']);
@@ -49,7 +51,7 @@ const DRAFT_TABS: ReadonlySet<BotTab> = new Set<BotTab>(['general', 'persona', '
 function tabLabel(tab: BotTab): string {
   switch (tab) {
     case 'routines': return tr('bots_tab_routines');
-    case 'devices': return devicesLabel();
+    case 'devices': return tr('desktop_computer_title');
     case 'tasks': return tr('bots_tab_tasks');
     case 'general': return tr('bots_tab_general');
     case 'persona': return tr('bots_tab_persona');
@@ -288,7 +290,12 @@ export function BotDetail({ botId, listed, api, bots, guard, activity, models, p
               {tab === 'routines' ? <BotRoutinesPanel controller={routines} scopeId={routineScope} onNew={scope => guard.leave(() => onNewRoutine(scope))} onOpen={(scope, id) => guard.leave(() => onOpenRoutine(scope, id))} /> : null}
               {tab === 'tasks' ? <BotTasksPanel controller={tasks} opening={opening} disabled={sessionLoading}
                 onOpen={(task) => startChat(() => void openWith(task.taskId, () => onOpenTaskChat(task.botId, task.sessionId)))} /> : null}
-              {tab === 'devices' && state.bot ? <BotDesktop key={botId} bot={botId} api={api} /> : null}
+              {tab === 'devices' && state.bot ? <>
+                <BotDesktop key={botId} bot={botId} api={api} fullAccess={state.bot.permissionMode === 'bypassPermissions'} />
+                <Suspense fallback={<p role="status" className="bots-muted">{tr('desktop_computer_loading')}</p>}>
+                  <ComputerUse embedded />
+                </Suspense>
+              </> : null}
               {tab === 'memory' ? <BotMemoryPanel controller={memory} /> : null}
               {tab === 'market' && state.bot ? <BotMarketPanel api={api} bot={state.bot} titleId={`${tabsId}-title`} upgradeBlocked={dirty || state.save.kind === 'saving'} onInstalled={(bot) => {
                 bots.put(bot);

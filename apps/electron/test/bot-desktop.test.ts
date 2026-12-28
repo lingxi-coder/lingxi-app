@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React from 'react';
+import { loadLocaleCatalog } from '../src/renderer/i18n/locale';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { DesktopControl, type Dependencies, type Link } from '../src/main/bots/desktopControl';
 import { type DesktopRuntime } from '../src/main/bots/desktopRun';
@@ -10,6 +11,7 @@ import type { Target } from '../src/shared/botDesktop';
 import type { RemoteObserver } from '../src/main/bridgeTypes';
 import { SessionGateway } from '../src/main/remoteControl/sessionGateway';
 Object.assign(globalThis, { React });
+test.before(() => loadLocaleCatalog('zh-Hans'));
 
 const silent = { notify() { } } as RemoteViewerChannel;
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -91,6 +93,20 @@ test('no implicit grant, no cross-Bot or cross-chat start, no silent fallback', 
   await assert.rejects(c.execute(start()));
   assert.deepEqual(sent, []);
 });
+test('both modes scope controls to a captured window and only action mode suggests input', async () => {
+  for (const observeOnly of [true, false]) {
+    const f = fixture();
+    await f.control.execute(grant());
+    await f.control.execute({ ...start(), observeOnly });
+    await tick();
+    f.stop();
+    const [prompt] = f.sent;
+    assert.match(prompt, /request_access.*specific target app/);
+    assert.match(prompt, /app_list_windows.*app_screenshot.*before app_ax_find/);
+    assert.equal(prompt.includes('Read only.'), observeOnly);
+    assert.equal(prompt.includes('app_click'), !observeOnly);
+  }
+});
 test('shows tool phases and stops exactly its turn from the floating button', async () => {
   const f = fixture();
   await f.control.execute(grant());
@@ -131,7 +147,7 @@ test('simulated settings grant and revoke, isolated concurrent targets, status a
   await c.execute(start('two'));
   await tick();
   const view = await c.execute(list);
-  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: true, pending: false, zh: true, send() { } }));
+  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: true, pending: false, locale: 'zh-Hans', send() { } }));
   for (const label of ['本机', '未授权', '离线', '已授权', 'Mac one', 'Mac two', 'Executor', '停止', '撤销', '处理中']) assert.ok(html.includes(label), label);
   assert.ok((await c.execute({ ...list, bot: 'B' })).targets.every(t => !t.allowed));
   await c.execute(await stopCommand(c));
@@ -184,7 +200,7 @@ test('settings buttons modify only the displayed Bot and device, including pairi
   let action!: Promise<typeof view>;
   function click(label: string) {
     const data = DeviceRows({
-      view, edit: true, pending: false, zh: true,
+      view, edit: true, pending: false, locale: 'zh-Hans',
       send: (command, id) => { action = f.control.execute({ ...list, id, action: command }); }
     });
     const row = data.props.children.find((child: React.ReactElement) => child.key === 'one');
@@ -421,6 +437,99 @@ test('pending grants cannot survive revoke, shutdown or a change of device avail
   }
 });
 
+test('turning Computer Use off stops the executing Bot and retires all local grants, even after re-enabling', async () => {
+  const f = fixture();
+  await f.control.execute(grant());
+  await f.control.execute(grant('local', 'B'));
+  await f.control.execute(start());
+  await tick();
+  assert.equal(f.sent.length, 1);
+  f.deps.local = () => 'disabled';
+  f.control.computerPolicyChanged();
+  await tick();
+  assert.equal(f.cancelled.length, 1);
+  f.deps.local = () => 'ready';
+  f.control.computerPolicyChanged();
+  for (const bot of ['A', 'B']) assert.equal((await f.control.execute({ ...list, bot })).targets[0].allowed, false);
+  await assert.rejects(f.control.execute(start()), /authorized/);
+  assert.equal(f.sent.length, 1);
+});
+
+test('the executing Mac owns its policy, independent of the source Mac', async () => {
+  const source = fixture(), target = fixture();
+  source.deps.connect = () => simulatedLink(target.control);
+  await target.control.execute(grant());
+  await openSettings(source.control);
+  await source.control.execute(grant('one'));
+  await tick();
+  await source.control.execute(start('one'));
+  await tick();
+  assert.equal(target.sent.length, 1);
+  source.deps.local = () => 'disabled';
+  source.control.computerPolicyChanged();
+  assert.equal(target.cancelled.length, 0);
+  assert.equal((await source.control.execute(list)).targets.find(row => row.id === 'one')?.allowed, true);
+  target.deps.local = () => 'disabled';
+  target.control.computerPolicyChanged();
+  await tick();
+  assert.equal(target.cancelled.length, 1);
+  assert.equal((await target.control.execute(list)).targets[0].allowed, false);
+  await assert.rejects(source.control.execute(start('one')));
+  source.control.shutdown();
+  target.control.shutdown();
+});
+
+test('a changed policy dismisses pending grants and pre-dispatch confirmations without losing a valid device', async () => {
+  const f = fixture();
+  let decide!: (accepted: boolean) => void;
+  let active!: AbortSignal;
+  f.deps.consent = async (_, __, signal) => { active = signal; return new Promise(resolve => { decide = resolve; }); };
+  const grantRequest = f.control.execute(grant());
+  f.control.computerPolicyChanged();
+  assert.ok(active.aborted);
+  decide(true);
+  await assert.rejects(grantRequest, /expired/);
+  f.deps.consent = async () => true;
+  await f.control.execute(grant());
+  f.deps.surface.confirm = async (_, __, ___, signal) => { active = signal; return new Promise(resolve => { decide = resolve; }); };
+  await f.control.execute(start());
+  assert.equal(active.aborted, false);
+  f.control.computerPolicyChanged();
+  assert.ok(active.aborted);
+  decide(true);
+  await tick();
+  assert.deepEqual(f.sent, []);
+  const local = (await f.control.execute(list)).targets[0];
+  assert.equal(local.allowed, true);
+  assert.equal(local.phase, 'stopped');
+});
+
+test('a policy change inside the final synchronous policy read cannot validate a retired grant or step', async () => {
+  const f = fixture();
+  let reload = false;
+  f.deps.local = fresh => {
+    if (fresh && reload) {
+      reload = false;
+      f.control.computerPolicyChanged();
+    }
+    return 'ready';
+  };
+  f.deps.consent = async () => { reload = true; return true; };
+  await assert.rejects(f.control.execute(grant()), /expired/);
+  assert.equal((await f.control.execute(list)).targets[0].allowed, false);
+  f.deps.consent = async () => true;
+  await f.control.execute(grant());
+  let decisions = 0;
+  f.deps.foreground()!.runtime.decideDesktop = async () => { decisions++; };
+  f.deps.surface.review = async () => { reload = true; return true; };
+  await f.control.execute(start());
+  await tick();
+  f.push({ id: 1, action: 'app_click', input: '{}' });
+  await tick();
+  assert.equal(decisions, 0);
+  assert.equal(f.cancelled.length, 1);
+});
+
 test('rapid foreground changes retire the remote binding even between two heartbeats', async () => {
   const f = fixture(), peer = viewer();
   await f.control.execute(grant());
@@ -499,7 +608,7 @@ test('lost stop acknowledgement revokes immediately and leaves a visible warning
   await tick();
   const view = await f.control.execute(list);
   assert.equal(view.targets.find(t => t.id === 'one')?.allowed, false);
-  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: false, pending: false, zh: true, send() { } }));
+  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: false, pending: false, locale: 'zh-Hans', send() { } }));
   assert.match(html, /未确认停止/);
   await assert.rejects(f.control.execute(start('one')));
   assert.equal(remote.cancelled.length, 1);
@@ -873,7 +982,7 @@ test('only a lost execution channel warns about uncertain stop, a failed turn ha
     if (disconnected) f.disconnect();
     else f.emit({ type: 'turn_ended', stop_reason: 'error', outcome: { type: 'error' } });
     const view = await f.control.execute(list);
-    const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: false, pending: false, zh: true, send() { } }));
+    const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: false, pending: false, locale: 'zh-Hans', send() { } }));
     assert.equal(view.targets[0].phase, disconnected ? 'interrupted' : 'failed');
     assert.equal(html.includes('未确认停止'), disconnected);
     assert.equal(html.includes('已停止'), false);
@@ -1221,7 +1330,7 @@ test('a disconnected device retains its stop warning while tracking updated iden
   assert.equal(view.targets[1].name, 'Updated');
   assert.equal(view.targets[1].status, 'offline');
   await assert.rejects(source.control.execute(grant('one')));
-  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: true, pending: false, zh: true, send() { } }));
+  const html = renderToStaticMarkup(React.createElement(DeviceRows, { view, edit: true, pending: false, locale: 'zh-Hans', send() { } }));
   assert.match(html, /未确认停止/);
   assert.match(html, /<button disabled=""[^>]*>授权/);
   source.control.shutdown(); remote.control.shutdown();

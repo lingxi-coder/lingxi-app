@@ -1,4 +1,4 @@
-import { approveAndRemember, type ApprovalListener } from './computerApproval';
+import { ComputerApprovals } from './computerApproval';
 import type { ChatRecording } from '../../shared/realtimeAudio';
 import { FUSION_AVAILABLE, unavailableFusionCommand } from '../../shared/fusionAvailability.js';
 import type { SessionMetadataSelection } from '../../shared/sessionWorkspace.js';
@@ -260,7 +260,7 @@ export function createCommittedAudioRefresh(
 export function useBridge(): UseBridge {
   const hostRef = useRef(getHost());
   // Use the existing live stream. A fresh preload subscription replays old results.
-  const approvalListeners = useRef(new Set<ApprovalListener>());
+  const computerApprovals = useRef(new ComputerApprovals());
   const host = hostRef.current;
   const removedRuntimeIds = useRef(new Set<string>());
   const uiSurfaceClientId = useRef<string | null>(null);
@@ -1037,7 +1037,7 @@ export function useBridge(): UseBridge {
     const offEvent = host.onEvent((envelope: SequencedRuntimeEventEnvelope<ClientEvent>) => {
       const sessionId = envelope.sessionId;
       if (removedRuntimeIds.current.has(sessionId)) return;
-      for (const listener of approvalListeners.current) listener(envelope);
+      computerApprovals.current.onEvent(envelope);
       const rawEvent = envelope.event;
       const event = rawEvent.type === 'session_resumed'
         ? { ...rawEvent, messages: [...recentTranscript(rawEvent.messages)] } : rawEvent;
@@ -1357,6 +1357,7 @@ export function useBridge(): UseBridge {
       const state = envelope.event;
       host.reportSessionRecovery?.({ phase: 'renderer_connection', sessionId, connection: state.status });
       if (state.status !== 'connected') {
+        computerApprovals.current.interrupt(sessionId);
         interruptConfigurationOperations(pendingConfigurationOperations.current, sessionId);
       }
       if (isRuntimeRemovedState(state)) {
@@ -1558,6 +1559,7 @@ export function useBridge(): UseBridge {
     return () => {
       disposed = true;
       offEvent();
+      computerApprovals.current.interrupt();
       offIncorporated?.();
       slashCommandTerminals.current.clear();
       goalClearTerminals.current.clear();
@@ -2046,7 +2048,7 @@ export function useBridge(): UseBridge {
       || runtimeStatesRef.current.get(sessionId)?.computerAccessQueue.find((entry) => entry.request_id === requestId) !== request) return;
     try {
       if (rememberRevision) {
-        await approveAndRemember(host, approvalListeners.current, sessionId, request, response, rememberRevision,
+        await computerApprovals.current.approveAndRemember(host, sessionId, request, response, rememberRevision,
           () => acknowledgeInteraction(sessionId, requestId, 'computerAccess', request));
       } else {
         await host.approveComputerAccess(sessionId, requestId, response);

@@ -1,5 +1,10 @@
 .bot-desktop { width: min(780px, 94%); margin: 0 auto; font-size: 13px; line-height: 1.5; flex: none; max-height: 32vh; overflow: auto; }
 .bot-desktop.bd-edit { width: 100%; max-height: none; }
+.bot-desktop.bd-edit h3 { flex: 1; font-size: 14px; font-weight: 590; margin: 0; }
+.bot-desktop.bd-edit .bd-row:has(.bd-copy) { border-bottom: 1px solid var(--bots-line); }
+.bot-desktop .bd-remote { margin-top: 10px; color: var(--bots-muted); }
+.bot-desktop .bd-remote summary { cursor: pointer; border-radius: 5px; }
+.bot-desktop .bd-remote summary:focus-visible { outline: none; background: var(--bots-field-focus); }
 .bot-desktop .bd-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:4px 0; }
 .bot-desktop .bd-copy { flex:1; min-width:120px; overflow-wrap:anywhere; }
 .bot-desktop .bd-copy div, .bot-desktop p { opacity:.78; margin:4px 0; }

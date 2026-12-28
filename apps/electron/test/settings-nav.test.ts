@@ -10,6 +10,7 @@ import { PAGE_CONTENT, settingsPageKey } from '../src/renderer/components/settin
 
 test('Connect keeps its editor through engine startup and layer changes', () => {
   assert.equal(settingsPageKey('im-channels', undefined, 'user'), settingsPageKey('im-channels', 'new', 'project'));
+  assert.equal(settingsPageKey('computer-use', undefined, 'user'), settingsPageKey('computer-use', 'new', 'project'));
   assert.notEqual(settingsPageKey('permissions', undefined, 'user'), settingsPageKey('permissions', 'new', 'project'));
 });
 
@@ -128,12 +129,20 @@ test('configuration files are discoverable in diagnostics without a raw editor p
   assert.deepEqual(searchNav('settings.json').map((page) => page.id), ['diagnostics']);
 });
 
-test('computer access settings can be found without an engine or a settings layer', () => {
+test('computer access settings share the Bot label, work offline and support former device names', async () => {
   assert.equal(searchNav('computer use')[0]?.id, 'computer-use');
   assert.equal(searchNav('应用控制')[0]?.id, 'computer-use');
   const page = SETTINGS_NAV.find((entry) => entry.id === 'computer-use');
   assert.equal(page?.layered, false);
   assert.equal(page?.needsEngine, false);
+  for (const term of ['Bot', 'desktop assistance', 'Controlled devices', '可控设备', '桌面协助']) {
+    assert.ok(searchNav(term).some(entry => entry.id === 'computer-use'));
+  }
+  for (const locale of DESKTOP_LOCALES) {
+    await loadLocaleCatalog(locale);
+    const restore = installTestLocale(locale);
+    try { assert.equal(navPageLabel(page!), tr('desktop_computer_title')); } finally { restore(); }
+  }
 });
 
 test('Connect is searchable by its new and former names and by channel without a running session', () => {

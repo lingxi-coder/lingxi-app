@@ -21,7 +21,7 @@ export interface Dependencies {
   account(): string | undefined;
   watchDirectory(uid: string, publish: (rows: Target[] | undefined) => void): Directory;
   connect(uid: string, id: string, name: string): Link | Promise<Link>;
-  consent(bot: string, target: Target, signal: AbortSignal): Promise<boolean>;
+  consent(bot: string, target: Target, signal: AbortSignal, botId: string): Promise<boolean>;
   now(): number;
   diagnostic?(stage: string, turn: number): void;
 }
@@ -59,8 +59,9 @@ function equalView(a: DesktopView | undefined, b: DesktopView) {
 export class DesktopControl {
   private uid?: string;
   private epoch = 0;
+  private policyGeneration = 0;
   private revision = 0;
-  private pendingGrants = new Map<string, { bot: string; controller: AbortController }>();
+  private pendingGrants = new Map<string, { bot: string; id: string; controller: AbortController }>();
   private directory = new Map<string, Target>();
   private stream?: Directory;
   private streamGeneration = 0;
@@ -186,6 +187,21 @@ export class DesktopControl {
     this.localHistory.delete(bot);
     this.changed();
   }
+  // A new device policy invalidates even a task still in native confirmation.
+  // The old permission must not come back when Computer Use is turned on again.
+  computerPolicyChanged() {
+    ++this.policyGeneration;
+    if (supervised(this.active?.run)) this.active?.run.stop();
+    for (const [k, pending] of this.pendingGrants) {
+      if (pending.id !== local) continue;
+      this.pendingGrants.delete(k);
+      pending.controller.abort();
+    }
+    if (this.deps.local(false) !== 'ready') {
+      for (const grant of this.grants.values()) if (grant.row.id === local) this.drop(grant);
+    }
+    this.revalidate();
+  }
   revalidate() {
     this.syncAccount();
     let checked: Owner | undefined;
@@ -291,10 +307,12 @@ export class DesktopControl {
     } catch { return false; }
   }
   private launch(owner: Owner, task: string, observeOnly: boolean, viewer?: RemoteViewer) {
+    const generation = this.policyGeneration;
     if (this.active || !validTask(task) || !this.current(owner, !!viewer) || owner.runtime.hasActiveWork)
       throw new Error('Desktop unavailable or busy');
     const valid = () => {
-      if (!this.current(owner, !!viewer)) return false;
+      // current() rereads policy synchronously and can itself trigger revocation.
+      if (!this.current(owner, !!viewer) || generation !== this.policyGeneration) return false;
       if (!viewer) return true;
       const elapsed = this.deps.now() - (this.receivers.get(viewer)?.last ?? -Infinity);
       return elapsed >= 0 && elapsed < ttl && !!viewer.account_uid && viewer.account_uid === this.deps.account();
@@ -469,14 +487,15 @@ export class DesktopControl {
     const row = id === local ? newLocal(this.deps.local(true)) : this.directory.get(id);
     if (!row || row.status !== 'ready' || this.history.get(k)?.close || this.grants.has(k) || this.pendingGrants.has(k)) throw new Error('Unavailable');
     const pending = new AbortController();
-    this.pendingGrants.set(k, { bot, controller: pending });
+    this.pendingGrants.set(k, { bot, id, controller: pending });
     const epoch = this.epoch;
-    const valid = () => !pending.signal.aborted && epoch === this.epoch && this.deps.account() === uid
+    const valid = () => epoch === this.epoch && this.deps.account() === uid
       && this.deps.botName(bot) === name && (id === local ? this.deps.local(true) === 'ready'
-        : !!uid && this.stream?.available(id) === true && this.directory.get(id)?.name === row.name);
+        : !!uid && this.stream?.available(id) === true && this.directory.get(id)?.name === row.name)
+      && !pending.signal.aborted && this.pendingGrants.get(k)?.controller === pending;
     try {
       if (!valid()) throw new Error('Device unavailable');
-      if (!await this.deps.consent(name, row, pending.signal)) return;
+      if (!await this.deps.consent(name, row, pending.signal, bot)) return;
       if (!valid()) throw new Error('Approval expired');
       const g: Grant = { bot, row: { ...row, allowed: true }, seq: 0, revision: 0 };
       if (id !== local && uid) {

@@ -1,5 +1,418 @@
 /** Desktop computer-access copy; user content and application identifiers stay unchanged. */
 export const computerCatalog: Record<string, Record<string, string>> = {
+  "desktop_computer_device_ready": {
+    "zh-Hans": "在线",
+    "zh-Hant": "線上",
+    "en": "Online",
+    "ja": "オンライン",
+    "ko": "온라인"
+  },
+  "desktop_computer_device_offline": {
+    "zh-Hans": "离线",
+    "zh-Hant": "離線",
+    "en": "Offline",
+    "ja": "オフライン",
+    "ko": "오프라인"
+  },
+  "desktop_computer_device_disabled": {
+    "zh-Hans": "电脑控制已关闭",
+    "zh-Hant": "電腦控制已關閉",
+    "en": "Computer Use off",
+    "ja": "コンピュータ操作はオフです",
+    "ko": "컴퓨터 사용 꺼짐"
+  },
+  "desktop_computer_device_unsupported": {
+    "zh-Hans": "暂不支持",
+    "zh-Hant": "暫不支援",
+    "en": "Unsupported",
+    "ja": "未対応",
+    "ko": "지원되지 않음"
+  },
+  "desktop_computer_device_connecting": {
+    "zh-Hans": "正在连接",
+    "zh-Hant": "正在連線",
+    "en": "Connecting",
+    "ja": "接続中",
+    "ko": "연결 중"
+  },
+  "desktop_computer_device_pairing": {
+    "zh-Hans": "核对配对码",
+    "zh-Hant": "核對配對碼",
+    "en": "Compare codes",
+    "ja": "コードを照合",
+    "ko": "코드 비교"
+  },
+  "desktop_computer_device_unavailable": {
+    "zh-Hans": "连接不可用",
+    "zh-Hant": "連線無法使用",
+    "en": "Connection unavailable",
+    "ja": "接続できません",
+    "ko": "연결할 수 없음"
+  },
+  "desktop_computer_device_local": {
+    "zh-Hans": "本机",
+    "zh-Hant": "本機",
+    "en": "This Mac",
+    "ja": "この Mac",
+    "ko": "이 Mac"
+  },
+  "desktop_computer_device_allowed": {
+    "zh-Hans": "已授权",
+    "zh-Hant": "已授權",
+    "en": "Authorized",
+    "ja": "許可済み",
+    "ko": "허용됨"
+  },
+  "desktop_computer_device_pending": {
+    "zh-Hans": "待目标机批准",
+    "zh-Hant": "等待目標電腦核准",
+    "en": "Pending approval",
+    "ja": "承認待ち",
+    "ko": "승인 대기 중"
+  },
+  "desktop_computer_device_not_allowed": {
+    "zh-Hans": "未授权",
+    "zh-Hant": "未授權",
+    "en": "Not authorized",
+    "ja": "未許可",
+    "ko": "허용되지 않음"
+  },
+  "desktop_computer_device_busy": {
+    "zh-Hans": "设备忙，请稍候",
+    "zh-Hant": "裝置忙碌中，請稍候",
+    "en": "Device busy",
+    "ja": "デバイスは使用中です",
+    "ko": "기기 사용 중"
+  },
+  "desktop_computer_observe_only": {
+    "zh-Hans": "仅观察",
+    "zh-Hant": "僅觀察",
+    "en": "Observe only",
+    "ja": "観察のみ",
+    "ko": "관찰만"
+  },
+  "desktop_computer_confirm_actions": {
+    "zh-Hans": "逐步确认操作",
+    "zh-Hant": "逐步確認操作",
+    "en": "Confirm actions",
+    "ja": "操作ごとに確認",
+    "ko": "동작별 확인"
+  },
+  "desktop_computer_actions_blocked": {
+    "zh-Hans": "已拦截 %1$d 次",
+    "zh-Hant": "已攔截 %1$d 次",
+    "en": "%1$d blocked",
+    "ja": "%1$d 件をブロック",
+    "ko": "%1$d건 차단됨"
+  },
+  "desktop_computer_retry_stop_hint": {
+    "zh-Hans": "请重试停止，并在执行机上确认。",
+    "zh-Hant": "請重試停止，並在執行電腦上確認。",
+    "en": "Retry stopping and check the executing Mac.",
+    "ja": "もう一度停止し、実行側の Mac で確認してください。",
+    "ko": "중지를 다시 시도하고 실행 중인 Mac에서 확인하세요."
+  },
+  "desktop_computer_interrupted_hint": {
+    "zh-Hans": "未确认停止，请在目标机检查并停止任务。",
+    "zh-Hant": "尚未確認停止，請在目標電腦檢查並停止任務。",
+    "en": "Stop unconfirmed. Check and stop the task on the target.",
+    "ja": "停止を確認できません。対象の Mac で確認し、タスクを停止してください。",
+    "ko": "중지가 확인되지 않았습니다. 대상 Mac에서 작업을 확인하고 중지하세요."
+  },
+  "desktop_computer_device_check": {
+    "zh-Hans": "检查目标机版本、共享开关和当前 Bot 对话。断线时请在目标机确认已停止。",
+    "zh-Hant": "檢查目標電腦的版本、共享開關與目前的 Bot 對話。斷線時請在目標電腦確認已停止。",
+    "en": "Check the version, sharing and active Bot chat on the target. Confirm it has stopped there.",
+    "ja": "対象の Mac のバージョン、共有設定、開いている Bot チャットを確認してください。切断時は対象の Mac で停止を確認してください。",
+    "ko": "대상 Mac의 버전과 공유 설정, 활성 Bot 채팅을 확인하세요. 연결이 끊기면 대상 Mac에서 중지 여부를 확인하세요."
+  },
+  "desktop_computer_retry_stop": {
+    "zh-Hans": "重试停止",
+    "zh-Hant": "重試停止",
+    "en": "Retry stop",
+    "ja": "停止を再試行",
+    "ko": "중지 재시도"
+  },
+  "desktop_computer_stop_task": {
+    "zh-Hans": "停止",
+    "zh-Hant": "停止",
+    "en": "Stop",
+    "ja": "停止",
+    "ko": "중지"
+  },
+  "desktop_computer_revoke_device": {
+    "zh-Hans": "撤销",
+    "zh-Hant": "撤銷",
+    "en": "Revoke",
+    "ja": "取り消す",
+    "ko": "권한 취소"
+  },
+  "desktop_computer_allow_device": {
+    "zh-Hans": "授权",
+    "zh-Hant": "授權",
+    "en": "Allow",
+    "ja": "許可",
+    "ko": "허용"
+  },
+  "desktop_computer_status_failed": {
+    "zh-Hans": "设备状态暂时不可用。",
+    "zh-Hant": "暫時無法取得裝置狀態。",
+    "en": "Device status unavailable.",
+    "ja": "デバイスの状態を取得できません。",
+    "ko": "기기 상태를 확인할 수 없습니다."
+  },
+  "desktop_computer_request_failed": {
+    "zh-Hans": "操作未确认，请检查会话、设备和授权。",
+    "zh-Hant": "操作未確認，請檢查對話、裝置與授權。",
+    "en": "Request unconfirmed. Check the chat, device and grants.",
+    "ja": "要求を確認できません。チャット、デバイス、権限を確認してください。",
+    "ko": "요청이 확인되지 않았습니다. 채팅, 기기 및 권한을 확인하세요."
+  },
+  "desktop_computer_choose_target": {
+    "zh-Hans": "选择电脑",
+    "zh-Hant": "選擇電腦",
+    "en": "Choose Mac",
+    "ja": "Mac を選択",
+    "ko": "Mac 선택"
+  },
+  "desktop_computer_target_busy": {
+    "zh-Hans": "忙碌",
+    "zh-Hant": "忙碌中",
+    "en": "Busy",
+    "ja": "使用中",
+    "ko": "사용 중"
+  },
+  "desktop_computer_task_access": {
+    "zh-Hans": "授权范围",
+    "zh-Hant": "授權範圍",
+    "en": "Access",
+    "ja": "許可範囲",
+    "ko": "권한 범위"
+  },
+  "desktop_computer_observe_hint": {
+    "zh-Hans": "仅观察会拦截输入、点击和启动应用。",
+    "zh-Hant": "僅觀察會攔截輸入、點擊和啟動應用程式。",
+    "en": "Observation blocks input, clicks and app launches.",
+    "ja": "観察のみでは入力、クリック、アプリの起動がブロックされます。",
+    "ko": "관찰만 모드에서는 입력, 클릭, 앱 실행이 차단됩니다."
+  },
+  "desktop_computer_confirm_hint": {
+    "zh-Hans": "每次操作需在目标机单独批准。",
+    "zh-Hant": "每次操作都須在目標電腦上個別核准。",
+    "en": "Approve each action on the target.",
+    "ja": "対象の Mac で操作ごとに承認してください。",
+    "ko": "대상 Mac에서 각 동작을 승인하세요."
+  },
+  "desktop_computer_task_warning": {
+    "zh-Hans": "画面可能进入模型和会话。请在目标机查看结果，按 %1$s 可停止。",
+    "zh-Hant": "畫面可能傳給模型並留在對話中。請在目標電腦查看結果，按 %1$s 可停止。",
+    "en": "Screens may reach the model and chat. Review results on the target. Stop with %1$s.",
+    "ja": "画面がモデルに送信され、チャットに残る場合があります。結果は対象の Mac で確認し、停止するには %1$s を押してください。",
+    "ko": "화면이 모델과 채팅에 전달될 수 있습니다. 대상 Mac에서 결과를 확인하세요. %1$s 키로 중지합니다."
+  },
+  "desktop_computer_desktop_task": {
+    "zh-Hans": "桌面任务",
+    "zh-Hant": "桌面任務",
+    "en": "Desktop task",
+    "ja": "デスクトップタスク",
+    "ko": "데스크톱 작업"
+  },
+  "desktop_computer_task_example": {
+    "zh-Hans": "例如，看看计算器显示什么",
+    "zh-Hant": "例如，看看計算機顯示什麼",
+    "en": "What does Calculator show?",
+    "ja": "電卓には何が表示されていますか？",
+    "ko": "계산기에 무엇이 표시되나요?"
+  },
+  "desktop_computer_task_request": {
+    "zh-Hans": "请求执行",
+    "zh-Hant": "要求執行",
+    "en": "Request",
+    "ja": "実行を依頼",
+    "ko": "실행 요청"
+  },
+  "desktop_computer_bots": {
+    "zh-Hans": "Bot 桌面协助",
+    "zh-Hant": "Bot 桌面協助",
+    "en": "Bot desktop assistance",
+    "ja": "Bot のデスクトップ支援",
+    "ko": "Bot 데스크톱 지원"
+  },
+  "desktop_computer_choose_bot": {
+    "zh-Hans": "选择 Bot",
+    "zh-Hant": "選擇 Bot",
+    "en": "Choose a Bot",
+    "ja": "Bot を選択",
+    "ko": "Bot 선택"
+  },
+  "desktop_computer_choose_bot_hint": {
+    "zh-Hans": "选择 Bot 来管理它可以请求操作的电脑。授权后，在 Bot 对话的“电脑控制”中发起任务。",
+    "zh-Hant": "選擇 Bot 來管理它可以請求操作的電腦。授權後，在 Bot 對話的「電腦控制」中發起任務。",
+    "en": "Choose a Bot to manage its devices. Start a task from Computer Use in its chat.",
+    "ja": "Bot を選んで操作を許可するデバイスを管理します。タスクは Bot のチャットの「コンピュータ操作」から開始します。",
+    "ko": "Bot을 선택하여 기기를 관리하세요. Bot 채팅의 컴퓨터 사용에서 작업을 시작할 수 있습니다."
+  },
+  "desktop_computer_bot_full_access": {
+    "zh-Hans": "桌面协助需要逐步确认。请在 Bot 的权限设置中关闭完全访问模式。",
+    "zh-Hant": "桌面協助需要逐步確認。請在 Bot 的權限設定中關閉完整存取模式。",
+    "en": "Desktop assistance requires confirmations. Turn off Full access in this Bot’s permissions.",
+    "ja": "デスクトップ支援には確認が必要です。この Bot の権限でフルアクセスをオフにしてください。",
+    "ko": "데스크톱 지원에는 확인이 필요합니다. 이 Bot의 권한 설정에서 전체 액세스를 끄세요."
+  },
+  "desktop_computer_system_permissions": {
+    "zh-Hans": "macOS 权限",
+    "zh-Hant": "macOS 權限",
+    "en": "macOS permissions",
+    "ja": "macOS の権限",
+    "ko": "macOS 권한"
+  },
+  "desktop_computer_system_failed": {
+    "zh-Hans": "无法打开系统设置。请前往“隐私与安全性”检查权限。",
+    "zh-Hant": "無法開啟系統設定。請前往「隱私權與安全性」檢查權限。",
+    "en": "Could not open System Settings. Check permissions under Privacy & Security.",
+    "ja": "システム設定を開けませんでした。「プライバシーとセキュリティ」で権限を確認してください。",
+    "ko": "시스템 설정을 열 수 없습니다. 개인정보 보호 및 보안에서 권한을 확인하세요."
+  },
+  "desktop_computer_bot_devices": {
+    "zh-Hans": "可控设备",
+    "zh-Hant": "可控裝置",
+    "en": "Controlled devices",
+    "ja": "操作できるデバイス",
+    "ko": "제어할 수 있는 기기"
+  },
+  "desktop_computer_device_settings": {
+    "zh-Hans": "本机设置",
+    "zh-Hant": "本機設定",
+    "en": "Settings for this computer",
+    "ja": "このコンピュータの設定",
+    "ko": "이 컴퓨터의 설정"
+  },
+  "desktop_computer_shared_scope": {
+    "zh-Hans": "这些设置立即生效，所有 Bot 和项目（包括新项目）共用本机的应用和浏览器权限。远程电脑使用自己的设置。",
+    "zh-Hant": "這些設定立即生效，所有 Bot 和專案（包括新專案）共用本機的應用程式和瀏覽器權限。遠端電腦使用自己的設定。",
+    "en": "Changes apply immediately to all Bots and projects on this computer, including new projects. Remote computers use their own settings.",
+    "ja": "変更は新規プロジェクトを含む、このコンピュータのすべての Bot とプロジェクトにすぐに反映されます。リモートのコンピュータには独自の設定が適用されます。",
+    "ko": "변경 사항은 새 프로젝트를 포함하여 이 컴퓨터의 모든 Bot과 프로젝트에 즉시 적용됩니다. 원격 컴퓨터는 자체 설정을 사용합니다."
+  },
+  "desktop_computer_bot_setup": {
+    "zh-Hans": "要使用桌面协助，请在 Bot 设置 → 电脑控制中授权设备，再从 Bot 对话里选择电脑。",
+    "zh-Hant": "若要使用桌面協助，請在 Bot 設定 → 電腦控制中授權裝置，再從 Bot 對話中選擇電腦。",
+    "en": "For desktop assistance, allow a device in Bot settings → Computer Use, then choose it in the Bot chat.",
+    "ja": "デスクトップ支援を利用するには、Bot 設定 → コンピュータ操作でデバイスを許可し、Bot のチャットで選択してください。",
+    "ko": "데스크톱 지원을 사용하려면 Bot 설정 → 컴퓨터 사용에서 기기를 허용한 후 Bot 채팅에서 선택하세요."
+  },
+  "desktop_computer_bot_grant": {
+    "zh-Hans": "仅为此 Bot 授权，立即生效，退出应用后失效。每次任务都要在目标电脑确认。撤销会停止任务，已完成的操作无法撤回。",
+    "zh-Hant": "僅為此 Bot 授權，立即生效，結束應用程式後失效。每次任務都要在目標電腦確認。撤銷會停止任務，已完成的操作無法復原。",
+    "en": "Device access applies only to this Bot until you quit the app. Confirm each task on the target computer. Revoking access stops the task without undoing past actions.",
+    "ja": "デバイスの許可はこの Bot にのみ適用され、アプリの終了時に失効します。タスクごとに対象のコンピュータで確認が必要です。許可を取り消すとタスクは停止しますが、実行済みの操作は元に戻りません。",
+    "ko": "기기 권한은 앱을 종료할 때까지 이 Bot에만 적용됩니다. 각 작업은 대상 컴퓨터에서 확인해야 합니다. 권한을 취소하면 작업이 중지되지만 이미 수행한 동작은 취소되지 않습니다."
+  },
+  "desktop_computer_bot_disabled": {
+    "zh-Hans": "请先在下方的本机设置中开启电脑控制。",
+    "zh-Hant": "請先在下方的本機設定中開啟電腦控制。",
+    "en": "Turn on Computer Use below before allowing this computer.",
+    "ja": "下の設定でコンピュータ操作をオンにしてから、このコンピュータを許可してください。",
+    "ko": "이 컴퓨터를 허용하기 전에 아래에서 컴퓨터 사용을 켜세요."
+  },
+  "desktop_computer_bot_unavailable": {
+    "zh-Hans": "当前窗口不支持 Bot 桌面协助。",
+    "zh-Hant": "目前視窗不支援 Bot 桌面協助。",
+    "en": "Bot desktop assistance is unavailable in this window.",
+    "ja": "このウインドウでは Bot のデスクトップ支援を利用できません。",
+    "ko": "이 창에서는 Bot 데스크톱 지원을 사용할 수 없습니다."
+  },
+  "desktop_computer_bot_remote": {
+    "zh-Hans": "连接另一台 Mac",
+    "zh-Hant": "連接另一台 Mac",
+    "en": "Connect another Mac",
+    "ja": "別の Mac に接続",
+    "ko": "다른 Mac에 연결"
+  },
+  "desktop_computer_bot_pair": {
+    "zh-Hans": "两端用同一账号开启远程控制。在目标机为执行 Bot 授权本机，开启该 Bot 的远程控制，打开它的空闲对话，再核对配对码。",
+    "zh-Hant": "兩端用同一帳號開啟遠端控制。在目標電腦為執行 Bot 授權本機，開啟該 Bot 的遠端控制，打開它的閒置對話，再核對配對碼。",
+    "en": "Use the same account and turn on Remote Control on both Macs. On the target, allow This Mac for the executing Bot, turn on its remote switch and open an idle chat. Compare the pairing codes.",
+    "ja": "両方の Mac で同じアカウントを使い、リモートコントロールをオンにします。対象の Mac で実行する Bot にこの Mac を許可し、Bot のリモート操作をオンにして待機中のチャットを開きます。ペアリングコードを照合してください。",
+    "ko": "두 Mac에서 같은 계정으로 원격 제어를 켜세요. 대상 Mac에서 작업을 실행할 Bot에 이 Mac을 허용하고 원격 제어를 켠 후 유휴 채팅을 여세요. 페어링 코드를 비교하세요."
+  },
+  "desktop_computer_remote_off": {
+    "zh-Hans": "远程控制未就绪",
+    "zh-Hant": "遠端控制尚未就緒",
+    "en": "Remote Control unavailable",
+    "ja": "リモートコントロールは利用できません",
+    "ko": "원격 제어 사용 불가"
+  },
+  "desktop_computer_remote_loading": {
+    "zh-Hans": "正在同步设备",
+    "zh-Hant": "正在同步裝置",
+    "en": "Syncing devices",
+    "ja": "デバイスを同期中",
+    "ko": "기기 동기화 중"
+  },
+  "desktop_computer_remote_error": {
+    "zh-Hans": "读取设备失败",
+    "zh-Hant": "讀取裝置失敗",
+    "en": "Discovery failed",
+    "ja": "デバイスの検出に失敗しました",
+    "ko": "기기 검색 실패"
+  },
+  "desktop_computer_refresh": {
+    "zh-Hans": "刷新",
+    "zh-Hant": "重新整理",
+    "en": "Refresh",
+    "ja": "更新",
+    "ko": "새로 고침"
+  },
+  "desktop_computer_load_failed": {
+    "zh-Hans": "无法读取电脑控制设置。",
+    "zh-Hant": "無法讀取電腦控制設定。",
+    "en": "Could not load Computer Use settings.",
+    "ja": "コンピュータ操作の設定を読み込めませんでした。",
+    "ko": "컴퓨터 사용 설정을 불러오지 못했습니다."
+  },
+  "desktop_computer_save_failed": {
+    "zh-Hans": "无法保存电脑控制设置。",
+    "zh-Hant": "無法儲存電腦控制設定。",
+    "en": "Could not save Computer Use settings.",
+    "ja": "コンピュータ操作の設定を保存できませんでした。",
+    "ko": "컴퓨터 사용 설정을 저장하지 못했습니다."
+  },
+  "desktop_computer_new_app_permission": {
+    "zh-Hans": "新应用权限",
+    "zh-Hant": "新應用程式權限",
+    "en": "New app permission",
+    "ja": "新しいアプリの権限",
+    "ko": "새 앱 권한"
+  },
+  "desktop_computer_duplicate_app": {
+    "zh-Hans": "此应用已有规则，请在上方修改。",
+    "zh-Hant": "此應用程式已有規則，請在上方修改。",
+    "en": "This app already has a rule. Edit it above.",
+    "ja": "このアプリには既存のルールがあります。上の一覧で変更してください。",
+    "ko": "이 앱에 대한 규칙이 이미 있습니다. 위에서 수정하세요."
+  },
+  "desktop_computer_remove_rule": {
+    "zh-Hans": "移除 %1$s 的规则并恢复询问",
+    "zh-Hant": "移除 %1$s 的規則並恢復詢問",
+    "en": "Remove rule for %1$s and ask next time",
+    "ja": "%1$s のルールを削除し、次回から確認する",
+    "ko": "%1$s 규칙 삭제 후 다음에 묻기"
+  },
+  "desktop_computer_site_changed": {
+    "zh-Hans": "设置已更改。请取消后重新添加网站，确认当前权限。",
+    "zh-Hant": "設定已變更。請取消後重新新增網站，確認目前權限。",
+    "en": "Settings changed. Cancel and add the site again to review the current permissions.",
+    "ja": "設定が変更されました。キャンセルしてからもう一度サイトを追加し、現在の権限を確認してください。",
+    "ko": "설정이 변경되었습니다. 취소하고 사이트를 다시 추가하여 현재 권한을 확인하세요."
+  },
+  "desktop_computer_duplicate_site": {
+    "zh-Hans": "此网站已有规则，请在下方修改。",
+    "zh-Hant": "此網站已有規則，請在下方修改。",
+    "en": "This site already has a rule. Edit it below.",
+    "ja": "このサイトには既存のルールがあります。下の一覧で変更してください。",
+    "ko": "이 사이트에 대한 규칙이 이미 있습니다. 아래에서 수정하세요."
+  },
   "desktop_computer_browser_title": {
     "zh-Hans": "浏览器",
     "zh-Hant": "瀏覽器",
@@ -99,18 +512,18 @@ export const computerCatalog: Record<string, Record<string, string>> = {
     "ko": "제어"
   },
   "desktop_computer_any_app": {
-    "zh-Hans": "所有应用",
-    "zh-Hant": "所有應用程式",
-    "en": "Any App",
-    "ja": "すべてのアプリ",
-    "ko": "모든 앱"
+    "zh-Hans": "启用电脑控制",
+    "zh-Hant": "啟用電腦控制",
+    "en": "Enable Computer Use",
+    "ja": "コンピュータ操作を有効にする",
+    "ko": "컴퓨터 사용 켜기"
   },
   "desktop_computer_any_app_description": {
-    "zh-Hans": "允许灵犀控制电脑上的应用。除非在下方设为始终允许，否则仍需授权。",
-    "zh-Hant": "允許靈犀控制電腦上的應用程式。除非在下方設為一律允許，否則仍需授權。",
-    "en": "Let LingXi control apps on your computer. Apps still require permission unless you always allow them below.",
-    "ja": "LingXiによるアプリの操作を許可します。下で常に許可しない限り、各アプリへの承認が必要です。",
-    "ko": "LingXi가 컴퓨터의 앱을 제어하도록 허용합니다. 아래에서 항상 허용하지 않은 앱은 승인이 필요합니다."
+    "zh-Hans": "应用和浏览器仍需按下方规则授权。关闭会停止本机的桌面协助，并撤销所有 Bot 对本机的临时授权。",
+    "zh-Hant": "應用程式和瀏覽器仍須依下方規則授權。關閉會停止本機的桌面協助，並撤銷所有 Bot 對本機的暫時授權。",
+    "en": "App and browser permissions still apply. Turning this off stops desktop assistance here and revokes all temporary Bot access to this computer.",
+    "ja": "アプリとブラウザには下の権限が適用されます。オフにすると、このコンピュータのデスクトップ支援が停止し、すべての Bot の一時的な許可が取り消されます。",
+    "ko": "앱 및 브라우저 권한은 계속 적용됩니다. 이 설정을 끄면 이 컴퓨터에서 데스크톱 지원이 중지되고 모든 Bot의 임시 접근 권한이 취소됩니다."
   },
   "desktop_computer_enable": {
     "zh-Hans": "允许电脑控制",
@@ -211,11 +624,11 @@ export const computerCatalog: Record<string, Record<string, string>> = {
     "ko": "LingXi는 대화에서 앱 접근 권한을 요청합니다."
   },
   "desktop_computer_revoke_description": {
-    "zh-Hans": "撤销访问也会使现有会话授权失效。始终允许的应用仍受应用安全限制。",
-    "zh-Hant": "撤銷存取也會使現有對話授權失效。一律允許的應用程式仍受應用程式安全限制。",
-    "en": "Revoking access also invalidates existing conversation grants. Application safety limits still apply to always-allowed apps.",
-    "ja": "アクセスを取り消すと既存の会話での許可も無効になります。常に許可するアプリにも安全上の制限が適用されます。",
-    "ko": "접근 권한을 취소하면 기존 대화의 승인도 무효화됩니다. 항상 허용된 앱에도 앱 안전 제한이 적용됩니다."
+    "zh-Hans": "撤销会将应用改为“永不允许”，并使已有会话授权失效。要恢复询问，请在“其他应用权限”中修改或移除规则。",
+    "zh-Hant": "撤銷會將應用程式改為「永不允許」，並使現有對話授權失效。若要恢復詢問，請在「其他應用程式權限」中修改或移除規則。",
+    "en": "Revoking access sets the app to Never allow and clears existing conversation grants. Edit or remove the rule under Other app permissions to ask again.",
+    "ja": "取り消すとアプリは「許可しない」に変わり、既存の会話の許可が失効します。再び確認するには「その他のアプリ権限」でルールを変更または削除してください。",
+    "ko": "권한을 취소하면 앱이 허용 안 함으로 변경되고 기존 대화의 승인이 해제됩니다. 다시 묻도록 하려면 기타 앱 권한에서 규칙을 수정하거나 삭제하세요."
   },
   "desktop_computer_other_apps": {
     "zh-Hans": "其他应用权限",
@@ -253,11 +666,11 @@ export const computerCatalog: Record<string, Record<string, string>> = {
     "ko": "이 버전에서는 잠금 상태에서의 사용 및 Excel 추가 기능이 지원되지 않습니다."
   },
   "desktop_computer_add_installed_app": {
-    "zh-Hans": "始终允许已安装的应用",
-    "zh-Hant": "一律允許已安裝的應用程式",
-    "en": "Always allow an installed app",
-    "ja": "インストール済みアプリを常に許可",
-    "ko": "설치된 앱 항상 허용"
+    "zh-Hans": "设置已安装应用的权限",
+    "zh-Hant": "設定已安裝應用程式的權限",
+    "en": "Set permissions for an installed app",
+    "ja": "インストール済みアプリの権限を設定",
+    "ko": "설치된 앱 권한 설정"
   },
   "desktop_computer_add_app": {
     "zh-Hans": "添加应用",

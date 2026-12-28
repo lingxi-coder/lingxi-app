@@ -4,6 +4,8 @@ import * as React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ComputerAccessRequestDto } from '@lingxi/bridge-client';
 import { ComputerAccessPrompt } from '../src/renderer/components/ComputerAccessPrompt';
+import { DeviceRows } from '../src/renderer/components/BotDesktop';
+import { phases, type Target } from '../src/shared/botDesktop';
 import { ComputerUse } from '../src/renderer/components/settings/pages/ComputerUse';
 import { BrowserSettings } from '../src/renderer/components/settings/pages/ComputerUseBrowser';
 import { computerCatalog } from '../src/renderer/i18n/computerCatalog';
@@ -57,6 +59,28 @@ test('computer and browser settings render localized copy and preserve app/user 
       assert.doesNotMatch(browser, /Choose default permissions and add exceptions/);
       assert.doesNotMatch(prompt, /Allowing LingXi to use apps/);
     }
+  }
+});
+
+test('Bot device controls and the embedded policy use the Computer Use catalog in all five languages', () => {
+  for (const locale of DESKTOP_LOCALES) {
+    const settings = renderInLocale(locale, React.createElement(ComputerUse, { embedded: true }));
+    assert.doesNotMatch(settings, /<h1|desktop_computer_/);
+    for (const key of ['shared_scope', 'add_installed_app', 'new_app_permission', 'browser_title']) {
+      assert.ok(settings.includes(translate('desktop_computer_' + key, locale)), key);
+    }
+    const statuses: Target['status'][] = ['ready', 'offline', 'connecting', 'pairing', 'unavailable', 'unsupported', 'disabled'];
+    const targets = phases.map((phase, i) => ({
+      id: i ? 'device-' + i : 'local', name: 'Mac', phase, status: statuses[i % statuses.length]!,
+      allowed: i % 2 === 0, runId: 'run', blocked: 2, observeOnly: i % 2 === 0,
+    }));
+    const controls = renderInLocale(locale, React.createElement(DeviceRows, {
+      view: { remote: 'online', revision: 0, targets }, locale, edit: true, pending: false, send() {},
+    }));
+    assert.ok(controls.includes(translate('desktop_computer_device_local', locale)));
+    assert.ok(controls.includes(translate('desktop_computer_confirm_actions', locale)));
+    assert.ok(controls.includes(translate('desktop_computer_stop_task', locale)));
+    assert.doesNotMatch(controls, /desktop_computer_|%1\$[ds]|undefined/);
   }
 });
 

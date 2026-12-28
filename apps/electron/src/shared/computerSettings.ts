@@ -44,7 +44,7 @@ export type ComputerSettingsCommand =
   | { action: 'setBrowser'; revision: string; key: 'history' | 'siteTools' | 'fullCdp' | 'defaultBrowsing' | 'defaultDownloads'; value: ComputerPermission | boolean }
   | { action: 'setSite'; revision: string; origin: string; browsing: ComputerPermission; downloads: ComputerPermission }
   | { action: 'removeSite'; revision: string; origin: string }
-  | { action: 'retryBrowser' | 'installBrowser' | 'removeBrowser' | 'showExtension' };
+  | { action: 'retryBrowser' | 'installBrowser' | 'removeBrowser' | 'showExtension'; revision: string };
 export const CH_BROWSER_PREVIEW = 'lingxi:browser-preview';
 export interface BrowserFrame {
   browser: BrowserId;

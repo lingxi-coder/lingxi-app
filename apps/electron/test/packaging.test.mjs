@@ -14,6 +14,7 @@ import {
   artifactPaths,
   assertArm64Architecture,
   bridgeClientFingerprint,
+  buildMacBridgeClient,
   copyProductionDependencies,
   createAsarArchive,
   normalizeTimestamp,
@@ -827,4 +828,48 @@ test('Windows packaging does not use the tar of Git Bash', () => {
   assert.equal(tarCommand('win32', 'C:\\WINDOWS'), 'C:\\WINDOWS\\System32\\tar.exe');
   assert.equal(tarCommand('darwin'), 'tar');
   assert.equal(tarCommand('linux'), 'tar');
+});
+
+test('fast mac bridge SDK reuse checks the compiler, installed dependencies and all emitted files', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bridge-mac-fast-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['src', 'dist', 'node_modules/.bin', 'node_modules/typescript/bin', 'node_modules/typescript/lib']) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'src/api.ts',
+    'node_modules/.package-lock.json', 'node_modules/typescript/package.json',
+    'node_modules/typescript/bin/tsc', 'node_modules/typescript/lib/tsc.js', 'node_modules/typescript/lib/_tsc.js'];
+  for (const file of files) writeFileSync(join(root, file), 'original');
+  symlinkSync('../typescript/bin/tsc', join(root, 'node_modules/.bin/tsc'));
+  let calls = 0;
+  const output = ['dist/index.js', 'dist/index.d.ts', 'dist/api.js', 'dist/api.d.ts.map'];
+  const run = (fast = true) => buildMacBridgeClient(root, fast, () => {
+    calls++;
+    for (const file of output) writeFileSync(join(root, file), 'compiled');
+  });
+  run();
+  run();
+  assert.equal(calls, 1);
+  for (const file of [...files, ...output]) {
+    const count = calls;
+    writeFileSync(join(root, file), 'changed!');
+    run();
+    run();
+    assert.equal(calls, count + 1, file);
+  }
+  const count = calls;
+  rmSync(join(root, 'dist/api.js'));
+  run();
+  assert.equal(calls, count + 1);
+  run(false);
+  run(false);
+  assert.equal(calls, count + 3, 'release builds never consume the fast cache');
+  writeFileSync(join(root, 'src/api.ts'), 'another change');
+  assert.throws(() => buildMacBridgeClient(root, true, () => { throw new Error('tsc failed'); }), /tsc failed/);
+  run();
+  assert.equal(calls, count + 4, 'failed builds do not refresh the receipt');
+  rmSync(join(root, 'node_modules/.package-lock.json'));
+  run();
+  run();
+  assert.equal(calls, count + 6, 'missing installation identity disables reuse');
 });

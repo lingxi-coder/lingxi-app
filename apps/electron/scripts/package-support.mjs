@@ -636,11 +636,17 @@ export function walkTree(root) {
   return result;
 }
 
+const BRIDGE_INPUTS = ['package.json', 'package-lock.json', 'tsconfig.json', 'src'];
+
 /** Match the SDK that was built before the test steps, including all emitted files and relative paths. */
 export function bridgeClientFingerprint(root = join(repoRoot, 'packages', 'bridge-client')) {
+  return bridgeFingerprint(root, [...BRIDGE_INPUTS, 'dist']);
+}
+
+function bridgeFingerprint(root, entries) {
   const hash = createHash('sha256');
   try {
-    for (const entry of ['package.json', 'package-lock.json', 'tsconfig.json', 'src', 'dist']) {
+    for (const entry of entries) {
       for (const path of walkTree(join(root, entry))) {
         const stat = lstatSync(path);
         if (stat.isDirectory()) continue;
@@ -652,6 +658,49 @@ export function bridgeClientFingerprint(root = join(repoRoot, 'packages', 'bridg
   } catch (error) {
     if (error.code === 'ENOENT') return '';
     throw error;
+  }
+}
+
+// Reuse is local to this dependency installation and opt-in for development.
+// Keep the receipt outside dist so it cannot be bundled with the SDK.
+function fastBridgeInputs(root) {
+  const npm = join(root, 'node_modules');
+  try {
+    if (!lstatSync(npm).isDirectory() || realpathSync(join(npm, '.bin', 'tsc')) !== realpathSync(join(npm, 'typescript/bin/tsc'))) return '';
+    const lock = statSync(join(npm, '.package-lock.json'), { bigint: true });
+    const digest = bridgeFingerprint(root, [...BRIDGE_INPUTS, 'node_modules/.package-lock.json',
+      'node_modules/typescript/package.json', 'node_modules/typescript/bin/tsc',
+      'node_modules/typescript/lib/tsc.js', 'node_modules/typescript/lib/_tsc.js']);
+    return digest && [process.version, lock.ino, lock.mtimeNs, digest].join(':');
+  } catch {
+    return ''; // Nonstandard or incomplete toolchain: always let npm build it.
+  }
+}
+
+export function buildMacBridgeClient(root, fast, build) {
+  const before = fast && fastBridgeInputs(root);
+  if (!before) return build();
+  const receipt = join(root, 'node_modules', '.lingxi-bridge-fast-v1');
+  const fingerprint = () => {
+    const output = bridgeFingerprint(root, ['dist']);
+    return output && before + ':' + output;
+  };
+  try {
+    const stat = lstatSync(receipt);
+    if (stat.isFile() && stat.size > 0 && stat.size < 512 && readFileSync(receipt, 'utf8') === fingerprint()) return;
+  } catch {
+    // Missing or unreadable receipt is a cold build.
+  }
+  build();
+  if (before !== fastBridgeInputs(root)) return;
+  const temp = receipt + '.' + process.pid;
+  try {
+    const result = fingerprint();
+    if (!result || !existsSync(join(root, 'dist/index.js')) || !existsSync(join(root, 'dist/index.d.ts'))) return;
+    writeFileSync(temp, result, { flag: 'wx', mode: 0o600 });
+    renameSync(temp, receipt);
+  } catch {
+    // A read-only node_modules must not prevent a successful build.
   }
 }
 

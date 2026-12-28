@@ -74,5 +74,10 @@ const keys: Record<string, TeamsKey> = {
   audio_recorded_message: 'teams_speech_audio_recorded_message',
 };
 export function speechLabels(t: TeamsText) {
-  return (key: string) => t(keys[key] ?? 'teams_speech_title');
+  return (key: string) => {
+    if (key === 'desktop_flow_cloud_quota_exhausted') return t('audio_guide_quota_title');
+    if (key === 'desktop_flow_cloud_rate_limited') return t('provider_account_rate_limited');
+    if (key === 'desktop_flow_cloud_needs_auth') return t('provider_account_auth_invalid');
+    return t(keys[key] ?? 'teams_speech_title');
+  };
 }

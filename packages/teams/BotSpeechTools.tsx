@@ -202,6 +202,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
   const duration = parts[parts.length - 1]?.endMs;
   const done = parts.filter(part => part.state === 'done').length;
   const visiblePhase = rawState?.phase ?? state?.phase;
+  const accountNotice = rawState?.accountIssue && tr('desktop_flow_cloud_' + rawState.accountIssue);
   const leave = () => {
     if (rawState && rawState.phase!=='ended') { void rawCall.current?.stop(); return; }
     if (session && state?.phase !== 'ended') {
@@ -219,6 +220,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
         {name} · {tr(visiblePhase && ['ended', 'unconfirmed', 'stopping'].includes(visiblePhase)
           ? 'bots_input_' + visiblePhase : 'bots_input_muted')}
       </button>
+      {accountNotice && <span role="alert">{accountNotice}</span>}
       <button type="button" onClick={leave}>{tr(visiblePhase === 'ended' ? 'common_close' : 'bots_input_hangup')}</button>
     </div>}
     <dialog ref={modal} className="bot-speech-dialog" onCancel={event => { event.preventDefault(); leave(); }}
@@ -229,6 +231,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
       <h3 role="status"><span className="bot-call-indicator" />{destination?.model} · {tr('bots_input_' + (
         rawState.phase==='connecting' && destination?.from ? 'pending_move' :
         rawState.phase==='listening' && rawState.muted ? 'muted' : rawState.phase))}</h3>
+      {accountNotice && <p role="alert">{accountNotice}</p>}
       {rawState.issue && <p role="alert">{tr('bots_input_'+rawState.issue)}</p>}
       {['speaking','listening'].includes(rawState.phase) && <button type="button" onClick={() => {
         rawCall.current?.showChat(true);

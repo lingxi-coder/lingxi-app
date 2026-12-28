@@ -13,6 +13,7 @@ export interface LiveState {
   duplex: boolean;
   offer?: { device:string; request:string };
   issue?: 'permission'|'disconnected'|'stop';
+  accountIssue?: 'quota_exhausted' | 'rate_limited' | 'needs_auth';
 }
 
 function encode(b: Int16Array) {
@@ -90,7 +91,17 @@ export class LiveBotCall {
     } catch { void this.stop('permission'); }
   }
   private receive(event: Body) {
-    if (event.type==='closed') { void this.stop('disconnected'); return; }
+    if (event.type==='closed') {
+      const code = event.reasonCode;
+      if (code === 'quota_exhausted' || code === 'rate_limited' || code === 'needs_auth') {
+        // Keep the actionable reason visible through delayed close or a retry.
+        this.patch({accountIssue:code});
+        void this.stop();
+      } else {
+        void this.stop('disconnected');
+      }
+      return;
+    }
     if (event.type==='ready' && !this.epoch && Number.isSafeInteger(event.epoch)) {
       this.epoch=Number(event.epoch);
       this.lastAck=performance.now();

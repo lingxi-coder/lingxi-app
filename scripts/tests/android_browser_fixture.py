@@ -4,7 +4,10 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 import subprocess
+import sys
 import threading
+
+from android_emulator_transport import InterruptedEmulator
 
 CHROME = "com.android.chrome"
 FLAGS = "/data/local/tmp/chrome-command-line"
@@ -39,11 +42,19 @@ def browser_fixture():
         probe_browser(shell)
         yield
     finally:
-        shell("am", "force-stop", CHROME)
-        shell("am", "clear-debug-app")
-        shell("pm", "clear-permission-flags", CHROME, "android.permission.CAMERA", "user-set", "user-fixed")
-        shell("pm", "revoke", CHROME, "android.permission.POST_NOTIFICATIONS")
-        shell("rm", "-f", FLAGS)
+        original = sys.exc_info()[1]
+        try:
+            shell("am", "force-stop", CHROME)
+            shell("am", "clear-debug-app")
+            shell("pm", "clear-permission-flags", CHROME, "android.permission.CAMERA", "user-set", "user-fixed")
+            shell("pm", "revoke", CHROME, "android.permission.POST_NOTIFICATIONS")
+            shell("rm", "-f", FLAGS)
+        except (subprocess.SubprocessError, OSError):
+            if original is None:
+                raise
+            if isinstance(original, InterruptedEmulator):
+                original.cleanup_failed = True
+            print("Android browser cleanup failed after a suite error", file=sys.stderr)
 
 
 def probe_browser(shell):

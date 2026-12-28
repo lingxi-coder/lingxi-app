@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 
 from http.server import ThreadingHTTPServer
 
+from android_emulator_transport import InterruptedEmulator, interrupted_case, run_paired_gradle
 from goal_mobile_oracle import GoalOracle
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -316,7 +317,18 @@ def android_regressions(command, results, paired_direct_apps):
         with browser_fixture(), android_skill() as args, android_mcp() as mcp:
             args.update(mcp)
             flags = [f"-Pandroid.testInstrumentationRunnerArguments.{k}={v}" for k, v in args.items()]
-            regression, cases, unreadable = android_phase("paired-regression", [*command, *filters, *flags], results)
+            regression, cases, unreadable = android_phase(
+                "paired-regression", [*command, *filters, *flags], results,
+                run=lambda args: run_paired_gradle(args, ANDROID),
+            )
+            # Check inside the contexts so lost reverse mappings cannot mask
+            # the primary failure. Never log Gradle's fixture credentials.
+            if regression.returncode:
+                if regression.device_offline and not unreadable:
+                    case = interrupted_case(cases, junit_assumption, ANDROID_TEST_NAMESPACE)
+                    if case:
+                        raise InterruptedEmulator(case)
+                raise RuntimeError(f"Android paired regression failed (exit {regression.returncode})")
     else:
         regression, cases, unreadable = android_phase("regression", [*command, *filters], results)
     regression.check_returncode()
@@ -325,6 +337,12 @@ def android_regressions(command, results, paired_direct_apps):
     if not any(case.find("skipped") is None for case in cases):
         raise RuntimeError("No Android regression tests executed in this run")
     if paired_direct_apps:
+        required = os.getenv("ANDROID_REQUIRED_REPLAY")
+        if required and not any(
+            f"{case.get('classname')}#{case.get('name')}" == required and case.find("skipped") is None
+            for case in cases
+        ):
+            raise RuntimeError("The interrupted test did not pass on the fresh emulator")
         full = {APP_TEST_PACKAGE + case for case in (*DIRECT_APPS, OWNER_DEATH)}
         overlap = full & {f"{case.get('classname')}#{case.get('name')}" for case in cases}
         if overlap:
@@ -467,4 +485,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except InterruptedEmulator as error:
+        error.request_replay()
+        raise

@@ -3,13 +3,12 @@
 import hashlib
 import json
 import re
-import subprocess
 import threading
 import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-
+from android_emulator_transport import emulator_reverse
 from android_agent_fixture import agent_reply
 
 MARKER = "SKILL_BACKGROUND_WAKE_PROBE"
@@ -128,10 +127,6 @@ def skill_server(delay=35):
 def android_skill():
     with skill_server() as port:
         socket = f"tcp:{port}"
-        adb = ["adb", "-e", "reverse"]
-        subprocess.run([*adb, "--no-rebind", socket, socket], check=True, timeout=30)
-        try:
+        with emulator_reverse(socket, socket):
             yield {"fixtureProviderUrl": f"http://127.0.0.1:{port}/v1",
                    "fixtureProviderKey": "local-loopback-only", "fixtureProviderModel": MODEL}
-        finally:
-            subprocess.run([*adb, "--remove", socket], check=True, timeout=30)

@@ -2989,6 +2989,7 @@
   "provider_accounts_refresh": "Refresh accounts",
   "provider_accounts_empty": "No accounts saved.",
   "provider_account_temporarily_unavailable": "Temporarily unavailable",
+  "provider_account_chat_usage": "This chat",
   "provider_accounts_title": "Accounts",
   "provider_account_all_unavailable": "The most recent call could not use any eligible account.",
   "provider_account_scope_model": "model",

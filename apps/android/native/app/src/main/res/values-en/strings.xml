@@ -2809,6 +2809,7 @@
     <string name="provider_accounts_refresh">Refresh accounts</string>
     <string name="provider_accounts_empty">No accounts saved.</string>
     <string name="provider_account_temporarily_unavailable">Temporarily unavailable</string>
+    <string name="provider_account_chat_usage">This chat</string>
     <string name="provider_accounts_title">Accounts</string>
     <string name="provider_account_all_unavailable">The most recent call could not use any eligible account.</string>
     <string name="provider_account_scope_model">model</string>
@@ -4091,5 +4092,4 @@
     <string name="teams_data_revoke">Stop sharing</string>
     <string name="teams_data_stop">Stop sharing</string>
     <string name="teams_data_view">View only</string>
-    <string name="provider_account_chat_usage">This chat</string>
 </resources>

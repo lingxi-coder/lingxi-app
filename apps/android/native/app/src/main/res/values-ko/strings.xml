@@ -2809,6 +2809,7 @@
     <string name="provider_accounts_refresh">계정 새로고침</string>
     <string name="provider_accounts_empty">저장된 계정이 없습니다.</string>
     <string name="provider_account_temporarily_unavailable">일시적으로 사용할 수 없음</string>
+    <string name="provider_account_chat_usage">이 채팅</string>
     <string name="provider_accounts_title">계정</string>
     <string name="provider_account_all_unavailable">최근 호출에 사용할 수 있는 적합한 계정이 없었습니다.</string>
     <string name="provider_account_scope_model">모델</string>
@@ -4091,5 +4092,4 @@
     <string name="teams_data_revoke">공유 중지</string>
     <string name="teams_data_stop">공유 중지</string>
     <string name="teams_data_view">보기 전용</string>
-    <string name="provider_account_chat_usage">이 채팅</string>
 </resources>

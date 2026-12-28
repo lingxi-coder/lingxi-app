@@ -2984,6 +2984,7 @@
   "provider_accounts_refresh": "重新整理帳號",
   "provider_accounts_empty": "尚未儲存帳號。",
   "provider_account_temporarily_unavailable": "暫時無法使用",
+  "provider_account_chat_usage": "本次對話",
   "provider_accounts_title": "帳號",
   "provider_account_all_unavailable": "最近一次呼叫沒有可用的適用帳號。",
   "provider_account_scope_model": "模型",

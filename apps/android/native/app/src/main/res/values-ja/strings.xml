@@ -2809,6 +2809,7 @@
     <string name="provider_accounts_refresh">アカウントを更新</string>
     <string name="provider_accounts_empty">保存されたアカウントはありません。</string>
     <string name="provider_account_temporarily_unavailable">一時的に利用できません</string>
+    <string name="provider_account_chat_usage">このチャット</string>
     <string name="provider_accounts_title">アカウント</string>
     <string name="provider_account_all_unavailable">前回の呼び出しで利用できる対象アカウントはありませんでした。</string>
     <string name="provider_account_scope_model">モデル</string>
@@ -4091,5 +4092,4 @@
     <string name="teams_data_revoke">共有を停止</string>
     <string name="teams_data_stop">共有を停止</string>
     <string name="teams_data_view">閲覧のみ</string>
-    <string name="provider_account_chat_usage">このチャット</string>
 </resources>

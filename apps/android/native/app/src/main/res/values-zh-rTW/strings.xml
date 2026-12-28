@@ -2809,6 +2809,7 @@
     <string name="provider_accounts_refresh">重新整理帳號</string>
     <string name="provider_accounts_empty">尚未儲存帳號。</string>
     <string name="provider_account_temporarily_unavailable">暫時無法使用</string>
+    <string name="provider_account_chat_usage">本次對話</string>
     <string name="provider_accounts_title">帳號</string>
     <string name="provider_account_all_unavailable">最近一次呼叫沒有可用的適用帳號。</string>
     <string name="provider_account_scope_model">模型</string>
@@ -4091,5 +4092,4 @@
     <string name="teams_data_revoke">停止共享資料表</string>
     <string name="teams_data_stop">停止共享資料表</string>
     <string name="teams_data_view">僅檢視</string>
-    <string name="provider_account_chat_usage">本次對話</string>
 </resources>

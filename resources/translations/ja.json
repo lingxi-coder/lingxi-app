@@ -2984,6 +2984,7 @@
   "provider_accounts_refresh": "アカウントを更新",
   "provider_accounts_empty": "保存されたアカウントはありません。",
   "provider_account_temporarily_unavailable": "一時的に利用できません",
+  "provider_account_chat_usage": "このチャット",
   "provider_accounts_title": "アカウント",
   "provider_account_all_unavailable": "前回の呼び出しで利用できる対象アカウントはありませんでした。",
   "provider_account_scope_model": "モデル",

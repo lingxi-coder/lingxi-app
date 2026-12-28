@@ -2984,6 +2984,7 @@
   "provider_accounts_refresh": "刷新账号",
   "provider_accounts_empty": "尚未保存账号。",
   "provider_account_temporarily_unavailable": "暂时不可用",
+  "provider_account_chat_usage": "本次对话",
   "provider_accounts_title": "账号",
   "provider_account_all_unavailable": "最近一次调用没有可用的适用账号。",
   "provider_account_scope_model": "模型",

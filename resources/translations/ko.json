@@ -2984,6 +2984,7 @@
   "provider_accounts_refresh": "계정 새로고침",
   "provider_accounts_empty": "저장된 계정이 없습니다.",
   "provider_account_temporarily_unavailable": "일시적으로 사용할 수 없음",
+  "provider_account_chat_usage": "이 채팅",
   "provider_accounts_title": "계정",
   "provider_account_all_unavailable": "최근 호출에 사용할 수 있는 적합한 계정이 없었습니다.",
   "provider_account_scope_model": "모델",

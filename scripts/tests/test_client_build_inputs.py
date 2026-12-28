@@ -146,6 +146,9 @@ assert sys.argv[sys.argv.index("--expected-revision")+1] == "abc"
         self.assertEqual(ios.count("path: ${{ runner.temp }}/lingxi-swiftpm/repositories"), 2)
         self.assertLess(ios.index("id: swift-repositories"), ios.index("run_goal_mobile_ci.py ios"))
         self.assertLess(ios.index("run_goal_mobile_ci.py ios"), ios.index("Save resolved Swift repositories"))
+        save = ios.split("Save resolved Swift repositories", 1)[1].split("uses:", 1)[0]
+        self.assertIn("!cancelled() && steps.ios-tests.outputs.resolved == 'true'", save)
+        self.assertIn("id: ios-tests", ios)
         for marker in ["xcodebuild -version", "apps/ios/native/project.yml", "Package.resolved",
                        "github.ref == 'refs/heads/main' && steps.swift-repositories.outputs.cache-hit != 'true'", "swift-repositories.outputs.cache-primary-key"]:
             self.assertIn(marker, ios)

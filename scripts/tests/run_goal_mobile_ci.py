@@ -395,11 +395,15 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
             "-scheme", "LingxiCode", "-derivedDataPath", str(derived), *package_options,
             "-clonedSourcePackagesDirPath", str(derived / "SourcePackages"), *destination,
         ]
-        # A cold SwiftPM fetch can outlast the entire compilation budget. Keep
-        # both phases inside the job's existing deadline and use the same pins.
+        # Cold clones of Firebase and its dependencies can exceed 90 minutes.
+        # Reserve 45 minutes for compilation and 45 for the two simulator suites
+        # inside the existing 240-minute step. Never build after a failed fetch.
         print("Resolving iOS test dependencies", flush=True)
         subprocess.run(["xcodebuild", "-resolvePackageDependencies", *project],
-                       cwd=IOS, check=True, timeout=90 * 60)
+                       cwd=IOS, check=True, timeout=150 * 60)
+        if cache and (output := os.environ.get("GITHUB_OUTPUT")):
+            with open(output, "a", encoding="utf-8") as stream:
+                print("resolved=true", file=stream)
         print("Building iOS test bundles", flush=True)
         subprocess.run(["xcodebuild", "build-for-testing", *project,
                         "-disableAutomaticPackageResolution", "-skipPackageUpdates"],

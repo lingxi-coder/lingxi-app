@@ -1,11 +1,19 @@
 import os
 import plistlib
 import subprocess
+import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
 import run_goal_mobile_ci as ci
+
+
+@contextmanager
+def repository_cache():
+    with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": "/tmp/fixture SwiftPM"}):
+        yield
 
 
 class NativeHostTests(unittest.TestCase):
@@ -18,7 +26,7 @@ class NativeHostTests(unittest.TestCase):
         def xcode(command, **kwargs):
             if "-resolvePackageDependencies" in command:
                 self.assertEqual(command[:2], ["xcodebuild", "-resolvePackageDependencies"])
-                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 90 * 60})
+                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 150 * 60})
                 resolutions.append(command[2:])
                 return
             if "build-for-testing" in command:
@@ -52,8 +60,20 @@ class NativeHostTests(unittest.TestCase):
         self.assertEqual(len(self.builds), 1)
         return seen
 
+    def test_only_completed_resolution_can_seed_cache_even_if_build_fails(self):
+        with repository_cache(), tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "outputs"
+            for resolved in (True, False):
+                output.write_text("previous=kept\n")
+                failure = subprocess.CalledProcessError(1, "xcodebuild")
+                with self.subTest(resolved=resolved), patch.dict(os.environ, GITHUB_OUTPUT=str(output)), \
+                        patch.object(ci.subprocess, "run", side_effect=[None, failure] if resolved else [failure]):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        ci.ios("http://127.0.0.1:1234", "sim", True)
+                    self.assertEqual(output.read_text(), "previous=kept\n" + ("resolved=true\n" if resolved else ""))
+
     def test_failed_resolution_stops_before_compilation_and_tests(self):
-        for error in (subprocess.TimeoutExpired("xcodebuild", 5400), subprocess.CalledProcessError(1, "xcodebuild")):
+        for error in (subprocess.TimeoutExpired("xcodebuild", 9000), subprocess.CalledProcessError(1, "xcodebuild")):
             with self.subTest(error=type(error)), patch.object(ci.subprocess, "run", side_effect=error) as run:
                 with self.assertRaises(type(error)):
                     ci.ios("http://127.0.0.1:1234", "sim", True)
@@ -71,7 +91,7 @@ class NativeHostTests(unittest.TestCase):
 
     def test_cache_reuses_repositories_without_sharing_checkouts_or_builds(self):
         builds = []
-        with patch.dict(os.environ, {"LINGXI_SWIFTPM_CACHE": "/tmp/fixture SwiftPM"}):
+        with repository_cache():
             for regressions in (True, False):
                 self.run_suite(regressions)
                 builds.extend(self.builds)

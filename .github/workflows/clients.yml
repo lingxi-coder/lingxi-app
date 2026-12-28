@@ -709,6 +709,7 @@ jobs:
       # Compile once for the full architecture set. Each suite has a separate
       # simulator, xctestrun file, environment and result bundle.
       - name: Test iOS Goal and regressions
+        id: ios-tests
         timeout-minutes: 240
         env:
           GOAL_SIMULATOR: ${{ steps.sim.outputs.goal }}
@@ -718,8 +719,12 @@ jobs:
           xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
           python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" --include-regressions --regression-simulator "$REGRESSION_SIMULATOR"
 
+      # A later build or simulator failure must not discard a successful cold fetch.
+      # Never publish incomplete repositories, PR caches, checkouts or build products.
       - name: Save resolved Swift repositories
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swift-repositories.outputs.cache-hit != 'true'
+        if: >-
+          !cancelled() && steps.ios-tests.outputs.resolved == 'true' &&
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.swift-repositories.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/lingxi-swiftpm/repositories

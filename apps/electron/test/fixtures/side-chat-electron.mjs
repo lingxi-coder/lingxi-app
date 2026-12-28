@@ -401,6 +401,7 @@ try {
  }
 } catch (error) { errors.push(String(error)); }
 writeFileSync(join(output, 'checks.json'), JSON.stringify({ checks, errors }, null, 2));
-window.destroy(); app.exit(errors.length || checks.some((check) => !check.passed) ? 1 : 0);
+if (errors.length || checks.some((check) => !check.passed)) app.exit(1);
+else app.quit();
 }
 main().catch(error => { console.error(error); app.exit(1); });

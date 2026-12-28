@@ -211,10 +211,11 @@ async fn concrete_profile_rejects_another_keys_scope_before_preview_or_dispatch(
     let mut h = mixed_host(Arc::new(NoCredentialAccess), wire.clone());
     let a = "account.00000000-0000-4000-8000-000000000000";
     let b = "account.00000000-0000-4000-8000-000000000004";
-    let other = h.managed_scopes[b].clone();
-    let mut stale = h.managed_scopes[a].clone();
+    let scopes = h.managed_scopes.as_ref().unwrap();
+    let other = scopes[b].clone();
+    let mut stale = scopes[a].clone();
     stale.identity_generation += 1;
-    let mut wrong_store = h.managed_scopes[a].clone();
+    let mut wrong_store = scopes[a].clone();
     wrong_store.store_scope = "other-store".into();
     for (scope, lazy) in [
         (&stale, false),
@@ -223,7 +224,7 @@ async fn concrete_profile_rejects_another_keys_scope_before_preview_or_dispatch(
         (&other, true),
     ] {
         if lazy {
-            h.managed_scopes.clear();
+            h.managed_scopes = None;
         }
         for kind in ["speech", "recognition"] {
             let input = json!({"operationId":"conflicting-scope", "kind":kind,
@@ -248,12 +249,12 @@ async fn concrete_profile_rejects_another_keys_scope_before_preview_or_dispatch(
 async fn matching_logical_or_concrete_session_pin_keeps_the_exact_key() {
     let mut h = host(llm_runtime::Credential::ApiKey("fixture-key".into()));
     let profile = "account.00000000-0000-4000-8000-000000000004";
-    let scope = serde_json::to_string(&h.managed_scopes[profile])
+    let scope = serde_json::to_string(&h.managed_scopes.as_ref().unwrap()[profile])
         .unwrap()
         .replacen('{', "{ ", 1);
     for lazy in [false, true] {
         if lazy {
-            h.managed_scopes.clear();
+            h.managed_scopes = None;
         }
         for requested in ["openai", profile] {
             let input = json!({"operationId":"matching-scope","kind":"speech",
@@ -283,7 +284,7 @@ async fn concrete_speech_profile_must_not_fall_through_to_another_key() {
             wire.clone(),
         );
         if lazy {
-            host.managed_scopes.clear();
+            host.managed_scopes = None;
         }
         let id = "00000000-0000-4000-8000-000000000004";
         let input = json!({"operationId":"fixed-profile","kind":"speech",

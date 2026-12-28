@@ -901,3 +901,28 @@ test('history restores off the startup path, merges before queued events and sur
   assert.deepEqual(restored.snapshot(), buffer.snapshot());
   assert.equal(readFileSync(path, 'utf8').match(/during restore/g)?.length, 1);
 });
+
+test('diagnostic batches retain receipt time and arrival order across engine and host events', async t => {
+  const path = join(temporaryDirectory(), 'events.jsonl');
+  const buffer = new DiagnosticBuffer(path);
+  await buffer.ready;
+  const start = Date.parse('2025-01-01T00:00:00Z');
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  for (let i = 0; i < 200; i++) buffer.addEvent('info', 'bridge', 'engine_log', { message: String(i) });
+  buffer.addEvent('error', 'bridge', 'engine_log', { message: 'provider failure' });
+  buffer.add('warn', 'host', 'same tick');
+  t.mock.timers.tick(10);
+  buffer.addEvent('warn', 'host', 'cleanup', {});
+  assert.ok(buffer.pendingCount > 0);
+  t.mock.timers.tick(180);
+  await buffer.flush();
+  assert.equal(buffer.pendingCount, 0);
+  const lines = (name: string) => readFileSync(name, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  for (const entries of [buffer.snapshot(), lines(path), lines(path + '.errors')]) {
+    const last = entries.slice(-3);
+    assert.deepEqual(last.map(row => Date.parse(row.timestamp) - start), [0, 0, 10]);
+    assert.match(last[0].message, /provider failure/);
+    assert.equal(last[1].message, 'same tick');
+    assert.equal(JSON.parse(last[2].message).event, 'cleanup');
+  }
+});

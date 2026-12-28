@@ -8,7 +8,7 @@ import type { ProjectCreationPurpose, ProjectFolderSelection } from '../../share
 import type { AccountApi } from '../../shared/account.js';
 import type { DesktopTeamsApi } from '../../../../../packages/teams';
 import type { DesktopFriendsApi } from '../../../../../packages/teams/friends';
-import type { NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
+import type { NativeRealtimeAudioRequest, NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
 import type { ScheduledApi } from '../../shared/scheduled';
 import type { RemoteControlApi } from '../../shared/remoteControl';
 import type { BotsApi } from '../../shared/bots';
@@ -152,7 +152,7 @@ export type Unsubscribe = () => void;
 export interface NativeAudioApi {
   botVoice: import('../../shared/botVoice.js').DesktopBotAudio | null;
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
-  realtime(command: NativeRealtimeAudioCommand): Promise<void>;
+  realtime(command: NativeRealtimeAudioCommand, request?: NativeRealtimeAudioRequest): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
   request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioResponse>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;

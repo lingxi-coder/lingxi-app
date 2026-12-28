@@ -718,6 +718,7 @@ export class HostController {
   private realtimeAudioWindow?: WebContents;
   private realtimeAudioStartingSession?: string;
   private realtimeAudioStartToken?: AbortController;
+  private realtimeAudioRequestId?: string;
   private readonly audioFlowLeases = new Map<WebContents, { sessionId: string; leaseId: string; runtime: SessionRuntime; release: () => void }>();
   private readonly detachedAudioLeases = new Set<{ release: () => void }>();
   private readonly sessionCatalog: ProjectSessionCatalog;
@@ -2397,8 +2398,16 @@ export class HostController {
       traceRealtime('preflight_failed', reason);
       return new Error(realtimeFailureDetail(reason));
     };
-    this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown) => {
+    this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown, request?: unknown) => {
       this.assertSender(event);
+      let requestId: string | undefined;
+      let requestedSession: string | undefined;
+      if (request !== undefined) {
+        if (!request || typeof request !== 'object' || !('requestId' in request) || !isSessionId(request.requestId) ||
+            !('sessionId' in request) || typeof request.sessionId !== 'string') throw new Error('Invalid realtime request');
+        requestId = request.requestId;
+        requestedSession = request.sessionId;
+      }
       const recording = isRecordedTurn(command) ? command : undefined;
       if (!recording && command !== 'start' && command !== 'commit' && command !== 'stop') throw new Error('invalid realtime audio command');
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
@@ -2430,7 +2439,7 @@ export class HostController {
         if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw rejectedRealtime('busy');
         const session = this.settings.getPublic().activeSession;
         const runtime = session ? this.bridge.get(session.sessionId) : undefined;
-        if (!session || !runtime) throw rejectedRealtime('session');
+        if (!session || !runtime || (requestedSession !== undefined && requestedSession !== session.sessionId)) throw rejectedRealtime('session');
         const botId = this.botsUi?.botIdOfSession(session);
         if (!recording && (botId || this.audioFlowLeases.has(event.sender)
           || this.botPlayback.get(event.sender)?.released === false)) throw new Error('Invalid realtime audio target');
@@ -2451,6 +2460,7 @@ export class HostController {
         const release = this.retainAudioRuntime(runtime);
         const startToken = new AbortController();
         this.realtimeAudioStartToken = startToken;
+        this.realtimeAudioRequestId = requestId;
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
@@ -2472,7 +2482,7 @@ export class HostController {
             await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
               mode: 'realtime', interaction: 'turn_based', voice: null,
               cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
-            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked));
+            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked), requestId);
             return;
           }
           // Never spend a previous account's approval on its replacement. A live
@@ -2522,7 +2532,7 @@ export class HostController {
               kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId,
               modelId, sessionId: session.sessionId,
               ...(follow && context?.accountScope && context.accountScope !== 'unbound' ? { accountScope: context.accountScope } : {}),
-            }, runtime, recording, current);
+            }, runtime, recording, current, requestId);
             return;
           }
         } finally {
@@ -2531,7 +2541,7 @@ export class HostController {
           if (this.realtimeAudioStartToken === startToken) this.realtimeAudioStartToken = undefined;
           if (!this.realtimeAudioController.sessionId) this.realtimeAudioWindow = undefined;
         }
-      } else if (this.realtimeAudioWindow === event.sender) {
+      } else if (this.realtimeAudioWindow === event.sender && this.realtimeAudioRequestId === requestId) {
         if (command === 'stop') {
           // Closing belongs to the capturing window, even if the active tab
           // has since changed. A late preflight may never start the mic.
@@ -2758,6 +2768,7 @@ export class HostController {
       providerAccountSnapshot: this.providerAccounts?.latestSnapshot,
       connection: this.currentRuntime()?.connectionState ?? { status: 'idle' },
       bridgeRuntime: this.currentRuntime()?.runtimeVersions,
+      ...(this.diagnostics.pendingCount ? { pendingDiagnosticCount: this.diagnostics.pendingCount } : {}),
       diagnostics: this.diagnostics.snapshot(),
     }, null, 2)}\n`;
   }

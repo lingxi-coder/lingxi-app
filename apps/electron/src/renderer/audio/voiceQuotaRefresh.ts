@@ -2,9 +2,9 @@ import type { NativeAudioResponse, NativeAudioSnapshot } from '../../shared/nati
 import { subscribeMicrophoneGrantChanges, type GrantChangeTarget } from './microphoneLifecycle';
 
 export function watchVoiceQuotaDeadlines(deadlines: readonly number[], recheck: () => void,
-  targets: { window: GrantChangeTarget; document: GrantChangeTarget & { visibilityState?: string } }) {
-  const now = Date.now();
-  const pending = deadlines.filter(until => until > now);
+  targets: { window: GrantChangeTarget; document: GrantChangeTarget & { visibilityState?: string } },
+  checkedAt = Date.now()) {
+  const pending = deadlines.filter(until => until > checkedAt);
   if (!pending.length) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;

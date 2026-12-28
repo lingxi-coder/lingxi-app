@@ -864,3 +864,30 @@ test('a disconnected operation cannot close its replacement and a rejected commi
   assert.equal(f.stops(), 1);
   assert.doesNotMatch(JSON.stringify(f.states), /private-connection-error/);
 });
+
+test('failed provider turns stop without a playback acknowledgement or a second capture', async () => {
+  for (const [reasonCode, detail] of [
+    ['quota_exhausted', 'Cloud audio quota exhausted'],
+    ['rate_limited', 'Cloud audio is rate limited'],
+    ['needs_auth', 'Cloud audio authentication failed'],
+    [undefined, 'realtime_audio/provider'],
+  ] as const) {
+    const f = setup();
+    await f.controller.start(audioConfigurationDefaults());
+    f.send(ready); await tick();
+    await f.controller.commit();
+    const failure = { type: 'turn_completed', status: 'failed', reasonCode, message: 'private diagnostic' };
+    f.send({ ...failure, operationId: 'previous' });
+    assert.equal(f.states.at(-1)?.phase, 'thinking');
+    f.send(failure);
+    assert.equal(f.states.at(-1)?.detail, detail);
+    f.send({ type: 'agent_turn_completed' });
+    f.send({ type: 'closed' });
+    await tick();
+    assert.equal(f.states.at(-1)?.phase, 'failed');
+    assert.equal(f.states.at(-1)?.detail, detail);
+    assert.deepEqual(f.inputs.map(i => i.type), ['commit']);
+    assert.equal(f.captures(), 1);
+    assert.equal(f.controller.sessionId, undefined);
+  }
+});

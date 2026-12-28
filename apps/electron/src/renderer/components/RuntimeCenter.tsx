@@ -616,13 +616,16 @@ export function RuntimeCenterInspector({ bridge, sideChats }: { bridge: UseBridg
   }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, agent?.status, bridge.conversation.sessionKey, bridge.loadSessionAgentTranscript]);
 
   useEffect(() => {
-    if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'task' || !task) return undefined;
-    const refresh = () => { void bridge.taskOutput(active.id).catch(() => undefined); };
-    refresh();
-    if (!hasInFlightTask([task])) return undefined;
-    const timer = setInterval(refresh, 1_500);
+    if (sideOpen || !center.inspectorOpen || !active || active.kind !== 'task' || !task || !bridge.connected) return undefined;
+    // Read a complete snapshot on open, resume, reconnect and completion.
+    // Paused tasks still need status updates, but their output is stationary.
+    const refresh = (incremental = false) => { void bridge.taskOutput(active.id, incremental).catch(() => undefined); };
+    refresh(false);
+    if (task.status.type !== 'pending' && task.status.type !== 'running') return undefined;
+    const timer = setInterval(() => refresh(true), 1_500);
     return () => clearInterval(timer);
-  }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, bridge.taskOutput, task?.status.type]);
+  }, [sideOpen, center.inspectorOpen, active?.kind, active?.id, bridge.taskOutput, task?.status.type,
+    bridge.connected, bridge.conversation.sessionKey, task?.started_at_ms]);
 
   // [Finding 5] `task.stage`/`task.status`/`task.description` (rendered by
   // `TaskDetail` and the overview subtitle) only ever change when a fresh

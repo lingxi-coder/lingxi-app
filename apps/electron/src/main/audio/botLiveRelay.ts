@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { realtimeAccountIssue, realtimeFailureEvent, type AudioAccountIssue } from '../../shared/audioAccountIssue.js';
 import { AudioSeats, type Lease } from '../../../../audio-bridge/src/audioSeats.js';
 import type { RealtimeAudioRuntime } from './realtimeAudioController.js';
 import { recordingDestination } from '../../shared/realtimeAudio.js';
@@ -281,7 +282,8 @@ export class BotLiveRelay {
           format.channels !== 1 || ![16000,24000,48000].includes(Number(format.sampleRateHz))) fail();
       c.rate = Number(format.sampleRateHz);
       this.ready(c);
-    } else if (v.type === 'error' || v.type === 'closed') this.shutdown(c);
+    } else if (realtimeFailureEvent(v)) this.shutdown(c, false, realtimeAccountIssue(v));
+    else if (v.type === 'closed') this.shutdown(c);
     else if (!c.admitted) return;
     else if (v.type === 'interrupted') this.cut(c);
     else if (v.type === 'audio_delta') {
@@ -331,7 +333,7 @@ export class BotLiveRelay {
       c.pending=undefined; deliver(c.owner,{type:'withdrawn'});
     }
   }
-  private shutdown(c: Call, receipt = false) {
+  private shutdown(c: Call, receipt = false, reasonCode?: AudioAccountIssue) {
     if (this.call !== c) return;
     this.call=undefined;
     this.offers.clear();
@@ -343,7 +345,7 @@ export class BotLiveRelay {
     else if (request) this.seats.released(c.lease,request,{captureClosed:true,playbackClosed:true},false);
     try { c.off(); } catch { /* disconnected */ }
     try { c.route.runtime.stopRealtimeAudio(); } catch { /* disconnected */ }
-    try { deliver(c.owner,{type:'closed'}); } catch { /* disconnected */ }
+    try { deliver(c.owner, reasonCode ? {type:'closed',reasonCode} : {type:'closed'}); } catch { /* disconnected */ }
     if (c.pending) try { deliver(c.pending.party,{type:'closed'}); } catch { /* disconnected */ }
   }
 }

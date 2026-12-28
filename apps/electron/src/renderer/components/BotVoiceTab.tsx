@@ -6,7 +6,7 @@ import type { UseBridge } from '../bridge/bridgeTypes';
 import { tr } from '../i18n/locale';
 import { Field } from './BotFields';
 import { botSpeechPreview, botVoiceProblem, botVoiceProblemLabel } from '../audio/botVoiceStatus';
-import { voiceAccountOptions, voiceDirectoryKey } from '../audio/voiceAccounts';
+import { voiceAccountOptions, voiceDirectoryKey, voiceTrialKey } from '../audio/voiceAccounts';
 import { profileLabel, voicePageModel, voicePreviewRequest, voiceSelectionFromValue, voiceSelectionOptionValue } from './settings/pages/Voice';
 
 export type BotVoiceBridge = Pick<UseBridge, 'bootstrap' | 'audioSnapshot' | 'audioRequest' | 'audioExecute' | 'audioCancel'>;
@@ -43,6 +43,7 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
   const account = base.sessionContext?.accountScope;
   const { configuration, issue } = useMemo(() => resolveBotVoice(global, value, account), [global, value, account]);
   const directory = bridge.bootstrap?.providerAccountSnapshot;
+  const trialScope = voiceTrialKey(configuration.speech, base, directory);
   const scope = JSON.stringify([account, base.sessionContext?.sessionId, base.sessionContext?.profileId, voiceDirectoryKey(directory)]);
   const [observed, setObserved] = useState<{ request: typeof configuration; scope: string; snapshot: NativeAudioSnapshot }>();
   const [trial, setTrial] = useState<'idle' | 'playing' | 'stopping'>('idle');
@@ -69,7 +70,7 @@ export function BotVoiceTab({ bridge, value, disabled, onChange }: {
       window.clearTimeout(run.timer);
       void bridge.audioCancel('settings').catch(() => {});
     };
-  }, [bridge.audioCancel, scope, configuration]);
+  }, [bridge.audioCancel, trialScope, configuration]);
   useEffect(() => {
     let current = true;
     if (!issue && bridge.audioRequest) {

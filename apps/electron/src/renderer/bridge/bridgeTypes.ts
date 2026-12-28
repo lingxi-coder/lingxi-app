@@ -173,7 +173,7 @@ export interface UseBridge {
   readonly error: string | null;
   readonly audioSnapshot: NativeAudioSnapshot;
   readonly audioRealtimeState: NativeRealtimeAudioState;
-  audioRealtimeCommand(command: NativeRealtimeAudioCommand): Promise<void>;
+  audioRealtimeCommand(command: NativeRealtimeAudioCommand, requestId?: string): Promise<void>;
   clearError(): void;
   dismissCommandResult(): void;
   sendTrackedPrompt(
@@ -402,7 +402,7 @@ export interface UseBridge {
   toggleRuntimeCenterSection(section: RuntimeCenterSection): void;
   previewWorkspaceFile(path: string): Promise<WorkspaceFilePreview>;
   getSessionUsageContext?: (revision: SessionUsageRevision) => Promise<SessionUsageContext>;
-  taskOutput(taskId: string): Promise<void>;
+  taskOutput(taskId: string, incremental?: boolean): Promise<void>;
   stopTask(taskId: string): Promise<void>;
   refreshSettingsSnapshot(): Promise<void>;
 }

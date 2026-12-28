@@ -3,8 +3,12 @@ import type { NativeAudioSnapshot } from './nativeAudio.js';
 
 export const CH_REALTIME_AUDIO_COMMAND = 'lingxi:audio:realtime-command';
 export const CH_REALTIME_AUDIO_STATE = 'lingxi:audio:realtime-state';
+// Correlation only. The main process independently verifies the runtime and
+// account. The private provider operation ID never crosses this boundary.
+export type NativeRealtimeAudioRequest = { sessionId: string; requestId: string };
 export interface NativeRealtimeAudioState {
-  phase: 'requestingPermission' | 'configurationRequired' | 'listening' | 'recognizing' | 'thinking' | 'speaking' | 'interrupting' | 'paused' | 'failed';
+  requestId?: string;
+  phase: 'checking' | 'requestingPermission' | 'configurationRequired' | 'listening' | 'recognizing' | 'thinking' | 'speaking' | 'interrupting' | 'paused' | 'failed';
   detail: string;
   generation: number;
   sessionId?: string;

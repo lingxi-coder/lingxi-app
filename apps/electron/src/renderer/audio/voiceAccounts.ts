@@ -144,6 +144,20 @@ export function voiceQuotaDeadlines(configuration: AudioConfigurationV4, snapsho
   for (const { operation, profile, session } of voiceQuotaSelections(configuration, snapshot)) {
     const pinned = profile?.startsWith('account.') || (session && session !== 'unbound');
     const account = selectedVoiceAccount(directory, profile, pinned ? session : snapshot.quotaScopes?.[operation]);
+    if (!pinned && !account && profile) {
+      // An exhausted pool can be blocked without a single attributable account.
+      const blocked = operation === 'realtime' ? snapshot.realtimeReadiness?.reason === 'quota_exhausted'
+        : snapshot.providerIssues?.[operation] === 'quota_exhausted';
+      if (blocked) {
+        for (const row of directory.accounts) {
+          if (!row.enabled || row.executionBindingId !== profile || row.credentialRef.storeScope !== directory.storeScope) continue;
+          const health = directory.health.find(h => h.accountId === row.accountId && h.identityGeneration === row.identityGeneration);
+          const until = health?.cooldownUntilMs;
+          if (health?.status === 'quota_exhausted' && until != null && Number.isFinite(until)) deadlines.add(until);
+        }
+      }
+      continue;
+    }
     if (!account?.enabled) continue;
     const health = directory.health.find(row => row.accountId === account.accountId &&
       row.identityGeneration === account.identityGeneration);
@@ -203,6 +217,12 @@ function voiceSelectionRoute(selection: VoicePreference, snapshot?: NativeAudioS
   const profile = !cloud ? null : follow ? snapshot?.sessionContext?.profileId ?? null : selection.cloud.profileId;
   const scope = follow ? snapshot?.sessionContext?.accountScope : undefined;
   return { source, cloud, profile, scope };
+}
+
+// A catalog refresh can invalidate previews without interrupting an active trial.
+export function voiceTrialKey(selection: VoicePreference, snapshot: NativeAudioSnapshot, directory?: ProviderAccountSnapshot) {
+  const { key, profile, scope } = voiceSelection(selection, snapshot, directory);
+  return JSON.stringify([snapshot.sessionContext?.sessionId, key, knownVoiceQuotaExhausted(directory, profile, scope)]);
 }
 
 // Bind callbacks to the credential actually selected for this operation.

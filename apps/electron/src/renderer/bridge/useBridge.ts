@@ -10,6 +10,7 @@ import { desktopCommandIsShadowed } from './slashDispatch';
 import type { ProviderAccountsApi } from '../../shared/providerAccounts';
 import { COMPACT_DURING_TURN, isCompactTurnRejection } from './compactRejection';
 import { isGoalClearCommand } from '../../shared/clientCommands.js';
+import { RealtimeAudioRequests } from './realtimeAudioRequests.js';
 import type { NativeRealtimeAudioCommand, NativeRealtimeAudioState } from '../../shared/realtimeAudio.js';
 import type {
   AudioOperationDto,
@@ -321,6 +322,15 @@ export function useBridge(): UseBridge {
   const [visualizationOffer, setVisualizationOffer] = useState<(VisualizationFollowup & { readonly sessionId: string }) | null>(null);
   const clearError = useCallback(() => setError(null), []);
   const [audioRealtimeStates, setAudioRealtimeStates] = useState<Map<string, NativeRealtimeAudioState>>(new Map());
+  const [realtimeRequests] = useState(() => new RealtimeAudioRequests(state => {
+    const id = state.sessionId;
+    if (!id) return;
+    setAudioRealtimeStates(current => {
+      const previous = current.get(id);
+      if (!state.requestId && (previous?.requestId || state.generation < (previous?.generation ?? 0))) return current;
+      return new Map(current).set(id, state);
+    });
+  }));
   const [audioState, setAudioState] = useState<{ owner: AudioSnapshotOwner; snapshot: NativeAudioSnapshot }>();
   // Settings are file-layer state, not per-conversation state, so this is
   // one value for the whole app rather than something keyed into `runtimeStates`.
@@ -472,8 +482,8 @@ export function useBridge(): UseBridge {
     if (!host?.audio || !cooldowns) return;
     return watchVoiceQuotaDeadlines(cooldowns.split(',').map(Number), () => {
       void refreshAudioSnapshot(true).catch(() => {});
-    }, { window, document });
-  }, [host, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
+    }, { window, document }, quotaCheckedAt);
+  }, [host, quotaCheckedAt, activeSessionId, bootstrap?.settings.voiceRevision, accountScope, profileId, cooldowns, refreshAudioSnapshot]);
   useEffect(() => {
     let cancelled = false;
     if (!host?.audio) {
@@ -498,12 +508,7 @@ export function useBridge(): UseBridge {
     if (!host?.audio) return;
     let cancelled = false;
     const offRealtime = host.audio.onRealtimeState((state) => {
-      if (cancelled || !state.sessionId) return;
-      const sessionId = state.sessionId;
-      setAudioRealtimeStates((current) => {
-        if (state.generation < (current.get(sessionId)?.generation ?? 0)) return current;
-        return new Map(current).set(sessionId, state);
-      });
+      if (!cancelled) realtimeRequests.receive(state);
     });
     const offAudio = host.audio.onEvent((event) => {
       if (cancelled || event.type === 'input_level' || event.type === 'capture_chunk') return;
@@ -516,7 +521,7 @@ export function useBridge(): UseBridge {
       offAudio();
       offRealtime();
     };
-  }, [host, previews, setAudioSnapshot]);
+  }, [host, previews, realtimeRequests, setAudioSnapshot]);
 
   // Settings are captured per-CONNECTION on the engine side (`SettingsContext`
   // is built once per `assemble_with_account_credentials` call), so a snapshot from
@@ -2655,17 +2660,11 @@ export function useBridge(): UseBridge {
     return response;
   }, [host, previews, setAudioSnapshot]);
 
-  const audioRealtimeCommand = useCallback(async (command: NativeRealtimeAudioCommand) => {
-    const sessionId = activeSessionIdRef.current;
-    try { if (!host?.audio) throw new Error('native realtime audio is unavailable'); await host.audio.realtime(command); }
-    catch (error) {
-      if (sessionId) setAudioRealtimeStates((current) => new Map(current).set(sessionId, {
-        generation: current.get(sessionId)?.generation ?? 0, sessionId, phase: 'configurationRequired', detail: messageFrom(error),
-        ...(typeof command === 'object' && command.reviewId ? { rejectedReviewId: command.reviewId } : {}),
-      }));
-      throw error;
-    }
-  }, [host]);
+  const audioRealtimeCommand = useCallback((command: NativeRealtimeAudioCommand, requestId?: string) =>
+    realtimeRequests.run(activeSessionIdRef.current, command, async (action, request) => {
+      if (!host?.audio) throw new Error('native realtime audio is unavailable');
+      await host.audio.realtime(action, request);
+    }, requestId), [host, realtimeRequests]);
 
   const audioCancel = useCallback(async (flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings') => {
     if (!host?.audio) throw new Error('native audio is unavailable on this host');
@@ -3066,7 +3065,11 @@ export function useBridge(): UseBridge {
     if (!host || !sessionId) throw new Error('Open a session before previewing a file.');
     return host.previewWorkspaceFile(sessionId, path);
   }, [host]);
-  const taskOutput = useCallback((taskId: string) => command({ type: 'task_output', task_id: taskId, offset: 0 }), [command]);
+  const taskOutput = useCallback((taskId: string, incremental = false) => {
+    const sessionId = activeSessionIdRef.current;
+    const previous = incremental && sessionId ? runtimeStatesRef.current.get(sessionId)?.desktop.taskOutput[taskId] : undefined;
+    return command({ type: 'task_output', task_id: taskId, offset: previous?.nextOffset ?? 0 });
+  }, [command]);
   const stopTask = useCallback((taskId: string) => command({ type: 'task_stop', task_id: taskId }), [command]);
   const refreshSettingsSnapshot = useCallback(
     () => command({ type: 'refresh_listings', which: [{ type: 'settings' }] }),

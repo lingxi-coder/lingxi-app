@@ -1,5 +1,7 @@
-//! Standalone sandbox posture and Windows provisioning gates (Claude Code 2.1.347).
+//! Standalone sandbox posture and Windows provisioning gates (Claude Code 2.1.358).
 //! Status must work without opening a session or initializing any proxy.
+
+mod help;
 
 use crate::argv::Argv;
 use clap::{Args, Subcommand};
@@ -19,6 +21,7 @@ fn unavailable_reason() -> Option<&'static str> {
 
 /// `sandbox` args (hidden family).
 #[derive(Debug, Clone, Args)]
+#[command(override_help = help::SANDBOX)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Sub,
@@ -30,27 +33,44 @@ pub enum Sub {
     /// Install the Windows sandbox user and network filters. Self-elevates
     /// (one UAC prompt). Prints a JSON {status, message} result and exits 0
     /// only when status is "ok".
+    #[command(override_help = help::INSTALL)]
     Install,
     /// Print the effective sandbox posture (enabled, its source, strict mode,
     /// filesystem policy, Bash auto-allow) and the Windows install state as one JSON line.
+    #[command(override_help = help::STATUS)]
     Status,
     /// Run a program in a Windows MXC container.
+    #[command(override_help = help::RUN)]
     Run {
         /// Set this environment variable for the program, or pass it on (repeatable).
         #[arg(long, value_name = "name[=value]")]
         env: Vec<String>,
         /// Program requested for the container.
+        #[arg(value_name = "program")]
         program: String,
         /// Arguments passed to the program.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        #[arg(
+            value_name = "args",
+            required = true,
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
         args: Vec<String>,
     },
     /// Remove the Windows sandbox account and network filters.
+    #[command(override_help = help::UNINSTALL)]
     Uninstall {
         /// Print one JSON line.
         #[arg(long)]
         json: bool,
     },
+}
+
+fn setting(layers: &[SettingsRawLayer], key: &str) -> Option<(bool, bool)> {
+    layers.iter().rev().find_map(|layer| {
+        let value = layer.projection.at_pointer(key)?.as_bool()?;
+        Some((value, matches!(layer.source, Source::Cli | Source::Managed)))
+    })
 }
 
 /// The policy source is significant even when the administrator explicitly
@@ -62,15 +82,9 @@ fn status(
     windows: bool,
     reason: impl FnOnce(bool) -> Option<String>,
 ) -> serde_json::Value {
-    let boolean = |key: &str| {
-        layers.iter().rev().find_map(|layer| {
-            let value = layer.projection.at_pointer(key)?.as_bool()?;
-            Some((value, matches!(layer.source, Source::Cli | Source::Managed)))
-        })
-    };
-    let (enabled, enabled_policy) = boolean("/sandbox/enabled").unwrap_or_default();
+    let (enabled, enabled_policy) = setting(layers, "/sandbox/enabled").unwrap_or_default();
     let (fallback, strict_policy) =
-        boolean("/sandbox/allowUnsandboxedCommands").unwrap_or((true, false));
+        setting(layers, "/sandbox/allowUnsandboxedCommands").unwrap_or((true, false));
     let label = |on, policy| {
         if policy {
             "policy"
@@ -83,7 +97,7 @@ fn status(
     let (auto, auto_source) = if scrub || !supported {
         (false, "unsupported")
     } else {
-        match boolean("/sandbox/autoAllowBashIfSandboxed") {
+        match setting(layers, "/sandbox/autoAllowBashIfSandboxed") {
             Some((value, true)) => (value, "policy"),
             Some((value, false)) => (value, "settings"),
             None => (false, "default"),
@@ -106,7 +120,7 @@ fn status(
     })
 }
 
-async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
+async fn sandbox_layers(argv: &Argv) -> Result<Vec<SettingsRawLayer>, String> {
     use lingxi_core::settings::{FileLayerScope, LoadInputs, RawSupplementalLayers, Settings};
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let (include_user, include_project, include_local) = if argv.restricted_enabled() {
@@ -150,6 +164,11 @@ async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
         });
     }
     harness_runtime::desktop::validate_sandbox_layers(&layers)?;
+    Ok(layers)
+}
+
+async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
+    let layers = sandbox_layers(argv).await?;
     let scrub = crate::permission_settings::subprocess_env_scrubbed();
     let platform = platform_posix::sandbox::host_platform();
     Ok(status(
@@ -159,6 +178,33 @@ async fn live_status(argv: &Argv) -> Result<serde_json::Value, String> {
         cfg!(windows),
         |enabled| platform_posix::PosixSandbox::unavailable_reason_for(enabled, true),
     ))
+}
+
+// This command checks the CLI boolean spelling before reading settings. The
+// session-wide confinement check belongs to the runtime and is independent.
+async fn run_refusal(argv: &Argv) -> String {
+    let temp_key = format!("{}TMPDIR", branding::ENV_PREFIX);
+    let confined = std::env::var("CLAUDE_CODE_EVAL_CONFINED").ok();
+    if !lingxi_core::host::env::is_env_truthy(confined.as_deref())
+        || !std::env::var_os(&temp_key).is_some_and(|value| !value.is_empty())
+        || argv.setting_sources.as_deref().map(str::trim) != Some("user")
+    {
+        return format!(
+            "it takes CLAUDE_CODE_EVAL_CONFINED=1, a {temp_key} and --setting-sources=user"
+        );
+    }
+    let layers = match sandbox_layers(argv).await {
+        Ok(layers) => layers,
+        Err(error) => return error,
+    };
+    if !matches!(setting(&layers, "/sandbox/enabled"), Some((true, _))) {
+        return "the settings do not turn the sandbox on".into();
+    }
+    if cfg!(windows) {
+        return unavailable_reason().unwrap_or_default().into();
+    }
+    // Preserve the CLI diagnostic. There is no MXC runner or host fallback.
+    "spawnSandboxedOnWindows: this session runs on the sandbox account backend, which wraps commands with wrapWithSandboxArgv".into()
 }
 
 /// Run the hidden family. The Windows provisioning backend is unavailable in
@@ -177,24 +223,26 @@ pub async fn run(cli: &Cli, argv: &Argv) -> i32 {
             "{}",
             serde_json::json!({"status": "unavailable","message": reason})
         ),
-        Sub::Uninstall { json: true } => println!(
-            "{}",
-            serde_json::json!({
-                "status": "unavailable", "message": reason, "leftBehind": [], "filtersChecked": false
-            })
-        ),
-        Sub::Uninstall { json: false } => eprintln!("{reason}"),
-        Sub::Run { .. } => {
-            let temp_key = format!("{}TMPDIR", branding::ENV_PREFIX);
-            if !lingxi_core::host::env::is_eval_confined_session()
-                || std::env::var_os(&temp_key).is_none()
-                || argv.setting_sources.as_deref() != Some("user")
-            {
-                eprintln!("The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=true, a {temp_key} and --setting-sources=user");
+        Sub::Uninstall { json } => {
+            let message = if cfg!(windows) {
+                reason
             } else {
-                eprintln!("The program was not started: {reason}");
+                "This command applies to native Windows only. On macOS, Linux and WSL the sandbox adds no account or network filters, so there is nothing to remove."
+            };
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "status": "unavailable", "message": message, "leftBehind": [], "filtersChecked": false
+                    })
+                );
+            } else if cfg!(windows) {
+                eprintln!("{message}");
+            } else {
+                println!("{message}");
             }
         }
+        Sub::Run { .. } => eprintln!("The program was not started: {}", run_refusal(argv).await),
     }
     crate::exit_codes::RUNTIME_ERROR
 }
@@ -231,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_347_policy_false_and_restricted_filesystem_sources() {
+    fn sandbox_policy_false_and_restricted_filesystem_sources() {
         let layers = [
             layer(
                 Source::Project,

@@ -165,6 +165,16 @@ pub(super) fn commander_error(e: &clap::Error, args: &[OsString]) -> Option<Stri
                 .replace("[<", "[")
                 .replace(">]", "]");
             let value = ctx_string(e, ContextKind::InvalidValue)?;
+            // A trailing sandbox run --env has no value or choice list.
+            // Commander reports a missing argument, not an invalid choice.
+            if flag == "--env <name[=value]>"
+                && value.is_empty()
+                && args
+                    .windows(2)
+                    .any(|pair| pair[0] == "sandbox" && pair[1] == "run")
+            {
+                return Some(format!("error: option '{flag}' argument missing"));
+            }
             let choices = match e.get(ContextKind::ValidValue)? {
                 clap::error::ContextValue::Strings(v) => v.clone(),
                 clap::error::ContextValue::String(s) => vec![s.clone()],

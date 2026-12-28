@@ -232,9 +232,10 @@ final class VoiceCapabilityTests: XCTestCase {
     }
 
     func testPerCallDefaultVoiceOverridesClearOnlyTheFixedVoice() throws {
-        guard let voice = AVSpeechSynthesisVoice.speechVoices().first else {
-            throw XCTSkip("This test host has no installed system speech voices")
-        }
+        let voice = SystemSpeechInventory.Voice(
+            identifier: "fixture.system.voice", name: "Fixture", language: "en-US", quality: 1
+        )
+        let inventory = SystemSpeechInventory(identifiers: [voice.identifier], defaultLanguage: nil)
         let saved = AudioSpeechPreference(
             source: .system,
             offlineModelId: "saved-offline-model",
@@ -263,14 +264,15 @@ final class VoiceCapabilityTests: XCTestCase {
             ),
             revision: 4
         )
-        let storedRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot)
+        let storedRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot, speechInventory: inventory)
         XCTAssertEqual(storedRoute.effective?.voiceId, voice.identifier)
 
         for override in ["default", "auto"] {
             let route = AudioConfigurationRuntime.route(
                 kind: .speech,
                 snapshot: snapshot,
-                voiceOverride: override
+                voiceOverride: override,
+                speechInventory: inventory
             )
             XCTAssertEqual(route.effective?.source, .system)
             XCTAssertNil(route.effective?.voiceId)

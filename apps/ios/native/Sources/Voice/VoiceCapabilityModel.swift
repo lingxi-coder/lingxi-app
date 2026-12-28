@@ -280,7 +280,7 @@ final class VoiceCapabilityModel {
         microphonePermissionStatus = Self.resolveMicrophonePermissionStatus()
         microphoneGranted = microphonePermissionStatus == .granted
         let notificationCenter = NotificationCenter.default
-        speechInventory = IOSAudioService.shared.speechInventory
+        speechInventory = IOSAudioService.shared.routingSpeechInventory()
         let modelObserver = notificationCenter.addObserver(
             forName: VoiceModelStore.didChangeNotification, object: nil, queue: .main
         ) { [weak self] notification in

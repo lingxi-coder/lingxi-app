@@ -68,6 +68,9 @@ test('browser permissions use normalized exact origins and preserve independent 
     assert.equal(state.browser.fullCdp, true);
     assert.equal(state.browser.siteTools, false);
     for (const invalid of ['https://*.example.com', 'https://example.com/path', 'file:///etc/passwd', 'https://user:pass@example.com', 'https://example.com#fragment']) assert.throws(() => siteOrigin(invalid));
+    for (const suffix of ['/.', '/folder/..', '/%2e%2e', '?', '#', '\\', '/?']) assert.throws(() => siteOrigin('https://example.com' + suffix));
+    assert.throws(() => siteOrigin('https://%2a.example.com'));
+    assert.equal(siteOrigin('http://[::1]:8080/'), 'http://[::1]:8080');
     assert.notEqual(siteOrigin('http://example.com'), siteOrigin('https://example.com'));
     assert.notEqual(siteOrigin('https://sub.example.com'), siteOrigin('https://example.com'));
   } finally { f.cleanup(); }
@@ -120,10 +123,31 @@ test('disconnecting Browser invalidates the device revision and pending approval
     f.store.attachBrowser({ status: () => status, retry: async () => status, install: async () => status,
       remove: async () => { calls.push('remove'); return status; }, policyChanged: () => { calls.push('revoke'); } });
     const before = f.store.policy().revision;
-    await f.store.execute({ action: 'removeBrowser' });
+    await f.store.execute({ action: 'removeBrowser', revision: before });
     assert.notEqual(f.store.policy().revision, before);
     assert.deepEqual(calls, ['revoke', 'remove']);
     assert.ok(f.changed() >= 1);
+  } finally { f.cleanup(); }
+});
+
+test('a stale Bot or Settings window cannot operate on a different browser', async () => {
+  const f = fixture();
+  try {
+    const effects: string[] = [];
+    const run = async (action: string) => {
+      effects.push(action);
+      return { browserId: 'edge' as const, connected: true, installed: true, extensionDirectory: '/controlled/extension' };
+    };
+    f.store.attachBrowser({ status: () => ({ browserId: 'edge', connected: true, installed: true, extensionDirectory: '/controlled/extension' }),
+      retry: () => run('retry'), install: () => run('install'), remove: () => run('remove'), policyChanged() {} });
+    const revision = f.store.policy().revision;
+    const newer = await f.store.execute({ action: 'selectBrowser', revision, browserId: 'edge' });
+    for (const action of ['removeBrowser', 'installBrowser', 'retryBrowser', 'showExtension']) {
+      await assert.rejects(f.store.execute({ action, revision }), /changed/);
+      await assert.rejects(f.store.execute({ action }), /changed/);
+    }
+    assert.deepEqual(effects, []);
+    assert.equal(f.store.policy().revision, newer.revision);
   } finally { f.cleanup(); }
 });
 
@@ -218,7 +242,7 @@ test('Browser installation receives a guard for asynchronous commit and unavaila
     f.store.attachBrowser({ status: () => status, retry: async () => status,
       install: async guard => { await Promise.resolve(); trusted = false; guard?.(); installed = true; return status; },
       remove: async () => status, policyChanged: () => {} });
-    await assert.rejects(f.store.execute({ action: 'installBrowser' }, () => { if (!trusted) throw new Error('sender navigated'); }), /sender navigated/);
+    await assert.rejects(f.store.execute({ action: 'installBrowser', revision: f.store.policy().revision }, () => { if (!trusted) throw new Error('sender navigated'); }), /sender navigated/);
     assert.equal(installed, false);
     f.store.browserUnavailable('Could not start');
     assert.equal(f.store.snapshot().capabilities.browser, false);

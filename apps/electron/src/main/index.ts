@@ -530,6 +530,8 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     onChanged: () => {
       const state = computerSettings.snapshot();
       if (lastComputerRevision && state.revision !== lastComputerRevision) {
+        try { desktopPolicyChanged?.(); }
+        catch (error) { diagnostics.add('warn', 'host', sanitizeDiagnostic(error)); }
         for (const summary of bridge?.runtimeSummaries ?? []) {
           try {
             const runtime = bridge?.get(summary.sessionId);
@@ -540,7 +542,6 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
         }
       }
       lastComputerRevision = state.revision;
-      desktopPolicyChanged?.();
       host?.sendToWindows(CH_COMPUTER_SETTINGS_CHANGED, state);
     },
   });
@@ -1161,7 +1162,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
       const bot = runtime && bots?.botIdForSession(runtime);
       if (!runtime || !bots || !bot || bots.isDeleting(bot)) return undefined;
       const record = bots.get(bot);
-      if (record.permission_mode === 'bypassPermissions' || settings.getLastPermissionMode() === 'bypassPermissions') return undefined;
+      if (record.permission_mode === 'bypassPermissions' || runtime.desktopAssistanceBlocked) return undefined;
       return { runtime, bot, name: record.name, shared: remote && policy.botChat(runtime.sessionId, record)?.reachable === true };
     },
     botName: id => {
@@ -1175,7 +1176,7 @@ if (hasSingleInstanceLock) void app.whenReady().then(async () => {
     hostId: () => remoteControl?.hostId,
     echo: (sessionId, turnId, text, deviceName) => remoteUi?.echo({ sessionId, turnId, text, deviceName, origin: 'device', images: [] }),
   });
-  desktopPolicyChanged = () => desktop.revalidate();
+  desktopPolicyChanged = () => desktop.computerPolicyChanged();
   runtimes.onForegroundActivity(() => desktop.activityChanged());
   runtimes.onForegroundChanged(() => desktop.foregroundChanged());
   policy.onChange(() => desktop.revalidate());

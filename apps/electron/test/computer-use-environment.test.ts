@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import type { BridgeLaunchConfig } from '../src/main/bridgeTypes';
 import { SessionRuntimeManager } from '../src/main/sessionRuntimeManager';
 
-test('actual child spawns retain current host Computer Use authority across workspace overlays and restarts', {
+for (const scope of ['new project', 'Bot'] as const) test(`actual ${scope} child spawns retain current host Computer Use authority across workspace overlays and restarts`, {
   skip: process.platform === 'win32',
 }, async t => {
   const root = mkdtempSync(join(tmpdir(), 'lingxi-computer-env-'));
@@ -30,11 +30,15 @@ setInterval(() => {}, 1000);
     serverBin, bridgeRoot: join(root, 'runtime'), stopTimeoutMs: 500,
     listProcessCommands: () => [],
     launchConfig: ref => ({ workspace: root, sessionId: ref.sessionId, trusted: true, computerUseEnvironment: authority }),
-    workspaceSettings: async () => ({ configHome: root, environment: {
-      WORKSPACE_VALUE: 'retained',
-      LINGXI_DESKTOP_COMPUTER_POLICY: join(root, 'workspace-policy.json'),
-      LINGXI_DESKTOP_BROWSER_DESCRIPTOR: join(root, 'workspace-browser.json'),
-    } }),
+    workspaceSettings: async () => ({
+      configHome: root,
+      ...(scope === 'Bot' ? { userSettingsOnly: true, botSkillProfile: { mode: 'code' as const }, botLaunchKey: 'bot-fixture' } : {}),
+      environment: {
+        WORKSPACE_VALUE: 'retained',
+        LINGXI_DESKTOP_COMPUTER_POLICY: join(root, 'workspace-policy.json'),
+        LINGXI_DESKTOP_BROWSER_DESCRIPTOR: join(root, 'workspace-browser.json'),
+      },
+    }),
   });
   t.after(async () => { await manager.dispose(); rmSync(root, { recursive: true, force: true }); });
   const runtime = await manager.ensure({ projectPath: root, sessionId: '11111111-2222-4333-8444-555555555555' }, false);

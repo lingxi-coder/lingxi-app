@@ -7,6 +7,7 @@ import { tr } from '../../i18n/locale';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 
 import type { SettingsLinkRequest } from '../../deepLinkRoutes';
+import type { BotUi } from '../../../shared/bots';
 import { dialogFocusTarget } from '../../bridge/bridgeRuntimeState.js';
 import type { SettingsSnapshotEvent, UseBridge } from '../../bridge/bridgeTypes.js';
 import { useT } from '../../theme/ThemeContext';
@@ -71,9 +72,10 @@ const General = eagerSettingsPages.General ?? bindSettingsPage('General', settin
 const Hooks = eagerSettingsPages.Hooks ?? bindSettingsPage('Hooks', settingsPageLoaders.Hooks);
 const ImConnections = eagerSettingsPages.ImConnections ?? bindSettingsPage('ImConnections', settingsPageLoaders.ImConnections);
 
-// Connect handles account changes itself. Engine startup must not discard its editor.
+// Connect handles accounts itself. Computer Use belongs to the device.
+// A new session or project must not discard either page's open controls.
 export function settingsPageKey(page: string, owner: string | undefined, layer: string) {
-  return page === 'im-channels' ? page : `${owner ?? 'no-session'}:${layer}`;
+  return page === 'im-channels' || page === 'computer-use' ? page : `${owner ?? 'no-session'}:${layer}`;
 }
 const McpServers = eagerSettingsPages.McpServers ?? bindSettingsPage('McpServers', settingsPageLoaders.McpServers);
 const Permissions = eagerSettingsPages.Permissions ?? bindSettingsPage('Permissions', settingsPageLoaders.Permissions);
@@ -121,6 +123,7 @@ const LAYER_DISABLED_REASON_ID = 'settings-layer-switcher-disabled-reason';
  */
 export interface SettingsScreenProps {
   bridge: UseBridge;
+  computerUseBots?: readonly Pick<BotUi, 'botId' | 'name' | 'permissionMode'>[];
   theme: ThemeMode;
   onTheme(value: ThemeMode): void;
   onClose(): void;
@@ -265,6 +268,7 @@ export type SettingsNavigationRequest = (pageId: string, pluginId?: string) => v
 
 export interface PageContentProps {
   bridge: UseBridge;
+  computerUseBots?: SettingsScreenProps['computerUseBots'];
   snapshot: SettingsSnapshot | null;
   editingLayer: EditableLayer;
   extensionScopes?: ExtensionScopeNavigation;
@@ -510,7 +514,7 @@ function NavIcon({ name, pageId }: { name: string; pageId: string }) {
 }
 
 export function SettingsScreen({
-  bridge: liveBridge, theme, onTheme, onClose, initialPageId, initialProviderId, pendingModelReference, linkRequest,
+  bridge: liveBridge, computerUseBots, theme, onTheme, onClose, initialPageId, initialProviderId, pendingModelReference, linkRequest,
 }: SettingsScreenProps) {
   const { locale } = useI18n();
   const t = useT();
@@ -691,6 +695,7 @@ export function SettingsScreen({
           <Component
             key={settingsPageKey(activePage.id, settingsOwner, editingLayer)}
             bridge={bridge}
+            computerUseBots={activePage.id === 'computer-use' ? computerUseBots : undefined}
             snapshot={snapshot}
             editingLayer={editingLayer}
             extensionScopes={isExtensionPage ? extensionScopes : undefined}

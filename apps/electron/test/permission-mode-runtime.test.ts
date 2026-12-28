@@ -29,6 +29,41 @@ function permissionModeCommands(commands: ClientCommand[]): ClientCommand[] {
   // that request is independent of permission-mode restoration.
   return commands.filter(command => command.type !== 'get_audio_session_context');
 }
+test('desktop assistance follows the effective session mode and waits for mode changes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-desktop-permission-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(dir);
+  store.setLastPermissionMode('bypassPermissions');
+  const { instance, client } = runtime(store);
+  acknowledge(client, 'default');
+  assert.equal(instance.desktopAssistanceBlocked, false);
+  const change = instance.dispatchCommand({ type: 'set_permission_mode', mode: 'auto' });
+  assert.equal(instance.desktopAssistanceBlocked, true);
+  acknowledge(client, 'auto');
+  await change;
+  assert.equal(instance.desktopAssistanceBlocked, false);
+  client.emit('event', { type: 'conversation_controls_changed', controls: { permission: { effective: 'bypassPermissions' } } });
+  assert.equal(instance.desktopAssistanceBlocked, true);
+  client.emit('event', { type: 'conversation_controls_changed', controls: { plan_active: true } });
+  assert.equal(instance.desktopAssistanceBlocked, true);
+  acknowledge(client, 'default');
+  assert.equal(instance.desktopAssistanceBlocked, false);
+  acknowledge(client, 'bypassPermissions');
+  assert.equal(instance.desktopAssistanceBlocked, true);
+});
+test('policy changes interrupt browser MCP and native Computer Use, leaving other MCP calls alone', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'lingxi-browser-revoke-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const tool of ['mcp__claude-in-chrome__navigate', 'browser', 'mcp__computer-use__app_screenshot', 'mcp__unrelated__navigate']) {
+    const { instance, client } = runtime(new SettingsStore(dir));
+    let interrupted = false;
+    instance.cancelTurn = () => { interrupted = true; };
+    client.emit('event', { type: 'turn_started', turn_id: 1 });
+    client.emit('event', { type: 'tool_use_started', tool, id: 'probe', input_json: '{}' });
+    instance.revokeComputerAccess();
+    assert.equal(interrupted, !tool.includes('unrelated'), tool);
+  }
+});
 test('only an acknowledged selection persists, and a new runtime restores it after restart', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'lingxi-permission-runtime-'));
   try {

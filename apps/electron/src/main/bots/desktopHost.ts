@@ -53,7 +53,7 @@ const show: DesktopSurface['show'] = async stop => {
     win.showInactive();
     return { close, update(phase) {
       if (!win.isDestroyed()) void win.webContents.executeJavaScript(
-        'document.querySelector("span").textContent=' + JSON.stringify('LingXi · ' + phaseText(phase, zh))).catch(stop);
+        'document.querySelector("span").textContent=' + JSON.stringify('LingXi · ' + phaseText(phase, nativeLocale()))).catch(stop);
     } };
   } catch (e) { close(); throw e; }
 };
@@ -83,10 +83,10 @@ export function desktopHost(options: Pick<Dependencies, 'foreground' | 'botName'
       const { createDesktopLink } = await import('./desktopLink.js');
       return createDesktopLink(uid, hostId, database(uid), 'LingXi Bot · ' + displayText(name, 40), app.getVersion());
     },
-    consent(bot, target, signal) {
+    consent(bot, target, signal, botId) {
       const here = target.id === 'local';
       const name = here ? (chinese() ? '本机' : 'This Mac') : target.name + ' · ' + target.id;
-      return confirm(options.parentWindow(), displayText(bot) + ' → ' + name, chinese()
+      return confirm(options.parentWindow(), displayText(bot) + ' · ' + botId.slice(-8) + ' → ' + name, chinese()
         ? '仅本次运行有效。每个任务还需在执行机确认。' + (here ? '若已开启 Bot 远程控制，配对的桌面助手也能请求此 Bot 执行任务。' : '请在目标机核对配对码。')
         : 'Temporary access. Each task needs confirmation on the target.' + (here ? ' If Bot Remote Control is on, paired assistants can request tasks here.' : ' Compare pairing codes on both Macs.'), signal);
     },

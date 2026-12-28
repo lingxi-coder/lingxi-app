@@ -16,10 +16,14 @@ const mode = (value: unknown): ComputerPermission => {
   return value as ComputerPermission;
 };
 export function siteOrigin(value: unknown): string {
-  if (typeof value !== 'string' || value.length > 2048) throw new Error('Enter an HTTP or HTTPS origin');
+  // URL normalizes dot segments, empty query/fragment markers and backslashes.
+  // Reject those before normalization so a pasted path never grants a whole site.
+  if (typeof value !== 'string' || value.length > 2048 || !/^https?:\/\/[^\s\\/?#@*]+\/?$/i.test(value)) {
+    throw new Error('Use an exact HTTP or HTTPS origin without a path or wildcard');
+  }
   const url = new URL(value);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
-      || url.pathname !== '/' || value.includes('*')) throw new Error('Use an exact HTTP or HTTPS origin without a path or wildcard');
+      || url.pathname !== '/' || url.hostname.includes('*')) throw new Error('Use an exact HTTP or HTTPS origin without a path or wildcard');
   return url.origin;
 }
 function defaults(): ComputerDevicePolicy {
@@ -200,6 +204,7 @@ export class ComputerSettingsStore {
     this.refreshSource();
     if (this.error) throw new Error(this.error);
     if (this.busy) throw new Error('Computer settings are being updated. Try again.');
+    if (command.revision !== this.current.revision) throw new Error('Computer settings changed. Reload and try again.');
     this.busy = true;
     try {
       if (['retryBrowser', 'installBrowser', 'removeBrowser', 'showExtension'].includes(command.action)) {
@@ -211,7 +216,7 @@ export class ComputerSettingsStore {
           // Also revoke approval cards whose HTTP nonce response has completed
           // and is now waiting in the trusted conversation permission UI.
           const next = { ...this.policy(), revision: randomUUID() };
-          this.persist(next, this.current.revision);
+          this.persist(next, command.revision);
           this.browser.policyChanged();
           this.options.onChanged?.();
           await this.browser.remove();
@@ -224,9 +229,7 @@ export class ComputerSettingsStore {
         this.options.onChanged?.();
         return this.snapshot();
       }
-      if (!('revision' in command) || command.revision !== this.current.revision) throw new Error('Computer settings changed. Reload and try again.');
       const next = this.policy();
-      const expectedRevision = next.revision;
       switch (command.action) {
         case 'selectBrowser':
           if (!browserDefinition(command.browserId)?.profileDirectory) throw new Error('This browser does not have a LingXi extension adapter yet');
@@ -270,7 +273,7 @@ export class ComputerSettingsStore {
       next.revision = randomUUID();
       const validated = decode(next);
       assertCurrent();
-      this.persist(validated, expectedRevision);
+      this.persist(validated, command.revision);
       this.browser?.policyChanged();
       this.options.onChanged?.();
       return this.snapshot();

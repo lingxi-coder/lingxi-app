@@ -22,19 +22,31 @@ stops existing sidecars even when Side Chats are active; restoring old file
 bytes cannot keep an old runtime alive. Restart Desktop after repairing it. The main process resolves
 application identities through NSWorkspace before storing them.
 
-The Any App switch is a master enable switch. It does not grant every app.
+Settings → Computer Use and Bot settings → Computer Use edit the same device
+policy, including for new projects. Select a Bot on the main settings page to
+manage its temporary device grants. Those grants apply only to that Bot's
+[desktop assistance](BOT_DESKTOP_ASSISTANCE.md) requests. The executing Mac
+still confirms each task and enforces its own policy. Turning Computer Use off
+revokes temporary access to this Mac for every Bot, including pending grants.
+
+Enable Computer Use controls both native apps and the browser on this computer.
 Applications still need a session approval or an explicit permanent grant.
 Browser/trading apps are read-only through native Computer Use; terminal/IDE
 apps have click access; other apps have full access unless policy denies them.
 Clipboard read, clipboard write and system shortcuts require separate session
 grants. Native browser input uses the separately authorized Browser integration.
 
-Removing an always-allowed app changes it to denied. “Ask again” removes that
-deny decision and requires a fresh approval. Any device-policy revision clears
+New app rules default to asking. Removing an always-allowed app changes it to
+denied. Edit or remove the rule in Other app permissions to ask again, even if
+the app was uninstalled. Any device-policy revision clears
 old session grants, flags and observations. Re-enabling control cannot revive
 the previous session's grants. Permanent grants are then re-evaluated against
 current app policy. Disconnecting Browser also changes the device revision so
 pending conversation approval cards cannot outlive the connection.
+Browser setup, retry, disconnect and extension folder commands also require
+the displayed revision. New website rules start with the current browsing
+and download defaults. A stale form or an existing origin cannot silently
+overwrite an exception.
 
 The runtime checks policy at entry, before and after awaited preparation,
 before effects, at every batch step, and before returning a cached native

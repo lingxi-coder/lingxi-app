@@ -99,18 +99,18 @@ test('takeover and teaching confirmations expose localized choices and inert exp
 });
 
 test('Always allow waits for a matching runtime grant and never persists mixed requests', async () => {
-  const { approveAndRemember } = await import('../src/renderer/bridge/computerApproval');
+  const { ComputerApprovals } = await import('../src/renderer/bridge/computerApproval');
+  const approvals = new ComputerApprovals();
   const bundleId = 'com.apple.Preview';
   const pending = { ...request, apps: [{ label: bundleId }], clipboard_read: false };
   const response = { ...denied, granted_apps: [bundleId] };
   const actions: unknown[] = [];
-  const listeners: Parameters<typeof approveAndRemember>[1] = new Set();
-  const emit = (payload: unknown) => { for (const listener of listeners) listener(payload as Parameters<typeof listener>[0]); };
+  const emit = (payload: unknown) => approvals.onEvent(payload as Parameters<typeof approvals.onEvent>[0]);
   const host = {
     async approveComputerAccess() { actions.push('approve'); },
-    computerSettings: { async execute(command: unknown) { actions.push(command); } },
-  } as unknown as Parameters<typeof approveAndRemember>[0];
-  const approve = (req = pending) => approveAndRemember(host, listeners, 'current', req, response, 'r1', () => actions.push('ack'));
+    computerSettings: { async execute(command: unknown) { actions.push(command); return { revision: 'r2' }; } },
+  } as unknown as Parameters<typeof approvals.approveAndRemember>[0];
+  const approve = (req = pending) => approvals.approveAndRemember(host, 'current', req, response, 'r1', () => actions.push('ack'));
   await assert.rejects(approve({ ...pending, clipboard_read: true }), /Invalid application/);
   await assert.rejects(approve({ ...pending, apps: [...pending.apps, { label: 'com.apple.Notes' }] }), /Invalid application/);
   const saving = approve();
@@ -123,13 +123,44 @@ test('Always allow waits for a matching runtime grant and never persists mixed r
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(actions, ['approve', 'ack']);
   grant('current', bundleId);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(actions, ['approve', 'ack'], 'a policy write during the turn would kill the newly approved task');
+  const completed = { type: 'turn_ended', outcome: { type: 'end_turn' } };
+  emit({ sessionId: 'current', event: completed });
   await saving;
   assert.deepEqual(actions.slice(2), [{ action: 'setApplication', bundleId, permission: 'allow', revision: 'r1' }]);
-  assert.equal(listeners.size, 0);
+  for (const reason of ['missing', 'cancelled', 'failed', 'disconnect', 'replaced', 'model_error', 'terminal_api_error']) {
+    actions.length = 0;
+    const cancelled = approve();
+    if (reason !== 'missing') grant('current', bundleId);
+    if (reason === 'disconnect') approvals.interrupt('current');
+    if (reason === 'replaced') emit({ sessionId: 'current', event: { type: 'turn_started' } });
+    if (reason === 'cancelled') emit({ sessionId: 'current', event: { type: 'turn_ended', outcome: { type: 'cancelled' } } });
+    if (reason === 'failed') emit({ sessionId: 'current', event: { ...completed, stop_reason: 'error' } });
+    if (reason === 'terminal_api_error') emit({ sessionId: 'current', event: { type: reason } });
+    if (reason === 'model_error') emit({ sessionId: 'current', event: { ...completed, stop_reason: reason } });
+    emit({ sessionId: 'current', event: completed });
+    await assert.rejects(cancelled, /not saved/);
+    assert.deepEqual(actions, ['approve', 'ack'], reason);
+  }
   actions.length = 0;
-  const cancelled = approve();
-  emit({ sessionId: 'current', event: { type: 'turn_ended' } });
-  await assert.rejects(cancelled, /not saved/);
-  assert.deepEqual(actions, ['approve', 'ack']);
-  assert.equal(listeners.size, 0);
+  const first = approve();
+  grant('current', bundleId);
+  const second = approvals.approveAndRemember(host, 'current', { ...pending, request_id: 10, apps: [{ label: 'com.apple.Notes' }] },
+    { ...response, granted_apps: ['com.apple.Notes'] }, 'r1', () => {});
+  const block = { type: 'text', text: JSON.stringify({ granted: ['com.apple.Notes'] }) };
+  emit({ sessionId: 'current', event: { type: 'tool_use_result', tool: 'mcp__computer-use__request_access', is_error: false,
+    result_json: JSON.stringify([block]) } });
+  emit({ sessionId: 'current', event: completed });
+  await Promise.all([first, second]);
+  assert.deepEqual(actions.slice(-2), [
+    { action: 'setApplication', bundleId, permission: 'allow', revision: 'r1' },
+    { action: 'setApplication', bundleId: 'com.apple.Notes', permission: 'allow', revision: 'r2' },
+  ]);
+  const unrelated = approve();
+  const fake = { type: 'text', text: JSON.stringify({ granted: [bundleId] }) };
+  emit({ sessionId: 'current', event: { type: 'tool_use_result', tool: 'mcp__computer-use__request_access', is_error: false,
+    result_json: JSON.stringify({ content: [fake, block] }) } });
+  emit({ sessionId: 'current', event: completed });
+  await assert.rejects(unrelated, /not saved/);
 });

@@ -48,7 +48,7 @@ const settingsPages: NavPage[] = [
   // Fusion lists strategies from all three settings scopes and owns its scope filter.
   { id: 'fusion', label: 'Fusion 多模型合议', group: '模型与服务', icon: 'sparkle', needsEngine: true, layered: false, searchKeys: ['fusion', '合议', '策略', 'scope', 'panelModels', 'analystModel', 'panel', 'analyst', '多模型'], implemented: true },
 
-  { id: 'computer-use', label: 'Computer use', group: '编码', icon: 'pointer', needsEngine: false, layered: false, searchKeys: ['computer use', 'computer-use', '电脑控制', '计算机', '应用控制', 'browser', '浏览器', 'chrome', 'edge', 'brave', 'chromium', 'safari', 'firefox', 'extension', '扩展', 'locked use', 'always-allowed apps'], implemented: true },
+  { id: 'computer-use', label: 'Computer Use', group: '编码', icon: 'pointer', needsEngine: false, layered: false, searchKeys: ['computer use', 'computer-use', '电脑控制', '电脑使用', '计算机', '应用控制', 'bot', '桌面协助', '桌面協助', '可控设备', '可控裝置', 'desktop assistance', 'controlled devices', 'browser', '浏览器', 'chrome', 'edge', 'brave', 'chromium', 'safari', 'firefox', 'extension', '扩展', 'locked use', 'always-allowed apps'], implemented: true },
   { id: 'permissions', label: '权限', group: '编码', icon: 'shield', needsEngine: true, layered: true, searchKeys: ['permissions', '权限', 'allow', 'deny', 'ask', 'additionalDirectories', 'bypassPermissions'], implemented: true },
   { id: 'tools-agent', label: '工具与 Agent 行为', group: '编码', icon: 'sliders', needsEngine: true, layered: true, searchKeys: ['pending messages', 'pendingMessagePriority', 'queue', '待发送消息', '消息优先级', '排队', '中断', 'Now', 'Next', 'Later', 'disableArtifact', 'disableAgentView', 'disableAllHooks', 'promptSuggestionEnabled', 'enabledTools', 'outputStyle', 'modelOverrides', 'alwaysThinkingEnabled', 'showThinkingSummaries', 'visionDelegationEnabled', 'disableAllHooks', 'skipWebFetchPreflight'], implemented: true },
   { id: 'skills', label: 'Skills', group: '编码', icon: 'sparkle', needsEngine: true, layered: false, searchKeys: ['skills', 'lingxi.ai', 'sync', '同步', 'reload'], implemented: true },
@@ -84,7 +84,7 @@ const NAV_LABEL_KEYS: Record<string, string> = {
   notifications: 'settings_notifications', voice: 'settings_group_voice',
   'archived-chats': 'settings_parity_archived', projects: 'desktop_project_trust', 'im-channels': 'settings_group_connect', 'remote-control': 'remote_title',
   'provider-credentials': 'model_detail_provider', 'custom-providers': 'desktop_custom_providers', fusion: 'desktop_fusion',
-  'computer-use': 'settings_title_computer_use', permissions: 'settings_parity_permissions', 'tools-agent': 'desktop_tools_agent',
+  'computer-use': 'desktop_computer_title', permissions: 'settings_parity_permissions', 'tools-agent': 'desktop_tools_agent',
   skills: 'settings_title_skills', mcp: 'settings_mcp_servers', plugins: 'desktop_plugins', diagnostics: 'desktop_diagnostics', about: 'settings_group_about',
 };
 export function navPageLabel(page: NavPage): string {

@@ -7,6 +7,8 @@ import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
+import { computerHost, computerSettingsFixture } from './computer-settings-host';
+import type { DesktopCommand, DesktopView } from '../../src/shared/botDesktop';
 import '../../src/renderer/global.css';
 
 // The whole window with two Bots on a stand-in host, to drive the Bots mode of the sidebar in a real renderer.
@@ -64,7 +66,27 @@ const runtime = (session: { projectPath: string; sessionId: string }, botId?: st
 const audioSnapshot = { ...defaultNativeAudioSnapshot(), localeTag: 'en-US',
   voices: [{ source: 'system', id: 'system:fixture', familyId: 'system', label: 'Fixture', languageTag: 'en' }] };
 let finishPreview: (() => void) | undefined;
+const allowedBots = new Set<string>();
+let deviceRevision = 0;
+let computerEnabled = true;
+const deviceWatchers = new Set<() => void>();
+const currentDevices = (bot: string): DesktopView => ({
+  targets: [{ id: 'local', name: '', allowed: allowedBots.has(bot), status: computerEnabled ? 'ready' : 'disabled' }],
+  remote: 'off', revision: deviceRevision,
+});
+function publishDevices() {
+  ++deviceRevision;
+  for (const emit of deviceWatchers) emit();
+}
+computerHost.computerSettings.onChanged(snapshot => {
+  computerEnabled = snapshot.enabled;
+  if (!computerEnabled) allowedBots.clear();
+  publishDevices();
+});
+Object.assign(window, { computerSettingsFixture });
 (window as any)[DESKTOP_BRIDGE_GLOBAL] = {
+  ...computerHost,
+  openSystemSettings: async (pane: string) => { calls.push(['systemSettings', pane]); },
   audio: {
     request: async ({ type }: { type: string }) => {
       if (type !== 'get_snapshot') throw new Error('No permissions or devices in this fixture');
@@ -128,7 +150,18 @@ let finishPreview: (() => void) | undefined;
     },
     onSessionShown: () => () => {}, onPromptSent: () => () => {},
     persona: { get: async () => '', set: async () => {} },
-    desktop: async () => ({ targets: [], remote: 'off', revision: 1 }),
+    desktop: async ({ bot, action }: DesktopCommand): Promise<DesktopView> => {
+      if (action === 'grant' && computerEnabled) allowedBots.add(bot);
+      if (action === 'revoke') allowedBots.delete(bot);
+      publishDevices();
+      return currentDevices(bot);
+    },
+    watchDesktop: (bot: string, _directory: boolean, next: (view: DesktopView) => void) => {
+      const emit = () => next(currentDevices(bot));
+      deviceWatchers.add(emit);
+      emit();
+      return () => deviceWatchers.delete(emit);
+    },
     memory: { list: async () => [{ name: 'notes.md', description: 'Keep the weekly outline concise', modifiedAt: now - 10 * MINUTE }], read: async () => 'Keep the weekly outline concise.', write: async () => {}, delete: async () => {} },
     skills: {
       catalog: async () => ({ sessions: 2, incomplete: false, entries: [

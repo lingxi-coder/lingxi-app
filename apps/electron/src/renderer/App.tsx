@@ -1286,6 +1286,7 @@ export function App() {
                 </div>)}
                 {activeBot && botsApi && settledSession && !bridge.sessionLoading && <BotDesktop
                   key={settledSession.sessionId} bot={activeBot.botId} api={botsApi} session={settledSession.sessionId}
+                  fullAccess={activeBot.permissionMode === 'bypassPermissions' || bridge.desktop.permissionMode === 'bypassPermissions'}
                   devices={() => openBot(activeBot.botId, 'devices')} ready={ready && !bridge.conversation.running} settings={() => openSettings({ pageId: 'computer-use' })} />}
                 <BetaComposer
                   bot={activeBot}
@@ -1347,6 +1348,7 @@ export function App() {
           <SettingsBackground active={bridge.projectCreationOpen}>
             <SettingsRouteView
               bridge={bridge}
+              computerUseBots={bots.available ? bots.state.bots : undefined}
               theme={theme}
               onTheme={changeTheme}
               linkRequest={settingsRoute.linkRequest}

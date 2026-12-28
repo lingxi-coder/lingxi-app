@@ -92,3 +92,36 @@ test('Apps sidebar mode survives validated settings updates', () => {
   assert.equal(first.mode, 'apps');
   assert.equal(patchSidebarPreferences(first, { chatSort: 'created' }, []).mode, 'apps');
 });
+
+test('authoring project grouping indexes paths and sessions even with long app histories', () => {
+  const size = 800;
+  for (const kind of ['distinct', 'installed', 'shared']) {
+    let reads = 0;
+    const sources = Array.from({ length: size }, (_, i) => ({
+      get projectPath() { reads++; return kind === 'shared' ? '/one' : '/p' + i; },
+      get sessionId() { reads++; return 's' + i; },
+      name: 'App ' + i,
+      appId: kind === 'installed' ? 'app' + i : undefined,
+      source: { scope: 'current' as const, transcriptPath: '/mock/' + i },
+    }));
+    const apps = kind === 'installed' ? sources.map((row, i) => ({ id: 'app' + i, name: row.name } as DesktopLocalApp)) : [];
+    const groups = localAppWorkspaceGroups(apps, sources);
+    assert.equal(groups.length, kind === 'shared' ? 1 : size);
+    assert.equal(groups.flatMap(group => group.chats).length, size);
+    assert.ok(reads < size * 8, kind + ' ' + reads);
+  }
+});
+
+test('shared app paths prefer explicit bindings, then first group order, and never infer ambiguous draft owners', () => {
+  const apps = ['first', 'second'].map(id => ({ id, name: id } as DesktopLocalApp));
+  const source = (sessionId: string, transcriptPath: string, appId?: string) => ({
+    sessionId, appId, name: 'Project', projectPath: '/shared', source: { scope: 'repository' as const, transcriptPath },
+  });
+  const groups = localAppWorkspaceGroups(apps, [
+    source('same', '/newest'), source('other', '/fallback'), source('same', '/one', 'first'), source('same', '/two', 'second'),
+  ], { '/shared': { sessions: [{ uuid: 'same', title: 'Updated', mode: 'code', path: '/ignore' }] } },
+  [{ sessionId: 'draft', mode: 'code', projectPath: '/shared' }]);
+  assert.deepEqual(groups.map(group => [group.key, group.chats[0].selection?.transcriptPath, group.chats[0].title]),
+    [['first', '/newest', 'Updated'], ['second', '/two', 'Updated'], ['/shared', '/fallback', 'Project']]);
+  assert.deepEqual(groups.map(group => group.chats.length), [1, 1, 1]);
+});

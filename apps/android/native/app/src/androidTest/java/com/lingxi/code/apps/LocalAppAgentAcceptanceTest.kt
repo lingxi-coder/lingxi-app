@@ -337,6 +337,8 @@ class LocalAppAgentAcceptanceTest {
         assertEquals("The native wake URI must resolve to LingXi MainActivity",
             MainActivity::class.java.name, resolvedWakeActivity.name)
         File(dumpDirectory, "native-wake-uri.txt").writeText(wakeUri.toString())
+        val review = UnifiedLocalApps.get(context).browserReviewRequest
+        val expectedReview = BrowserReviewRequest(appId, runId)
         val wakeStartedAt = android.os.SystemClock.elapsedRealtime()
         context.startActivity(wakeIntent)
 
@@ -346,12 +348,22 @@ class LocalAppAgentAcceptanceTest {
         var mainActivityObserved = false
         var mainActivityObservedElapsedMs = -1L
         var browserReturnElapsedMs = -1L
-        var browserReturned = false
+        var reviewObserved = false
+        var returnButtonReady = false
+        var returnClicked = false
+        val automation = instrumentation.uiAutomation
         val returnedToBrowser = withTimeoutOrNull(90_000) {
             while (true) {
-                val root = instrumentation.uiAutomation.rootInActiveWindow
+                // The initial tree can still show the disabled launch button after Compose
+                // finishes loading the run. Read the current window on each handoff poll.
+                if (android.os.Build.VERSION.SDK_INT >= 34) automation.clearCache()
+                val root = automation.rootInActiveWindow
                 foregroundPackage = root?.packageName?.toString().orEmpty()
-                if (foregroundPackage == context.packageName) {
+                if (returnClicked && foregroundPackage in browserPackages) {
+                    browserReturnElapsedMs = android.os.SystemClock.elapsedRealtime() - wakeStartedAt
+                    return@withTimeoutOrNull true
+                }
+                if (!returnClicked && foregroundPackage == context.packageName) {
                     if (!mainActivityObserved) {
                         activityDump = executeShell("dumpsys activity activities")
                         val resumedActivityLines = activityDump.lineSequence().filter {
@@ -365,26 +377,28 @@ class LocalAppAgentAcceptanceTest {
                             mainActivityObservedElapsedMs = android.os.SystemClock.elapsedRealtime() - wakeStartedAt
                         }
                     }
-                    val text = visibleUiText(root)
-                    if (text.contains("本地应用")) {
+                    // The fixture Activity and MainActivity share the same page. Don't leave
+                    // before observing this wake, or click again while the OS switches windows.
+                    if (mainActivityObserved && review.value == expectedReview) {
+                        reviewObserved = true
                         var action = findAccessibilityNodeByText(root, "返回浏览器")
                         while (action != null && !action.isClickable) action = action.parent
-                        action?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        if (action != null && action.isEnabled && action.isVisibleToUser) {
+                            returnButtonReady = true
+                            returnClicked = action.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                        }
                     }
-                }
-                if (mainActivityObserved && foregroundPackage in browserPackages) {
-                    browserReturned = true
-                    browserReturnElapsedMs = android.os.SystemClock.elapsedRealtime() - wakeStartedAt
-                    return@withTimeoutOrNull true
                 }
                 delay(250)
             }
             false
         }
-        assertTrue("The native wake route must return to the actual external browser",
-            returnedToBrowser == true && browserReturned && mainActivityObserved)
         assertTrue("The native wake URI must display MainActivity before returning to the browser",
-            activityDump.contains(MainActivity::class.java.name))
+            mainActivityObserved && activityDump.contains(MainActivity::class.java.name))
+        assertTrue("The wake link must select the requested app and run", reviewObserved)
+        assertTrue("The native browser return button must become visible and enabled", returnButtonReady)
+        assertTrue("The native browser return button must accept the click", returnClicked)
+        assertTrue("The native wake route must return to the actual external browser", returnedToBrowser == true)
         return NativeWakeEvidence(
             uri = wakeUri,
             resolvedActivity = resolvedWakeActivity.name,

@@ -81,7 +81,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Both macOS runners can exceed 150 minutes with cold builds of the test
     # and public editions, the full Electron suite and the package smokes.
-    timeout-minutes: ${{ matrix.platform == 'linux' && 150 || 300 }}
+    timeout-minutes: ${{ matrix.platform == 'linux' && 150 || matrix.runner == 'macos-15-intel' && 350 || 300 }}
     env:
       # Use the runner's Git TLS implementation for locked Git dependencies.
       CARGO_NET_GIT_FETCH_WITH_CLI: "true"
@@ -165,6 +165,12 @@ jobs:
       - name: Remap build-machine paths
         shell: bash
         run: |
+          # The Intel runner repeatedly exhausted five hours linking the public
+          # executables after building the internal host. Keep release optimization
+          # and both editions, but avoid per-binary ThinLTO in this CI job only.
+          if [[ '${{ matrix.runner }}' == macos-15-intel ]]; then
+            echo 'CARGO_PROFILE_RELEASE_LTO=off' >> "$GITHUB_ENV"
+          fi
           cargo_home="${CARGO_HOME:-$HOME/.cargo}"
           rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
           cargo_target="${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/target}"

@@ -2,6 +2,9 @@ package com.lingxi.code
 
 import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -170,18 +173,25 @@ class AppFlowUiTest {
     }
 
     @Test fun refusedNewConversationKeepsTheListUntilRetrySucceeds() {
+        chooseSection("chat")
+        awaitPage(UiTags.HOME_NEW_SESSION)
         val projects = rule.runOnUiThread { projectStore() }
         rule.waitUntil(15_000) { !projects.state.value.loading }
-        rule.runOnUiThread { projects.reportOwnerStateFailure(IllegalStateException("test admission failure")) }
-        fun requestNewChat() {
-            rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).performClick()
+        // Fail admission in the same UI turn as the tap. Once the failure is
+        // rendered, the storage recovery screen replaces the new-session button.
+        val newChat = rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).assertIsDisplayed()
+            .fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnClick]
+        rule.runOnIdle {
+            projects.reportOwnerStateFailure(IllegalStateException("test admission failure"))
+            org.junit.Assert.assertTrue(newChat.action?.invoke() == true)
         }
-        chooseSection("chat")
-        requestNewChat()
+        // The rejected request triggers a project reload. Only the second tap
+        // may leave the list and open the composer.
         rule.waitUntil(15_000) { !projects.state.value.loading && !projects.state.value.storageUnavailable }
+        awaitPage(UiTags.sessionHome("chat"))
         rule.onNodeWithTag(UiTags.sessionHome("chat")).assertIsDisplayed()
         rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertDoesNotExist()
-        requestNewChat()
+        rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).performClick()
         awaitPage(UiTags.CONVERSATION_BACK, 20_000)
         rule.onNodeWithTag(UiTags.sessionHome("chat")).assertDoesNotExist()
     }
@@ -242,7 +252,7 @@ class AppFlowUiTest {
         chooseSection("code")
         rule.onNodeWithTag(UiTags.HOME_MORE).performClick()
         rule.onNodeWithTag(UiTags.PROJECTS_CREATE).performClick()
-        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("Drawer " + System.currentTimeMillis())
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(isDialog())).performTextInput("Drawer " + System.currentTimeMillis())
         rule.onNodeWithText(rule.activity.getString(R.string.project_dialog_create_internal_button)).performClick()
         rule.waitUntil(15_000) { rule.onAllNodesWithTag(UiTags.PROJECT_NEW_SESSION).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag(UiTags.PROJECT_NEW_SESSION).performClick()

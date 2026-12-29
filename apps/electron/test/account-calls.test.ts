@@ -106,6 +106,7 @@ function fixture(publishing?: (label: string) => Promise<void>, clock?: () => nu
             profileId: 'x',
             accountScope: 'acct',
             isolated: false,
+            continuousAudio: false,
             inputFormat: { encoding: 'pcm16', channels: 1, sampleRateHz: 16000 },
           }),
         );

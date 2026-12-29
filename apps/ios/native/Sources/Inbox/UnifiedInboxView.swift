@@ -21,24 +21,9 @@ struct UnifiedInboxView: View {
         @Bindable var inbox = inbox
         ScrollViewReader { proxy in
         List {
-            if let issue = inbox.issue {
-                Button(issueTitle(issue), systemImage: "exclamationmark.circle") { inbox.clearIssue(); inbox.refreshNow() }
-            }
-            if inbox.uid != nil && inbox.offline {
-                Label("inbox_offline_saved", systemImage: "wifi.slash")
-                    .foregroundStyle(.secondary)
-            }
-            if inbox.markingAllRead {
-                ProgressView("inbox_read_batch_running")
-                    .accessibilityIdentifier("inbox.read-batch-progress")
-            }
-            if selecting { batchMenu }
-            if inbox.visible.isEmpty {
-                if inbox.loading {
-                    ProgressView("inbox_loading").frame(maxWidth: .infinity).padding(.vertical, 16)
-                } else if inbox.issue == nil && !inbox.offline {
-                    ContentUnavailableView("inbox_empty", systemImage: "tray")
-                }
+            if !inbox.visible.isEmpty || inbox.hasMore {
+                listStatus
+                if selecting { batchMenu }
             }
             ForEach(inbox.visible) { row in
                 Button { choose(row) } label: {
@@ -47,6 +32,9 @@ struct UnifiedInboxView: View {
                         selection: selecting ? selection.contains(row.key) : nil)
                 }
                 .buttonStyle(ConversationRowButtonStyle())
+                .listRowInsets(.vertical, 6)
+                .listRowSeparator(row.key == inbox.visible.first?.key ? .hidden : .automatic, edges: .top)
+                .listRowSeparator(row.key == inbox.visible.last?.key ? .hidden : .automatic, edges: .bottom)
                 .accessibilityIdentifier("inbox.row." + row.key)
                 .contextMenu { rowActions(row) }
                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
@@ -63,17 +51,31 @@ struct UnifiedInboxView: View {
                 }
             }
             if inbox.hasMore {
-                Button("inbox_more") { inbox.loadMore() }
-                    .disabled(inbox.loading)
+                Button { inbox.loadMore() } label: {
+                    Group {
+                        if inbox.loading {
+                            ProgressView().accessibilityLabel("inbox_loading")
+                        } else {
+                            Text("inbox_more")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .listRowSeparator(.hidden)
+                .disabled(inbox.loading)
             }
         }
         .listStyle(.plain)
         .accessibilityIdentifier("inbox.list")
+        .overlay {
+            if inbox.visible.isEmpty && !inbox.hasMore { placeholder }
+        }
         .onChange(of: scrollToTop) { _, _ in
             if let first = inbox.visible.first { withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo(first.id, anchor: .top) } }
         }
         }
         .navigationTitle(AppTab.friends.title)
+        .navigationSubtitle(viewSubtitle)
         .refreshable { inbox.refreshNow() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -88,7 +90,7 @@ struct UnifiedInboxView: View {
                 .accessibilityIdentifier("friends.contacts")
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Menu("inbox_options", systemImage: "ellipsis.circle") {
+                Menu("inbox_options", systemImage: "ellipsis") {
                     Picker("inbox_filter", selection: $inbox.filter) {
                         Text("inbox_all").tag(InboxFilter.all)
                         Text("inbox_unread").tag(InboxFilter.unread)
@@ -97,19 +99,21 @@ struct UnifiedInboxView: View {
                     .accessibilityIdentifier("inbox.filter")
                     Button("friends_add", systemImage: "person.badge.plus", action: addFriend)
                         .accessibilityIdentifier("inbox.add-friend")
-                    Button(selecting ? "inbox_select_done" : "inbox_select") {
+                    Button(selecting ? "inbox_select_done" : "inbox_select", systemImage: selecting ? "checkmark" : "checkmark.circle") {
                         selecting.toggle()
                         selection = []
                     }
+                    .disabled(!selecting && inbox.visible.isEmpty)
                     Button(inbox.showArchived ? "inbox_show_inbox" : "inbox_show_archived", systemImage: "archivebox") {
                         inbox.showArchived.toggle()
                     }
                     if inbox.uid != nil {
                         Button("inbox_mark_all_read", systemImage: "envelope.open") { confirmingReadAll = true }
                             .disabled(!inbox.canMarkAllRead)
+                        Button("inbox_settings", systemImage: "gearshape") { options = true }
                     }
-                    if inbox.uid != nil { Button("inbox_settings", systemImage: "gearshape") { options = true } }
                 }
+                .tint(.primary)
                 .accessibilityIdentifier("inbox.options")
             }
         }
@@ -124,6 +128,84 @@ struct UnifiedInboxView: View {
         .onChange(of: inbox.uid) { _, _ in
             options = false; confirmingReadAll = false; selecting = false; selection = []
         }
+    }
+
+    private var viewSubtitle: String {
+        var parts: [String] = []
+        if inbox.showArchived { parts.append(String(localized: "inbox_archived")) }
+        switch inbox.filter {
+        case .all: break
+        case .unread: parts.append(String(localized: "inbox_unread"))
+        case .attention: parts.append(String(localized: "inbox_attention"))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder private var placeholder: some View {
+        if let issue = inbox.issue {
+            TeamsStateView(systemImage: "exclamationmark.triangle", title: issueTitle(issue)) {
+                Button("common_retry", action: retry)
+            }
+        } else if inbox.markingAllRead {
+            readProgress
+        } else if inbox.loading {
+            ProgressView("inbox_loading")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("inbox.loading")
+                .allowsHitTesting(false)
+        } else if inbox.uid != nil && inbox.offline {
+            TeamsStateView(systemImage: "wifi.slash", title: "chat_offline") {
+                Button("common_retry", action: retry)
+            }
+        } else {
+            ContentUnavailableView("inbox_empty", systemImage: inbox.showArchived ? "archivebox" : AppTab.friends.symbol)
+                .accessibilityIdentifier("inbox.empty")
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private var listStatus: some View {
+        if let issue = inbox.issue {
+            Button(action: retry) {
+                Label(issueTitle(issue), systemImage: "exclamationmark.circle")
+                    .font(.subheadline)
+            }
+        } else if !inbox.visible.isEmpty {
+            // One status for the inbox connection. It says nothing about a friend's presence.
+            HStack(spacing: 6) {
+                if inbox.offline && inbox.loading {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("inbox_loading")
+                } else if inbox.offline {
+                    Image(systemName: "wifi.slash").accessibilityHidden(true)
+                    Text("inbox_offline_saved")
+                } else {
+                    Image(systemName: "circle.fill").font(.caption2).imageScale(.small)
+                        .foregroundStyle(.green).accessibilityHidden(true)
+                    Text("remote_online")
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("inbox.connection")
+            .listRowSeparator(.hidden)
+        }
+        if inbox.markingAllRead { readProgress }
+    }
+
+    private var readProgress: some View {
+        ProgressView("inbox_read_batch_running")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("inbox.read-batch-progress")
+    }
+
+    private func retry() {
+        inbox.clearIssue()
+        inbox.refreshNow()
     }
 
     private var batchMenu: some View {
@@ -207,16 +289,19 @@ private struct InboxConversationRow: View {
         let title = row.title.isEmpty ? String(localized: "inbox_untitled") : row.title
         let source = [row.context, teamName, row.sourceLabel].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty && $0 != title }
-        let message = row.previewRecalled == true ? String(localized: "teams_message_recalled") : row.preview
+        let message = row.previewRecalled == true ? String(localized: "teams_message_recalled")
+            : row.preview.trimmingCharacters(in: .whitespacesAndNewlines)
         HStack(spacing: 8) {
             if let selection {
-                Image(systemName: selection ? "checkmark.circle.fill" : "circle").accessibilityHidden(true)
+                Image(systemName: selection ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(selection ? Color.accentColor : Color.secondary)
+                    .accessibilityHidden(true)
             }
             ConversationListRow(title: title, preview: ConversationPreview(text: message.isEmpty ? source ?? category : message,
                                                                            byline: message.isEmpty ? nil : source),
                                 time: TeamsTimeText.listTime(atMs: row.lastActivityAt > 0 ? row.lastActivityAt : nil, locale: locale),
-                                unread: row.isUnread) {
-                PersonAvatar(id: row.peerUid ?? row.ref.conversationId, name: title, size: 56)
+                                unread: row.isUnread, reservesPreviewSpace: false) {
+                PersonAvatar(id: row.peerUid ?? row.ref.sourceId, name: title, size: 56)
             } badges: { status }
         }
         .contentShape(Rectangle())
@@ -227,7 +312,7 @@ private struct InboxConversationRow: View {
     private var category: String {
         switch row.category {
         case .assistant: String(localized: "inbox_assistant")
-        case .friend: String(localized: "friends_title")
+        case .friend: String(localized: row.sourceCursor > 0 ? "teams_label_direct" : "teams_preview_none")
         case .team: String(localized: "teams_title")
         case .service: String(localized: "inbox_service")
         }
@@ -237,8 +322,10 @@ private struct InboxConversationRow: View {
         HStack(spacing: 4) {
             if row.pinOrder != nil { Image(systemName: "pin").accessibilityLabel("inbox_pinned") }
             if row.notificationMode == .none { Image(systemName: "bell.slash").accessibilityLabel("inbox_muted") }
-            if row.offline { Image(systemName: "wifi.slash").accessibilityLabel("teams_bot_avail_offline") }
-            if row.needsAttention { Image(systemName: "exclamationmark.circle").accessibilityLabel("inbox_attention") }
+            if row.offline { Image(systemName: "wifi.slash").accessibilityLabel("remote_offline") }
+            if row.needsAttention {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange).accessibilityLabel("inbox_attention")
+            }
             if row.isUnread {
                 TeamsUnreadBadge(count: row.unreadCount, manual: row.manualUnread, color: .conversationUnread)
             }

@@ -46,7 +46,7 @@ final class InboxStore {
     private(set) var visible: [InboxRow] = []
     private(set) var unreadBadge = 0
     private(set) var offline = true
-    private(set) var loading = false
+    private(set) var loading = true
     private(set) var issue: Issue?
     private(set) var notice: InboxPush?
     private(set) var inlineNotice: InboxPush?
@@ -169,6 +169,8 @@ final class InboxStore {
         lastCloudRenewal = nil; loadedCloudPages = 0
         listVersions = nil; listSignals = nil; listListenerReady = false; changedKeys = []; listGap = false; listRetryAt = 0; rowVersions = [:]
         unreadBadge = 0; offline = true; visible = []
+        // Keep the placeholder visible while the account's cache is being read.
+        loading = true
         notificationOffer = nil
         notificationUnavailable = false
         if let pendingNotification, !pendingNotification.belongsToAccountTransition(from: previous, to: account) {
@@ -186,8 +188,13 @@ final class InboxStore {
         let (loaded, storedCache) = await work.value
         guard life == epoch else { return }
         var cache = storedCache
+        loading = false
         #if DEBUG && targetEnvironment(simulator)
-        if Self.showsFixtureRows {
+        if IsolatedSimulatorTesting.enabled,
+           ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_LOADING"] == "1" {
+            cache = []
+            loading = true
+        } else if Self.showsFixtureRows {
             let now = InboxPush.now
             let rows: [(String, String, InboxCategory, String, String)] = [
                 ("qa-alpha", FriendsLogic.chatConversationID, .friend, "dm", "Alpha review"),
@@ -200,6 +207,10 @@ final class InboxStore {
                     row: InboxRow(key: ref.key, ref: ref, category: category, title: title, conversationKind: kind, lastActivityAt: now),
                     verifiedAt: now
                 )
+            }
+            if ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_ONLINE"] == "1" {
+                offline = false
+                remote = cache.map(\.row)
             }
         }
         #endif
@@ -254,6 +265,11 @@ final class InboxStore {
     }
 
     private func installSubscriptions(_ uid: String, life: Int) {
+        AccountFirestoreCache.observe(Firestore.firestore(), self) { store in
+            guard let current = store.uid else { return }
+            store.signals?.remove(); store.notificationBadges?.remove(); store.badges?.remove()
+            store.installSubscriptions(current, life: store.epoch)
+        }
         let account = Firestore.firestore().collection("users").document(uid)
         signals = account.collection("inboxSignals").limit(to: 16).addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
             let documents = snapshot.flatMap { $0.metadata.isFromCache || $0.metadata.hasPendingWrites ? nil : $0.documents }
@@ -484,6 +500,8 @@ final class InboxStore {
         next = nil
         remote = []
         rebuild()
+        // Cover the debounce interval too, so changing filters doesn't flash the empty state.
+        loading = uid != nil && (visible.isEmpty || offline)
         requestRefresh()
     }
 

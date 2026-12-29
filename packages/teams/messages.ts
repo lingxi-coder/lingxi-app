@@ -306,7 +306,7 @@ function failedCommand<T extends CommandMetadata>(intent: T, error: unknown, per
   return { ...intent, leaseUntil: Date.now() + retryDelay, retryDelay };
 }
 /** Server verdicts that end an answer to a Bot's question for good: the wait is over, is not the viewer's, or the task lost its authority. */
-export const ANSWER_REFUSED = ['WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_REQUIRED', 'TASK_REVOKED'];
+export const ANSWER_REFUSED = ['AI_CONSENT_REQUIRED', 'CONTENT_BLOCKED', 'WAIT_CLOSED', 'WAIT_RECIPIENT_REQUIRED', 'WAIT_REQUIRED', 'TASK_REVOKED'];
 const isRevokedAccessError = (error: unknown) => error instanceof Error && ['MEMBERSHIP_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED'].includes(error.message);
 const isMissingConversation = (error: unknown) => error instanceof Error && error.message === 'CONVERSATION_REQUIRED';
 export const canRetryBotHostError = (code?: string) => code === 'HOST_UNAVAILABLE' || code === 'CHAT_SCHEDULE_HOST_UNSUPPORTED';

@@ -39,6 +39,11 @@ class AndroidFailureTests(unittest.TestCase):
         case = "example.apps.LocalAppAgentAcceptanceTest"
         detail = Element("failure", message="Browser-side acceptance failed: phase=R2, code=browser_, private")
         self.assertEqual(android_failure_location(detail, case), "failure, phase=R2, category=browser_")
+        for phase in ("W", "replay", "task-get", "events", "validation", "history"):
+            detail.set("message", f"Browser-side acceptance failed: phase={phase}, code=busy, errorName=private")
+            self.assertEqual(android_failure_location(detail, case), f"failure, phase={phase}, category=busy")
+        detail.set("message", "Browser-side acceptance failed: phase=history-private, code=busy, errorName=private")
+        self.assertEqual(android_failure_location(detail, case), "failure")
         detail.set("message", "Agent gateway failed: method=agent.tasks.events, code=busy private")
         self.assertEqual(android_failure_location(detail, case), "failure, operation=tasks.events, category=busy")
         detail.set("message", "Agent gateway operation agent.tasks.get returned HTTP 429 after 8ms: private")

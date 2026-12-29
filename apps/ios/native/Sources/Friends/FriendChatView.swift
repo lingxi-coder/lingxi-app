@@ -22,6 +22,7 @@ struct FriendChatView: View {
     @State private var pending: Pending?
     @State private var removePairID: String?
     @State private var viewing = false
+    @State private var reportSubject: SafetyReportSubject?
     /// The Teams layer found no `friend_chat` for the viewer any more: the friendship is over.
     @State private var gone = false
 
@@ -38,6 +39,7 @@ struct FriendChatView: View {
             } message: { action in
                 Text(LocalizedStringKey(action == .remove ? "friends_remove_body" : "friends_block_body"))
             }
+            .sheet(item: $reportSubject) { SafetyReportPage(subject: $0) }
             .sheet(isPresented: $viewing) { FriendProfileSheet(uid: uid) }
             // The chat on screen counts as read in the list and the badge (D13); it stops counting when it is hidden or the app leaves.
             .onAppear {
@@ -81,7 +83,7 @@ struct FriendChatView: View {
             TeamConversationView(conversationID: FriendsLogic.chatConversationID, onGone: { gone = true }, onShowProfile: { viewing = true }, sourceCovered: !sourceVisible, verifiedMessageID: notification?.verifiedMessageID, notificationRequest: notification?.request)
                 .environment(chat.workspace)
                 .id(chat.teamID + ":" + String(chat.generation))
-                .toolbar { toolbar(friend) }
+                .toolbar { toolbar(friend, chat: chat) }
         case .loading:
             FriendChatLoadingView()
                 .navigationTitle(friends.friend(uid)?.displayName ?? "")
@@ -98,7 +100,7 @@ struct FriendChatView: View {
     // MARK: Bots button and menu (D10, D21)
 
     @ToolbarContentBuilder
-    private func toolbar(_ friend: FriendCard) -> some ToolbarContent {
+    private func toolbar(_ friend: FriendCard, chat: FriendsWorkspace.Chat) -> some ToolbarContent {
         // Always there, with no Bots too, so that a friend can find it (D21).
         ToolbarItem(placement: .topBarTrailing) {
             Button(action: onBots) { Image(systemName: "cpu") }
@@ -108,13 +110,26 @@ struct FriendChatView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button("friends_menu_view_profile", systemImage: "person.text.rectangle") { viewing = true }
-                Button("friends_menu_remove", systemImage: "person.badge.minus", role: .destructive) { removePairID = friend.teamId; pending = .remove }
-                Button("friends_menu_block", systemImage: "hand.raised", role: .destructive) { pending = .block }
+                if let conversation = chat.workspace.messaging?.listedConversations.first(where: { $0.id == FriendsLogic.chatConversationID }),
+                   let link = TeamShareLinks.link(teamID: chat.teamID, conversation: conversation) {
+                    ShareLink(item: link, subject: Text(verbatim: friend.displayName)) {
+                        Label("teams_share_link", systemImage: "square.and.arrow.up")
+                    }
+                    .accessibilityIdentifier("teams.conversation.share")
+                }
+                Section {
+                    Button(SafetyText.value("report.user"), systemImage: "flag") {
+                        reportSubject = SafetyReportSubject(kind: .user, reference: uid)
+                    }
+                    Button("friends_menu_remove", systemImage: "person.badge.minus", role: .destructive) { removePairID = friend.teamId; pending = .remove }
+                    Button("friends_menu_block", systemImage: "hand.raised", role: .destructive) { pending = .block }
+                }
             } label: {
-                Image(systemName: "person.crop.circle")
+                Image(systemName: "ellipsis")
             }
             .disabled(friends.isBusy(uid))
-            .accessibilityLabel(Text(verbatim: friend.displayName))
+            .accessibilityLabel("teams_conversation_menu")
+            .accessibilityValue(Text(verbatim: friend.displayName))
             .accessibilityIdentifier("friends.chat.menu")
         }
     }

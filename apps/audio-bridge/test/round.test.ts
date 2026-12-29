@@ -132,11 +132,15 @@ test('broadcast checks each member and bot once and recomputes eligibility on th
   const targets = ['a', 'b', 'c', 'd'];
   const views = new Map<string, ReturnType<TeamRoom['view']>>();
   let checks = 0, blocked = '';
+  const unexpected = (): never => { throw new Error('unexpected voice operation during broadcast'); };
   const room = new TeamRoom('test', {
     current: () => true, participant: () => true, canManage: () => false,
     canInvite: (uid: string) => { checks++; return uid !== blocked; },
     bots: () => targets.map(sharedBotId => ({ sharedBotId, name: sharedBotId, description: '' })),
-  } as RoomHost, new AudioSeats(), {
+    destination: bot => bot, addressees: () => [], mentionsPerson: () => false,
+    conversation: unexpected, mayBid: unexpected, candidate: unexpected,
+    transcribe: unexpected, permit: unexpected, speak: unexpected,
+  }, new AudioSeats(), {
     seat() { throw new Error('unexpected media admission'); },
     listen() {}, cut() {}, async close() {}, async play() {},
   });

@@ -42,6 +42,7 @@ internal fun NativeAccountPage(state: SettingsUiState, onCredentials: () -> Unit
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             com.lingxi.code.account.LingxiAccountSection()
+            com.lingxi.code.safety.DeleteAccountLink()
             SettingsSection(
                 label = stringResource(R.string.provider_accounts_title),
                 footer = stringResource(R.string.provider_accounts_host_hint),
@@ -192,6 +193,7 @@ internal fun NativeSystemSettingsPage(input: Boolean) {
             Text(stringResource(R.string.settings_keyboard_system_description), style = MaterialTheme.typography.bodyMedium)
         } else {
             Text(stringResource(R.string.privacy_data_summary), style = MaterialTheme.typography.bodyMedium)
+            com.lingxi.code.safety.SharingSettings()
             TextButton(onClick = { uriHandler.openUri("https://lingxios.net/privacy") }) { Text(stringResource(R.string.privacy_policy_link)) }
             TextButton(onClick = { uriHandler.openUri("https://lingxios.net/data-deletion") }) { Text(stringResource(R.string.privacy_deletion_link)) }
             Text("support.lingxi@gmail.com", style = MaterialTheme.typography.bodySmall)

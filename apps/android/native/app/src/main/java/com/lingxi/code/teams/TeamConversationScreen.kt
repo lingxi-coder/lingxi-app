@@ -1,5 +1,8 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.ReportDialog
+import com.lingxi.code.safety.ReportKind
+
 import androidx.activity.compose.BackHandler
 
 import androidx.compose.foundation.clickable
@@ -972,6 +975,16 @@ private fun ConversationBody(
                 TextButton(onClick = { workspace.retryDraft(conversationId, fileKey) }) { Text(stringResource(R.string.common_retry)) }
             }
         }
+        val automatic = autoReplyRecipients(conversation, bots, uid)
+        if (canCompose && automatic.isNotEmpty() && !com.lingxi.code.BuildConfig.INTERNAL_FEATURES) {
+            val target = workspace.messagingModel.automaticTarget(conversationId, automatic)
+            val revision by com.lingxi.code.safety.SharingConsent.revision.collectAsState()
+            val shared = remember(target, revision) { com.lingxi.code.safety.SharingConsent.grantId(target) != null }
+            TextButton(onClick = {
+                if (shared) com.lingxi.code.safety.SharingConsent.revoke(target)
+                else com.lingxi.code.safety.SharingConsent.admit(target = target)
+            }) { Text(stringResource(if (shared) R.string.safety_auto_stop else R.string.safety_auto_start)) }
+        }
         if (canCompose) androidx.compose.runtime.key(fileKey, draft.answer, editing?.id) { TeamComposer(
             conversation = conversation, label = label, uid = uid, messaging = messaging, draft = draft, members = members,
             replyTo = replyTo, editing = editing, replyAuthor = replyTo?.let(::authorOf).orEmpty(),
@@ -1253,6 +1266,15 @@ private fun MessageCell(
                 }
             }
         }
+        var report by remember(message.id) { mutableStateOf<ReportKind?>(null) }
+        report?.let { kind ->
+            val reference = when (kind) {
+                ReportKind.USER -> message.authorUid
+                ReportKind.BOT -> message.sharedBotId.orEmpty()
+                else -> message.id
+            }
+            ReportDialog(kind, reference) { report = null }
+        }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             if (canReply) {
                 DropdownMenuItem(text = { Text(reply) }, onClick = { menu = false; onReply(message) })
@@ -1262,6 +1284,13 @@ private fun MessageCell(
                 DropdownMenuItem(text = { Text(recall, color = MaterialTheme.colorScheme.error) }, onClick = { menu = false; onRecall(message) })
             }
             if (message.text.isNotEmpty()) DropdownMenuItem(text = { Text(copy) }, onClick = { menu = false; onCopy(message) })
+            if (!own && !message.recalled) {
+                val content = if (bot) ReportKind.AI else ReportKind.MESSAGE
+                val author = if (bot) ReportKind.BOT else ReportKind.USER
+                for (kind in listOf(content, author)) {
+                    DropdownMenuItem(text = { Text(stringResource(kind.label)) }, onClick = { menu = false; report = kind })
+                }
+            }
         }
     }
 }

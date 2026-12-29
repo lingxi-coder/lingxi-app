@@ -1311,7 +1311,7 @@ test('browser frames follow only the current main agent and the original window 
   const { createHash, randomUUID } = await import('node:crypto');
   const { CH_BROWSER_PREVIEW } = await import('../src/shared/computerSettings');
   const sessionId = randomUUID();
-  const identity = (agent: string) => createHash('sha256').update(sessionId + ':' + agent).digest('hex') + ':instance';
+  const identity = (agent: string) => createHash('sha256').update('sess:' + sessionId + ':' + agent).digest('hex') + ':sess:' + randomUUID();
   const handlers = new Map();
   const ipc = { handle: (key: string, handler: Function) => handlers.set(key,handler), removeHandler: () => {} };
   const bridge = { registerWindow: () => {}, registerIpc: () => {}, runtimeSummaries: [] };
@@ -1328,6 +1328,11 @@ test('browser frames follow only the current main agent and the original window 
   const token = randomUUID();
   try {
     assert.throws(() => watch({ sender,senderFrame:{...frame} },token,sessionId),/unauthorized/);
+    const { CH_BROWSER_PANEL } = await import('../src/shared/browserPanel');
+    const panel = handlers.get(CH_BROWSER_PANEL);
+    host.attachComputerSettings({ panel: (owner: string) => owner } as any);
+    assert.equal(await panel(event, sessionId, { action:'open' }), identity('main').split(':')[0]);
+    await assert.rejects(panel(event, randomUUID(), { action:'open' }), /no longer selected/);
     watch(event,token,sessionId);
     assert.equal(host.browserAudience(identity('child')),undefined);
     const receiver = host.browserAudience(identity('main'))!;

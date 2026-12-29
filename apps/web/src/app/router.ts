@@ -13,6 +13,7 @@ export const appRoutes = [
   '/login',
   '/admin/models',
   '/privacy',
+  '/terms',
   '/data-deletion',
   '/console',
   '/console/usage',
@@ -113,13 +114,14 @@ export function parseServiceRoute(path: string): string | null {
   return match ? match[1]! : null;
 }
 
-export type SecurityZone = 'remote' | 'sign-in' | 'site' | 'workspace';
+export type SecurityZone = 'deletion' | 'remote' | 'sign-in' | 'site' | 'workspace';
 
 const workspaceRoots = ['/chat', '/projects', '/inbox', '/notifications', '/teams', '/friends', '/services'];
 
 /** The signed-in workspace (Chat, Inbox, Teams, Friends, Services) shares one document policy, so moving inside it stays in-page. */
 export function securityZone(route: string): SecurityZone {
   if (workspaceRoots.some((root) => route === root || route.startsWith(`${root}/`))) return 'workspace';
+  if (route === '/data-deletion') return 'deletion';
   if (isRemoteRoute(route)) return 'remote';
   return route === '/login/remote' ? 'sign-in' : 'site';
 }

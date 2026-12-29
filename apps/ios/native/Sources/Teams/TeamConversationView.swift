@@ -171,11 +171,6 @@ struct TeamConversationView: View {
                 missing
                     .navigationTitle(title)
                     .toolbar {
-                        if onBack != nil {
-                            ToolbarItem(placement: .principal) {
-                                conversationHeader { Text(title).font(.headline).lineLimit(1) }
-                            }
-                        }
                         if let model = workspace.messaging,
                            !model.error.isEmpty || (model.directoryReady && model.offline) {
                             ToolbarItem(placement: .topBarTrailing) {
@@ -192,6 +187,15 @@ struct TeamConversationView: View {
         }
         .environment(\.inboxSourceCoverage, sourceCoverage)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if let onBack {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("remote_back", systemImage: "chevron.backward", action: onBack)
+                        .labelStyle(.iconOnly)
+                        .accessibilityIdentifier("teams.conversation.back")
+                }
+            }
+        }
 
         // The model is replaced when the team or its membership generation changes; the new one must open this thread.
         .task(id: ThreadVisibility(model: workspace.messaging.map(ObjectIdentifier.init), visible: selectedTabIsVisible)) {
@@ -283,23 +287,6 @@ struct TeamConversationView: View {
     private func showsSchedules(_ context: TeamConversationContext) -> Bool {
         TeamChatSchedule.supports(kind: context.conversation.kind) && context.conversation.participants.contains("user:\(context.uid)")
             && context.channelAdmission != 0
-    }
-
-    private func conversationHeader<Header: View>(@ViewBuilder _ header: () -> Header) -> some View {
-        HStack(spacing: 4) {
-            if let onBack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.backward")
-                        .font(.body.weight(.semibold))
-                        .minimumHitTarget()
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text("remote_back"))
-                .accessibilityIdentifier("teams.conversation.back")
-            }
-            header()
-        }
     }
 
     private func loadDraft() {
@@ -497,22 +484,20 @@ struct TeamConversationView: View {
                         if let subtitle = context.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     }
                 }
-                conversationHeader {
-                    Group {
-                        if let action {
-                            Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
-                                .buttonStyle(ConversationRowButtonStyle())
-                                .clipShape(.rect(cornerRadius: 12))
-                                .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
-                        } else {
-                            identity
-                        }
+                Group {
+                    if let action {
+                        Button(action: action) { identity.padding(.horizontal, 5).minimumHitTarget(minWidth: 0) }
+                            .buttonStyle(ConversationRowButtonStyle())
+                            .clipShape(.rect(cornerRadius: 12))
+                            .accessibilityHint(Text(LocalizedStringKey(context.pair == nil ? "teams_conversation_details" : "friends_menu_view_profile")))
+                    } else {
+                        identity
                     }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("teams.conversation.header")
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("teams.conversation.header")
             }
-            if let link = TeamShareLinks.link(teamID: context.team.id, conversation: conversation) {
+            if context.pair == nil, let link = TeamShareLinks.link(teamID: context.team.id, conversation: conversation) {
                 ToolbarItem(placement: .topBarTrailing) {
                     ShareLink(item: link, subject: Text(verbatim: context.label)) {
                         Image(systemName: "square.and.arrow.up")
@@ -698,6 +683,7 @@ struct TeamConversationView: View {
         // A reply nobody asked for has no task in the Chat: it is a row of its own at the end, as the stream is.
         let heldList = held.list
         let heldRows = TeamHeldRules.place(heldList.rows, listed: Set(context.model.tasks.map(\.taskId))).orphans
+        let showPlaceholder = messages.isEmpty && outbox.isEmpty && windowFirst == nil
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 if notificationFailed {
@@ -742,9 +728,9 @@ struct TeamConversationView: View {
                 ForEach(earlierPosts, id: \.self) { id in
                     Button("teams_settings_channel_open_thread") { showPost(id) }
                 }
-                if messages.isEmpty && outbox.isEmpty && windowFirst == nil {
+                if showPlaceholder {
                     if thread == nil && conversation.lastSeq > 0 {
-                        Text("teams_loading_messages")
+                        ProgressView("teams_loading_messages")
                             .font(.footnote).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity).padding(.vertical, 24)
                     } else {
@@ -841,7 +827,7 @@ struct TeamConversationView: View {
             .scrollTargetLayout()
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .defaultScrollAnchor(.bottom, for: .alignment)
+        .defaultScrollAnchor(showPlaceholder && heldRows.isEmpty ? .center : .bottom, for: .alignment)
         .scrollPosition($position)
         .onScrollPhaseChange { _, phase in
             if phase == .interacting { seekOnOpen = false }
@@ -1087,7 +1073,7 @@ struct TeamConversationView: View {
         if let voice {
             let settings = { navigation.showSettings(.voice, origin: navigation.selectedTab) }
             if let guidance = AudioSetupGuidance.forPhase(voice.phase, message: voice.statusDetail) {
-                AudioSetupBanner(guidance: guidance, onConfigure: settings, onDismiss: voice.close)
+                AudioSetupBanner(guidance: guidance, onConfigure: settings, onDismiss: voice.close, accountName: voice.quotaAccountName)
             } else if voice.isPresented {
                 InlineVoicePanel(controller: voice, onConfigure: settings)
             }

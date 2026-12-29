@@ -1143,6 +1143,22 @@ extension Composer {
 struct AudioPromptBinding: Decodable, Equatable {
     let sessionId: String
     let profileId: String
+    var accountScope: String? = nil
+
+    var pin: String? { accountScope == "unbound" ? nil : accountScope }
+
+    static func replyMessage(_ error: Error) -> String? {
+        if error is CancellationError { return nil }
+        if let failure = error as? AudioServiceFailure {
+            switch failure {
+            case .cancelled: return nil
+            case .nativeFailure(let message):
+                if let issue = AudioAccountIssue.legacy(message) { return issue.message }
+            default: break
+            }
+        }
+        return String(localized: "audio_reply_failed")
+    }
 }
 
 struct AudioPromptDraft {
@@ -1188,7 +1204,7 @@ private struct AudioPromptSheet: View {
     @State private var native: NativeVoiceTarget?
     @State private var spoken = false
     @State private var waiting = false
-    @State private var replyFailed = false
+    @State private var replyFailure: String?
     @State private var target: AudioPromptBinding?
     @State private var question = ""
     @State private var clip: Data?
@@ -1250,29 +1266,36 @@ private struct AudioPromptSheet: View {
                         }.disabled(busy)
                     }
                     if waiting { ProgressView("audio_reply_waiting") }
-                    if replyFailed { Text("audio_reply_failed").foregroundStyle(.red) }
+                    if let replyFailure { Text(verbatim: replyFailure).foregroundStyle(.red) }
                     if failed { Text("audio_clip_error").foregroundStyle(.red) }
                 }
                 Button(spoken || chatVoice ? LocalizedStringKey("audio_native_reply") : LocalizedStringKey("audio_send_chat")) {
                     guard let clip, let target else { return }
                     busy = true
                     if spoken || chatVoice {
-                        guard let native = chatVoice ? NativeVoiceTarget(profile: target.profileId, model: chatModel, voice: nil, revision: AudioConfigurationStore.shared.revision, question: question) : native else { busy = false; return }
+                        guard let native = chatVoice ? NativeVoiceTarget(profile: target.profileId, model: chatModel, voice: nil, revision: AudioConfigurationStore.shared.revision, question: question, accountScope: target.pin) : native else { busy = false; return }
                         waiting = true
-                        replyFailed = false
+                        replyFailure = nil
                         operation = Task {
                             defer { busy = false; waiting = false }
                             do {
-                                let pcm = try await engine.nativeVoiceReply(binding: target, target: native, wave: clip)
+                                let reply = try await engine.nativeVoiceReply(binding: target, target: native, wave: clip)
                                 try Task.checkCancellation()
-                                guard await engine.recordingBinding() == target, native.question != nil || NativeVoiceTarget.current == native
-                                else { throw AudioServiceFailure.unavailable }
+                                guard await engine.recordingBinding() == target,
+                                      engine.isCurrentVoiceTarget(target, native),
+                                      IOSAudioProviderService.shared.acceptsScope(reply.scope, profile: native.profile)
+                                else { throw CancellationError() }
+                                try Task.checkCancellation()
                                 waiting = false
                                 let claim = try VoiceInteractionOwnership.shared.acquireMedia()
                                 defer { VoiceInteractionOwnership.shared.releaseMedia(claim) }
-                                _ = try await player.play(pcm: pcm, sampleRateHz: 24000, maximumBytes: 8388608)
+                                _ = try await player.play(pcm: reply.pcm, sampleRateHz: 24000, maximumBytes: 8388608)
                                 dismiss()
-                            } catch { replyFailed = true }
+                            } catch {
+                                guard !Task.isCancelled, await engine.recordingBinding() == target,
+                                      engine.isCurrentVoiceTarget(target, native) else { return }
+                                replyFailure = AudioPromptBinding.replyMessage(error)
+                            }
                         }
                         return
                     }

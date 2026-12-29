@@ -74,6 +74,9 @@ pub struct AudioRequest {
     /// Exact, generation-fenced account selected in a managed account preview.
     /// Never sent on automatic or session routes.
     pub expected_account_scope: Option<String>,
+    /// A live Bot call must bind to this existing Agent or fail. This is
+    /// an equality constraint, never a source of credentials or permissions.
+    pub expected_agent: Option<SessionContext>,
     /// Optional locale hint translated through the selected provider's audio capabilities.
     pub language: Option<String>,
     /// Optional provider voice identifier for speech synthesis.
@@ -103,7 +106,7 @@ fn default_limit() -> usize {
 pub struct AudioProviderHost {
     client: sdk::LlmClient,
     credential_ids: BTreeMap<String, String>,
-    managed_scopes: BTreeMap<String, AccountResourceScope>,
+    managed_scopes: Option<BTreeMap<String, AccountResourceScope>>,
     bound_services: llm_runtime::services::ProviderServices,
     #[cfg(test)]
     credential_probes: std::sync::atomic::AtomicUsize,
@@ -162,7 +165,7 @@ impl AudioProviderHost {
         Self {
             client: services.client().clone(),
             credential_ids,
-            managed_scopes: BTreeMap::new(),
+            managed_scopes: None,
             bound_services: services,
             #[cfg(test)]
             credential_probes: std::sync::atomic::AtomicUsize::new(0),
@@ -176,17 +179,20 @@ impl AudioProviderHost {
         mut self,
         accounts: &[lingxi_core::host::provider_accounts::AccountMetadata],
     ) -> Self {
-        self.managed_scopes = accounts
-            .iter()
-            .map(|account| {
-                let scope = AccountResourceScope {
-                    store_scope: account.credential_ref.store_scope.clone(),
-                    account_id: account.account_id.clone(),
-                    identity_generation: account.identity_generation,
-                };
-                (format!("account.{}", account.account_id), scope)
-            })
-            .collect();
+        self.managed_scopes = Some(
+            accounts
+                .iter()
+                .filter(|account| account.enabled)
+                .map(|account| {
+                    let scope = AccountResourceScope {
+                        store_scope: account.credential_ref.store_scope.clone(),
+                        account_id: account.account_id.clone(),
+                        identity_generation: account.identity_generation,
+                    };
+                    (format!("account.{}", account.account_id), scope)
+                })
+                .collect(),
+        );
         self
     }
 
@@ -310,6 +316,23 @@ impl AudioProviderHost {
                 "unknown realtime interaction mode",
             ));
         }
+        if let Some(expected) = &request.expected_agent {
+            if request.kind != "realtime"
+                || request.interaction.as_deref() != Some("interruptible")
+                || request.cloud.binding != "follow_session"
+                || request.cloud.profile_id.is_some()
+                || request
+                    .cloud
+                    .model_id
+                    .as_deref()
+                    .is_none_or(|id| id.trim().is_empty())
+                || expected.session_id.trim().is_empty()
+                || expected.profile_id.trim().is_empty()
+                || expected.account_scope.trim().is_empty()
+            {
+                return Err(failure("invalid_request", "invalid live Agent binding"));
+            }
+        }
         if request.question.as_ref().is_some_and(|q| {
             q.len() > 16384 || request.interaction.as_deref() != Some("chat_voice")
         }) || (request.interaction.as_deref() == Some("chat_voice")
@@ -374,7 +397,13 @@ impl AudioProviderHost {
         // A concrete profile and a supplied session pin must name the same
         // account, even on hosts without an eagerly loaded account directory.
         if let Some(id) = profile.strip_prefix("account.") {
-            let managed = self.managed_scopes.get(&profile);
+            let managed = self
+                .managed_scopes
+                .as_ref()
+                .and_then(|rows| rows.get(&profile));
+            if self.managed_scopes.is_some() && managed.is_none() {
+                return Err(invalid_account_binding());
+            }
             if account == lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE {
                 if let Some(scope) = managed {
                     account = serde_json::to_string(scope).expect("serializable account scope");
@@ -383,6 +412,15 @@ impl AudioProviderHost {
                 let supplied = serde_json::from_str::<AccountResourceScope>(&account)
                     .map_err(|_| invalid_account_binding())?;
                 if supplied.account_id != id || managed.is_some_and(|scope| scope != &supplied) {
+                    return Err(invalid_account_binding());
+                }
+            }
+        }
+        if let Some(directory) = &self.managed_scopes {
+            if account != UNBOUND_ACCOUNT_SCOPE {
+                let pin = serde_json::from_str::<AccountResourceScope>(&account)
+                    .map_err(|_| invalid_account_binding())?;
+                if directory.get(&format!("account.{}", pin.account_id)) != Some(&pin) {
                     return Err(invalid_account_binding());
                 }
             }
@@ -561,6 +599,8 @@ impl AudioProviderHost {
             let interaction_supported = operation!=audio::AudioOperation::NativeRealtime ||
                 chosen.is_some_and(|id|sdk::realtime::supports_voice_interaction(id,duplex));
             let agent_supported=caps.agent_conversation && chosen.is_some_and(sdk::realtime::supports_agent_audio);
+            let agent_duplex = agent_supported && interaction_supported && duplex
+                && caps.native_realtime_contract.as_ref().is_some_and(|contract| contract.audio_truncation);
             let supported = adapter_supported;
             let workspace_invalid = if operation == audio::AudioOperation::NativeRealtime && caps.provider_id == "qwen" {
                 use sdk::providers::qwen::realtime::{QwenRealtimeRegion,QwenRealtimeRoute};
@@ -607,7 +647,7 @@ impl AudioProviderHost {
                 "credentialId":self.credential_ids.get(&route.profile_name),
                 "profileId":route.profile_name,"providerId":caps.provider_id,"modelId":model_id,
                 "maxDurationSeconds":model.ok().and_then(|m| m.max_duration_seconds),
-                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":agent_supported,
+                "models":models,"streaming":caps.supports(audio::AudioOperation::LiveAsr),"realtime":caps.native_realtime_contract.is_some(),"agentConversation":agent_supported,"agentDuplex":agent_duplex,
                 "capabilities":caps.native_realtime_contract.map(|mut c|{if !agent_supported{c.tools=false;c.history_import=false;c.audio_truncation=false;}c})});
             if supported && configuration_reason.is_none() {
                 if let Some(issue) = account_issue {
@@ -935,8 +975,19 @@ fn service_failure(error: llm_runtime::LlmError) -> Value {
     }
 }
 
-fn provider_failure(error: audio::AudioError) -> Value {
+// Streaming Chat replies and direct speech requests use the same public codes.
+fn account_failure_reason(kind: sdk::protocol::LlmErrorKind) -> Option<&'static str> {
     use sdk::protocol::LlmErrorKind;
+    match kind {
+        LlmErrorKind::QuotaExceeded => Some("quota_exhausted"),
+        LlmErrorKind::RateLimited => Some("rate_limited"),
+        LlmErrorKind::Authentication => Some("needs_auth"),
+        LlmErrorKind::PermissionDenied => Some("access_denied"),
+        _ => None,
+    }
+}
+
+fn provider_failure(error: audio::AudioError) -> Value {
     use sdk::providers::openai::audio::AudioError as OpenAiError;
     // Preserve a useful status without returning provider bodies, identifiers,
     // or error messages that could echo credentials supplied in a request.
@@ -961,13 +1012,7 @@ fn provider_failure(error: audio::AudioError) -> Value {
             }
             _ => None,
         });
-    let reason = match classification {
-        Some(LlmErrorKind::QuotaExceeded) => Some("quota_exhausted"),
-        Some(LlmErrorKind::RateLimited) => Some("rate_limited"),
-        Some(LlmErrorKind::Authentication) => Some("needs_auth"),
-        Some(LlmErrorKind::PermissionDenied) => Some("access_denied"),
-        _ => None,
-    };
+    let reason = classification.and_then(account_failure_reason);
     let (kind, message) = match error.kind {
         audio::AudioErrorKind::InvalidRequest => {
             ("invalid_request", "audio request validation failed")
@@ -1236,6 +1281,7 @@ mod tests {
                 "identityGeneration":1,"configRevision":1,"userPriority":0}]
         }))
         .unwrap();
+        let host = host.with_managed_accounts(&accounts.accounts);
         for profile in ["openai".to_owned(), format!("account.{id}")] {
             let mut query = request("realtime");
             query["cloud"]["profileId"] = json!(profile);
@@ -1250,6 +1296,20 @@ mod tests {
             assert_eq!(scope.account_id, id);
             assert_eq!(scope.store_scope, "fixture");
             assert_eq!(scope.identity_generation, 1);
+            query["cloud"]["binding"] = json!("follow_session");
+            query["session"] = json!({"sessionId":"s","profileId":profile,
+                "accountScope":preview["accountScope"]});
+            assert!(host
+                .resolve(&host.parse(&query.to_string()).unwrap())
+                .is_ok());
+            query["session"]["accountScope"] = json!(json!({
+                "store_scope":"fixture","account_id":id,"identity_generation":2
+            })
+            .to_string());
+            let stale = host
+                .capability_value(&query.to_string(), Some(&accounts))
+                .await;
+            assert_eq!(stale["error"]["kind"], "invalid_request");
             assert!(!preview.to_string().contains("host-test-key"));
         }
         assert!(wire.sent.lock().unwrap().is_empty());

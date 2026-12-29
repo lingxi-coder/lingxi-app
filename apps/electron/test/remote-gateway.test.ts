@@ -835,3 +835,41 @@ test('image previews decode once and resize once across all encoding attempts', 
   }
   assert.equal(fitImage(createImageCodec(() => ({ isEmpty: () => false, getSize: () => ({ width: 10, height: 5 }) } as any)), input), input);
 });
+
+test('list snapshots sharing once on either side of I/O, including warm titles', async () => {
+  const f = gatewayFixture();
+  const count = 256;
+  f.settings.sessions = Array.from({ length: count }, (_, i) => ({ sessionId: String(i), projectPath: '/a' }));
+  let checks = 0;
+  f.settings.isSessionArchived = () => { checks++; return false; };
+  try {
+    for (let round = 0; round < 2; round++) {
+      checks = 0;
+      const list = await f.call('sessions.list', {}) as { sessions: unknown[] };
+      assert.equal(list.sessions.length, count);
+      assert.equal(checks, count * 2);
+    }
+  } finally { f.gateway.dispose(); }
+});
+
+test('a title lookup cannot transfer its cached title or activity to a reassigned session', async () => {
+  const f = gatewayFixture();
+  f.enable(SESSION_A);
+  let lookups = 0;
+  const gateway = new SessionGateway({
+    runtimes: f.runtimes, policy: f.policy, clock: f.clock, diagnostics: () => undefined,
+    commands: new RemoteCommands({ allowAlwaysAllow: () => false, echo: () => undefined, clock: f.clock }),
+    sessionInfo: async ref => {
+      if (++lookups === 2) f.settings.sessions = [{ ...ref, projectPath: '/other' }];
+      return { title: 'Title ' + lookups, activity_json: String(lookups) };
+    },
+  });
+  const list = async () => (await gateway.handle(f.phone, 'sessions.list', {}, f.channel) as any).sessions;
+  try {
+    assert.equal((await list())[0].title, 'Title 1');
+    assert.deepEqual(await list(), []);
+    const third = (await list())[0];
+    assert.equal(third.title, 'Title 3');
+    assert.equal(third.activityJson, '3');
+  } finally { gateway.dispose(); f.gateway.dispose(); }
+});

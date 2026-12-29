@@ -1,0 +1,233 @@
+.lx-browser {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 48%;
+  min-width: min(330px, 65%);
+  border-left: 1px solid var(--line);
+  font-size: 13px;
+}
+.lx-browser :is(header, form, footer, section) {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.lx-browser section {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.lx-browser button,
+.lx-browser input,
+.lx-note textarea {
+  border: 0;
+  color: inherit;
+  background: transparent;
+  border-radius: 7px;
+  padding: 6px 9px;
+  font: inherit;
+}
+.lx-browser button {
+  cursor: pointer;
+  white-space: nowrap;
+}
+.lx-browser button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.lx-browser button:is(:hover, :focus-visible, [aria-pressed='true']),
+.lx-browser input,
+.lx-tabs [data-selected='true'],
+.lx-note textarea {
+  background: var(--hover);
+}
+.lx-browser input,
+.lx-tabs {
+  flex: 1;
+  min-width: 0;
+}
+.lx-tabs {
+  display: flex;
+  gap: 4px;
+  overflow: auto;
+  scrollbar-width: none;
+}
+.lx-tabs div {
+  display: flex;
+  flex: none;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.lx-tabs button:last-child {
+  flex: none;
+}
+.lx-tabs button:first-child {
+  min-width: 0;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lx-browser-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  color: var(--muted);
+}
+.lx-browser-body p,
+.lx-viewport {
+  margin: auto;
+}
+.lx-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+}
+.lx-viewport img {
+  width: 100%;
+  display: block;
+}
+.lx-pointer,
+.lx-highlight {
+  position: absolute;
+  pointer-events: none;
+}
+.lx-pointer {
+  color: #111;
+  text-shadow: 0 0 2px white;
+  transform: rotate(-130deg);
+}
+.lx-highlight {
+  background: #438aff40;
+  box-shadow: inset 0 0 0 2px #438aff;
+}
+.lx-capture {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  resize: none;
+  overflow: hidden;
+  color: transparent;
+  caret-color: transparent;
+  background: transparent;
+  outline: none;
+}
+.lx-browser footer {
+  border-top: 1px solid var(--line);
+  border-bottom: 0;
+}
+.lx-browser footer span {
+  margin-right: auto;
+  color: var(--muted);
+}
+.lx-note code,
+.lx-note textarea {
+  width: 100%;
+  max-height: 75px;
+  overflow: auto;
+}
+@media (max-width: 960px) {
+  .lx-browser {
+    position: absolute;
+    z-index: 8;
+    inset: 0 0 0 auto;
+    width: min(95%, 530px);
+  }
+}
+.lx-browser .lx-expand {
+  display: grid;
+  place-items: center;
+  margin-inline-end: 5px;
+  padding: 6px;
+}
+.lx-browser[data-expanded='true'] {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  width: auto;
+  min-width: 0;
+  border-left: 0;
+}
+.lx-browser[data-expanded='true'] .lx-browser-body {
+  container-type: size;
+  min-height: 0;
+  overflow: hidden;
+}
+.lx-browser[data-expanded='true'] .lx-viewport {
+  width: min(100%, calc(100cqh * 960 / 800));
+  flex: none;
+}
+@media (max-width: 960px) {
+  /* The compact panel already overlays chat. Keep approvals reachable. */
+  .lx-browser[data-needs-chat='true'] {
+    display: none;
+  }
+}
+
+/* Keep the card in flow. The tabs can scroll, while every browser action
+   and the page viewport stay in the same place as a notice comes and goes. */
+.lx-browser > header {
+  container-type: inline-size;
+}
+.lx-browser > header > .desktop-inbox-toast {
+  position: relative;
+  inset: auto;
+  flex: 0 0 clamp(62px, 46%, 360px);
+  inline-size: auto;
+  min-inline-size: 0;
+  block-size: 28px;
+  padding: 0 2px 0 6px;
+  gap: 2px;
+  border-radius: 7px;
+  background: var(--hover);
+  box-shadow: none;
+  animation: none;
+  z-index: auto;
+}
+.lx-browser > header .desktop-inbox-toast button {
+  min-inline-size: 0;
+  min-block-size: 0;
+  block-size: 26px;
+  padding: 0;
+  gap: 5px;
+}
+.lx-browser > header .desktop-inbox-toast-dismiss {
+  inline-size: 24px;
+}
+.lx-browser > header .desktop-inbox-toast-icon {
+  inline-size: 20px;
+  block-size: 20px;
+  background: transparent;
+}
+.lx-browser > header .desktop-inbox-toast-copy {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.lx-browser > header .desktop-inbox-toast-copy > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: inherit;
+  margin: 0;
+  font-size: 12px;
+}
+.lx-browser > header .desktop-inbox-toast-copy strong {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@container (max-width: 380px) {
+  .lx-browser > header > .desktop-inbox-toast {
+    flex-basis: 62px;
+  }
+  .lx-browser > header .desktop-inbox-toast-copy {
+    position: absolute;
+    clip-path: inset(50%);
+    inline-size: 1px;
+  }
+}

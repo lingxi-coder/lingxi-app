@@ -49,6 +49,87 @@ final class IOSAudioServiceTests: XCTestCase {
         XCTAssertEqual(installed.readiness(for: "zh-CN"), .available)
     }
 
+    func testBotSpeechUsesOnlyStandardVoicesInSelectedLanguage() {
+        let inventory = SystemSpeechInventory(identifiers: ["personal", "other", "standard"], defaultLanguage: nil, voices: [
+            .init(identifier: "personal", name: "Private", language: "en-US", quality: 1, isPersonal: true),
+            .init(identifier: "other", name: "Other", language: "zh-CN", quality: 1),
+            .init(identifier: "standard", name: "Standard", language: "en-GB", quality: 1),
+        ])
+        XCTAssertEqual(inventory.standardVoiceID(for: "en-US"), "standard")
+        XCTAssertNil(inventory.standardVoiceID(for: "fr-FR"))
+        XCTAssertNil(SystemSpeechInventory.pending.standardVoiceID(for: "en-US"))
+    }
+
+    func testSpeechDiscoveryRunsOffMainAndSharesOnlyOverlappingLanguages() async {
+        let delivered = expectation(description: "each host gets its language")
+        delivered.expectedFulfillmentCount = 3
+        var results: [String] = []
+        let loader = SystemSpeechInventoryLoader { language in
+            XCTAssertFalse(Thread.isMainThread)
+            return SystemSpeechInventory(identifiers: [UUID().uuidString], defaultLanguage: language)
+        }
+        for language in ["en-US", "en-US", "zh-CN"] {
+            loader.refresh(language: language) { inventory in
+                XCTAssertTrue(Thread.isMainThread)
+                XCTAssertEqual(inventory.defaultLanguage, language)
+                if language == "en-US" { results.append(contentsOf: inventory.identifiers) }
+                delivered.fulfill()
+            }
+        }
+        await fulfillment(of: [delivered], timeout: 5)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(Set(results).count, 1)
+
+        let refreshed = expectation(description: "a later refresh can see new voices")
+        loader.refresh(language: "en-US") { inventory in
+            XCTAssertNotEqual(inventory.identifiers.first, results.first)
+            refreshed.fulfill()
+        }
+        await fulfillment(of: [refreshed], timeout: 5)
+    }
+
+    func testColdSpeechAdmissionUsesTheRequestedLanguageAfterAnUnavailablePreview() async {
+        let loader = SystemSpeechInventoryLoader { language in
+            XCTAssertEqual(language, "en-US")
+            return SystemSpeechInventory(identifiers: [], defaultLanguage: language)
+        }
+        let service = IOSAudioService(speechInventoryLoader: loader)
+        let snapshot = AudioConfigurationSnapshot(configuration: .init(
+            recognition: .init(source: .system), speech: .init(source: .system), language: "zh-CN"
+        ), revision: 1)
+        let preview = AudioConfigurationRuntime.route(
+            kind: .speech, snapshot: snapshot, languageOverride: "en-US", speechInventory: .pending
+        )
+        XCTAssertEqual(preview.status, .unavailable)
+        let admitted = await service.localSpeechRoute(snapshot, route: preview, language: "en-US", voice: nil)
+        XCTAssertEqual(admitted.effective?.source, .system)
+        XCTAssertEqual(admitted.status, .ready)
+    }
+
+    func testCancelledAndTimedOutSpeechLookupsLeaveOtherHostsSubscribed() async {
+        let release = DispatchSemaphore(value: 0)
+        let started = expectation(description: "background lookup started")
+        let delivered = expectation(description: "original host still receives the result")
+        let loader = SystemSpeechInventoryLoader { language in
+            started.fulfill()
+            _ = release.wait(timeout: .now() + 5)
+            return SystemSpeechInventory(identifiers: [], defaultLanguage: language)
+        }
+        let cancelled = Task { await loader.snapshot(language: "en-US") }
+        await fulfillment(of: [started], timeout: 2)
+        loader.refresh(language: "en-US") { inventory in
+            XCTAssertEqual(inventory.defaultLanguage, "en-US")
+            delivered.fulfill()
+        }
+        cancelled.cancel()
+        let result = await cancelled.value
+        XCTAssertNil(result)
+        let expired = await loader.snapshot(language: "en-US", timeout: .milliseconds(10))
+        XCTAssertNil(expired)
+        release.signal()
+        await fulfillment(of: [delivered], timeout: 2)
+    }
+
     func testFlowBargeInRecognitionUsesDuplexSessionPurpose() {
         XCTAssertEqual(
             IOSAudioService.recognitionSessionPurpose(for: .ui(instanceID: "flow-barge-in")),
@@ -1027,7 +1108,12 @@ final class IOSAudioServiceTests: XCTestCase {
             ),
             expectedRevision: store.revision
         )
-        let service = IOSAudioService(configurationStore: store, serviceEpoch: 79, onInvalidation: { _ in })
+        let loader = SystemSpeechInventoryLoader { _ in
+            XCTFail("A local-only policy rejection must not wait for system voice discovery")
+            return .pending
+        }
+        let service = IOSAudioService(configurationStore: store, speechInventoryLoader: loader,
+                                      serviceEpoch: 79, onInvalidation: { _ in })
 
         let result = await service.execute(request(
             identity: identity(generation: 1, epoch: 79),

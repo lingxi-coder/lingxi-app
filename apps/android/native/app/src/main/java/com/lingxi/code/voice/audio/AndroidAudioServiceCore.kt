@@ -1127,6 +1127,7 @@ internal class AndroidAudioServiceCore(
         val ready = CompletableDeferred<RealtimeSpeechSession>()
         lateinit var state: OperationState
         val work = scope.async(start = CoroutineStart.LAZY) {
+            var errorReported = false
             try {
                 requireMicrophonePermission()
                 val capability = provider?.capabilities(request, configuration, "realtime")
@@ -1146,7 +1147,12 @@ internal class AndroidAudioServiceCore(
                     override fun onPlayback(playing: Boolean) { if (state.isLive()) callbacks.onPlayback(playing) }
                     override fun onAgentTurnStarted() { if (state.isLive()) callbacks.onAgentTurnStarted() }
                     override fun onAgentTurnCompleted() { if (state.isLive()) callbacks.onAgentTurnCompleted() }
-                    override fun onError(message: String) { if (state.isLive()) callbacks.onError(message) }
+                    override fun onError(message: String) {
+                        if (state.isLive() && !errorReported) {
+                            errorReported = true
+                            callbacks.onError(message)
+                        }
+                    }
                     override fun onClosed() = callbacks.onClosed()
                 }
                 val lane = AndroidRealtimeAgentLane(operationScope, checkNotNull(provider), driver, request, configuration, capture,
@@ -1172,7 +1178,7 @@ internal class AndroidAudioServiceCore(
                 }
             } catch (error: Throwable) {
                 if (!ready.isCompleted) ready.completeExceptionally(error)
-                if (error !is CancellationException && state.isLive()) callbacks.onError(error.message ?: "Realtime conversation failed.")
+                if (!errorReported && error !is CancellationException && state.isLive()) callbacks.onError(error.message ?: "Realtime conversation failed.")
                 throw error
             } finally {
                 withContext(NonCancellable) {

@@ -46,7 +46,7 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         record("Custom-scheme-general-settings")
     }
 
-    func testExternalNavigationRetainsDraftUntilConfirmed() throws {
+    private func requestWarmNavigation() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["LINGXI_EXTERNAL_URL_DRIVER"] == "1",
                           "Use scripts/run-deeplink-delivery-ui.py for warm external OS delivery")
         let composer = app.textViews["composer.input"]
@@ -65,16 +65,34 @@ final class DeepLinkDeliveryUITests: XCTestCase {
             FileManager.default.fileExists(atPath: sentMarker.path)
         }, evaluatedWith: nil)
         wait(for: [sent], timeout: 10)
-        // Trigger XCTest's system interruption monitor after the OS has received
-        // the link; a springboard-only alert lookup misses this system prompt.
-        app.tap()
-        let approval = app.alerts["打开链接目标？"]
+        let approval = app.staticTexts["external.draft.title"]
+        // Avoid replaying a centre tap into the draft dialog after SpringBoard
+        // dismisses. Use the interruption monitor only for a hidden OS prompt.
+        if !dismissSystemOpenConfirmation() && !approval.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)).tap()
+        }
         XCTAssertTrue(approval.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertEqual(processIdentifier(), originalProcess, "OS warm delivery must retain the process and its draft")
         record("External-link-draft-approval")
-        approval.buttons["继续编辑"].tap()
+    }
+
+    func testExternalNavigationRetainsDraftUntilConfirmed() throws {
+        try requestWarmNavigation()
+        let approval = app.staticTexts["external.draft.title"]
+        let composer = app.textViews["composer.input"]
+        app.buttons["继续编辑"].tap()
+        XCTAssertTrue(approval.waitForNonExistence(timeout: 5))
         XCTAssertEqual(composer.value as? String, "Keep this external-link draft")
         XCTAssertFalse(app.navigationBars["通用"].exists)
+    }
+
+    func testConfirmDraftNavigationOpensRequestedSettings() throws {
+        try requestWarmNavigation()
+        let confirm = app.buttons["external.draft.continue"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(app.navigationBars["通用"].exists)
+        confirm.tap()
+        XCTAssertTrue(app.navigationBars["通用"].waitForExistence(timeout: 15), app.debugDescription)
     }
 
     func testImportLinkShowsInertReview() throws {
@@ -122,12 +140,15 @@ final class DeepLinkDeliveryUITests: XCTestCase {
         app.activate()
     }
 
-    private func dismissSystemOpenConfirmation(timeout: TimeInterval = 2) {
+    @discardableResult
+    private func dismissSystemOpenConfirmation(timeout: TimeInterval = 2) -> Bool {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let confirmation = springboard.alerts.buttons.matching(
             NSPredicate(format: "label IN %@", ["Open", "打开"])
         ).firstMatch
-        if confirmation.waitForExistence(timeout: timeout) { confirmation.tap() }
+        guard confirmation.waitForExistence(timeout: timeout) else { return false }
+        confirmation.tap()
+        return true
     }
 
     private func record(_ name: String) {

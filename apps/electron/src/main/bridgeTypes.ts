@@ -67,6 +67,7 @@ export interface BridgeLaunchConfig {
   promptDirectories?: readonly string[];
   settingsEnvironment?: Readonly<Record<string, string>>;
   /** Main-process authority, kept separate from user/workspace environment snapshots. */
+  openBrowserTransport?: () => { path: string; dispose(): void } | undefined;
   computerUseEnvironment?: Readonly<{
     LINGXI_DESKTOP_COMPUTER_POLICY: string;
     LINGXI_DESKTOP_BROWSER_DESCRIPTOR: string;
@@ -107,6 +108,7 @@ export interface BridgeRuntimeVersions {
 }
 
 export interface BridgeManagerOptions {
+  consent?: import('./desktopSafety.js').DesktopConsent;
   /** Checked synchronously at admission, after any asynchronous preparation. */
   assertTurnStartAllowed?(workspace: string): void;
   sideChatStorage?: import('./sideChatStore.js').SideChatStorage;

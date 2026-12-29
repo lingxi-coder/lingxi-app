@@ -7,6 +7,7 @@ struct ConversationListRow<Avatar: View, Badges: View>: View {
     let preview: ConversationPreview
     let time: String
     let unread: Bool
+    var reservesPreviewSpace = true
     @ViewBuilder let avatar: () -> Avatar
     @ViewBuilder let badges: () -> Badges
 
@@ -35,7 +36,7 @@ struct ConversationListRow<Avatar: View, Badges: View>: View {
                         }
                         let message = Text(verbatim: preview.text).foregroundStyle(.secondary)
                         if accessible { message } else {
-                            message.lineLimit(preview.byline == nil ? 2 : 1, reservesSpace: true)
+                            message.lineLimit(preview.byline == nil ? 2 : 1, reservesSpace: reservesPreviewSpace)
                         }
                     }
                     .font(.subheadline)

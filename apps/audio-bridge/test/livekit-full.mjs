@@ -1,6 +1,5 @@
-// Real 32-way SFU fan-out, one decoding process per four virtual clients.
-// All receiver subscriptions remain active. Rotate the PCM probe independently
-// and verify RTP byte growth for every subscribed stream for the whole run.
+// Keep all 32 x 31 remote audio streams open. Check the source tone on
+// every stream in every cycle, as well as the continuous PCM delivery.
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -12,16 +11,18 @@ import {
   LocalAudioTrack,
   Room,
   RoomEvent,
-  TrackPublishOptions,
   TrackSource,
   dispose,
 } from '@livekit/rtc-node';
 import { RoomServiceClient } from 'livekit-server-sdk';
-import { LiveKitRoom } from '../src/livekitRoom.ts';
+import { LiveKitRoom, speechPublishOptions } from '../src/livekitRoom.ts';
+import { classifyProbe, completeStream, detectTone } from './livekitTiming.mjs';
 
 assert.equal(process.env.LINGXI_TEST_LIVEKIT, '1');
 const count = 32,
-  group = 4,
+  // Each SDK worker services all tracks on one event loop. Limit a burst
+  // to 62 inbound tracks per process without shedding subscriptions.
+  group = 2,
   paths = count * (count - 1);
 // All senders run at 50 fps. Independent devices do not share one timer
 // interrupt. Keep the synchronized burst as a separate contention test.
@@ -36,6 +37,9 @@ const tones = Array.from({ length: count }, (_, i) => {
   const cos = Float64Array.from({ length: 960 }, (_, j) => Math.cos(j * w));
   return { sin, cos, pcm: Int16Array.from(sin, (x) => 6000 * x) };
 });
+// Every cycle has a distinct tone for a given SSRC. A buffered previous
+// cycle cannot be mistaken for a late start of this one.
+const toneAt = (index, cycle) => tones[(index + cycle) % count];
 const until = async (check, message, ms = 30000) => {
   const end = Date.now() + ms;
   while (!check()) {
@@ -54,7 +58,17 @@ async function worker() {
     const room = new Room();
     // One tokenRefreshed listener per bound audio track.
     room.setMaxListeners(count + 3);
-    const c = { index, room, inputs: new Map(), probes: [], windows: [], starts: [], energy: [], seen: new Set() };
+    const c = {
+      index,
+      room,
+      inputs: new Map(),
+      readers: new Set(),
+      probes: [],
+      streams: [],
+      starts: [],
+      energy: [],
+      seen: new Set(),
+    };
     clients.push(c);
     room.on(RoomEvent.Disconnected, () => {
       if (!stopped) invalid++;
@@ -77,90 +91,110 @@ async function worker() {
     return { index, sid: room.localParticipant.sid, identity: room.localParticipant.identity };
   };
   async function publish(c) {
-    c.source = new AudioSource(48000, 1, 40);
+    // A paced virtual microphone needs headroom when the SDK thread is
+    // descheduled. This is a capacity, not a pre-roll. Keep events on their
+    // original wall-clock deadlines, including during a burst.
+    c.source = new AudioSource(48000, 1, 200);
     c.track = LocalAudioTrack.createAudioTrack('mic', c.source);
-    await c.room.localParticipant.publishTrack(
-      c.track,
-      new TrackPublishOptions({ source: TrackSource.SOURCE_MICROPHONE }),
-    );
+    await c.room.localParticipant.publishTrack(c.track, speechPublishOptions());
   }
   const subscriptions = (c) =>
     [...c.room.remoteParticipants.values()]
       .filter((p) => p.name !== 'LingXi Bot')
       .flatMap((p) => [...p.trackPublications.values()].filter((pub) => pub.source === TrackSource.SOURCE_MICROPHONE));
+  function selectedCandidate(entries) {
+    const records = entries.map(({ stats }) => stats.value);
+    const selected = records.find((s) => s.transport?.selectedCandidatePairId)?.transport.selectedCandidatePairId;
+    if (!selected) return;
+    const pair = records.find((s) => s.rtc?.id === selected)?.candidatePair;
+    if (!pair?.remoteCandidateId) return;
+    return records.find((s) => s.rtc?.id === pair.remoteCandidateId)?.candidate;
+  }
   async function readStats(c) {
     const { publisherStats, subscriberStats } = await c.room.getRtcStats();
     const flows = new Map();
-    let sent = 0,
-      lost = 0;
+    let sent = 0, txPackets = 0, rxPackets = 0, discarded = 0, samples = 0, jitter = 0,
+      lost = 0,
+      delay = 0,
+      emitted = 0,
+      decodeTime = 0, processingDelay = 0, targetDelay = 0, concealed = 0;
     for (const { stats: s } of [...publisherStats, ...subscriberStats]) {
-      if (s.case === 'outboundRtp') sent += Number(s.value.sent?.bytesSent ?? 0);
+      if (s.case === 'outboundRtp') {
+        sent += Number(s.value.sent?.bytesSent ?? 0);
+        txPackets += Number(s.value.sent?.packetsSent ?? 0);
+      }
       if (s.case === 'inboundRtp') {
         flows.set(s.value.stream?.ssrc, Number(s.value.inbound?.bytesReceived ?? 0));
         lost += Number(s.value.received?.packetsLost ?? 0);
+        rxPackets += Number(s.value.received?.packetsReceived ?? 0);
+        jitter += Number(s.value.received?.jitter ?? 0);
+        discarded += Number(s.value.inbound?.packetsDiscarded ?? 0);
+        samples += Number(s.value.inbound?.totalSamplesReceived ?? 0);
+        delay += Number(s.value.inbound?.jitterBufferDelay ?? 0);
+        emitted += Number(s.value.inbound?.jitterBufferEmittedCount ?? 0);
+        decodeTime += Number(s.value.inbound?.totalDecodeTime ?? 0);
+        processingDelay += Number(s.value.inbound?.totalProcessingDelay ?? 0);
+        targetDelay += Number(s.value.inbound?.jitterBufferTargetDelay ?? 0);
+        concealed += Number(s.value.inbound?.concealedSamples ?? 0);
       }
     }
-    return { flows, sent, lost };
+    // Single-PC LiveKit reports inbound streams in publisherStats.
+    const receiving = subscriberStats.length ? subscriberStats : publisherStats;
+    const remote = selectedCandidate(receiving);
+    return {
+      flows, sent, txPackets, rxPackets, discarded, samples, jitter, lost, delay, emitted, concealed, decodeTime, processingDelay, targetDelay,
+      transport: remote?.protocol ?? 'unknown', port: remote?.port,
+    };
   }
-  function probe(c, index, at, cycle) {
-    const { sin, cos } = tones[index];
+  // Attach once, before the simultaneous start. Never detach after a match.
+  function receive(c, index) {
     const audio = new AudioStream(c.inputs.get(c.identities[index]).track, {
       sampleRate: 48000,
       numChannels: 1,
-      frameSizeMs: 20,
+      frameSizeMs: 100,
     });
     const reader = audio.getReader();
-    c.reader = reader;
-    // Retain counters only. A late tone helps explain a miss but never
-    // satisfies the original 850 ms observation window.
-    const window = { frames: 0, peakRms: 0, bestTone: 0, firstLateMs: null };
-    c.windows[cycle] = window;
+    c.readers.add(reader);
+    const path = { index, frames: 0, samples: 0, last: 0, gap: 0, matched: -1 };
+    c.streams.push(path);
     void (async () => {
-      while (c.reader === reader && !stopped) {
-        const item = await reader.read();
-        if (item.done) return;
-        const x = item.value.data;
+      while (c.readers.has(reader) && !stopped) {
+        const { value, done } = await reader.read();
+        if (done) {
+          if (!stopped && c.readers.has(reader)) invalid++;
+          return;
+        }
+        const arrived = time();
+        const x = value.data;
         try {
-          const arrived = time();
-          const delay = arrived - at;
-          if (c.reader !== reader || delay < 0) continue;
-          let a = 0,
-            b = 0,
-            power = 0;
-          for (let i = 0; i < x.length; i++) {
-            a += x[i] * sin[i];
-            b += x[i] * cos[i];
-            power += x[i] * x[i];
-          }
-          const strength = power > 0 ? (2 * (a * a + b * b)) / x.length / power : 0;
-          if (delay > 850) {
-            if (power > x.length * 1000000 && strength > 0.55) window.firstLateMs ??= Math.round(delay);
+          const age = arrived - c.start;
+          if (!(age >= 0) || c.finished) continue;
+          if (!x.length || x.length % 960 !== 0 || value.sampleRate !== 48000 || value.channels !== 1) {
+            invalid++;
             continue;
           }
-          window.frames++;
-          window.peakRms = Math.max(window.peakRms, Math.round(Math.sqrt(power / x.length)));
-          if (power > x.length * 1000000) window.bestTone = Math.max(window.bestTone, +strength.toFixed(4));
-          if (power > x.length * 1000000 && strength > 0.55) {
-            c.probes.push({ index, cycle, arrived });
-            c.energy.push(Math.min(1, strength));
-            c.seen.add(index);
-            // Stop copying PCM into the Node stream as soon as the tone is
-            // identified. This releases the probe, not the SFU subscription.
-            await clear(c).catch(() => invalid++);
-            return;
-          }
+          path.gap = Math.max(path.gap, arrived - (path.last || c.start));
+          path.last = arrived;
+          path.frames += x.length / 960;
+          path.samples += x.length;
+          const cycle = Math.floor(age / 1200);
+          if (cycle >= count - 1 || path.matched === cycle) continue;
+          const strength = detectTone(x, toneAt(index, cycle));
+          if (!strength) continue;
+          path.matched = cycle;
+          c.probes.push({ index, cycle, arrived });
+          c.energy.push(strength);
+          c.seen.add(index);
         } finally {
           x.fill(0);
         }
       }
     })().catch(() => {
-      if (c.reader === reader && !stopped) invalid++;
+      if (c.readers.has(reader) && !stopped) invalid++;
     });
   }
-  async function clear(c) {
-    const reader = c.reader;
-    c.reader = undefined;
-    if (reader) await reader.cancel();
+  async function clear(c, reader) {
+    if (c.readers.delete(reader)) await reader.cancel();
   }
   async function execute(cmd, data) {
     if (cmd === 'join') return Promise.all(data.map(init));
@@ -188,38 +222,55 @@ async function worker() {
       );
       for (const c of clients) {
         for (let i = 0; i < count; i++) assert.equal(c.inputs.has(c.identities[i]), i !== c.index);
+        for (let i = 0; i < count; i++) if (i !== c.index) receive(c, i);
+        assert.equal(c.readers.size, count - 1);
         c.before = await readStats(c);
       }
       return clients.reduce((sum, c) => sum + c.inputs.size, 0);
     }
     if (cmd === 'run') {
       const cpu = process.cpuUsage();
-      let peak = 0;
+      let submittedFrames = 0, maxCaptureWait = 0, maxSchedulerLag = 0;
+      let peak = 0, maxFrameLag = 0, overdueFrames = 0;
       // Each virtual device has an independent capture loop. A backpressured
-      // source must not delay the other three devices sharing its Node worker.
-      await Promise.all(
-        clients.map(async (c) => {
-          const phase = framePhase(c.index);
-          for (let cycle = 0; cycle < count - 1; cycle++) {
-            const begin = data + 1200 * cycle;
-            const sender = (c.index + cycle + 1) % count;
-            probe(c, sender, begin + framePhase(sender) + 240, cycle);
-            for (let tick = 0; tick < 60; tick++) {
-              const delay = begin + phase + 20 * tick - time();
-              if (delay > 0) await wait(delay);
-              const active = tick >= 12 && tick < 40;
-              const frame = new AudioFrame(active ? tones[c.index].pcm.slice() : new Int16Array(960), 48000, 1, 960);
-              if (tick === 12) c.starts.push(time());
-              await c.source.captureFrame(frame);
+      // source must not delay the other device sharing its Node worker.
+      const capture = async (c) => {
+        const phase = framePhase(c.index);
+        for (let cycle = 0; cycle < count - 1; cycle++) {
+          const begin = data + 1200 * cycle;
+          for (let tick = 0; tick < 60; tick++) {
+            const due = begin + phase + 20 * tick;
+            const delay = due - time();
+            if (delay > 0) {
+              await wait(delay);
+              maxSchedulerLag = Math.max(maxSchedulerLag, time() - due);
             }
-            await clear(c);
-            peak = Math.max(peak, process.memoryUsage().rss);
+            const active = tick >= 12 && tick < 40;
+            const frame = new AudioFrame(active ? toneAt(c.index, cycle).pcm.slice() : new Int16Array(960), 48000, 1, 960);
+            const submitted = time();
+            const lag = submitted - due;
+            maxFrameLag = Math.max(maxFrameLag, lag);
+            if (lag >= 20) overdueFrames++;
+            if (tick === 12) c.starts.push(submitted);
+            await c.source.captureFrame(frame);
+            submittedFrames++;
+            maxCaptureWait = Math.max(maxCaptureWait, time() - submitted);
           }
-        }),
-      );
+          peak = Math.max(peak, process.memoryUsage().rss);
+        }
+      };
+      for (const c of clients) c.start = data;
+      const end = data + (count - 1) * 1200;
+      await Promise.all(clients.map(capture));
+      await wait(Math.max(0, end - time()));
       const used = process.cpuUsage(cpu);
       await Promise.all(clients.map((c) => c.source.waitForPlayout()));
-      await wait(160);
+      // Finish the last frame's playout, never extend a tone deadline.
+      await wait(Math.max(0, end + 160 - time()));
+      for (const c of clients) {
+        c.finished = true;
+        assert.equal(c.readers.size, count - 1);
+      }
       const measured = [];
       for (const c of clients) {
         const after = await readStats(c);
@@ -236,20 +287,35 @@ async function worker() {
           index: c.index,
           starts: c.starts,
           probes: c.probes,
-          windows: c.windows,
+          streams: c.streams.map(({ index, samples, frames, last, gap }) => ({
+            index, samples, frames, gap: Math.max(gap, end - last),
+          })),
           quality: c.energy,
           rx,
           tx: after.sent - c.before.sent,
+          txPackets: after.txPackets - c.before.txPackets,
+          rxPackets: after.rxPackets - c.before.rxPackets,
+          jitter: after.jitter,
+          discarded: after.discarded - c.before.discarded,
+          samples: after.samples - c.before.samples,
           lost: after.lost - c.before.lost,
+          transport: after.transport,
+          port: after.port,
+          delay: after.delay - c.before.delay,
+          emitted: after.emitted - c.before.emitted,
+          decodeTime: after.decodeTime - c.before.decodeTime,
+          processingDelay: after.processingDelay - c.before.processingDelay,
+          targetDelay: after.targetDelay - c.before.targetDelay,
+          concealed: after.concealed - c.before.concealed,
         });
       }
-      return { measured, invalid, cpu: used.user + used.system, peak, duration: time() - data };
+      return { measured, invalid, cpu: used.user + used.system, peak, submittedFrames, maxCaptureWait, maxSchedulerLag, maxFrameLag, overdueFrames, duration: time() - data };
     }
     if (cmd === 'stop') {
       stopped = true;
       const closed = await Promise.allSettled(
         clients.map(async (c) => {
-          await clear(c);
+          await Promise.all([...c.readers].map((reader) => clear(c, reader)));
           await c.room.disconnect();
           await c.track?.close(true);
         }),
@@ -357,16 +423,33 @@ async function parent() {
     const delays = stats
       .flatMap((s) => s.probes.map(({ arrived, index, cycle }) => arrived - starts.get(index)[cycle]))
       .sort((a, b) => a - b);
+    const sum = (key) => stats.reduce((a, s) => a + s[key], 0);
+    const emitted = sum('emitted');
+    const submittedFrames = runs.reduce((n, r) => n + r.submittedFrames, 0);
+    assert.equal(submittedFrames, count * (count - 1) * 60, 'all 20 ms frames must be submitted');
+    // Emit resource and frame-scheduling diagnostics even when a deadline fails.
+    const resources = {
+      worker_cpu_percent: Math.round(runs.reduce((a, r) => a + r.cpu, 0) / duration / 10),
+      worker_peak_sum_mib: Math.round(runs.reduce((a, r) => a + r.peak, 0) / 1048576),
+    };
+    const pcm = stats.flatMap((s) => s.streams);
+    const short = pcm.filter((p) => !completeStream(p, 1200 * (count - 1)));
     const incomplete = [];
     let maxStartLag = 0;
+    const scheduledDelays = [];
     for (const s of stats) {
-      const received = new Set(s.probes.map((p) => p.cycle));
+      const received = new Map(s.probes.map((p) => [p.cycle * count + p.index, p.arrived]));
       for (let cycle = 0; cycle < count - 1; cycle++) {
-        const index = (s.index + cycle + 1) % count;
-        const lag = Math.round(starts.get(index)[cycle] - (start + 1200 * cycle + framePhase(index) + 240));
-        maxStartLag = Math.max(maxStartLag, lag);
-        if (!received.has(cycle)) {
-          incomplete.push({ receiver: s.index, sender: index, cycle, lag, ...s.windows[cycle] });
+        for (let index = 0; index < count; index++) {
+          if (index === s.index) continue;
+          const scheduled = start + 1200 * cycle + framePhase(index) + 240;
+          const captured = starts.get(index)[cycle];
+          const lag = Math.round(captured - scheduled);
+          maxStartLag = Math.max(maxStartLag, lag);
+          const result = classifyProbe(scheduled, captured, received.get(cycle * count + index));
+          if (result.fromSchedule !== undefined) scheduledDelays.push(result.fromSchedule);
+          if (result.status !== 'ok')
+            incomplete.push({ receiver: s.index, sender: index, cycle, lag, ...result });
         }
       }
     }
@@ -375,18 +458,50 @@ async function parent() {
       JSON.stringify({
         synchronized,
         maxStartLag,
-        lost: stats.reduce((n, s) => n + s.lost, 0),
-        missing: incomplete.length,
-        noFrames: incomplete.filter((s) => !s.frames).length,
-        late: incomplete.filter((s) => s.firstLateMs !== null).length,
+        submittedFrames,
+        pcmPaths: pcm.length,
+        pcmFrames: pcm.reduce((n, p) => n + p.frames, 0),
+        minSamples: Math.min(...pcm.map((p) => p.samples)),
+        maxPcmGapMs: Math.ceil(Math.max(...pcm.map((p) => p.gap))),
+        shortPaths: short.length,
+        detected: delays.length,
+        p95_ms: Math.round(delays[Math.ceil(delays.length * 0.95) - 1]),
+        p99_ms: Math.round(delays[Math.ceil(delays.length * 0.99) - 1]),
+        maxTimerLagMs: Math.round(Math.max(...runs.map((r) => r.maxSchedulerLag))),
+        maxCaptureWaitMs: Math.round(Math.max(...runs.map((r) => r.maxCaptureWait))),
+        sentPackets: sum('txPackets'),
+        receivedPackets: sum('rxPackets'),
+        discardedPackets: sum('discarded'),
+        meanLastJitterMs: Math.round(1000 * sum('jitter') / paths),
+        receivedSamples: sum('samples'),
+        maxFrameLag: Math.round(Math.max(...runs.map((r) => r.maxFrameLag))),
+        overdueFrames: runs.reduce((n, r) => n + r.overdueFrames, 0),
+        ...resources,
+        workers: workers.length,
+        lost: sum('lost'),
+        jitter_buffer_ms: emitted > 0 ? Math.round((1000 * sum('delay')) / emitted) : null,
+        sdkDecodeSeconds: sum('decodeTime') || null,
+        sdkProcessingDelayRaw: sum('processingDelay') || null,
+        meanTargetMs: emitted && sum('targetDelay') ? Math.round(1000 * sum('targetDelay') / emitted) : null,
+        concealed_samples: sum('concealed'),
+        subscriberTransport: [...new Set(stats.map((s) => s.transport))],
+        subscriberPorts: [...new Set(stats.map((s) => s.port).filter(Number.isInteger))].sort((a, b) => a - b),
+        incomplete: incomplete.length,
+        missing: incomplete.filter((s) => s.status === 'missing').length,
+        noFrames: pcm.filter((p) => !p.frames).length,
+        late: incomplete.filter((s) => s.status === 'late').length,
+        backlogged: incomplete.filter((s) => s.status === 'backlogged').length,
+        maxScheduledMs: scheduledDelays.length ? Math.round(Math.max(...scheduledDelays)) : null,
+        stale: incomplete.filter((s) => s.status === 'stale').length,
+        max_ms: Math.round(delays.at(-1)),
         sample: incomplete.slice(0, 16),
       }),
     );
-    assert.equal(delays.length, paths, 'missing decoded tones');
-    assert(delays.every((ms) => Number.isFinite(ms) && ms >= 0), 'stale tone from previous cycle');
-    assert(delays.every((ms) => ms <= 850), 'decoded tone exceeded the capture-to-receive deadline');
+    assert.equal(pcm.length, paths, 'all streams must remain open');
+    assert.equal(short.length, 0, 'missing PCM samples or playout gap');
+    assert.equal(delays.length, paths * (count - 1), 'missing decoded tones');
+    assert.equal(incomplete.length, 0, 'invalid capture-to-receive time or missed deadline');
     const energies = stats.flatMap((s) => s.quality).sort((a, b) => a - b);
-    const sum = (key) => stats.reduce((a, s) => a + s[key], 0);
     assert.equal(stats.length, count);
     assert.deepEqual(invalid, []);
     assert(runs.every((r) => r.invalid === 0));
@@ -407,8 +522,7 @@ async function parent() {
         receiver_kbps: +((sum('rx') * 8) / duration / count).toFixed(2),
         lost: sum('lost'),
         median_tone_energy: +energies[Math.floor(energies.length / 2)].toFixed(4),
-        worker_cpu_percent: Math.round(runs.reduce((a, r) => a + r.cpu, 0) / duration / 10),
-        worker_peak_sum_mib: Math.round(runs.reduce((a, r) => a + r.peak, 0) / 1048576),
+        ...resources,
       }),
     );
     assert.equal(sum('arrived'), paths);

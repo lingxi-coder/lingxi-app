@@ -31,7 +31,8 @@ const bucket = { file: path => ({
   },
   async download() { return [objects.get(path)]; },
 }) };
-const visualizations = createTeamVisualizations({ db, bucket, core: core.command, channels: '*' });
+// The fixture terminates Firestore immediately after the last browser disconnect.
+const visualizations = createTeamVisualizations({ db, bucket, core: core.command, channels: '*', keepSubscribedMs: 0 });
 const commands = [];
 const conversationData = createConversationData({ db, core: (token, body) => {
   commands.push(body.command.action);

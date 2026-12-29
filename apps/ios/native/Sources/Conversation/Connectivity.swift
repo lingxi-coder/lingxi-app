@@ -26,13 +26,18 @@ final class ConnectivityMonitor: ObservableObject {
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.lingxi.code.connectivity")
 
+    var onRestored: (() -> Void)?
+
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let offline = path.status != .satisfied
             // The handler fires on `queue`; bounce to the main actor to mutate
             // published state and drive SwiftUI.
             Task { @MainActor [weak self] in
-                self?.isOffline = offline
+                guard let self else { return }
+                let restored = self.isOffline && !offline
+                self.isOffline = offline
+                if restored { self.onRestored?() }
             }
         }
         monitor.start(queue: queue)

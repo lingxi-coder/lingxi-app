@@ -32,6 +32,16 @@ export interface RoomMedia {
 type Participant = { sid?: string; muted: boolean; input: (pcm: Int16Array) => void; lost: () => void };
 type Reader = ReturnType<AudioStream['getReader']>;
 const mic = TrackSource.SOURCE_MICROPHONE;
+// Match the LiveKit speech preset used by the Web, iOS and Android SDKs.
+export function speechPublishOptions() {
+  return new TrackPublishOptions({ source: mic, audioEncoding: { maxBitrate: 24_000n }, dtx: true });
+}
+
+// LiveKit v1.14 accepts a cutoff within 60 s of its clock. The cutoff must
+// strictly exceed the SFU-issued refresh JWT's whole-second nbf. Identities
+// are single-use, so a future cutoff never blocks a legitimate next seat.
+const maxClockSkewMs = 10_000;
+const revocationLeadSeconds = 30;
 const denied = () => {
   throw Error('LiveKit admission failed');
 };
@@ -111,7 +121,9 @@ export class LiveKitRoom implements RoomMedia {
         redirect: 'error',
         signal: AbortSignal.timeout(4000),
       });
+      const serverDate = Date.parse(response.headers.get('date') ?? '');
       const text = await response.text();
+      if (!Number.isFinite(serverDate) || Math.abs(Date.now() - serverDate) > maxClockSkewMs) return denied();
       return { status: response.status, text };
     };
     // Refuse a gateway that would allow a stale credential to recreate
@@ -159,7 +171,7 @@ export class LiveKitRoom implements RoomMedia {
       autoSubscribe: false,
       dynacast: false,
     });
-    await this.room.localParticipant!.publishTrack(this.track, new TrackPublishOptions({ source: mic }));
+    await this.room.localParticipant!.publishTrack(this.track, speechPublishOptions());
   }
   private allowed(p: RemoteParticipant) {
     const seat = this.seats.get(p.identity);
@@ -218,7 +230,13 @@ export class LiveKitRoom implements RoomMedia {
     }
   }
   private async remove(identity: string) {
-    await this.admin.removeParticipant(this.id, identity, { revokeTokenTs: BigInt(Math.floor(Date.now() / 1000) + 1) });
+    const start = performance.now();
+    const revokeTokenTs = BigInt(Math.floor(Date.now() / 1000) + revocationLeadSeconds);
+    await this.admin.removeParticipant(this.id, identity, { revokeTokenTs });
+    // A delayed RPC may have allowed another refresh beyond our cutoff.
+    // Let revokeSeat retry with a fresh timestamp, or fail closed.
+    if (performance.now() - start >= revocationLeadSeconds * 1000 - maxClockSkewMs - 1000)
+      throw Error('SFU revocation deadline exceeded');
   }
   private async revokeSeat(identity: string) {
     // A disconnect may retire the SFU participant while its removal RPC is

@@ -132,7 +132,7 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
   private readonly mediaRoutes = new RemoteMediaRoutes();
   private readonly viewers = new Map<string, ViewerState>();
   private readonly leases = new Map<string, SessionLease>();
-  private readonly titles = new Map<string, { title: string; at: number }>();
+  private readonly titles = new Map<string, { ref: SessionRef; title: string; at: number }>();
   private readonly watchers = new Set<() => void>();
   private readonly viewerListeners = new Set<() => void>();
   private readonly fileOperations = new Map<string, Promise<unknown>>();
@@ -901,22 +901,26 @@ export class SessionGateway implements RemoteSessionGateway, PushPresence {
   // ───────────────────────────────────────────────────────────────────────────
 
   private async summaries(): Promise<RemoteSessionSummary[]> {
-    const entries = await Promise.all(this.deps.policy.enabledSessions().map(async ref => {
-      const cached = this.titles.get(ref.sessionId);
-      const now = this.deps.clock.now();
-      const row = await this.deps.sessionInfo(ref).catch(() => undefined);
+    const entries = await Promise.all(this.deps.policy.enabledSessions().map(async ref => ({
+      ref, row: await this.deps.sessionInfo(ref).catch(() => undefined),
+    })));
+    // A withdrawal or reassignment can happen during title I/O. Take one new
+    // snapshot after the entire batch, then publish synchronously against it.
+    const enabled = new Map(this.deps.policy.enabledSessions().map(ref => [ref.sessionId, ref]));
+    const sameOwner = (a: SessionRef, b: SessionRef) => a.projectPath === b.projectPath
+      && a.projectId === b.projectId && a.mode === b.mode;
+    const now = this.deps.clock.now();
+    return entries.flatMap(({ ref, row }) => {
+      const current = enabled.get(ref.sessionId);
+      if (!current || !sameOwner(ref, current)) return [];
+      const previous = this.titles.get(ref.sessionId);
+      const cached = previous && sameOwner(previous.ref, current) ? previous : undefined;
       let title = cached?.title ?? UNTITLED;
       if (!cached || now - cached.at >= TITLE_TTL_MS) {
         title = row?.title || title;
-        this.titles.set(ref.sessionId, { title, at: now });
+        this.titles.set(ref.sessionId, { ref: current, title, at: now });
       }
-      return { ref, title, activityJson: row?.activity_json };
-    }));
-    // Title I/O may outlive sharing withdrawal. Recheck all references after
-    // every title has settled, before exposing the list to a viewer.
-    return entries.flatMap(({ ref, title, activityJson }) => {
-      const current = this.deps.policy.find(ref.sessionId);
-      return current === undefined ? [] : [{ ...this.summary(current, title), ...(activityJson ? { activityJson } : {}) }];
+      return [{ ...this.summary(current, title), ...(row?.activity_json ? { activityJson: row.activity_json } : {}) }];
     });
   }
 

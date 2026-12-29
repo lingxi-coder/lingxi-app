@@ -627,6 +627,7 @@ fn request_from_snapshot(
         kind: "realtime".into(),
         cloud,
         session: Some(session),
+        expected_agent: None,
         language: snapshot.language,
         voice,
         rate: Some(rate),

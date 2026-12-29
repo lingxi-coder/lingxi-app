@@ -3,6 +3,7 @@ package com.lingxi.code.inbox
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.lingxi.code.push.AccountFirestoreCache
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
@@ -300,7 +301,25 @@ internal class InboxController private constructor(
             scheduleDrain(0)
             launch { receiptWrites.withLock { refreshReceipts(uid) } }
         }
-        val root = db.collection("users").document(uid)
+        AccountFirestoreCache.observe(db, this, { it.detachCache() }) { it.rebindCache() }
+        installSubscriptions(uid, listenerEpoch)
+        load(reset = true, allowCache = true)
+    }
+
+    private fun detachCache() {
+        registrations.forEach(ListenerRegistration::remove)
+        registrations.clear()
+    }
+
+    private fun rebindCache() {
+        val uid = owner ?: return
+        if (!valid(uid)) return
+        detachCache()
+        installSubscriptions(uid, accountEpoch)
+    }
+
+    private fun installSubscriptions(uid: String, listenerEpoch: Long) {
+        val root = AccountFirestoreCache.resolve(db).collection("users").document(uid)
         registrations += root.collection("notificationBadges").limit(16).addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (!valid(uid) || listenerEpoch != accountEpoch) return@addSnapshotListener
             if (error?.code in firestoreAuthorityErrors) invalidateCloud(uid)
@@ -364,7 +383,6 @@ internal class InboxController private constructor(
                 scheduleLeaseExpiry()
             }
         }
-        load(reset = true, allowCache = true)
     }
 
     private fun valid(uid: String): Boolean = owner == uid && auth.currentUser?.uid == uid
@@ -1628,7 +1646,7 @@ internal class InboxController private constructor(
         val ref = target.ref
         val field = if (ref.kind == "service") "serviceId" else "teamId"
         val user = auth.currentUser?.takeIf { it.uid == uid } ?: return null
-        val token = user.getIdToken(false).await().token ?: return null
+        val token = TeamHttp.idToken(auth, user) ?: return null
         if (!valid(uid)) return null
         if (target.taskId != null && (target.through == 0L || target.messageId == null)) {
             suspend fun execute(action: String, payload: JSONObject): JSONObject =
@@ -1662,7 +1680,7 @@ internal class InboxController private constructor(
         val action = body.optString("action")
         val user = auth.currentUser?.takeIf { it.uid == uid } ?: throw CancellationException()
         val token = try {
-            user.getIdToken(false).await().token ?: throw TeamMessageFailure("SIGN_IN_REQUIRED", 401)
+            TeamHttp.idToken(auth, user) ?: throw TeamMessageFailure("SIGN_IN_REQUIRED", 401)
         } catch (failure: Exception) {
             if (valid(uid) && (failure is com.google.firebase.auth.FirebaseAuthInvalidUserException || failure is TeamMessageFailure && failure.status == 401)) {
                 invalidateCloud(uid)

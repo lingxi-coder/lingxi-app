@@ -1,6 +1,73 @@
 import XCTest
 
 final class UnifiedInboxUITests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        // A previous rotation test can leave the device in landscape while the app stays portrait.
+        XCUIDevice.shared.orientation = .portrait
+    }
+
+    func testPrivateChatsCentersLoadingAndSeparatesNavigationActions() {
+        let app = XCUIApplication()
+        app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+        app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
+        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+        app.launchEnvironment["LINGXI_UI_TEST_INBOX_LOADING"] = "1"
+        app.launchArguments += ["-AppleLanguages", "(en)"]
+        app.launch()
+        app.selectTab(.friends, timeout: 20)
+
+        let progress = app.descendants(matching: .any)["inbox.loading"].firstMatch
+        XCTAssertTrue(progress.waitForExistence(timeout: 20), app.debugDescription)
+        let bar = app.navigationBars["Friends"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), app.debugDescription)
+        let options = bar.buttons["inbox.options"]
+        XCTAssertTrue(options.isHittable)
+        let list = app.collectionViews["inbox.list"].frame
+        let content = CGRect(x: bar.frame.minX, y: bar.frame.maxY,
+                             width: bar.frame.width, height: list.maxY - bar.frame.maxY)
+        XCTAssertEqual(progress.frame.midX, content.midX, accuracy: 4)
+        XCTAssertEqual(progress.frame.midY, content.midY, accuracy: 32)
+        XCTAssertFalse(app.descendants(matching: .any)["inbox.empty"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["inbox.connection"].firstMatch.exists)
+        if app.windows.firstMatch.frame.width < 840 {
+            let drawer = bar.buttons["navigation.open"]
+            let title = bar.staticTexts["Friends"].firstMatch
+            XCTAssertTrue(drawer.isHittable)
+            XCTAssertTrue(title.exists)
+            XCTAssertLessThan(drawer.frame.maxX, title.frame.minX)
+            XCTAssertGreaterThan(options.frame.minX, title.frame.maxX)
+            XCTAssertEqual(drawer.frame.midY, options.frame.midY, accuracy: 2)
+            XCTAssertEqual(title.frame.midX, bar.frame.midX, accuracy: 4)
+        }
+    }
+
+    func testConnectionStatusBelongsToTheList() {
+        for online in [true, false] {
+            let app = XCUIApplication()
+            app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
+            app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
+            app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
+            app.launchEnvironment["LINGXI_UI_TEST_INBOX_SEARCH"] = "1"
+            app.launchEnvironment["LINGXI_UI_TEST_INBOX_ONLINE"] = online ? "1" : "0"
+            app.launchArguments = ["-AppleLanguages", "(en)", "-theme", online ? "light" : "dark"]
+            app.launch()
+            app.selectTab(.friends, timeout: 20)
+
+            let status = app.descendants(matching: .any)["inbox.connection"].firstMatch
+            let firstChat = app.buttons["inbox.row.team:qa-alpha:friend_chat"]
+            XCTAssertTrue(firstChat.waitForExistence(timeout: 20), app.debugDescription)
+            XCTAssertEqual(status.label, online ? "Online" : "Offline · Saved conversations")
+            XCTAssertLessThanOrEqual(status.frame.maxY, firstChat.frame.minY)
+            XCTAssertTrue(firstChat.isHittable)
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = online ? "Private chats online" : "Private chats offline"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            app.terminate()
+        }
+    }
+
     func testFriendsListsPrivateChatsAndLeadsToContacts() {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"

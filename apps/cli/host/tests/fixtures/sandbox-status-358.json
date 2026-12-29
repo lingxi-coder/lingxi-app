@@ -1,6 +1,6 @@
 {
-  "version": "2.1.347",
-  "darwinArm64Sha256": "5dc9dac5dede526b8c9fc7b8cceebc3c8b731f0bf705ba59b569897412894e57",
+  "version": "2.1.358",
+  "darwinArm64Sha256": "3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763",
   "cases": [
     {
       "name": "default",
@@ -321,5 +321,50 @@
     "scrub": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":true,\"enabledSource\":\"settings\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"unsupported\"}\n",
     "mixed": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":false,\"autoAllowBashIfSandboxedSource\":\"settings\"}\n",
     "cliTrusted": "{\"statusVersion\":3,\"available\":false,\"installed\":false,\"policyLocked\":false,\"reasons\":[\"Windows sandbox install is only available on native Windows.\"],\"supported\":true,\"enabled\":false,\"enabledSource\":\"off\",\"unavailableReason\":null,\"strictMode\":false,\"strictModeSource\":\"off\",\"filesystemPolicy\":\"strict\",\"autoAllowBashIfSandboxed\":true,\"autoAllowBashIfSandboxedSource\":\"policy\"}\n"
+  },
+  "unsupported": {
+    "install": {
+      "stdout": "{\"status\":\"unavailable\",\"message\":\"Windows sandbox install is only available on native Windows.\"}\n",
+      "stderr": ""
+    },
+    "uninstall": {
+      "stdout": "This command applies to native Windows only. On macOS, Linux and WSL the sandbox adds no account or network filters, so there is nothing to remove.\n",
+      "stderr": ""
+    },
+    "uninstallJson": {
+      "stdout": "{\"status\":\"unavailable\",\"message\":\"This command applies to native Windows only. On macOS, Linux and WSL the sandbox adds no account or network filters, so there is nothing to remove.\",\"leftBehind\":[],\"filtersChecked\":false}\n",
+      "stderr": ""
+    },
+    "run": {
+      "stdout": "",
+      "stderr": "The program was not started: it takes CLAUDE_CODE_EVAL_CONFINED=1, a CLAUDE_CODE_TMPDIR and --setting-sources=user\n"
+    },
+    "disabled": {
+      "stdout": "",
+      "stderr": "The program was not started: the settings do not turn the sandbox on\n"
+    },
+    "userEnabled": {
+      "stdout": "",
+      "stderr": "The program was not started: spawnSandboxedOnWindows: this session runs on the sandbox account backend, which wraps commands with wrapWithSandboxArgv\n"
+    },
+    "missingProgram": {
+      "stdout": "",
+      "stderr": "error: missing required argument 'program'\n"
+    },
+    "missingArgs": {
+      "stdout": "",
+      "stderr": "error: missing required argument 'args'\n"
+    },
+    "missingEnv": {
+      "stdout": "",
+      "stderr": "error: option '--env <name[=value]>' argument missing\n"
+    }
+  },
+  "helpSha256": {
+    "sandbox": "df1d8a2ed64e867f9f4df2adcaa6928b00318e6572d0a130c34d7809b98a858e",
+    "install": "d382d5cfcfe2c5c984c5bd4cf323ee283bcc5b714279a6e32a270c5e3d146c86",
+    "uninstall": "7b9602f179e35d25e4cbcd0b75375150754ca795aa59db4c2e33c8f81ba1bd9d",
+    "status": "94b77b89213afab262bee604685a810c025e03fbe06d2fa0cbb7166c4cab19a5",
+    "run": "9a4f10ec41438e9d160aa732bdc6ac22ce24c90d6d0ca593a33c41e160a73d24"
   }
 }

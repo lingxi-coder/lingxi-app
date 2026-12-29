@@ -318,6 +318,7 @@ struct ProjectSyncBaseline: Codable, Equatable, Sendable {
     var files: [String: ProjectSyncFile] = [:]
     var directoryIdentity: String?
     var workspaceIdentity: String?
+    var pendingPaths: Set<String>?
 }
 
 struct ProjectSyncConflict: Identifiable, Codable, Equatable, Sendable {
@@ -418,7 +419,8 @@ func decideProjectSyncAction(
     resolution: ProjectConflictResolution?,
     baselineSha256: String?,
     externalSha256: String?,
-    internalSha256: String?
+    internalSha256: String?,
+    uncertain: Bool = false
 ) -> ProjectSyncAction {
     let hasBaseline = baselineSha256 != nil
     let externalChanged = externalSha256 != baselineSha256
@@ -434,7 +436,7 @@ func decideProjectSyncAction(
         ((externalSha256 == nil && internalSha256 != nil && internalChanged) ||
          (internalSha256 == nil && externalSha256 != nil && externalChanged))
 
-    if bothChangedConflict || deleteConflict {
+    if bothChangedConflict || deleteConflict || (uncertain && externalSha256 != internalSha256) {
         return switch (direction, resolution) {
         case (.externalToInternal, .some(.keepExternal)):
             externalSha256 == nil ? .deleteInternal : .copyExternal

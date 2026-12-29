@@ -458,7 +458,7 @@ test('a delegation message opens no reply round and no auto-reply task, whatever
 test('delegateTask: a Bot nobody asked does not ask other Bots', options, async () => {
   await publishBot(botA, { ...defaults[botA], autoReply: { daily: 50 } });
   await execute('setConversationAutoReply', { conversationId: trip, expectedRevision: 0, targets: [botA] }, asker);
-  await messages.execute(asker, { action: 'mutate', teamId, generation: 1, conversationId: trip, messageId: messageId(trip, 1), changeId: 'chg_trip_0001', operation: 'create', text: asking });
+  await messages.execute(asker, { action: 'mutate', teamId, generation: 1, conversationId: trip, messageId: messageId(trip, 1), changeId: 'chg_trip_0001', operation: 'create', approvedAutoReplyBotIds: [botA], text: asking });
   const taskId = admissionId(messageId(trip, 1), botA, trip);
   await win(taskId);
   const started = await startTask(taskId, botA);

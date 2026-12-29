@@ -139,7 +139,7 @@ final class FriendsWorkspace {
     }
 
     private var auth: Auth { authOverride ?? Auth.auth() }
-    private var db: Firestore { dbOverride ?? Firestore.firestore() }
+    private var db: Firestore { AccountFirestoreCache.resolve(dbOverride ?? Firestore.firestore()) }
 
     // MARK: Reading
 
@@ -189,6 +189,7 @@ final class FriendsWorkspace {
         guard !started else { return }
         started = true; lifecycle += 1; authEpoch += 1
         FirebaseAccount.configure()
+        AccountFirestoreCache.observe(db, self) { $0.rebindCache() }
         let current = authEpoch
         authListener = auth.addStateDidChangeListener { [weak self] _, user in
             let uid = user?.uid
@@ -237,6 +238,14 @@ final class FriendsWorkspace {
     }
 
     /// Opens the cards, blocks and offers listeners that are not running. The Retry button calls it after a failure.
+    private func rebindCache() {
+        guard started, let uid, auth.currentUser?.uid == uid else { return }
+        cardsListener?.remove(); cardsListener = nil
+        blocksListener?.remove(); blocksListener = nil
+        offersListener?.remove(); offersListener = nil
+        listen()
+    }
+
     private func listen() {
         guard started, let uid else { return }
         let life = lifecycle

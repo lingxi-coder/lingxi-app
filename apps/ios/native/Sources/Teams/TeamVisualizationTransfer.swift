@@ -104,7 +104,33 @@ enum TeamVisualizationTransfer {
         private var retained = 0
         private let limit: Int
         private let ttl: Duration
-        fileprivate private(set) var epoch = 0
+        // Track only active opens. Revoking one card invalidates its pending
+        // responses even before the first payload has entered the cache.
+        fileprivate final class Lease {
+            var readers = 0
+            var revoked = false
+
+            func check() throws {
+                if revoked { throw CancellationError() }
+            }
+        }
+        private var active: [CacheKey: Lease] = [:]
+
+        fileprivate func begin(_ key: CacheKey) -> Lease {
+            let lease = active[key] ?? Lease()
+            active[key] = lease
+            lease.readers += 1
+            return lease
+        }
+
+        fileprivate func current(_ key: CacheKey, _ lease: Lease?) -> Bool {
+            active[key] === lease
+        }
+
+        fileprivate func finish(_ key: CacheKey, _ lease: Lease) {
+            lease.readers -= 1
+            if lease.readers == 0, current(key, lease) { active[key] = nil }
+        }
         #if canImport(UIKit)
         private var warning: NSObjectProtocol?
         #endif
@@ -128,13 +154,18 @@ enum TeamVisualizationTransfer {
         }
 
         func forget(_ key: CacheKey) {
+            active.removeValue(forKey: key)?.revoked = true
+            evict(key)
+        }
+
+        private func evict(_ key: CacheKey) {
             guard let entry = entries.removeValue(forKey: key) else { return }
             entry.eviction.cancel()
             retained -= entry.size
         }
 
         func removeAll() {
-            epoch &+= 1
+            active.removeAll()
             for entry in entries.values { entry.eviction.cancel() }
             entries.removeAll()
             retained = 0
@@ -142,22 +173,22 @@ enum TeamVisualizationTransfer {
 
         fileprivate func lookup(_ key: CacheKey, manifest: Data) -> [String: Any]? {
             guard let entry = entries[key] else { return nil }
-            guard entry.expires > .now, entry.manifest == manifest else { forget(key); return nil }
+            guard entry.expires > .now, entry.manifest == manifest else { evict(key); return nil }
             return entry.bundle
         }
 
         fileprivate func remember(_ key: CacheKey, manifest: Data, bundle: [String: Any], size: Int) {
-            forget(key)
+            evict(key)
             guard size <= limit else { return }
             while retained + size > limit || entries.count >= 16 {
                 guard let oldest = entries.min(by: { $0.value.expires < $1.value.expires }) else { break }
-                forget(oldest.key)
+                evict(oldest.key)
             }
             let expires = ContinuousClock.now.advanced(by: ttl)
             let eviction = Task { [weak self] in
                 try? await Task.sleep(until: expires, clock: .continuous)
                 guard !Task.isCancelled else { return }
-                self?.forget(key)
+                self?.evict(key)
             }
             retained += size
             entries[key] = Entry(manifest: manifest, bundle: bundle, size: size, expires: expires, eviction: eviction)
@@ -360,17 +391,19 @@ enum TeamVisualizationTransfer {
 
     static func open(cached: (cache: BundleCache, key: CacheKey)? = nil, request: @escaping Request) async throws -> [String: Any] {
         try Task.checkCancellation()
-        let epoch = cached?.cache.epoch
+        let lease = cached.map { $0.cache.begin($0.key) }
+        defer { if let cached, let lease { cached.cache.finish(cached.key, lease) } }
         let opened: [String: Any]
         do {
             opened = try await request(["action": "open"])
         } catch {
-            if let cached, !Task.isCancelled, epoch == cached.cache.epoch, !transientNetworkFailure(error) {
+            if let cached, !Task.isCancelled, cached.cache.current(cached.key, lease), !transientNetworkFailure(error) {
                 cached.cache.forget(cached.key)
             }
             throw error
         }
         try Task.checkCancellation()
+        try lease?.check()
         guard let manifest = opened["package"] as? [String: Any], let title = manifest["title"] as? String,
               let htmlBytes = manifest["htmlBytes"] as? Int, (1...maximumBytes).contains(htmlBytes),
               let assets = manifest["assets"] as? [[String: Any]], assets.count <= 32,
@@ -388,7 +421,7 @@ enum TeamVisualizationTransfer {
         }
         guard parts.count == (total + partBytes - 1) / partBytes else { throw TeamMessageFailure(code: "INVALID_DATA") }
         let identity = try cached.map { _ in try JSONSerialization.data(withJSONObject: manifest, options: .sortedKeys) }
-        if let cached, let identity, epoch == cached.cache.epoch,
+        if let cached, let identity, cached.cache.current(cached.key, lease),
            let bundle = cached.cache.lookup(cached.key, manifest: identity) {
             return ["bundle": bundle, "state": state]
         }
@@ -396,11 +429,13 @@ enum TeamVisualizationTransfer {
         try await budget.acquire(total)
         defer { budget.release(total) }
         try Task.checkCancellation()
+        try lease?.check()
         let (html, bundleAssets) = try await download(parts: parts, total: total, htmlBytes: htmlBytes,
                                                       assets: descriptors, request: request)
         try Task.checkCancellation()
+        try lease?.check()
         let bundle: [String: Any] = ["title": title, "html": html, "assets": bundleAssets]
-        if let cached, let identity, epoch == cached.cache.epoch {
+        if let cached, let identity, cached.cache.current(cached.key, lease) {
             cached.cache.remember(cached.key, manifest: identity, bundle: bundle, size: total)
         }
         return ["bundle": bundle, "state": state]

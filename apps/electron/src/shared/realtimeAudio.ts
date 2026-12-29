@@ -3,8 +3,12 @@ import type { NativeAudioSnapshot } from './nativeAudio.js';
 
 export const CH_REALTIME_AUDIO_COMMAND = 'lingxi:audio:realtime-command';
 export const CH_REALTIME_AUDIO_STATE = 'lingxi:audio:realtime-state';
+// Correlation only. The main process independently verifies the runtime and
+// account. The private provider operation ID never crosses this boundary.
+export type NativeRealtimeAudioRequest = { sessionId: string; requestId: string };
 export interface NativeRealtimeAudioState {
-  phase: 'requestingPermission' | 'configurationRequired' | 'listening' | 'recognizing' | 'thinking' | 'speaking' | 'interrupting' | 'paused' | 'failed';
+  requestId?: string;
+  phase: 'checking' | 'requestingPermission' | 'configurationRequired' | 'listening' | 'recognizing' | 'thinking' | 'speaking' | 'interrupting' | 'paused' | 'failed';
   detail: string;
   generation: number;
   sessionId?: string;
@@ -66,12 +70,12 @@ export function isRecordedTurn(value: unknown): value is RecordedTurn {
   try { checkedClip(v.wav); return true; } catch { return false; }
 }
 
-export function recordingDestination(
+export function realtimeDestination(
   snapshot: Pick<NativeAudioSnapshot, 'sessionContext' | 'realtimeReadiness'> | undefined,
   configuration: AudioConfigurationV4,
   sessionId: string | null | undefined,
   revision: number,
-): Omit<RecordedTurn, 'type' | 'wav'> | undefined {
+) {
   const context = snapshot?.sessionContext;
   const route = snapshot?.realtimeReadiness;
   const { mode, interaction, cloud } = configuration.conversation;
@@ -81,16 +85,29 @@ export function recordingDestination(
   if (!sessionId || context?.sessionId !== sessionId || !context.accountScope || !profileId ||
       !route?.supported || !route.ready || profileId !== route.profileId || !model ||
       mode !== 'realtime' || !['turn_based', 'interruptible'].includes(interaction)) return;
+  if (cloud.binding !== 'follow_session' && !explicit) return;
+  // A profile name may survive credential replacement. Bind the selected audio account.
+  const accountScope = explicit || context.accountScope === 'unbound' ? route.accountScope : context.accountScope;
+  if (!accountScope || accountScope === 'unbound') return;
+  return { sessionId, profileId, accountScope, model, revision };
+}
+
+export function recordingDestination(
+  snapshot: Pick<NativeAudioSnapshot, 'sessionContext' | 'realtimeReadiness'> | undefined,
+  configuration: AudioConfigurationV4,
+  sessionId: string | null | undefined,
+  revision: number,
+): Omit<RecordedTurn, 'type' | 'wav'> | undefined {
+  const destination = realtimeDestination(snapshot, configuration, sessionId, revision);
+  const route = snapshot?.realtimeReadiness;
+  if (!destination || !route) return;
+  const { model } = destination;
+  const explicit = configuration.conversation.cloud.binding === 'explicit_profile';
   const standalone = (route.providerId === 'zhipu' && model === 'glm-realtime') ||
     (route.providerId === 'qwen' && ['qwen3.8-omni-flash-realtime', 'qwen3.5-omni-plus-realtime', 'qwen3.5-omni-flash-realtime'].includes(model));
   if (!standalone && !(route.providerId === 'google' && model === 'gemini-3.8-live') &&
       !(route.providerId === 'openai' && model === 'gpt-realtime-2.1')) return;
-  // A profile name may survive credential replacement. Capture the intended
-  // voice recipient, not the account of an unrelated chat session.
-  const accountScope = explicit || context.accountScope === 'unbound' ? route.accountScope : context.accountScope;
-  if (!accountScope || accountScope === 'unbound') return;
-  return { sessionId, profileId, accountScope, model, revision,
-    ...(standalone || explicit ? { isolated: true } : {}) };
+  return { ...destination, ...(standalone || explicit ? { isolated: true } : {}) };
 }
 
 /** A regular Chat turn does not inherit a realtime service or its voice. */

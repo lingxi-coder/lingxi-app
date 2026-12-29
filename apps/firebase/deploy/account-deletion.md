@@ -1,0 +1,45 @@
+# Account deletion operations
+
+## Before enabling the web form
+
+* Provision the dedicated `account-deletion@<project>.iam.gserviceaccount.com` identity for `accountsApi` and `processAccountDeletions`. Check only the access needed for Firebase Auth user read/update/revoke/delete, default and push-notifications Firestore data, and the project's Realtime Database. Restrict operator access separately. The scheduler must be privately invoked. Check quota and alarms for failed runs, ageing requests, missed reviews and lock failures.
+* Confirm the Firebase app configuration supplies this project's Realtime Database URL. Deploy the default database and remote-control rules including the deletion fences before allowing submissions. Deny client reads and writes to both job and receipt collections. Verify the Hosting route forwards Authorization and does not cache responses. Verify the dedicated IAM identity and required indexes in staging.
+* Configure Apple sign-in for the same Firebase project and set the functions environment variable `LINGXI_ACCOUNT_API_KEY` to a project API key restricted to the Identity Toolkit API and suitable for server calls. Do not commit the key. A linked Apple account requires fresh Apple verification and successful Firebase token revocation before acceptance. Never log bodies, headers, credentials, request IDs, or query strings carrying API keys.
+* Assign a staffed deletion queue, approved response deadlines and retention periods, a support contact, and an audited way for authorized staff to sign off work items. These are deployment prerequisites. No live project was provisioned by this change.
+
+## Lifecycle
+
+The web client privately saves a random UUID v4, reauthenticates, and submits it with explicit confirmation. The POST handler accepts a recent provider sign-in for the authenticated UID. Custom tokens cannot authorize deletion. Apple revocation precedes the acceptance transaction. The single Apple subject in the verified ID token must match the current Firebase provider UID. The private job records a digest of that subject scoped to the Firebase UID. Bearer GET returns only the status, never the private receipt. POST replay requires the original receipt and a fresh sign-in. If submission fails before acceptance, check the receipt and retry with new credentials. After a durable request exists, a worker can recover an interrupted suspension. The POST response is an acknowledgement.
+
+The five-minute worker claims a ten-minute lease and retries failed steps with backoff up to one day. A failed lock can leave some sessions active and requires prompt investigation. Never re-enable a subject, reassign a UID, or bypass an identity mismatch to clear an alarm. The worker compares the registration time and current Apple provider digest on each Auth read, including before accepting business reviews or finalizing deletion. Firebase Auth operations and Firestore writes cannot form one atomic transaction. Prevent concurrent administrative changes during this workflow.
+
+| Phase | Effect |
+| --- | --- |
+| lock | Disable the Auth identity, revoke refresh tokens, remove remote signalling and set the Realtime Database fence. The Firestore fence is already present. |
+| identity_review | Pause on changed registration, changed or missing Apple linkage, a missing account before finalization, an invalid suspension or a later sign-in. Clear all approvals, remove the retry deadline and invalidate the two-hour suspension clock. |
+| cleanup | Remove owned push bindings and claims, profile and search indexes, friend codes, pair access and cards, private vault, personal skill library, inbox, voice, presence, dataset-agent history and hosted-service indexes. Withdraw published services, leave joined services and non-owner teams, pause published team bots, expire team draft uploads and revoke invites. Remove direct reporter UID fields. Keep owner indexes and shared content intact for review. |
+| review | Every request requires the four operator decisions below. The worker checks daily and sweeps again after approval. A remaining team owner returns to review. |
+| finalize | After review and at least two hours of suspension, delete the Auth identity, remove the Realtime Database fence and discard the UID-linked Firestore job. A status-only record keyed by a hash of the receipt is available for 30 more days. The scheduler purges expired records in batches. |
+
+## Identity incidents
+
+Alert separately on `stage == identity_review`, including requests without a retry deadline. An identity hold can occur before suspension. Do not assume sessions are inactive. Check the internal `identityIssue`, verify the original registration, confirm the affected login and Apple authorization privately, and handle any exposure under the incident process. The public receipt shows only `review_required`.
+
+After independently resolving the incident and confirming the same registration and verified Apple subject, an authorized operator may transactionally set only `nextAt` to the current Unix time in milliseconds on the held request with no lease. The worker checks the original digest again, suspends the account again, restarts the two-hour wait and requires a new set of business reviews. If the current Apple account differs, the job remains on hold. Resolve the new identity and its revocation through a separately authorized process with fresh verification. Never replace the recorded digest or use a business approval to authorize another identity.
+
+## Review procedure
+
+Use a restricted, audited administrative tool to review `accountDeletionRequests/{uid}` in the default database. Only sign off a job in stage `review` with status `review_required` and no active lease. Confirm creation time and scope before any action. Resolve each item even if the inventory is empty. Keep evidence of actions and approved exceptions in the authorized case system, outside the public status response. Do not copy the receipt or raw identity credentials into that system.
+
+| Field in reviews | Evidence required |
+| --- | --- |
+| ownership | Reconcile ownerTeams against current memberships, legacy or missing indexes, hosted services, table and dataset owners, bot maintainers, market listings and any shared workspaces. Perform a documented authorized handover or approved closure using existing business operations. Never transfer model credentials, private files or other members' rights. A handover must update the actual membership and index. |
+| sharedContent | Locate authored messages, pair and service sessions, invitations, profile copies, block cards, read marks, mentions, bot runs, approvals, drafts, attachments, pages, visualizations and storage versions. Remove or de-identify personal content, verify the upload sweeper finished, and document any justified shared copies. Preserve other people's records. Do not recursively erase shared scopes. |
+| externalSystems | Revoke outstanding grants, device relationships, host sessions, bot deployments, service tickets, data-service access and connected-provider permissions where applicable. Reconcile datasets, market, remote-control and other services outside this function. Confirm pending retries or background jobs cannot restore data. Explain that files held on user devices require separate local handling. |
+| retention | Review safety and service reports, moderation evidence, request digests, diagnostics, backups, logs, quota records, catalog history and audit trails. Remove remaining personal content where appropriate. Record a lawful basis, scope and expiry for each exception and verify expiry jobs. Removing a UID field alone does not de-identify free text. |
+
+Set each completed boolean on `reviews` to true with a transaction conditioned on the same request and review state. To expedite a completed review set `nextAt` to the current Unix time in milliseconds in that transaction. Leave other fields unchanged. The worker owns stage transitions, leases, deadlines, Auth deletion and receipt disposal. Never mark a request completed by hand. The bearer receipt can retrieve only status via GET and cannot modify the request.
+
+## Acceptance in an isolated project
+
+Use disposable controlled accounts after obtaining test authorization. Exercise password, Google and linked Apple reauthentication, an Apple revocation failure, a changed Apple subject before suspension and before finalization, missing identity claims, a retried identity hold, expired and custom tokens, stale clients, an interrupted POST, repeated submissions, a changed device binding, failed worker recovery, an owner and peer in the same team, a shared table, a previously withdrawn service and a pending attachment. Verify both database fences with previously issued tokens, verify old clients lose access, check the second account's data, and confirm evidence through final Auth removal, receipt expiry and same-email registration with a new UID. Local mocks do not validate IAM, live Auth, Apple, rule limits, worker delivery or the external reviews.

@@ -96,7 +96,7 @@ export async function runPackagedImSmoke({
       await until('document.documentElement.lang==="en"', 'English channel controls');
       if (phase === 1) {
         await click('Add connection');
-        await until('document.querySelectorAll(".im-picker [data-channel]").length===17', '17 channel settings');
+        await until('document.querySelectorAll(".im-picker [data-channel]").length===20', '20 channel settings');
         await js('document.querySelector(".im-picker [data-channel=fakechat]").click()');
         await until('!!document.querySelector(".im-editor input[name=PORT]")', 'new Fakechat');
         await js(

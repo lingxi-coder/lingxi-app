@@ -744,8 +744,24 @@ test('the page outlines its controls at 3:1 against the page in both palettes, w
   }
 });
 
+test('Bot settings styles load from the lazy detail entry, while shared list styles remain available', () => {
+  const source = (name: string) => readFileSync(join(process.cwd(), 'src/renderer', name), 'utf8');
+  const shared = source('components/Bots.css');
+  const detail = source('components/BotDetail.css');
+  assert.match(source('components/Bots.tsx'), /lazy\(\(\) => import\(['"]\.\/BotDetail['"]\)/);
+  assert.match(source('components/BotDetail.tsx'), /import ['"]\.\/BotDetail\.css['"]/);
+  for (const file of ['App.tsx', 'components/Bots.tsx', 'components/Bots.css']) {
+    assert.doesNotMatch(source(file), /BotDetail\.css/);
+  }
+  assert.match(shared, /\.bots-page\s*\{/);
+  for (const selector of ['.bots-settings-dialog', '.bots-tabpanel', '.bots-settings-nav', '.bots-market-grid']) {
+    assert.ok(detail.includes(selector), selector);
+    assert.ok(!shared.includes(selector), selector);
+  }
+});
+
 test('in the stylesheets of the page controls keep the 3:1 outline, and the flat settings lists keep hairline dividers', () => {
-  const css = ['Bots.css', 'BotCreation.css'].map((name) => readFileSync(join(process.cwd(), 'src/renderer/components', name), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const css = ['Bots.css', 'BotDetail.css', 'BotCreation.css'].map((name) => readFileSync(join(process.cwd(), 'src/renderer/components', name), 'utf8')).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((match) => ({ selectors: match[1]!.split(/,(?![^()]*\))/).map((part) => part.trim()), body: match[2]! }));
   /** The color a rule gives the line it draws, in `border` or `border-top`, from the first rule for the selector that draws one. */
   const lineOf = (selector: string) => rules.filter((rule) => rule.selectors.includes(selector)).map((rule) => /\bborder(?:-top|-block-start)?:\s*[^;]*var\((--bots-[a-z]+)\)/.exec(rule.body)?.[1]).find((variable) => variable !== undefined);

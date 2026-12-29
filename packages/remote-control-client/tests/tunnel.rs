@@ -100,6 +100,69 @@ async fn at_most_four_writes_are_in_flight() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn slow_rpc_retains_charges_across_ordering_and_delivery() {
+    // Match normal consumption, one-in-four consumption and a paused
+    // receiver. A gap consumes the same budget as an in-order stream.
+    for (every, gap, size, hold_after_receive) in [
+        (1, false, 12288, false),
+        (4, false, 12288, false),
+        (4, false, 12288, true),
+        (0, false, 12288, false),
+        (0, true, 12288, false),
+        (0, false, 1, false),
+    ] {
+        let keys = derive_tunnel_keys(&[7u8; 32], CONN).unwrap();
+        let (link, mut events) = TunnelLink::new(TunnelLinkOptions {
+            rtdb: Arc::new(MemoryRtdb::new()),
+            conn_id: CONN.into(),
+            send_path: down_path(UID, HOST, CONN).unwrap(),
+            send_dir: TunnelDir::Down,
+            send_key: keys.down,
+            recv_path: "/unused".into(),
+            recv_dir: TunnelDir::Up,
+            recv_key: derive_tunnel_keys(&[7u8; 32], CONN).unwrap().up,
+            subscribe: false,
+        });
+        let plaintext = pack_fragments(&vec![vec![7; size]; 3]).unwrap();
+        let mut retained = Vec::new();
+        for n in 0..700 {
+            let seq = n + u64::from(gap);
+            let value =
+                Value::String(seal_frame(&keys.up, CONN, TunnelDir::Up, seq, &plaintext).unwrap());
+            link.deliver_frame(seq, &value);
+            if every > 0 && n % every == 0 && link.close_reason().is_none() {
+                for _ in 0..3 {
+                    let LinkEvent::Fragment(bytes) = events.try_recv().unwrap() else {
+                        panic!("unexpected close")
+                    };
+                    assert_eq!(bytes.len(), size);
+                    if hold_after_receive {
+                        retained.push(bytes);
+                    }
+                }
+            }
+            if link.close_reason().is_some() {
+                break;
+            }
+        }
+        let queued = drain(&mut events);
+        if every == 1 {
+            assert!(link.close_reason().is_none());
+            assert!(queued.is_empty());
+        } else {
+            assert!(
+                matches!(queued.last(), Some(LinkEvent::Closed(reason)) if reason=="tunnel_overflow")
+            );
+            let pending = queued.len() - 1;
+            assert_eq!(pending % 3, 0, "no frame can be partially admitted");
+            assert_eq!(pending == 0, gap);
+            assert!(pending + retained.len() <= 2048);
+            assert!((pending + retained.len()) * size <= 17 * 1024 * 1024);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn out_of_order_frames_are_delivered_in_order_and_old_ones_ignored() {
     let db = Arc::new(MemoryRtdb::new());
     let keys = derive_tunnel_keys(&[7u8; 32], CONN).unwrap();

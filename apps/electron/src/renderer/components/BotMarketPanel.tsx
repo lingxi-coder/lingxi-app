@@ -1,3 +1,4 @@
+import { ReportButton } from './SafetyReport';
 import { tr } from '../i18n/locale';
 import { useEffect, useId, useRef, useState } from 'react';
 import type { BotsApi, BotUi, BotSkillUi } from '../../shared/bots';
@@ -143,6 +144,7 @@ export function BotMarketPanel({
     <section className="bots-market" aria-labelledby={titleId}>
       <header className="bots-market-header">
         <div className="bots-market-actions">
+          <ReportButton kind="bot" excerpt={bot.marketOrigin ? bot.marketOrigin.listingId + ' · ' + bot.marketOrigin.releaseId : undefined} />
           <button
             type="button"
             disabled={busy}

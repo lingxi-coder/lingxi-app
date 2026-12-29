@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the Xcode rootfs build phase with isolated staged files."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
     (resources / 'default_mount/file').write_bytes(b'old')
     (resources / 'libvdso.so.elf').write_bytes(b'elf')
     destination = root / 'products/LingxiCode.app'
-    environment = dict(os.environ, SRCROOT=str(source), PLATFORM_NAME='iphoneos',
+    environment = dict(os.environ, SRCROOT=str(source), PLATFORM_NAME='iphoneos', CONFIGURATION='Debug',
                        TARGET_BUILD_DIR=str(destination.parent), SCRIPT_OUTPUT_FILE_0=str(receipt),
                        UNLOCALIZED_RESOURCES_FOLDER_PATH=destination.name)
 
@@ -86,8 +88,47 @@ with tempfile.TemporaryDirectory(prefix='lingxi-ios-rootfs-phase-') as temporary
                                    env=environment, capture_output=True, text=True)
     assert missing_patch.returncode and 'RootfsPatch.bundle is missing' in missing_patch.stderr
 
-    simulator = dict(environment, PLATFORM_NAME='iphonesimulator', SRCROOT=str(root / 'no-stage'))
-    subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
-                   env=simulator, check=True, capture_output=True, text=True)
+    # Simulator builds validate the same manifest, in a separate product directory.
+    simulator_product = root / 'simulator' / destination.name
+    simulator_receipt = root / 'derived-sim/alpine-rootfs-inventory.json'
+    simulator = dict(environment, PLATFORM_NAME='iphonesimulator',
+                     TARGET_BUILD_DIR=str(simulator_product.parent),
+                     SCRIPT_OUTPUT_FILE_0=str(simulator_receipt))
+    patch.mkdir()
+    (patch / 'change').write_bytes(b'simulator')
+    (stage / 'manifest.json').unlink()
+    missing_manifest = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                                      env=simulator, capture_output=True, text=True)
+    assert missing_manifest.returncode and 'Linux runtime manifest is missing' in missing_manifest.stderr
+    assert not simulator_receipt.exists()
+
+    (stage / 'manifest.json').write_bytes(current)
+    subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script], env=simulator, check=True)
+    assert (simulator_product / 'linux-runtime-manifest.json').read_bytes() == current
+    assert (simulator_product / 'alpine-rootfs.zip').read_bytes() == archive
+    assert (simulator_product / 'RootfsPatch.bundle/change').read_bytes() == b'simulator'
+    assert simulator_receipt.is_file()
+    assert (staged / 'change').read_bytes() == b'two'
+
+    # A device release must stage the five originals from the same verified SDK build.
+    environment['CONFIGURATION'] = 'StoreRelease'
+    sdk = source / 'build/mobile-linux-sdk'
+    (sdk / 'licenses').mkdir(parents=True)
+    artifacts = {}
+    for name in ('OpenMinis-LICENSE', 'iSH-LICENSE.md', 'iSH-LICENSE.IOS', 'libapps-LICENSE', 'libarchive-COPYING'):
+        (sdk / 'licenses' / name).write_bytes(name.encode())
+        artifacts['licenses/' + name] = hashlib.sha256(name.encode()).hexdigest()
+    (sdk / 'native-support-manifest.json').write_text(json.dumps({
+        'source_revision': 'device', 'source_manifest_sha256': 'source', 'slices': ['iphoneos-arm64'],
+        'artifacts': artifacts}))
+    (stage / 'manifest.json').write_text(json.dumps({
+        'sdk_source': {'revision': 'device'}, 'source_manifest_sha256': 'source'}))
+    sync()
+    for entry in (sdk / 'licenses').iterdir():
+        assert (destination / 'MobileLinuxLicenses' / entry.name).read_bytes() == entry.read_bytes()
+    (sdk / 'licenses/iSH-LICENSE.IOS').unlink()
+    invalid = subprocess.run(['/bin/bash', '-euo', 'pipefail', '-c', script],
+                             env=environment, capture_output=True, text=True)
+    assert invalid.returncode and 'license inventory' in invalid.stderr
 
 print('Rootfs staging passed for required inputs, incremental synchronization, recovery and simulator builds.')

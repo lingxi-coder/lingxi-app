@@ -25,6 +25,7 @@ const eventLabels: Record<string, readonly [string, string]> = {
 
 type Props = {
   notice?: InboxNotification;
+  compact?: boolean;
   api?: DesktopInboxApi;
   uid: string | null;
   locale: string;
@@ -33,7 +34,7 @@ type Props = {
   onPresented: (notice: InboxNotification) => Promise<void>;
 };
 
-export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss, onPresented }: Props) {
+export function DesktopInboxToast({ notice, compact, api, uid, locale, onOpen, onDismiss, onPresented }: Props) {
   const [resolved, setResolved] = useState<{
     notice: InboxNotification; uid: string | null; item: InboxItem; preview: string;
   }>();
@@ -73,13 +74,14 @@ export function DesktopInboxToast({ notice, api, uid, locale, onOpen, onDismiss,
     <div className="desktop-inbox-toast-announcement" role="status">
       {notice && `${title}. ${body}`}
     </div>
-    {notice && <InboxToastCard notice={notice} title={title ?? notice.title} body={body ?? notice.body}
+    {notice && <InboxToastCard compact={compact} notice={notice} title={title ?? notice.title} body={body ?? notice.body}
       onOpen={onOpen} onDismiss={onDismiss} onPresented={onPresented} />}
   </>;
 }
 
-function InboxToastCard({ notice, title, body, onOpen, onDismiss, onPresented }: {
+function InboxToastCard({ notice, compact, title, body, onOpen, onDismiss, onPresented }: {
   notice: InboxNotification;
+  compact?: boolean;
   title: string;
   body: string;
   onOpen: Props['onOpen'];
@@ -137,7 +139,7 @@ function InboxToastCard({ notice, title, body, onOpen, onDismiss, onPresented }:
     onBlurCapture={event => {
       if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false);
     }}>
-    <button type="button" className="desktop-inbox-toast-open" onClick={() => onOpen(notice)}>
+    <button type="button" className="desktop-inbox-toast-open" title={compact ? title + ' — ' + body : undefined} onClick={() => onOpen(notice)}>
       <span className="desktop-inbox-toast-icon" aria-hidden="true"><Icon name="bell" size={16} /></span>
       <span className="desktop-inbox-toast-copy">
         <strong>{title}</strong>

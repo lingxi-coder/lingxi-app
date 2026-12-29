@@ -41,6 +41,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::peer::ReceiveBudget;
 use crate::rtdb::tree::split_path;
 use crate::rtdb::{
     child_entries, ListenControl, ListenItem, Listener, Rtdb, RtdbError, RtdbEvent, RtdbEventKind,
@@ -113,7 +114,7 @@ struct State {
     abort_writes: bool,
     // reader
     recv_next: u64,
-    ready: BTreeMap<u64, Vec<Vec<u8>>>,
+    ready: BTreeMap<u64, Vec<bytes::Bytes>>,
     gap_timer: Option<JoinHandle<()>>,
     to_delete: Vec<String>,
     delete_timer: Option<JoinHandle<()>>,
@@ -130,7 +131,10 @@ struct Inner {
     recv_path: String,
     recv_dir: TunnelDir,
     recv_key: TunnelKey,
+    // Only charged fragments and one terminal notification may be sent.
+    // Closing must never wait for an overloaded reader under the state lock.
     events: mpsc::UnboundedSender<LinkEvent>,
+    receive: ReceiveBudget,
     state: Mutex<State>,
     /// Signalled when the writer can take more, or the link closed.
     writable: Notify,
@@ -378,7 +382,18 @@ impl Inner {
                 return;
             }
         };
-        st.ready.insert(seq, fragments);
+        // Reserve the whole frame before exposing its first fragment. The
+        // charge moves with Bytes into RPC, including for in-order bursts.
+        let mut charged = Vec::with_capacity(fragments.len());
+        for fragment in fragments {
+            let capacity = fragment.capacity();
+            let Some(data) = self.receive.charge(fragment.into(), capacity) else {
+                self.close_locked(&mut st, "tunnel_overflow");
+                return;
+            };
+            charged.push(data);
+        }
+        st.ready.insert(seq, charged);
         self.drain(&mut st);
     }
 
@@ -422,7 +437,10 @@ impl Inner {
                 if st.closed {
                     break;
                 }
-                let _ = self.events.send(LinkEvent::Fragment(fragment.into()));
+                if self.events.send(LinkEvent::Fragment(fragment)).is_err() {
+                    self.close_locked(st, "closed");
+                    break;
+                }
             }
         }
         self.update_gap_timer(st);
@@ -525,6 +543,7 @@ impl TunnelLink {
             recv_dir: options.recv_dir,
             recv_key: options.recv_key,
             events,
+            receive: ReceiveBudget::default(),
             state: Mutex::new(State::default()),
             writable: Notify::new(),
             drained: Notify::new(),

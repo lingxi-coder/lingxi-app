@@ -9,7 +9,7 @@ final class DesktopSettingsUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(\(language))", "-theme", theme]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
         if UIDevice.current.userInterfaceIdiom == .pad {
-            XCUIDevice.shared.orientation = .landscapeLeft
+            XCUIDevice.shared.orientation = .portrait
         }
         app.launch()
         app.openSettingsTab(timeout: 12)
@@ -170,7 +170,9 @@ final class DesktopSettingsUITests: XCTestCase {
             let google = app.buttons["account.google"]
             XCTAssertTrue(google.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertGreaterThanOrEqual(google.frame.height, 44)
-            XCTAssertFalse(app.buttons["account.apple"].exists, "Disabled provider must not appear as a working login option")
+            let apple = app.buttons["account.apple"]
+            XCTAssertTrue(apple.waitForExistence(timeout: 8), "Google login requires a matching Apple option")
+            XCTAssertGreaterThanOrEqual(apple.frame.height, 44)
             attach("Account-\(theme)-\(largeText ? "large" : "standard")")
             let email = app.textFields["account.email"]
             if !email.isHittable { app.scrollViews.firstMatch.swipeUp() }

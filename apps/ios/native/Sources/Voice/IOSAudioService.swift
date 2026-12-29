@@ -51,6 +51,8 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
     private weak var capabilityCache: IOSAudioCapabilitySnapshotCache?
     private var invalidationTask: Task<Void, Never>?
     private(set) var speechInventory = SystemSpeechInventory.pending
+    private let speechInventoryLoader: SystemSpeechInventoryLoader
+    private var inventoryLanguage: String?
     private var discoveringSpeechVoices = false
     private var scheduledCapabilityRefresh: Task<Void, Never>?
     private var capabilityObservers: [NSObjectProtocol] = []
@@ -109,6 +111,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         coordinator: VoiceAudioSessionCoordinator? = nil,
         pcmPlayback: (any IOSPcmPlaybackDriving)? = nil,
         providerService: IOSAudioProviderService? = nil,
+        speechInventoryLoader: SystemSpeechInventoryLoader? = nil,
         serviceEpoch: UInt64? = nil,
         maximumPayloadBytes: UInt64? = nil,
         cancellationCompletionTimeout: Duration = .seconds(5),
@@ -118,6 +121,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         self.coordinator = coordinator
         self.pcmPlayback = pcmPlayback ?? IOSPcmPlayback(coordinator: coordinator)
         self.providerService = providerService ?? .shared
+        self.speechInventoryLoader = speechInventoryLoader ?? .shared
         self.cancellationCompletionTimeout = cancellationCompletionTimeout
         self.configurationStore = configurationStore ?? .shared
         self.stt = stt ?? SttImpl(coordinator: coordinator)
@@ -211,22 +215,26 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
 
     // The system voice daemon can stall indefinitely during cold launch.
     // Never make the main actor or synchronous UniFFI callback wait for it.
+    func routingSpeechInventory() -> SystemSpeechInventory {
+        if inventoryLanguage == nil { refreshSpeechInventory() }
+        return speechInventory
+    }
+
     private func refreshSpeechInventory() {
-        guard !discoveringSpeechVoices, capabilityCache != nil else { return }
+        guard !discoveringSpeechVoices else { return }
         discoveringSpeechVoices = true
         let language = resolveAudioLanguageForNativeDevice(configured: configurationStore.configuration.language)
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let inventory = SystemSpeechInventory.discover(language: language)
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.discoveringSpeechVoices = false
-                self.speechInventory = inventory
-                NotificationCenter.default.post(name: SystemSpeechInventory.didRefresh, object: self)
-                self.publishCapabilitySnapshot()
-                if language != resolveAudioLanguageForNativeDevice(configured: self.configurationStore.configuration.language) {
-                    self.refreshSpeechInventory()
-                }
+        speechInventoryLoader.refresh(language: language) { [weak self] inventory in
+            guard let self else { return }
+            self.discoveringSpeechVoices = false
+            guard language == resolveAudioLanguageForNativeDevice(configured: self.configurationStore.configuration.language) else {
+                self.refreshSpeechInventory()
+                return
             }
+            self.inventoryLanguage = language
+            self.speechInventory = inventory
+            NotificationCenter.default.post(name: SystemSpeechInventory.didRefresh, object: self)
+            self.publishCapabilitySnapshot()
         }
     }
 
@@ -237,7 +245,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
             guard let self else { return }
             self.scheduledCapabilityRefresh = nil
             self.publishCapabilitySnapshot()
-            self.refreshSpeechInventory()
+            if self.capabilityCache != nil || self.inventoryLanguage != nil { self.refreshSpeechInventory() }
         }
     }
 
@@ -1095,7 +1103,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                                             rate: request.speed, voice: request.voiceIdentifier, owner: request.audioOwner) {
             return try await speakCloud(request, cloud: cloud)
         }
-        let route = localSpeechRoute(snapshot, route: request.route, language: request.languageIdentifier, voice: request.voiceIdentifier)
+        let route = await localSpeechRoute(snapshot, route: request.route, language: request.languageIdentifier, voice: request.voiceIdentifier)
         try Task.checkCancellation()
         guard route.status == .ready, route.effective != nil else { throw AudioServiceFailure.unavailable }
         let identity = Self.newIdentity(epoch: serviceEpoch, generation: 1)
@@ -1194,7 +1202,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 self?.publishCapabilitySnapshot()
             }
         }
-        let route = localSpeechRoute(capturedSnapshot, route: configuration.route,
+        let route = await localSpeechRoute(capturedSnapshot, route: configuration.route,
                                      language: configuration.languageIdentifier, voice: configuration.voiceIdentifier)
         try Task.checkCancellation()
         guard route.status == .ready, route.effective != nil else { throw AudioServiceFailure.unavailable }
@@ -1233,13 +1241,34 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
         }
     }
 
-    private func localSpeechRoute(
-        _ snapshot: AudioConfigurationSnapshot, route: AudioRouteResolution?, language: String, voice: String
-    ) -> AudioRouteResolution {
-        if let route, route.effective?.source != .provider { return route }
+    func localSpeechRoute(
+        _ snapshot: AudioConfigurationSnapshot, route: AudioRouteResolution?, language: String?, voice: String?
+    ) async -> AudioRouteResolution {
+        // Keep admitted choices fixed. A preview taken during cold launch can
+        // still be unavailable while the system voice query is in flight.
+        if let route, route.effective?.source != .provider {
+            guard route.status == .unavailable,
+                  route.reason == "systemUnavailable" || route.fallbackReason == "systemUnavailable"
+            else { return route }
+        }
+        let override = route == nil ? voice : nil
+        let preference = AudioConfigurationRuntime.speechPreferenceForCall(
+            snapshot.configuration.speech, voiceOverride: override
+        )
+        let voiceSource = AudioConfigurationRuntime.parseVoiceOverride(override, preference: preference)?.source
+            ?? preference.voice?.source
+        let requestedLanguage = resolveAudioLanguageForNativeDevice(
+            configured: language ?? snapshot.configuration.language
+        )
+        var inventory = speechInventory
+        if (preference.source == .system || preference.source == .automatic),
+           voiceSource == nil || voiceSource == .system,
+           inventory.identifiers.isEmpty, inventoryLanguage != requestedLanguage {
+            inventory = await speechInventoryLoader.snapshot(language: requestedLanguage) ?? inventory
+        }
         return AudioConfigurationRuntime.route(
             kind: .speech, snapshot: snapshot, languageOverride: language,
-            voiceOverride: route == nil ? voice : nil, includeProvider: false
+            voiceOverride: override, speechInventory: inventory, includeProvider: false
         )
     }
 
@@ -1516,14 +1545,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     )
                     return .synthesized(pcm: output.pcm, sampleRateHz: output.sampleRateHz)
                 }
-                let route = await MainActor.run {
-                    AudioConfigurationRuntime.route(
-                        kind: .speech,
-                        snapshot: snapshot,
-                        languageOverride: language,
-                        voiceOverride: voice, includeProvider: false
-                    )
-                }
+                let route = await localSpeechRoute(snapshot, route: nil, language: language, voice: voice)
                 recordRouteResolution(route, for: request.identity, phase: "running")
                 try Task.checkCancellation()
                 guard route.status == .ready else { throw Self.routeFailure(route) }
@@ -1602,16 +1624,10 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                     let duration = try await pcmPlayback.play(pcm: output.pcm, sampleRateHz: output.sampleRateHz, maximumBytes: request.maxPayloadBytes)
                     return .playbackCompleted(durationMs: duration)
                 }
-                let route = await MainActor.run {
-                    AudioConfigurationRuntime.route(
-                        kind: .speech,
-                        snapshot: snapshot,
-                        languageOverride: language,
-                        voiceOverride: voice, includeProvider: false
-                    )
-                }
+                let route = await localSpeechRoute(snapshot, route: nil, language: language, voice: voice)
                 recordRouteResolution(route, for: request.identity, phase: "running")
                 try Task.checkCancellation()
+                guard activePlaybackOwner == nil, !speechImplementation.hasActivePlayback else { throw AudioServiceFailure.busy }
                 guard route.status == .ready else { throw Self.routeFailure(route) }
                 let effective = route.effective
                 let voiceIdentifier: String
@@ -2044,7 +2060,7 @@ final class IOSAudioService: VoiceSpeechPlaying, VoiceBargeInRecognizing {
                 kind: .speech,
                 snapshot: snapshot,
                 languageOverride: language,
-                voiceOverride: voice, includeProvider: false
+                voiceOverride: voice, speechInventory: speechInventory, includeProvider: false
             )
         case .startRecording, .stopRecording, .capture, .play, .status, .endOwner:
             return false

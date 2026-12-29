@@ -330,8 +330,25 @@ final class FfiCronExecutor: CronTaskExecuting, @unchecked Sendable {
         await MainActor.run { callback.finish() }
     }
 
+    private static func route(_ snapshot: ProviderLaunchSnapshot, model: String?) -> AISharingRoute {
+        AISharingRoute(model: model ?? snapshot.defaultModelID ?? "", profiles: snapshot.providerProfilesJSON,
+                       routing: snapshot.routingJSON, vision: snapshot.visionDelegationEnabled,
+                       apiBase: "https://api.anthropic.com", scheduled: true)
+    }
+
+    @MainActor func requestSharing(model: String?) async throws {
+        guard await SafetyConsent.shared.request(Self.route(launchSnapshot(), model: model)) else {
+            throw CronExecutionError(kind: .validation, message: SafetyText.value("scheduled"), statusOverride: .failed)
+        }
+    }
+
     private func makeHandle(scope: CronScope, task: CronTaskRecord? = nil) async throws -> MobileEngineHandle {
-        let (prepared, mediaHost) = try await MainActor.run {
+        let (prepared, mediaHost, route) = try await MainActor.run {
+            let snapshot = launchSnapshot()
+            let route = Self.route(snapshot, model: task?.configuration.model)
+            guard SafetyConsent.shared.permits(route) else {
+                throw CronExecutionError(kind: .validation, message: SafetyText.value("scheduled"), statusOverride: .failed)
+            }
             guard let mediaHostComposition else {
                 throw NSError(
                     domain: "IOSNativeMediaHost",
@@ -343,12 +360,14 @@ final class FfiCronExecutor: CronTaskExecuting, @unchecked Sendable {
                 appSandboxRoot: appSandboxRoot,
                 scope: scope,
                 task: task,
-                snapshot: launchSnapshot(),
+                snapshot: snapshot,
                 runtime: terminalConfig(scope)
             ))
-            return (prepared, mediaHostComposition.nativeHost)
+            return (prepared, mediaHostComposition.nativeHost, route)
         }
-        return try await NativeEngineFactory.build(prepared, mediaHost: mediaHost)
+        let handle = try await NativeEngineFactory.build(prepared, mediaHost: mediaHost)
+        guard await SafetyConsent.shared.permits(route) else { throw CancellationError() }
+        return handle
     }
 
     private static func map(_ fired: FiredCronJobDto, scope: CronScope, task: CronTaskRecord) -> CronExecutionOutcome {

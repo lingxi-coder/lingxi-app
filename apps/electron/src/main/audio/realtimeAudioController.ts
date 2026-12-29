@@ -1,4 +1,4 @@
-import { audioAccountIssue, audioAccountMessages } from '../../shared/audioAccountIssue.js';
+import { audioAccountMessages, realtimeAccountIssue, realtimeFailureEvent } from '../../shared/audioAccountIssue.js';
 import { parseAudioUsageContext } from '../../shared/audioUsage.js';
 import type { AudioUsageRecord } from '../../shared/audioUsage.js';
 import { randomUUID } from 'node:crypto';
@@ -43,6 +43,8 @@ export interface RealtimeAudioRuntime {
   sessionId: string;
   realtimeAudioSupported: boolean;
   onRealtimeAudioEvent(callback: (eventJson: string) => void): () => void;
+  prepareAiConsent?(model: string | undefined, service: 'Audio'): Promise<void>;
+  audioSessionContext?: { profileId: string };
   startRealtimeAudio(requestJson: string, disconnected?: () => void): void;
   realtimeAudioInput(inputJson: string): void;
   stopRealtimeAudio(): void;
@@ -121,6 +123,7 @@ export class RealtimeAudioController {
   private outputAbort?: AbortController;
   private playback?: Promise<void>;
   private completedTurn = false;
+  private requestId?: string;
   private readonly playedItems = new Set<string>();
   private usageContext?: Pick<AudioUsageRecord, 'kind' | 'configurationRevision' | 'sessionId'>;
 
@@ -145,12 +148,13 @@ export class RealtimeAudioController {
     this.responseTimer.unref?.();
   }
   private publish(phase: NativeRealtimeAudioState['phase'], detail: string, sessionId = this.runtime?.sessionId, rejectedReviewId?: string) {
-    this.options.publish({ phase, detail, generation: this.generation, ...(sessionId ? { sessionId } : {}),
+    this.options.publish({ phase, detail, generation: this.generation,
+      ...(this.requestId ? { requestId: this.requestId } : {}), ...(sessionId ? { sessionId } : {}),
       ...(rejectedReviewId ? { rejectedReviewId } : {}) });
   }
 
   async start(configuration: AudioConfigurationV4, admission?: RealtimeAdmission,
-    runtime = this.options.currentRuntime(), recording?: RecordedTurn, stillCurrent?: () => boolean): Promise<void> {
+    runtime = this.options.currentRuntime(), recording?: RecordedTurn, stillCurrent?: () => boolean, requestId?: string): Promise<void> {
     if (!runtime?.realtimeAudioSupported) throw new Error('当前 Agent 宿主尚未提供已验证的实时会话契约。');
     if (!['turn_based', 'interruptible'].includes(configuration.conversation.interaction)) throw new Error('此设备尚未验证回声消除。请使用轮流说话模式。');
     // Pin the captured owner before awaiting teardown of any previous lane.
@@ -161,6 +165,11 @@ export class RealtimeAudioController {
     const stoppedGeneration = this.generation;
     await stopping;
     if (this.generation !== stoppedGeneration) return;
+    if (runtime.prepareAiConsent) {
+      const cloud = configuration.conversation.cloud;
+      await runtime.prepareAiConsent(cloud.binding === 'explicit_profile' ? cloud.profileId ?? undefined : runtime.audioSessionContext?.profileId, 'Audio');
+      if (this.generation !== stoppedGeneration) return;
+    }
     // Teardown may have waited on the previous microphone. Do not adopt a stale route.
     if (stillCurrent && !stillCurrent()) throw new Error('Realtime audio context changed');
     this.duplex = !recording && configuration.conversation.interaction === 'interruptible';
@@ -173,6 +182,7 @@ export class RealtimeAudioController {
     this.receivedVoice = false;
     this.playedVoice = false;
     this.runtime = runtime;
+    this.requestId = requestId;
     this.releaseRuntime = release;
     adopted = true;
     const generation = ++this.generation;
@@ -258,6 +268,13 @@ export class RealtimeAudioController {
   }
 
   private receive(event: Record<string, unknown>, generation: number) {
+    if (realtimeFailureEvent(event)) {
+      if (event.kind === 'cancelled') { void this.stop().catch(() => undefined); return; }
+      const issue = realtimeAccountIssue(event);
+      const reason = issue ? 'account' : providerFailure(event.kind);
+      void this.fail(issue ? audioAccountMessages[issue] : realtimeFailureDetail(reason), reason);
+      return;
+    }
     switch (event.type) {
       case 'usage':
         {
@@ -350,13 +367,6 @@ export class RealtimeAudioController {
         this.completedTurn = true;
         this.drain(generation);
         break;
-      case 'error': {
-        if (event.kind === 'cancelled') { void this.stop().catch(() => undefined); break; }
-        const issue = audioAccountIssue(event.reasonCode) ?? audioAccountIssue(event.kind) ?? audioAccountIssue(event.message);
-        const reason = issue ? 'account' : providerFailure(event.kind);
-        void this.fail(issue ? audioAccountMessages[issue] : realtimeFailureDetail(reason), reason);
-        break;
-      }
       case 'closed': void this.stop().catch(() => undefined); break;
       default: break;
     }

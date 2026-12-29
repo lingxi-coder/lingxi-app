@@ -116,6 +116,13 @@ internal class TeamsWorkspace(
     fun start() {
         if (started) return
         started = true
+        scope.launch {
+            var online = inbox.state.value.online
+            inbox.state.collect { state ->
+                if (!online && state.online) messagingModel.networkRestored()
+                online = state.online
+            }
+        }
         scope.launch(Dispatchers.IO) { openedFiles.deleteRecursively() }
         if (pair != null) {
             currentUid = pair.uid; startedTeam = pair.summary

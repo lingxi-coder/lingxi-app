@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { assertSandboxedPreloadBundle } from './verify-package.mjs';
 import { verifyIm } from './stage-im.mjs';
 import { extractAll } from '@electron/asar';
 import { execFileSync } from 'node:child_process';
@@ -102,14 +103,15 @@ export function verifyDesktopPackage(root, platform, arch) {
   if (checksumLine !== `${checksum}  ${paths.artifactName}`) throw new Error('SHA-256 file does not match the artifact');
   const metadata = readJson(paths.metadataPath);
   if (
-    metadata.artifact !== paths.artifactName
+    metadata.version !== readJson(join(root, 'package.json')).version
+    || metadata.artifact !== paths.artifactName
     || metadata.architecture !== arch
     || metadata.platform !== platform
     || metadata.sha256 !== checksum
   ) throw new Error('build metadata does not match the requested target/artifact');
 
   const tar = tarCommand(process.platform, process.env.SystemRoot);
-  const archiveEntries = execFileSync(tar, ['-tf', paths.artifactPath], { encoding: 'utf8' })
+  const archiveEntries = execFileSync(tar, ['-tf', paths.artifactPath], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
     .split(/\r?\n/)
     .filter(Boolean);
   const expectedRoot = platform === 'darwin' ? `${APP_NAME}.app` : APP_NAME;
@@ -142,6 +144,10 @@ export function verifyDesktopPackage(root, platform, arch) {
       join(extracted, 'node_modules', '@lingxi', 'bridge-client', 'dist', 'index.js'),
     ]) requirePath(path, 'runtime file');
     const runtimeMetadata = readJson(join(extracted, 'package.json'));
+    if (runtimeMetadata.version !== metadata.version) throw new Error('Runtime version does not match the artifact');
+    for (const name of ['index.cjs', 'remoteRtc.cjs', 'voiceOverlay.cjs']) {
+      assertSandboxedPreloadBundle(readFileSync(join(extracted, 'out', 'preload', name), 'utf8'));
+    }
     if ('devDependencies' in runtimeMetadata || 'scripts' in runtimeMetadata) {
       throw new Error('runtime package contains development-only metadata');
     }

@@ -63,7 +63,7 @@ test('the sign-in page has its own, lighter policy and the strict one does not a
 
 test('security zones have disjoint policy patterns', () => {
   const withPolicy = config.hosting.headers.filter((entry) => entry.headers.some((header) => header.key === 'Content-Security-Policy')).map((entry) => entry.source);
-  assert.deepEqual(withPolicy, ['/remote', '/remote/**', '/login/remote', WORKSPACE]);
+  assert.deepEqual(withPolicy, ['/data-deletion{,/**}', '/remote', '/remote/**', '/login/remote', WORKSPACE]);
 });
 
 test('the workspace alone gets Firestore connectivity and invitation and friend links suppress referrers', () => {
@@ -139,7 +139,7 @@ test('only the current hashed bundle files get immutable caching, and missing as
 test('SPA entry points revalidate while private pages, API routes and update metadata keep their own policies', () => {
   for (const route of [...appRoutes, '/index.html', '/docs/api-reference', '/remote/host/session', '/open/team/join', '/open/friend/add']) {
     assert.equal(rewriteFor(route)?.destination, '/index.html', route);
-    const privatePage = /^\/(admin|chat|inbox|notifications|projects|teams|friends|services|open)(\/|$)/u.test(route);
+    const privatePage = /^\/(admin|data-deletion|chat|inbox|notifications|projects|teams|friends|services|open)(\/|$)/u.test(route);
     assert.equal(cacheFor(route), privatePage ? 'no-store' : 'no-cache', route);
   }
   assert.equal(cacheFor('/desktop-updates.json'), 'public,max-age=300');
@@ -160,4 +160,18 @@ test('a Bot page is served the app and the strict policy, the same as a session 
     assert.deepEqual(withPolicy, ['/remote/**'], route);
     assert.equal(rewriteFor(route)?.destination, '/index.html', route);
   }
+});
+
+test('deletion has a separate, non-embeddable document and a dedicated API', () => {
+  const source = '/data-deletion{,/**}';
+  const policy = directives(policyFor(source)!);
+  assert.deepEqual(policy.get('frame-ancestors'), ["'none'"]);
+  const headers = config.hosting.headers.find(entry => entry.source === source)!.headers;
+  assert.equal(headers.find(entry => entry.key === 'Referrer-Policy')?.value, 'no-referrer');
+  assert.equal(cacheFor('/data-deletion/'), 'no-store');
+  assert.deepEqual(rewriteFor('/v1/account/deletion')?.function, { functionId: 'accountsApi', region: 'us-central1' });
+});
+
+test('safety reports reach the dedicated backend before the catalog rewrite', () => {
+  assert.deepEqual(rewriteFor('/v1/safety/reports')?.function, { functionId: 'safetyApi', region: 'us-central1' });
 });

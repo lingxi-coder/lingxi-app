@@ -176,7 +176,7 @@ export interface NativeAudioSnapshot {
   providerIssues?: Partial<Record<'recognition' | 'speech', import('./audioAccountIssue.js').AudioAccountIssue>>;
   quotaScopes?: Partial<Record<'recognition' | 'speech' | 'realtime', string>>;
   providerCatalog?: Array<{ profileId: string; kind: 'recognition' | 'speech'; models: NativeProviderAudioModel[] }>;
-  realtimeReadiness?: { supported: boolean; ready: boolean; reason?: string; profileId?: string; providerId?: string; accountScope?: string; defaultModelId?: string; modelIds?: (string | null)[]; models?: NativeProviderAudioModel[] };
+  realtimeReadiness?: { supported: boolean; ready: boolean; agentDuplex?: boolean; reason?: string; profileId?: string; providerId?: string; accountScope?: string; defaultModelId?: string; modelIds?: (string | null)[]; models?: NativeProviderAudioModel[] };
   helper: {
     state: 'stopped' | 'starting' | 'running' | 'failed';
     message?: string;

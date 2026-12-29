@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { botHook } from './bot-hooks.mjs'
 import { post } from './polling.mjs'
 
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
@@ -20,10 +21,16 @@ function rejected(error) {
     : new Response(null, { status: 400 })
 }
 
-export function webhook(name, get, enqueue, send = post) {
+export function webhook(name, get, enqueue, send = post, options) {
   // Admit synchronously, without waiting for a model turn. Already accepted
   // IDs in a partially admitted batch are deduplicated on redelivery.
   const receive = event => enqueue(event, retryLater)
+  if (['qq', 'teams', 'googlechat'].includes(name)) {
+    const handle = botHook(name, get, receive, options)
+    return async req => {
+      try { return await handle(req) } catch (error) { return rejected(error) }
+    }
+  }
   if (name === 'viber') return viber(get('BOT_TOKEN'), receive, send)
   const ig = name === 'instagram'
   const line = name === 'line',

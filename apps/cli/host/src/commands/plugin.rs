@@ -1020,7 +1020,7 @@ async fn run_disable_with_bus(
     }
 }
 
-/// The user-tier plugins directory: `$LINGXI_CONFIG_DIR`/`~/.claude` + `plugins`.
+/// Plugins under the active configuration home.
 fn plugins_dir() -> std::path::PathBuf {
     crate::run::lingxi_home_dir().join("plugins")
 }
@@ -1047,7 +1047,7 @@ async fn run_list_with_bus(
     };
     // Native 2.1.358 ignores --available and --data-size in text mode.
     let dir = plugins_dir();
-    let (durable_installed, diagnostics) = installed_json_items(
+    let (mut installed, diagnostics) = installed_json_items(
         &dir,
         &crate::run::lingxi_home_dir(),
         &scope_cwd(),
@@ -1059,26 +1059,6 @@ async fn run_list_with_bus(
         eprintln!("warning: {diagnostic}");
     }
     if args.json {
-        let mut installed = if let Some(rows) = durable_installed {
-            rows
-        } else {
-            let archive_session = plugin::PluginArchiveSession::new();
-            let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
-            // Legacy/corrupt records cannot provide Claude's durable metadata;
-            // preserve the previous best-effort manifest view as a fallback.
-            discovered
-                .iter()
-                .map(|(_, m, path)| {
-                    serde_json::json!({
-                        "name": m.name,
-                        "version": m.version,
-                        "description": m.description,
-                        "path": path.display().to_string(),
-                    })
-                })
-                .collect()
-        };
-
         if let Some(selector) = &args.data_size {
             if let Err(error) =
                 list_projection::add_data_sizes(&dir, &mut installed, selector.as_deref())
@@ -1157,56 +1137,26 @@ async fn run_list_with_bus(
                 RUNTIME_ERROR
             }
         }
-    } else if let Some(rows) = durable_installed.filter(|rows| !rows.is_empty()) {
-        emit_plugin_command(
-            analytics_bus,
-            telemetry::tengu::plugin::LIST_COMMAND,
-            PluginCommandOutcome::Success,
-            PluginCommandTelemetry {
-                installed_count: rows.len() as u64,
-                ..emit_meta
-            },
-        )
-        .await;
-        print!("{}", list_projection::text(&rows));
-        SUCCESS
     } else {
-        let archive_session = plugin::PluginArchiveSession::new();
-        let discovered = plugin::discover_recorded_plugins(&dir, &archive_session).await;
-        if discovered.is_empty() {
-            emit_plugin_command(
-                analytics_bus,
-                telemetry::tengu::plugin::LIST_COMMAND,
-                PluginCommandOutcome::Noop,
-                emit_meta,
-            )
-            .await;
-            // Oracle: "No plugins installed. Use `claude plugin install` to
-            // install a plugin." The remediation hint names this binary.
-            println!("No plugins installed. Use `lingxi-cli plugin install` to install a plugin.");
-            return SUCCESS;
-        }
+        let outcome = if installed.is_empty() {
+            PluginCommandOutcome::Noop
+        } else {
+            PluginCommandOutcome::Success
+        };
         emit_plugin_command(
             analytics_bus,
             telemetry::tengu::plugin::LIST_COMMAND,
-            PluginCommandOutcome::Success,
+            outcome,
             PluginCommandTelemetry {
-                installed_count: discovered.len() as u64,
+                installed_count: installed.len() as u64,
                 ..emit_meta
             },
         )
         .await;
-        for (_, m, _) in &discovered {
-            let version = if m.version.is_empty() {
-                String::new()
-            } else {
-                format!(" v{}", m.version)
-            };
-            if m.description.is_empty() {
-                println!("{}{version}", m.name);
-            } else {
-                println!("{}{version} — {}", m.name, m.description);
-            }
+        if installed.is_empty() {
+            println!("No plugins installed. Use `lingxi-cli plugin install` to install a plugin.");
+        } else {
+            print!("{}", list_projection::text(&installed));
         }
         SUCCESS
     }
@@ -1247,15 +1197,17 @@ async fn installed_json_items(
     cwd: &std::path::Path,
     analytics_bus: Option<&Arc<AnalyticsBus>>,
     setting_sources: Option<&str>,
-) -> (Option<Vec<serde_json::Value>>, Vec<String>) {
-    let path = plugins_dir.join("installed_plugins.json");
+) -> (Vec<serde_json::Value>, Vec<String>) {
+    let path = plugin::installed::path(plugins_dir);
     let raw = match std::fs::read_to_string(&path) {
         Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (None, Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Vec::new(), Vec::new())
+        }
         Err(error) => {
             emit_plugin_state_file_error(analytics_bus, "list", "read", "io").await;
             return (
-                None,
+                Vec::new(),
                 vec![format!("failed to read {}: {error}", path.display())],
             );
         }
@@ -1265,14 +1217,23 @@ async fn installed_json_items(
         Err(error) => {
             emit_plugin_state_file_error(analytics_bus, "list", "parse", "parse").await;
             return (
-                None,
+                Vec::new(),
                 vec![format!("failed to parse {}: {error}", path.display())],
             );
         }
     };
+    if value.get("version").and_then(serde_json::Value::as_u64) != Some(2) {
+        return (
+            Vec::new(),
+            vec![format!(
+                "{} requires plugin registry version 2",
+                path.display()
+            )],
+        );
+    }
     let Some(plugins) = value.get("plugins").and_then(serde_json::Value::as_object) else {
         return (
-            None,
+            Vec::new(),
             vec![format!(
                 "{} field 'plugins' must be an object",
                 path.display()
@@ -1284,43 +1245,21 @@ async fn installed_json_items(
     let mut settings_cache = ListingSettings::new(setting_sources);
 
     for (id, records) in plugins {
-        if let Some(records) = records.as_array() {
-            for (index, record) in records.iter().enumerate() {
-                let Some(record) = record.as_object() else {
-                    diagnostics.push(format!(
-                        "installed plugin '{id}' record[{index}] must be an object; skipping"
-                    ));
-                    continue;
-                };
-                out.push(installed_json_item(
-                    id,
-                    record,
-                    home,
-                    cwd,
-                    &mut settings_cache,
-                ));
-            }
-            continue;
-        }
-
-        // Legacy schema: `plugins[marketplace][name] = record`. Render these
-        // alongside v2 rows instead of letting one old marketplace hide every
-        // valid current record.
-        let Some(legacy_records) = records.as_object() else {
+        let Some(records) = records.as_array() else {
             diagnostics.push(format!(
-                "installed plugin entry '{id}' must be an array or legacy object; skipping"
+                "installed plugin entry '{id}' must be an array; skipping"
             ));
             continue;
         };
-        for (name, record) in legacy_records {
+        for (index, record) in records.iter().enumerate() {
             let Some(record) = record.as_object() else {
                 diagnostics.push(format!(
-                    "legacy installed plugin '{name}@{id}' must be an object; skipping"
+                    "installed plugin '{id}' record[{index}] must be an object; skipping"
                 ));
                 continue;
             };
             out.push(installed_json_item(
-                &format!("{name}@{id}"),
+                id,
                 record,
                 home,
                 cwd,
@@ -1329,7 +1268,7 @@ async fn installed_json_items(
         }
     }
     list_projection::complete_rows(plugins_dir, home, cwd, &mut out, &mut settings_cache);
-    (Some(out), diagnostics)
+    (out, diagnostics)
 }
 
 // One snapshot per settings path for this listing, including negative reads.
@@ -1446,8 +1385,7 @@ fn listed_server_identity(server: &serde_json::Value) -> serde_json::Value {
     Value::Object(identity)
 }
 
-/// Derive exclusions from exactly the validated rows being printed. Current and
-/// legacy records share the same normalization; malformed rows never hide entries.
+/// Only valid, listed records can hide a plugin from the available catalog.
 fn installed_plugin_ids(rows: &[serde_json::Value]) -> std::collections::BTreeSet<&str> {
     rows.iter()
         .filter_map(|row| row.get("id")?.as_str())
@@ -4199,7 +4137,7 @@ mod list_tests {
     }
 
     #[test]
-    fn available_excludes_current_and_legacy_installed_ids() {
+    fn available_excludes_installed_ids_from_the_same_snapshot() {
         let temp = tempfile::tempdir().unwrap();
         let plugins_dir = temp.path().join("plugins");
         let marketplace = temp.path().join("marketplace");
@@ -4209,7 +4147,6 @@ mod list_tests {
             "example",
             json!([
                 {"name":"current", "description":"already here", "source":"./current"},
-                {"name":"legacy", "source":"./legacy"},
                 {"name":"fresh", "description":"new", "version":"1.2.3", "source":{"source":"url", "url":"https://example.test/fresh.git"}, "installCount":7}
             ]),
         );
@@ -4218,25 +4155,23 @@ mod list_tests {
             &json!({
                 "version": 2,
                 "plugins": {
-                    "current@example": [{"scope":"user"}],
-                    "example": {"legacy": {"version":"0.1.0"}}
+                    "current@example": [{"scope":"user"}]
                 }
             }),
         );
 
-        let (rows, _) = super::current_thread_runtime().block_on(installed_json_items(
+        let (installed, _) = super::current_thread_runtime().block_on(installed_json_items(
             &plugins_dir,
             &plugins_dir,
             &plugins_dir,
             None,
             None,
         ));
-        let installed = rows.expect("valid install database");
         // Changes after the list snapshot cannot produce contradictory availability.
         fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
             installed_plugin_ids(&installed),
-            ["current@example", "legacy@example"].into_iter().collect()
+            ["current@example"].into_iter().collect()
         );
         let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -4267,8 +4202,6 @@ mod list_tests {
                 {"name":"valid", "source":"./valid"},
                 {"name":"empty", "source":"./empty"},
                 {"name":"malformed", "source":"./malformed"},
-                {"name":"legacy-valid", "source":"./legacy-valid"},
-                {"name":"legacy-malformed", "source":"./legacy-malformed"},
                 {"name":"fresh", "source":"./fresh"}
             ]),
         );
@@ -4279,30 +4212,23 @@ mod list_tests {
                 "plugins": {
                     "valid@example": [{}],
                     "empty@example": [],
-                    "malformed@example": [null, "not-an-object"],
-                    "example": {
-                        "legacy-valid": {"version":"0.9.0"},
-                        "legacy-malformed": "not-an-object"
-                    }
+                    "malformed@example": [null, "not-an-object"]
                 }
             }),
         );
 
-        let (rows, _) = super::current_thread_runtime().block_on(installed_json_items(
+        let (installed, _) = super::current_thread_runtime().block_on(installed_json_items(
             &plugins_dir,
             &plugins_dir,
             &plugins_dir,
             None,
             None,
         ));
-        let installed = rows.expect("valid install database");
         // Changes after the list snapshot cannot produce contradictory availability.
         fs::remove_file(plugins_dir.join("installed_plugins.json")).unwrap();
         assert_eq!(
             installed_plugin_ids(&installed),
-            ["legacy-valid@example", "valid@example"]
-                .into_iter()
-                .collect()
+            ["valid@example"].into_iter().collect()
         );
         let (available, diagnostics) = available_plugins(&plugins_dir, &installed);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -4312,12 +4238,7 @@ mod list_tests {
             .collect();
         assert_eq!(
             ids,
-            vec![
-                "empty@example",
-                "malformed@example",
-                "legacy-malformed@example",
-                "fresh@example"
-            ]
+            vec!["empty@example", "malformed@example", "fresh@example"]
         );
     }
 
@@ -4409,7 +4330,6 @@ mod list_tests {
             let (rows, diagnostics) =
                 runtime.block_on(installed_json_items(&plugins, &home, &cwd, None, sources));
             assert!(diagnostics.is_empty());
-            let rows = rows.unwrap();
             let row = &rows[0];
             assert_eq!(row["projectEnabled"], true, "{sources:?}");
             assert_eq!(row["enabled"], enabled, "{sources:?}");
@@ -4453,7 +4373,7 @@ mod list_tests {
             .block_on(installed_json_items(&plugins_dir, &home, &cwd, None, None));
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(
-            installed.unwrap(),
+            installed,
             vec![json!({
                 "id": "demo@example",
                 "version": "1.0.0",
@@ -4470,33 +4390,25 @@ mod list_tests {
     }
 
     #[test]
-    fn mixed_installed_schema_keeps_v2_and_legacy_records_independently() {
+    fn listing_requires_v2_without_rewriting_or_recovering_records() {
         let temp = tempfile::tempdir().unwrap();
-        let home = temp.path().join("home");
-        let cwd = temp.path().join("project");
-        let plugins_dir = home.join("plugins");
-        write_json(
-            &plugins_dir.join("installed_plugins.json"),
-            &json!({
-                "version": 2,
-                "plugins": {
-                    "current@example": [{"scope":"user", "version":"2.0.0"}],
-                    "example": {
-                        "legacy": {"version":"0.9.0"},
-                        "broken": "not-an-object"
-                    }
-                }
-            }),
-        );
-
-        let (installed, diagnostics) = super::current_thread_runtime()
-            .block_on(installed_json_items(&plugins_dir, &home, &cwd, None, None));
-        let installed = installed.expect("valid top-level database");
-        assert_eq!(installed.len(), 2);
-        assert_eq!(installed[0]["id"], "current@example");
-        assert_eq!(installed[1]["id"], "legacy@example");
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert!(diagnostics[0].contains("broken@example"));
+        let home = temp.path();
+        let plugins = home.join("plugins");
+        let registry = plugin::installed::path(&plugins);
+        let runtime = super::current_thread_runtime();
+        for value in [
+            json!({"plugins":{"demo@example":[{}]}}),
+            json!({"version":1,"plugins":{"demo@example":[{}]}}),
+            json!({"version":2,"plugins":{"example":{"demo":{}}}}),
+        ] {
+            write_json(&registry, &value);
+            let before = fs::read(&registry).unwrap();
+            let (rows, diagnostics) =
+                runtime.block_on(installed_json_items(&plugins, home, home, None, None));
+            assert!(rows.is_empty());
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(fs::read(&registry).unwrap(), before);
+        }
     }
 
     #[test]

@@ -12,10 +12,10 @@ const app = initializeApp({ projectId }, 'teams-cache-acceptance'), db = getFire
 const store = new TeamMessagesStore(db), fixtures = new Map(), unavailable = new Set(), commands = [], reconciledControls = [];
 let ordinaryReads = 0;
 async function fixture(client) {
-  if (!['ios', 'android', 'web', 'desktop'].includes(client)) throw new Error('Invalid fixture client');
+  if (!['ios', 'android', 'web', 'desktop', 'ios-second', 'android-second'].includes(client)) throw new Error('Invalid fixture client');
   if (fixtures.has(client)) return fixtures.get(client);
   // Keep the same team through a client restart, never reuse read marks from a prior emulator run.
-  const uid = `cache-user-${client}`, teamId = `sdk-cache-team-${client}-${randomUUID()}`, conversationId = `sdk-cache-chat-${client}`;
+  const uid = `cache-user-${client.replace(/-second$/u, "")}`, teamId = `sdk-cache-team-${client}-${randomUUID()}`, conversationId = `sdk-cache-chat-${client}`;
   const root = db.doc(`teams/${teamId}`), conversation = root.collection('conversations').doc(conversationId);
   const batch = db.batch();
   batch.set(root, { state: 'active', name: 'SDK Cache Fixture' });
@@ -54,12 +54,16 @@ async function handle(request, response) {
     else if (url.pathname === '/generation') await root.collection('members').doc(f.uid).update({ generation: 2 });
     else if (url.pathname === '/revoke') {
       const member = root.collection('members').doc(f.uid);
+      if (!(await member.get()).exists) throw new Error('Missing member before revocation');
       try { await member.delete(); }
       catch (error) {
         // The emulator can report CANCELLED after delivering revocation to a
         // listener that immediately unsubscribes. Confirm the committed delete.
-        if (error.code !== 1 || (await member.get()).exists) throw error;
-        reconciledControls.push({ client, action: 'revoke', code: 'CANCELLED', confirmedAbsent: true });
+        // A client that terminates its old cache can also close the watch
+        // stream before the emulator acknowledges the delete (gRPC UNKNOWN).
+        // Require both the original member and an independent post-delete read.
+        if (![1, 2].includes(error.code) || (await member.get()).exists) throw error;
+        reconciledControls.push({ client, action: 'revoke', code: error.code === 1 ? 'CANCELLED' : 'UNKNOWN', confirmedAbsent: true });
       }
     }
     else if (url.pathname === '/offline') unavailable.add(client);

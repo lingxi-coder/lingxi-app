@@ -186,7 +186,8 @@ const payloads = {
     .refine(value => value.newAccountEpoch > value.expectedAccountEpoch, 'Account epoch must advance'),
   // A message that asks Bots, carries files, or both. A message with neither is an ordinary message and is not sent here.
   submit: z.object({ ...thread, voiceTurn: z.literal(true).optional(), channelMode: z.enum(['chat', 'posts']).optional(), channelGeneration: positive.optional(), messageId: executionId, changeId: executionId, text: z.string().refine(value => Buffer.byteLength(value, 'utf8') <= 8192),
-    targets: z.array(executionId).max(8).refine(unique), replyTo: executionId.optional(), timeZone: scheduleZone.optional(),
+    targets: z.array(executionId).max(8).refine(unique), approvedAutoReplyBotIds: z.array(executionId).max(8).refine(unique).optional(),
+    replyTo: executionId.optional(), timeZone: scheduleZone.optional(),
     mentionEntities: mentionEntitiesSchema.optional(), formats: messageFormatsSchema.optional(),
     attachments: z.array(executionId).min(1).max(attachmentLimits.messageFiles).refine(unique).optional() }).strict()
     .refine(value => !value.voiceTurn || (value.targets.length === 1 && value.text.trim().length > 0 && !value.text.trim().startsWith('/') &&

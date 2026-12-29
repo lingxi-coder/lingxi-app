@@ -33,6 +33,7 @@ final class FirebaseAccount {
     }
     var connectOwner: ConnectOwner { ConnectOwner(uid: user?.uid, generation: loginGeneration) }
     private(set) var busy = false
+    private(set) var socialLoginEnabled = (Bundle.main.object(forInfoDictionaryKey: "LingxiSocialLoginEnabled") as? String) == "YES"
     private(set) var message: String?
     @ObservationIgnored private var listener: AuthStateDidChangeListenerHandle?
     @ObservationIgnored private var appleNonce: String?
@@ -46,6 +47,7 @@ final class FirebaseAccount {
         let settings = database.settings
         settings.cacheSettings = PersistentCacheSettings(sizeBytes: NSNumber(value: 28 * 1024 * 1024))
         database.settings = settings
+        _ = AccountFirestoreCache.install(database, auth: Auth.auth())
         CrashReporting.configure()
     }
     private init() {
@@ -74,7 +76,20 @@ final class FirebaseAccount {
             else { _ = try await Auth.auth().signIn(withEmail: email, password: password) }
         }
     }
+    private func signInWithProvider(_ credential: AuthCredential) async throws {
+        guard socialLoginEnabled else { throw AccountError.unavailable }
+        do { _ = try await Auth.auth().signIn(with: credential) }
+        catch {
+            let failure = error as NSError
+            if failure.domain == AuthErrorDomain && failure.code == AuthErrorCode.operationNotAllowed.rawValue {
+                socialLoginEnabled = false
+            }
+            throw error
+        }
+    }
+
     func google(presenting controller: UIViewController) {
+        guard socialLoginEnabled else { return }
         perform {
             guard let clientID = FirebaseApp.app()?.options.clientID, controller.view.window != nil else {
                 throw AccountError.unavailable
@@ -83,10 +98,11 @@ final class FirebaseAccount {
             let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: controller)
             guard let token = result.user.idToken?.tokenString else { throw AccountError.unavailable }
             let credential = GoogleAuthProvider.credential(withIDToken: token, accessToken: result.user.accessToken.tokenString)
-            _ = try await Auth.auth().signIn(with: credential)
+            try await self.signInWithProvider(credential)
         }
     }
     func prepareApple(_ request: ASAuthorizationAppleIDRequest) {
+        guard socialLoginEnabled, !busy else { return }
         var generator = SystemRandomNumberGenerator()
         let nonce = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max, using: &generator)) }.joined()
         let state = UUID().uuidString
@@ -99,6 +115,7 @@ final class FirebaseAccount {
         message = nil
     }
     func completeApple(_ result: Result<ASAuthorization, Error>) {
+        guard appleNonce != nil, appleState != nil else { return }
         let nonce = appleNonce
         let state = appleState
         appleNonce = nil
@@ -112,7 +129,7 @@ final class FirebaseAccount {
                 throw AccountError.unavailable
             }
             let credential = OAuthProvider.appleCredential(withIDToken: token, rawNonce: nonce, fullName: apple.fullName)
-            _ = try await Auth.auth().signIn(with: credential)
+            try await self.signInWithProvider(credential)
         }
     }
     func clearMessage() { message = nil }
@@ -137,6 +154,7 @@ final class FirebaseAccount {
     func signOut() {
         perform {
             try Auth.auth().signOut()
+            AccountFirestoreCache.signedOut(Firestore.firestore())
             InboxStore.shared.clearPendingNotification()
             PushRegistration.shared.signedOut()
             GIDSignIn.sharedInstance.signOut()
@@ -157,5 +175,243 @@ final class FirebaseAccount {
         case AuthErrorCode.userDisabled.rawValue: return String(localized: "account_error_disabled")
         default: return String(localized: "account_error_network")
         }
+    }
+}
+
+/// The default Firestore cache is a shared read projection, not the HTTP outbox.
+/// Rotate on the main actor so no new listener can open the retiring disk store.
+@MainActor
+final class AccountFirestoreCache {
+    private static var clients: [ObjectIdentifier: AccountFirestoreCache] = [:]
+    private let auth: Auth
+    private let key: String
+    private let settings: FirestoreSettings
+    // UserDefaults alone can lose the pending transition on abrupt termination.
+    private var pendingURL: URL {
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return URL.applicationSupportDirectory.appendingPathComponent("firestore-cleanup-" + digest)
+    }
+    private var ownerURL: URL { pendingURL.appendingPathExtension("owner") }
+    private var ownerDigest: Data { Data(SHA256.hash(data: Data(owner.utf8))) }
+
+    // The process can exit before preferences are flushed, even after an
+    // acknowledged server read. Publish ownership before removing the fence.
+    private func persistOwner() -> Bool {
+        do {
+            try FileManager.default.createDirectory(at: ownerURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try ownerDigest.write(to: ownerURL, options: .atomic)
+            UserDefaults.standard.removeObject(forKey: key)
+            return true
+        } catch {
+            NSLog("Could not persist Firestore cache ownership")
+            return false
+        }
+    }
+    private var owner: String
+    private var token: AuthStateDidChangeListenerHandle?
+    private(set) var current: Firestore
+    private(set) var clearing = false
+    private var retiring: Firestore?
+    private var needsRetry = false
+    private var deletionRequired = false
+    private struct Subscription {
+        weak var owner: AnyObject?
+        let refresh: @MainActor () -> Void
+    }
+    private var readers: [ObjectIdentifier: Subscription] = [:]
+
+    static func install(_ db: Firestore, auth: Auth) -> AccountFirestoreCache {
+        let cache = AccountFirestoreCache(db, auth: auth)
+        clients[ObjectIdentifier(db.app)] = cache
+        cache.start()
+        return cache
+    }
+
+    static func resolve(_ db: Firestore) -> Firestore {
+        clients[ObjectIdentifier(db.app)]?.current ?? db
+    }
+
+    static func revoke(_ db: Firestore, uid: String) {
+        guard let cache = clients[ObjectIdentifier(db.app)], !uid.isEmpty, cache.owner == uid else { return }
+        cache.purge()
+    }
+
+    static func observe<T: AnyObject>(_ db: Firestore, _ reader: T, _ refresh: @escaping @MainActor (T) -> Void) {
+        guard let cache = clients[ObjectIdentifier(db.app)] else { return }
+        cache.readers = cache.readers.filter { $0.value.owner != nil }
+        cache.readers[ObjectIdentifier(reader)] = Subscription(owner: reader) { [weak reader] in
+            if let reader { refresh(reader) }
+        }
+    }
+
+    private init(_ db: Firestore, auth: Auth) {
+        self.auth = auth
+        current = db
+        settings = db.settings
+        key = "firestore-owner." + db.app.name + "." + (db.app.options.projectID ?? "")
+        owner = auth.currentUser?.uid ?? ""
+    }
+
+    private func start() {
+        let matches = FileManager.default.fileExists(atPath: ownerURL.path)
+            ? (try? Data(contentsOf: ownerURL)) == ownerDigest
+            : UserDefaults.standard.string(forKey: key) == owner
+        if !matches || FileManager.default.fileExists(atPath: pendingURL.path) {
+            purge()
+        }
+        token = auth.addStateDidChangeListener { [weak self] _, _ in
+            Task { @MainActor in self?.accountChanged() }
+        }
+    }
+
+    func accountChanged() {
+        let next = auth.currentUser?.uid ?? ""
+        guard next != owner else { return }
+        let previous = owner
+        owner = next
+        if !previous.isEmpty || clearing || needsRetry { purge() }
+        else if !persistOwner() { purge() }
+    }
+
+    private var recovery: Task<Void, Never>?
+    private var lastRestart: ContinuousClock.Instant?
+
+    /// Only an established watch that fell back to cache may request recovery.
+    /// A probe never authorizes a read. Coalesce by SDK instance and fence the
+    /// result against logout, database rotation and views that have gone away.
+    static func recover(_ db: Firestore, reader: TeamMessagingModel) {
+        guard let cache = clients[ObjectIdentifier(db.app)], db === cache.current,
+              !cache.clearing, !cache.needsRetry, cache.recovery == nil else { return }
+        cache.recovery = Task { [weak reader, weak cache] in
+            guard let cache else { return }
+            defer { cache.recovery = nil }
+            guard let endpoint = cache.recoveryEndpoint else { return }
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.httpCookieStorage = nil
+            config.urlCredentialStorage = nil
+            let session = URLSession(configuration: config, delegate: TeamMessageRedirectPolicy(), delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+            // A stalled route can remain satisfied without a path transition.
+            // Keep a bounded recovery window for the active reader.
+            for attempt in 0..<122 {
+                let delay: Int
+                switch attempt {
+                case 0..<3: delay = 2
+                case 3..<6: delay = 3
+                case 6..<10: delay = 4
+                case 10..<20: delay = 5
+                default: delay = 8
+                }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+                guard !Task.isCancelled, reader?.awaitingNetwork == true else { return }
+                var request = URLRequest(url: endpoint, timeoutInterval: 2)
+                request.httpMethod = "HEAD"
+                guard let (_, response) = try? await session.data(for: request),
+                      let http = response as? HTTPURLResponse, [200, 404].contains(http.statusCode) else { continue }
+                guard !Task.isCancelled, db === cache.current, !cache.clearing,
+                      reader?.awaitingNetwork == true, cache.owner == cache.auth.currentUser?.uid else { return }
+                if let last = cache.lastRestart, last.duration(to: .now) < .seconds(10) { continue }
+                cache.lastRestart = .now
+                // Recreate a stalled channel without deleting the authorized
+                // cache. An intervening logout or revocation takes precedence.
+                cache.restartTransport()
+                return
+            }
+        }
+    }
+
+    private var recoveryEndpoint: URL? {
+        let host = settings.host
+        if settings.isSSLEnabled && (host == "firestore.googleapis.com" || host == "firestore.googleapis.com:443") {
+            return URL(string: "https://firestore.googleapis.com/")
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        if !settings.isSSLEnabled, host.hasPrefix("127.0.0.1:"), UInt16(host.dropFirst(10)) != nil {
+            return URL(string: "http://" + host + "/")
+        }
+        #endif
+        return nil
+    }
+
+    static func signedOut(_ db: Firestore) {
+        clients[ObjectIdentifier(db.app)]?.accountChanged()
+    }
+
+    func restartTransport() {
+        guard !clearing, !needsRetry, owner == auth.currentUser?.uid else { return }
+        retire(delete: false)
+    }
+
+    private func purge() { retire(delete: true) }
+
+    private func retire(delete: Bool) {
+        recovery?.cancel()
+        if delete {
+            deletionRequired = true
+            UserDefaults.standard.removeObject(forKey: key)
+            do {
+                try FileManager.default.createDirectory(at: pendingURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data([1]).write(to: pendingURL, options: .atomic)
+            } catch {
+                // Deleting the prior authorization needs no new data blocks.
+                try? FileManager.default.removeItem(at: ownerURL)
+                NSLog("Could not persist Firestore cleanup marker")
+            }
+        }
+        if clearing {
+            // A second account change during disk deletion must not inherit
+            // the first replacement's in-memory documents.
+            let app = current.app
+            current.terminate(completion: nil)
+            useMemory(app)
+            return
+        }
+        clearing = true
+        let retired = current
+        retiring = retired
+        let app = retired.app
+        retired.terminate { [weak self] error in
+            Task { @MainActor in
+                guard let self, let retired = self.retiring else { return }
+                self.accountChanged()
+                if error != nil { self.finished(false); return }
+                if !self.deletionRequired { self.finished(true); return }
+                do {
+                    try await retired.clearPersistence()
+                    self.finished(true)
+                } catch { self.finished(false) }
+            }
+        }
+        useMemory(app)
+    }
+
+    private func useMemory(_ app: FirebaseApp) {
+        // Firebase unregisters the instance synchronously on terminate.
+        current = Firestore.firestore(app: app)
+        let temporary = current.settings
+        temporary.host = settings.host
+        temporary.isSSLEnabled = settings.isSSLEnabled
+        temporary.cacheSettings = MemoryCacheSettings()
+        current.settings = temporary
+    }
+
+    private func finished(_ cleared: Bool) {
+        retiring = nil
+        let safe = cleared && (!deletionRequired || persistOwner())
+        needsRetry = !safe
+        let deleted = deletionRequired
+        deletionRequired = false
+        if safe {
+            let app = current.app
+            current.terminate(completion: nil)
+            current = Firestore.firestore(app: app)
+            current.settings = settings
+            if deleted { try? FileManager.default.removeItem(at: pendingURL) }
+        } else {
+            NSLog("Firestore cache purge failed; retaining memory-only mode until retry")
+        }
+        clearing = false
+        for reader in Array(readers.values) { reader.refresh() }
     }
 }

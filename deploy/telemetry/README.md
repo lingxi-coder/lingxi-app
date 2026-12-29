@@ -1,5 +1,8 @@
 # Local telemetry acceptance
 
+For anonymous business outcomes and D7 active reuse, use the separate
+[pilot receipt workflow](../../scripts/telemetry/PILOT.md). Prompt and turn events cannot establish reuse.
+
 This is a development receiver for LingXi CLI/Desktop. It receives OTLP HTTP
 (protobuf or JSON) on `127.0.0.1:4318` and OTLP gRPC on `127.0.0.1:4317`, then
 writes bounded, newline-delimited OTLP JSON files. It has no cloud exporter and

@@ -301,6 +301,7 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
             }
+            if (!com.lingxi.code.safety.TermsGate(account.user?.uid) { finish() }) return@setContent
             // The app shell: its sections and what they ask of each
             // other. Links and shortcuts drive it; the terminal, onboarding and the import preview
             // stay overlays above it.
@@ -601,7 +602,9 @@ class MainActivity : ComponentActivity() {
             }
 
             LingXiTheme(darkTheme = darkTheme, accentId = prefs.accentId, messageFontSize = prefs.fontSize) {
+                com.lingxi.code.safety.SharingDialog(account.user?.uid)
                 Box(Modifier.fillMaxSize().background(LingXiTheme.palette.windowBg)) {
+                    val voiceInput = remember { mutableStateOf(com.lingxi.code.settings.VoiceNoticeRoute()) }
                     val noticeDialogOpen = noticeLoading || noticeUnavailable || inboxNotice != null
                     val terminalVisibility = remember { androidx.compose.animation.core.MutableTransitionState(terminalOpen) }
                     terminalVisibility.targetState = terminalOpen
@@ -611,6 +614,7 @@ class MainActivity : ComponentActivity() {
                         inboxNotice?.takeIf(inbox::isNoticeAuthorized)
                     }
                     androidx.compose.runtime.CompositionLocalProvider(
+                        com.lingxi.code.settings.LocalVoiceInput provides voiceInput,
                         com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
                         com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen || inboxService != null),
                     ) {
@@ -779,6 +783,7 @@ class MainActivity : ComponentActivity() {
 
                     inboxService?.let { ref ->
                         androidx.compose.runtime.CompositionLocalProvider(
+                            com.lingxi.code.settings.LocalVoiceInput provides voiceInput,
                             com.lingxi.code.inbox.LocalInboxAlertOpen provides queueInboxLaunch,
                             com.lingxi.code.inbox.LocalInboxSurfaceCovered provides (outerOverlay || noticeDialogOpen),
                         ) {

@@ -1,3 +1,4 @@
+import { ReportButton } from './SafetyReport';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import type { TeamMember } from '../../../../../packages/teams';
 import { InviteFriendsDialog, InviteNotice, MemberFriendDialog } from '../../../../../packages/teams/friend-dialogs';
@@ -63,6 +64,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
             onVisibleSession={onVisibleService}
             renderMarkdown={renderTeamMarkdown} link={id => serviceLink('https://lingxios.net', id)} onBackToTeams={onCloseServices} />
         </div>
+        <ReportButton key={snapshot.uid} kind="bot" />
       </div>
     </div>
   );
@@ -110,6 +112,7 @@ export function TeamsMain({ teams, friends, locale, settings, details, drawer, s
             detailsOpen={details.open} onToggleDetails={opener => {
               details.toggle(conversationTarget ?? { scope: 'team', teamId: snapshot.selectedTeamId }, opener);
             }} /></DesktopTeamVoice>
+          <ReportButton key={memberScope + snapshot.conversation?.id} kind="message" messages={snapshot.messages} />
         </div>
       </TeamSettingsSurface>
       {settings.open ? <Suspense fallback={<div className="tw-scope">

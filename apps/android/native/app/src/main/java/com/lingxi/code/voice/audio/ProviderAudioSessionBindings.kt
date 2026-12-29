@@ -22,7 +22,10 @@ internal class ProviderAudioSessionBindings<Owner> {
         val scope = context.optString("accountScope").ifBlank { "unbound" }
         val previous = bindings[owner]?.takeIf { it.sessionId == session }
         val next = when {
-            scope != "unbound" -> Binding(session, previous?.sourceProfile ?: profile, profile, scope)
+            // A first host claim (like record()) and a credential refresh keep the
+            // unbound alias. A switch between bound profiles does not.
+            scope != "unbound" -> Binding(session,
+                previous?.takeIf { it.accountScope == "unbound" || it.profileId == profile }?.sourceProfile ?: profile, profile, scope)
             previous != null && (profile == previous.sourceProfile || profile == previous.profileId) -> previous
             else -> Binding(session, profile, profile, scope)
         }

@@ -26,6 +26,7 @@ interface ProviderAudioCapabilityResponse {
   models: Array<{ id: string | null; label?: string; requiredInteraction?: 'interruptible' | 'turn_based'; voices: Array<{ id: string; label?: string }> }>;
   streaming: boolean;
   realtime: boolean;
+  agentDuplex?: boolean;
 }
 interface ProviderAudioFailure { selectedAccountId?: unknown; error: { kind: string; message: string; reasonCode?: string; accounts?: Array<{ reasonCode?: string }> } }
 function dispatchedAccountPrefix(value: unknown): string | undefined {
@@ -51,6 +52,8 @@ type PreviewOptions = {
 };
 
 export interface ProviderAudioHostOptions {
+  consent?: import('../desktopSafety.js').DesktopConsent;
+  providerSettings?(): Promise<unknown>;
   isPackaged: boolean;
   resourcesPath: string;
   cwd(): string;
@@ -184,9 +187,22 @@ export class ProviderAudioHost {
     const { payload = {}, signal, onDispatch, selectPreview } = options;
     if (signal?.aborted) return Promise.reject(new Error('Audio operation cancelled'));
     const media = { ...(payload['text'] === undefined ? {} : { text: payload['text'] }), ...(payload['audioBase64'] === undefined ? {} : { audioBase64: payload['audioBase64'] }), ...(payload['mimeType'] === undefined ? {} : { mimeType: payload['mimeType'] }) };
+    const checkOwner = !Array.isArray(request) && kind !== 'capabilities' ? this.options.consent?.captureOwner() : undefined;
     const accounts = await this.loadAccounts(signal, Array.isArray(request) ? selectPreview : snapshot => checkAudioQuota(snapshot, request));
     if (signal?.aborted) throw new Error('Audio operation cancelled');
     if (!accounts) throw new Error('Provider account storage is unavailable.');
+    if (this.options.consent && !Array.isArray(request) && kind !== 'capabilities') {
+      const cloud = request['cloud'] as AudioCloudBinding;
+      const session = request['session'] as ProviderAudioSession | undefined;
+      const route = { service: 'Audio' as const, directory: accounts.providerAccounts,
+        model: (cloud.binding === 'follow_session' ? session?.profileId : cloud.profileId) ?? undefined,
+        settings: await this.options.providerSettings?.() };
+      checkOwner?.();
+      await this.options.consent.request(route);
+      checkOwner?.();
+      signal?.throwIfAborted();
+      this.options.consent.assert(route);
+    }
     const credentials = buildCredentialEnvelope(accounts);
     const cwd = this.options.cwd();
     const send = (owner?: AbortSignal) => {
@@ -312,6 +328,7 @@ export class ProviderAudioHost {
     const issue = audioAccountIssue(result.accountIssue);
     return {
       supported: result.supported, ready: !issue && result.readiness === 'ready',
+      agentDuplex: !issue && result.agentDuplex === true,
       reason: issue ? audioAccountMessages[issue] : result.reason, profileId: result.profileId, providerId: result.providerId,
       ...(typeof result.accountScope === 'string' && result.accountScope ? { accountScope: result.accountScope } : {}),
       defaultModelId: result.modelId ?? undefined, modelIds: result.models.map(entry => entry.id), models: result.models,

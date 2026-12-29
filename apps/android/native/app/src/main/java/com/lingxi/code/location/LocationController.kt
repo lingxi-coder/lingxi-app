@@ -210,7 +210,10 @@ object LocationController : LocationClient {
         ))
     }
     fun detach(owner: Any) = coordinator.detach(owner)
-    override suspend fun currentLocation(): DeviceLocationFix = coordinator.currentLocation()
+    override suspend fun currentLocation(): DeviceLocationFix {
+        if (!com.lingxi.code.BuildConfig.HIGH_RISK_NATIVE_OFFLOADS) throw LocationException(LocationFailure.Unavailable)
+        return coordinator.currentLocation()
+    }
     fun onLocationPermission(owner: Any, result: Map<String, Boolean>) = coordinator.onPermissionResult(owner,
         result[Manifest.permission.ACCESS_FINE_LOCATION] == true || result[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
 

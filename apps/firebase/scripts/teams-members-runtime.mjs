@@ -8,6 +8,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import { initializeApp, deleteApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
+import { electronTestSwitches } from '../../electron/test/fixtures/electron-test-environment.mjs';
 import { FriendsStore } from '../src/friends.mjs';
 import { TeamsStore, createTeamsHandler } from '../src/teams.mjs';
 
@@ -52,7 +53,7 @@ try {
   await build({ entryPoints: [join(root, messagesPhase ? 'apps/electron/test/fixtures/teams-messages-main.ts' : 'apps/electron/test/fixtures/teams-members-main.ts')], outfile: main, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' });
   await build({ entryPoints: [join(root, 'apps/electron/src/preload/index.ts')], outfile: preload, bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' });
   await new Promise((resolve, reject) => {
-    const child = spawn(join(root, 'apps/electron/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'), [main], { stdio: 'inherit', env: { ...process.env,
+    const child = spawn(join(root, 'apps/electron/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron'), [...electronTestSwitches, main], { stdio: 'inherit', env: { ...process.env,
       TEAMS_MEMBERS_FIXTURE: JSON.stringify({ uid: 'teams-owner', idToken, memberIdToken, rendererProbe, config: { apiKey: 'synthetic-api-key', projectId }, base, preload,
         userData: join(scratch, 'electron-profile'), emulator: { host: '127.0.0.1', authPort: Number(process.env.FIREBASE_AUTH_EMULATOR_HOST.split(':')[1]), firestorePort: Number(process.env.FIRESTORE_EMULATOR_HOST.split(':')[1]) } }) } });
     const timer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error('Electron T1 probe timed out')); }, 60000);

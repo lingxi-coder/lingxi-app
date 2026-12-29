@@ -1,3 +1,4 @@
+import type { PanelCommand, PanelState } from '../shared/browserPanel.js';
 import type { BrowserId } from './browserCatalog.js';
 
 export const CH_COMPUTER_SETTINGS = 'lingxi:computer-settings';
@@ -53,6 +54,7 @@ export interface BrowserFrame {
   cursor?: { x: number; y: number };
 }
 export interface ComputerSettingsApi {
+  panel?(session: string, command: PanelCommand): Promise<PanelState | null>;
   watchBrowser?(session: string, listener: (frame: BrowserFrame | null) => void): () => void;
   execute(command: ComputerSettingsCommand): Promise<ComputerSettingsSnapshot>;
   onChanged(listener: (state: ComputerSettingsSnapshot) => void): () => void;

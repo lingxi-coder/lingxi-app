@@ -3,8 +3,12 @@ package com.lingxi.code.teams
 import android.Manifest
 import android.content.Context
 import io.livekit.android.LiveKit
+import io.livekit.android.RoomOptions
+import io.livekit.android.room.participant.AudioPresets
+import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
+import io.livekit.android.util.flow
 import io.livekit.android.room.Room
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +67,7 @@ internal class TeamRoomCall(
     private var connection: Job? = null
     private var enabled = false
     private var confirmedSid: String? = null
+    private var inputAuthorized = false
     private var inputReady = false
     private var releasing = false
     private var input: Job? = null
@@ -191,8 +196,18 @@ internal class TeamRoomCall(
                     check(url.rawPath.isNullOrEmpty() || url.rawPath == "/")
                     val token = grant.getString("token")
                     check(token.isNotBlank())
-                    val host = LiveKit.create(context)
+                    val host = LiveKit.create(
+                        context,
+                        options = RoomOptions(
+                            audioTrackPublishDefaults = AudioTrackPublishDefaults(audioBitrate = AudioPresets.SPEECH.maxBitrate),
+                        ),
+                    )
                     media = host
+                    // Room events are gated on connection. Observe the SDK's
+                    // local state directly, including the grant already in force.
+                    scope.launch {
+                        host.localParticipant::permissions.flow.collect { requestInputIfReady(host) }
+                    }
                     scope.launch {
                         host.events.collect { event ->
                             if (!stopping) when (event) {
@@ -202,6 +217,7 @@ internal class TeamRoomCall(
                                 // before ICE. Either event can make this seat ready.
                                 is RoomEvent.Connected, is RoomEvent.Reconnected -> {
                                     if (confirmedSid != null && host.localParticipant.sid.value != confirmedSid) stop(true)
+                                    else if (enabled && permission == null && !hasMediaGrant(host)) stop(true)
                                     else if (enabled && inputReady && host.state == Room.State.CONNECTED) {
                                         deadline?.cancel()
                                         phase = if (muted) R.string.teams_speech_muted else R.string.teams_speech_listening
@@ -226,22 +242,42 @@ internal class TeamRoomCall(
                 "enabled" -> {
                     check(activated && !enabled && confirmedSid != null && media?.localParticipant?.sid?.value == confirmedSid)
                     enabled = true
-                    permission?.invoke()
-                    permission = null
+                    requestInputIfReady(checkNotNull(media))
                 }
                 else -> Unit
             }
         }
     }
 
+    private fun hasMediaGrant(host: Room): Boolean {
+        val grant = host.localParticipant.permissions ?: return false
+        return grant.canPublish && grant.canSubscribe && !grant.canPublishData &&
+            grant.canPublishSources.singleOrNull() == io.livekit.android.room.track.Track.Source.MICROPHONE
+    }
+
+    // Either the control grant or the SDK permission update can arrive first.
+    private fun requestInputIfReady(host: Room) {
+        if (stopping || !enabled || media !== host) return
+        if (host.localParticipant.sid.value != confirmedSid) return stop(true)
+        if (!hasMediaGrant(host)) {
+            if (permission == null) stop(true)
+            return
+        }
+        val request = permission ?: return
+        permission = null
+        request()
+    }
+
     fun granted(ok: Boolean) {
         if (stopping || !enabled || input != null) return
-        if (!ok) return stop(true)
+        val host = media ?: return stop(true)
+        if (!ok || permission != null || !hasMediaGrant(host) || host.localParticipant.sid.value != confirmedSid) return stop(true)
+        inputAuthorized = true
         mute(muted)
     }
 
     fun mute(value: Boolean) {
-        if (stopping || !enabled) return
+        if (stopping || !enabled || !inputAuthorized) return
         val host = media ?: return
         inputReady = false
         muted = value
@@ -251,14 +287,15 @@ internal class TeamRoomCall(
             previous?.join()
             if (stopping || muted != value) return@launch
             try {
+                check(hasMediaGrant(host) && host.localParticipant.sid.value == confirmedSid)
                 if (!value || host.localParticipant.isMicrophoneEnabled) {
                     check(host.localParticipant.setMicrophoneEnabled(!value))
                 }
                 if (stopping || muted != value) return@launch
+                check(hasMediaGrant(host) && host.localParticipant.sid.value == confirmedSid)
                 if (!value) send("mute",JSONObject().put("muted",false))
                 inputReady = true
                 if (host.state != Room.State.CONNECTED) return@launch
-                check(host.localParticipant.sid.value == confirmedSid)
                 deadline?.cancel()
                 phase = if (value) R.string.teams_speech_muted else R.string.teams_speech_listening
             } catch (_: Exception) { if (!stopping) stop(true) }
@@ -390,8 +427,13 @@ internal fun TeamRoomButton(
                         if (grant == null) {
                             if (bot.optBoolean("invite")) TextButton({ call.send("invite",JSONObject().put("bot",id)) }) { Text(stringResource(R.string.teams_room_invite)) }
                         } else {
-                            fun choose(scope: String, allow: Boolean) = call.send("consent",JSONObject().put("bot",id)
-                                .put("version",grant.getInt("version")).put("scope",scope).put("allow",allow))
+                            fun choose(scope: String, allow: Boolean) {
+                                if (allow && !com.lingxi.code.safety.SharingConsent.admit(
+                                        target = com.lingxi.code.safety.SharingTarget.bot("room", id, listOf(scope)),
+                                    )) return
+                                call.send("consent", JSONObject().put("bot", id)
+                                    .put("version", grant.getInt("version")).put("scope", scope).put("allow", allow))
+                            }
                             val live = grant.optBoolean("listening")
                             Text(stringResource(when {
                                 grant.optBoolean("raw") -> R.string.teams_room_original

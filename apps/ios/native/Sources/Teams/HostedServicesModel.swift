@@ -226,7 +226,9 @@ final class HostedServicesModel {
     /// Persist the request before any network call. A missing receipt keeps the exact same request available.
     func send(_ submitted: HostedServiceDraft) async {
         let scope = submitted.scope
-        guard !busy, draftScope == scope, var current = draft(scope), current == submitted else { return }
+        let route = AISharingRoute(bots: [scope.sharedBotId], scope: scope.serviceId + "/" + String(scope.generation))
+        guard !busy, draftScope == scope, await SafetyConsent.shared.request(route),
+              !busy, draftScope == scope, var current = draft(scope), current == submitted else { return }
         await attempt {
             let pending = try current.prepare(tasks: self.tasks)
             try await self.persist(current)
@@ -235,10 +237,11 @@ final class HostedServicesModel {
                 let creation = try HostedServiceCommands.newSession(serviceId: scope.serviceId, generation: scope.generation,
                     sharedBotId: scope.sharedBotId, sessionId: pending.sessionId, title: HostedService.sessionTitle(pending.text),
                     uid: scope.uid, commandId: pending.creationId)
-                let _: HostedServiceAck = try await self.call("/v1/teams/messages", creation)
+                let _: HostedServiceAck = try await self.call("/v1/teams/messages", creation, sharing: route)
                 guard self.draftScope == scope else { return }
             }
-            let _: HostedServiceAck = try await self.call("/v1/teams/messages", pending.command())
+            guard SafetyConsent.shared.permits(route) else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
+            let _: HostedServiceAck = try await self.call("/v1/teams/messages", pending.command(), sharing: route)
             guard var latest = self.draft(scope), latest.pending == pending else { return }
             latest.finish(pending)
             try await self.persist(latest)
@@ -253,8 +256,21 @@ final class HostedServicesModel {
     func decide(approve: Bool) async {
         guard let open, let generation = open.generation, let session, let task = approval, let wait = task.wait else { return }
         await attempt {
+            var sharing: AISharingRoute?
+            if approve {
+                guard task.conversationId == session, task.sharedBotId == open.sharedBotId, !task.sharedBotId.isEmpty
+                else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+                let scope = AISharingRoute.hash([open.serviceId, String(generation), session, task.taskId, wait.waitId])
+                let route = AISharingRoute(bots: [task.sharedBotId], scope: scope)
+                guard await SafetyConsent.shared.request(route) else { throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED") }
+                guard self.open?.serviceId == open.serviceId, self.open?.generation == generation,
+                      self.session == session, self.approval?.taskId == task.taskId,
+                      self.approval?.sharedBotId == task.sharedBotId, self.approval?.wait?.waitId == wait.waitId
+                else { throw TeamMessageFailure(code: "WAIT_CLOSED") }
+                sharing = route
+            }
             let _: HostedServiceAck = try await self.call("/v1/teams/messages", try HostedServiceCommands.task(serviceId: open.serviceId, generation: generation, action: "decideWait", payload: [
-                "conversationId": session, "waitId": wait.waitId, "messageId": UUID().uuidString, "changeId": UUID().uuidString, "decision": approve ? "approve" : "deny"]))
+                "conversationId": session, "waitId": wait.waitId, "messageId": UUID().uuidString, "changeId": UUID().uuidString, "decision": approve ? "approve" : "deny"]), sharing: sharing)
             await self.readNow()
         }
     }
@@ -385,10 +401,15 @@ final class HostedServicesModel {
         // Out of the service: its sessions are no longer shown.
         if open != nil, HostedService.isAccessLoss(code) { closeService(); Task { try? await self.refresh() } }
     }
-    private func call<T: Decodable>(_ path: String, _ body: [String: Any]) async throws -> T {
+    private func call<T: Decodable>(_ path: String, _ body: [String: Any], sharing: AISharingRoute? = nil) async throws -> T {
         let life = lifecycle
         guard let user = auth.currentUser, user.uid == uid, !uid.isEmpty else { throw TeamMessageFailure(code: "SIGN_IN_REQUIRED") }
+        let sharingEpoch = SafetyConsent.shared.revocation
         let token = try await user.getIDToken()
+        guard life == lifecycle, auth.currentUser?.uid == uid else { throw TeamMessageFailure(code: "SIGN_IN_REQUIRED") }
+        if let sharing, sharingEpoch != SafetyConsent.shared.revocation || !SafetyConsent.shared.permits(sharing) {
+            throw TeamMessageFailure(code: "AI_CONSENT_REQUIRED")
+        }
         var request = URLRequest(url: base.appendingPathComponent(path))
         request.httpMethod = "POST"; request.timeoutInterval = 20; request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); request.setValue("application/json", forHTTPHeaderField: "Content-Type")

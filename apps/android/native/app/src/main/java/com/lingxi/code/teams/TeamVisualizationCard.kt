@@ -100,7 +100,7 @@ private const val bridgeName = "teamVisualization"
 private const val surfacePath = "team-visualization.html"
 private val terminalVisualizationErrors = setOf(
     "DATA_ACCESS_REQUIRED", "STALE_MEMBERSHIP", "STALE_CHANNEL_MEMBERSHIP", "INVALID_SESSION", "SIGN_IN_REQUIRED",
-    "DATA_NOT_FOUND", "LIVE_GRANT_CHANGED", "LIVE_DATASET", "CONVERSATION_REQUIRED",
+    "DATA_NOT_FOUND", "LIVE_GRANT_CHANGED", "LIVE_DATASET", "NOT_LIVE_DATASET", "CONVERSATION_REQUIRED", "MEMBERSHIP_REQUIRED",
 )
 
 internal fun terminalVisualizationFailure(code: String?) = code in terminalVisualizationErrors
@@ -374,6 +374,8 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
     var height by remember(reference) { mutableIntStateOf(44) }
     var attempt by remember(reference) { mutableIntStateOf(0) }
     var failed by remember(reference) { mutableStateOf(false) }
+    var previouslyAuthorized by remember(identity, model) { mutableStateOf(false) }
+    var reconnect by remember(identity) { mutableStateOf(false) }
     var expanded by rememberSaveable(reference) { mutableStateOf(false) }
     var monitor by remember(reference) { mutableStateOf<Job?>(null) }
     var forwarding by remember(reference) { mutableStateOf(false) }
@@ -409,8 +411,10 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
         // A transient disconnect unmounts the guest. Keep the native draft and
         // operation scoped to this exact user, membership, message and version.
     }
-    fun fail(code: String? = null) {
+    fun fail(code: String? = null, transport: Boolean = false) {
+        reconnect = transport
         if (terminalVisualizationFailure(code)) {
+            previouslyAuthorized = false
             discard()
             VisualizationBundleCache.shared.clear(identity)
         }
@@ -476,6 +480,10 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
             } catch (error: Exception) {
                 if (opened !== viewer || subscriptions[alias] !== subscription) return
                 val code = (error as? TeamMessageFailure)?.code
+                if (error is java.io.IOException) {
+                    fail(transport = true)
+                    return
+                }
                 if (terminalVisualizationFailure(code) || code == "INVALID_DATA_REQUEST") {
                     fail(code)
                     return
@@ -591,11 +599,32 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
     // Lazy list prefetch may compose cards outside the viewport. Cancel only pending
     // downloads when scrolling away, keeping mounted heights and explicit retry state.
     val needed = visible || opened != null || failed
+    val session = model.state.collectAsState().value
+    val admitted = online || (!session.revoked && session.selected == conversation &&
+        session.cache?.uid == identity.uid && model.canRecoverCard(identity))
     LaunchedEffect(accessRevision) { discard() }
-    LaunchedEffect(reference, identity, model, online, foreground, attempt, needed, accessRevision) {
+    // A working Firestore connection does not imply that the data endpoint is reachable.
+    LaunchedEffect(reconnect, online, visible, foreground, attempt) {
+        if (reconnect && visible && foreground && (online || previouslyAuthorized && model.canRecoverCard(identity))) {
+            delay(3_000)
+            if (reconnect) attempt++
+        }
+    }
+    LaunchedEffect(reference, identity, model, online, admitted, foreground, attempt, needed, accessRevision) {
+        val retrying = reconnect
         retire()
+        reconnect = false
         failed = false
-        if (!online || !foreground || !visible) return@LaunchedEffect
+        if (!foreground || !visible) return@LaunchedEffect
+        // The HTTP service can return before Firestore. Only retry the same
+        // live card, using a fresh authorized open and never a cached page.
+        if (!online) {
+            if (!previouslyAuthorized || !admitted) return@LaunchedEffect
+            if (!retrying) {
+                reconnect = true
+                return@LaunchedEffect
+            }
+        }
         val owner = currentCoroutineContext()[Job]!!
         monitor = owner
         var detach: (() -> Unit)? = null
@@ -604,6 +633,20 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                 request(fields.getString("action"), fields)
             }
             currentCoroutineContext().ensureActive()
+            // A template may remain readable after its dataset grant is revoked.
+            // Reauthorize a retained form before exposing it or enabling Save.
+            proposal?.let { pending ->
+                try {
+                    prepare(pending.edit)
+                } catch (failure: TeamMessageFailure) {
+                    if (failure.code != "DATA_READ_ONLY") throw failure
+                    discard(failure.code)
+                    readOnly = true
+                }
+                currentCoroutineContext().ensureActive()
+            }
+            if (!online && !model.canRecoverCard(identity)) return@LaunchedEffect
+            previouslyAuthorized = true
             opened = mounted
             detach = model.observeVisualization(conversation, reference.page, reference.version)
             while (currentCoroutineContext().isActive && opened === mounted) {
@@ -613,13 +656,11 @@ internal fun TeamVisualizationCard(reference: TeamVisualizationReference, identi
                     model.checkVisualization(conversation, reference.page, reference.version)
                 } catch (error: TeamMessageFailure) {
                     if (terminalVisualizationFailure(error.code)) throw error
-                } catch (_: java.io.IOException) {
-                    // Each live binding independently retries transient transport errors.
                 }
             }
         } catch (error: CancellationException) { throw error }
         catch (error: Exception) {
-            if (monitor === owner) fail((error as? TeamMessageFailure)?.code)
+            if (monitor === owner) fail((error as? TeamMessageFailure)?.code, transport = error is java.io.IOException)
         }
         finally {
             detach?.invoke()

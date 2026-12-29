@@ -232,7 +232,7 @@ export class FriendsStore {
     try {
       const account = await this.auth.getUserByEmail(address);
       // Anyone can register an address they do not own, so only a verified one identifies a person.
-      if (account.emailVerified !== true || !uid.safeParse(account.uid).success) return undefined;
+      if (account.disabled || account.emailVerified !== true || !uid.safeParse(account.uid).success) return undefined;
       const name = typeof account.displayName === 'string' ? account.displayName.trim().slice(0, 80) : '';
       return { uid: account.uid, ...(name ? { name } : {}) };
     } catch (error) {

@@ -12,6 +12,7 @@
         "dingtalk-stream": "2.1.6-beta.1",
         "discord.js": "14.25.1",
         "grammy": "1.41.1",
+        "jose": "6.3.1",
         "undici": "^7.0.0",
         "zod": "3.25.76",
       },

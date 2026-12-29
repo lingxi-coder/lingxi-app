@@ -335,6 +335,18 @@ class TeamMessagingQueueTest {
         }
     }
 
+    @Test fun viewerRecoversAfterHttpLossWithoutQueuedWritesOrListenerChanges() = runBlocking {
+        Harness(bot = true).use { h ->
+            h.start()
+            h.busy["listTasks"] = 1
+            withContext(h.dispatcher) { h.model.refreshTasks() }
+            eventually { h.refused.any { it.optString("action") == "listTasks" } }
+            h.waiting = true
+            eventually { h.model.state.value.tasks.isNotEmpty() && !h.model.state.value.offline }
+            assertTrue(h.sent.isEmpty())
+        }
+    }
+
     @Test fun aMissingTaskCannotSubmitAnAnswerThroughAnyTransport() = runBlocking {
         Harness(bot = true).use { h ->
             h.conversationKind = "channel"
@@ -344,6 +356,14 @@ class TeamMessagingQueueTest {
             assertTrue(h.sent.isEmpty())
             assertTrue(h.storage.load(MEMBER, TEAM, GENERATION).outbox.isEmpty())
             assertEquals("WAIT_CLOSED", h.model.state.value.error)
+            h.waiting = true
+            withContext(h.dispatcher) { h.model.refresh() }
+            eventually { h.model.state.value.tasks.isNotEmpty() }
+            withContext(h.dispatcher) {
+                assertEquals("WAIT_CLOSED", h.model.state.value.error)
+                h.model.select(OTHER_CHAT)
+                assertNotEquals("WAIT_CLOSED", h.model.state.value.error)
+            }
         }
     }
 
@@ -417,6 +437,16 @@ class TeamMessagingQueueTest {
             doReturn(pending.task).`when`(h.user).getIdToken(false)
             h.send("Must stay in its original account")
             eventually { h.storage.load(MEMBER, TEAM, GENERATION).outbox.isNotEmpty() }
+            val bytes = "account-specific-retry".toByteArray()
+            val source = TeamRetryFiles(java.io.File(h.directory, "stage"))
+                .save("$MEMBER:$TEAM:$GENERATION:$CHAT", UPLOAD, bytes)
+            val file = TeamDraftFile(UPLOAD, "notes.txt", "text/plain", bytes.size, TeamDraftFile.State.Ready, source = source)
+            val queued = JSONObject("""{"action":"submit","payload":{"attachments":["$UPLOAD"]}}""")
+            h.storage.update(MEMBER, TEAM, GENERATION, CHAT, listOf(file)) {
+                it.copy(outbox = it.outbox + queued)
+            }
+            val reopened = TeamCommandStorage(h.directory)
+            assertArrayEquals(bytes, reopened.loadDraftFile(MEMBER, TEAM, GENERATION, UPLOAD, bytes.size))
             withContext(h.dispatcher) {
                 val other = mock(FirebaseUser::class.java)
                 doReturn("other_member").`when`(other).uid
@@ -425,7 +455,10 @@ class TeamMessagingQueueTest {
             }
             pending.setResult(h.token)
             eventually { h.model.state.value.revoked }
-            delay(100)
+            eventually {
+                reopened.load(MEMBER, TEAM, GENERATION).outbox.isEmpty() &&
+                    !java.io.File(h.directory, "draft-files").walkTopDown().any { it.isFile }
+            }
             assertTrue(h.sent.isEmpty())
             assertTrue(h.storage.load("other_member", TEAM, GENERATION).outbox.isEmpty())
             assertTrue(h.storage.load(MEMBER, TEAM, GENERATION + 1).outbox.isEmpty())
@@ -652,7 +685,7 @@ class TeamMessagingQueueTest {
     }
 
     private class Harness(private val bot: Boolean = false, private val secondConversation: Boolean = false,
-                          private val teamId: String = TEAM, private val waiting: Boolean = false) : AutoCloseable {
+                          private val teamId: String = TEAM, @Volatile var waiting: Boolean = false) : AutoCloseable {
         private val friendChat = !bot && teamId.startsWith("f_")
         private val primaryId = if (friendChat) FriendsLogic.CHAT_CONVERSATION_ID else CHAT
         val directory = Files.createTempDirectory("team-public-queue-").toFile()

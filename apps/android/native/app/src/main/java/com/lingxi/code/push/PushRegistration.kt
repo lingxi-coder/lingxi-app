@@ -1,6 +1,9 @@
 package com.lingxi.code.push
 
 import android.app.Application
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.MemoryCacheSettings
 import android.content.Context
 import android.os.Build
 import android.util.AtomicFile
@@ -23,12 +26,14 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.installations.FirebaseInstallations
 import com.lingxi.code.BuildConfig
+import com.lingxi.code.account.AccountTokens
 import com.lingxi.code.conversation.ChatThumbnailInterceptor
 import com.lingxi.code.settings.NotificationPrefsStore
 import com.lingxi.code.settings.disabledInboxKinds
 import com.lingxi.code.teams.VisualizationBundleCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -59,6 +64,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        com.lingxi.code.safety.SharingConsent.initialize(this)
         com.lingxi.code.bindings.android.configureAndroidLocalApps(com.lingxi.code.distribution.localApps)
         com.lingxi.code.inbox.NotificationLaunch.cleanLegacyData(this)
         com.lingxi.code.diagnostics.CrashReporting.initialize()
@@ -66,6 +72,7 @@ class LingxiApplication : Application(), SingletonImageLoader.Factory {
         firestore.firestoreSettings = com.google.firebase.firestore.FirebaseFirestoreSettings.Builder(firestore.firestoreSettings)
             .setLocalCacheSettings(com.google.firebase.firestore.PersistentCacheSettings.newBuilder().setSizeBytes(16L * 1024 * 1024).build())
             .build()
+        AccountFirestoreCache.install(firestore, FirebaseAuth.getInstance())
         FirebaseAuth.getInstance().addAuthStateListener { VisualizationBundleCache.shared.clear() }
         PushRegistration.initialize(this)
     }
@@ -212,7 +219,7 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
                     NotificationManagerCompat.from(applicationContext).areNotificationsEnabled())
                     .put("disabledNotificationKinds", org.json.JSONArray(notificationPrefs.disabledInboxKinds()))
                 bindPushInstallation(identity.initialized, ::current,
-                    token = { force -> checkNotNull(user.getIdToken(force).await().token) },
+                    token = { force -> checkNotNull(AccountTokens.token(auth, user, force)) },
                     markBound = { PushRegistration.markBound(applicationContext, identity, true) },
                 ) { initialize, bearer ->
                     if (initialize) request(identity.id, "POST", JSONObject().put("installationSecret", identity.secret), bearer, "/initialize")
@@ -248,5 +255,208 @@ class PushRegistrationWorker(context: Context, params: WorkerParameters) : Corou
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
             PushResponse.from(connection.responseCode, connection.errorStream)
         } finally { connection.disconnect() }
+    }
+}
+
+// The default Firestore database is a shared read projection. HTTP intent
+// journals live elsewhere. Never unlink SQLite files or reset live SDK clients.
+internal class AccountFirestoreCache private constructor(
+    private val auth: FirebaseAuth,
+    initial: FirebaseFirestore,
+) {
+    private val app = initial.app
+    private val prefs = app.applicationContext.getSharedPreferences("firestore-owner-" + app.persistenceKey, Context.MODE_PRIVATE)
+    // Independent fallback if SharedPreferences cannot commit (for example
+    // after an interrupted replacement of its XML file).
+    private val retryFence = java.io.File(app.applicationContext.noBackupFilesDir,
+        "firestore-retry-" + app.persistenceKey)
+    @Volatile private var current = initial
+    @Volatile var clearing = false
+        private set
+    private class Reader(val detach: (Any) -> Unit, val restart: (Any) -> Unit)
+    private val readers = java.util.WeakHashMap<Any, Reader>()
+    private var owner = auth.currentUser?.uid.orEmpty()
+    private val settings = initial.firestoreSettings
+    private var recovery: kotlinx.coroutines.Job? = null
+    private var lastRestart: Long? = null
+    private var deletionRequired = false
+    private var retryDeletion = false
+
+    companion object {
+        private val clients = java.util.Collections.synchronizedMap(java.util.WeakHashMap<FirebaseFirestore, AccountFirestoreCache>())
+        fun install(db: FirebaseFirestore, auth: FirebaseAuth) = AccountFirestoreCache(auth, db).also { it.start() }
+        fun resolve(db: FirebaseFirestore) = clients[db]?.current ?: db
+        fun signedOut(db: FirebaseFirestore) { clients[db]?.accountChanged() }
+        fun recover(db: FirebaseFirestore, scope: kotlinx.coroutines.CoroutineScope, waiting: () -> Boolean) {
+            clients[db]?.recover(scope, waiting)
+        }
+        fun revoke(db: FirebaseFirestore, uid: String) {
+            val cache = clients[db] ?: return
+            if (uid == cache.owner && uid.isNotEmpty()) cache.purge()
+        }
+        fun <T : Any> observe(db: FirebaseFirestore, reader: T, detach: (T) -> Unit, restart: (T) -> Unit) {
+            val cache = clients[db] ?: return
+            @Suppress("UNCHECKED_CAST")
+            synchronized(cache.readers) { cache.readers[reader] = Reader({ detach(it as T) }, { restart(it as T) }) }
+        }
+    }
+
+    private fun start() {
+        AccountTokens.onFirestoreStart(auth)
+        clients[current] = this
+        if (retryFence.exists() || prefs.getBoolean("pending", false) || prefs.getString("uid", null) != owner) {
+            // Installation precedes the first read. Isolate the initial client
+            // in memory instead of constructing another Auth listener while
+            // the restored user's token may still be refreshing.
+            clearing = true
+            markForDeletion()
+            current.firestoreSettings = FirebaseFirestoreSettings.Builder(settings)
+                .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build()).build()
+            // Enqueue deletion before any reader can start the client. Never
+            // delay cleanup on a token or network response.
+            current.clearPersistence().addOnCompleteListener { result ->
+                AccountTokens.afterStartup(auth) {
+                    accountChanged()
+                    finishRetirement(result.isSuccessful)
+                }
+            }
+        }
+        auth.addAuthStateListener { accountChanged() }
+    }
+
+    fun accountChanged() {
+        val next = auth.currentUser?.uid.orEmpty()
+        if (owner == next) return
+        val previous = owner
+        owner = next
+        if (previous.isNotEmpty() || clearing || retryDeletion || prefs.getBoolean("pending", false)) purge()
+        else if (!prefs.edit().putString("uid", next).commit()) purge()
+    }
+
+    private fun recover(scope: kotlinx.coroutines.CoroutineScope, waiting: () -> Boolean) {
+        if (clearing || retryDeletion || recovery?.isActive == true) return
+        val db = current
+        val host = settings.host
+        val endpoint = when {
+            settings.isSslEnabled && host in setOf("firestore.googleapis.com", "firestore.googleapis.com:443") ->
+                URL("https://firestore.googleapis.com/")
+            BuildConfig.DEBUG && !settings.isSslEnabled && host.startsWith("127.0.0.1:") &&
+                host.substringAfter(':').toIntOrNull() in 1..65535 -> URL("http://$host/")
+            else -> return
+        }
+        // No token, user data or redirects. A reachable endpoint only restarts
+        // the SDK transport; membership still requires an authorized snapshot.
+        recovery = scope.launch {
+            // A stalled route can stay "validated" throughout the outage.
+            // Bound probes to about fifteen minutes for a waiting reader.
+            for (attempt in 0 until 122) {
+                val seconds = when {
+                    attempt < 3 -> 2L
+                    attempt < 6 -> 3L
+                    attempt < 10 -> 4L
+                    attempt < 20 -> 5L
+                    else -> 8L
+                }
+                kotlinx.coroutines.delay(seconds * 1000)
+                if (!waiting()) return@launch
+                val reachable = withContext(Dispatchers.IO) {
+                    try {
+                        val connection = endpoint.openConnection() as HttpURLConnection
+                        try {
+                            connection.instanceFollowRedirects = false
+                            connection.useCaches = false
+                            connection.requestMethod = "HEAD"
+                            connection.connectTimeout = 2000
+                            connection.readTimeout = 2000
+                            connection.responseCode in setOf(200, 404)
+                        } finally { connection.disconnect() }
+                    } catch (_: java.io.IOException) { false }
+                }
+                if (!reachable) continue
+                if (db !== current || clearing || !waiting() || auth.currentUser?.uid != owner) return@launch
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (lastRestart?.let { now - it < 10_000 } == true) continue
+                lastRestart = now
+                // Toggling network does not cancel a stalled HTTP/2 handshake.
+                // Reopen the same store, unless revocation wins during termination.
+                restartTransport()
+                return@launch
+            }
+        }
+    }
+
+    private fun replace(memory: Boolean) {
+        current = FirebaseFirestore.getInstance(app).also { fresh ->
+            fresh.firestoreSettings = if (memory) FirebaseFirestoreSettings.Builder(settings)
+                .setLocalCacheSettings(MemoryCacheSettings.newBuilder().build()).build() else settings
+            clients[fresh] = this
+        }
+    }
+
+    // Mark before retiring the database. On interruption, the next launch
+    // must rotate again before a listener can read the old disk store.
+    internal fun restartTransport() {
+        if (!clearing && !retryDeletion && owner == auth.currentUser?.uid) retire(delete = false)
+    }
+
+    private fun purge() = retire(delete = true)
+
+    private fun markForDeletion() {
+        deletionRequired = true
+        if (!prefs.edit().remove("uid").putBoolean("pending", true).commit()) {
+            try {
+                retryFence.createNewFile()
+            } catch (failure: java.io.IOException) {
+                Log.w("FirestoreCache", "Failed to persist cache cleanup fence", failure)
+            }
+        }
+    }
+
+    private fun retire(delete: Boolean) {
+        recovery?.cancel()
+        val replacingMemory = clearing
+        clearing = true
+        if (delete) markForDeletion()
+        val retiring = current
+        // Unsubscribe before closing the transport so the server can retire
+        // its watch targets. Invalidate callbacks before a late result arrives.
+        val active = synchronized(readers) { readers.map { it.key to it.value } }
+        active.forEach { (reader, hooks) -> hooks.detach(reader) }
+        val stopped = retiring.terminate()
+        replace(memory = true)
+        // A new login during deletion also needs a fresh temporary cache.
+        // Only the original disk owner's completion may restore persistence.
+        if (replacingMemory) return
+        stopped.addOnCompleteListener { result ->
+            // Decide and finish on the main thread in one turn. A sign-out
+            // during a transport restart upgrades it to a mandatory purge.
+            accountChanged()
+            when {
+                !result.isSuccessful -> finishRetirement(false)
+                deletionRequired -> retiring.clearPersistence().addOnCompleteListener {
+                    finishRetirement(it.isSuccessful)
+                }
+                else -> finishRetirement(true)
+            }
+        }
+    }
+
+    private fun finishRetirement(success: Boolean) {
+        val safe = success && (!deletionRequired ||
+            prefs.edit().putString("uid", owner).putBoolean("pending", false).commit())
+        retryDeletion = !safe
+        deletionRequired = false
+        if (safe) {
+            if (retryFence.exists() && !retryFence.delete()) {
+                Log.w("FirestoreCache", "Retrying cleanup on next launch")
+            }
+            current.terminate()
+            replace(memory = false)
+        } else {
+            Log.w("FirestoreCache", "Cache unavailable; keeping memory-only mode until retry")
+        }
+        val callbacks = synchronized(readers) { readers.map { it.key to it.value } }
+        clearing = false
+        callbacks.forEach { (reader, hooks) -> hooks.restart(reader) }
     }
 }

@@ -209,7 +209,7 @@ final class TeamsWorkspace {
     }
 
     private var auth: Auth { authOverride ?? Auth.auth() }
-    private var db: Firestore { dbOverride ?? Firestore.firestore() }
+    private var db: Firestore { AccountFirestoreCache.resolve(dbOverride ?? Firestore.firestore()) }
     private var usesAccountSenders: Bool { authOverride == nil && dbOverride == nil }
     private var messagingRoot: URL { URL(string: apiRoot + "/messages")! }
 
@@ -241,6 +241,7 @@ final class TeamsWorkspace {
         started = true; lifecycle += 1; authEpoch += 1
         Task { _ = try? await TeamCommandFiles.shared.prepareRetryDirectory() }
         FirebaseAccount.configure()
+        AccountFirestoreCache.observe(db, self) { $0.rebindCache() }
         let current = authEpoch
         authListener = auth.addStateDidChangeListener { [weak self] _, user in
             let uid = user?.uid
@@ -294,6 +295,15 @@ final class TeamsWorkspace {
         scheduleRefresh()
     }
 
+    private func rebindCache() {
+        guard started, pair == nil, let uid, auth.currentUser?.uid == uid else { return }
+        indexListener?.registration.remove(); indexListener = nil
+        indexRetryTask?.cancel(); indexRetryTask = nil
+        stopRoster()
+        watchIndex(uid)
+        if let team = teams.first(where: { $0.id == selectedTeamID }) { watchSelectedRoster(team) }
+    }
+
     private func watchIndex(_ uid: String) {
         guard started, self.uid == uid, auth.currentUser?.uid == uid,
               indexListener == nil, indexRetryTask == nil else { return }
@@ -301,10 +311,12 @@ final class TeamsWorkspace {
         let registration = db.collection("users").document(uid).collection("teams")
             .addSnapshotListener(includeMetadataChanges: true) { [weak self] snapshot, error in
                 let fromCache = snapshot?.metadata.isFromCache != false
+                let removed = snapshot?.documentChanges.contains { $0.type == .removed } == true
                 let failed = error != nil, retryable = error.map { ListenerRetry.allows($0) } == true
                 Task { @MainActor in
                     guard let self, self.started, self.lifecycle == life, self.auth.currentUser?.uid == uid,
                           self.indexListener?.id == id else { return }
+                    if removed && !fromCache { AccountFirestoreCache.revoke(self.db, uid: uid) }
                     if failed {
                         let registration = self.indexListener?.registration
                         self.indexListener = nil
@@ -491,6 +503,9 @@ final class TeamsWorkspace {
             let path = action == "updateProfile" ? "/\(Self.pathComponent(input["teamId"] as? String ?? ""))/profile" : ""
             let result: TeamCommandResult = try await call(path, body: input)
             guard life == lifecycle, started else { return false }
+            if (action == "leave" || action == "delete"), let uid = self.uid {
+                AccountFirestoreCache.revoke(db, uid: uid)
+            }
             if (action == "leave" || action == "delete"), let team = messagingTeam,
                input["teamId"] as? String == team.id, mutationGeneration == team.generation,
                authorized == authority {

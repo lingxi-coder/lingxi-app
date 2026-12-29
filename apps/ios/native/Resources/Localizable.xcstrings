@@ -65022,6 +65022,40 @@
         }
       }
     },
+    "provider_account_chat_usage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次对话"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "本次對話"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This chat"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このチャット"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 채팅"
+          }
+        }
+      }
+    },
     "provider_accounts_title": {
       "localizations": {
         "zh-Hans": {
@@ -121236,6 +121270,40 @@
         }
       }
     },
+    "teams_error_ai_consent_required": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查 AI 接收方并授权共享后重新发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請檢查 AI 接收方並授權分享後重新傳送。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review the AI recipient and authorize sharing before sending again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI の送信先を確認し、共有を許可してから再送信してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 수신자를 확인하고 공유를 허용한 후 다시 보내세요."
+          }
+        }
+      }
+    },
     "teams_error_bot_access_changed": {
       "localizations": {
         "zh-Hans": {
@@ -121266,6 +121334,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "Bot 권한이 변경되었습니다. 동기화하고 선택한 Bot을 확인한 후 다시 보내세요."
+          }
+        }
+      }
+    },
+    "teams_error_content_blocked": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容已被拦截，请修改后重新发送。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "內容已被攔截，請修改後重新傳送。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Content was blocked. Edit it before sending again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "内容がブロックされました。編集してから再送信してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "콘텐츠가 차단되었습니다. 수정 후 다시 보내세요."
           }
         }
       }

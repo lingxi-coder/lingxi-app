@@ -54,7 +54,8 @@ class NativeIntegrationTests(unittest.TestCase):
         shutil.copy2(self.source / "native-manifest.json", self.assets / "native-manifest.json")
         shutil.copy2(self.root / "sdk-source.json", self.assets / "mobile-linux-sdk-source.json")
         for name in ("runtime-pins.json", "licenses/NOTICE.md",
-                     "licenses/GPL-3.0-only.txt", "licenses/GPL-2.0-or-later.txt"):
+                     "licenses/GPL-3.0-only.txt", "licenses/GPL-2.0-or-later.txt",
+                     "licenses/LGPL-3.0-or-later.txt", "licenses/talloc-NOTICE.txt"):
             path = self.assets / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("pinned")
@@ -216,6 +217,7 @@ class ActiveRootfsEvidenceTests(unittest.TestCase):
         pins.write_text(json.dumps(dict(self.pins, rootfs_version="3.24.2-user1")))
         for path in (self.sdk / "docs/mobile-linux/LICENSES/NOTICE.md",
                      native_root / "licenses/GPL-3.0-only.txt", native_root / "licenses/GPL-2.0-or-later.txt",
+                     native_root / "licenses/LGPL-3.0-or-later.txt", native_root / "licenses/talloc-NOTICE.txt",
                      native_root / "native-manifest.json", self.root / "sdk-source.json",
                      output / "rootfs/x86_64/stale"):
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -228,6 +230,8 @@ class ActiveRootfsEvidenceTests(unittest.TestCase):
             check.assert_called_once()
             self.assertIn(str(self.archive), check.call_args.args[0])
             self.assertEqual([p.name for p in (output / "rootfs").iterdir()], ["arm64-v8a"])
+            for name in ("LGPL-3.0-or-later.txt", "talloc-NOTICE.txt"):
+                self.assertEqual((output / "licenses" / name).read_text(), "fixture")
             identity = json.loads((output / "mobile-linux-pins.json").read_text())
             self.assertEqual(identity["rootfs"]["release_archives"], {"arm64-v8a": self.manifest["archive"]})
             with self.assertRaisesRegex(ValueError, "missing or unsafe release evidence"):

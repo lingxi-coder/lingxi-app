@@ -335,12 +335,17 @@ test('live Bot calls require a verified interruptible Agent with a matching prof
   configuration.conversation.mode = 'realtime';
   configuration.conversation.interaction = 'interruptible';
   const snapshot = { sessionContext: { sessionId: 'session', profileId: 'profile', accountScope: 'account' },
-    realtimeReadiness: { supported: true, ready: true, profileId: 'profile', providerId: 'openai', defaultModelId: 'gpt-realtime-2.1' } };
+    realtimeReadiness: { supported: true, ready: true, agentDuplex: true, profileId: 'profile', providerId: 'openai', defaultModelId: 'gpt-realtime-2.1' } };
   const resolve = () => botLiveTarget(snapshot, configuration, 'session', 3, 'testbot', 4);
   assert.deepEqual(resolve(), { sessionId:'session', botId:'testbot', revision:3, botRevision:4,
     profileId:'profile', model:'gpt-realtime-2.1', accountScope:'account' });
   assert.equal(botLiveTarget(snapshot,configuration,'different',3,'testbot',4), undefined);
   assert.equal(botLiveTarget(snapshot,configuration,'session',3,'',4), undefined);
+  snapshot.realtimeReadiness.agentDuplex = false;
+  assert.equal(resolve(), undefined);
+  snapshot.realtimeReadiness.agentDuplex = true;
+  assert.equal(botLiveTarget({ ...snapshot, realtimeReadiness: { ...snapshot.realtimeReadiness, agentDuplex: undefined } },
+    configuration, 'session', 3, 'testbot', 4), undefined);
   snapshot.realtimeReadiness.ready = false; assert.equal(resolve(), undefined);
   snapshot.realtimeReadiness.ready = true;
   configuration.conversation.interaction = 'turn_based'; assert.equal(resolve(), undefined);
@@ -863,4 +868,31 @@ test('a disconnected operation cannot close its replacement and a rejected commi
   assert.equal(f.controller.sessionId, undefined);
   assert.equal(f.stops(), 1);
   assert.doesNotMatch(JSON.stringify(f.states), /private-connection-error/);
+});
+
+test('failed provider turns stop without a playback acknowledgement or a second capture', async () => {
+  for (const [reasonCode, detail] of [
+    ['quota_exhausted', 'Cloud audio quota exhausted'],
+    ['rate_limited', 'Cloud audio is rate limited'],
+    ['needs_auth', 'Cloud audio authentication failed'],
+    [undefined, 'realtime_audio/provider'],
+  ] as const) {
+    const f = setup();
+    await f.controller.start(audioConfigurationDefaults());
+    f.send(ready); await tick();
+    await f.controller.commit();
+    const failure = { type: 'turn_completed', status: 'failed', reasonCode, message: 'private diagnostic' };
+    f.send({ ...failure, operationId: 'previous' });
+    assert.equal(f.states.at(-1)?.phase, 'thinking');
+    f.send(failure);
+    assert.equal(f.states.at(-1)?.detail, detail);
+    f.send({ type: 'agent_turn_completed' });
+    f.send({ type: 'closed' });
+    await tick();
+    assert.equal(f.states.at(-1)?.phase, 'failed');
+    assert.equal(f.states.at(-1)?.detail, detail);
+    assert.deepEqual(f.inputs.map(i => i.type), ['commit']);
+    assert.equal(f.captures(), 1);
+    assert.equal(f.controller.sessionId, undefined);
+  }
 });

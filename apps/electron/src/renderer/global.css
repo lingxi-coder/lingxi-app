@@ -2879,3 +2879,23 @@ textarea, input, select { font-family: inherit; }
 :is(.mod-ui-parent-button, .mod-ui-client-button)[data-plain="true"]:enabled:active {
   --mod-button-fill: color-mix(in srgb, currentColor 14%, transparent);
 }
+
+button.safety-link {
+  flex: none;
+  align-self: flex-end;
+  font-size: 12px;
+  background: transparent;
+  padding: 5px 10px;
+  cursor: pointer;
+  border: 0;
+}
+button.safety-link:is(:hover, :focus-visible) { background: color-mix(in srgb, currentColor 9%, transparent); border-radius: 6px; }
+dialog.safety-report { width: min(420px, 90vw); padding: 22px; border: 0; border-radius: 14px; font-size: 13px; line-height: 1.5; }
+dialog.safety-report::backdrop { background: rgba(0, 0, 0, .32); }
+.safety-report h2 { margin: 0; font-size: 17px; }
+.safety-report label { display: grid; gap: 4px; margin-block: 12px; }
+.safety-report :is(select, textarea, button) { font: inherit; padding: 7px 10px; min-width: 0; border: 1px solid; border-radius: 7px; }
+.safety-report textarea { resize: vertical; }
+.safety-report button { cursor: pointer; }
+.safety-report :disabled { cursor: default; opacity: .5; }
+.safety-report > div { display: flex; justify-content: flex-end; gap: 8px; }

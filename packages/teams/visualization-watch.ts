@@ -17,7 +17,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 const restartsFromRead = new Set(['DATA_BACKFILL_REQUIRED', 'INVALID_DATA_REQUEST']);
 
 export const visualizationWatchEnded = (error: unknown): error is Error =>
-  error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST' || error.message === 'LIVE_DATASET');
+  error instanceof Error && (visualizationAccessLost(error) || error.message === 'INVALID_DATA_REQUEST' || error.message === 'LIVE_DATASET' || error.message === 'NOT_LIVE_DATASET');
 
 export function visualizationPageChanged<T>(previous: VisualizationSnapshot<T> | undefined, fresh: VisualizationSnapshot<T>): boolean {
   if (!previous || previous.access !== fresh.access || previous.schemaVersion !== fresh.schemaVersion
@@ -54,7 +54,8 @@ export async function readVisualizationWatch<T>(request: WatchRequest, signal: A
 // One invocation per alias. Only the active caller can advance the checkpoint.
 export async function watchVisualization<T>(snapshot: VisualizationSnapshot<T>, signal: AbortSignal,
   request: WatchRequest,
-  update: (snapshot: VisualizationSnapshot<T>) => void, retire: (error: Error) => void): Promise<void> {
+  update: (snapshot: VisualizationSnapshot<T>) => void, retire: (error: Error) => void,
+  interrupted?: () => void): Promise<void> {
   let retryMs = 250;
   let waitBeforeRead = true;
   while (!signal.aborted) {
@@ -100,6 +101,7 @@ export async function watchVisualization<T>(snapshot: VisualizationSnapshot<T>, 
         retire(error);
         return;
       }
+      if (interrupted) { interrupted(); return; }
       await pause(retryDelay(retryMs), signal);
       retryMs = Math.min(2 * retryMs, 2_000);
     }

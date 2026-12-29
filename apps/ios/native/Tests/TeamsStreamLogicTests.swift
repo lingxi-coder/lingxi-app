@@ -229,3 +229,235 @@ final class TeamsStreamLogicTests: XCTestCase {
         XCTAssertEqual(TeamsStreamLogic.spokenLine([nil, nil]), "")
     }
 }
+
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+import FirebaseCore
+import FirebaseAuth
+import FirebaseFirestore
+
+@MainActor
+final class TeamCacheLifecycleTests: XCTestCase {
+    func testDiskCacheAcrossProcessLogoutAndRevocation() async throws {
+        let phase = ProcessInfo.processInfo.environment["TEAMS_CACHE_PHASE"]
+        try XCTSkipUnless(phase == "warm" || phase == "offline", "Local Teams cache emulator only")
+        let options = FirebaseOptions(googleAppID: "1:1234567890:ios:0123456789abcdef", gcmSenderID: "1234567890")
+        options.apiKey = "AIza" + String(repeating: "x", count: 35)
+        options.projectID = "demo-lingxi-teams-t0"
+        options.bundleID = Bundle.main.bundleIdentifier!
+        FirebaseApp.configure(name: "TeamsCacheTest", options: options)
+        let app = try XCTUnwrap(FirebaseApp.app(name: "TeamsCacheTest"))
+        let auth = Auth.auth(app: app)
+        auth.useEmulator(withHost: "127.0.0.1", port: 9098)
+        let db = Firestore.firestore(app: app)
+        let settings = db.settings
+        settings.host = "127.0.0.1:8085"
+        settings.isSSLEnabled = false
+        db.settings = settings
+        let cache = AccountFirestoreCache.install(db, auth: auth)
+        let base = URL(string: "http://127.0.0.1:41791")!
+        func request(_ action: String) async throws -> Data {
+            let (data, response) = try await URLSession.shared.data(from: URL(string: "/\(action)?client=ios", relativeTo: base)!)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func until(line: UInt = #line, _ ready: () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(25)
+            while !ready() {
+                if ContinuousClock.now > end {
+                    XCTFail("Timed out waiting for cache lifecycle transition", line: line)
+                    throw URLError(.timedOut)
+                }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        let data = try await request("fixture")
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let uid = try XCTUnwrap(row["uid"] as? String)
+        let team = try XCTUnwrap(row["teamId"] as? String)
+        let chat = try XCTUnwrap(row["conversationId"] as? String)
+        let token = try XCTUnwrap(row["customToken"] as? String)
+        func count(_ source: FirestoreSource) async throws -> Int {
+            try await cache.current.collection("teams/\(team)/conversations/\(chat)/messages").getDocuments(source: source).documents.count
+        }
+        try await until { !cache.clearing }
+        if phase == "warm" {
+            _ = try await auth.signIn(withCustomToken: token)
+            let n = try await count(.server)
+            XCTAssertEqual(n, 125)
+            try await cache.current.terminate()
+            return
+        }
+        XCTAssertEqual(auth.currentUser?.uid, uid)
+        try await cache.current.disableNetwork()
+        let warm = try await count(.cache)
+        XCTAssertEqual(warm, 125)
+        let first = cache.current
+        try auth.signOut()
+        try await until { !cache.clearing && first !== cache.current }
+        let empty = try await count(.cache)
+        XCTAssertEqual(empty, 0)
+        _ = try await auth.signIn(withCustomToken: token)
+        let n = try await count(.server)
+        XCTAssertEqual(n, 125)
+        let model = TeamMessagingModel(apiRoot: base.appendingPathComponent("v1/teams/messages"), auth: auth, db: db)
+        model.start(uid: uid, scope: .init(teamId: team, generation: 1))
+        model.resumeViewing()
+        defer { model.stop() }
+        try await until { model.cache?.conversations.contains(where: { $0.id == chat }) == true }
+        model.select(chat)
+        try await until { !model.offline && model.cache?.threads[chat]?.messages.last?.seq == 125 }
+        let prior = cache.current
+        AccountFirestoreCache.revoke(db, uid: uid)
+        try await until { !cache.clearing && prior !== cache.current }
+        try await until { !model.offline && model.cache?.threads[chat]?.messages.last?.seq == 125 }
+        let retained = try await count(.cache)
+        XCTAssertGreaterThan(retained, 0)
+        let second = cache.current
+        _ = try await request("revoke")
+        try await until { model.revoked && !cache.clearing && second !== cache.current }
+        let revoked = try await count(.cache)
+        XCTAssertEqual(revoked, 0)
+        try await cache.current.terminate()
+    }
+
+    func testConcurrentTeamsAndAccountSwitch() async throws {
+        let phase = ProcessInfo.processInfo.environment["TEAMS_CACHE_PHASE"]
+        try XCTSkipUnless(phase == "multi" || phase == "interrupted" || phase == "resume" || phase == "recovery")
+        let options = FirebaseOptions(googleAppID: "1:1234567890:ios:0123456789abcdef", gcmSenderID: "1234567890")
+        options.apiKey = "AIza" + String(repeating: "x", count: 35)
+        options.projectID = "demo-lingxi-teams-t0"
+        options.bundleID = Bundle.main.bundleIdentifier!
+        FirebaseApp.configure(name: "CacheSwitch", options: options)
+        let app = try XCTUnwrap(FirebaseApp.app(name: "CacheSwitch"))
+        let auth = Auth.auth(app: app)
+        auth.useEmulator(withHost: "127.0.0.1", port: 9098)
+        let db = Firestore.firestore(app: app)
+        let settings = db.settings
+        settings.host = "127.0.0.1:8085"
+        settings.isSSLEnabled = false
+        db.settings = settings
+        let cache = AccountFirestoreCache.install(db, auth: auth)
+        struct Fixture: Decodable { let uid, teamId, conversationId, customToken: String }
+        func request(_ action: String, _ client: String) async throws -> Data {
+            let url = URL(string: "http://127.0.0.1:41791/\(action)?client=\(client)")!
+            let (data,response) = try await URLSession.shared.data(from: url)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func fixture(_ client: String) async throws -> Fixture {
+            let bytes = try await request("fixture", client)
+            return try JSONDecoder().decode(Fixture.self, from: bytes)
+        }
+        func waitFor(_ line: UInt = #line, _ ready: () -> Bool) async throws {
+            let end = ContinuousClock.now + .seconds(25)
+            while !ready() {
+                if ContinuousClock.now > end { XCTFail("Cache transition timeout", line: line); throw URLError(.timedOut) }
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        func count(_ f: Fixture, _ source: FirestoreSource) async throws -> Int {
+            try await cache.current.collection("teams/\(f.teamId)/conversations/\(f.conversationId)/messages")
+                .getDocuments(source: source).documents.count
+        }
+        let a = try await fixture("ios-second")
+        try await waitFor { !cache.clearing }
+        if phase == "resume" {
+            XCTAssertEqual(auth.currentUser?.uid, a.uid)
+            try await cache.current.disableNetwork()
+            let n = try await count(a, .cache)
+            XCTAssertEqual(n, 0)
+            return
+        }
+        _ = try await auth.signIn(withCustomToken: a.customToken)
+        cache.accountChanged()
+        try await waitFor { !cache.clearing }
+        let loaded = try await count(a, .server)
+        XCTAssertEqual(loaded, 125)
+        if phase == "recovery" {
+            cache.restartTransport()
+            try await waitFor { !cache.clearing }
+            let preserved = try await count(a, .cache)
+            XCTAssertEqual(preserved, 125)
+            cache.restartTransport()
+            AccountFirestoreCache.revoke(db, uid: a.uid)
+            try await waitFor { !cache.clearing }
+            let revoked = try await count(a, .cache)
+            XCTAssertEqual(revoked, 0)
+            let refreshed = try await count(a, .server)
+            XCTAssertEqual(refreshed, 125)
+
+            // A directory in place of this fixture's owner file forces a
+            // real atomic write failure without filling the host volume.
+            let key = "firestore-owner." + app.name + "." + (app.options.projectID ?? "")
+            let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+            let marker = URL.applicationSupportDirectory.appendingPathComponent("firestore-cleanup-" + digest)
+            let file = marker.appendingPathExtension("owner")
+            let fm = FileManager.default
+            try fm.removeItem(at: file)
+            try fm.createDirectory(at: file, withIntermediateDirectories: false)
+            do {
+                defer { try? fm.removeItem(at: file) }
+                AccountFirestoreCache.revoke(db, uid: a.uid)
+                try await waitFor { !cache.clearing }
+                XCTAssertTrue(fm.fileExists(atPath: marker.path))
+                XCTAssertTrue(cache.current.settings.cacheSettings is MemoryCacheSettings)
+                let empty = try await count(a, .cache)
+                XCTAssertEqual(empty, 0)
+            }
+            AccountFirestoreCache.revoke(db, uid: a.uid)
+            try await waitFor { !cache.clearing }
+            XCTAssertFalse(fm.fileExists(atPath: marker.path))
+            XCTAssertFalse(cache.current.settings.cacheSettings is MemoryCacheSettings)
+            let cleared = try await count(a, .cache)
+            XCTAssertEqual(cleared, 0)
+            return
+        }
+        if phase == "interrupted" {
+            AccountFirestoreCache.revoke(db,uid:a.uid)
+            XCTAssertTrue(cache.clearing)
+            try Data("armed".utf8).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("r8-armed"))
+            // Hold the main actor until the external simulator controller terminates the test host.
+            let deadline = Date().addingTimeInterval(35)
+            while Date() < deadline { usleep(100_000) }
+            XCTFail("Host not stopped"); return
+        }
+        let b = try await fixture("desktop")
+        let primary = try await fixture("ios")
+        func viewer(_ item: Fixture) -> TeamMessagingModel {
+            let model = TeamMessagingModel(apiRoot: URL(string: "http://127.0.0.1:41791/v1/teams/messages")!, auth: auth, db: db)
+            model.start(uid: item.uid, scope: .init(teamId: item.teamId, generation: 1))
+            model.resumeViewing()
+            return model
+        }
+        let one = viewer(primary), two = viewer(a)
+        defer { one.stop(); two.stop() }
+        try await waitFor { one.directoryReady && two.directoryReady }
+        one.select(primary.conversationId); two.select(a.conversationId)
+        try await waitFor { !one.offline && !two.offline }
+        let old = cache.current
+        _ = try await request("revoke", "ios")
+        try await waitFor { one.revoked && !cache.clearing && old !== cache.current && !two.offline }
+        let removed = try await count(primary,.cache), retained = try await count(a,.cache)
+        XCTAssertEqual(removed,0); XCTAssertGreaterThan(retained,0)
+        XCTAssertNil(one.cache)
+        for target in [b,a,b,a] {
+            let previous = cache.current
+            _ = try await auth.signIn(withCustomToken: target.customToken)
+            cache.accountChanged()
+            try await waitFor { !cache.clearing && previous !== cache.current }
+            let other = try await count(target.uid == b.uid ? a : b,.cache)
+            XCTAssertEqual(other,0)
+            let n = try await count(target,.server)
+            XCTAssertEqual(n,125)
+        }
+        try auth.signOut()
+        AccountFirestoreCache.signedOut(db)
+        _ = try await auth.signIn(withCustomToken: a.customToken)
+        cache.accountChanged()
+        try await waitFor { !cache.clearing }
+        let after = try await count(a,.cache)
+        XCTAssertEqual(after,0)
+    }
+}
+#endif

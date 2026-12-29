@@ -138,10 +138,36 @@ struct RootView: View {
     @State private var source: any ConversationSource
     @State private var sessionHost: SessionHost
     @State private var sourceGeneration = UUID()
+    // The workspace excludes the 232 pt sidebar. At 768 pt, a 35% inspector
+    // leaves about 498 pt for the transcript, including on portrait iPads.
+    private static let minimumInspectorWidth: CGFloat = 768
     @State private var workspaceWidth: CGFloat = 0
     @State private var sessionInspectorOpen = false
     @State private var sessionDetailsSheetOpen = false
-    @State private var workspacePickerOpen = false
+    // Present the owner and its paths together. A Boolean sheet can otherwise
+    // render a frame from before the separate source and session writes.
+    struct WorkspacePickerRequest: Identifiable {
+        let id = UUID()
+        let source: any ConversationSource
+        let sessionID: String
+        let mode: SessionMode
+        let paths: WorkspaceDirectoryPaths
+
+        @MainActor
+        init(source: any ConversationSource, mode: SessionMode, paths: WorkspaceDirectoryPaths) {
+            self.source = source
+            self.sessionID = source.model.activeSessionId
+            self.mode = mode
+            self.paths = paths
+        }
+
+        @MainActor
+        func matches(_ current: any ConversationSource, mode: SessionMode, paths: WorkspaceDirectoryPaths) -> Bool {
+            source === current && sessionID == current.model.activeSessionId && self.mode == mode
+                && self.paths.managedWorkspaces == paths.managedWorkspaces
+        }
+    }
+    @State private var workspacePickerRequest: WorkspacePickerRequest?
     private struct FilesBrowserRequest: Identifiable {
         let id = UUID()
         let source: any ConversationSource
@@ -150,8 +176,6 @@ struct RootView: View {
     }
     @State private var filesBrowserRequest: FilesBrowserRequest?
     @State private var liveWorkspaceState: SessionWorkspaceState?
-    @State private var workspacePickerSource: (any ConversationSource)?
-    @State private var workspacePickerSessionID = ""
     @State private var openTerminalAfterSessionDetails = false
     @State private var selectedPlanDocument: PlanDocument?
     @State private var providerCatalogBootstrapped = false
@@ -208,6 +232,7 @@ struct RootView: View {
     /// them the moment the gate opens.
     @State private var deferredAppActions: [ConnectPending<LingxiAppAction>] = []
     @State private var externalEngineReady = false
+    @State private var externalDismissal = 0
     @State private var externalActionApproval: ConnectPending<LingxiAppAction>?
     @State private var approvedExternalActions: [ConnectPending<LingxiAppAction>] = []
     /// App-level, not per presentation: the Bots tab, its badge and the deep links share one manager.
@@ -1149,7 +1174,7 @@ struct RootView: View {
                     HStack(spacing: 0) {
                         detailSurface.frame(minWidth: 0, maxWidth: .infinity)
                             .environment(\.openPlanDocument, { document, previous in
-                                guard workspaceWidth >= 840 else { return false }
+                                guard workspaceWidth >= Self.minimumInspectorWidth else { return false }
                                 if let previous {
                                     if selectedPlanDocument == previous { selectedPlanDocument = document }
                                 } else {
@@ -1159,7 +1184,7 @@ struct RootView: View {
                                 return true
                             })
                             .onChange(of: session.id) { _, _ in selectedPlanDocument = nil }
-                        if workspaceWidth >= 840 && sessionInspectorOpen {
+                        if workspaceWidth >= Self.minimumInspectorWidth && sessionInspectorOpen {
                             Divider()
                             VStack(spacing: 0) {
                                 HStack {
@@ -1241,7 +1266,7 @@ struct RootView: View {
           .onAppear { workspaceWidth = geometry.size.width }
           .onChange(of: geometry.size.width) { _, width in
               workspaceWidth = width
-              if width < 840 && sessionInspectorOpen {
+              if width < Self.minimumInspectorWidth && sessionInspectorOpen {
                   sessionInspectorOpen = false
                   navigation.openSessionDetails(sessionID: session.id)
               }
@@ -1296,6 +1321,9 @@ struct RootView: View {
             .onChange(of: navigation.tabs.selected) { _, _ in markHandoffNavigationChanged() }
             .onChange(of: navigation.runningAppID) { _, _ in markHandoffNavigationChanged() }
             .onChange(of: navigation.tabs.botsRequest) { _, _ in markHandoffNavigationChanged() }
+            // SpringBoard can present the sheet with an inactive scene.
+            // Re-evaluate the gate from the current view after dismissal.
+            .onChange(of: externalDismissal) { _, _ in retryDeferredAppActions() }
             .onChange(of: externalEngineReady) { _, ready in if ready { retryDeferredAppActions() } }
             .onChange(of: navigation.connectSheetOpen) { _, presented in
                 guard !presented else { return }
@@ -1550,10 +1578,16 @@ struct RootView: View {
             }
         return launchLifecycle
             .task { await LocalApps.initializeOnce() }
-            // The Teams data layer lives with the app, not with the Teams tab: its unread counts feed the tab badge.
-            .task { teamsWorkspace.start() }
-            // Friends likewise: its requests and unread counts feed the tab badge.
-            .task { friendsWorkspace.start() }
+            // Starting these workspaces can also replay a previous account's queued sends.
+            .task(id: SafetyConsent.shared.termsAccepted) {
+                if SafetyConsent.shared.termsAccepted {
+                    teamsWorkspace.start()
+                    friendsWorkspace.start()
+                } else {
+                    teamsWorkspace.stop()
+                    friendsWorkspace.stop()
+                }
+            }
             .task {
                 await consumePendingAppActions()
                 syncConversationBackgroundSurfaces()
@@ -1575,22 +1609,32 @@ struct RootView: View {
                 }
                 Button(String(localized: "cron_keep_editing"), role: .cancel) { navigation.pendingCronEntry = nil }
             }
-            .alert(String(localized: "deep_link_open_title"), isPresented: Binding(
+            // SpringBoard's Open prompt can hide an immediately stacked UIAlertController.
+            // Finish dismissing our sheet before presenting the destination.
+            .sheet(isPresented: Binding(
                 get: { externalActionApproval != nil },
                 set: { if !$0 { externalActionApproval = nil } }
-            ), presenting: externalActionApproval) { request in
-                Button(String(localized: "onboarding_cta_continue")) {
-                    externalActionApproval = nil
-                    guard actionOwner.owns(request) else { return }
-                    let action = request.value
-                    if !approvedExternalActions.contains(request) { approvedExternalActions.append(request) }
-                    cronRepository.discardDraft()
-                    parkRefusedAppAction(action, applied: applyAppAction(action, approvedDraftChange: true))
-                    retryDeferredAppActions()
+            ), onDismiss: { externalDismissal &+= 1 }) {
+                if let request = externalActionApproval {
+                    VStack(spacing: 18) {
+                        Text(String(localized: "deep_link_open_title")).font(.headline)
+                            .accessibilityIdentifier("external.draft.title")
+                        Text(String(localized: "deep_link_draft_warning"))
+                        Button(String(localized: "deep_link_keep_editing"), role: .cancel) {
+                            externalActionApproval = nil
+                        }.buttonStyle(.borderedProminent)
+                        Button(String(localized: "onboarding_cta_continue")) {
+                            externalActionApproval = nil
+                            guard actionOwner.owns(request) else { return }
+                            if !approvedExternalActions.contains(request) { approvedExternalActions.append(request) }
+                            cronRepository.discardDraft()
+                            parkRefusedAppAction(request.value, applied: false)
+                        }.accessibilityIdentifier("external.draft.continue")
+                    }
+                    .padding()
+                    .multilineTextAlignment(.center)
+                    .presentationDetents([.medium, .large])
                 }
-                Button(String(localized: "deep_link_keep_editing"), role: .cancel) { externalActionApproval = nil; retryDeferredAppActions() }
-            } message: { _ in
-                Text(String(localized: "deep_link_draft_warning"))
             }
             .alert(String(localized: "deep_link_unable_open"), isPresented: Binding(
                 get: { externalLinkError != nil }, set: { if !$0 { externalLinkError = nil } }
@@ -1761,9 +1805,7 @@ struct RootView: View {
                 onSelectNewChatMode: selectSessionMode,
                 onSelectSessionMode: selectSessionMode,
                 onPickWorkspace: {
-                    workspacePickerSource = source
-                    workspacePickerSessionID = source.model.activeSessionId
-                    workspacePickerOpen = true
+                    workspacePickerRequest = .init(source: source, mode: activeMode, paths: workspaceDirectoryPaths)
                 },
                 onContinueInOtherMode: continueCurrentSessionInOtherMode,
                 onTogglePinned: { toggleSessionPinned(activeSession) },
@@ -1778,7 +1820,7 @@ struct RootView: View {
                 },
                 onOpenVoiceSettings: { navigation.showSettings(.voice, origin: navigation.tabs.sessionTab) },
                 onOpenSessionDetails: {
-                    if workspaceWidth >= 840 {
+                    if workspaceWidth >= Self.minimumInspectorWidth {
                         selectedPlanDocument = nil
                         sessionInspectorOpen = true
                     } else {
@@ -1917,12 +1959,9 @@ struct RootView: View {
                     workspaceDirectoryPaths.managedWorkspaces == paths.managedWorkspaces &&
                     !source.model.requiresBackgroundExecution && !source.model.isCancelling && !source.model.sessionTransitionPending })
         }
-        .sheet(isPresented: $workspacePickerOpen, onDismiss: {
-            workspacePickerSource = nil
-            workspacePickerSessionID = ""
-        }) {
-            let paths = workspaceDirectoryPaths
-            let pickerMode = activeMode
+        .sheet(item: $workspacePickerRequest) { request in
+            let paths = request.paths
+            let pickerMode = request.mode
             WorkspaceDirectoryPickerSheet(
                 paths: paths,
                 projects: RecentSessionsBuilder.sortedProjects(
@@ -1933,13 +1972,11 @@ struct RootView: View {
                 contextDirectories: source.model.workspaceState?.additionalDirectories
                     ?? projectStore.activeProject?.record.additionalDirectories ?? [],
                 protectedPaths: { workspaceProtectedDirectories },
-                canMutate: { workspacePickerSource === source && workspacePickerSessionID == source.model.activeSessionId &&
-                    workspaceDirectoryPaths.managedWorkspaces == paths.managedWorkspaces &&
+                canMutate: { request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) &&
                     !source.model.requiresBackgroundExecution && !source.model.isCancelling && !source.model.sessionTransitionPending },
                 runtimeStatus: settingsStore.linuxRuntime.rootfsState.label,
                 onSelectScope: { scope in
-                    guard workspacePickerSource === source, workspacePickerSessionID == source.model.activeSessionId,
-                          activeMode == pickerMode else { return }
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else { return }
                     if case let .project(id) = scope,
                        !projectStore.projects.contains(where: { $0.id == id && $0.record.visibleModes.contains(pickerMode) }) {
                         return
@@ -1947,12 +1984,14 @@ struct RootView: View {
                     startNewChat(in: scope, mode: pickerMode)
                 },
                 onPickDirectory: { path in
-                    guard let pickerSource = workspacePickerSource, pickerSource === source else {
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else {
                         throw WorkspaceDirectoryError.sessionChanged
                     }
-                    try await pickerSource.setWorkspaceDirectory(path, expectedSessionID: workspacePickerSessionID)
-                    guard pickerSource === source else { throw WorkspaceDirectoryError.sessionChanged }
-                    liveWorkspaceState = pickerSource.model.workspaceState
+                    try await request.source.setWorkspaceDirectory(path, expectedSessionID: request.sessionID)
+                    guard request.matches(source, mode: activeMode, paths: workspaceDirectoryPaths) else {
+                        throw WorkspaceDirectoryError.sessionChanged
+                    }
+                    liveWorkspaceState = request.source.model.workspaceState
                 }
             )
             .environment(\.theme, theme)
@@ -3408,6 +3447,10 @@ struct RootView: View {
                     }
                     guard userNavigation.isCurrent(navigationGeneration) else { throw CancellationError() }
                 }
+                // Switching between global conversations does not change cron scopes.
+                // Keep owner admission below, but don't block the new workspace on a
+                // second scheduler refresh after its session has been published.
+                let refreshCronScopes = scope != activeScope || scope != .global
                 if scope != activeScope {
                     rollback = try await projectStore.persistActiveForSwitch(projectId: scope.projectID)
                 }
@@ -3557,7 +3600,7 @@ struct RootView: View {
                     validation = nil
                 }
                 #endif
-                await cronRepository.refresh()
+                if refreshCronScopes { await cronRepository.refresh() }
             } catch {
                 #if canImport(harness_runtimeFFI)
                 if let entry = newlyRetained,
@@ -3944,7 +3987,9 @@ struct RootView: View {
             return applyCanonicalLink(target)
         }
         // Settings is a tab, not a blocking surface: its own unsaved edits are guarded by the pages.
-        guard app.setupDone, externalEngineReady, !projectSwitching, !source.model.sessionTransitionPending,
+        // SpringBoard may deliver the URL while its confirmation still covers the scene.
+        // handleScenePhase retries parked actions when the scene becomes active.
+        guard scenePhase == .active, app.setupDone, externalEngineReady, !projectSwitching, !source.model.sessionTransitionPending,
               externalImport == nil, externalActionApproval == nil else { return false }
         let request = ConnectPending(owner: actionOwner, value: action)
         if !approvedDraftChange && !approvedExternalActions.contains(request) && (!draft.isEmpty || hasUnsavedConversationMedia || (hasUnsavedTerminalInput && (navigation.chatPath.contains(where: \.isTerminal) || navigation.codePath.contains(where: \.isTerminal))) || cronRepository.hasUnsavedChanges) {

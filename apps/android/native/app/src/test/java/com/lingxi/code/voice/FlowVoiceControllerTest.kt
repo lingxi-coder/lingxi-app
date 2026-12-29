@@ -400,6 +400,7 @@ class FlowVoiceControllerTest {
         assertEquals(OrbPhase.Idle, controller.state.value.phase)
         assertEquals(DeviceAudioErrorKind.Unavailable, controller.state.value.error?.kind)
         assertEquals("Microphone is busy.", controller.state.value.error?.message)
+        assertFalse(controller.state.value.failedDuringSpeech)
         assertEquals(snapshot.revision, controller.state.value.configurationRevision)
         controller.dispose()
     }
@@ -487,6 +488,24 @@ class FlowVoiceControllerTest {
         assertEquals(null, firstStableSentence("The value is 3.14"))
         assertEquals("中文问答的第一句。", firstStableSentence("中文问答的第一句。下一句"))
         assertEquals("文档", plainSpeechText("[文档](https://example.org) ```hidden```"))
+    }
+
+    @Test
+    fun speechFailureRetainsOperationAfterReturningToIdleAndClearsOnNewListen() = runTest {
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), revision = 1L))
+        service.speechFailure = com.lingxi.code.voice.audio.DeviceAudioError(DeviceAudioErrorKind.Unavailable, "quota_exhausted")
+        val controller = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
+        controller.listen({}) {}
+        runCurrent()
+        controller.updateReply("Reply.", streaming = false)
+        runCurrent()
+        assertEquals(OrbPhase.Idle, controller.state.value.phase)
+        assertEquals("quota_exhausted", controller.state.value.error?.message)
+        assertTrue(controller.state.value.failedDuringSpeech)
+        controller.listen({}) {}
+        runCurrent()
+        assertFalse(controller.state.value.failedDuringSpeech)
+        controller.dispose()
     }
 
     @Test
@@ -714,6 +733,7 @@ class FlowVoiceControllerTest {
     private class FakeFlowAudioService(var snapshot: VersionedAudioConfiguration) : FlowVoiceAudioService {
         var drain: CompletableDeferred<Unit>? = null
         var providerReady = false
+        var speechFailure: com.lingxi.code.voice.audio.DeviceAudioError? = null
         val speechPolicies = mutableListOf<DeviceAudioRoutePolicy>()
         override suspend fun usesSessionSpeech(owner: AudioOwnerKey, snapshot: VersionedAudioConfiguration) = providerReady
         val operations = mutableListOf<DeviceAudioOperation>()
@@ -747,7 +767,7 @@ class FlowVoiceControllerTest {
             operations += operation
             if (operation is DeviceAudioOperation.Speak) speechPolicies += routePolicy
             return when (operation) {
-                is DeviceAudioOperation.Speak -> DeviceAudioResult.PlaybackCompleted(100L)
+                is DeviceAudioOperation.Speak -> speechFailure?.let { DeviceAudioResult.Failed(it) } ?: DeviceAudioResult.PlaybackCompleted(100L)
                 DeviceAudioOperation.EndOwner -> { drain?.await(); DeviceAudioResult.OwnerEnded }
                 else -> error("unexpected flow operation: $operation")
             }

@@ -41,7 +41,9 @@ async function fixture(t, otherTool) {
   let now = 1_800_000_000_000;
   let reads = 0;
   const worker = { ...scope, action: 'claimAppAction' };
-  const service = createTeamVisualizations({ db, bucket: {}, enableAppActions: true, appActionPolicies: JSON.stringify([policy]), clock: () => now,
+  const service = createTeamVisualizations({ db, bucket: {}, enableAppActions: true, appActionPolicies: JSON.stringify(
+    otherTool ? [policy, { ...policy, alias: 'otherOrders', tool: otherTool }] : [policy]
+  ), clock: () => now,
     async core(token, command) {
       assert.equal(command.command.request.action, 'read');
       reads++;
@@ -87,7 +89,7 @@ async function fixture(t, otherTool) {
     throw new Error('The visualization did not enqueue an action');
   }
   return { owner, member, reader, claim, patch, finish, queued, approval, queue, conversation, publication, execute, location, worker, policy,
-    reads: () => reads, advance: ms => { now += ms; } };
+    get now() { return now; }, reads: () => reads, advance: ms => { now += ms; } };
 }
 
 test('a matching policy requires an internal opt-in, and never accepts inserts even when enabled', { skip: !emulator }, async t => {

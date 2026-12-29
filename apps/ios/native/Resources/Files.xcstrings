@@ -2075,6 +2075,74 @@
         }
       }
     },
+    "trash_busy": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This item is in use. Close any editor writing to it or wait for the file operation to finish, then retry."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目仍在使用中。请关闭正在写入的编辑器，或等文件操作完成后再试。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "項目仍在使用中。請關閉正在寫入的編輯器，或等檔案操作完成後再試。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この項目は使用中です。書き込み中のエディタを閉じるか、ファイル操作が終わってから再試行してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "항목이 사용 중입니다. 쓰기 중인 편집기를 닫거나 파일 작업이 끝난 후 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "restore_remaining": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Restore remaining items"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复剩余项目"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "復原剩餘項目"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "残っている項目を復元"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "남은 항목 복원"
+          }
+        }
+      }
+    },
     "erase_incomplete": {
       "localizations": {
         "en": {

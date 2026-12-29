@@ -32,7 +32,7 @@ const messageId = (chat, n) => `msg_${chat === trip ? 'a' : 'b'}_${String(n).pad
 const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId, chat);
 /** A member writes to the Chat; each Bot of it that allows auto-reply is offered the message as an optional task nobody was shown. */
 const say = (actor, chat, n, text = asking) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: messageId(chat, n),
-  changeId: `chg_${chat === trip ? 'a' : 'b'}_${String(n).padStart(4, '0')}`, operation: 'create', text });
+  changeId: `chg_${chat === trip ? 'a' : 'b'}_${String(n).padStart(4, '0')}`, operation: 'create', approvedAutoReplyBotIds: [botId, otherBotId], text });
 const record = (chat, n, verdict, { actor = owner, deploymentHost = host, sharedBotId = botId, commandId } = {}) =>
   execute('recordTriage', { ...deploymentHost, taskId: taskOf(chat, n, sharedBotId), ...verdict }, actor, commandId);
 const log = (more = {}, actor = owner, sharedBotId = botId) => execute('listTriage', { sharedBotId, ...more }, actor);

@@ -3,6 +3,7 @@ package com.lingxi.code.teams
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.lingxi.code.push.AccountFirestoreCache
 import com.google.firebase.firestore.FirebaseFirestoreException.Code
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
@@ -17,7 +18,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.util.UUID
 
@@ -78,6 +78,7 @@ class TeamsViewModel internal constructor(
 
     fun start() {
         if (started) return
+        AccountFirestoreCache.observe(db, this, { it.detachCache() }) { it.rebindCache() }
         started = true; auth.addAuthStateListener(authListener); accountChanged()
     }
     fun stop() {
@@ -94,6 +95,18 @@ class TeamsViewModel internal constructor(
         indexRetry?.cancel(); indexRetry = null; indexRetryDelay = retryMinimum
         mutableState.value = TeamsState()
     }
+    private fun detachCache() {
+        if (!started) return
+        indexWatch?.registration?.remove(); indexWatch = null
+        indexRetry?.cancel(); indexRetry = null
+        stopRoster()
+    }
+    private fun rebindCache() {
+        if (!started) return
+        detachCache()
+        accountChanged()
+        syncRoster()
+    }
     private fun accountChanged() {
         if (!started) return
         val uid = auth.currentUser?.uid
@@ -109,7 +122,7 @@ class TeamsViewModel internal constructor(
         if (!currentAccount() || indexWatch != null || indexRetry != null) return
         val watch = Watch()
         indexWatch = watch
-        val registration = db.collection("users").document(uid).collection("teams").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
+        val registration = AccountFirestoreCache.resolve(db).collection("users").document(uid).collection("teams").addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
             if (indexWatch !== watch || !currentAccount()) return@addSnapshotListener
             if (error != null) {
                 indexWatch = null
@@ -131,6 +144,9 @@ class TeamsViewModel internal constructor(
                 return@addSnapshotListener
             }
             val fromCache = snapshot?.metadata?.isFromCache != false
+            if (!fromCache && snapshot?.documentChanges?.any {
+                    it.type == com.google.firebase.firestore.DocumentChange.Type.REMOVED
+                } == true) AccountFirestoreCache.revoke(db, uid)
             // Cache-only snapshots do not confirm recovery.
             if (fromCache && indexRetryDelay != retryMinimum) return@addSnapshotListener
             if (!fromCache) indexRetryDelay = retryMinimum
@@ -190,7 +206,7 @@ class TeamsViewModel internal constructor(
         if (!current()) return
         val watch = Watch()
         rosterWatch = watch
-        val registration = db.collection("teams").document(selected.teamId).collection("signals").document("membership")
+        val registration = AccountFirestoreCache.resolve(db).collection("teams").document(selected.teamId).collection("signals").document("membership")
             .addSnapshotListener(MetadataChanges.INCLUDE) { snapshot, error ->
                 if (rosterWatch !== watch || !current()) return@addSnapshotListener
                 if (error != null) {
@@ -376,6 +392,7 @@ class TeamsViewModel internal constructor(
                 }
                 if (authorized != authority) { refresh(); return@launch }
                 if (departingTeam != null) {
+                    mutableState.value.uid?.let { AccountFirestoreCache.revoke(db, it) }
                     val now = mutableState.value
                     val stillSelected = now.selectedId == departingTeam.id &&
                         now.teams.any { it.id == departingTeam.id && it.generation == departingTeam.generation }
@@ -410,7 +427,7 @@ class TeamsViewModel internal constructor(
         val uid = requireNotNull(mutableState.value.uid)
         val user = requireNotNull(auth.currentUser)
         check(user.uid == uid)
-        val token = requireNotNull(user.getIdToken(false).await().token)
+        val token = requireNotNull(TeamHttp.idToken(auth, user))
         check(auth.currentUser?.uid == uid)
         val result = sendRequest("$apiRoot/v1/teams$path", token, body)
         check(auth.currentUser?.uid == uid)

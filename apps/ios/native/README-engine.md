@@ -16,6 +16,14 @@ xcodegen generate
 
 `Generated/` and `Frameworks/LingxiCodeFFI.xcframework` are ignored build outputs. Regenerate both when the Rust FFI or shared protocol changes. The default build contains ARM64 device and ARM64/x86_64 simulator slices. `LINGXI_ARM64_DEVICE_SIM_ONLY=1` builds both Apple Silicon execution targets for local verification; `LINGXI_SIM_ARM64_ONLY=1` produces a simulator-only artifact unsuitable for device delivery.
 
+A simulator app also needs the bundled rootfs. The `--simulator-only` option of `build-linux-runtime.sh` stages native stubs only. For a clean Apple Silicon simulator build with the locked ARM64 toolchain archive, use the following sequence in place of the first command above. Then install the speech runtime and generate the Xcode project.
+
+```sh
+scripts/build-linux-runtime.sh --rootfs-archive "${LINGXI_IOS_ROOTFS_ARCHIVE:?set the pinned ARM64 archive path}"
+scripts/verify-linux-runtime.sh
+LINGXI_SIM_ARM64_ONLY=1 LINGXI_REUSE_STAGED_LINUX_RUNTIME=1 scripts/build-xcframework.sh
+```
+
 The script combines generated namespace module maps, deduplicates shared Swift scaffolding and initializes callback registration. These transformations preserve the generated ABI. To stage a complete pair before replacing the app inputs, set `LINGXI_GENERATED_DIR` and `LINGXI_FRAMEWORKS_DIR` to isolated output directories.
 
 ## Configure accounts
@@ -28,18 +36,23 @@ To validate a real model call, add an account through Settings and send a prompt
 
 ## Run native tests
 
-Select an isolated simulator and run the hosted tests:
+Set `SIM` to the UUID of a dedicated simulator. From `apps/ios/native`, use the same two unit-host flags as the regression runner. The example builds once and exercises the in-process callback and cold resume without credentials.
 
 ```sh
-TEST_RUNNER_LINGXI_UI_TESTING=1 xcodebuild -scheme LingxiCodeStore -sdk iphonesimulator \
-  -destination 'platform=iOS Simulator,id=<isolated-simulator-uuid>' \
-  -only-testing:LingxiCodeTests/ProviderAccountRepositoryTests \
-  -only-testing:LingxiCodeTests/SecureStorageReplacementTests \
-  -only-testing:LingxiCodeTests/IOSCloudAudioTests \
-  test CODE_SIGNING_ALLOWED=NO
+DD="$(mktemp -d)"
+DEST="platform=iOS Simulator,id=${SIM:?set SIM to an isolated simulator UUID}"
+xcodebuild -project LingxiCode.xcodeproj -scheme LingxiCode -configuration StoreDebug \
+  -derivedDataPath "$DD" -destination "$DEST" build-for-testing
+TEST_RUNNER_LINGXI_ISOLATED_SIM_TEST=1 TEST_RUNNER_NATIVE_UNIT_HOST=1 \
+  xcodebuild -xctestrun "$DD"/Build/Products/LingxiCode_*.xctestrun \
+  -destination "$DEST" -parallel-testing-enabled NO test-without-building \
+  -only-testing:LingxiCodeTests/EngineRoundtripTests/testKeylessSendPromptDeliversTerminalEvent \
+  -only-testing:LingxiCodeTests/EngineRoundtripTests/testSharedKernelColdResumeRetainsHostBackedGuestWorkspaceAndTranscript
 ```
 
-The host UI flag prevents its default conversation from initializing an unrelated Linux runtime before a unit fixture; tests still call the real FFI. The SDK permits one immutable kernel/rootfs configuration per app process. Run each filesystem-dependent positive method (`NativeSettingsEngineRoundtripTests/testKeylessLayerWritesReadBackAndSurviveEngineRebuild` and `NativeAdminEngineRoundtripTests/testKeylessAdminCatalogsAndCorrelatedHookValidationReturnThroughNativeCallbacks`) in a separate fresh `test-without-building` invocation with that flag. Keep every positive assertion; an unavailable simulator kernel does not prevent verified host-path translation.
+Scope both variables to the unit-test invocation. They prevent the default conversation from claiming the process kernel before the fixture and keep the real FFI available. UI tests need the normal app root. For a combined run, follow [the CI runner](../../../scripts/tests/run_goal_mobile_ci.py) and set `LINGXI_ISOLATED_SIM_TEST` and `NATIVE_UNIT_HOST` only in the `LingxiCodeTests` environment of a separate `.xctestrun` file.
+
+The SDK permits one immutable kernel/rootfs configuration per app process. Run each filesystem-dependent positive method (`NativeSettingsEngineRoundtripTests/testKeylessLayerWritesReadBackAndSurviveEngineRebuild` and `NativeAdminEngineRoundtripTests/testKeylessAdminCatalogsAndCorrelatedHookValidationReturnThroughNativeCallbacks`) in a separate fresh `test-without-building` invocation with both unit-host flags. Keep every positive assertion; an unavailable simulator kernel does not prevent verified host-path translation.
 
 `ProviderAccountsNativeUITests` launches the actual app with the host UI flag explicitly disabled and checks synthetic account creation, disabling, persistence after restart and deletion. It never invokes the account-test or prompt-send actions. Run this UI case with normal simulator signing (`CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-`); its real system Keychain requires the application entitlement packaging that unsigned source-only tests omit.
 

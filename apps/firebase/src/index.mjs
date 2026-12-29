@@ -67,6 +67,31 @@ export const marketGateway = marketProxySecret && onRequest({ region: 'us-centra
 
 const verifyToken = token => getAuth(app).verifyIdToken(token, true);
 const teamsDb = getFirestore(app);
+const publicAppOrigins = firebaseProject === productionProject ? browserOrigins.filter(url => url.startsWith('https://')) : browserOrigins;
+const deletionServiceAccount = 'account-deletion@' + firebaseProject + '.iam.gserviceaccount.com';
+const loadAccounts = lazyRuntime(async () => {
+  const [{ getDatabase }, { createAccountsHandler, sweepDeletions }] = await Promise.all([
+    import('firebase-admin/database'), import('./account-deletion.mjs'),
+  ]);
+  const deps = { db: teamsDb, auth: getAuth(app), remote: { ref: () => getDatabase(app).ref() } };
+  return {
+    serve: createAccountsHandler({ ...deps,
+      origins: publicAppOrigins }),
+    sweep: async () => {
+      const { cleanupAccount } = await import('./account-cleanup.mjs');
+      return sweepDeletions({ ...deps, cleanup: uid => cleanupAccount(teamsDb, getFirestore(app, 'push-notifications'), uid) });
+    },
+  };
+});
+export const accountsApi = inboxStaging ? undefined : onRequest({
+  region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
+  timeoutSeconds: 60, invoker: 'public', serviceAccount: deletionServiceAccount,
+}, async (req, res) => (await loadAccounts()).serve(req, res));
+export const processAccountDeletions = inboxStaging ? undefined : onSchedule({
+  ...background, schedule: 'every 5 minutes', timeZone: 'Etc/UTC', region: 'us-central1',
+  memory: '512MiB', timeoutSeconds: 540, maxInstances: 1, serviceAccount: deletionServiceAccount,
+}, async () => (await loadAccounts()).sweep());
+
 const notificationsStartAt = notificationStartTime(process.env.NOTIFICATIONS_START_AT);
 const enqueue = createInboxEnqueue(app);
 const loadPushStore = lazyRuntime(async () => {
@@ -79,6 +104,14 @@ const loadPushHandler = lazyRuntime(async () => {
     origins: [...(firebaseProject === productionProject ? ['https://lingxios.net'] : []), `https://${firebaseProject}.web.app`] });
 });
 const pushServiceAccount = inboxStaging ? inboxStageServiceAccount : 'push-api@' + firebaseProject + '.iam.gserviceaccount.com';
+
+const loadSafetyReports = lazyRuntime(async () => {
+  const { createSafetyHandler } = await import('./safety-reports.mjs');
+  return createSafetyHandler({ db: teamsDb, verifyToken, origins: publicAppOrigins });
+});
+export const safetyApi = inboxStaging ? undefined : onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
+  timeoutSeconds: 30, invoker: 'public', serviceAccount: 'safety-api@' + firebaseProject + '.iam.gserviceaccount.com' },
+  async (req, res) => (await loadSafetyReports())(req, res));
 
 export const pushApi = onRequest({ region: 'us-central1', minInstances: 0, maxInstances: 2, memory: '256MiB',
   timeoutSeconds: 60, invoker: 'public', serviceAccount: pushServiceAccount }, async (req, res) => {

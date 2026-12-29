@@ -818,8 +818,8 @@ pub(crate) fn resolve_desktop_config_at(
         __desktop_config.host_workspace_trusted = None;
         __desktop_config.insights_policy_gate = None;
         __desktop_config.mod_render_surface = None;
-        // Named accounts in the actual native credential domain are the only
-        // model credential authority for CLI sessions.
+        // The CLI owns its native accounts unless the caller explicitly
+        // selects a Desktop account for this print session.
         __desktop_config.isolated_credential_storage = false;
         __desktop_config.credential_storage_policy =
             lingxi_core::host::CredentialStoragePolicy::NativePreferred;
@@ -1069,6 +1069,17 @@ pub(crate) fn resolve_desktop_config_at(
                 build_info.version,
                 &__desktop_config.lingxi_home,
             ));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(account) = argv.desktop_account {
+            // Startup file downloads resolve this stack before the print driver starts.
+            __desktop_config.composition =
+                Some(harness_runtime::desktop::DesktopSessionComposition::HeadlessCli);
+            __desktop_config.desktop_account = Some(account);
+            __desktop_config.credential_storage_policy =
+                lingxi_core::host::CredentialStoragePolicy::NativeOrMemory;
+            // Desktop credentials are scoped to the built-in provider binding.
+            __desktop_config.startup_catalog = None;
         }
         __desktop_config
     }
@@ -2227,6 +2238,49 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_account_uses_builtin_catalog_and_preserves_cli_policy() {
+        use lingxi_core::host::CredentialStoragePolicy;
+        let cwd = tempfile::tempdir().unwrap();
+        let mode = permission::PermissionMode::Default;
+        let mut argv = argv_of(&[
+            "-p",
+            "--model=deepseek/deepseek-flash",
+            "--desktop-account=12345678-1234-4234-8234-123456789abc",
+            "--allowedTools=Bash",
+            "--permission-prompts=none",
+        ]);
+        let config = resolve_desktop_config_at(&argv, mode, cwd.path().to_owned());
+        assert_eq!(config.desktop_account, argv.desktop_account);
+        assert_eq!(config.default_model, "deepseek/deepseek-flash");
+        assert!(config.default_model_explicit);
+        assert!(config.startup_catalog.is_none());
+        assert!(!config.isolated_credential_storage);
+        assert_eq!(
+            config.credential_storage_policy,
+            CredentialStoragePolicy::NativeOrMemory
+        );
+        argv.desktop_account = None;
+        let plain = resolve_desktop_config_at(&argv, mode, cwd.path().to_owned());
+        assert_eq!(plain.desktop_account, None);
+        assert_eq!(
+            plain.credential_storage_policy,
+            CredentialStoragePolicy::NativePreferred
+        );
+        assert_eq!(config.permission_mode, plain.permission_mode);
+        assert_eq!(
+            config.use_noop_permission_gate,
+            plain.use_noop_permission_gate
+        );
+        assert_eq!(config.deny_unresolved_ask, plain.deny_unresolved_ask);
+        assert_eq!(
+            config.cli_mcp_permission_rules,
+            plain.cli_mcp_permission_rules
+        );
+        assert!(config.cli_mcp_permission_rules.is_empty());
+    }
+
     /// HP-2 (2.1.259) — `--permission-prompts none` must reach
     /// `deny_unresolved_ask`, the flag that selects the headless deny-on-ask
     /// composition. A parsed flag that never reaches it would leave an
@@ -2359,6 +2413,20 @@ mod tests {
         assert_eq!(config.plans_directory.as_deref(), Some("flag"));
         assert!(config.routing.is_none());
         assert!(config.provider_profiles.is_none());
+    }
+
+    #[test]
+    fn parse_cli_mcp_servers_preserves_sdk_admission_order() {
+        let entries = vec![
+            r#"{"mcpServers":{"other":{"command":"a"},"fixture":{"command":"b"},"12":{"command":"c"},"2":{"command":"d"}}}"#.to_owned(),
+            r#"{"alpha":{"command":"e"}}"#.to_owned(),
+        ];
+        let configs = parse_cli_mcp_servers(Some(&entries));
+        assert_eq!(
+            configs.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+            ["2", "12", "other", "fixture", "alpha"]
+        );
+        assert!(configs.iter().all(|c| c.metadata.cli_owned));
     }
 
     /// §27a: the oracle's `--mcp-config` handler (`Tl = {...ws, scope:"dynamic"}`)

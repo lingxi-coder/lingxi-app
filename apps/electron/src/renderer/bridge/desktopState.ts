@@ -20,6 +20,48 @@ export interface TaskOutputState {
   readonly content: string;
   readonly totalLines: number;
   readonly truncated: boolean;
+  readonly nextOffset?: number;
+}
+
+// The task API counts lines (including an unterminated last line) but omits
+// the final delimiter. Re-read one line so a partial last line can grow.
+const TASK_OUTPUT_CHARS = 256 * 1024;
+const MAX_TASK_OFFSET = 10_000_000; // IPC validation limit
+
+function mergeTaskOutput(previous: TaskOutputState | undefined,
+  event: Extract<ClientEvent, { type: 'task_output_chunk' }>): TaskOutputState {
+  const totalLines = event.total_lines;
+  let content = event.content;
+  let truncated = event.truncated;
+  let nextOffset = truncated ? 0 : Math.min(MAX_TASK_OFFSET, Math.max(0, totalLines - 1));
+  // The wire carries the total line count but no request ID. Derive the
+  // first returned line from the received text, not the last request sent.
+  if (totalLines > 1 && !event.truncated) {
+    let start = totalLines - 1;
+    for (let i = content.indexOf('\n'); i >= 0 && start; i = content.indexOf('\n', i + 1)) start--;
+    if (start > 0) {
+      if (previous && start === previous.totalLines - 1 && start === previous.nextOffset) {
+        const prefix = previous.content.lastIndexOf('\n') + 1;
+        truncated = previous.truncated;
+        if (previous.totalLines === totalLines && previous.content.slice(prefix) === content) return previous;
+        content = previous.content.slice(0, prefix) + content;
+      } else {
+        // A reset, rotation or out-of-order chunk left a gap. Never join
+        // unrelated output. Request a complete snapshot on the next tick.
+        truncated = true;
+        nextOffset = 0;
+      }
+    }
+  }
+  if (content.length > TASK_OUTPUT_CHARS) {
+    let cut = content.length - TASK_OUTPUT_CHARS;
+    if (content.charCodeAt(cut) >= 0xdc00 && content.charCodeAt(cut) <= 0xdfff) cut++;
+    content = content.slice(cut);
+    truncated = true;
+  }
+  if (previous && previous.content === content && previous.totalLines === totalLines
+      && previous.truncated === truncated && previous.nextOffset === nextOffset) return previous;
+  return { content, totalLines, truncated, nextOffset };
 }
 
 export interface DesktopState {
@@ -189,18 +231,12 @@ export function reduceDesktopEvent(state: DesktopState, event: ClientEvent): Des
         tasks: { ...state.tasks, [event.task_id]: { ...task, status: event.status } },
       };
     }
-    case 'task_output_chunk':
-      return {
-        ...state,
-        taskOutput: {
-          ...state.taskOutput,
-          [event.task_id]: {
-            content: event.content,
-            totalLines: event.total_lines,
-            truncated: event.truncated,
-          },
-        },
-      };
+    case 'task_output_chunk': {
+      const previous = state.taskOutput[event.task_id];
+      const output = mergeTaskOutput(previous, event);
+      if (output === previous) return state;
+      return { ...state, taskOutput: { ...state.taskOutput, [event.task_id]: output } };
+    }
     case 'status_snapshot':
       // Status carries an unqualified display model, not the selected route.
       return { ...state, status: event.snapshot };

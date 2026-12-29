@@ -25,6 +25,8 @@ const entry = [
   "createRoot(document.querySelector('main')).render(<VisualizationMessage {...window.payload} api={api} locale={locale} online={true} conversationTitle='Expenses'/>);",
 ].join('\n');
 const files = build({ stdin: { loader: 'tsx', resolveDir: web, contents: entry }, jsx: 'automatic', platform: 'browser',
+  // Match Vite's React deduplication when shared packages also resolve Electron dependencies.
+  alias: { react: resolve(web, 'node_modules/react'), 'react-dom': resolve(web, 'node_modules/react-dom') },
   bundle: true, format: 'esm', write: false, outdir: 'fixture', nodePaths: [resolve(web, 'node_modules')],
   define: { __LINGXI_INTERNAL_BUILD__: 'false', 'process.env.NODE_ENV': '"production"' } }).then(async out => ({
     '/': ['text/html; charset=utf-8', '<!doctype html><meta charset=utf-8><link rel=stylesheet href=/style.css>' +

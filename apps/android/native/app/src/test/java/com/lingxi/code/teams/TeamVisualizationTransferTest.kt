@@ -275,6 +275,9 @@ class TeamVisualizationTransferTest {
     @Test fun liveDatasetTypeErrorsEndTheSubscription() {
         assertTrue(terminalVisualizationFailure("LIVE_DATASET"))
         assertTrue(terminalVisualizationFailure("LIVE_GRANT_CHANGED"))
+        assertTrue(terminalVisualizationFailure("NOT_LIVE_DATASET"))
+        assertTrue(terminalVisualizationFailure("MEMBERSHIP_REQUIRED"))
+        assertTrue(terminalVisualizationFailure("STALE_CHANNEL_MEMBERSHIP"))
         assertTrue(!terminalVisualizationFailure("DATA_UNAVAILABLE"))
         assertTrue(!terminalVisualizationFailure(null))
     }

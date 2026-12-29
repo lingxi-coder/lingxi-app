@@ -342,7 +342,7 @@ mod tests {
                 launch: Launch::Prompt {
                     args: vec!["hi".to_string()],
                 },
-                launch_spec: None,
+                launch_spec: crate::background_launch::test_launch_reference("bead0001"),
                 env: std::collections::BTreeMap::new(),
                 reattach_env: None,
                 worktree: None,

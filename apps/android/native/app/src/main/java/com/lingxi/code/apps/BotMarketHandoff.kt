@@ -1,5 +1,9 @@
 package com.lingxi.code.apps
 
+import com.lingxi.code.account.AccountTokens
+import com.lingxi.code.safety.ReportButton
+import com.lingxi.code.safety.ReportKind
+
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +36,6 @@ import com.lingxi.code.BuildConfig
 import com.lingxi.code.market.MarketClient
 import com.lingxi.code.navigation.DeepLink
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.net.URI
 import java.util.UUID
@@ -54,7 +57,7 @@ data class BotMarketHandoff(val listingId: String, val versionId: String? = null
         val api = MarketClient(requireBotMarketApiRoot(BuildConfig.BOT_MARKET_API_ROOT))
         val user = FirebaseAuth.getInstance().currentUser ?: error("Sign in to track this Desktop download")
         val owner = user.uid
-        val token = user.getIdToken(false).await().token ?: error("Sign in again")
+        val token = AccountTokens.token(FirebaseAuth.getInstance(), user) ?: error("Sign in again")
         check(FirebaseAuth.getInstance().currentUser?.uid == owner) { "Account changed during handoff" }
         var version = versionId ?: pending(context)?.takeIf { it.requestId == requestId }?.versionId
         if (intentId == null && !create) return this
@@ -127,6 +130,7 @@ fun BotMarketHandoffPage(listingId: String, versionId: String?, intentId: String
         TextButton(onClick = onBack) { Text("Back") }
         Text(if (handoff.status == "installed") "Downloaded on Desktop" else "Continue on Desktop", style = MaterialTheme.typography.headlineSmall)
         Text("Choose your own model and authorize your own resources on Desktop before sharing this Bot with a Team.")
+        ReportButton(ReportKind.BOT, listingId)
         Text("Listing: $listingId")
         handoff.versionId?.let { Text("Release: $it") }
         Button(enabled = !busy, onClick = { runCatching { handoff.save(context); LocalAppBrowser.openBotMarket(context, handoff) }.onFailure { error = it.message } }) { Text("View in market") }

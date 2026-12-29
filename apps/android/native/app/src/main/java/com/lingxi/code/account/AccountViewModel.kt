@@ -84,6 +84,7 @@ class AccountViewModel : ViewModel() {
     }
     fun signOut(activity: Activity) = perform {
         auth.signOut()
+        com.lingxi.code.push.AccountFirestoreCache.signedOut(com.google.firebase.firestore.FirebaseFirestore.getInstance())
         CredentialManager.create(activity).clearCredentialState(ClearCredentialStateRequest())
     }
     override fun onCleared() { auth.removeAuthStateListener(listener) }

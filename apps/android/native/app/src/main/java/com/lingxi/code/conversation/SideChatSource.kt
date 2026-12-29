@@ -1,5 +1,7 @@
 package com.lingxi.code.conversation
 
+import com.lingxi.code.safety.SharingConsent
+
 import com.lingxi.code.bindings.client.*
 import com.lingxi.code.bindings.runtime.*
 import com.lingxi.code.bindings.android.AndroidEventListener
@@ -100,6 +102,7 @@ internal class SideChatSource(
         onNativeResult: (Result<Unit>) -> Unit = {},
     ) {
         requireSideChatParentAdmission(parentAdmission())
+        if (requiresAiSharing(command) && !SharingConsent.admit()) throw SideChatNotAdmittedException("Review AI sharing before sending.")
         if (ended) throw SideChatNotAdmittedException("Side chat has ended")
         if (command is ClientCommand.SendPrompt || command is ClientCommand.ForceCompact) {
             if (!foreground || backgroundStopPending) throw SideChatNotAdmittedException("Return to the app and wait for the side turn to stop before sending")

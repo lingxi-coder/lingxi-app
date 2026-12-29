@@ -213,8 +213,29 @@ test(
       send({ action: 'join', ticket: key, platform: name === 'Moved' ? 'Web' : name });
       return c;
     }
-    let checkingShutdown = false;
+    let checkingShutdown = false, failed = false;
     try {
+      const request = globalThis.fetch;
+      for (const date of [null, new Date(Date.now() + 60_000).toUTCString()]) {
+        let checked = 0;
+        globalThis.fetch = async (...args) => {
+          const response = await request(...args);
+          if (!String(args[0]).endsWith('/rtc/validate')) return response;
+          checked++;
+          const headers = new Headers(response.headers);
+          if (date) headers.set('date', date);
+          else headers.delete('date');
+          return new Response(response.body, { status: response.status, headers });
+        };
+        try {
+          const id = randomUUID();
+          await assert.rejects(LiveKitRoom.open(config, id, () => {}), /admission failed/);
+          assert.equal(checked, 1);
+          assert.equal((await admin.listRooms(['voice-' + id])).length, 0);
+        } finally {
+          globalThis.fetch = request;
+        }
+      }
       const fence = await LiveKitRoom.open(config, randomUUID(), () => errors.push(Error('authority lost')));
       const rejected = new Room(),
         replay = new Room();
@@ -306,7 +327,15 @@ test(
         const refreshed = replay.token;
         await verifyToken(refreshed, 200);
         await replay.disconnect();
-        await enrolled.close();
+        // Simulate a five-second lag on the control host, without changing
+        // the machine clock or the token issued by the real SFU.
+        fence.admin.removeParticipant = (room, identity, options) =>
+          remove(room, identity, { ...options, revokeTokenTs: options.revokeTokenTs - 5n });
+        try {
+          await enrolled.close();
+        } finally {
+          fence.admin.removeParticipant = remove;
+        }
         await verifyToken(refreshed, 401);
         await verifyToken(grant.token, 401);
         console.log('LIVEKIT_REVOKED initial unused refreshed');
@@ -449,16 +478,25 @@ test(
       assert.equal(live.size, 1);
       assert.deepEqual(errors, []);
       console.log('LIVEKIT_SHUTDOWN_UNCONFIRMED missing receipt');
+    } catch (error) {
+      failed = true;
+      throw error;
     } finally {
       for (const c of clients) {
         c.socket.terminate();
         await c.close().catch(() => {});
       }
-      if (checkingShutdown) await stop().catch(() => {});
-      else await stop();
-      server.close();
-      if (roomName) await admin.deleteRoom(roomName).catch(() => {});
-      await dispose();
+      try {
+        await stop();
+      } catch (error) {
+        // Terminating a test client before its receipt can reject stop.
+        // Preserve the original failure and always release the HTTP listener.
+        if (!checkingShutdown && !failed) throw error;
+      } finally {
+        server.close();
+        if (roomName) await admin.deleteRoom(roomName).catch(() => {});
+        await dispose();
+      }
     }
   },
 );

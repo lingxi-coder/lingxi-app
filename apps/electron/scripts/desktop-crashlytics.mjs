@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { macBinaryArchitecture, assertMacArchitecture, binaryArchitectures } from './package-support.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,6 +30,7 @@ export function xcodeArgument(value) {
 }
 
 export function buildCrashlyticsBridge() {
+  const arch = macBinaryArchitecture(process.arch);
   const source = join(root, 'native', 'crashlytics');
   const scratch = join(root, '.native-cache', 'crashlytics');
   mkdirSync(scratch, { recursive: true });
@@ -47,7 +49,7 @@ export function buildCrashlyticsBridge() {
     '-clonedSourcePackagesDirPath', scratch, '-onlyUsePackageVersionsFromResolvedFile',
     `OTHER_CFLAGS=$(inherited) ${clangMaps.map(xcodeArgument).join(' ')}`,
     `OTHER_SWIFT_FLAGS=$(inherited) ${swiftMaps.map(xcodeArgument).join(' ')}`,
-    'ARCHS=arm64', 'CODE_SIGNING_ALLOWED=NO', 'build'], { stdio: 'inherit' });
+    `ARCHS=${arch}`, 'CODE_SIGNING_ALLOWED=NO', 'build'], { stdio: 'inherit' });
   const bin = join(derived, 'Build', 'Products', 'Release');
   // N-API is ABI-stable; no V8/Electron C++ ABI is used by this addon.
   const headers = process.env.LINGXI_NODE_API_HEADERS ?? resolve(dirname(process.execPath), '..', 'include', 'node');
@@ -56,9 +58,9 @@ export function buildCrashlyticsBridge() {
   }
   const addon = join(bin, 'crashlytics.node');
   const object = join(scratch, 'addon.o');
-  execFileSync('xcrun', ['clang', '-arch', 'arm64', '-mmacosx-version-min=12.0', '-g',
+  execFileSync('xcrun', ['clang', '-arch', arch, '-mmacosx-version-min=12.0', '-g',
     ...clangMaps, '-DNAPI_VERSION=8', '-I', headers, '-c', join(source, 'addon.c'), '-o', object], { stdio: 'inherit' });
-  execFileSync('xcrun', ['clang', '-arch', 'arm64', '-mmacosx-version-min=12.0', '-g',
+  execFileSync('xcrun', ['clang', '-arch', arch, '-mmacosx-version-min=12.0', '-g',
     '-bundle', '-undefined', 'dynamic_lookup', object,
     '-F', bin, '-framework', 'LingXiDesktopCrashlytics', '-Wl,-rpath,@loader_path', '-o', addon], { stdio: 'inherit' });
   execFileSync('xcrun', ['dsymutil', addon, '-o', join(bin, 'crashlytics.node.dSYM')], { stdio: 'inherit' });
@@ -102,6 +104,9 @@ export function verifyCrashlytics(resources, bundleId) {
   const directory = join(resources, 'crashlytics');
   for (const name of ['LingXiDesktopCrashlytics.framework', 'crashlytics.node', 'configuration.json']) {
     if (!existsSync(join(directory, name))) throw new Error(`Missing Crashlytics resource: ${name}`);
+  }
+  for (const file of ['LingXiDesktopCrashlytics.framework/LingXiDesktopCrashlytics', 'crashlytics.node']) {
+    assertMacArchitecture(binaryArchitectures(join(directory, file)), file);
   }
   const config = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', join(directory, 'GoogleService-Info.plist')], { encoding: 'utf8' }));
   validateCrashlyticsConfig(config, bundleId);

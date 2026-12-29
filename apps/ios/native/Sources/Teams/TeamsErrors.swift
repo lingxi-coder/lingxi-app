@@ -6,6 +6,8 @@ enum TeamsErrors {
     /// `Localizable.xcstrings` key for a failure code. Anything not listed is `teams_error`.
     static func key(_ code: String) -> String {
         switch code {
+        case "CONTENT_BLOCKED": "teams_error_content_blocked"
+        case "AI_CONSENT_REQUIRED": "teams_error_ai_consent_required"
         // Files in a message: why one was not taken, could not be uploaded or cannot be opened.
         case "ATTACHMENT_TYPE", "UPLOAD_TYPE_MISMATCH": "teams_file_error_type"
         case "ATTACHMENT_EMPTY": "teams_file_error_empty"
@@ -72,6 +74,10 @@ enum TeamsErrors {
         default:
             code.contains("STORAGE") ? "teams_messages_storage_error" : "teams_error"
         }
+    }
+
+    static func isSafetyRefusal(_ code: String) -> Bool {
+        code == "CONTENT_BLOCKED" || code == "AI_CONSENT_REQUIRED"
     }
 
     /// Codes after which the team's data is no longer shown and the viewer must refresh membership.

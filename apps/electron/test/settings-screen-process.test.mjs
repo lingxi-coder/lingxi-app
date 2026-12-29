@@ -3,9 +3,9 @@ import { test } from 'node:test';
 import { runSettingsScreenProcess, SETTINGS_QUIT } from './fixtures/settings-screen-process.mjs';
 
 // Exercise real pipes and exit statuses without launching the desktop application.
-function run(source, timeoutMs = 5000) {
+function run(source, timeoutMs = 5000, shutdownMs) {
   return runSettingsScreenProcess(process.execPath, ['--input-type=module', '--eval', source], {
-    scenario: 'shutdown-test', timeoutMs,
+    scenario: 'shutdown-test', timeoutMs, shutdownMs,
   });
 }
 
@@ -57,8 +57,15 @@ test('reads the complete UTF-8 result across pipe writes before a clean exit', a
   assert.deepEqual(result, { title: '设置', details: 'x'.repeat(100000) });
 });
 
+test('macOS allows native exit to take longer than the inherited pipe grace period', {
+  skip: process.platform !== 'darwin',
+}, async () => {
+  const { pid } = await run(`${success} setTimeout(() => {}, 1800);`);
+  assert.ok(pid > 0);
+});
+
 test('a successful quit marker cannot turn a stalled process into a passing result', async () => {
-  await assert.rejects(run(`${success} setTimeout(() => process.exit(8), 10000);`), error => {
+  await assert.rejects(run(`${success} setTimeout(() => process.exit(8), 10000);`, 5000, 200), error => {
     assert.match(error.message, /did not exit after quit/);
     const { pid } = JSON.parse(error.message.split('\n')[1]);
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

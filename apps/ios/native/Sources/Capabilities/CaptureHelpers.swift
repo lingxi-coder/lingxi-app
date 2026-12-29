@@ -228,7 +228,12 @@ final class VoiceCapture {
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 result = text.isEmpty ? .empty : .transcript(text)
             } catch is CancellationError {
-                return
+                // User cancellation clears activeCapture and cancels this task. Route
+                // revocation instead needs to settle the still-visible microphone.
+                guard !Task.isCancelled else { return }
+                result = .failed(String(localized: "voice_turn_cancelled_retry"))
+            } catch let AudioServiceFailure.nativeFailure(message) {
+                result = .failed(message)
             } catch {
                 result = Self.mapError(error)
             }

@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 
-import { assertArm64Executable, formatError, repoRoot } from './package-support.mjs';
+import { assertMacExecutable, formatError, repoRoot } from './package-support.mjs';
 
 export const AUDIO_HELPER_APP = 'LingXiAudioHelper.app';
 export const AUDIO_HELPER_EXECUTABLE = 'LingXiAudioHelper';
@@ -99,7 +99,7 @@ export function buildAudioHelperApp(outputRoot, {
       ...(swiftTarget ? ['-Xswiftc', '-target', '-Xswiftc', swiftTarget] : []),
     ]);
     const builtBinary = join(HELPER_SOURCE_ROOT, '.build', 'release', AUDIO_HELPER_EXECUTABLE);
-    assertArm64Executable(builtBinary, 'audio helper executable');
+    assertMacExecutable(builtBinary, 'audio helper executable', target);
     copyFileSync(builtBinary, helperBinary);
     // SwiftPM leaves local object-file symbols (N_OSO) in release binaries;
     // strip them before signing so the packaged helper cannot disclose the

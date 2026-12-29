@@ -108,6 +108,8 @@ internal data class FlowVoiceState(
     val didSend: Boolean = false,
     val isFinalizing: Boolean = false,
     val error: DeviceAudioError? = null,
+    // Retain the failed operation after the orb returns to Idle.
+    val failedDuringSpeech: Boolean = false,
     val configurationRevision: Long? = null,
 ) {
     val acceptsOrbTap: Boolean get() = when (phase) {
@@ -479,7 +481,7 @@ internal class FlowVoiceController(
                 val result = if (audioAdmission == null) speak() else audioAdmission.withLock { speak() }
                 if (!isCurrent(token)) return
                 if (result is DeviceAudioResult.Failed) {
-                    mutableState.value = mutableState.value.copy(error = result.error)
+                    mutableState.value = mutableState.value.copy(error = result.error, failedDuringSpeech = true)
                     break
                 }
                 mutableState.value = mutableState.value.copy(phase = OrbPhase.Thinking)

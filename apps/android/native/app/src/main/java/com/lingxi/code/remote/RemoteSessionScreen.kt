@@ -240,7 +240,7 @@ internal fun RemoteSessionScreen(
     val remote = remember(key) {
         holder.open(
             key = key,
-            create = { RemoteConversationSource(manager.sessionPort(hostId, sessionId), sessionId, deviceName, strings) },
+            create = { RemoteConversationSource(manager.sessionPort(hostId, sessionId), sessionId, deviceName, strings, hostId) },
             onCreated = { it.chat.beginExternalLoading(SessionRef(sessionId, title ?: sessionId)) },
             strings = strings,
         )
@@ -401,8 +401,11 @@ internal fun RemoteSessionScreen(
                 val admittedRevision = meta.imageRevision
                 fun current() = manager.uid.value == admittedUid && manager.botOfThread(hostId, sessionId) == bot &&
                     remote.source.meta.value.let { it.phase == RemoteSessionPhaseFfi.LIVE && it.imageRevision == admittedRevision }
+                var voiceAdmission by remember(key) { mutableStateOf<Long?>(null) }
                 val port = com.lingxi.code.teams.BotVoicePort(::current, meta.voiceRunning || meta.voiceWaiting, meta.voiceRevision,
-                    { body -> check(current()); manager.port(admittedUid, hostId).submitVoice(sessionId, body).toString() },
+                    { body -> val client = manager.port(admittedUid, hostId)
+                        check(current() && remote.source.admitSharing())
+                        client.submitVoice(sessionId, body).toString() },
                     { id -> check(current()); manager.port(admittedUid, hostId).cancelVoice(sessionId, id.toULong()) },
                     { id ->
                         check(current())
@@ -415,7 +418,15 @@ internal fun RemoteSessionScreen(
                         }
                     }, raw = { command ->
                         check(current())
-                        manager.port(admittedUid, hostId).botVoice(sessionId, command)
+                        val client = manager.port(admittedUid, hostId)
+                        when (org.json.JSONObject(command).getString("action")) {
+                            "start", "take" -> {
+                                check(remote.source.admitSharing())
+                                voiceAdmission = com.lingxi.code.safety.SharingConsent.revision.value
+                            }
+                            "input" -> check(voiceAdmission == com.lingxi.code.safety.SharingConsent.revision.value)
+                        }
+                        client.botVoice(sessionId, command)
                     }, retainUntilStopped = remote::retainVoice)
                 com.lingxi.code.teams.BotSpeechButton(botName, true, 8192 - draft.toByteArray().size - 1, port) { body ->
                     if (current()) remote.updateDraft(if (draft.isBlank()) body else draft + "\n" + body)
@@ -450,7 +461,7 @@ internal fun RemoteSessionScreen(
                     }.padding(vertical = 8.dp),
                 )
             }
-            RemoteFilesPanel(manager, hostId, sessionId, enabled = meta.phase == com.lingxi.code.bindings.android.RemoteSessionPhaseFfi.LIVE)
+            RemoteFilesPanel(manager, hostId, sessionId, remote.source::admitSharing, enabled = meta.phase == com.lingxi.code.bindings.android.RemoteSessionPhaseFfi.LIVE)
             ChatScreen(
                 modifier = Modifier.weight(1f),
                 state = if (preview == null) state else state.copy(

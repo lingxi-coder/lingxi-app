@@ -92,6 +92,7 @@ private final class RealtimeStopDevice: IOSRealtimeAudioDeviceDriving {
     var currentPlaybackItemID: String?
     var startCalls = 0
     var stopCalls = 0
+    var stopImmediately = false
     private var stopContinuation: CheckedContinuation<Bool, Never>?
 
     func owns(_ event: VoiceAudioSessionCoordinator.Invalidation) async -> Bool { false }
@@ -101,6 +102,7 @@ private final class RealtimeStopDevice: IOSRealtimeAudioDeviceDriving {
     }
     func stop() async -> Bool {
         stopCalls += 1
+        if stopImmediately { return true }
         return await withCheckedContinuation { stopContinuation = $0 }
     }
     func finishStop(_ result: Bool) {
@@ -266,6 +268,95 @@ extension IOSRealtimeAudioLifecycleTests {
         device.finishStop(true)
         let stopped = await stopping.value
         XCTAssertTrue(stopped)
+    }
+
+    @MainActor
+    func testImmediateStopDoesNotOverwriteCurrentErrorOrConfuseRateWithQuota() async {
+        let device = RealtimeStopDevice()
+        device.stopImmediately = true
+        for (reason, issue) in [("quota_exhausted", AudioAccountIssue.quota), ("rate_limited", .rateLimited), ("needs_auth", .authentication)] {
+            let service = IOSRealtimeAudioService(device: device, observeInvalidation: false)
+            service.installSessionForTesting(RealtimeCommitSession())
+            var states = [IOSRealtimeAudioPhase]()
+            service.onStateChange = { phase, _, _ in states.append(phase) }
+            await service.receiveForTesting(#"{"type":"error","reasonCode":"\#(reason)"}"#)
+            XCTAssertEqual(states, [.failed])
+            XCTAssertEqual(service.errorMessage, issue.message)
+            XCTAssertFalse(service.isActive)
+            await service.receiveForTesting(#"{"type":"agent_turn_completed","turnId":"late"}"#)
+            XCTAssertEqual(states, [.failed])
+        }
+    }
+
+    @MainActor
+    func testNavigationStillReleasesFailedOwnerAfterDeviceConfirmation() async {
+        let device = RealtimeStopDevice()
+        let service = IOSRealtimeAudioService(device: device, observeInvalidation: false)
+        service.installSessionForTesting(RealtimeCommitSession())
+        let failure = Task { await service.receiveForTesting(#"{"type":"error","reasonCode":"quota_exhausted"}"#) }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while device.stopCalls == 0, ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(device.stopCalls, 1)
+        service.finishCurrentTurnAndClose()
+        XCTAssertEqual(service.phase, .failed)
+        device.finishStop(true)
+        await failure.value
+        XCTAssertFalse(service.isActive)
+        XCTAssertEqual(service.phase, .idle)
+    }
+
+    @MainActor
+    func testQuotaFailureIsPublishedBeforeStopAndSurvivesTimeoutAndLateReceipt() async throws {
+        for error in [
+            #"{"type":"error","kind":"provider_error","reasonCode":"quota_exhausted"}"#,
+            #"{"type":"error","error":{"code":"insufficient_quota"}}"#,
+            #"{"type":"turn_completed","status":"failed","status_details":{"error":{"code":"insufficient_quota"}}}"#
+        ] {
+            let device = RealtimeStopDevice()
+            let service = IOSRealtimeAudioService(device: device, stopTimeout: .milliseconds(40), observeInvalidation: false)
+            let session = RealtimeCommitSession()
+            service.installSessionForTesting(session)
+            var states = [IOSRealtimeAudioPhase]()
+            service.onStateChange = { phase, _, _ in states.append(phase) }
+            let failure = Task { await service.receiveForTesting(error) }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+            while device.stopCalls == 0, ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertEqual(device.stopCalls, 1)
+            XCTAssertEqual(service.phase, .failed)
+            XCTAssertEqual(service.errorMessage, AudioAccountIssue.quota.message)
+            XCTAssertTrue(service.isActive)
+            await failure.value
+            XCTAssertTrue(service.isActive)
+            XCTAssertEqual(service.errorMessage, AudioAccountIssue.quota.message)
+            device.finishStop(true)
+            while service.isActive, ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertFalse(service.isActive)
+            XCTAssertEqual(states, [.failed])
+            XCTAssertEqual(service.errorMessage, AudioAccountIssue.quota.message)
+            let calls = await session.calls.snapshot()
+            XCTAssertEqual(calls.2, 1)
+        }
+    }
+
+    @MainActor
+    func testFailedResponseCannotReopenListeningAndInterruptionIsNotQuota() async {
+        for status in ["failed", "completed", "cancelled"] {
+            let device = RealtimeStopDevice()
+            let service = IOSRealtimeAudioService(device: device, observeInvalidation: false)
+            service.installSessionForTesting(RealtimeCommitSession())
+            let result = Task { await service.receiveForTesting(#"{"type":"turn_completed","status":"\#(status)"}"#) }
+            if status == "failed" {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+                while device.stopCalls == 0, ContinuousClock.now < deadline { await Task.yield() }
+                XCTAssertEqual(device.stopCalls, 1)
+                XCTAssertEqual(service.phase, .failed)
+                XCTAssertNotEqual(service.errorMessage, AudioAccountIssue.quota.message)
+                device.finishStop(true)
+            }
+            await result.value
+            XCTAssertEqual(device.stopCalls, status == "failed" ? 1 : 0)
+            XCTAssertEqual(service.phase, status == "failed" ? .failed : .listening)
+        }
     }
 
     @MainActor

@@ -116,6 +116,7 @@ data class VoiceCapabilitySnapshot(
     val speechReason: String? = null,
     val recognitionRoute: AudioRouteResolution? = null,
     val speechRoute: AudioRouteResolution? = null,
+    internal val voiceSession: VoiceProbeSession? = null,
 ) {
     val systemVoiceOptions: List<VoiceOption>
         get() = voiceOptions.filter { it.source == VoiceOptionSource.System }
@@ -341,7 +342,7 @@ internal fun rememberVoiceCapability(
         LaunchedEffect(selection, scope, observedAt, resume, refresh) {
             val probe = AndroidAudioServiceProvider.probeProvider(context, input, kind)
             currentCoroutineContext().ensureActive()
-            result = if (selection.accepts(probe)) probe else selection.pending(System.currentTimeMillis())
+            result = selection.resolved(probe, System.currentTimeMillis())
         }
         return result
     }
@@ -395,7 +396,7 @@ internal fun rememberVoiceCapability(
     val recognitionProfiles = profiles("recognition", preferences.recognition.source == AudioSource.PROVIDER)
     val speechProfiles = profiles("speech", preferences.speech.source == AudioSource.PROVIDER)
     val realtimeProfiles = profiles("realtime", preferences.conversation.mode == "realtime")
-    return remember(local, preferences, input, output, realtime, recognitionProfiles, speechProfiles, realtimeProfiles) {
+    return remember(local, preferences, session, input, output, realtime, recognitionProfiles, speechProfiles, realtimeProfiles) {
         val providerVoices = output?.voices.orEmpty().filter { it.selection.modelId == output?.modelId }.map {
             VoiceOption(it.selection.settingsKey(), it.label, local.effectiveLanguage, VoiceOptionSource.Provider,
                 it.selection.profileId.orEmpty(), selection = it.selection)
@@ -408,7 +409,7 @@ internal fun rememberVoiceCapability(
             effectiveVoice = if (preferences.speech.source == AudioSource.PROVIDER && output?.available == true) {
                 providerVoices.firstOrNull { it.selection == preferences.speech.voice }
             } else local.effectiveVoice,
-            providerRecognition = input, providerSpeech = output,
+            voiceSession = session, providerRecognition = input, providerSpeech = output,
             providerRealtime = realtime,
             realtimeConversationSupported = realtime?.supported == true || realtimeProfiles.isNotEmpty(),
             realtimeConversationReason = realtime?.accountIssue?.message ?: realtime?.reason ?: if (realtime?.available == true) "Ready" else "Configure this session's realtime provider in audio settings.",

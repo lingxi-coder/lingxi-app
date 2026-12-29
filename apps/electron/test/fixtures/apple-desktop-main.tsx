@@ -1,3 +1,4 @@
+import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { createRoot } from 'react-dom/client';
 import { App } from '../../src/renderer/App';
@@ -6,13 +7,18 @@ import '../../src/renderer/global.css';
 // Real renderer, entirely synthetic bridge. No preload, credentials, or engine.
 const projectPath = '/fixture/LingXi-Next';
 const theme = new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light';
-const activeSession = { projectPath, sessionId: 'draft' };
+const projects = [projectPath, '/fixture/Design-System'];
+const activeSession = { mode: 'code', projectId: projectPath, projectPath, sessionId: 'draft' };
 const sessions = ['Refine desktop experience', 'Review workspace changes', 'Improve session navigation'].map((title, index) => ({
   uuid: `session-${index}`, title, message_count: 4, modified_rfc3339: '2026-09-15T12:00:00Z', mode: 'code', path: '',
 }));
 const snapshot = {
   revision: 1,
-  settings: { version: 1, projects: [projectPath, '/fixture/Design-System'], activeProject: projectPath, activeSession, pinnedSessions: [{ projectPath, sessionId: 'session-0' }], archivedSessions: [], theme },
+  conversationSpaces: fixtureConversationSpaces({
+    mode: 'code', projects, selectedProject: projectPath, activeSession,
+    sessions: sessions.map(({ uuid }) => ({ projectPath, sessionId: uuid })),
+  }),
+  settings: { version: 1, projects, activeProject: projectPath, activeSession, pinnedSessions: [{ projectPath, sessionId: 'session-0' }], archivedSessions: [], theme },
   activeSession, workspace: { path: projectPath, trusted: true }, connection: { status: 'connected' },
   runtimes: [{ ...activeSession, connection: { status: 'connected' }, turnActive: false, pendingInteractions: 0, pendingAskUserQuestions: 0 }],
   projectCatalogs: { [projectPath]: { sessions }, '/fixture/Design-System': { sessions: [] } },

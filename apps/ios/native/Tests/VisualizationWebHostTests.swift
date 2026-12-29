@@ -1,4 +1,5 @@
 import Combine
+import UIKit
 import WebKit
 import XCTest
 @testable import LingxiCode
@@ -535,6 +536,48 @@ final class TeamVisualizationTransferTests: XCTestCase {
         denied = false
         _ = try await TeamVisualizationTransfer.open(cached: (cache, card()), request: request)
         XCTAssertEqual(reads, 6)
+    }
+
+    func testForgetDuringDownloadCannotRepopulateCard() async throws {
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "abc"])
+        let cache = TeamVisualizationTransfer.BundleCache()
+        let key = card()
+        var reads = 0
+        let request: TeamVisualizationTransfer.Request = { command in
+            if command["action"] as? String == "open" { return ["package": prepared.manifest, "state": "fresh"] }
+            reads += 1
+            if reads == 1 { cache.forget(key) }
+            return ["data": prepared.payload.base64EncodedString()]
+        }
+        do {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, key), request: request)
+            XCTFail("Revoked download must not reach the viewer")
+        } catch is CancellationError {}
+        for _ in 0..<2 {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, key), request: request)
+        }
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testMemoryWarningEvictsAndFencesInFlightPackages() async throws {
+        let prepared = try await TeamVisualizationTransfer.prepare(["title": "Chart", "html": "abc"])
+        let cache = TeamVisualizationTransfer.BundleCache()
+        var reads = 0
+        let request: TeamVisualizationTransfer.Request = { command in
+            if command["action"] as? String == "open" {
+                return ["package": prepared.manifest, "state": "fresh"]
+            }
+            reads += 1
+            if reads == 2 {
+                NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+            }
+            return ["data": prepared.payload.base64EncodedString()]
+        }
+        // The warning arrives while the other package is downloading.
+        for key in [card(), card(), card("other"), card(), card("other")] {
+            _ = try await TeamVisualizationTransfer.open(cached: (cache, key), request: request)
+        }
+        XCTAssertEqual(reads, 4)
     }
 
     func testCacheBoundsExpiryAndClearDuringDownload() async throws {

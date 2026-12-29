@@ -115,7 +115,7 @@ def stage(source, output, sdk, runtime, native, abis=None):
         licenses = temporary / "licenses"
         licenses.mkdir()
         shutil.copy2(sdk / "docs/mobile-linux/LICENSES/NOTICE.md", licenses / "NOTICE.md")
-        for name in ("GPL-3.0-only.txt", "GPL-2.0-or-later.txt"):
+        for name in ("GPL-3.0-only.txt", "GPL-2.0-or-later.txt", "LGPL-3.0-or-later.txt", "talloc-NOTICE.txt"):
             shutil.copy2(checked_file(native / "licenses" / name), licenses / name)
         shutil.copy2(native / "native-manifest.json", temporary / "native-manifest.json")
         shutil.copy2(native.parent / "sdk-source.json", temporary / "mobile-linux-sdk-source.json")

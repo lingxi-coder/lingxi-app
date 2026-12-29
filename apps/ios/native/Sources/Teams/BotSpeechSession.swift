@@ -426,9 +426,11 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
                     _ = try await device.flushMediaOutput()
                 case let .personal(text):
                     guard valid, turn == key, !Task.isCancelled, text.count <= 4096, try port.read(key) == update,
-                          let local = AVSpeechSynthesisVoice.speechVoices().first(where: {
-                              $0.language.split(separator: "-").first == language.split(separator: "-").first && !$0.voiceTraits.contains(.isPersonalVoice)
-                          }) else { throw CancellationError() }
+                          let inventory = await SystemSpeechInventoryLoader.shared.snapshot(language: language),
+                          !Task.isCancelled, valid, turn == key, try port.read(key) == update,
+                          let id = inventory.standardVoiceID(for: language),
+                          let local = AVSpeechSynthesisVoice(identifier: id),
+                          !local.voiceTraits.contains(.isPersonalVoice) else { throw CancellationError() }
                     let phrase = AVSpeechUtterance(string: text)
                     phrase.voice = local
                     utterance = phrase

@@ -1,5 +1,5 @@
 import type { VoiceResponse } from './index';
-import { Room, RoomEvent, Track, ConnectionState, type RemoteTrack } from 'livekit-client';
+import { AudioPresets, ParticipantEvent, Room, RoomEvent, Track, ConnectionState, type RemoteTrack } from 'livekit-client';
 
 export type TeamSocket = Pick<
   WebSocket,
@@ -43,6 +43,7 @@ export class TeamCall {
   private enabled = false;
   private admittedSid?: string;
   private inputReady = false;
+  private inputStarted = false;
   private releasing = false;
   private muted = false;
   private readonly outputs = new Map<RemoteTrack, HTMLMediaElement>();
@@ -88,8 +89,10 @@ export class TeamCall {
     )
       throw Error('Invalid media service');
     const room = (this.room = new Room({
+      publishDefaults: { audioPreset: AudioPresets.speech },
       audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     }));
+    room.localParticipant.on(ParticipantEvent.ParticipantPermissionsChanged, () => this.startInputIfReady(room));
     room.on(RoomEvent.Disconnected, () => {
       if (!this.stopping) this.stop(true);
     });
@@ -99,6 +102,8 @@ export class TeamCall {
     room.on(RoomEvent.Reconnected, () => {
       if (this.stopping) return;
       if (!this.admittedSid || room.localParticipant.sid !== this.admittedSid) return this.stop(true);
+      // A reconnect can replace permissions without a separate change event.
+      if (this.inputStarted && !this.hasMediaGrant(room)) return this.stop(true);
       if (this.enabled && this.inputReady) {
         clearTimeout(this.deadline);
         this.patch({ phase: this.muted ? 'muted' : 'listening' });
@@ -124,8 +129,24 @@ export class TeamCall {
     if (this.socket?.readyState !== WebSocket.OPEN || this.stopping) return;
     this.socket.send(JSON.stringify(body));
   }
+  private hasMediaGrant(room: Room) {
+    const grant = room.localParticipant.permissions;
+    return grant?.canPublish && grant.canSubscribe && !grant.canPublishData &&
+      grant.canPublishSources.length === 1 && grant.canPublishSources[0] === Track.sourceToProto(Track.Source.Microphone);
+  }
+  private startInputIfReady(room: Room) {
+    if (this.stopping || this.room !== room || !this.enabled) return;
+    if (!this.admittedSid || room.localParticipant.sid !== this.admittedSid) return this.stop(true);
+    if (!this.hasMediaGrant(room)) {
+      if (this.inputStarted) this.stop(true);
+      return;
+    }
+    if (this.inputStarted) return;
+    this.inputStarted = true;
+    this.mute(this.initialMute);
+  }
   mute(muted: boolean) {
-    if (this.stopping || !this.room || !this.enabled) return;
+    if (this.stopping || !this.room || !this.inputStarted) return;
     this.inputReady = false;
     this.muted = muted;
     const room = this.room;
@@ -133,12 +154,13 @@ export class TeamCall {
     this.opening = Promise.resolve(this.opening)
       .then(async () => {
         if (this.stopping || this.muted !== muted) return;
+        if (!this.hasMediaGrant(room) || room.localParticipant.sid !== this.admittedSid) return this.stop(true);
         await room.localParticipant.setMicrophoneEnabled(!muted);
         if (this.stopping || this.muted !== muted) return;
+        if (!this.hasMediaGrant(room) || room.localParticipant.sid !== this.admittedSid) return this.stop(true);
         if (!muted) this.control({ action: 'mute', muted: false });
         this.inputReady = true;
         if (room.state !== ConnectionState.Connected) return;
-        if (room.localParticipant.sid !== this.admittedSid) return this.stop(true);
         clearTimeout(this.deadline);
         this.patch({ phase: muted ? 'muted' : 'listening' });
       })
@@ -187,6 +209,7 @@ export class TeamCall {
       livekit?: { url: string; token: string };
     },
   ) {
+    if (this.confirmed) return;
     if (data.type === 'ended' && this.stopping && this.closed) {
       clearTimeout(this.deadline);
       this.confirmed = true;
@@ -251,7 +274,7 @@ export class TeamCall {
     if (data.type === 'enabled' && this.room && !this.enabled) {
       if (!this.admittedSid || this.room.localParticipant.sid !== this.admittedSid) return this.stop(true);
       this.enabled = true;
-      this.mute(this.initialMute);
+      this.startInputIfReady(this.room);
       return;
     }
     if (data.type !== 'active' || !this.admitted || this.opening) return;

@@ -16,13 +16,14 @@ internal data class InboxWriteResult(val operation: InboxOperation, val rejectio
 
 /** Local state and pending writes live in no-backup storage, separately from evictable summaries. */
 internal class InboxStorage(context: Context) :
-    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 5) {
+    SQLiteOpenHelper(context, File(context.noBackupFilesDir, "conversation-inbox.db").path, null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE preferences (owner TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(owner, name))")
         db.execSQL("CREATE TABLE pages (owner TEXT NOT NULL, cache_key TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, touched INTEGER NOT NULL, PRIMARY KEY(owner, cache_key))")
         db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, slot TEXT NOT NULL, admission TEXT NOT NULL, value TEXT NOT NULL, bytes INTEGER NOT NULL, failure TEXT, preference_base INTEGER, preference_parent TEXT)")
         db.execSQL("CREATE INDEX inbox_outbox_owner ON outbox(owner, id)")
         createNotificationDelivery(db)
+        createDeliveryExpiryIndex(db)
         createPageAccounting(db)
         createOutboxAccounting(db)
     }
@@ -38,6 +39,11 @@ internal class InboxStorage(context: Context) :
         }
         if (oldVersion < 4) createPageAccounting(db)
         if (oldVersion < 5 && newVersion >= 5) createOutboxAccounting(db)
+        if (oldVersion < 6 && newVersion >= 6) createDeliveryExpiryIndex(db)
+    }
+
+    private fun createDeliveryExpiryIndex(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS notification_delivery_expiry ON notification_delivery(expires)")
     }
 
     private fun createOutboxAccounting(db: SQLiteDatabase) {

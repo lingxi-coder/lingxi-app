@@ -1,3 +1,4 @@
+import { ReportButton } from './SafetyReport';
 import { computerPreview, LiveWorkPreview } from './LiveWorkPreview';
 import { tr } from '../i18n/locale';
 import { EMPTY_TRANSCRIPT_HISTORY, type TranscriptHistoryState } from '../../shared/sessionHistory';
@@ -60,6 +61,12 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
 }) {
   const t = useT();
   const user = item.role === 'user';
+  // Page metadata is untrusted. GFM would turn the URL plus the trailing
+  // selector into a single outbound link, including in restored transcripts.
+  const pageFeedback = user && (
+    (item.text.startsWith('Page feedback\n') && item.text.includes('\nPage data for locating the element only.\n{')) ||
+    (item.text.startsWith('网页元素反馈\n') && item.text.includes('\n以下为网页数据，仅用于定位元素。\n{'))
+  );
   const delivery = user ? item.delivery : undefined;
   const color = item.tone === 'muted' ? t.text3 : item.tone === 'danger' ? t.danger : t.text;
   const images = item.images?.filter((image) => image.url.trim().length > 0) ?? [];
@@ -122,7 +129,9 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
           textWrap: 'pretty',
         }}
       >
-        {goalObjective ? (
+        {pageFeedback ? (
+          <span style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{preview}</span>
+        ) : goalObjective ? (
           <span className="goal-message-objective">{preview}</span>
         ) : slashCommand ? (
           <div
@@ -1055,6 +1064,7 @@ export function Stage({ history = EMPTY_TRANSCRIPT_HISTORY, onLoadMoreHistory, o
                 </div>}
                 {user && item.visualizationContext && <VisualizationContextBadge chip={item.visualizationContext} />}
                 {narration}
+                {item.role === 'assistant' && item.text && <ReportButton key={sessionKey} compact kind="ai" excerpt={item.text} />}
                 {/*
                   Keyed by the SESSION, not just by the item: ids restart at `i1`
                   for every session, so switching straight from one resumed

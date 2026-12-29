@@ -25,6 +25,23 @@ const input = z.discriminatedUnion('kind', [
   z.object({ ...pin, kind: z.literal('speech'), text: z.string().trim().min(1).max(4096) }).strict(),
 ]);
 
+async function audioErrorCode({ status, body }) {
+  const fallback = statusCode(status);
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of body) {
+      if (status !== 429 || (size += chunk.length) > 16_384) return fallback;
+      chunks.push(chunk);
+    }
+    const error = JSON.parse(Buffer.concat(chunks).toString('utf8'))?.error;
+    const code = error?.code || error?.type;
+    if (['insufficient_quota', 'quota_exhausted', 'billing_hard_limit_reached', 'quota_exceeded'].includes(code))
+      return 'UPSTREAM_QUOTA';
+  } catch { /* Never relay provider text or a malformed body. */ }
+  return fallback;
+}
+
 export function createWebAudio({ vault, transport }) {
   return async (uid, body, signal) => {
     const parsed = input.safeParse(body);
@@ -61,8 +78,7 @@ export function createWebAudio({ vault, transport }) {
     try {
       const response = await transport({ url, headers, body: payload, signal });
       if (response.status !== 200) {
-        for await (const _ of response.body) break;
-        throw new VaultError(response.status === 429 ? 429 : 502, statusCode(response.status));
+        throw new VaultError(response.status === 429 ? 429 : 502, await audioErrorCode(response));
       }
       const chunks = [];
       const limit = call.kind === 'recognition' ? 128_000 : 6_000_000;

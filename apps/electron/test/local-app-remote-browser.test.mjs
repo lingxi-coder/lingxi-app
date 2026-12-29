@@ -271,6 +271,21 @@ test('real browser: HTTPS Agent Chat recovery and revocation use source Host and
     }, core: { onDisconnected() {}, async dispose() {} }, configHome: directory, appProjectsRoot: join(directory, '.apps'), currentConversationMode: () => 'code', preload: '/unused', mainWindow: () => undefined, edit: async () => {}, agentCatalog: async () => ({ models: [model], tools: [], skills: [] }) });
     host.store = {
       root, get: async () => structuredClone(row), getRevision: async () => structuredClone(row), list: async () => [structuredClone(row)],
+      runnableRevision: async id => {
+        assert.equal(id, row.id);
+        return row.dataMigrationRequired ? row.currentRevision : row.revision;
+      },
+      agentRevision: async (id, revision) => {
+        assert.equal(id, row.id);
+        assert.equal(revision, row.revision);
+        return { row: structuredClone(row), files: [] };
+      },
+      currentAgentSettings: async (id, revision, digest) => {
+        assert.equal(id, row.id);
+        assert.equal(revision, row.revision);
+        assert.equal(digest, row.releaseDigest);
+        return row.grants.includes('agent') ? structuredClone(row.agent) : undefined;
+      },
       directory: id => join(root, 'host', id),
       save: async value => Object.assign(row, structuredClone(value)), assertTarget: async () => {}, revisionPath: () => source,
       core: { request: async () => ({ digest: row.releaseDigest, files: [] }) },

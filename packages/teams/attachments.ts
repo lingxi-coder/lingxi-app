@@ -140,32 +140,44 @@ async function insist<T>(signal: AbortSignal | undefined, wait: (ms: number) => 
 type Api = Pick<MessageApi, 'messages'>;
 export interface UploadOptions { voiceMessage?: true; channelGeneration?: number; signal?: AbortSignal; onCreated?(): void; onProgress?(sent: number): void; /** Test seam: the pause before a step is tried again. */ wait?(ms: number): Promise<void> }
 
+type UploadFile = { name: string; mime: AttachmentType } & ({ bytes: Uint8Array } | { blob: Blob });
+
+// Keep the whole-file read in a short-lived frame. A delayed createUpload
+// response must not retain the bytes used to validate and hash a File.
+async function prepareUpload(file: UploadFile, signal?: AbortSignal): Promise<string> {
+  const bytes = 'bytes' in file ? file.bytes : new Uint8Array(await file.blob.arrayBuffer());
+  signal?.throwIfAborted();
+  if (file.mime === 'audio/wav' && !isTeamVoiceWav(bytes)) throw new Error('ATTACHMENT_VOICE_FORMAT');
+  return sha256Hex(bytes);
+}
+
 /**
  * Upload one file for one conversation and have it checked. Each step has its own stable command id, so a step repeated after a lost
  * answer is the same step, and the whole upload can be started again with the same `uploadId`. Throws the service's code when the file
  * is refused (`UPLOAD_TYPE_MISMATCH`, `UPLOAD_DIGEST_MISMATCH`, `UPLOAD_QUOTA_EXCEEDED`, …).
  */
 export async function uploadAttachment(api: Api, scope: ExecutionScope, conversationId: string, uploadId: string,
-  file: { name: string; mime: AttachmentType; bytes: Uint8Array }, options: UploadOptions = {}): Promise<void> {
+  file: UploadFile, options: UploadOptions = {}): Promise<void> {
   const { signal, onCreated, onProgress } = options, wait = options.wait ?? (ms => new Promise<void>(resolve => setTimeout(resolve, ms)));
   signal?.throwIfAborted();
   if (options.voiceMessage && file.mime !== 'audio/wav') throw new Error('ATTACHMENT_VOICE_FORMAT');
-  if (file.mime === 'audio/wav' && !isTeamVoiceWav(file.bytes)) throw new Error('ATTACHMENT_VOICE_FORMAT');
-  const sha256 = await sha256Hex(file.bytes);
+  const size = 'bytes' in file ? file.bytes.length : file.blob.size;
+  if (size > ATTACHMENT_FILE_BYTES) throw new Error('ATTACHMENT_TOO_LARGE');
+  const sha256 = await prepareUpload(file, signal);
   // A cancellation waits for the creation acknowledgement before releasing the draft on the server.
   const created = await insist(signal, wait, () => api.messages<UploadView>(executionCommand(scope, 'createUpload',
-    { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: file.bytes.length, sha256,
+    { conversationId, uploadId, name: file.name, mime: file.mime, byteLength: size, sha256,
       ...(options.voiceMessage === true ? { voiceMessage: true as const } : {}),
       ...(options.channelGeneration === undefined ? {} : { channelGeneration: options.channelGeneration }) }, `${uploadId}_c`)));
   onCreated?.();
   signal?.throwIfAborted();
-  if (created.state === 'verified') { onProgress?.(file.bytes.length); return; }
+  if (created.state === 'verified') { onProgress?.(size); return; }
   if (created.state !== 'uploading') throw new Error(created.code ?? 'UPLOAD_FAILED');
-  if (created.partBytes !== ATTACHMENT_PART_BYTES || created.parts !== Math.ceil(file.bytes.length / ATTACHMENT_PART_BYTES)) {
+  if (created.partBytes !== ATTACHMENT_PART_BYTES || created.parts !== Math.ceil(size / ATTACHMENT_PART_BYTES)) {
     throw new Error('UPLOAD_PART_INVALID');
   }
   const received = new Set(created.received ?? []);
-  const partLength = (index: number) => Math.min(created.partBytes, file.bytes.length - index * created.partBytes);
+  const partLength = (index: number) => Math.min(created.partBytes, size - index * created.partBytes);
   let sent = 0;
   for (const index of received) if (Number.isInteger(index) && index >= 0 && index < created.parts) sent += partLength(index);
   if (sent) onProgress?.(sent);
@@ -175,7 +187,12 @@ export async function uploadAttachment(api: Api, scope: ExecutionScope, conversa
     const pending = indexes.filter(part => !received.has(part));
     if (!pending.length) continue;
     signal?.throwIfAborted();
-    const data = indexes.map(part => base64(file.bytes.subarray(part * created.partBytes, (part + 1) * created.partBytes)));
+    const startByte = index * created.partBytes, endByte = Math.min(size, end * created.partBytes);
+    const batch = 'bytes' in file ? file.bytes.subarray(startByte, endByte)
+      : new Uint8Array(await file.blob.slice(startByte, endByte).arrayBuffer());
+    signal?.throwIfAborted();
+    if (batch.byteLength !== endByte - startByte) throw new Error('UPLOAD_PART_INVALID');
+    const data = indexes.map((_, offset) => base64(batch.subarray(offset * created.partBytes, (offset + 1) * created.partBytes)));
     await insist(signal, wait, () => api.messages(executionCommand(scope, 'putUploadParts', { uploadId, index, data }, `${uploadId}_p${index}`), signal));
     signal?.throwIfAborted();
     sent += pending.reduce((size, part) => size + partLength(part), 0);

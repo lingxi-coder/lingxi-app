@@ -445,10 +445,16 @@ final class RemoteConversationSource: ConversationSource {
     @discardableResult
     func send(_ text: String, images: [ImageRefDto]) async -> ConversationTurnToken? {
         guard !Task.isCancelled else { return nil }
-        return submit(text, sourceCodeUnits: nil, images: images)
+        return await submit(text, sourceCodeUnits: nil, images: images)
     }
 
-    private func submit(_ text: String, sourceCodeUnits: [UInt16]?, images: [ImageRefDto]) -> ConversationTurnToken? {
+    private var sharingRoute: AISharingRoute { AISharingRoute(remoteHost: hostID, model: model.activeModelId) }
+
+    private func submit(_ text: String, sourceCodeUnits: [UInt16]?, images: [ImageRefDto]) async -> ConversationTurnToken? {
+        let route = sharingRoute
+        if remotePromptSender == nil {
+            guard await SafetyConsent.shared.request(route), route == sharingRoute else { return nil }
+        }
         guard canControl, !sending, (!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty) else { return nil }
         guard !(model.streaming && !images.isEmpty) else {
             model.error = ConversationError(kind: .rejected, message: String(localized: "remote_images_only_when_idle")); return nil
@@ -483,6 +489,8 @@ final class RemoteConversationSource: ConversationSource {
                 if let remotePromptSender {
                     try await remotePromptSender(submittedText, prepared)
                 } else if let client {
+                    guard route == sharingRoute, SafetyConsent.shared.permits(route),
+                          uid == FirebaseAccount.shared.user?.uid else { throw CancellationError() }
                     try await client.sendPrompt(sessionId: sessionID, text: submittedText, images: prepared)
                 }
             } catch {
@@ -494,7 +502,7 @@ final class RemoteConversationSource: ConversationSource {
     }
     func send(_ text: String, sourceCodeUnits: [UInt16]?, images: [ImageRefDto], selectedSlashCommand: ConversationSlashCommand?) async -> ConversationTurnToken? {
         guard !Task.isCancelled else { return nil }
-        return submit(text, sourceCodeUnits: sourceCodeUnits, images: images)
+        return await submit(text, sourceCodeUnits: sourceCodeUnits, images: images)
     }
     func removeUnsentPrompt(_ id: UUID) { draftOwner.unsentPrompts.removeAll { $0.id == id } }
     func cancel() { perform { try await $0.cancelTurn(sessionId: self.sessionID) } }
@@ -529,7 +537,24 @@ final class RemoteConversationSource: ConversationSource {
     func denyPermission(_ requestId: UInt64) {
         respondPermission(requestId, allow: false)
     }
+    private func canSharePermission(_ requestId: UInt64, allow: Bool, epoch: UInt64) async -> Bool {
+        guard allow else { return true }
+        let route = AISharingRoute(remoteHost: hostID, model: model.activeModelId,
+                                   approvalScope: isApprovalCapability ? sessionID : nil)
+        guard valid, accountEpoch == epoch, phase == .live,
+              model.pendingPermissions.contains(where: { $0.requestId == requestId }),
+              await SafetyConsent.shared.request(route), !Task.isCancelled,
+              valid, accountEpoch == epoch, phase == .live, !approvalFailed,
+              remotePermissionResponder != nil || uid == FirebaseAccount.shared.user?.uid,
+              model.pendingPermissions.contains(where: { $0.requestId == requestId }),
+              route == AISharingRoute(remoteHost: hostID, model: model.activeModelId,
+                                      approvalScope: isApprovalCapability ? sessionID : nil)
+        else { return false }
+        return SafetyConsent.shared.permits(route)
+    }
+
     private func respondPermission(_ requestId: UInt64, allow: Bool) {
+        let epoch = accountEpoch
         let canApprove = isApprovalCapability && !approvalFailed && phase == .live
         guard valid, canControl || canApprove else { return }
         if isApprovalCapability {
@@ -546,6 +571,11 @@ final class RemoteConversationSource: ConversationSource {
             }
             Task { [self] in
                 defer { if admitted != nil { manager.finishSessionRequest() } }
+                guard await canSharePermission(requestId, allow: allow, epoch: epoch) else {
+                    // No delivery was attempted. Keep the pending request available for denial.
+                    approvalAdmission.finish(delivered: false)
+                    return
+                }
                 do {
                     if let remotePermissionResponder {
                         try await remotePermissionResponder(requestId, allow)
@@ -574,11 +604,15 @@ final class RemoteConversationSource: ConversationSource {
         }
         if let remotePermissionResponder {
             Task { [weak self] in
+                guard let self, await canSharePermission(requestId, allow: allow, epoch: epoch) else { return }
                 do { try await remotePermissionResponder(requestId, allow) }
-                catch { if let self, valid { model.error = ConversationError(kind: .host, message: String(localized: "remote_err_generic")) } }
+                catch { if valid { model.error = ConversationError(kind: .host, message: String(localized: "remote_err_generic")) } }
             }
         } else {
-            perform(allowApproval: true) { try await $0.respondPermission(sessionId: self.sessionID, requestId: requestId, allow: allow) }
+            perform(allowApproval: true) { client in
+                guard await self.canSharePermission(requestId, allow: allow, epoch: epoch) else { return }
+                try await client.respondPermission(sessionId: self.sessionID, requestId: requestId, allow: allow)
+            }
         }
     }
     private func finishApprovalFailure(uncertain: Bool) {
@@ -593,6 +627,8 @@ final class RemoteConversationSource: ConversationSource {
         guard canControl, let ticket = manager.connectionTicket(hostID: hostID, uid: uid) else { throw RemoteFfiError.NotConnected }
         switch command {
         case let .answerAskUserQuestion(id, answers):
+            let route = sharingRoute
+            guard await SafetyConsent.shared.request(route), route == sharingRoute else { throw CancellationError() }
             var values: [String: String] = [:]
             for pair in answers.pairs { values[pair.question.displayText] = pair.answer.displayText }
             try await manager.withSessionClient(hostID: hostID, uid: uid, ticket: ticket) {
@@ -629,7 +665,13 @@ final class RemoteConversationSource: ConversationSource {
         return result
     }
     func loadOlder() { perform { try await $0.loadOlderMessages(sessionId: self.sessionID) } }
-    func retryPrompt(_ id: String) { perform { try await $0.retryPrompt(sessionId: self.sessionID, promptId: id) } }
+    func retryPrompt(_ id: String) {
+        perform { client in
+            let route = self.sharingRoute
+            guard await SafetyConsent.shared.request(route), route == self.sharingRoute, self.canControl else { return }
+            try await client.retryPrompt(sessionId: self.sessionID, promptId: id)
+        }
+    }
     func dismissPrompt(_ id: String) { perform { try await $0.dismissPrompt(sessionId: self.sessionID, promptId: id) } }
     func handleBackground() { perform(requiresLive: false) { try await $0.setSessionForeground(sessionId: self.sessionID, foreground: false) } }
     func handleForeground() {

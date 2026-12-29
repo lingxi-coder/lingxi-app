@@ -233,6 +233,16 @@ test('rules: deletion is allowed for the owner whatever the stored data looks li
   assert.equal((await rest('GET', p(uid), { as: 'owner' })).body, null);
 });
 
+test('rules: pending deletion fences old tokens from remote control, including re-registration', opts, async () => {
+  const uid = 'deleting-' + randomUUID(), path = p(uid, 'hosts', bytes(16));
+  const marker = 'accountDeletionRequests/' + uid;
+  assert.equal((await rest('PUT', path, { as: uid, body: hostRecord() })).status, 200);
+  assert.equal((await rest('PUT', marker, { as: 'owner', body: true })).status, 200);
+  for (const [method, target, body] of [['GET', path], ['PUT', path, hostRecord()], ['DELETE', marker]]) {
+    assert.ok([401, 403].includes((await rest(method, target, { as: uid, body })).status));
+  }
+});
+
 test('rules: server timestamps are accepted and resolved before validation', opts, async () => {
   const uid = `u-${randomUUID()}`, host = bytes(16), start = Date.now();
   ok(await rest('PUT', p(uid, 'hosts', host), { as: uid, body: hostRecord() }), 'host with .sv last_seen and started_at');

@@ -1,3 +1,4 @@
+import type { PanelCommand, PanelState } from '../shared/browserPanel.js';
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { watch, type FSWatcher, realpathSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
@@ -61,6 +62,8 @@ function decode(value: unknown): ComputerDevicePolicy {
 }
 
 interface BrowserService {
+  dropPanel?(owner: string): void;
+  panel?(owner: string, command: PanelCommand, current: () => void): Promise<PanelState | null>;
   status(): ComputerSettingsSnapshot['browserStatus'];
   retry(): Promise<ComputerSettingsSnapshot['browserStatus']>;
   install(assertCurrent?: () => void): Promise<ComputerSettingsSnapshot['browserStatus']>;
@@ -99,6 +102,11 @@ export class ComputerSettingsStore {
     } catch (error) {
       this.failClosed(false);
     }
+  }
+  dropPanel(owner: string) { this.browser?.dropPanel?.(owner); }
+  panel(owner: string, command: PanelCommand, current: () => void) {
+    if (!this.browser?.panel) throw new Error('Browser service unavailable');
+    return this.browser.panel(owner,command,current);
   }
   attachBrowser(browser: BrowserService): void { this.browser = browser; }
   browserUnavailable(message: string): void { this.browser = undefined; this.browserError = message; }

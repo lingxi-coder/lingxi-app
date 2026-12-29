@@ -41,7 +41,7 @@ class NativeSettingsEngineRoundtripTest {
         try {
             suspend fun exercise(write: Boolean) {
                 val events = Channel<ClientEvent>(Channel.UNLIMITED)
-                val engine = buildAndroidEngine(
+                fun buildOnce() = buildAndroidEngine(
                     config = AndroidEngineLaunchConfigFfi(
                         appVersion = null,
                         appAgentHost = false, schedulerController = false,
@@ -61,6 +61,20 @@ class NativeSettingsEngineRoundtripTest {
                     location = AndroidLocationAdapter(), notifications = AndroidNotificationAdapter(), clipboard = AndroidClipboardAdapter(),
                     permissions = object : AndroidPermissionSink { override suspend fun onRequest(request: PermissionRequest) { error("No permission in settings test") } },
                     computerUse = null, shell = null, git = null, gitCredentialProvider = null, secureStorage = null, deviceControl = null)
+                // Destroy starts asynchronous media cleanup. Wait only for that
+                // specific admission fence and keep other native errors visible.
+                val engine = withTimeout(15_000) {
+                    var ready: MobileEngineHandle? = null
+                    while (ready == null) {
+                        try {
+                            ready = buildOnce()
+                        } catch (error: MobileEngineException.Internal) {
+                            if (error.message?.contains("a previous media attachment has an unconfirmed drain") != true) throw error
+                            kotlinx.coroutines.delay(50)
+                        }
+                    }
+                    ready
+                }
                 suspend fun snapshot(layer: String? = null, value: String? = null): ClientEvent.SettingsSnapshot = withTimeout(20_000) {
                     while (true) {
                         when (val event = events.receive()) {

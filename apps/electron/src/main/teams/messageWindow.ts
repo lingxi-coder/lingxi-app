@@ -75,6 +75,12 @@ export async function openTeamsMessageSession(options: Omit<TeamsFirestoreOption
       closed = true; port?.close();
       if (!window.isDestroyed()) window.destroy();
       browserSession.removeListener('will-download', denyDownload);
+      if (clearAuthentication) {
+        // This partition belongs exclusively to this project and UID. Destroy
+        // the writer before clearing persisted messages, even after a close timeout.
+        await browserSession.clearStorageData();
+        await browserSession.clearCache();
+      }
     })();
   }
   contents.on('render-process-gone', fail); window.on('closed', fail);

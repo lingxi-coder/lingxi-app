@@ -328,6 +328,38 @@ final class TeamAttachmentsTests: XCTestCase {
         XCTAssertNotEqual(plain.body["action"] as? String, "submit")
     }
 
+    func testAutomaticReplyApprovalSurvivesReplayWithoutChangingExplicitTargets() throws {
+        var intent = TeamMessageIntent(teamId: "team_0001", generation: 7, conversationId: "chat_0001",
+                                       messageId: "message_0001", changeId: "change_0001", operation: "create", text: "hi", replyTo: nil)
+        XCTAssertNil(intent.body["approvedAutoReplyBotIds"])
+        intent.approvedAutoReplyBotIds = ["shared_bot_2"]
+        intent.sharingDigest = "local-only"
+        intent.sharingEpoch = "local-only"
+        XCTAssertEqual(intent.body["approvedAutoReplyBotIds"] as? [String], ["shared_bot_2"])
+        XCTAssertNil(intent.body["targets"])
+        XCTAssertNil(intent.body["sharingDigest"])
+        XCTAssertNil(intent.body["sharingEpoch"])
+        intent.attachments = ["upload_0001"]
+        var restored = try JSONDecoder().decode(TeamMessageIntent.self, from: JSONEncoder().encode(intent))
+        let payload = try XCTUnwrap(restored.body["payload"] as? [String: Any])
+        XCTAssertEqual(payload["approvedAutoReplyBotIds"] as? [String], ["shared_bot_2"])
+        XCTAssertEqual(payload["targets"] as? [String], [])
+        XCTAssertNoThrow(try TeamExecutionContract.validate(restored.body))
+        restored.targets = ["shared_bot_1"]
+        let explicit = try XCTUnwrap(restored.body["payload"] as? [String: Any])
+        XCTAssertEqual(explicit["targets"] as? [String], ["shared_bot_1"])
+        XCTAssertNil(explicit["approvedAutoReplyBotIds"])
+        restored.targets = nil
+        restored.approvedAutoReplyBotIds = ["shared_bot_2", "shared_bot_2"]
+        XCTAssertThrowsError(try TeamExecutionContract.validate(restored.body))
+        restored.approvedAutoReplyBotIds = ["shared_bot_2"]
+        restored.recoveryFiles = [.init(uploadId: "upload_0001", name: "voice.wav", mime: "audio/wav", voiceMessage: true)]
+        XCTAssertNil((restored.body["payload"] as? [String: Any])?["approvedAutoReplyBotIds"])
+        restored.recoveryFiles = nil
+        restored.waitId = "wait_0001"
+        XCTAssertNil((restored.body["payload"] as? [String: Any])?["approvedAutoReplyBotIds"])
+    }
+
     func testTheFileCommandsAreCheckedBeforeTheyAreSent() throws {
         let submit: [String: Any] = ["conversationId": "chat_0001", "messageId": "message_0001", "changeId": "change_0001", "text": "", "targets": [String]()]
         refused("submit", submit)

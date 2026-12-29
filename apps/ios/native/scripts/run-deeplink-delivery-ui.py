@@ -69,12 +69,13 @@ def main():
             process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 while process.poll() is None:
-                    marker = runner_marker() if not sent else None
-                    if not sent and marker is not None and marker.exists():
+                    marker = runner_marker()
+                    if marker is not None and marker.exists() and not marker.with_suffix(".sent").exists():
                         url = marker.read_text().strip()
                         if url != "lingxi://settings/general":
                             raise RuntimeError("Unexpected warm test URL")
                         subprocess.run(["xcrun", "simctl", "openurl", args.simulator, url], check=True)
+                        marker.unlink()
                         marker.with_suffix(".sent").write_text("sent")
                         sent = True
                         print(json.dumps({"warm_os_delivery": url, "simulator": args.simulator}), flush=True)

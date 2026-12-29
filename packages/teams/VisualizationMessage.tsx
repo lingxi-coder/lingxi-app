@@ -46,6 +46,7 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
 }) {
   const labels = visualizationLabels(locale);
   const t = useTeamsText(locale), d = dataText(locale);
+  const reconnecting = useRef(false);
   const [localAction, setLocalAction] = useState(false);
   const { teamId, conversationId, generation } = scope;
   const { page: message, version } = visualization.reference;
@@ -112,20 +113,42 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
     viewer.current = mounted;
     setError('');
     const transfer = new AbortController();
-    void openVisualization(call, transfer.signal, cacheSlot).then(value => {
-      if (viewer.current === mounted) setOpen({ ...value, view });
-    }, failure => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    void openVisualization(call, transfer.signal, cacheSlot).then(async value => {
+      if (viewer.current !== mounted) return;
+      // Template access alone does not authorize displaying a previous edit.
+      const held = proposal.current;
+      if (held?.view === view) {
+        const { alias, record } = held.draft;
+        const latest = await data<PageData>(alias, { action: 'read', ...(record ? { record } : {}) }, undefined, transfer.signal);
+        if (viewer.current !== mounted) return;
+        if (latest.access !== 'edit' || localActionDisabled(latest) || (!record && !latest.canInsert)) {
+          throw new Error('DATA_ACCESS_REQUIRED');
+        }
+      }
+      reconnecting.current = false;
+      setOpen({ ...value, view });
+    }).catch(failure => {
       if (viewer.current !== mounted) return;
       forgetVisualization(cacheSlot);
       setError(code(failure));
+      if (visualizationWatchEnded(failure)) {
+        reconnecting.current = false;
+        proposal.current?.reject(failure);
+        proposal.current = undefined;
+        setPending(undefined);
+      } else if (reconnecting.current) {
+        retry = setTimeout(() => setAttempt(n => n + 1), 3000);
+      }
     });
     return () => {
+      clearTimeout(retry);
       transfer.abort();
       viewer.current = undefined;
       stopWatches();
       setOpen(undefined);
     };
-  }, [attempt, visible, online, call, cacheSlot, view, stopWatches]);
+  }, [attempt, visible, online, call, data, cacheSlot, view, stopWatches]);
 
   const closeCard = useCallback((error: string) => {
     forgetVisualization(cacheSlot);
@@ -169,6 +192,12 @@ export function VisualizationMessage({ api, scope, visualization, online, locale
         }
       }, failure => {
         if (current()) closeCard(failure.message);
+      }, () => {
+        if (!current()) return;
+        reconnecting.current = true;
+        viewer.current = undefined;
+        setOpen(undefined);
+        setAttempt(n => n + 1);
       });
     };
     void run().catch(failure => {

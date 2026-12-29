@@ -26,23 +26,83 @@ struct SystemSpeechInventory: Sendable {
         let name: String
         let language: String
         let quality: Int
+        var isPersonal = false
     }
 
     private(set) var voices: [Voice] = []
     static let didRefresh = Notification.Name("SystemSpeechInventory.didRefresh")
     static let pending = SystemSpeechInventory(identifiers: [], defaultLanguage: nil)
 
-    static func discover(language: String) -> Self {
+    fileprivate static func discover(language: String) -> Self {
         let voices = AVSpeechSynthesisVoice.speechVoices().map {
-            Voice(identifier: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue)
+            Voice(identifier: $0.identifier, name: $0.name, language: $0.language, quality: $0.quality.rawValue,
+                  isPersonal: $0.voiceTraits.contains(.isPersonalVoice))
         }
         let ids = voices.map(\.identifier)
         let hasDefault = ids.isEmpty && AVSpeechSynthesisVoice(language: language) != nil
         return Self(identifiers: ids, defaultLanguage: hasDefault ? language : nil, voices: voices)
     }
 
+    func standardVoiceID(for language: String) -> String? {
+        voices.first {
+            !$0.isPersonal && $0.language.split(separator: "-").first == language.split(separator: "-").first
+        }?.identifier
+    }
+
     func readiness(for language: String) -> AudioReadiness {
         !identifiers.isEmpty || defaultLanguage == language ? .available : .unavailable
+    }
+}
+
+/// AVFoundation can block while the system speech daemon starts. One background
+/// lookup serves all audio hosts asking for the same language at the same time.
+@MainActor
+final class SystemSpeechInventoryLoader {
+    static let shared = SystemSpeechInventoryLoader { SystemSpeechInventory.discover(language: $0) }
+    private let queue = DispatchQueue(label: "SystemSpeechInventory.discovery", qos: .utility)
+    private let discover: @Sendable (String) -> SystemSpeechInventory
+    private var waiting: [String: [UUID: (SystemSpeechInventory) -> Void]] = [:]
+
+    init(discover: @escaping @Sendable (String) -> SystemSpeechInventory) {
+        self.discover = discover
+    }
+
+    @discardableResult
+    func refresh(language: String, completion: @escaping (SystemSpeechInventory) -> Void) -> UUID {
+        let token = UUID()
+        let inFlight = waiting[language] != nil
+        waiting[language, default: [:]][token] = completion
+        guard !inFlight else { return token }
+        queue.async { [discover] in
+            let inventory = discover(language)
+            DispatchQueue.main.async { [self] in
+                let callbacks = waiting.removeValue(forKey: language) ?? [:]
+                for callback in callbacks.values { callback(inventory) }
+            }
+        }
+        return token
+    }
+
+    /// Only a submitted local speech request waits. Cancellation and timeout
+    /// detach this caller without interrupting other users of the same lookup.
+    func snapshot(language: String, timeout: Duration = .seconds(2)) async -> SystemSpeechInventory? {
+        guard !Task.isCancelled else { return nil }
+        let (stream, continuation) = AsyncStream<SystemSpeechInventory>.makeStream()
+        let token = refresh(language: language) { inventory in
+            continuation.yield(inventory)
+            continuation.finish()
+        }
+        let deadline = Task {
+            do { try await Task.sleep(for: timeout) } catch { return }
+            continuation.finish()
+        }
+        defer {
+            deadline.cancel()
+            waiting[language]?[token] = nil
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        return await iterator.next()
     }
 }
 

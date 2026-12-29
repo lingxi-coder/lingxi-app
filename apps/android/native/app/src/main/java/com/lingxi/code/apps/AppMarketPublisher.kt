@@ -2,13 +2,13 @@ package com.lingxi.code.apps
 
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
+import com.lingxi.code.account.AccountTokens
 import com.lingxi.code.market.MarketException
 import com.lingxi.code.project.MobileUserStorage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -123,7 +123,7 @@ class AppMarketPublisher(private val context: Context, private val apps: Unified
 
     private suspend fun write(method: String, path: String, uid: String, idempotencyKey: String, json: JSONObject? = null, file: File? = null): JSONObject {
         checkAccount(uid)
-        val token = auth.currentUser!!.getIdToken(false).await().token ?: throw MarketException("SIGN_IN_REQUIRED")
+        val token = AccountTokens.token(auth, auth.currentUser!!) ?: throw MarketException("SIGN_IN_REQUIRED")
         checkAccount(uid)
         val url = URL(market.apiRoot.trimEnd('/') + "/" + path)
         check(url.protocol == "https" && url.userInfo == null)

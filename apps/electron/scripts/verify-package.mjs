@@ -11,12 +11,14 @@ import { execFileSync } from 'node:child_process';
 
 import {
   APP_NAME,
+  TARGET_ARCH,
   NS_MICROPHONE_USAGE_DESCRIPTION,
+  DIRECT_MICROPHONE_USAGE_DESCRIPTION,
   NS_CAMERA_USAGE_DESCRIPTION,
   NS_SPEECH_RECOGNITION_USAGE_DESCRIPTION,
   PACKAGE_OUTPUT_ROOT_ENV,
   artifactPaths,
-  assertArm64Executable,
+  assertMacExecutable,
   assertBridgeEdition,
   commandAvailable,
   formatError,
@@ -122,7 +124,6 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     join(resources, BROKER_RESOURCE_DIRNAME, 'bin', 'lingxi-credential-client'),
     join(resources, BROKER_RESOURCE_DIRNAME, 'LingXiCredentialBroker.app'),
     join(resources, 'icon.icns'),
-    join(resources, 'INTERNAL_BETA.md'),
     join(extractedApp, 'package.json'),
     join(extractedApp, 'out', 'main', 'index.js'),
     join(extractedApp, 'out', 'preload', 'index.cjs'),
@@ -142,6 +143,10 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
   const manifest = readJson(join(resources, BROKER_RESOURCE_DIRNAME, 'broker-manifest.json'));
   const identifiers = brokerIdentifiers(manifest.channel);
   const internal = manifest.channel === 'development';
+  const requestedChannel = process.env.LINGXI_CREDENTIAL_BROKER_CHANNEL;
+  if (requestedChannel && requestedChannel !== manifest.channel) throw new Error('Unexpected packaged Broker channel');
+  if (internal) requirePath(join(resources, 'INTERNAL_BETA.md'));
+  else if (existsSync(join(resources, 'INTERNAL_BETA.md'))) throw new Error('Internal beta guide in release');
   const appPreload = join(extractedApp, 'out', 'preload', 'localApp.cjs');
   if (internal) assertSandboxedPreloadBundle(readFileSync(appPreload, 'utf8'));
   else if (existsSync(appPreload) || existsSync(join(resources, 'bin', DATA_HOST_BINARY))) {
@@ -151,23 +156,23 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
   verifyCrashlytics(resources, identifiers.desktopBundleId);
   const audioIdentifiers = audioHelperIdentifiers(manifest.channel);
 
-  assertArm64Executable(join(contents, 'MacOS', APP_NAME), `${APP_NAME} executable`);
-  assertArm64Executable(join(resources, 'bin', 'bridge-server'), 'packaged bridge-server sidecar');
-  for (const name of [...TEAM_BINARIES, 'lingxi-cli']) assertArm64Executable(join(resources, 'bin', name), `packaged ${name} sidecar`);
-  if (internal) assertArm64Executable(join(resources, 'bin', DATA_HOST_BINARY), 'packaged LingXi Data host');
-  assertArm64Executable(join(resources, 'bin', 'bun'), 'packaged Mod compiler');
+  assertMacExecutable(join(contents, 'MacOS', APP_NAME), `${APP_NAME} executable`);
+  assertMacExecutable(join(resources, 'bin', 'bridge-server'), 'packaged bridge-server sidecar');
+  for (const name of [...TEAM_BINARIES, 'lingxi-cli']) assertMacExecutable(join(resources, 'bin', name), `packaged ${name} sidecar`);
+  if (internal) assertMacExecutable(join(resources, 'bin', DATA_HOST_BINARY), 'packaged LingXi Data host');
+  assertMacExecutable(join(resources, 'bin', 'bun'), 'packaged Mod compiler');
   verifyIm(resources);
-  verifyModBun(resources, 'darwin', 'arm64');
+  verifyModBun(resources, 'darwin', TARGET_ARCH);
   verifyMacGStreamerRuntime(join(contents, 'Frameworks'), join(resources, 'bin', 'bridge-server'));
-  assertArm64Executable(
+  assertMacExecutable(
     join(resources, AUDIO_HELPER_APP, 'Contents', 'MacOS', AUDIO_HELPER_EXECUTABLE),
     'packaged audio helper app',
   );
-  assertArm64Executable(
+  assertMacExecutable(
     join(resources, BROKER_RESOURCE_DIRNAME, 'bin', 'lingxi-credential-client'),
     'packaged credential broker client',
   );
-  assertArm64Executable(
+  assertMacExecutable(
     join(resources, BROKER_RESOURCE_DIRNAME, 'LingXiCredentialBroker.app', 'Contents', 'MacOS', 'LingXiCredentialBroker'),
     'packaged credential broker app',
   );
@@ -180,9 +185,9 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     CFBundleName: APP_NAME,
     CFBundleShortVersionString: metadata.version,
     CFBundleVersion: metadata.version,
-    NSMicrophoneUsageDescription: NS_MICROPHONE_USAGE_DESCRIPTION,
+    NSMicrophoneUsageDescription: internal ? NS_MICROPHONE_USAGE_DESCRIPTION : DIRECT_MICROPHONE_USAGE_DESCRIPTION,
     NSAppleEventsUsageDescription: IM_AUTOMATION_USAGE,
-    NSCameraUsageDescription: NS_CAMERA_USAGE_DESCRIPTION,
+    ...(internal && { NSCameraUsageDescription: NS_CAMERA_USAGE_DESCRIPTION }),
     NSSpeechRecognitionUsageDescription: NS_SPEECH_RECOGNITION_USAGE_DESCRIPTION,
   };
   for (const [key, value] of Object.entries(expectedPlist)) {
@@ -207,6 +212,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     if (actual !== value) throw new Error(`audio helper ${key} is ${actual}; expected ${value}`);
   }
   for (const key of [
+    ...(!internal ? ['NSCameraUsageDescription'] : []),
     'NSAppTransportSecurity',
     'NSAudioCaptureUsageDescription',
     'NSBluetoothAlwaysUsageDescription',
@@ -216,6 +222,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
   }
 
   const runtimeMetadata = readJson(join(extractedApp, 'package.json'));
+  if (runtimeMetadata.version !== metadata.version || manifest.version !== metadata.version) throw new Error('Packaged runtime or Broker version mismatch');
   if (runtimeMetadata.main !== 'out/main/index.js') throw new Error('runtime package main is incorrect');
   if ('devDependencies' in runtimeMetadata) throw new Error('runtime package contains devDependencies');
   const expectedDependencies = Object.keys(metadata.dependencies ?? {}).sort();
@@ -267,7 +274,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     ...[...TEAM_BINARIES, 'lingxi-cli'].map(name => `${APP_NAME}.app/Contents/Resources/bin/${name}`),
     ...(internal ? [`${APP_NAME}.app/Contents/Resources/bin/${DATA_HOST_BINARY}`] : []),
     `${APP_NAME}.app/Contents/Resources/bin/bun`,
-    ...['main.mjs','sessions.mjs','NOTICE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
+    ...['main.mjs','sessions.mjs','bot-hooks.mjs','NOTICE.md','vendor/BOTGO-LICENSE','node_modules/jose/LICENSE.md','vendor/WEIXIN-LICENSE','vendor/telegram/LICENSE','vendor/discord/LICENSE','vendor/imessage/LICENSE','vendor/fakechat/LICENSE'].map(name => `${APP_NAME}.app/Contents/Resources/bin/channels/${name}`),
     `${APP_NAME}.app/Contents/Resources/mod-bun.json`,
     `${APP_NAME}.app/Contents/Resources/Bun-LICENSE.md`,
     `${APP_NAME}.app/Contents/Resources/${AUDIO_HELPER_APP}/Contents/Info.plist`,
@@ -276,7 +283,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
     `${APP_NAME}.app/Contents/Resources/${BROKER_RESOURCE_DIRNAME}/LingXiCredentialBroker.launchd.plist`,
     `${APP_NAME}.app/Contents/Resources/${BROKER_RESOURCE_DIRNAME}/bin/lingxi-credential-client`,
     `${APP_NAME}.app/Contents/Resources/${BROKER_RESOURCE_DIRNAME}/LingXiCredentialBroker.app/Contents/Info.plist`,
-    `${APP_NAME}.app/Contents/Resources/INTERNAL_BETA.md`,
+    ...(internal ? [`${APP_NAME}.app/Contents/Resources/INTERNAL_BETA.md`] : []),
     `${APP_NAME}.app/Contents/Resources/app.asar`,
   ]) {
     if (!zipEntries.includes(path)) throw new Error(`required ZIP entry is missing: ${path}`);
@@ -315,6 +322,10 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
       for (const name of [...TEAM_BINARIES, 'lingxi-cli']) verifyIdentifier(join(resources, 'bin', name), `${identifiers.desktopBundleId}.${name}`, teamId);
       if (internal) verifyIdentifier(join(resources, 'bin', DATA_HOST_BINARY), `${identifiers.desktopBundleId}.${DATA_HOST_BINARY}`, teamId);
       verifyIdentifier(join(resources, 'bin', 'bun'), `${identifiers.desktopBundleId}.mod-compiler`, teamId);
+      if (!internal) {
+        validateProvisioningProfile(join(contents, 'embedded.provisionprofile'), teamId, identifiers.desktopBundleId);
+        validateProvisioningProfile(join(resources, BROKER_RESOURCE_DIRNAME, 'LingXiCredentialBroker.app', 'Contents', 'embedded.provisionprofile'), teamId, identifiers.brokerBundleId);
+      }
       validateProvisioningProfile(
         join(resources, AUDIO_HELPER_APP, 'Contents', 'embedded.provisionprofile'),
         teamId,
@@ -329,7 +340,7 @@ export function verifyPackage(root = packageRoot, outputRoot = process.env[PACKA
       verifySignedEntitlements(join(resources, BROKER_RESOURCE_DIRNAME, 'LingXiCredentialBroker.app'), teamId, identifiers.brokerBundleId);
       verifySignedEntitlements(paths.appPath, teamId, identifiers.desktopBundleId, {
         'com.apple.security.device.audio-input': true,
-        'com.apple.security.device.camera': true,
+        ...(internal && { 'com.apple.security.device.camera': true }),
         'com.apple.security.automation.apple-events': true,
       });
       verifyTeamIdentifier(join(resources, AUDIO_HELPER_APP, 'Contents', 'MacOS', AUDIO_HELPER_EXECUTABLE), teamId);

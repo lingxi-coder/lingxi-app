@@ -1,5 +1,7 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.safety.SharingConsent
+
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -9,7 +11,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.util.UUID
 
@@ -191,10 +192,13 @@ internal class HostedServicesModel(
     suspend fun send(text: String): Boolean {
         val body = text.trim()
         val open = current.open ?: return false
+        val target = com.lingxi.code.safety.SharingTarget.bot(open.serviceId, open.sharedBotId)
+        if (!SharingConsent.admit(target = target)) return false
         val generation = open.generation ?: return false
         if (body.isEmpty()) return false
         return attempt {
             val id = current.session ?: makeSession(HostedService.sessionTitle(body))
+            check(SharingConsent.admit(target = target))
             call("/v1/teams/messages", HostedServiceCommands.send(open.serviceId, generation, open.sharedBotId, id, body, current.tasks, current.uid))
             read()
         }
@@ -204,6 +208,7 @@ internal class HostedServicesModel(
         val generation = open.generation ?: return
         val session = current.session ?: return
         val wait = current.approval?.wait ?: return
+        if (approve && !SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.bot(open.serviceId, open.sharedBotId))) return
         attempt {
             call("/v1/teams/messages", HostedServiceCommands.task(open.serviceId, generation, "decideWait", JSONObject().put("conversationId", session).put("waitId", wait.waitId)
                 .put("messageId", UUID.randomUUID().toString()).put("changeId", UUID.randomUUID().toString()).put("decision", if (approve) "approve" else "deny")))
@@ -350,7 +355,7 @@ internal class HostedServicesModel(
         /** The model over the signed-in Firebase account and the Teams HTTP client. */
         fun create(scope: CoroutineScope, auth: FirebaseAuth = FirebaseAuth.getInstance(), apiRoot: String = TEAMS_API_ROOT) = HostedServicesModel(scope, { auth.currentUser?.uid }, { path, body ->
             val user = auth.currentUser ?: throw TeamMessageFailure("SIGN_IN_REQUIRED")
-            val token = requireNotNull(user.getIdToken(false).await().token)
+            val token = requireNotNull(TeamHttp.idToken(auth, user))
             TeamHttp.request("$apiRoot$path", token, body)
         })
     }

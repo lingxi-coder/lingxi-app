@@ -1,3 +1,4 @@
+import { CH_BROWSER_PANEL } from '../shared/browserPanel.js';
 import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { CH_BOT_DESKTOP, CH_BOT_DESKTOP_CHANGED, type DesktopView } from '../shared/botDesktop.js';
 import { createPresenceRouter } from './presenceRouter.js';
@@ -24,6 +25,8 @@ import { CH_INTERFACE_LOCALE } from '../shared/interfaceLocale.js';
 import { CH_BROWSER_PREVIEW, type BrowserFrame, CH_COMPUTER_SETTINGS, CH_COMPUTER_SETTINGS_CHANGED, type ComputerSettingsApi } from '../shared/computerSettings.js';
 import { ModUiIpcQueue } from '../shared/modUiIpcQueue';
 import { unwrapSessionReply } from '../shared/sessionIpc';
+import { CH_SAFETY_REPORT, CH_AI_REVOKE, type DesktopSafetyApi } from '../shared/desktopSafety.js';
+import { publicDesktop } from '../shared/releaseFeatures.js';
 import type { AccountApi, AccountState } from '../shared/account.js';
 import { CH_ACCOUNT_SKILLS, CH_ACCOUNT_SKILLS_CHANGED, type AccountSkillsApi } from '../shared/accountSkills.js';
 import type { DesktopTeamsApi, TeamRosterSnapshot } from '../../../../packages/teams';
@@ -31,7 +34,7 @@ import type { DesktopFriendsApi } from '../../../../packages/teams/friends';
 import { CH_VOICE_OVERLAY_ACTION, CH_VOICE_OVERLAY_UPDATE, type VoiceOverlayAction, type VoiceOverlayView } from '../shared/voiceOverlay.js';
 import { CH_APPLICATION_MENU, type ApplicationMenuAction } from '../shared/applicationMenu.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, type ProjectCreationPurpose, type ProjectFolderSelection } from '../shared/projectCreation.js';
-import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, type NativeRealtimeAudioCommand, type NativeRealtimeAudioState } from '../shared/realtimeAudio.js';
+import { CH_REALTIME_AUDIO_COMMAND, CH_REALTIME_AUDIO_STATE, type NativeRealtimeAudioRequest, type NativeRealtimeAudioCommand, type NativeRealtimeAudioState } from '../shared/realtimeAudio.js';
 import { CH_SCHEDULED, type ScheduledApi } from '../shared/scheduled.js';
 import {
   CH_BOTS_AVAILABILITY,
@@ -266,7 +269,7 @@ export type Unsubscribe = () => void;
 export interface NativeAudioApi {
   botVoice: DesktopBotAudio | null;
   retainFlow(sessionId: string, leaseId: string, retain: boolean): Promise<void>;
-  realtime(command: NativeRealtimeAudioCommand): Promise<void>;
+  realtime(command: NativeRealtimeAudioCommand, request?: NativeRealtimeAudioRequest): Promise<void>;
   onRealtimeState(callback: (state: NativeRealtimeAudioState) => void): () => void;
   request(command: NativeAudioCommand, onPreview?: (snapshot: NativeAudioResponse['snapshot']) => void): Promise<NativeAudioCommandResult>;
   execute(operation: AudioOperationDto, configurationRevision?: number, configurationOverride?: AudioConfigurationV4, flow?: NativeAudioFlowLease | NativeBotReplyLease | 'settings'): Promise<NativeAudioOperationResponse>;
@@ -319,6 +322,7 @@ export interface LingxiApi {
   platform: NodeJS.Platform;
   isElectron: true;
   accountSkills: AccountSkillsApi;
+  safety?: DesktopSafetyApi;
   account: AccountApi;
   inbox: DesktopInboxApi;
   teams: DesktopTeamsApi;
@@ -508,6 +512,7 @@ const api: LingxiApi = {
     },
   },
   computerSettings: {
+    panel: (session, command) => ipcRenderer.invoke(CH_BROWSER_PANEL, session, command),
     watchBrowser(session, listener) {
       const token = crypto.randomUUID();
       const receive = (_event: IpcRendererEvent, id: string, frame: BrowserFrame | null) => {
@@ -589,7 +594,6 @@ const api: LingxiApi = {
     onChanged: (callback) => subscribe(CH_GIT_EVENT, callback),
   },
   terminal: {
-    list: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'list', scope }),
     listTabs: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'listTabs', scope }),
     snapshot: (scope, terminalId) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'snapshot', scope, terminalId }),
     create: (scope) => ipcRenderer.invoke(CH_TERMINAL_REQUEST, { kind: 'create', scope }),
@@ -606,6 +610,10 @@ const api: LingxiApi = {
     request: command => ipcRenderer.invoke(CH_ACCOUNT_SKILLS, command),
     onChanged: callback => subscribe(CH_ACCOUNT_SKILLS_CHANGED, callback),
   },
+  ...(publicDesktop ? { safety: {
+    report: (report, uid) => ipcRenderer.invoke(CH_SAFETY_REPORT, report, uid),
+    revoke: () => ipcRenderer.invoke(CH_AI_REVOKE),
+  } satisfies DesktopSafetyApi } : {}),
   account: {
     request: command => ipcRenderer.invoke('lingxi:account', command) as Promise<AccountState>,
     onChanged: callback => {
@@ -925,7 +933,7 @@ const api: LingxiApi = {
       listen: listener => subscribe('lingxi:audio:bot-live-event', listener),
     } : null,
     retainFlow: (sessionId, leaseId, retain) => ipcRenderer.invoke(CH_NATIVE_AUDIO_FLOW_LEASE, sessionId, leaseId, retain) as Promise<void>,
-    realtime: (command) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command) as Promise<void>,
+    realtime: (command, request) => ipcRenderer.invoke(CH_REALTIME_AUDIO_COMMAND, command, request) as Promise<void>,
     onRealtimeState: (callback) => subscribe(CH_REALTIME_AUDIO_STATE, callback),
     request: async (command, onPreview) => {
       if (command.type !== 'get_snapshot' || !command.configuration || !onPreview) {

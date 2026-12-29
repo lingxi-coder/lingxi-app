@@ -2,9 +2,20 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
-import { BotLiveRelay, type LiveEndpoint, type LiveRoute } from '../src/main/audio/botLiveRelay';
+import { BotLiveRelay, botVoiceGuard, type LiveEndpoint, type LiveRoute } from '../src/main/audio/botLiveRelay';
 import { CaptureCleanupRequired } from '../../../packages/teams/call-microphone';
 import { LiveBotCall, type LiveState } from '../../../packages/teams/live-voice';
+
+test('a Bot voice offer is bound to the original revision and voice snapshot', () => {
+  const saved = { revision: 2, voice: { reply: 'audio' } };
+  const current = botVoiceGuard(saved);
+  assert.equal(current({ revision: 2, voice: { reply: 'audio' } }), true);
+  saved.voice.reply = 'text';
+  assert.equal(current(saved), false);
+  saved.voice.reply = 'audio';
+  saved.revision++;
+  assert.equal(current(saved), false);
+});
 
 type Body = Record<string, unknown>;
 const stopped = {captureClosed:true, playbackClosed:true};
@@ -29,7 +40,7 @@ function fixture(authorize: ConstructorParameters<typeof BotLiveRelay>[1] = asyn
   const relay = new BotLiveRelay(async () => route, authorize, () => clock);
   const event = (body:Body) => notify(JSON.stringify({operationId,sessionId:'chat',...body}));
   const ready = (fields:Body={}) => event({type:'session_ready',model:'voice',requestedProfileId:'profile',profileId:'execution',accountScope:'acct',
-    isolated:false,inputFormat:{channels:1,encoding:'pcm16',sampleRateHz:24000},...fields});
+    isolated:false,continuousAudio:false,inputFormat:{channels:1,encoding:'pcm16',sampleRateHz:24000},...fields});
   const speak = () => event({type:'audio_delta',audioBase64:'AQA=',channels:1,encoding:'pcm16',sampleRateHz:24000,itemId:'answer'});
   function device(device:string, uid='me') {
     let listen: ((v:unknown)=>void)|undefined;
@@ -190,7 +201,7 @@ test('lease expiry freezes the seat until explicit close and ignores late packet
   await a.rpc('end',stopped);assert.ok((await b.rpc('probe')).stamp);
 });
 test('no device capture on mismatched profile, isolated mode, malformed format, or stale config',async()=>{
-  for (const fields of [{requestedProfileId:'wrong'},{requestedProfileId:undefined,profileId:'profile'},{profileId:undefined},{sessionId:undefined},{accountScope:'wrong'},{model:'wrong'},{isolated:true},{inputFormat:{channels:2}},{sessionId:'wrong'}]) {
+  for (const fields of [{requestedProfileId:'wrong'},{requestedProfileId:undefined,profileId:'profile'},{profileId:undefined},{sessionId:undefined},{accountScope:'wrong'},{model:'wrong'},{isolated:true},{continuousAudio:true},{continuousAudio:undefined},{inputFormat:{channels:2}},{inputFormat:{channels:1,encoding:'pcm16',sampleRateHz:'24000'}},{sessionId:'wrong'}]) {
     const f=fixture(), a=f.device('phone');
     await a.client.start((await a.client.probe())!); f.ready(fields); await setImmediate();
     assert.ok(!f.log.includes('phone.mic'));
@@ -222,4 +233,26 @@ test('a late microphone receipt keeps the pending handoff and repeat stop sends 
       [['release',transfer]]);
     assert.equal(f.log.filter(line => line === 'Android.closed').length, 1);
   } finally { t.mock.timers.reset(); resume(); await b.client.stop(); }
+});
+
+test('a failed provider turn never sends done and exposes only the current safe account reason during teardown', async () => {
+  for (const type of ['error', 'turn_completed']) {
+    const f = fixture(), phone = f.device('Desktop');
+    await phone.client.start((await phone.client.probe())!);
+    f.ready(); await setImmediate();
+    let close!: () => void;
+    phone.hold(new Promise<void>(resolve => { close = resolve; }));
+    const failure = { type, status: 'failed', reasonCode: 'quota_exhausted', message: 'private provider text' };
+    f.event({ ...failure, operationId: 'late' });
+    assert.equal(phone.state.phase, 'listening');
+    f.event(failure);
+    assert.equal(phone.state.phase, 'stopping');
+    assert.equal(phone.state.accountIssue, 'quota_exhausted');
+    assert.equal(phone.events.some(e => e.type === 'done'), false);
+    assert.doesNotMatch(JSON.stringify(phone.events), /private provider text/);
+    close(); await setImmediate();
+    assert.equal(phone.state.phase, 'ended');
+    assert.equal(phone.state.accountIssue, 'quota_exhausted');
+    assert.equal(f.relay.active, false);
+  }
 });

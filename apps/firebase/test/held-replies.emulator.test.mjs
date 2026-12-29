@@ -43,7 +43,7 @@ const messageId = (chat, n) => `msg_${chat.slice(-4)}_${String(n).padStart(4, '0
 const taskOf = (chat, n, sharedBotId = botId) => admissionId(messageId(chat, n), sharedBotId, chat);
 /** A member writes to the Chat; each Bot of it that allows auto-reply is offered the message as an optional task nobody was shown. */
 const say = (actor, chat, n, text = asking) => messages.execute(actor, { action: 'mutate', teamId, generation: 1, conversationId: chat, messageId: messageId(chat, n),
-  changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`, operation: 'create', text, ...(chat === 'chat_held_channel' ? { channelGeneration: 1 } : {}) });
+  changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`, operation: 'create', approvedAutoReplyBotIds: [botId, otherBotId], text, ...(chat === 'chat_held_channel' ? { channelGeneration: 1 } : {}) });
 /** A member asks the Bot by name: a task somebody asked for. */
 const ask = (actor, chat, n, sharedBotId = botId) => execute('submit', { conversationId: chat, messageId: messageId(chat, n), changeId: `chg_${chat.slice(-4)}_${String(n).padStart(4, '0')}`,
   text: asking, targets: [sharedBotId] }, actor).then(receipt => receipt.tasks[0].taskId);

@@ -1,7 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LingxiDataError } from './data-error.mjs';
 
-const keepSubscribedMs = 8000;
 const defaultCheckTimeoutMs = 4000;
 const firstMarkerGraceMs = 40;
 // A first check may scan every shard after a long idle period. With the wait and one later check it
@@ -37,7 +36,7 @@ export async function runDatasetWatchCheck(signal, check, timeoutMs = defaultChe
 // Keep one private marker listener per Dataset while widgets reissue their
 // long polls. Every viewer still uses its own Core cursors and authorization.
 // A marker wakes the wait at once, so its length sets only how often an idle watch costs a check.
-export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs = 500,
+export function createDatasetChangeWaiter({ keepSubscribedMs = 8000, waitMs = 20_000, minWakeIntervalMs = 500,
   initialCheckTimeoutMs = initialWatchCheckMs, checkTimeoutMs = defaultCheckTimeoutMs } = {}) {
   const feeds = new Map();
 
@@ -127,11 +126,15 @@ export function createDatasetChangeWaiter({ waitMs = 20_000, minWakeIntervalMs =
       clearTimeout(timeout);
       feed.active -= 1;
       if (feed.active === 0) {
-        feed.close = setTimeout(() => {
+        const close = () => {
           if (feeds.get(source.path) === feed) feeds.delete(source.path);
           feed.stop();
-        }, keepSubscribedMs);
-        feed.close.unref?.();
+        };
+        if (keepSubscribedMs === 0) close();
+        else {
+          feed.close = setTimeout(close, keepSubscribedMs);
+          feed.close.unref?.();
+        }
       }
     }
   };

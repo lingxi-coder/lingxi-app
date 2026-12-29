@@ -26,9 +26,9 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import com.lingxi.code.account.AccountTokens
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 internal data class LocalAppDatasetBinding(val dataset: String = "", val grant: String = "")
@@ -134,7 +134,7 @@ internal object LocalAppDatasetAccess {
     }
 
     private suspend fun command(origin: String, user: FirebaseUser, body: JSONObject): JSONObject {
-        val token = user.getIdToken(false).await().token ?: error("Dataset sign-in is unavailable.")
+        val token = AccountTokens.token(auth, user) ?: error("Dataset sign-in is unavailable.")
         check(uid() == user.uid) { "The signed-in account changed." }
         val result = withContext(Dispatchers.IO) {
             val request = URI("$origin/v1/dataset-browser/host").toURL().openConnection() as HttpURLConnection

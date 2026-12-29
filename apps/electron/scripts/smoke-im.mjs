@@ -58,8 +58,8 @@ try {
     scenario: 'Connect / Fakechat',
     env: { ...process.env, IM_TEST_BUN: process.env.LINGXI_MOD_BUN_EXECUTABLE || 'bun' },
   });
-  assert.deepEqual(result, { channelCount: 17, replyIds: ['1', '3'] });
-  console.log('pass: 17 channels, save start reply pause resume reset stop remove');
+  assert.deepEqual(result, { channelCount: 20, replyIds: ['1', '3'] });
+  console.log('pass: 20 channels, save start reply pause resume reset stop remove');
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

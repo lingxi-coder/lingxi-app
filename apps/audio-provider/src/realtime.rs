@@ -39,9 +39,25 @@ fn quota_error(code: Option<&str>, detail: &str) -> bool {
         || normalized.contains("billing_hard_limit_reached")
 }
 
-fn isolated_quota(event: &RealtimeEvent) -> bool {
-    matches!(event, RealtimeEvent::ProviderError { code, message }
-        if quota_error(code.as_deref(), message))
+fn public_provider_error(code: Option<&str>, message: &str) -> Value {
+    // Explicit provider codes take precedence over text, including when
+    // throttling and quota failures share the same HTTP status.
+    let (reason, safe) = match code {
+        Some("rate_limit_exceeded" | "rate_limited" | "too_many_requests") => {
+            ("rate_limited", "Cloud audio is rate limited")
+        }
+        Some("invalid_api_key" | "authentication_error" | "needs_auth") => {
+            ("needs_auth", "Cloud audio authentication failed")
+        }
+        Some("permission_denied" | "access_denied") => {
+            ("access_denied", "Cloud audio access denied")
+        }
+        _ if quota_error(code, message) => ("quota_exhausted", QUOTA_MESSAGE),
+        _ => {
+            return json!({"type":"error","kind":"provider_error","message":"native realtime provider failed"})
+        }
+    };
+    json!({"type":"error","kind":"provider_error","reasonCode":reason,"message":safe})
 }
 
 pub(crate) const INPUT_CAPACITY: usize = 32;
@@ -112,6 +128,94 @@ struct IsolatedRun {
     inputs: mpsc::Receiver<RealtimeAgentInput>,
     output: mpsc::Sender<RealtimeAgentOutput>,
     cancel: CancellationToken,
+}
+
+// Some providers omit turn IDs. When both boundaries are identified, a late
+// completion for the previous response must not terminate the current one.
+fn accepts_response(active: &mut Option<String>, event: &RealtimeEvent) -> bool {
+    match event {
+        RealtimeEvent::TurnStarted { turn_id } => active.clone_from(turn_id),
+        RealtimeEvent::TurnCompleted { turn_id, .. } => {
+            if matches!((&*active, turn_id), (Some(current), Some(id)) if current != id) {
+                return false;
+            }
+            *active = None;
+        }
+        _ => {}
+    }
+    true
+}
+
+// The SDK strips raw events from isolated Qwen batches. Keep only the
+// failed envelope for the existing ID-checked decoder, never for the UI.
+fn isolated_batch(model: &str, event: RealtimeEvent) -> Result<Vec<RealtimeEvent>, RealtimeError> {
+    let tail = match &event {
+        RealtimeEvent::ProviderEvent { name, native }
+            if model.starts_with("qwen")
+                && name == "response.done"
+                && native.pointer("/response/status").and_then(Value::as_str) == Some("failed") =>
+        {
+            Some(RealtimeEvent::ProviderEvent {
+                name: name.clone(),
+                native: native.clone(),
+            })
+        }
+        _ => None,
+    };
+    let mut batch = isolated_events(model, event)?;
+    batch.extend(tail);
+    Ok(batch)
+}
+
+impl IsolatedRun {
+    /// Match the Agent's response.done handling. The SDK emits the failure
+    /// status and error detail as separate, ordered parts of the same frame.
+    /// Deliver the reason before waiting for driver or device shutdown.
+    async fn checked_event(
+        &mut self,
+        event: RealtimeEvent,
+        mut batch: impl Iterator<Item = RealtimeEvent>,
+    ) -> Result<RealtimeEvent, orchestrator::OrchestratorError> {
+        let failed =
+            || orchestrator::OrchestratorError::Internal("standalone audio provider failed".into());
+        let terminal = match event {
+            RealtimeEvent::ProviderError { .. } => event,
+            RealtimeEvent::TurnCompleted {
+                turn_id,
+                status: Some(status),
+            } if status == "failed" => {
+                let mut frame = orchestrator::FailedRealtimeResponse::new(turn_id);
+                loop {
+                    // Some adapters expand a provider envelope into a batch;
+                    // others already queued its remaining parts on the SDK stream.
+                    let next = if let Some(next) = batch.next() {
+                        Some(next)
+                    } else {
+                        tokio::select! {
+                            biased;
+                            _ = self.cancel.cancelled() => return Err(failed()),
+                            _ = self.output.closed() => return Err(failed()),
+                            next = tokio::time::timeout_at(frame.deadline, self.events.next()) => next.ok().flatten(),
+                        }
+                    };
+                    let part = frame.consume_provider(next);
+                    if !matches!(part, RealtimeEvent::Usage { .. }) {
+                        break part;
+                    }
+                    self.output
+                        .send(RealtimeAgentOutput::Provider(part))
+                        .await
+                        .map_err(|_| failed())?;
+                }
+            }
+            _ => return Ok(event),
+        };
+        let _ = self
+            .output
+            .send(RealtimeAgentOutput::Provider(terminal))
+            .await;
+        Err(failed())
+    }
 }
 
 /// Host execution boundary: platforms reserve their ordinary Agent turn owner.
@@ -199,6 +303,7 @@ pub(crate) async fn prepare_provider_realtime(
 
 fn standalone_request(request: &AudioRequest) -> bool {
     request.kind == "realtime"
+        && request.expected_agent.is_none()
         && request.interaction.as_deref() != Some("chat_voice")
         && (request.cloud.binding == "explicit_profile"
             || matches!(
@@ -234,6 +339,16 @@ async fn connect_provider_realtime(
     let audio_profile_name = requested_audio_profile(&request)?;
     let mut selected = host.select_audio(&request).await?;
     let route = selected.route.clone();
+    if request.expected_agent.as_ref().is_some_and(|expected| {
+        route.account_scope != expected.account_scope
+            || session_id != expected.session_id
+            || audio_profile_name != expected.profile_id
+    }) {
+        return Err(failure(
+            "stale_session",
+            "approved live Agent route changed",
+        ));
+    }
     let snapshot = selected.client.snapshot();
     if request.cloud.binding == "follow_session" {
         request.session = Some(SessionContext {
@@ -274,8 +389,9 @@ async fn connect_provider_realtime(
     }
     // The media-attachment route is always Agent-owned. Only native hosts can
     // create a standalone session; never reinterpret a failed Agent request.
-    let isolated =
-        allow_standalone && (standalone_request(&request) || !supports_agent_audio(model_id));
+    let isolated = allow_standalone
+        && request.expected_agent.is_none()
+        && (standalone_request(&request) || !supports_agent_audio(model_id));
     if isolated {
         if caps.native_realtime_contract.is_none() {
             return Err(failure(
@@ -562,6 +678,7 @@ async fn run_isolated(
         return continuous::run(run, model).await;
     }
     let mut ready = false;
+    let mut response_id = None;
     let mut current: Option<String> = None;
     use crate::duplex::{Action, Detector};
     let mut detector = Detector::default();
@@ -624,13 +741,27 @@ async fn run_isolated(
         let Some(event) = event else {
             return Ok(End::Closed);
         };
-        if isolated_quota(&event) {
-            return Err(OrchestratorError::Internal(QUOTA_MESSAGE.into()));
-        }
-        for event in isolated_events(model, event).map_err(|_| invalid())? {
+        let mut batch = isolated_batch(model, event)
+            .map_err(|_| invalid())?
+            .into_iter();
+        while let Some(event) = batch.next() {
+            if matches!(event, RealtimeEvent::ProviderEvent { .. })
+                || !accepts_response(&mut response_id, &event)
+            {
+                continue;
+            }
+            let event = run.checked_event(event, &mut batch).await?;
             if cancelling {
                 match event {
-                    RealtimeEvent::TurnCompleted { .. } => {
+                    RealtimeEvent::TurnCompleted { status, .. } => {
+                        if status.as_deref().is_some_and(|value| {
+                            !matches!(
+                                value,
+                                "cancelled" | "canceled" | "completed" | "succeeded" | "success"
+                            )
+                        }) {
+                            return Err(invalid());
+                        }
                         cancelling = false;
                         cancel_deadline = None;
                         awaiting = false;
@@ -876,12 +1007,14 @@ impl NativeRealtimeSession {
                     && quota_error(None, &detail)
             });
             if quota {
-                let _ = events_tx.try_send(RealtimeAgentOutput::Provider(
-                    RealtimeEvent::ProviderError {
-                        code: Some("quota_exhausted".into()),
-                        message: QUOTA_MESSAGE.into(),
-                    },
-                ));
+                let _ = events_tx
+                    .send(RealtimeAgentOutput::Provider(
+                        RealtimeEvent::ProviderError {
+                            code: Some("quota_exhausted".into()),
+                            message: QUOTA_MESSAGE.into(),
+                        },
+                    ))
+                    .await;
             }
             drop(events_tx);
             task_cancel.cancel();
@@ -1300,6 +1433,10 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
         }
         RealtimeEvent::TextDelta { .. } => return Ok(None),
         RealtimeEvent::TurnStarted { turn_id } => json!({"type":"turn_started","turnId":turn_id}),
+        RealtimeEvent::TurnCompleted {
+            status: Some(status),
+            ..
+        } if status == "failed" => public_provider_error(None, ""),
         RealtimeEvent::TurnCompleted { turn_id, status } => {
             json!({"type":"turn_completed","turnId":turn_id,"status":status})
         }
@@ -1325,14 +1462,10 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
         }
         RealtimeEvent::UserSpeechStarted => json!({"type":"user_speech_started"}),
         RealtimeEvent::Interrupted => json!({"type":"interrupted"}),
-        RealtimeEvent::ProviderError { code, message }
-            if quota_error(code.as_deref(), &message) =>
-        {
-            json!({"type":"error","kind":"provider_error","reasonCode":"quota_exhausted","message":QUOTA_MESSAGE})
+        RealtimeEvent::ProviderError { code, message } => {
+            public_provider_error(code.as_deref(), &message)
         }
-        RealtimeEvent::ProviderError { .. } | RealtimeEvent::ConnectionInterrupted { .. } => {
-            json!({"type":"error","kind":"provider_error","message":"native realtime provider failed"})
-        }
+        RealtimeEvent::ConnectionInterrupted { .. } => public_provider_error(None, ""),
         RealtimeEvent::Closed { code, .. } => json!({"type":"closed","code":code}),
         RealtimeEvent::ProviderEvent { .. } => return Ok(None),
     };
@@ -1340,8 +1473,34 @@ fn canonical_event(event: RealtimeEvent, ready: &Value) -> Result<Option<Value>,
 }
 
 #[cfg(test)]
+mod failure_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_qwen_failure_keeps_only_the_matching_response_detail() {
+        for status in ["failed", "cancelled"] {
+            let raw = RealtimeEvent::ProviderEvent {
+                name: "response.done".into(),
+                native: json!({"type":"response.done","response":{"id":"r","status":status,
+                    "status_details":{"error":{"code":"insufficient_quota"}}}}),
+            };
+            let mut batch = isolated_batch("qwen-omni", raw).unwrap().into_iter();
+            let done = batch.next().unwrap();
+            assert!(!accepts_response(&mut Some("old".into()), &done));
+            assert!(accepts_response(&mut Some("r".into()), &done));
+            if status == "failed" {
+                let mut decoder = orchestrator::FailedRealtimeResponse::new(Some("r".into()));
+                assert!(matches!(decoder.consume_provider(batch.next()),
+                    RealtimeEvent::ProviderError { code: Some(code), .. } if code == "insufficient_quota"));
+            } else {
+                assert!(matches!(batch.next(), Some(RealtimeEvent::Interrupted)));
+            }
+            assert!(batch.next().is_none());
+        }
+    }
 
     fn test_registration(
         cancel: &CancellationToken,
@@ -1716,6 +1875,41 @@ mod tests {
     fn request(session_id: &str, profile_id: &str) -> AudioRequest {
         serde_json::from_value(json!({"operationId":"op","kind":"realtime","cloud":{"binding":"follow_session"},"session":{"sessionId":session_id,"profileId":profile_id,"accountScope":lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE}})).unwrap()
     }
+    #[test]
+    fn live_bot_approval_is_an_exact_constraint_not_a_session_override() {
+        let host = AudioProviderHost::test_empty();
+        let account = lingxi_core::host::provider_accounts::UNBOUND_ACCOUNT_SCOPE;
+        let mut payload = json!({
+            "operationId": "approved-bot",
+            "kind": "realtime",
+            "interaction": "interruptible",
+            "cloud": { "binding": "follow_session", "modelId": "gpt-realtime-2.1" },
+            "expectedAgent": {
+                "sessionId": "current-session",
+                "profileId": "current-profile",
+                "accountScope": account
+            }
+        });
+        let mut approved = host.parse(&payload.to_string()).unwrap();
+        bind_session(&mut approved, &prepared()).unwrap();
+        for field in ["sessionId", "profileId", "accountScope"] {
+            let mut changed = payload.clone();
+            changed["expectedAgent"][field] = json!("different");
+            let mut request = host.parse(&changed.to_string()).unwrap();
+            assert!(bind_session(&mut request, &prepared()).is_err());
+        }
+        for mode in ["turn_based", "isolated", "chat_voice"] {
+            let mut changed = payload.clone();
+            changed["interaction"] = json!(mode);
+            assert!(host.parse(&changed.to_string()).is_err());
+        }
+        let mut missing = payload.clone();
+        missing["cloud"]["modelId"] = Value::Null;
+        assert!(host.parse(&missing.to_string()).is_err());
+        payload["cloud"]["binding"] = json!("explicit_profile");
+        assert!(host.parse(&payload.to_string()).is_err());
+    }
+
     #[tokio::test]
     async fn chat_recording_uses_only_the_confirmed_audio_and_question() {
         let transport = Arc::new(crate::tests::NativeWireCapture::default());
@@ -1768,10 +1962,11 @@ mod tests {
     async fn isolated_sessions_exchange_pcm_and_end_turns_without_agent_work() {
         use futures::{channel::mpsc as wire, StreamExt};
         use sdk::protocol::{ProviderProfile, Region, Secret};
-        struct Echo(Arc<Mutex<Vec<String>>>, bool);
+        struct Echo(Arc<Mutex<Vec<String>>>, bool, bool);
         struct EchoSink(
             wire::UnboundedSender<Result<RealtimeFrame, RealtimeError>>,
             Arc<Mutex<Vec<String>>>,
+            bool,
             bool,
         );
         #[async_trait::async_trait]
@@ -1802,7 +1997,12 @@ mod tests {
                 if kind == "response.cancel" {
                     for event in [
                         json!({"type":"response.audio.delta","delta":"CQI=","item_id":"stale"}),
-                        json!({"type":"response.done","response":{"id":"response-1","status":"cancelled"}}),
+                        if self.3 {
+                            json!({"type":"response.done","response":{"id":"response-1","status":"failed",
+                                "status_details":{"error":{"code":"insufficient_quota"}}}})
+                        } else {
+                            json!({"type":"response.done","response":{"id":"response-1","status":"cancelled"}})
+                        },
                     ] {
                         self.0
                             .unbounded_send(Ok(RealtimeFrame::text(event.to_string())))
@@ -1849,12 +2049,12 @@ mod tests {
                 )))
                 .unwrap();
                 Ok(RealtimeConnection {
-                    outbound: Box::new(EchoSink(tx, self.0.clone(), self.1)),
+                    outbound: Box::new(EchoSink(tx, self.0.clone(), self.1, self.2)),
                     inbound: rx.boxed(),
                 })
             }
         }
-        for duplex in [false, true] {
+        for (duplex, reject_cancel) in [(false, false), (true, false), (true, true)] {
             for (vendor, url) in [
                 ("zhipu", "https://open.bigmodel.cn/api/paas/v4"),
                 ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
@@ -1873,7 +2073,7 @@ mod tests {
                     &sdk::audio::AudioRoute::new("fixture", "test"),
                     AudioRealtimeConfig::default(),
                     Secret::new("test".into()),
-                    Arc::new(Echo(sent.clone(), duplex)),
+                    Arc::new(Echo(sent.clone(), duplex, reject_cancel)),
                     RealtimeLimits::default(),
                     Some("ws-override"),
                 )
@@ -1911,6 +2111,19 @@ mod tests {
                             .await
                             .unwrap();
                             if turn == 1 {
+                                if reject_cancel {
+                                    for expected in ["interrupted", "error"] {
+                                        let event =
+                                            canonical_agent_event(rx.recv().await.unwrap(), &ready)
+                                                .unwrap()
+                                                .unwrap();
+                                        assert_eq!(event["type"], expected);
+                                        if expected == "error" {
+                                            assert_eq!(event["reasonCode"], "quota_exhausted");
+                                        }
+                                    }
+                                    return;
+                                }
                                 for expected in ["interrupted", "agent_turn_completed"] {
                                     assert_eq!(
                                         canonical_agent_event(rx.recv().await.unwrap(), &ready)
@@ -1956,7 +2169,7 @@ mod tests {
                 .await
                 .unwrap();
                 cancel.cancel();
-                task.await.unwrap().unwrap();
+                assert_eq!(task.await.unwrap().is_err(), reject_cancel);
                 driver.abort();
                 assert_eq!(
                     sent.lock()
@@ -1964,7 +2177,7 @@ mod tests {
                         .iter()
                         .filter(|kind| kind.as_str() == "response.create")
                         .count(),
-                    2
+                    if reject_cancel { 1 } else { 2 }
                 );
             }
         }
@@ -2092,7 +2305,6 @@ mod tests {
                 code: Some(code.into()),
                 message: "private account diagnostic".into(),
             };
-            assert_eq!(isolated_quota(&event), is_quota);
             let output = canonical_event(event, &Value::Null).unwrap().unwrap();
             assert_eq!(output["reasonCode"] == "quota_exhausted", is_quota);
             assert!(!output.to_string().contains("private"));
@@ -2174,6 +2386,15 @@ fn bind_session(
     request: &mut AudioRequest,
     prepared: &orchestrator::RealtimeAgentContext,
 ) -> Result<(), Value> {
+    // The bridge discards any client-supplied session. Check the approved
+    // identity against the live orchestrator before resolving credentials.
+    if request.expected_agent.as_ref().is_some_and(|expected| {
+        expected.session_id != prepared.session_id
+            || Some(&expected.profile_id) != prepared.profile_name.as_ref()
+            || Some(&expected.account_scope) != prepared.account_scope.as_ref()
+    }) {
+        return Err(failure("stale_session", "approved live Agent changed"));
+    }
     bind_identity(
         request,
         &prepared.session_id,

@@ -131,19 +131,10 @@ struct TeamDetailsPage: View {
         }
         .toolbar {
             if let onBack {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 4) {
-                        Button(action: onBack) {
-                            Image(systemName: "chevron.backward")
-                                .font(.body.weight(.semibold))
-                                .minimumHitTarget()
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("remote_back"))
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("remote_back", systemImage: "chevron.backward", action: onBack)
+                        .labelStyle(.iconOnly)
                         .accessibilityIdentifier("teams.details.back")
-                        Text(pageTitle).font(.headline).lineLimit(1)
-                    }
                 }
             }
             if showsClose {

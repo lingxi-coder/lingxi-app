@@ -74,6 +74,9 @@ class SystemSpeechRecognizerStt(private val context: Context) : SttProvider {
                 retriable = false,
             )
         }
+        if (!com.lingxi.code.safety.SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.System)) {
+            return SttResult.Err("sharing_required", "Review system speech sharing before recording.", false)
+        }
         return runOnMainThread {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) {
                 return@runOnMainThread SttResult.Err(
@@ -110,6 +113,9 @@ class SystemSpeechRecognizerStt(private val context: Context) : SttProvider {
         language: String?,
         callbacks: RealtimeSpeechCallbacks,
     ): RealtimeSpeechSession = runOnMainThreadBlocking {
+        if (!com.lingxi.code.safety.SharingConsent.admit(target = com.lingxi.code.safety.SharingTarget.System)) {
+            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review system speech sharing before recording.")
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Device has no SpeechRecognizer service installed.")
         }

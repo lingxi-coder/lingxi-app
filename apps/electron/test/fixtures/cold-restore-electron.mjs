@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { app, BrowserWindow } from 'electron';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { configureFixtureWindow, waitForFixture } from './electron-test-environment.mjs';
+import { configureFixtureWindow, electronTestSwitches, waitForFixture } from './electron-test-environment.mjs';
 
 const url = process.argv.find(argument => argument.startsWith('http://'));
 if (!url || !process.env.LINGXI_TEST_USER_DATA) throw new Error('isolated fixture required');
@@ -64,7 +64,7 @@ async function main() {
     await window.webContents.debugger.sendCommand('Page.bringToFront');
     assert.equal(await run('document.visibilityState'), 'hidden', 'CDP focus does not show a native hidden window');
     evidence.push({ scenario: 'native-hidden', restored: await run('window.coldRestoreFixture().itemCount === 2') });
-    const second = spawn(process.execPath, [fileURLToPath(import.meta.url), url], { env: process.env, stdio: 'ignore' });
+    const second = spawn(process.execPath, [...electronTestSwitches, fileURLToPath(import.meta.url), url], { env: process.env, stdio: 'ignore' });
     try {
       const code = await new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('second launch did not exit')), 5000);

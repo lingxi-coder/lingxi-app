@@ -72,6 +72,37 @@ const code = buildSync({
   import {createRoot} from 'react-dom/client';
   import {TeamCallButton} from '../../packages/teams/TeamCallButton.tsx';
   import {TeamCall} from '../../packages/teams/team-call.ts';
+  import {LocalParticipant, RoomEvent} from 'livekit-client';
+  // Simulate the SDK replacing its local permission snapshot during a
+  // reconnect, without emitting a second ParticipantPermissionsChanged.
+  window.reconnectWithoutGrant = () => {
+    const room = window.call.room;
+    const participant = room.localParticipant;
+    const own = Object.getOwnPropertyDescriptor(participant, 'permissions');
+    room.emit(RoomEvent.Reconnecting);
+    const waiting = window.phase;
+    Object.defineProperty(participant, 'permissions', { configurable: true, value: undefined });
+    try {
+      room.emit(RoomEvent.Reconnected);
+      return [waiting, window.phase];
+    } finally {
+      if (own) Object.defineProperty(participant, 'permissions', own);
+      else delete participant.permissions;
+    }
+  };
+  // Hold the actual SFU grant on this synthetic participant, without
+  // delaying the independent Teams control socket or changing any rights.
+  window.holdGrant = () => {
+    const apply = LocalParticipant.prototype.setPermissions;
+    LocalParticipant.prototype.setPermissions = function(permissions) {
+      if (!permissions?.canPublish) return apply.call(this, permissions);
+      window.releaseGrant = () => {
+        LocalParticipant.prototype.setPermissions = apply;
+        apply.call(this, permissions);
+      };
+      return false;
+    };
+  };
   import {desktopRoomSocket} from './src/renderer/bridge/roomMedia.ts';
   const pcs = new Set();
   const RTC = window.RTCPeerConnection;
@@ -295,7 +326,16 @@ try {
       await p.waitForFunction(() => !!window.waitingForDesktop, null, { timeout: 13000 });
       continue;
     }
+    if (!desktop) await p.evaluate(() => window.holdGrant());
     await p.evaluate((args) => window.start(...args), [data, desktop]);
+    if (!desktop) {
+      await p.waitForFunction(() => window.call.enabled && window.releaseGrant, null, { timeout: 12000 });
+      const held = await p.evaluate(() => window.check());
+      assert.equal(held.phase, 'connecting');
+      assert.deepEqual(held.tracks, [], 'no capture before the local LiveKit publish grant');
+      await p.evaluate(() => window.releaseGrant());
+      console.log('LIVEKIT_CONTROL_BEFORE_MEDIA_GRANT');
+    }
     await p.waitForFunction(() => ['listening', 'ended', 'unconfirmed'].includes(window.phase), null, {
       timeout: 18000,
     });
@@ -368,9 +408,14 @@ try {
     console.log('LIVEKIT_WEAK', JSON.stringify({ baseline, last, recoveries, relay: impairment.stats() }));
   }
   for (const p of pages) {
-    await p.evaluate(() => call.stop());
+    if (impairment) await p.evaluate(() => call.stop());
+    else assert.deepEqual(await p.evaluate(() => window.reconnectWithoutGrant()), ['connecting', 'stopping']);
     await p.waitForFunction(() => window.phase === 'ended', null, { timeout: 9000 });
-    const info = await p.evaluate(() => window.check());
+    const info = await p.evaluate(() => {
+      call.receive({ type: 'unconfirmed' });
+      return window.check();
+    });
+    assert.equal(info.phase, 'ended', 'a late timeout must not replace the signed release');
     assert(info.tracks.length && info.tracks.every((v) => v === 'ended'));
     console.log('LiveKit renderer', info);
   }
@@ -380,14 +425,17 @@ try {
   main.clear();
   await browser.close();
   const closed = await Promise.allSettled(peers.map((stop) => stop()));
-  await stopBridge();
-  control.close();
-  for (const s of sockets) s.destroy();
-  ws.close();
-  server.close();
-  proxy.close();
-  keys.key.fill(0);
-  await dispose();
+  try {
+    await stopBridge();
+  } finally {
+    control.close();
+    for (const s of sockets) s.destroy();
+    ws.close();
+    server.close();
+    proxy.close();
+    keys.key.fill(0);
+    await dispose();
+  }
   assert(closed.every((r) => r.status === 'fulfilled'));
   assert.equal(active.size, 0);
 }

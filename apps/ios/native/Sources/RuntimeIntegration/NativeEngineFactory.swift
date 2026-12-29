@@ -268,7 +268,11 @@ enum NativeEngineFactory {
                             return try interactiveBuilder(prepared.configuration, listener, mediaHost, permissions)
                         }
                         try prepared.validateMediaHost(mediaHost)
+                        #if LINGXI_INTERNAL_FEATURES
                         let location: IosLocation? = provideLocation ? LocationImpl() : nil
+                        #else
+                        let location: IosLocation? = nil
+                        #endif
                         onNativeDispatch()
                         return try buildIosEngineWithConfig(
                             config: prepared.configuration,

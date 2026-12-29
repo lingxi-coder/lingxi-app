@@ -205,8 +205,8 @@ test('IM configuration isolation, validation, revision and removal without secre
   });
   const list = () => service.execute({ action: 'list' });
   const scope = (await list())[0]!.scope;
-  assert.equal((await list()).length, 17);
-  assert.equal(new Set(channels.map((c) => c.id)).size, 17);
+  assert.equal((await list()).length, 20);
+  assert.equal(new Set(channels.map((c) => c.id)).size, 20);
   for (const c of channels.filter((c) => c.id !== 'fakechat')) {
     assert.ok(c.fields.includes('ALLOW'));
     await assert.rejects(service.execute({ action: 'start', id: c.id, scope, revision: '' }));
@@ -234,4 +234,25 @@ test('IM configuration isolation, validation, revision and removal without secre
   assert.equal((await list()).find((c) => c.id === id)?.status, 'failed');
   await service.execute({ action: 'remove', id, scope: restored, revision: row.revision });
   assert.equal((await list()).find((c) => c.id === id)?.revision, '');
+});
+
+test('desktop bot callbacks restrict registration and sender identifiers', () => {
+  const guid = '00000000-0000-0000-0000-000000000001';
+  for (const [channel, field, value, invalid] of [
+    ['qq', 'APP_ID', '10001', 'user'],
+    ['qq', 'ALLOW', 'openid_1,openid_2', 'a/b'],
+    ['teams', 'APP_ID', guid, 'not-an-app'],
+    ['teams', 'TENANT_ID', guid, 'common'],
+    ['teams', 'ALLOW', guid, 'user@example.org'],
+    ['googlechat', 'AUDIENCE', 'https://chat.example.org/events', 'https://a:b@example.org/'],
+    ['googlechat', 'ALLOW', 'users/123', 'spaces/123'],
+  ] as const) {
+    const c = channels.find(c => c.id === channel)!;
+    assert.equal(c.kind, 'hook');
+    assert.ok(c.fields.includes(field) && c.fields.includes('PORT'));
+    assert.ok(validImValue(channel, field, value));
+    assert.ok(!validImValue(channel, field, invalid));
+  }
+  assert.ok(secretField('APP_SECRET'));
+  assert.ok(!channels.some(c => c.id === 'signal'));
 });

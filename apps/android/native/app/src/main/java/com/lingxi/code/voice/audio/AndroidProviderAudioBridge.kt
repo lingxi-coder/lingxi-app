@@ -1,5 +1,7 @@
 package com.lingxi.code.voice.audio
 
+import com.lingxi.code.safety.SharingConsent
+
 import android.content.Context
 import com.lingxi.code.bindings.android.buildAndroidSessionAudioProviderHost
 import com.lingxi.code.bindings.android.buildAndroidAudioProviderHost
@@ -45,7 +47,7 @@ enum class AudioAccountIssue(val message: String) {
         }
 
         fun fromError(error: JSONObject, selectedAccountId: String? = null): AudioAccountIssue? {
-            val code = error.optString("reasonCode")
+            val code = if (error.isNull("reasonCode")) error.optString("code") else error.optString("reasonCode")
             fromCode(code)?.takeUnless { it == Unavailable }?.let { return it }
             val failures = error.optJSONArray("accounts")
             if (failures != null && failures.length() > 0) {
@@ -174,6 +176,9 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val preview = if (sessionPreview) sessionPreviewRequest(operation.json,
             com.lingxi.code.project.MobileUserStorage.directories(appContext).configHome) else operation.json
         val response = JSONObject(operation.host.handle.capabilities(preview))
+        if (request.operation is DeviceAudioOperation.Status) {
+            response.previewAccountFailure(operation.json)?.let { return it }
+        }
         response.throwIfError(operation.json)
         val rawVoice = when (val input = request.operation) {
             is DeviceAudioOperation.Speak -> input.voice
@@ -215,6 +220,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Provider transcription was not admitted.")
         val active = operation.host.handle
         return try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             val reply = JSONObject(active.transcribe(operation.json, capture.bytes, capture.mimeType))
             reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
@@ -230,6 +236,7 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Provider synthesis was not admitted.")
         val active = operation.host.handle
         return try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             val reply = JSONObject(active.synthesize(operation.json, text))
             reply.throwIfError(operation.json)
             recordAccountBinding(request.owner, operation, reply.optJSONObject("usageContext"))
@@ -257,7 +264,9 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
     override suspend fun openRealtime(request: DeviceAudioRequest, configuration: AudioConfigurationV4, onEvent: suspend (String) -> Unit): ProviderRealtimeSession {
         val operation = operations[request.identity.id] ?: throw AudioOperationException(DeviceAudioErrorKind.InvalidRequest, "Realtime audio was not admitted.")
         val engine = operation.engine ?: throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Open a current Agent session before starting realtime conversation.")
+        val admittedRevision = SharingConsent.revision.value
         val session = try {
+            if (!SharingConsent.admit()) throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Review AI sharing before sending.")
             com.lingxi.code.bindings.android.startAndroidRealtimeAudio(engine, operation.host.handle,
                 operation.json, object : com.lingxi.code.bindings.android.AndroidRealtimeAudioListener {
                     override suspend fun onEvent(eventJson: String) {
@@ -272,8 +281,14 @@ internal class RustProviderAudioBridge(context: Context) : ProviderAudioBridge {
         }
         val commands = Mutex()
         return object : ProviderRealtimeSession {
-            override suspend fun sendAudio(pcm: ByteArray) = commands.withLock { session.sendAudio(pcm) }
-            override suspend fun commitInput() = commands.withLock { session.commitInput() }
+            private suspend fun checkSharing() {
+                if (admittedRevision != SharingConsent.revision.value) {
+                    session.abort()
+                    throw AudioOperationException(DeviceAudioErrorKind.Unavailable, "Sharing permissions changed.")
+                }
+            }
+            override suspend fun sendAudio(pcm: ByteArray) = commands.withLock { checkSharing(); session.sendAudio(pcm) }
+            override suspend fun commitInput() = commands.withLock { checkSharing(); session.commitInput() }
             override suspend fun interrupt(itemId: String?, audioEndMs: UInt?) = commands.withLock { session.interrupt(itemId, audioEndMs) }
             override suspend fun playbackCompleted(itemId: String?) = commands.withLock { session.playbackCompleted(itemId) }
             override suspend fun close() = session.closeSession()
@@ -376,9 +391,11 @@ internal fun providerAudioRequestJson(request: DeviceAudioRequest, config: Audio
 }
 
 private fun JSONObject.optionalString(key: String): String? = if (isNull(key)) null else optString(key).takeIf(String::isNotBlank)
-internal fun JSONObject.throwIfError(requestJson: String? = null) {
-    val error = optJSONObject("error") ?: (opt("error") as? String)?.let { JSONObject().put("message", it) } ?: return
-    val request = requestJson?.let { JSONObject(it) }
+private fun JSONObject.failureDetails() =
+    optJSONObject("error") ?: (opt("error") as? String)?.let { JSONObject().put("message", it) }
+
+private fun JSONObject.accountFailure(request: JSONObject?): AudioAccountIssue? {
+    if (optString("kind") in setOf("cancelled", "timeout")) return null
     val cloud = request?.optJSONObject("cloud")
     val selected = if (cloud?.optString("binding") == "explicit_profile") {
         cloud.optionalString("profileId")?.takeIf { it.startsWith("account.") }?.removePrefix("account.")
@@ -387,10 +404,28 @@ internal fun JSONObject.throwIfError(requestJson: String? = null) {
             runCatching { JSONObject(scope).optionalString("account_id") }.getOrNull()
         }
     }
-    if (error.optString("kind") !in setOf("cancelled", "timeout")) {
-        AudioAccountIssue.fromError(error, selected)?.let {
-            throw AudioOperationException(DeviceAudioErrorKind.Unavailable, it.message)
-        }
+    return AudioAccountIssue.fromError(this, selected)
+}
+
+// Status failures need the same routing metadata as successful capabilities.
+// Otherwise the UI must discard the result as an unidentified late response.
+internal fun JSONObject.previewAccountFailure(requestJson: String): ProviderAudioCapability? {
+    val error = failureDetails() ?: return null
+    val request = JSONObject(requestJson)
+    val issue = error.accountFailure(request) ?: return null
+    val cloud = request.getJSONObject("cloud")
+    val session = request.optJSONObject("session")
+    val follows = cloud.optString("binding") == "follow_session"
+    val profile = if (follows) session?.optionalString("profileId") else cloud.optionalString("profileId")
+    return ProviderAudioCapability(true, "unavailable", issue.message, profile, null, cloud.optionalString("modelId"),
+        accountIssue = issue, sessionId = session?.optionalString("sessionId"),
+        sessionAccountScope = session?.optionalString("accountScope"))
+}
+
+internal fun JSONObject.throwIfError(requestJson: String? = null) {
+    val error = failureDetails() ?: return
+    error.accountFailure(requestJson?.let { JSONObject(it) })?.let {
+        throw AudioOperationException(DeviceAudioErrorKind.Unavailable, it.message)
     }
     throw AudioOperationException(when (error.optString("kind")) {
         "unsupported" -> DeviceAudioErrorKind.Unsupported

@@ -1335,3 +1335,17 @@ test('a disconnected device retains its stop warning while tracking updated iden
   assert.match(html, /<button disabled=""[^>]*>授权/);
   source.control.shutdown(); remote.control.shutdown();
 });
+
+test('desktop assistance reports a terminal model error even with an end_turn outcome', async () => {
+  for (const marker of ['event', 'message', 'turn']) {
+    const f = fixture();
+    try {
+      await f.control.execute(grant());
+      await f.control.execute(start()); await tick();
+      if (marker === 'event') f.emit({ type: 'terminal_api_error', terminal_reason: 'api_error', stop_reason: 'stop_sequence' });
+      if (marker === 'message') f.emit({ type: 'message_complete', stop_reason: 'model_error' });
+      f.emit({ type: 'turn_ended', stop_reason: marker === 'turn' ? 'model_error' : 'end_turn', outcome: { type: 'end_turn' } });
+      assert.equal((await f.control.execute(list)).targets[0].phase, 'failed');
+    } finally { f.control.shutdown(); }
+  }
+});

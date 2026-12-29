@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildCargoBinaries } from './cargo-binaries.mjs';
 import { FAST_PROFILE, fastCargoEnvironment } from './fast-cargo.mjs';
-import { assertArm64Executable, sha256File } from './package-support.mjs';
+import { assertMacExecutable, sha256File } from './package-support.mjs';
 
 const productRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 export const TEAM_BINARIES = ['harness-team-host', 'harness-team-worker'];
@@ -45,15 +45,19 @@ export function resolvePackagedTeamBinaries({ fast = false } = {}) {
   for (const [index, binary] of binaries.entries()) if (!existsSync(binary) || provenance.sha256[TEAM_BINARIES[index]] !== sha256File(binary)) throw new Error('Team binary changed after its pinned build');
   return binaries;
 }
+export function verifyTeamRuntimeSource() {
+  const source = JSON.parse(execFileSync(process.env.PYTHON || 'python3', [join(productRoot, 'scripts/lib/runtime_source.py'), '--json'], {
+    cwd: productRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
+  }));
+  if (source.revision !== pinnedRevision() || (source.development && process.env.LINGXI_TEAM_RUNTIME_VALIDATION !== '1')) throw new Error('Team runtime requires the authoritative pinned Harness source');
+  return source;
+}
 export function buildTeamRuntime({ includeCli = false, fast = false, internal = fast } = {}) {
   if (fast && (process.env.LINGXI_BRIDGE_SERVER_BIN || process.env.LINGXI_TEAM_RUNTIME_REUSE === '1'
     || process.env.LINGXI_TEAM_RUNTIME_VALIDATION === '1')) {
     throw new Error('Fast builds require a fresh Cargo check of all pinned runtime targets');
   }
-  const source = JSON.parse(execFileSync(process.env.PYTHON || 'python3', [join(productRoot, 'scripts/lib/runtime_source.py'), '--json'], {
-    cwd: productRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
-  }));
-  if (source.revision !== pinnedRevision() || (source.development && process.env.LINGXI_TEAM_RUNTIME_VALIDATION !== '1')) throw new Error('Team runtime requires the authoritative pinned Harness source');
+  const source = verifyTeamRuntimeSource();
   if (process.env.LINGXI_TEAM_RUNTIME_REUSE === '1') return resolvePackagedTeamBinaries();
   // The product bridge and both private executables resolve the same immutable
   // Git SDK and share one target directory, feature graph and portable flags.
@@ -71,7 +75,7 @@ export function buildTeamRuntime({ includeCli = false, fast = false, internal = 
   // rust-objcopy can warn and still return Cargo success after a short write.
   // Never publish provenance for a truncated executable.
   if (fast && process.platform === 'darwin') {
-    for (const name of [...binaries, 'lingxi-cli']) assertArm64Executable(join(runtimeDirectory(true), name), name);
+    for (const name of [...binaries, 'lingxi-cli']) assertMacExecutable(join(runtimeDirectory(true), name), name);
   }
   writeFileSync(provenancePath(fast), JSON.stringify({
     version: 2, ...(fast ? { profile: FAST_PROFILE } : {}),

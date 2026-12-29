@@ -39,23 +39,33 @@ class TeamsIndexRetryTest {
 
     private fun failure(code: Code) = FirebaseFirestoreException("fixture", code)
 
-    @Test fun refreshStartsIndexAndSelectedDetailBeforeEitherTokenArrives() = runTest {
+    @Test fun refreshSharesOneTokenAndStartsBothRequestsBeforeEitherResponseArrives() = runTest {
         val auth = mock(FirebaseAuth::class.java)
         val user = mock(FirebaseUser::class.java)
         val pending = TaskCompletionSource<GetTokenResult>()
         `when`(auth.currentUser).thenReturn(user)
         `when`(user.uid).thenReturn("member")
         `when`(user.getIdToken(false)).thenReturn(pending.task)
-        val model = TeamsViewModel(this, auth = auth, db = mock(FirebaseFirestore::class.java, RETURNS_DEEP_STUBS))
+        val paths = mutableSetOf<String>()
+        val model = TeamsViewModel(this, apiRoot = "https://test.invalid", auth = auth,
+            db = mock(FirebaseFirestore::class.java, RETURNS_DEEP_STUBS)) { url, _, _ ->
+            paths += java.net.URI(url).path
+            kotlinx.coroutines.awaitCancellation()
+        }
         try {
             model.start()
             model.select("team_roster")
             advanceTimeBy(80)
             runCurrent()
-            verify(user, times(2)).getIdToken(false)
+            verify(user, times(1)).getIdToken(false)
+            val token = mock(GetTokenResult::class.java)
+            `when`(token.token).thenReturn("fixture")
+            pending.setResult(token)
+            runCurrent()
+            assertEquals(setOf("/v1/teams", "/v1/teams/team_roster"), paths)
+            verify(user, times(1)).getIdToken(false)
         } finally {
             model.stop()
-            pending.setException(IllegalStateException("ended account"))
             runCurrent()
         }
         assertEquals(TeamsState(), model.state.value)

@@ -4,8 +4,10 @@ import Foundation
 
 #if canImport(UIKit)
     import UIKit
+    #if LINGXI_INTERNAL_FEATURES
     import Contacts
     import EventKit
+    #endif
     import Network
 
     /// Native iOS implementation of the shared device-control seam.
@@ -114,6 +116,7 @@ import Foundation
             }
         }
 
+        #if LINGXI_INTERNAL_FEATURES
         func calendarJson(requestJson: String) async throws -> String {
             let request = try DeviceControlWireJSON.decodeCalendarQuery(requestJson)
             let store = EKEventStore()
@@ -174,6 +177,15 @@ import Foundation
             }
             return result
         }
+        #else
+        func calendarJson(requestJson: String) async throws -> String {
+            throw DeviceControlFfiError.Rejected(message: "Calendar access is unavailable in this distribution.")
+        }
+
+        func contactsJson(requestJson: String) async throws -> String {
+            throw DeviceControlFfiError.Rejected(message: "Contacts access is unavailable in this distribution.")
+        }
+        #endif
     }
 #endif
 

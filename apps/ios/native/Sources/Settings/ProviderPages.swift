@@ -451,7 +451,9 @@ struct ProviderAddSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "common_cancel")) { dismiss() }
+                    Button("common_cancel", systemImage: "xmark", role: .cancel) { dismiss() }
+                        .labelStyle(.iconOnly)
+                        .tint(.primary)
                         .accessibilityIdentifier("provider.cancel")
                 }
             }

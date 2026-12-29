@@ -1,17 +1,30 @@
 import { randomUUID } from 'node:crypto';
+import { realtimeAccountIssue, realtimeFailureEvent, type AudioAccountIssue } from '../../shared/audioAccountIssue.js';
 import { AudioSeats, type Lease } from '../../../../audio-bridge/src/audioSeats.js';
 import type { RealtimeAudioRuntime } from './realtimeAudioController.js';
-import { recordingDestination } from '../../shared/realtimeAudio.js';
+import { realtimeDestination } from '../../shared/realtimeAudio.js';
 
-type DestinationArgs = Parameters<typeof recordingDestination>;
+type DestinationArgs = Parameters<typeof realtimeDestination>;
 export function botLiveTarget(snapshot: DestinationArgs[0], config: DestinationArgs[1],
   sessionId: string, revision: number, botId: string, botRevision: number) {
-  const destination = recordingDestination(snapshot, config, sessionId, revision);
-  if (!botId || !destination || destination.isolated || config.conversation.interaction !== 'interruptible') return;
+  const destination = realtimeDestination(snapshot, config, sessionId, revision);
+  const capability = snapshot?.realtimeReadiness;
+  if (!botId || !destination || config.conversation.interaction !== 'interruptible' ||
+    config.conversation.cloud.binding !== 'follow_session' || capability?.agentDuplex !== true ||
+    capability.defaultModelId !== destination.model) return;
   const { profileId, accountScope, model } = destination;
   return { sessionId, profileId, accountScope, model, revision, botId, botRevision };
 }
 type BotLiveTarget = NonNullable<ReturnType<typeof botLiveTarget>>;
+
+// Snapshot the voice before the asynchronous capability and approval checks.
+// Changing a Bot and then restoring its old voice must still invalidate an offer.
+export function botVoiceGuard(saved: { revision: number; voice?: unknown }) {
+  const revision = saved.revision;
+  const voice = JSON.stringify(saved.voice);
+  return (current: { revision: number; voice?: unknown }) =>
+    current.revision === revision && JSON.stringify(current.voice) === voice;
+}
 
 export interface LiveEndpoint {
   uid: string;
@@ -277,11 +290,12 @@ export class BotLiveRelay {
       const t = c.route.target;
       if (c.rate || v.model !== t.model || v.requestedProfileId !== t.profileId ||
           typeof v.profileId !== 'string' || !v.profileId ||
-          v.accountScope !== t.accountScope || v.isolated !== false || format.encoding !== 'pcm16' ||
-          format.channels !== 1 || ![16000,24000,48000].includes(Number(format.sampleRateHz))) fail();
-      c.rate = Number(format.sampleRateHz);
+          v.accountScope !== t.accountScope || v.isolated !== false || v.continuousAudio !== false || format.encoding !== 'pcm16' ||
+          format.channels !== 1 || typeof format.sampleRateHz !== 'number' || ![16000,24000,48000].includes(format.sampleRateHz)) fail();
+      c.rate = format.sampleRateHz;
       this.ready(c);
-    } else if (v.type === 'error' || v.type === 'closed') this.shutdown(c);
+    } else if (realtimeFailureEvent(v)) this.shutdown(c, false, realtimeAccountIssue(v));
+    else if (v.type === 'closed') this.shutdown(c);
     else if (!c.admitted) return;
     else if (v.type === 'interrupted') this.cut(c);
     else if (v.type === 'audio_delta') {
@@ -331,7 +345,7 @@ export class BotLiveRelay {
       c.pending=undefined; deliver(c.owner,{type:'withdrawn'});
     }
   }
-  private shutdown(c: Call, receipt = false) {
+  private shutdown(c: Call, receipt = false, reasonCode?: AudioAccountIssue) {
     if (this.call !== c) return;
     this.call=undefined;
     this.offers.clear();
@@ -343,7 +357,7 @@ export class BotLiveRelay {
     else if (request) this.seats.released(c.lease,request,{captureClosed:true,playbackClosed:true},false);
     try { c.off(); } catch { /* disconnected */ }
     try { c.route.runtime.stopRealtimeAudio(); } catch { /* disconnected */ }
-    try { deliver(c.owner,{type:'closed'}); } catch { /* disconnected */ }
+    try { deliver(c.owner, reasonCode ? {type:'closed',reasonCode} : {type:'closed'}); } catch { /* disconnected */ }
     if (c.pending) try { deliver(c.pending.party,{type:'closed'}); } catch { /* disconnected */ }
   }
 }

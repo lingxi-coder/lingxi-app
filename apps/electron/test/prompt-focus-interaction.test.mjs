@@ -52,6 +52,10 @@ async function checkComposerDraft(scenario = '') {
       assert.deepEqual(result, { flowNow: true });
       return;
     }
+    if (scenario === 'voice-quota') {
+      assert.deepEqual(result, { quotaRecovery: true });
+      return;
+    }
     if (scenario === 'flow-retry') {
       assert.deepEqual(result, { flowRetry: true });
       return;
@@ -110,3 +114,5 @@ test('real Electron restores an independent unsent composer draft for each sessi
 test('real Electron preserves the caret and directional selection when session loading completes', () => checkComposerDraft('loading-caret'));
 test('real Electron tags spoken and typed follow-ups only during the active voice conversation', () => checkComposerDraft('flow-now'));
 test('real Electron retries silence and honors explicit Flow mode changes in both directions', () => checkComposerDraft('flow-retry'));
+
+test('real Electron isolates realtime account failures and clears recovered voice trial warnings', () => checkComposerDraft('voice-quota'));

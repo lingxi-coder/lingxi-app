@@ -1,6 +1,9 @@
 # MobileLinux release contract
 
-Current SDK/rootfs release and clean-machine build steps: [build from RC3](build-from-release.md).
+Use [the distribution evidence check](distribution-notices.md) on each final mobile package.
+[RC3 build instructions](build-from-release.md) document an earlier release. The current
+Cargo-locked SDK selects Alpine `3.24.2-user3`. Resolve the SDK and its
+`docs/toolchains/runtime-pins.json` again whenever Cargo pins change.
 
 LingXi's Android or iOS combined distribution is GPLv3 when it includes the
 OpenMinis-derived shell, PRoot, PTY bridge, or Alpine rootfs integration.
@@ -13,7 +16,7 @@ artifact ownership and validation. The inherited component baseline includes:
 - OpenMinis `9cf3a855fecd27bb5735b84cacbd56852a3ab8dd`
 - OpenMinis PRoot fork `8cf13e997cdc9472997aae19df8050c073c9a86c`
 - talloc 2.4.2
-- Active SDK rootfs: Alpine `3.24.2-user1`; Android arm64-v8a/x86_64 toolchain images and the iOS arm64 base fakefs image
+- Active SDK rootfs: Alpine `3.24.2-user3` with Android arm64-v8a/x86_64 toolchain images and an iOS arm64 fakefs conversion of the ARM64 toolchain image
 
 Android keeps one distribution dimension:
 
@@ -59,29 +62,34 @@ A release evidence directory contains, per ABI:
 <abi>/rootfs-build.lock.json
 <abi>/rootfs.spdx.json
 <abi>/executable-allowlist.json
+<abi>/apk-closure.json
+<abi>/producer-inputs.json
+<abi>/interpreter-alias-transformations.json
 ```
 
 The Cargo-locked SDK is the source of rootfs archive identities. Its
-`docs/toolchains/runtime-pins.json` selects `3.24.2-user1`, and the per-ABI
-`docs/mobile-linux/releases/3.24.2-user1/<abi>/rootfs-manifest.json` records the
+`docs/toolchains/runtime-pins.json` selects `3.24.2-user3`, and the per-ABI
+`docs/mobile-linux/releases/3.24.2-user3/<abi>/rootfs-manifest.json` records the
 archive's exact size, SHA-256 and immutable file inventory. The source minirootfs
 hash is a separate input identity.
 
-RC3 publishes both Android archives and complete evidence. Product
-`scripts/lib/mobile-linux-rootfs-release.json` selects the release tag;
+The host file `scripts/lib/mobile-linux-rootfs-release.json` selects the release tag.
 `fetch-sdk-rootfs.py` checks downloaded archive bytes against the locked SDK,
 and staging compares all supplied evidence to those committed records.
 The SDK validates lock, archive policy, inventory and original APK/source closure.
 
 The [release preparation script](../../scripts/mobile-linux/prepare-sdk-release.py)
-also installs the checksum-pinned native-only Maven and XCFramework bundles and
-stages resources for both Android distributions. Android archives are stored as
+can rebuild Android support from the locked SDK if the published Maven bundle lags.
+The published SDK manifest currently pins `43382a20`, while Cargo pins `455b198a`.
+Do not use those prebuilt iOS resources for this revision. Build iOS support and the
+toolchain image from the locked SDK via `apps/ios/native/scripts/build-linux-runtime.sh`.
+
+Android archives are stored as
 `rootfs.tar.gz.bin` to retain exact gzip bytes through asset merging. The final
 APK verifier checks the packaged assets and native-support closure.
-For iOS the script installs the tested default-user fakefs ZIP, RootfsPatch and
-vDSO from the published staging bundle. SDK source identity and archive hashes
-are checked before use. [Clean-machine commands](build-from-release.md) describe
-all preparation and product FFI build steps.
+Keep the native manifests and the iOS archive verification receipt with the
+candidate. The [distribution checklist](distribution-notices.md) details the
+additional release evidence, including corresponding source.
 
 Release deliverables must also include:
 

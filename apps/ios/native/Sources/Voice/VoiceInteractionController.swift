@@ -639,6 +639,8 @@ final class VoiceInteractionController {
     private(set) var phase: VoiceInteractionPhase = .paused
     private(set) var caption = ""
     private(set) var detailOverride: String?
+    private var quotaNotice: IOSAudioProviderService.QuotaNotice?
+    var quotaAccountName: String? { quotaNotice?.name }
 
     let voiceCapture: VoiceCapture
     let capability: VoiceCapabilityModel
@@ -780,6 +782,10 @@ final class VoiceInteractionController {
     }
 
     var statusDetail: String {
+        if let quotaNotice, activeAudioConfigurationSnapshot?.revision != capability.configurationSnapshot.revision ||
+            !capability.cloudService.isCurrent(quotaNotice, bindings: voiceBindings, owner: activeVoiceAudioOwner) {
+            return String(localized: "voice_turn_cancelled_retry")
+        }
         if let detailOverride, !detailOverride.isEmpty { return detailOverride }
         if handsFree { return String(localized: "audio_realtime_interruptible") }
         switch phase {
@@ -839,6 +845,7 @@ final class VoiceInteractionController {
         activeRecognitionRoute = AudioConfigurationRuntime.route(kind: .recognition, snapshot: capability.configurationSnapshot)
         activeSpeechRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: capability.configurationSnapshot)
         dictationCompletion = onTranscript
+        guard !showKnownVoiceQuota() else { return }
         guard currentReadiness.isReadyForDictation else {
             recoverUnavailablePermissionsOrRequireConfiguration(for: .dictation)
             return
@@ -870,6 +877,7 @@ final class VoiceInteractionController {
         activeRecognitionRoute = AudioConfigurationRuntime.route(kind: .recognition, snapshot: capability.configurationSnapshot)
         activeSpeechRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: capability.configurationSnapshot)
         rejectedFlowTranscript = onRejectedTranscript
+        guard !showKnownVoiceQuota() else { return }
         if capability.configurationSnapshot.configuration.conversation.mode == "realtime" {
             startRealtimeConversation()
             return
@@ -940,6 +948,7 @@ final class VoiceInteractionController {
         activeRecognitionRoute = AudioConfigurationRuntime.route(kind: .recognition, snapshot: capability.configurationSnapshot)
         activeSpeechRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: capability.configurationSnapshot)
         detailOverride = nil
+        guard !showKnownVoiceQuota() else { return }
         if mode == .flow, capability.configurationSnapshot.configuration.conversation.mode == "realtime" {
             startRealtimeConversation()
             return
@@ -1173,7 +1182,9 @@ final class VoiceInteractionController {
                 close(cancelOwnedTurn: false)
                 return
             }
-            if !realtimeStartPending && !realtimeSession.isActive {
+            // A visible failure stays visible after cleanup. If its receipt
+            // already arrived there is no later idle event to wait for.
+            if !realtimeStartPending, !realtimeSession.isActive {
                 ownsRealtimeSession = false
                 close(cancelOwnedTurn: false)
                 return
@@ -1412,7 +1423,7 @@ final class VoiceInteractionController {
                 self.realtimeStartPending = false
                 self.ownsRealtimeSession = !stopped
                 if self.finishRealtimeAfterNavigation { self.close(cancelOwnedTurn: false) }
-                else { self.fail(String(localized: "voice_turn_cancelled_retry")) }
+                else if self.phase != .failed { self.fail(String(localized: "voice_turn_cancelled_retry")) }
             }
             catch {
                 guard self.generation == operation else { return }
@@ -1421,7 +1432,7 @@ final class VoiceInteractionController {
                 self.realtimeStartPending = false
                 self.ownsRealtimeSession = !stopped
                 if self.finishRealtimeAfterNavigation { self.close(cancelOwnedTurn: false) }
-                else { self.fail(error.localizedDescription) }
+                else if self.phase != .failed { self.fail(error.localizedDescription) }
             }
         }
     }
@@ -2343,7 +2354,39 @@ final class VoiceInteractionController {
         }
     }
 
+    private var voiceBindings: [AudioCloudBinding] {
+        guard let config = activeAudioConfigurationSnapshot?.configuration else { return [] }
+        var bindings: [AudioCloudBinding] = []
+        if usesRealtimeConversation {
+            bindings = [config.conversation.cloud]
+        } else {
+            if config.recognition.source == .provider { bindings.append(config.recognition.cloud) }
+            if mode == .flow && config.speech.source == .provider { bindings.append(config.speech.cloud) }
+        }
+        return bindings
+    }
+
+    /// Use the same preflight on initial entry and retry, even if a previous
+    /// capability preview still appears ready or has not completed.
+    private func showKnownVoiceQuota() -> Bool {
+        guard let notice = capability.cloudService.quotaNotice(
+            bindings: voiceBindings, owner: activeVoiceAudioOwner, knownOnly: true
+        ) else { return false }
+        fail(AudioAccountIssue.quota.message)
+        quotaNotice = notice
+        return true
+    }
+
     private func transition(to newPhase: VoiceInteractionPhase) {
+        // Freeze the verified name with the failure. A later directory refresh
+        // must not relabel a previous failure with the new account's name.
+        quotaNotice = nil
+        if (newPhase == .failed || newPhase == .configurationRequired),
+           AudioAccountIssue.legacy(detailOverride ?? "") == .quota {
+            quotaNotice = capability.cloudService.quotaNotice(
+                bindings: voiceBindings, owner: activeVoiceAudioOwner, knownOnly: false
+            )
+        }
         guard phase != newPhase else { return }
         phase = newPhase
         #if canImport(UIKit)

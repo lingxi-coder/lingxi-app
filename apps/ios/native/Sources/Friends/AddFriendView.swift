@@ -39,19 +39,10 @@ struct AddFriendView: View {
         .navigationBarBackButtonHidden(onBack != nil)
         .toolbar {
             if let onBack {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 4) {
-                        Button(action: onBack) {
-                            Image(systemName: "chevron.backward")
-                                .font(.body.weight(.semibold))
-                                .minimumHitTarget()
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text("remote_back"))
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("remote_back", systemImage: "chevron.backward", action: onBack)
+                        .labelStyle(.iconOnly)
                         .accessibilityIdentifier("friends.add.back")
-                        Text("friends_add").font(.headline).lineLimit(1)
-                    }
                 }
             }
         }

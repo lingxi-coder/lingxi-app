@@ -381,6 +381,10 @@ enum TeamExecutionContract {
         default: return false
         }
     }
+    static func validAutoReplyApprovals(_ ids: [String]) -> Bool {
+        ids.count <= 8 && Set(ids).count == ids.count && ids.allSatisfy { identifier($0) }
+    }
+
     static func validate(_ value: [String: Any]) throws {
         func fail() throws -> Never { throw TeamMessageFailure(code: "INVALID_INPUT") }
         guard Set(value.keys) == ["schemaVersion", "commandId", "teamId", "generation", "action", "payload"],
@@ -502,7 +506,11 @@ enum TeamExecutionContract {
             }
         case "submit":
             // A message that asks Bots, carries files, or both.
-            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn"])
+            try shape(["conversationId", "messageId", "changeId", "text", "targets"], ["replyTo", "attachments", "formats", "mentionEntities", "channelMode", "channelGeneration", "timeZone", "voiceTurn", "approvedAutoReplyBotIds"])
+            if let approved = payload["approvedAutoReplyBotIds"] {
+                guard let ids = approved as? [String], validAutoReplyApprovals(ids),
+                      (payload["targets"] as? [String])?.isEmpty == true, payload["voiceTurn"] == nil else { try fail() }
+            }
             if let voice = payload["voiceTurn"] {
                 guard payload.count == 6, let flag = voice as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID(), flag.boolValue,
                       (payload["targets"] as? [String])?.count == 1, validCallText(payload["text"] as? String ?? "") else { try fail() }

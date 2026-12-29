@@ -289,7 +289,7 @@ struct ChatView: View {
                         .accessibilityIdentifier("conversation.retry-authoring-binding")
                 }
                 if let guidance = AudioSetupGuidance.forPhase(voiceInteraction.phase, message: voiceInteraction.statusDetail, realtime: voiceInteraction.usesRealtimeConversation) {
-                    AudioSetupBanner(guidance: guidance, onConfigure: onOpenVoiceSettings, onDismiss: voiceInteraction.close)
+                    AudioSetupBanner(guidance: guidance, onConfigure: onOpenVoiceSettings, onDismiss: voiceInteraction.close, accountName: voiceInteraction.quotaAccountName)
                 } else if voiceInteraction.isPresented {
                     InlineVoicePanel(
                         controller: voiceInteraction,

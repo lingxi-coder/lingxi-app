@@ -54,6 +54,15 @@ class AppFlowUiTest {
 
     private val rule get() = composeRule
 
+    @org.junit.After
+    fun finishSessionPreparationBeforeDisposingCompose() {
+        // Restore may still be preparing the native source when the last UI
+        // assertion passes. Keep this rule's dispatcher alive until it settles.
+        rule.waitUntil(30_000) {
+            com.lingxi.code.conversation.SessionAdmissionGate.pendingSessionIds().isEmpty()
+        }
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun mainWindow_resizesContentForTheIme() {
@@ -146,7 +155,9 @@ class AppFlowUiTest {
         val request = com.lingxi.code.apps.AuthoringRequest(java.util.UUID.randomUUID().toString(), "create",
             "Recovery " + projectID.take(8), projectID, java.util.UUID.randomUUID().toString())
         com.lingxi.code.apps.AuthoringIntentStore(context).saveRequest(request, com.lingxi.code.model.SessionMode.Code)
-        projects.createAuthoringPlaceholder(request.name, com.lingxi.code.model.SessionMode.Code, projectID, request.selectionId)
+        kotlinx.coroutines.withTimeout(30_000) {
+            projects.createAuthoringPlaceholder(request.name, com.lingxi.code.model.SessionMode.Code, projectID, request.selectionId)
+        }
         rule.waitUntil(10_000) { rule.onAllNodesWithTag(UiTags.projectRow(projectID)).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithTag(UiTags.projectRow(projectID)).performClick()
         rule.onNodeWithText(context.getString(R.string.local_app_authoring_recover)).performScrollTo().performClick()

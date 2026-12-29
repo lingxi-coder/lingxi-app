@@ -99,9 +99,9 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
         case .chat: chat()
         case .code: code()
         case .cron: cron()
-        case .bots: BotsTab()
-        case .friends: FriendsTab(openConversation: openInboxRow)
-        case .teams: TeamsTab()
+        case .bots: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { BotsTab() }
+        case .friends: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { FriendsTab(openConversation: openInboxRow) }
+        case .teams: CommunityTerms(onDecline: { navigation.userSelectedTab(.chat) }) { TeamsTab() }
         case .notifications: NotificationsView(navigation: navigation)
         case .settings:
             settings().onChange(of: navigation.settingsPath) { old, new in
@@ -343,21 +343,13 @@ private struct MainDrawerToolbar: ViewModifier {
             .toolbarTitleDisplayMode(showsButton ? .inline : titleDisplayMode)
             .toolbar {
                 if showsButton {
-                    ToolbarItem(placement: .title) {
-                        Button(action: navigation.showSidebar) {
-                            HStack(spacing: 10) {
-                                Image(systemName: "line.3.horizontal")
-                                    .font(.body.weight(.medium))
-                                Text(tab.title).font(.headline).lineLimit(1)
-                            }
-                            .minimumHitTarget(alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(Text(tab.title))
-                        .accessibilityHint(Text("drawer_open_sidebar_a11y"))
-                        .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("navigation.open")
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // The navigation bar lays out its own title independently of either action.
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(tab.title, systemImage: "line.3.horizontal", action: navigation.showSidebar)
+                            .labelStyle(.iconOnly)
+                            .tint(.primary)
+                            .accessibilityHint(Text("drawer_open_sidebar_a11y"))
+                            .accessibilityIdentifier("navigation.open")
                     }
                 }
             }

@@ -43,15 +43,15 @@ internal fun remoteFileDownloadProblem(message: String?, incomplete: String, loc
 
 /** Original-byte transfer is separate from the camera/image-compression picker. */
 @Composable
-internal fun RemoteFilesPanel(manager: RemoteControlManager, hostId: String, sessionId: String, enabled: Boolean) {
+internal fun RemoteFilesPanel(manager: RemoteControlManager, hostId: String, sessionId: String, admitSharing: () -> Boolean, enabled: Boolean) {
     val uid by manager.uid.collectAsState()
     androidx.compose.runtime.key(uid, hostId, sessionId) {
-        RemoteFilesContent(manager, hostId, sessionId, enabled)
+        RemoteFilesContent(manager, hostId, sessionId, admitSharing, enabled)
     }
 }
 
 @Composable
-private fun RemoteFilesContent(manager: RemoteControlManager, hostId: String, sessionId: String, enabled: Boolean) {
+private fun RemoteFilesContent(manager: RemoteControlManager, hostId: String, sessionId: String, admitSharing: () -> Boolean, enabled: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val uid by manager.uid.collectAsState()
@@ -209,7 +209,10 @@ private fun RemoteFilesContent(manager: RemoteControlManager, hostId: String, se
                 TextButton(enabled = available && !busy, onClick = { if (!busy) {
                     busy = true
                     operation = scope.launch {
-                        try { client().sendPromptWithFiles(sessionId, file.name, emptyList(), listOf(file.fileRef)) }
+                        try {
+                            val port = client()
+                            if (admitSharing()) port.sendPromptWithFiles(sessionId, file.name, emptyList(), listOf(file.fileRef))
+                        }
                         catch (error: CancellationException) { throw error }
                         catch (error: Exception) { problem = error.message }
                         finally { busy = false }

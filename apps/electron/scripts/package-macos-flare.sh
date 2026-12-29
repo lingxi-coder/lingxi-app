@@ -12,7 +12,9 @@ readonly ENGINE_DIR="${REPO_ROOT}"
 readonly PROVISIONING_PROJECT="${ELECTRON_DIR}/macos-signing/ProvisioningBootstrap.xcodeproj"
 
 readonly FLARE_TEAM_ID="AZ4AX7J833"
-readonly FLARE_CERTIFICATE_NAME="Apple Development: lingfeng luo (KQ7KX8LCYL)"
+readonly FLARE_DEVELOPMENT="Apple Development: lingfeng luo (KQ7KX8LCYL)"
+readonly FLARE_DEVELOPER_ID="Developer ID Application: Flare App, Inc. (${FLARE_TEAM_ID})"
+notarize=false
 
 channel="${LINGXI_CREDENTIAL_BROKER_CHANNEL:-development}"
 launch_after_build=false
@@ -25,10 +27,10 @@ fast=false
 
 usage() {
   cat <<'EOF'
-Usage: package-macos-flare.sh [--fast] [--channel development|production] [--check] [--launch] [--reuse-existing] [--no-register] [--output-root DIR] [--print-config]
+Usage: package-macos-flare.sh [--fast] [--channel development|production] [--check] [--notarize] [--launch] [--reuse-existing] [--no-register] [--output-root DIR] [--print-config]
 
 Build, sign, and verify the LingXi macOS Electron app with the Flare App, Inc.
-Apple Development identity. The script discovers matching installed macOS
+Apple Development identity by default. The script discovers matching installed macOS
 provisioning profiles and asks Xcode Automatic Signing to create missing ones
 unless explicit paths are supplied through:
 
@@ -36,7 +38,11 @@ unless explicit paths are supplied through:
   LINGXI_MAC_BROKER_PROVISIONING_PROFILE
   LINGXI_MAC_AUDIO_PROVISIONING_PROFILE
 
-For Electron-only changes, LINGXI_BRIDGE_SERVER_BIN may point to an existing
+Production uses the Flare Developer ID Application identity, three explicit
+Developer ID profiles, and LINGXI_MAC_NOTARY_PROFILE (a Keychain profile name).
+Only --channel production --notarize submits a ZIP to Apple.
+
+For development Electron-only changes, LINGXI_BRIDGE_SERVER_BIN may point to an existing
 portable release bridge-server built from the same Rust sources. This skips
 Cargo rebuilding; packaging still verifies its architecture and portability,
 signs the complete app, and runs static and runtime verification.
@@ -44,7 +50,8 @@ signs the complete app, and runs static and runtime verification.
 Options:
   --channel CHANNEL  Credential namespace to package (default: development)
   --fast             Development-only Cargo profile, requires an isolated output root
-  --check            Validate signing assets without building
+  --check            Validate signing assets without building or submitting
+  --notarize         Submit the verified production app to Apple and staple
   --launch           Launch the verified packaged app
   --no-register      Do not let Xcode create or download missing profiles
   --output-root DIR  Put package outputs in an isolated directory outside the checkout
@@ -72,6 +79,10 @@ while (($# > 0)); do
       ;;
     --fast)
       fast=true
+      shift
+      ;;
+    --notarize)
+      notarize=true
       shift
       ;;
     --check)
@@ -119,11 +130,15 @@ fi
 
 case "$channel" in
   development)
+    readonly FLARE_CERTIFICATE_NAME="$FLARE_DEVELOPMENT"
+    [[ "$notarize" == false ]] || fail '--notarize requires --channel production'
     readonly desktop_bundle_id="com.lingxi.code.development"
     readonly broker_bundle_id="com.lingxi.code.credential-broker.development"
     readonly audio_bundle_id="com.lingxi.code.audio-helper.development"
     ;;
   production)
+    readonly FLARE_CERTIFICATE_NAME="$FLARE_DEVELOPER_ID"
+    auto_register=false
     readonly desktop_bundle_id="com.lingxi.code"
     readonly broker_bundle_id="com.lingxi.code.credential-broker"
     readonly audio_bundle_id="com.lingxi.code.audio-helper"
@@ -157,8 +172,27 @@ if [[ -n "${LINGXI_BRIDGE_SERVER_BIN:-}" ]]; then
   esac
 fi
 
+if [[ "$channel" == production ]]; then
+  [[ "$reuse_existing" == false ]] || fail 'production requires a fresh build'
+  [[ "$preflight_only" == true || "$notarize" == true ]] || fail 'production requires --notarize or --check'
+  [[ -n "${LINGXI_MAC_PROVISIONING_PROFILE:-}" && -n "${LINGXI_MAC_BROKER_PROVISIONING_PROFILE:-}" &&
+     -n "${LINGXI_MAC_AUDIO_PROVISIONING_PROFILE:-}" ]] || fail 'production requires three explicit Developer ID profiles'
+  [[ -n "${LINGXI_MAC_NOTARY_PROFILE:-}" ]] || fail 'LINGXI_MAC_NOTARY_PROFILE must name the Keychain profile'
+  export LINGXI_CREDENTIAL_BROKER_CHANNEL=production
+  (cd "$ELECTRON_DIR" && node --input-type=module -e 'import {assertDirectInputs} from "./scripts/direct-release.mjs"; import {readJson} from "./scripts/package-support.mjs"; assertDirectInputs(readJson("package.json").version)')
+fi
+
 [[ "$(uname -s)" == "Darwin" ]] || fail 'macOS is required'
-[[ "$(uname -m)" == "arm64" ]] || fail 'an Apple silicon Mac is required'
+native_arch="$(uname -m)"
+case "$native_arch" in
+  arm64) target_arch=arm64 ;;
+  x86_64)
+    [[ "$(/usr/sbin/sysctl -in sysctl.proc_translated 2>/dev/null || true)" != 1 ]] || fail 'native Intel hardware is required for x64 packaging'
+    target_arch=x64
+    ;;
+  *) fail 'native arm64 or x86_64 macOS is required' ;;
+esac
+[[ "$(node -p 'process.arch')" == "$target_arch" ]] || fail 'Node must match the native Mac architecture'
 
 if [[ -n "$output_root" ]]; then
   [[ "$output_root" == /* ]] || fail '--output-root must be an absolute path'
@@ -180,6 +214,12 @@ for required_command in /usr/bin/codesign /usr/bin/security /usr/bin/xcrun cargo
   command -v "$required_command" >/dev/null 2>&1 || fail "required command is unavailable: ${required_command}"
 done
 
+if [[ "$channel" == production ]]; then
+  /usr/bin/xcrun --find notarytool >/dev/null
+  /usr/bin/xcrun --find stapler >/dev/null
+  [[ -x /usr/sbin/spctl ]] || fail 'spctl is required for direct distribution'
+fi
+
 configured_team_id="${LINGXI_MAC_TEAM_ID:-$FLARE_TEAM_ID}"
 [[ "$configured_team_id" == "$FLARE_TEAM_ID" ]] || {
   fail "LINGXI_MAC_TEAM_ID must remain ${FLARE_TEAM_ID} to match the iOS Flare App, Inc. team"
@@ -194,6 +234,8 @@ identity_count="$(printf '%s\n' "$identity_hashes" | awk 'NF { count += 1 } END 
   fail "expected exactly one valid '${FLARE_CERTIFICATE_NAME}' identity, found ${identity_count}; open Xcode > Settings > Accounts > Flare App, Inc. > Manage Certificates"
 }
 identity_hash="$(printf '%s\n' "$identity_hashes" | awk 'NF { print; exit }')"
+
+[[ "$identity_hash" =~ ^[[:xdigit:]]{40}$ ]] || fail 'invalid signing certificate hash'
 
 scratch_dir="$(mktemp -d "${TMPDIR:-/tmp}/lingxi-macos-signing.XXXXXX")"
 cleanup() {
@@ -267,7 +309,7 @@ register_profile_with_xcode() {
     -quiet \
     -allowProvisioningUpdates \
     -allowProvisioningDeviceRegistration \
-    ARCHS=arm64 \
+    ARCHS="$native_arch" \
     CODE_SIGN_STYLE=Automatic \
     CODE_SIGN_IDENTITY='Apple Development' \
     DEVELOPMENT_TEAM="$FLARE_TEAM_ID" \
@@ -380,7 +422,7 @@ NODE
     npm run verify:package
   )
   package_version="$(node -p "require('${ELECTRON_DIR}/package.json').version")"
-  app_path="${LINGXI_PACKAGE_OUTPUT_ROOT}/LingXi-Code-${package_version}-mac-arm64/LingXi Code.app"
+  app_path="${LINGXI_PACKAGE_OUTPUT_ROOT}/LingXi-Code-${package_version}-mac-${target_arch}/LingXi Code.app"
   [[ -d "$app_path" ]] || fail "verified app is missing: ${app_path}"
   log "verified existing app: ${app_path}"
   if [[ "$launch_after_build" == true ]]; then
@@ -414,6 +456,9 @@ NODE
 fi
 
 runtime_args=(--build-runtime)
+if [[ "$channel" == production ]]; then
+  export LINGXI_FLARE_DIRECT=1
+fi
 if [[ "$fast" == true ]]; then
   runtime_args+=(--fast)
   # The Data host retains its pinned release profile and its own target.
@@ -446,11 +491,14 @@ log 'building the pinned Desktop runtime and IM CLI, packaging and signing the E
   cd "$ELECTRON_DIR"
   npm run package:mac -- "${runtime_args[@]}"
   time npm run verify:package
+  if [[ "$channel" == production ]]; then
+    node scripts/mac-direct.mjs --notarize
+  fi
 )
 
 package_version="$(node -p "require('${ELECTRON_DIR}/package.json').version")"
 release_root="${LINGXI_PACKAGE_OUTPUT_ROOT:-${ELECTRON_DIR}/dist}"
-app_path="${release_root}/LingXi-Code-${package_version}-mac-arm64/LingXi Code.app"
+app_path="${release_root}/LingXi-Code-${package_version}-mac-${target_arch}/LingXi Code.app"
 [[ -d "$app_path" ]] || fail "verified app is missing: ${app_path}"
 
 log "verified app: ${app_path}"

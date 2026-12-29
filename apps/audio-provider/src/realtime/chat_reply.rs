@@ -4,6 +4,20 @@ use super::*;
 use sdk::protocol::{ChatRequest, NativeExtension, ProtocolFamily, StreamEvent};
 use sdk::providers::openai::chat_audio::{ChatAudioFormat, ChatAudioOutput};
 
+struct ReplyFailure(Option<&'static str>);
+
+impl From<()> for ReplyFailure {
+    fn from(_: ()) -> Self {
+        Self(None)
+    }
+}
+
+impl From<sdk::protocol::LlmError> for ReplyFailure {
+    fn from(error: sdk::protocol::LlmError) -> Self {
+        Self(crate::account_failure_reason(error.kind()))
+    }
+}
+
 pub(super) async fn start<F: Send + 'static>(
     host: &AudioProviderHost,
     mut request: AudioRequest,
@@ -82,7 +96,7 @@ pub(super) async fn start<F: Send + 'static>(
                     {
                         break
                     }
-                    _ => return Err(()),
+                    _ => return Err(ReplyFailure(None)),
                 }
             }
             let req = build_request(&model, pcm, request.question.as_deref())?;
@@ -106,8 +120,7 @@ pub(super) async fn start<F: Send + 'static>(
                     .client
                     .chat()
                     .complete_in(&selected.route.profile_name, &req, &options)
-                    .await
-                    .map_err(|_| ())?;
+                    .await?;
                 for block in result.message.content {
                     if let sdk::protocol::ContentBlock::ProviderContent { value, .. } = block {
                         if let Some(data) = value.string_at("/audio/data") {
@@ -120,11 +133,10 @@ pub(super) async fn start<F: Send + 'static>(
                     .client
                     .chat()
                     .stream_in(&selected.route.profile_name, &req, &options)
-                    .await
-                    .map_err(|_| ())?;
+                    .await?;
                 let mut ended = false;
                 while let Some(event) = stream.next().await {
-                    match event.map_err(|_| ())? {
+                    match event? {
                         StreamEvent::ProviderContent { value, .. } => {
                             if let Some(data) = value.string_at("/audio/data") {
                                 append(&data)?;
@@ -135,7 +147,7 @@ pub(super) async fn start<F: Send + 'static>(
                     }
                 }
                 if !ended {
-                    return Err(());
+                    return Err(ReplyFailure(None));
                 }
             }
             let audio = decode_reply(&encoded, limit, model == "glm-4-voice")?;
@@ -151,9 +163,28 @@ pub(super) async fn start<F: Send + 'static>(
                 .map_err(|_| ())?;
             Ok(())
         };
-        tokio::select! {_=cancel.cancelled()=>{},_=tx.closed()=>{},result=tokio::time::timeout(Duration::from_millis(request.timeout_ms.min(120000)),run)=>{
-            if matches!(result,Ok(Ok(()))){cancel.cancelled().await;}else{let _=tx.try_send(json!({"type":"error","sessionId":session,"operationId":id,"message":"Chat audio reply failed"}).to_string());}
-        }}
+        let result = tokio::select! {
+            _ = cancel.cancelled() => return,
+            _ = tx.closed() => return,
+            result = tokio::time::timeout(Duration::from_millis(request.timeout_ms.min(120000)), run) => result,
+        };
+        let failure = match result {
+            Ok(Ok(())) => {
+                cancel.cancelled().await;
+                return;
+            }
+            Ok(Err(ReplyFailure(Some(reason)))) => public_provider_error(Some(reason), ""),
+            Ok(Err(ReplyFailure(None))) => {
+                json!({"type":"error","message":"Chat audio reply failed"})
+            }
+            Err(_) => {
+                json!({"type":"error","kind":"timeout","message":"Chat audio reply timed out"})
+            }
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            _ = emit(failure) => {}
+        }
     });
     Ok((lane, events))
 }

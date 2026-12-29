@@ -79,6 +79,8 @@ struct TeamVisualizationView: View {
     @State private var permissions = false
     @State private var error: String?
     @State private var attempt = 0
+    @State private var reconnect: UUID?
+    @State private var lastAuthorized: TeamVisualizationTransfer.CacheKey?
     @State private var mountID = UUID()
     @State private var ship: (([String: Any]) -> Void)?
     @State private var detachObserver: (() -> Void)?
@@ -131,8 +133,15 @@ struct TeamVisualizationView: View {
         }
         .visualizationPanel()
         .accessibilityIdentifier("teams.visualization." + (reference.page?.id ?? "unavailable"))
-        .task(id: TaskKey(reference: reference, cacheKey: cacheKey, offline: model.offline, attempt: attempt, access: model.conversationDataRevision,
+        .task(id: TaskKey(reference: reference, cacheKey: cacheKey, offline: model.offline, admitted: !model.offline || model.canRecoverCard(cacheKey), attempt: attempt, access: model.conversationDataRevision,
                           foreground: scenePhase == .active)) { await mount() }
+        .task(id: reconnect) {
+            guard let ticket = reconnect else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled, ticket == reconnect, scenePhase == .active,
+                  !model.offline || (lastAuthorized == cacheKey && model.canRecoverCard(cacheKey)) else { return }
+            attempt += 1
+        }
         .onChange(of: expanded) { _, value in ship?(["type": "layout", "value": ["expanded": value]]) }
         .onChange(of: colorScheme) { _, _ in ship?(["type": "layout", "value": ["theme": theme]]) }
         .onDisappear { retire() }
@@ -162,6 +171,7 @@ struct TeamVisualizationView: View {
         let reference: TeamVisualizationReference
         let cacheKey: TeamVisualizationTransfer.CacheKey
         let offline: Bool
+        let admitted: Bool
         let attempt: Int
         let access: Int
         let foreground: Bool
@@ -203,7 +213,8 @@ struct TeamVisualizationView: View {
     }
 
     private func fail(preservingBundle: Bool = false) {
-        if !preservingBundle { model.visualizationBundles.forget(cacheKey) }
+        reconnect = preservingBundle ? UUID() : nil
+        if !preservingBundle { lastAuthorized = nil; model.visualizationBundles.forget(cacheKey) }
         retire()
         error = String(localized: "teams_data_unavailable")
     }
@@ -229,8 +240,19 @@ struct TeamVisualizationView: View {
     }
 
     private func mount() async {
+        let retrying = reconnect != nil
+        reconnect = nil
         retire()
-        guard !model.offline, scenePhase == .active, let page = reference.page else { return }
+        guard scenePhase == .active, let page = reference.page else { return }
+        // A previously mounted card can reauthorize over HTTP while the directory
+        // listener backs off. Never display cached rows or mark the team online.
+        if model.offline {
+            guard lastAuthorized == cacheKey, model.canRecoverCard(cacheKey) else { return }
+            if !retrying {
+                reconnect = UUID()
+                return
+            }
+        }
         let mounted = mountID
         defer { if mountID == mounted { retire() } }
         error = nil
@@ -245,6 +267,8 @@ struct TeamVisualizationView: View {
             guard let bundle = opened["bundle"], let state = opened["state"] else {
                 throw TeamMessageFailure(code: "INVALID_DATA")
             }
+            guard !model.offline || model.canRecoverCard(cacheKey) else { return }
+            lastAuthorized = cacheKey
             detachObserver = model.observeVisualization(conversation: conversation, message: page.id, version: page.version)
             payload = ["bundle": bundle, "aliases": reference.bindings.map(\.alias),
                        "state": state, "theme": theme, "locale": locale.identifier(.bcp47), "expanded": expanded]
@@ -255,8 +279,9 @@ struct TeamVisualizationView: View {
                     try await model.checkVisualization(conversation: conversation, message: page.id, version: page.version)
                 } catch let failure as TeamMessageFailure where !Self.authorizationFailures.contains(failure.code) {
                     // The individual binding requests also check access and retry transport failures.
-                } catch is URLError {
+                } catch let error as URLError {
                     try Task.checkCancellation()
+                    if TeamVisualizationTransfer.transientNetworkFailure(error) { throw error }
                 }
             }
         } catch is CancellationError {
@@ -363,6 +388,12 @@ struct TeamVisualizationView: View {
                 waitBeforeRead = true
             } catch {
                 guard !Task.isCancelled, mountID == mounted, watchSubscriptions[alias] === subscription else { return }
+                // Firestore can remain online after the data connection has dropped.
+                // Remove records and pending edits until a fresh read is authorized.
+                if TeamVisualizationTransfer.transientNetworkFailure(error) {
+                    fail(preservingBundle: true)
+                    return
+                }
                 if watchEnded(error) {
                     fail()
                     return

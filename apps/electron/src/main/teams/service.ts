@@ -1,3 +1,5 @@
+import type { DesktopConsent } from '../desktopSafety.js';
+import { automaticBots, senderBotRoute } from './botConsent.js';
 import { assertDesktopDatasetRequest } from './datasetAvailability.js';
 import { readHostSchedulePlan, type HostScheduleFeedUpdate } from './scheduleClock.js';
 import { validateHistoryPage } from './historyPage.js';
@@ -147,6 +149,9 @@ export class TeamsService {
   private readonly hostSignalRetries = new Map<string, number>();
   private readonly stopAccount: () => void;
   private host?: LocalTeamHost;
+  private consent?: DesktopConsent;
+  private readonly botDirectories = new Map<string, ReturnType<typeof automaticBots>>();
+  attachConsent(consent: DesktopConsent) { this.consent = consent; }
   private hostStatusRequest?: { context: TeamAccountContext; status: Promise<SharedHostStatus> };
   constructor(private readonly account: Account, private readonly config: FirebaseOptions, private readonly base = 'https://lingxios.net',
     private readonly emulator?: TeamsFirestoreOptions['emulator'], private readonly watchSnapshot?: typeof import('firebase/firestore').onSnapshot) {
@@ -174,6 +179,7 @@ export class TeamsService {
   onMessagesChanged(callback: (signal?: MessageSignal) => void): () => void { this.events.on('messages', callback); return () => { this.events.off('messages', callback); }; }
   private reset(clearAuthentication = true): void {
     this.epoch++;
+    this.botDirectories.clear();
     this.listRequest = undefined;
     this.serviceChat = undefined;
     this.hostStatusRequest = undefined;
@@ -323,7 +329,7 @@ export class TeamsService {
     try { return await opening; } finally { if (this.dataOpening === opening) this.dataOpening = undefined; }
   }
   /** `keepAfterReset` is only for a request whose answer is spent authority that cannot be asked for again (a start permit): the caller already holds the sending account's context and keeps the answer under that account. */
-  private async request<T>(path = '', body?: unknown, keepAfterReset = false, signal?: AbortSignal): Promise<T> {
+  private async request<T>(path = '', body?: unknown, keepAfterReset = false, signal?: AbortSignal, beforeSend?: () => void): Promise<T> {
     this.syncAccount();
     if (!this.uid) throw new Error('SIGN_IN_REQUIRED');
     const uid = this.uid, epoch = this.epoch;
@@ -334,19 +340,22 @@ export class TeamsService {
       this.syncAccount();
       if (epoch !== this.epoch || this.account.snapshot().user?.uid !== uid) throw new Error('INVALID_SESSION');
       return token;
-    });
+    }, beforeSend ? (url, options) => {
+      beforeSend();
+      return fetch(url, options);
+    } : undefined);
     const result = await transport<T>(path, body, signal);
     this.syncAccount();
     if (!keepAfterReset && (epoch !== this.epoch || this.account.snapshot().user?.uid !== uid)) throw new Error('INVALID_SESSION');
     return result;
   }
-  private async checked<T>(expectedUid: string, path = '', body?: unknown, signal?: AbortSignal): Promise<T> {
+  private async checked<T>(expectedUid: string, path = '', body?: unknown, signal?: AbortSignal, beforeSend?: () => void): Promise<T> {
     this.syncAccount();
     const currentUid = this.account.snapshot().user?.uid;
     if (currentUid !== expectedUid) throw new Error('INVALID_SESSION');
     const epoch = this.epoch;
     if (!this.uid) throw new Error('SIGN_IN_REQUIRED');
-    const result = await this.request<T>(path, body, false, signal);
+    const result = await this.request<T>(path, body, false, signal, beforeSend);
     if (epoch !== this.epoch) throw new Error('INVALID_SESSION');
     return result;
   }
@@ -448,6 +457,32 @@ export class TeamsService {
     const session = await this.connect(expectedUid);
     return { db: session.db, sdk: this.sdk! };
   }
+  private async senderConsent(command: Parameters<typeof senderBotRoute>[0]) {
+    const consent = this.consent;
+    if (!consent) return;
+    this.syncAccount();
+    const resolve = () => senderBotRoute(command, this.botDirectories.get(command.teamId + '/' + command.generation));
+    const route = resolve();
+    if (!route && command.action !== 'mutate' && command.action !== 'submit') return;
+    try {
+      const owner = route ? consent.captureOwner() : undefined;
+      if (route) await consent.request(route);
+      return {
+        recipients: route?.remote?.targets,
+        beforeSend: () => {
+          try {
+            owner?.();
+            const current = resolve();
+            if (JSON.stringify(route?.remote) !== JSON.stringify(current?.remote)) throw new Error();
+            if (current) consent.assert(current);
+          } catch { throw new Error('AI_CONSENT_REQUIRED'); }
+        },
+      };
+    } catch {
+      // A permanent refusal keeps the outbox from auto-retrying a declined message.
+      throw new Error('AI_CONSENT_REQUIRED');
+    }
+  }
   async messages<T>(command: MessageCommand, expectedUid: string, signal?: AbortSignal): Promise<T> {
     if (this.account.snapshot().user?.uid !== expectedUid) throw new Error('INVALID_SESSION');
     if (!command || !/^[A-Za-z0-9_-]{8,64}$/u.test(command.teamId) || !Number.isSafeInteger(command.generation) || command.generation < 1) throw new Error('INVALID_INPUT');
@@ -456,9 +491,23 @@ export class TeamsService {
         'createUpload', 'putUploadParts', 'finalizeUpload', 'cancelUpload', 'readAttachmentParts', 'revokeAttachment', 'retryReplyVoice'].includes(command.action)) throw new Error('INVALID_INPUT');
       if (command.action === 'pauseSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     } else if (!['create', 'read', 'readStates', 'mutate', 'channelSettings', 'history', 'noticeMessage', 'postHistory', 'postInteraction'].includes(command.action)) throw new Error('INVALID_INPUT');
+    // Only the main process can stamp a human post with its approved implicit recipients.
+    // Reject a renderer-supplied stamp, even on a retry with a previously approved command ID.
+    if ('approvedAutoReplyBotIds' in command || (command.action === 'submit' && command.payload && 'approvedAutoReplyBotIds' in command.payload))
+      throw new Error('INVALID_INPUT');
+    const authorization = this.consent ? await this.senderConsent(command) : undefined;
+    const autoPost = command.action === 'mutate' && command.operation === 'create' ? command
+      : command.action === 'submit' && !command.payload.targets.length ? command.payload : undefined;
+    const recipients = this.consent ? authorization?.recipients
+      : autoPost && this.botDirectories.get(command.teamId + '/' + command.generation)?.get(autoPost.conversationId);
+    const body = autoPost && recipients?.length
+      ? command.action === 'submit'
+        ? { ...command, payload: { ...command.payload, approvedAutoReplyBotIds: [...recipients] } }
+        : { ...command, approvedAutoReplyBotIds: [...recipients] }
+      : command;
     await this.connect(expectedUid);
     signal?.throwIfAborted();
-    const result = await this.checked<T>(expectedUid, '/messages', command, signal);
+    const result = await this.checked<T>(expectedUid, '/messages', body, signal, authorization?.beforeSend);
     if (command.action === 'deleteSharedBot') this.host?.stopBinding(command.teamId, command.payload.sharedBotId);
     if (['create','mutate','createConversation','submit','pauseSharedBot', 'deleteSharedBot','answerWait','cancelTask','approveReply','rejectReply','setConversationPolicy','setConversationAutoReply','setConversationBotScope','endTransfer','revokeAttachment','changeChatSchedule'].includes(command.action)) this.events.emit('messages');
     return result;
@@ -509,6 +558,8 @@ export class TeamsService {
         void this.verifyMissingMember(leaseId, snapshot);
         return;
       }
+      if (snapshot.kind === 'directory')
+        this.botDirectories.set(lease.teamId + '/' + lease.generation, automaticBots(snapshot.conversations));
       this.events.emit('snapshot', { leaseId, snapshot });
       if (snapshot.kind === 'signal' || snapshot.kind === 'error') this.events.emit('messages', snapshot.kind === 'signal' ? snapshot.signal : undefined);
     }, lease.prefetch, lease.postId));
@@ -726,7 +777,8 @@ export class TeamsService {
   async serviceMessages<T>(command: unknown, expectedUid: string): Promise<T> {
     if (this.account.snapshot().user?.uid !== expectedUid) throw new Error('INVALID_SESSION');
     if (!isServiceMessageCommand(command)) throw new Error('INVALID_INPUT');
-    return this.checked<T>(expectedUid, '/messages', command);
+    const authorization = this.consent ? await this.senderConsent(command) : undefined;
+    return this.checked<T>(expectedUid, '/messages', command, undefined, authorization?.beforeSend);
   }
   /** A command about a hosted Bot service itself (`/v1/services`). */
   async services<T>(command: ServiceCommand, expectedUid: string): Promise<T> {

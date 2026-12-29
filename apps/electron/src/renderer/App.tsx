@@ -1,3 +1,4 @@
+import { BrowserPanel } from './components/BrowserPanel';
 import { desktopFeatures } from '../shared/releaseFeatures.js';
 import { BotDesktop } from './components/BotDesktop';
 import { LocalAppsSidebar } from './components/LocalAppsSidebar';
@@ -422,6 +423,8 @@ export function App() {
   const [botServices, setBotServices] = useState(false);
   const [serviceInboxTarget, setServiceInboxTarget] = useState<{ serviceId: string; sessionId: string }>();
   const [visibleService, setVisibleService] = useState<{ serviceId: string; sessionId: string; generation: number }>();
+  const [browserSessions,setBrowserSessions] = useState<string[]>([]);
+  const [expandedBrowserId, setExpandedBrowserId] = useState<string>();
   const [chatTopbar, setChatTopbar] = useState<HTMLDivElement | null>(null);
   const closeBotServices = useCallback(() => setBotServices(false), []);
   const onTeamConversationSelected = useCallback((id: string) => {
@@ -555,7 +558,9 @@ export function App() {
   const conversationCovered = bridge.projectCreationOpen || settingsRoute !== null
     || (sessionPicker !== null && !sessionPickerSuspended);
   const activeActivity = bridge.activeSession ? bridge.bootstrap?.projectCatalogs?.[bridge.activeSession.projectPath]?.sessions.find(row => row.uuid === bridge.activeSession!.sessionId)?.activity_json : undefined;
-  const assistantVisible = page === 'chat' && !bridge.sessionLoading && !conversationCovered;
+  // A covered transcript should not mark incoming replies as read.
+  const assistantVisible = page === 'chat' && !bridge.sessionLoading && !conversationCovered
+    && !(expandedBrowserId && expandedBrowserId === bridge.activeSession?.sessionId);
   // Only an explicit message link owns the viewport. Inbox activity can arrive
   // after resume and must never move the reader to an older result.
   const messageTarget = locatedTarget && !bridge.sessionLoading
@@ -1028,6 +1033,23 @@ export function App() {
     setMessageRequest(null);
   }, []);
 
+  const browserId = !bridge.sessionLoading && page === 'chat' ? settledSession?.sessionId : undefined;
+  const browserOpen = !!browserId && browserSessions.includes(browserId) && !bridge.runtimeCenter.inspectorOpen && !sideChats.open;
+  const needsChat = Boolean(bridge.pendingPermission || bridge.pendingComputerAccess || bridge.pendingAskUserQuestion
+    || bridge.runtimeCenter.overviewOpen || messageTarget || pickerPreview);
+  const browserExpanded = browserOpen && expandedBrowserId === browserId && !needsChat;
+  useLayoutEffect(() => {
+    if (!browserExpanded && expandedBrowserId) setExpandedBrowserId(undefined);
+  }, [browserExpanded, expandedBrowserId]);
+  // Expanded chat is inert. Keep one actionable notification in the browser
+  // header, falling back to chat when an approval hides the compact panel.
+  const dockBrowserNotice = browserOpen && !needsChat;
+  const inboxToast = <DesktopInboxToast compact={dockBrowserNotice} notice={inboxNotice} onPresented={presentInboxNotice}
+      api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
+        dismissInboxNotice(notice);
+        void openInboxNotification(notice).catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '此会话暂时不可用。' : 'This conversation is unavailable.'));
+      }} />;
+  const hideBrowser = () => setBrowserSessions(ids => ids.filter(id => id !== browserId));
   const hasChatTopbar = page === 'teams' || page === 'friends' || page === 'bots';
 
   const displayedTranscript = bridge.sessionLoading ? bridge.sessionResumePreview?.conversation : bridge.conversation;
@@ -1131,6 +1153,15 @@ export function App() {
                 actions={<div className="no-drag" ref={setDatasetsToolbar} />} />}
               <div style={{ display: page === 'chat' && (sidebarMode === 'home' || sidebarMode === 'apps' || botChat) ? 'contents' : 'none' }}>
                 <BetaTopBar
+                  browserToggle={browserId && window.lingxi?.computerSettings?.panel ? {
+                    label: locale.startsWith('zh') ? '共享浏览器' : 'Shared browser', open:browserOpen,
+                    toggle: () => {
+                      if (browserOpen) return hideBrowser();
+                      sideChats.setOpen(false);
+                      bridge.setRuntimeInspectorOpen(false);
+                      setBrowserSessions(ids => [...new Set([...ids,browserId])]);
+                    },
+                  } : undefined}
                   bridge={bridge}
                   app={appChat ? { name: appWorkspace.activeGroup?.name ?? bridge.activeSession!.projectPath.split(/[\\/]+/).at(-1) ?? '', onOpen: showAppLibrary } : undefined}
                   bot={activeBotId !== undefined ? { botId: activeBotId, name: activeBot?.name ?? '', onOpen: () => openBot(activeBotId) } : undefined}
@@ -1149,7 +1180,7 @@ export function App() {
           <div className="desktop-workspace">
           <div className="desktop-content" style={{ background: palette.stageBg }}>
           <div className="desktop-workspace-upper">
-          <main className="desktop-main" style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: palette.stageBg }}>
+          <main className="desktop-main" {...(browserExpanded ? { inert: '' } : {})} style={{ position: 'relative', flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', background: palette.stageBg }}>
           {!pickerPreview && page === 'apps' && localAppInstallStatus && <p role="status" className="local-app-update">{localAppInstallStatus}</p>}
           <ErrorBanner bridge={{ error: localAppNavigationError, clearError: clearLocalAppNavigationError }} presentation={localAppNavigationPresentation} />
           <ErrorBanner bridge={bridge} />
@@ -1174,11 +1205,7 @@ export function App() {
                 onCloseServices={closeBotServices} onVisibleService={setVisibleService} />
             </Suspense>}
           </DesktopDictationProvider>
-          <DesktopInboxToast notice={inboxNotice} onPresented={presentInboxNotice}
-            api={inbox.api} uid={inbox.uid} locale={locale} onDismiss={dismissInboxNotice} onOpen={notice => {
-              dismissInboxNotice(notice);
-              void openInboxNotification(notice).catch(() => setLocalAppNavigationError(locale.startsWith('zh') ? '此会话暂时不可用。' : 'This conversation is unavailable.'));
-            }} />
+          {!dockBrowserNotice && inboxToast}
           <DesktopDictationProvider bridge={bridge} onSettings={() => openSettings({ pageId: 'voice' })}>
             {page === 'friends' && <Suspense fallback={<p role="status" style={{ margin: 'auto' }}>{tr('friends_loading')}</p>}><FriendsPage friends={friends} locale={locale}
               addFriendOpen={!!addFriendWorkspace && addFriendWorkspace === friends.workspace} onAddFriend={openAddFriend} onCloseAddFriend={closeAddFriend} /></Suspense>}
@@ -1330,6 +1357,16 @@ export function App() {
 
           </main>
           {page === 'chat' && !bridge.sessionLoading && <>
+            {browserOpen && browserId && <BrowserPanel key={browserId} session={browserId} zh={locale.startsWith('zh')}
+              expanded={browserExpanded} needsChat={needsChat}
+              notification={dockBrowserNotice ? inboxToast : undefined}
+              onExpand={expanded => setExpandedBrowserId(expanded ? browserId : undefined)}
+              close={hideBrowser} settings={() => openSettings({pageId:'computer-use'})}
+              feedback={async text => {
+                const turn = bridge.sendTrackedPrompt(text, [], [], [], { sessionId: browserId });
+                if (!turn) throw new Error(locale.startsWith('zh') ? '无法发送，请重试' : 'Could not send feedback');
+                await turn.queued;
+              }}/>}
             <RuntimeCenterInspector bridge={planBridge} sideChats={sideChats} />
             {sideChats.open && sideChats.selected && <SideChatPanel key={sideChats.selected.id} controller={sideChats} bridge={bridge} onOpenSettingsPage={pageId => openSettings({ pageId })}
               onOpenProviderSettings={(providerId, _model, restoreFocus) => {

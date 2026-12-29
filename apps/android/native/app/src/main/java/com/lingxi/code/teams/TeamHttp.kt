@@ -1,6 +1,9 @@
 package com.lingxi.code.teams
 
 import com.lingxi.code.BuildConfig
+import com.lingxi.code.account.AccountTokens
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -23,6 +26,13 @@ internal const val TEAMS_API_ROOT = BuildConfig.TEAMS_API_ORIGIN
 /** Cancellation closes the socket, including while a blocking read is in flight.
  * A deadline and bounded executor also bound transports that ignore interruption. */
 internal object TeamHttp {
+    suspend fun idToken(auth: FirebaseAuth, user: FirebaseUser): String? {
+        if (auth.currentUser !== user) throw TeamMessageFailure("INVALID_SESSION")
+        val token = AccountTokens.token(auth, user)
+        if (auth.currentUser !== user) throw TeamMessageFailure("INVALID_SESSION")
+        return token
+    }
+
     private val threads = ThreadFactory { action -> Thread(action, "teams-http").apply { isDaemon = true } }
     private val requests = ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS, ArrayBlockingQueue(32), threads)
     // Change watches get their own executor, so they leave command slots free. A watch thread mostly
@@ -47,7 +57,22 @@ internal object TeamHttp {
     }
 
     /** [seconds] bounds the whole request; a part of a file gets longer than a command does. */
-    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20, waitForChanges: Boolean = false): JSONObject = suspendCancellableCoroutine { continuation ->
+    suspend fun request(url: String, token: String, body: JSONObject?, seconds: Long = 20, waitForChanges: Boolean = false): JSONObject =
+        dispatch(url, token, body, seconds, waitForChanges)
+
+    fun requireProductionReports() {
+        check(com.lingxi.code.safety.mayReport(BuildConfig.INTERNAL_FEATURES, BuildConfig.APPLICATION_ID,
+            com.google.firebase.FirebaseApp.getInstance().options.projectId, TEAMS_API_ROOT))
+    }
+
+    suspend fun sendSafetyReport(token: String?, body: JSONObject): JSONObject {
+        requireProductionReports()
+        require((token == null) == body.optBoolean("anonymous"))
+        return dispatch("https://lingxios.net/v1/safety/reports", token, body, 20, false)
+    }
+
+    private suspend fun dispatch(url: String, token: String?, body: JSONObject?, seconds: Long, waitForChanges: Boolean): JSONObject =
+        suspendCancellableCoroutine { continuation ->
         val executor = if (waitForChanges) watches else requests
         val finished = AtomicBoolean(false)
         val connection = AtomicReference<HttpURLConnection?>()
@@ -75,7 +100,7 @@ internal object TeamHttp {
                     connection.set(socket)
                     if (finished.get()) return@submit
                     socket.connectTimeout = 20000; socket.readTimeout = (seconds * 1000).toInt(); socket.instanceFollowRedirects = false; socket.useCaches = false
-                    socket.setRequestProperty("Authorization", "Bearer $token")
+                    if (token != null) socket.setRequestProperty("Authorization", "Bearer $token")
                     if (body != null) {
                         socket.requestMethod = "POST"; socket.doOutput = true; socket.setRequestProperty("Content-Type", "application/json")
                         val bytes = requestBody(body)

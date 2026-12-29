@@ -93,6 +93,10 @@ struct TeamBotCardView: View {
                     Text("teams_bot_owner \(ownerName)").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if !isOwner {
+                SafetyReportButton(kind: .bot, reference: bot.sharedBotId)
+                SafetyReportButton(kind: .user, reference: bot.maintainer.uid)
+            }
             if !bot.description.isEmpty { Text(bot.description).font(.subheadline) }
             if (bot.state == "published") {
                 TeamBotMemberInfo(bot: bot, cards: cards, unverified: unverified)

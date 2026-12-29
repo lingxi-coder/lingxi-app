@@ -27,10 +27,14 @@ private struct WorkspaceTrashView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(paths.display(item.path))
                     Text(item.date, style: .date).font(.caption).foregroundStyle(.secondary)
+                    if item.interrupted {
+                        Text(FilesStrings.text("erase_incomplete")).font(.caption).foregroundStyle(.secondary)
+                    }
                     HStack {
-                        Button(FilesStrings.text("restore")) {
+                        Button(FilesStrings.text(item.interrupted ? "restore_remaining" : "restore")) {
                             perform {
-                                try await repository.restore(item, protectedPaths: protectedPaths())
+                                try await repository.restore(item, protectedPaths: protectedPaths(),
+                                                             allowPartial: item.interrupted)
                                 items.removeAll { $0.id == item.id }
                             }
                         }
@@ -46,7 +50,8 @@ private struct WorkspaceTrashView: View {
                 else if items.isEmpty { ContentUnavailableView(FilesStrings.text("empty"), systemImage: "trash") }
             }
             .navigationTitle(FilesStrings.text("trash"))
-            .toolbar { Button("common_close") { dismiss() } }
+            .toolbar { Button("common_close") { dismiss() }.disabled(busy) }
+            .interactiveDismissDisabled(busy)
             .task {
                 do { items = try await repository.deletedItems() }
                 catch { self.error = error.localizedDescription }
@@ -76,7 +81,10 @@ private struct WorkspaceTrashView: View {
         Task { @MainActor in
             defer { busy = false }
             do { try await operation() }
-            catch { self.error = error.localizedDescription }
+            catch {
+                self.error = error.localizedDescription
+                if let refreshed = try? await repository.deletedItems() { items = refreshed }
+            }
         }
     }
 }

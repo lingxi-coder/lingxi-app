@@ -64,7 +64,7 @@
         ]
       },
       {
-        "source": "/{assets,download,pricing,privacy,data-deletion,login,console,docs,remote,open}{,/**}",
+        "source": "/{assets,download,pricing,privacy,terms,login,console,docs,remote,open}{,/**}",
         "headers": [
           { "key": "Cache-Control", "value": "no-cache" }
         ]
@@ -89,6 +89,14 @@
             "key": "Referrer-Policy",
             "value": "strict-origin-when-cross-origin"
           }
+        ]
+      },
+      {
+        "source": "/data-deletion{,/**}",
+        "headers": [
+          { "key": "Cache-Control", "value": "no-store" },
+          { "key": "Referrer-Policy", "value": "no-referrer" },
+          { "key": "Content-Security-Policy", "value": "object-src 'none'; base-uri 'none'; frame-ancestors 'none'" }
         ]
       },
       {
@@ -198,6 +206,14 @@
       }
     ],
     "rewrites": [
+      {
+        "source": "/v1/account/deletion",
+        "function": { "functionId": "accountsApi", "region": "us-central1" }
+      },
+      {
+        "source": "/v1/safety/reports",
+        "function": { "functionId": "safetyApi", "region": "us-central1" }
+      },
       {
         "source": "/v1/inbox{,/**}",
         "function": {

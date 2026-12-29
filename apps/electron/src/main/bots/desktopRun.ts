@@ -1,6 +1,7 @@
 import type { DesktopStatus } from '@lingxi/bridge-client';
 import type { SessionRuntime } from '../bridge.js';
 import type { Phase } from '../../shared/botDesktop.js';
+import { isTerminalModelError } from '../bridgeEvents.js';
 import { randomInt } from 'node:crypto';
 
 export type DesktopRuntime = Pick<SessionRuntime, 'sessionId' | 'hasActiveWork' | 'pendingInteractions' | 'observeRemote' | 'renewDesktop' | 'stopDesktop' | 'decideDesktop' | 'sendPrompt' | 'cancelTurn'>;
@@ -182,6 +183,7 @@ export class DesktopRun {
       if (this.runtime.hasActiveWork) throw new Error('Session became busy');
       this.set('working');
       let started = false;
+      let modelFailed = false;
       this.unsubscribe = this.runtime.observeRemote(observation => {
         if (observation.type === 'disposed' || (observation.type === 'state' && observation.state.status !== 'connected')) {
           this.report('disconnect');
@@ -203,7 +205,8 @@ export class DesktopRun {
             || (e.type === 'conversation_controls_changed' && e.controls.permission?.effective === 'bypassPermissions')) return this.stop();
         if (!started && e.type === 'error') return this.stop();
         if (!started) return;
-        if (e.type === 'turn_ended') return this.finish(e.outcome.type === 'cancelled' ? 'stopped' : e.stop_reason === 'error' ? 'failed' : 'ended');
+        if (isTerminalModelError(e)) modelFailed = true;
+        if (e.type === 'turn_ended') return this.finish(e.outcome.type === 'cancelled' ? 'stopped' : modelFailed || e.stop_reason === 'error' ? 'failed' : 'ended');
         if (this.phase !== 'stopping' && e.type === 'tool_use_started') this.set(toolPhase(e.tool));
       });
       const prompt = [

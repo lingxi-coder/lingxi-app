@@ -1,5 +1,6 @@
 package com.lingxi.code.remote
 
+import com.lingxi.code.account.AccountTokens
 import com.lingxi.code.bindings.android.RemoteFileFfi
 import android.content.Context
 import android.os.Build
@@ -67,7 +68,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -93,7 +93,7 @@ class FirebaseRemoteAccount(private val auth: FirebaseAuth = FirebaseAuth.getIns
         val user = auth.currentUser ?: throw IllegalStateException("not signed in")
         if (BuildConfig.DEBUG) android.util.Log.d("RemoteControl", "Requesting account token; refresh=$forceRefresh")
         return try {
-            checkNotNull(user.getIdToken(forceRefresh).await().token) { "no ID token" }.also {
+            checkNotNull(AccountTokens.token(auth, user, forceRefresh)) { "no ID token" }.also {
                 if (BuildConfig.DEBUG) android.util.Log.d("RemoteControl", "Account token ready")
             }
         } catch (error: Exception) {

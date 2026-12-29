@@ -3,6 +3,7 @@ package com.lingxi.code.friends
 import android.content.Context
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.lingxi.code.push.AccountFirestoreCache
 import com.google.firebase.firestore.ListenerRegistration
 import com.lingxi.code.teams.TEAMS_API_ROOT
 import com.lingxi.code.teams.TeamHttp
@@ -150,12 +151,24 @@ internal class FriendsWorkspace(
     fun start() {
         if (started) return
         started = true
+        AccountFirestoreCache.observe(db, this, { it.detachCache() }) { it.rebindCache() }
         auth.addAuthStateListener(authListener)
         accountChanged()
     }
 
     private fun newSession() = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private fun newLookup() = FriendLookup(scope, ::post, ::awaitFriend, ::announce)
+
+    private fun detachCache() {
+        listeners.values.forEach { it.remove() }; listeners.clear()
+    }
+
+    private fun rebindCache() {
+        val uid = mutable.value.uid ?: return
+        if (!started || auth.currentUser?.uid != uid) return
+        detachCache()
+        listenCards(uid); listenBlocks(uid); listenOffers(uid)
+    }
 
     private fun accountChanged() {
         val uid = auth.currentUser?.uid
@@ -175,7 +188,7 @@ internal class FriendsWorkspace(
         listeners.remove(CARDS)?.remove()
         val expected = epoch
         mutable.update { it.copy(cardsFailed = false) }
-        listeners[CARDS] = db.collection("users").document(uid).collection("friends").addSnapshotListener { snapshot, error ->
+        listeners[CARDS] = AccountFirestoreCache.resolve(db).collection("users").document(uid).collection("friends").addSnapshotListener { snapshot, error ->
             if (expected != epoch) return@addSnapshotListener
             if (error != null || snapshot == null) { mutable.update { it.copy(cardsFailed = true) }; return@addSnapshotListener }
             // A document that cannot be placed is skipped: one bad card never fails the list (D13).
@@ -191,7 +204,7 @@ internal class FriendsWorkspace(
         listeners.remove(BLOCKS)?.remove()
         val expected = epoch
         mutable.update { it.copy(blocksFailed = false) }
-        listeners[BLOCKS] = db.collection("users").document(uid).collection("blocks").addSnapshotListener { snapshot, error ->
+        listeners[BLOCKS] = AccountFirestoreCache.resolve(db).collection("users").document(uid).collection("blocks").addSnapshotListener { snapshot, error ->
             if (expected != epoch) return@addSnapshotListener
             if (error != null || snapshot == null) { mutable.update { it.copy(blocksFailed = true) }; return@addSnapshotListener }
             val blocks = snapshot.documents.mapNotNull { document -> document.data?.let { BlockEntry.fromDocument(document.id, it, ::firestoreMillis) } }
@@ -207,7 +220,7 @@ internal class FriendsWorkspace(
         listeners.remove(OFFERS)?.remove()
         val expected = epoch
         mutable.update { it.copy(offersFailed = false) }
-        listeners[OFFERS] = db.collection("users").document(uid).collection("teamOffers").addSnapshotListener { snapshot, error ->
+        listeners[OFFERS] = AccountFirestoreCache.resolve(db).collection("users").document(uid).collection("teamOffers").addSnapshotListener { snapshot, error ->
             if (expected != epoch) return@addSnapshotListener
             if (error != null || snapshot == null) {
                 mutable.update { it.copy(offers = emptyList(), offersFailed = true, offerOps = emptyMap()) }
@@ -251,7 +264,7 @@ internal class FriendsWorkspace(
         val uid = requireNotNull(mutable.value.uid)
         val user = requireNotNull(auth.currentUser)
         check(user.uid == uid)
-        val token = requireNotNull(user.getIdToken(false).await().token)
+        val token = requireNotNull(TeamHttp.idToken(auth, user))
         check(auth.currentUser?.uid == uid)
         val result = http("$apiRoot/v1/friends$path", token, body)
         check(auth.currentUser?.uid == uid)
@@ -472,7 +485,7 @@ internal class FriendsWorkspace(
     fun refreshName(friendUid: String) {
         session.launch {
             try {
-                val profile = db.collection("profiles").document(friendUid).get().await()
+                val profile = AccountFirestoreCache.resolve(db).collection("profiles").document(friendUid).get().await()
                 val name = profile.getString("displayName")?.takeIf { it.isNotEmpty() } ?: return@launch
                 val handle = profile.getString("handle")?.takeIf { it.isNotEmpty() }
                 mutable.update { state ->

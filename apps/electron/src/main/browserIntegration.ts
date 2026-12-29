@@ -1,3 +1,7 @@
+import { isSessionId } from './sessionIdentity.js';
+import { SharedBrowser } from './sharedBrowser.js';
+import { executable } from './headlessPipe.js';
+import type { PanelCommand, PanelState } from '../shared/browserPanel.js';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -228,7 +232,99 @@ export class BrowserIntegration {
     void tick();
   }
 
+  // Only a descriptor issued at process launch may enter its own shared
+  // browser. The legacy descriptor and child-agent identities stay extension-only.
+  private readonly runtimes = new Map<string, { owner: string; panelOnly: boolean; dispose(): void; signal: AbortSignal }>();
+  openRuntime(owner: string) {
+    if (!this.endpoint) throw new Error('Browser service unavailable');
+    const path = join(dirname(this.options.descriptorPath), 'runtime-' + randomUUID() + '.json');
+    const token = randomBytes(32).toString('hex');
+    const controller = new AbortController();
+    writePrivate(path, { url: this.endpoint, token });
+    const dispose = () => {
+      if (!this.runtimes.delete(token)) return;
+      controller.abort();
+      try { unlinkSync(path); } catch { /* An expired file cannot authenticate. */ }
+    };
+    this.runtimes.set(token,{owner,dispose,signal:controller.signal,panelOnly:this.panels.has(owner)});
+    return { path, dispose };
+  }
+
+  private readonly panels = new Map<string, SharedBrowser>();
+
+  dropPanel(owner: string) {
+    const panel = this.panels.get(owner);
+    if (!panel) return;
+    this.panels.delete(owner);
+    this.grants.delete(panel.scope);
+    for (const [key,approval] of this.approvals) if (approval.sessionId === panel.scope) this.approvals.delete(key);
+    panel.close();
+  }
+
+  async panel(owner: string, cmd: PanelCommand, current: () => void): Promise<PanelState | null> {
+    current();
+    if (cmd.action === 'close') { this.dropPanel(owner); return null; }
+    const policy = this.options.policy();
+    if (!policy.enabled) throw new Error('Computer use is turned off');
+    if (cmd.action === 'open') {
+      for (const [id,session] of this.panels) if (session.pipe.closed) this.dropPanel(id);
+    }
+    if (cmd.action === 'open' && !this.panels.has(owner)) {
+      if (this.panels.size >= 4) throw new Error('Close another browser session first');
+      const panel: SharedBrowser = new SharedBrowser(executable(policy.browser.selectedBrowser), (url): boolean => {
+        try {
+          return this.panels.get(owner) === panel && this.options.policy().revision === policy.revision
+            && this.permitted(policy,panel.scope,browserOrigin(url),'browsing');
+        } catch { return false; }
+      });
+      this.panels.set(owner,panel);
+      // Do not redirect a late shared-browser command into a personal extension.
+      for (const runtime of this.runtimes.values()) if (runtime.owner === owner) runtime.panelOnly = true;
+      panel.pipe.onClose = () => {
+        if (this.panels.get(owner) === panel) this.dropPanel(owner);
+      };
+    }
+    const panel = this.panels.get(owner);
+    if (!panel) throw new Error('Reopen the browser panel');
+    if (cmd.action === 'take') {
+      panel.interruptAgent();
+      for (const [key,approval] of this.approvals) if (approval.sessionId === panel.scope) this.approvals.delete(key);
+    }
+    const epoch = panel.epoch;
+    const guard = () => {
+      current();
+      if (this.panels.get(owner) !== panel || panel.pipe.closed || this.options.policy().revision !== policy.revision)
+        throw new Error('Browser session changed');
+      if (cmd.action !== 'frame' && cmd.action !== 'open' && panel.epoch !== epoch)
+        throw new Error('Browser control changed');
+    };
+    return panel.serialize(async () => {
+      guard();
+      const state = await panel.panel(cmd, async (url,approved) => {
+        guard();
+        if (url !== 'back' && url !== 'forward') {
+          const origin = browserOrigin(url);
+          if (browserPermission(policy,origin,'browsing') === 'deny') throw new Error('Site blocked by browser policy');
+          if (approved) await panel.confirm(url,approved);
+          if (!this.permitted(policy,panel.scope,origin,'browsing')) {
+            if (!approved) return panel.challenge(url, origin);
+            guard();
+            const grants = this.grants.get(panel.scope) ?? new Set<string>();
+            grants.add('browsing:'+origin);
+            this.grants.set(panel.scope,grants);
+          }
+        }
+        await panel.dispatch({ action:'navigate',url }, undefined, guard);
+      },guard);
+      guard();
+      return state;
+    });
+  }
+
+  private accessGeneration = 0;
   policyChanged(): void {
+    this.accessGeneration++;
+    for (const owner of this.panels.keys()) this.dropPanel(owner);
     for (const stop of this.previews.values()) stop();
     this.approvals.clear(); this.grants.clear();
     for (const controller of this.operationControllers) controller.abort();
@@ -252,6 +348,7 @@ export class BrowserIntegration {
     this.enqueue({ type:'revoke', revision });
   }
   async close(): Promise<void> {
+    for (const runtime of this.runtimes.values()) runtime.dispose();
     this.policyChanged();
     this.nativeEnabled = false; this.lastHeartbeat = 0; this.peerId = undefined;
     clearInterval(this.heartbeatTimer);
@@ -274,8 +371,9 @@ export class BrowserIntegration {
   }
   private async handle(request: IncomingMessage,response: ServerResponse): Promise<void> {
     const supplied = request.headers.authorization?.replace(/^Bearer /,'') ?? '';
-    const expected = request.url?.startsWith('/extension/') ? this.nativeToken : this.token;
-    if (request.headers.origin || supplied.length !== expected.length || !timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))) { this.reply(response,{ error:'Unauthorized browser transport' },403); return; }
+    const runtime = request.url === '/agent' ? this.runtimes.get(supplied) : undefined;
+    const expected = request.url?.startsWith('/extension/') ? this.nativeToken : runtime ? supplied : this.token;
+    if (request.headers.origin !== undefined || !/^[a-f0-9]{64}$/.test(supplied) || supplied.length !== expected.length || !timingSafeEqual(Buffer.from(supplied),Buffer.from(expected))) { this.reply(response,{ error:'Unauthorized browser transport' },403); return; }
     if (request.url?.startsWith('/extension/') && (!this.nativeEnabled || !this.manifestPath || !existsSync(this.manifestPath))) { this.reply(response,{ error:'Browser connection was removed' },403); return; }
     if (request.url === '/extension/poll' && request.method === 'GET') {
       if (!this.peerId || request.headers['x-lingxi-browser-peer'] !== this.peerId) { this.reply(response,{ error:'Browser profile is not paired' },403); return; }
@@ -316,20 +414,39 @@ export class BrowserIntegration {
       const input = await this.readBody(request);
       if (typeof input.sessionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,192}$/.test(input.sessionId)) throw new Error('Invalid browser session identity');
       const sessionId = input.sessionId;
+      const [owner,kind,instance,...rest] = sessionId.split(':');
+      const panel = this.panels.get(owner);
+      if (runtime?.signal.aborted || (runtime?.panelOnly && runtime.owner !== owner) || (panel && (runtime?.owner !== owner || kind !== 'sess' || !isSessionId(instance) || rest.length))) {
+        this.reply(response,{error:'Browser session identity mismatch'},403);
+        return;
+      }
+      if (!panel && runtime?.panelOnly) {
+        if (input.action === 'status') this.reply(response,{result:{connected:false,guidance:'Reopen the shared browser.'}});
+        else this.reply(response,{error:'Shared browser closed. Reopen the panel.'},409);
+        return;
+      }
+      if (panel && input.action !== 'status') panel.requireAgent();
+      const epoch = panel?.epoch;
+      const access = this.accessGeneration;
       const controller = new AbortController();
       this.operationControllers.add(controller);
       const previous = this.sessionOperations.get(input.sessionId) ?? Promise.resolve();
       const operation = previous.catch(() => undefined).then(async () => {
         if (controller.signal.aborted) throw new Error('Browser operation was cancelled');
         this.activeOperations.set(sessionId,controller);
-        try { return await this.execute(input,controller.signal); }
+        try {
+          if (access !== this.accessGeneration || panel !== this.panels.get(owner)) throw new Error('Browser session changed');
+          const signal = runtime ? AbortSignal.any([controller.signal,runtime.signal]) : controller.signal;
+          const run = (guard = signal) => this.execute(input,guard,panel);
+          return await (panel && input.action !== 'status' ? panel.agent(run,signal,epoch) : run());
+        }
         finally { if (this.activeOperations.get(sessionId) === controller) this.activeOperations.delete(sessionId); }
       });
       this.sessionOperations.set(input.sessionId,operation);
       response.once('close',() => {
         if (response.writableEnded) return;
         controller.abort();
-        if (this.activeOperations.get(sessionId) === controller) this.cancelSession(sessionId);
+        if (!panel && this.activeOperations.get(sessionId) === controller) this.cancelSession(sessionId);
       });
       try { this.reply(response,await operation); } finally { this.operationControllers.delete(controller); if (this.sessionOperations.get(input.sessionId) === operation) this.sessionOperations.delete(input.sessionId); }
       return;
@@ -357,26 +474,30 @@ export class BrowserIntegration {
       this.pending.set(id,{ resolve,reject,timer,revision,sessionId:typeof payload.sessionId === 'string' ? payload.sessionId : undefined }); this.enqueue({ type:'command',id,revision,payload });
     });
   }
-  private async execute(envelope: RecordValue, signal: AbortSignal): Promise<unknown> {
+  private async execute(envelope: RecordValue, signal: AbortSignal, panel?: SharedBrowser): Promise<unknown> {
     const check = () => { if (signal.aborted) throw new Error('Browser operation was cancelled'); };
     check();
     const { approvalNonce,approved,...input } = envelope;
     const action = input.action;
     if (typeof action !== 'string' || !ACTIONS.has(action)) throw new Error('Unknown browser action');
     if (canonical(input).length > 262_144) throw new Error('Browser action is too large');
-    const sessionId = input.sessionId as string;
+    const sessionId = panel?.scope ?? input.sessionId as string;
+    const dispatch = (payload: RecordValue, revision: string, abort?: AbortSignal) =>
+      panel ? panel.dispatch(payload,abort) : this.dispatch(payload,revision,abort);
     const policy = this.options.policy();
     if (action === 'status') {
-      const connected = this.status().connected;
+      const connected = panel ? !panel.pipe.closed : this.status().connected;
       const browser = browserDefinition(this.browserId);
       return { result: { connected, enabled: policy.enabled, browser: browser ? { id: browser.id, name: browser.name } : null,
         supportedBrowsers: browserCatalog.filter(browser => browser.profileDirectory).map(({ id, name }) => ({ id, name })), settingsPath: browserSettingsPath,
-        guidance: !policy.enabled ? `Computer use is turned off. Enable it in ${browserSettingsPath}.`
+        guidance: panel ? 'Shared headless browser. Use tabs to find the existing page. Wait while the user has control.' : !policy.enabled ? `Computer use is turned off. Enable it in ${browserSettingsPath}.`
           : !browser ? `Choose a supported browser and set up its extension in ${browserSettingsPath}. Report browser validation as untested until connected.`
           : !connected ? `The LingXi Browser extension for ${browser.name} is not connected. Set up or reconnect it in ${browserSettingsPath}. Continue available build checks and report browser validation as untested.`
           : `${browser.name} is connected. Site permissions still apply; Desktop Local App windows require separate validation.` } };
     }
     if (!policy.enabled) throw new Error('Computer use is turned off');
+    if (panel && (DIAGNOSTICS.has(action) || ['cdp','history','download','site_tools'].includes(action)))
+      throw new Error('Unsupported headless browser action');
     this.previews.get(sessionId)?.();
     const historyNavigation = action === 'navigate' && (input.url === 'back' || input.url === 'forward');
     if ((historyNavigation || TAB_ACTIONS.has(action)) && (!Number.isSafeInteger(input.tabId) || Number(input.tabId) < 0)) {
@@ -388,12 +509,12 @@ export class BrowserIntegration {
     // An empty tab has no site to approve. Only the worker can create and
     // recognize these session-owned tabs, and it never accepts a URL here.
     if (action === 'tabs_create_mcp') {
-      const result = await this.dispatch({ action,sessionId },policy.revision,signal);
+      const result = await dispatch({ action,sessionId },policy.revision,signal);
       check();
       return { result };
     }
     if (action === 'tabs') {
-      const result = object(await this.dispatch({ action:'tabs',sessionId },policy.revision,signal));
+      const result = object(await dispatch({ action:'tabs',sessionId },policy.revision,signal));
       check();
       const tabs = Array.isArray(result.tabs) ? result.tabs.flatMap(tab => {
         try {
@@ -409,22 +530,26 @@ export class BrowserIntegration {
     if (action === 'history') origin = '*';
     else if ((action === 'navigate' && !historyNavigation) || action === 'download') origin = browserOrigin(input.url);
     else {
-      const inspected = object(await this.dispatch({ action:'inspect',sessionId,tabId:input.tabId },policy.revision,signal));
+      const inspected = object(await dispatch({ action:'inspect',sessionId,tabId:input.tabId },policy.revision,signal));
       check();
       if (action === 'tabs_close_mcp' && inspected.url === 'about:blank') {
         if (approvalNonce !== undefined) throw new Error('Browser approval no longer matches this tab');
-        const result = await this.dispatch({ action,sessionId,tabId:input.tabId,expectedOrigin:'about:blank' },policy.revision,signal);
+        const result = await dispatch({ action,sessionId,tabId:input.tabId,expectedOrigin:'about:blank' },policy.revision,signal);
         check();
         return { result };
       }
       origin = browserOrigin(inspected.url);
     }
     check();
-    const fingerprint = createHash('sha256').update(canonical(input)).digest('hex');
+    const source = panel && (approvalNonce !== undefined || !this.permitted(policy,sessionId,origin,scope))
+      ? await panel.approvalSource(input.tabId) : undefined;
+    check();
+    const fingerprint = createHash('sha256').update(canonical(source ? [input,source] : input)).digest('hex');
     if (approvalNonce !== undefined) {
       if (typeof approvalNonce !== 'string') throw new Error('Invalid browser approval');
       const approval = this.approvals.get(approvalNonce); this.approvals.delete(approvalNonce);
       if (!approval || approved !== true || approval.fingerprint !== fingerprint || approval.sessionId !== sessionId || approval.revision !== policy.revision || approval.origin !== origin || approval.scope !== scope || approval.expires < Date.now()) throw new Error('Browser approval expired or does not match this request');
+      if (browserPermission(policy,origin,scope) === 'deny') throw new Error('Site blocked by browser policy');
       const grants = this.grants.get(sessionId) ?? new Set<string>(); grants.add(`${scope}:${origin}`); this.grants.set(sessionId,grants);
     }
     const permission = browserPermission(policy,origin,scope);
@@ -441,10 +566,10 @@ export class BrowserIntegration {
     for (const grant of this.grants.get(sessionId) ?? []) if (grant.startsWith('browsing:')) allowedOrigins.add(grant.slice(9));
     if (scope === 'browsing') allowedOrigins.add(origin);
     let audience: BrowserAudience | undefined;
-    if (scope === 'browsing' && action !== 'tabs_close_mcp') {
+    if (!panel && scope === 'browsing' && action !== 'tabs_close_mcp') {
       try { audience = this.options.audience?.(sessionId); } catch { /* Preview is optional. */ }
     }
-    const result = await this.dispatch({ ...input,expectedOrigin:origin,policy:{ revision:policy.revision,defaultBrowsing:policy.browser.defaultBrowsing,sites:policy.browser.sites,allowedOrigins:[...allowedOrigins],fullCdp:policy.browser.fullCdp,siteTools:policy.browser.siteTools } },policy.revision,signal);
+    const result = await dispatch({ ...input,expectedOrigin:origin,policy:{ revision:policy.revision,defaultBrowsing:policy.browser.defaultBrowsing,sites:policy.browser.sites,allowedOrigins:[...allowedOrigins],fullCdp:policy.browser.fullCdp,siteTools:policy.browser.siteTools } },policy.revision,signal);
     check();
     if (this.options.policy().revision !== policy.revision) throw new Error('Browser permissions changed');
     if (audience) {

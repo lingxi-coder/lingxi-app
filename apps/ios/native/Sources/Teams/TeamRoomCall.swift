@@ -51,6 +51,29 @@ final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
         admission = nil
         send("joined", ["sid": sid])
     }
+    // The control socket and LiveKit signal socket are independent. A valid
+    // seat can be enabled before the SDK applies its microphone-only grant.
+    private func hasMediaGrant(_ room: LiveKit.Room) -> Bool {
+        let p = room.localParticipant.permissions
+        return p.canPublish && p.canSubscribe && !p.canPublishData &&
+            p.canPublishSources == [LiveKit.Track.Source.microphone.rawValue]
+    }
+    private func startInputIfReady(_ room: LiveKit.Room) {
+        guard !stopping, media === room, connected, enabled else { return }
+        guard room.localParticipant.sid?.stringValue == confirmedSid else { stop(true); return }
+        guard hasMediaGrant(room) else {
+            if microphone != nil { stop(true) }
+            return
+        }
+        if microphone == nil { mute(muted) }
+    }
+    nonisolated func room(_ room: LiveKit.Room, participant: LiveKit.Participant,
+                          didUpdatePermissions permissions: LiveKit.ParticipantPermissions) {
+        guard participant === room.localParticipant else { return }
+        Task { @MainActor [weak self, weak room] in
+            if let room { self?.startInputIfReady(room) }
+        }
+    }
     private var inputReady = false
     private var releasing = false
     private var microphone: Task<Void, Never>?
@@ -75,6 +98,7 @@ final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
             case .reconnecting: self.phase = "connecting"
             case .connected where self.confirmedSid != nil:
                 guard room.localParticipant.sid?.stringValue == self.confirmedSid else { self.stop(true); return }
+                if self.microphone != nil && !self.hasMediaGrant(room) { self.stop(true); return }
                 if self.enabled && self.inputReady {
                     self.deadline?.cancel()
                     self.phase = self.muted ? "muted" : "listening"
@@ -233,7 +257,12 @@ final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
                       endpoint.user == nil, endpoint.password == nil, endpoint.query == nil, endpoint.fragment == nil,
                       endpoint.path.isEmpty || endpoint.path == "/",
                       let token = grant["token"], !token.isEmpty else { throw URLError(.badServerResponse) }
-                let room = LiveKit.Room(delegate: self)
+                let room = LiveKit.Room(
+                    delegate: self,
+                    roomOptions: LiveKit.RoomOptions(
+                        defaultAudioPublishOptions: LiveKit.AudioPublishOptions(encoding: .presetSpeech)
+                    )
+                )
                 media = room
                 listener = Task {
                     do {
@@ -242,13 +271,13 @@ final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
                         confirmIdentity(room)
                         guard !stopping, confirmedSid != nil else { stop(true); return }
                         connected = true
-                        if enabled { mute(muted) }
+                        startInputIfReady(room)
                     } catch { if !stopping { stop(true) } }
                 }
             case "enabled":
                 guard let confirmedSid, media?.localParticipant.sid?.stringValue == confirmedSid, !enabled else { throw URLError(.badServerResponse) }
                 enabled = true
-                if connected { mute(muted) }
+                if let media { startInputIfReady(media) }
             default: break
             }
         }
@@ -263,12 +292,14 @@ final class TeamRoomCall: NSObject, ObservableObject, RoomDelegate {
             await previous?.value
             guard !stopping, muted == value else { return }
             do {
+                guard let confirmedSid, room.localParticipant.sid?.stringValue == confirmedSid,
+                      hasMediaGrant(room) else { stop(true); return }
                 try await room.localParticipant.setMicrophone(enabled: !value)
                 guard !stopping, muted == value else { return }
+                guard hasMediaGrant(room), room.localParticipant.sid?.stringValue == confirmedSid else { stop(true); return }
                 if !value { send("mute", ["muted": false]) }
                 inputReady = true
                 guard room.connectionState == .connected else { return }
-                guard room.localParticipant.sid?.stringValue == confirmedSid else { stop(true); return }
                 deadline?.cancel()
                 phase = value ? "muted" : "listening"
             } catch { if !stopping { stop(true) } }
@@ -349,6 +380,7 @@ struct TeamRoomButton: View {
 private struct TeamRoomPanel: View {
     let auth: (Bool) async throws -> Data
     @StateObject private var call = TeamRoomCall()
+    @State private var callScope = UUID()
     @Environment(\.scenePhase) private var scene
     @Environment(\.dismiss) private var dismiss
     private var dismissible: Bool {
@@ -426,6 +458,18 @@ private struct TeamRoomPanel: View {
         } header: { Text(bot.name) }
     }
     private func choose(_ bot: RoomState.Bot, _ grant: RoomState.Grant, _ scope: String, _ allow: Bool) {
-        call.send("consent",["bot":bot.id,"version":grant.version,"scope":scope,"allow":allow])
+        guard allow else {
+            call.send("consent", ["bot": bot.id, "version": grant.version, "scope": scope, "allow": false])
+            return
+        }
+        Task { @MainActor in
+            let route = AISharingRoute(bots: [bot.name, bot.id], scope: callScope.uuidString,
+                                       purpose: scope == "raw" ? "roomAudio" : "roomText")
+            guard await SafetyConsent.shared.request(route), call.live,
+                  let current = call.state?.bots.first(where: { $0.id == bot.id }),
+                  current.consent?.version == grant.version,
+                  scope != "raw" || (current.rawAvailable && current.consent?.listening == true) else { return }
+            call.send("consent", ["bot": bot.id, "version": grant.version, "scope": scope, "allow": true])
+        }
     }
 }

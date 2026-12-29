@@ -5,10 +5,11 @@ import hashlib
 import json
 import re
 import secrets
-import subprocess
 import threading
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from android_emulator_transport import emulator_reverse
 
 
 def tool(name, args):
@@ -156,15 +157,11 @@ def android_mcp():
     with ThreadingHTTPServer(("127.0.0.1", 0), McpHandler) as server:
         server.nonce = "mcp_" + secrets.token_hex(16)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
-        adb = ["adb", "-e", "reverse"]
         socket = "tcp:18867"
         thread.start()
         try:
-            subprocess.run([*adb, "--no-rebind", socket, f"tcp:{server.server_port}"], check=True, timeout=30)
-            try:
+            with emulator_reverse(socket, f"tcp:{server.server_port}"):
                 yield {"fixtureNonce": server.nonce, "mcpDiscovery": "inline"}
-            finally:
-                subprocess.run([*adb, "--remove", socket], check=True, timeout=30)
         finally:
             server.shutdown()
             thread.join()

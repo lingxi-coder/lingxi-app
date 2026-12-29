@@ -33,12 +33,13 @@ struct MainNavigationDrawer<Menu: View, Content: View>: View {
                     .allowsHitTesting(persistent || reveal == 0)
                     .accessibilityHidden(!persistent && (isOpen || drag.direction == .horizontal))
 
-                Color.black.opacity(persistent ? 0 : 0.3 * progress)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { setOpen(false) }
-                    .allowsHitTesting(!persistent && reveal > 0)
-                    .accessibilityHidden(true)
+                if !persistent && reveal > 0 {
+                    Color.black.opacity(0.3 * progress)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { setOpen(false) }
+                        .accessibilityHidden(true)
+                }
 
                 menu()
                     .frame(width: width, height: geometry.size.height)
@@ -48,9 +49,9 @@ struct MainNavigationDrawer<Menu: View, Content: View>: View {
                     .disabled(drag.direction == .horizontal)
                     .accessibilityElement(children: .contain)
                     .accessibilityAddTraits(!persistent && (isOpen || drag.direction == .horizontal) ? .isModal : [])
-                    .accessibilityHidden(reveal == 0)
                     .accessibilityFocused($menuFocused)
                     .accessibilityAction(.escape) { setOpen(false) }
+                    .accessibilityHidden(reveal == 0)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .contentShape(Rectangle())

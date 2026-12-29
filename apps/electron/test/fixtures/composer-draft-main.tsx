@@ -1,12 +1,13 @@
 import { fixtureAccountSnapshot } from './provider-accounts-mock';
 import { fixtureConversationSpaces } from './conversation-spaces-mock';
 import { setLanguagePreference } from '../../src/renderer/i18n/useI18n';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../../src/renderer/global.css';
 
 import { resolveSessionAccount, type SessionModelAccount, type SessionAccountRequest } from '../../src/shared/sessionModelAccount';
 import { SidebarModelButton } from '../../src/renderer/components/SidebarModelButton';
+import { Voice } from '../../src/renderer/components/settings/pages/Voice';
 import { BetaComposer } from '../../src/renderer/components/BetaDesktop';
 import { Theme } from '../../src/renderer/theme/ThemeContext';
 import { tokens } from '../../src/renderer/theme/tokens';
@@ -32,6 +33,7 @@ const mentionsFixture = new URLSearchParams(location.search).has('mentions');
 const slashHintsFixture = new URLSearchParams(location.search).has('slash-hints');
 const flowNowFixture = new URLSearchParams(location.search).has('flow-now');
 const flowPrompts: Array<{ text: string; flowLeaseId?: string }> = [];
+const quotaFixture = new URLSearchParams(location.search).has('voice-quota');
 const flowRetryFixture = new URLSearchParams(location.search).has('flow-retry');
 const suggestionFeedback: Array<{ sessionId: string; uuid: string; action: string }> = [];
 const suggestionContexts: Array<Record<string, unknown>> = [];
@@ -50,7 +52,9 @@ const slashCommands: string[] = [];
 const audioRequests: NativeAudioCommand[] = [];
 const audioOperationTypes: AudioOperationDto['type'][] = [];
 let settlePendingAudioListen: ((result: AudioOperationResultDto) => void) | undefined;
-type TestDictationAccount = { session: string; pinned?: string; generation?: number; exhausted?: string };
+type TestDictationAccount = { session: string; pinned?: string; generation?: number; exhausted?: string;
+  trial?: 'recognition' | 'speech'; cooldownUntilMs?: number; standard?: boolean;
+};
 let heldDictation: typeof settlePendingAudioListen;
 let rejectRelease = false;
 let audioCancelCount = 0;
@@ -58,6 +62,7 @@ let audioFinishCount = 0;
 const audioLeases = new Map<string, string>();
 const audioOwnerEvents: Array<{ action: string; sessionId?: string; leaseId?: string }> = [];
 const realtimeCommands: string[] = [];
+let confirmRealtimeStart: (() => void) | undefined;
 let heldClose: Promise<void> | undefined;
 let resumeClose: (() => void) | undefined;
 type AudioOwner = { sessionId: string; leaseId: string };
@@ -378,6 +383,9 @@ function Fixture() {
   const [dictationAccount, setDictationAccount] = useState<TestDictationAccount>();
   const [voiceRevision, setVoiceRevision] = useState(0);
   const [realtimeReady, setRealtimeReady] = useState(true);
+  const [realtime, setRealtime] = useState<{ requestId?: string; phase: 'failed' | 'listening'; detail: string }>({
+    phase: 'failed', detail: 'test connection closed',
+  });
   const [sessionId, setSessionId] = useState<string | null>('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
   const [planActive, setPlanActive] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
@@ -444,6 +452,7 @@ function Fixture() {
       holdClose: () => { heldClose = new Promise(resolve => { resumeClose = resolve; }); },
       releaseClose: () => { resumeClose?.(); heldClose = undefined; resumeClose = undefined; },
       realtimeCommands: () => [...realtimeCommands],
+      confirmRealtimeStart: () => confirmRealtimeStart?.(),
       setModels: (next) => setModels(next === 'all' ? ALL_MODELS : next),
       modelRefreshCount: () => modelRefreshCount,
       setReady,
@@ -466,26 +475,38 @@ function Fixture() {
     subscribeTrackedSpeech: () => () => {},
     cancelTrackedPrompt: async () => {},
   }), [sessionId]);
-  if (flowNowFixture || flowRetryFixture) {
+  if (flowNowFixture || flowRetryFixture || quotaFixture) {
     Object.assign(bridge.bootstrap.settings, { voice, voiceRevision });
     if (flowNowFixture) Object.assign(bridge.bootstrap.settings, { voiceFlowUseNow: true });
     Object.assign(bridge, trackedSpeech);
   }
-  if (flowRetryFixture) {
+  if (flowRetryFixture || quotaFixture) {
     bridge.audioSnapshot.realtimeReadiness = { supported: true, ready: realtimeReady };
     Object.assign(bridge, {
       audioRequest: async (command: NativeAudioCommand) => audioResponse(command),
-      audioRealtimeState: { phase: 'failed', detail: 'test connection closed' },
-      audioRealtimeCommand: async (command: string) => {
+      audioRealtimeState: { ...realtime, sessionId },
+      audioRealtimeCommand: async (command: string, requestId?: string) => {
+        if (command === 'start') {
+          if (quotaFixture && dictationAccount?.session === 'B') {
+            // Keep rendering A's terminal state while B is in preflight.
+            confirmRealtimeStart = () => setRealtime({ requestId, phase: 'listening', detail: 'Listening on B' });
+          } else {
+            setRealtime({ requestId, phase: 'failed', detail: quotaFixture ? 'Cloud audio quota exhausted' : 'test connection closed' });
+          }
+        }
         if (audioLeases.size) throw new Error('The old Agent microphone is still retained');
         realtimeCommands.push(command);
+        if (command === 'stop') await heldClose;
       },
     });
   }
   if (dictationAccount && sessionId) {
     const { session, pinned, generation = 1 } = dictationAccount;
     const config = audioConfigurationDefaults();
-    config.recognition.source = 'provider';
+    if (quotaFixture && !dictationAccount.trial && !dictationAccount.standard) config.conversation.mode = 'realtime';
+    config.recognition.source = dictationAccount.trial === 'speech' ? 'system' : 'provider';
+    config.speech.source = dictationAccount.trial === 'speech' ? 'provider' : 'system';
+    config.speech.cloud = { binding: 'follow_session', profileId: null, modelId: null };
     config.recognition.cloud = pinned
       ? { binding: 'explicit_profile', profileId: 'account.' + pinned, modelId: null }
       : { binding: 'follow_session', profileId: null, modelId: null };
@@ -493,7 +514,7 @@ function Fixture() {
     Object.assign(bridge.bootstrap, { providerAccountSnapshot: {
       storeScope: 'test', configRevision: 1,
       health: dictationAccount.exhausted ? [{
-        accountId: dictationAccount.exhausted, status: 'quota_exhausted', identityGeneration: generation, healthRevision: 1,
+        accountId: dictationAccount.exhausted, cooldownUntilMs: dictationAccount.cooldownUntilMs, status: 'quota_exhausted', identityGeneration: generation, healthRevision: 1,
       }] : [],
       accounts: ['A', 'B'].map(accountId => ({ accountId, identityGeneration: generation, displayName: 'Studio ' + accountId,
         enabled: true, executionBindingId: 'openai', credentialRef: { storeScope: 'test' } })),
@@ -501,8 +522,11 @@ function Fixture() {
     bridge.audioSnapshot.sessionContext = { sessionId, profileId: 'openai',
       accountScope: JSON.stringify({ account_id: session, identity_generation: generation, store_scope: 'test' }) };
     bridge.audioSnapshot.capabilities!.supported_operations.push('record');
-    bridge.audioSnapshot.providerCapabilities = [{ kind: 'recognition', profileId: config.recognition.cloud.profileId ?? 'openai',
+    bridge.audioSnapshot.providerCapabilities = [{ kind: dictationAccount.trial ?? 'recognition', profileId: config.recognition.cloud.profileId ?? 'openai',
       providerId: 'openai', supported: true, readiness: 'ready', defaultModelId: 'm', modelIds: ['m'] }];
+  }
+  if (quotaFixture && dictationAccount?.trial) {
+    return <Theme.Provider value={tokens(true)}><Voice bridge={bridge as unknown as ComponentProps<typeof Voice>['bridge']} /></Theme.Provider>;
   }
   return (
     <Theme.Provider value={tokens(theme === 'dark')}>
@@ -586,6 +610,7 @@ declare global {
       holdClose(): void;
       releaseClose(): void;
       realtimeCommands(): string[];
+      confirmRealtimeStart(): void;
       setModels(models: string[] | 'all'): void;
       modelRefreshCount(): number;
       setReady(ready: boolean): void;

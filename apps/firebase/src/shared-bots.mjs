@@ -18,6 +18,7 @@ import { attachable, cancelUpload, createUpload, finalizeUpload, putUploadParts,
 import { approvalMs, approvalOutcome, approveReply, endSuperseded, listHeldReplies, rejectReply, supersedable } from './held-replies.mjs';
 import { bidReply, openRound, openRounds, roundState, voidRounds } from './reply-rounds.mjs';
 import { addressedBots } from './bot-address.mjs';
+import { contentPolicy } from './content-safety.mjs';
 import { enqueueVoice, processVoice, retryVoice, voiceJobs } from './bot-voice-replies.mjs';
 import { optionalReplyTargets } from './bot-reply-policy.mjs';
 import { apply as applyCancel, canCancel, delegate, delegationOffers, detach, handBack, handBackOf, plan as planCancel, waitOutcome } from './delegations.mjs';
@@ -30,6 +31,7 @@ const randomId = () => randomBytes(24).toString('base64url');
 /** Fixed host/backend contract: epoch separation prevents an old worker's permit from becoming valid again. */
 export const deriveGrantPermit = (scopeKind, scopeId, deploymentId, taskId, targetEpoch, nonce) =>
   hash(['lingxi-team-grant-permit-v1', scopeKind, scopeId, deploymentId, taskId, targetEpoch, nonce]);
+const blockedReply = '此回复违反内容安全规则，已阻止发布。';
 const grantPermit = (command, targetEpoch) => command.payload.permitNonce === undefined ? randomId()
   : deriveGrantPermit(command.teamId === undefined ? 'service' : 'team', command.teamId ?? command.serviceId,
     command.payload.deploymentId, command.payload.taskId, targetEpoch, command.payload.permitNonce);
@@ -1362,6 +1364,7 @@ export class SharedBotsStore {
   }
   async publishChannelMessage({ tx, team, identity, command: { commandId, payload: p }, now, service }) {
     if (service) deny(403, 'SERVICE_SCOPE_UNSUPPORTED');
+    if (contentPolicy.blocksText(p.text)) deny(400, 'CONTENT_BLOCKED');
     const [{ bot }, { ref, value: c }] = await Promise.all([
       this.checkHost(tx, team, identity, p), this.conversation(tx, team, p.conversationId, identity),
     ]);
@@ -1384,6 +1387,7 @@ export class SharedBotsStore {
   }
   async submit({ tx, reader = tx, team, identity, self, command: { payload: p }, now, service, delegation, datasetShare, fromPage }) {
     const { ref, value: c } = await this.conversation(tx, team, p.conversationId, identity, true);
+    if (contentPolicy.blocksText(p.text)) deny(400, 'CONTENT_BLOCKED');
     // A user-confirmed call task is an ordinary Bot DM request. The flag
     // selects a reply format only. Never grant extra authority or attachments.
     if (p.voiceTurn && (team.parent.id !== 'teams' || c.kind !== 'bot_dm' || service || delegation || datasetShare || fromPage)) deny(400, 'INVALID_INPUT');
@@ -1507,11 +1511,15 @@ export class SharedBotsStore {
    * A new message also ends what the Chat's Bots were still doing about the earlier ones: the replies held for their maintainers that nobody asked for
    * (`held-replies.mjs`) and the rounds that have not been settled. Reads only, so it runs before the message is written; `write` creates the tasks in the same transaction.
    */
-  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities }, identity, asked, now, replied, mediaOnly = false) {
+  async optionalTasks(tx, team, c, { conversationId, messageId, changeId, text, mentionEntities, approvedAutoReplyBotIds }, identity, asked, now, replied, mediaOnly = false) {
     const [held, open] = await Promise.all([supersedable(tx, team, c, conversationId), openRounds(tx, team, c, conversationId)]);
     const end = () => { endSuperseded(tx, team, held, now); voidRounds(tx, team, open, now); };
     const settings = c.autoReply;
-    const ids = optionalReplyTargets(c, { asked: asked.length > 0, mentionsPeople: !!mentionEntities?.length, mediaOnly });
+    // A directory change while an outgoing message is queued must never expand its audience.
+    // Older clients can still post and supersede previous rounds, without implicit Bot delivery.
+    const approved = new Set(approvedAutoReplyBotIds);
+    const ids = optionalReplyTargets(c, { asked: asked.length > 0, mentionsPeople: !!mentionEntities?.length, mediaOnly })
+      .filter(id => approved.has(id));
     if (!ids.length) return { write() { end(); } };
     const all = refs => tx.getAll(...refs);
     // Every Bot of the Chat is read: whom the message is spoken to does not depend on whether that Bot may answer unasked.
@@ -2139,21 +2147,24 @@ export class SharedBotsStore {
       || base.botRevision !== task.botRevision || !same(byUid(base.readers), byUid(gate.readers)) || base.revision !== p.revises.expectedRevision
       || (gate.restricted && !same(base.channelReaders ?? [], this.artifactChannelReaders(gate)))
       || base.revision >= revisionLimit || base.digest === hash(p.document));
-    const allowed = gate.allowed && !stale;
+    // Check both the initial completion and re-approval of an earlier draft.
+    // Use the normal denied path to retire the task and release its lock.
+    const blocked = gate.allowed && !stale && [p.text, p.document?.title, p.document?.body].some(contentPolicy.blocksText);
+    const allowed = gate.allowed && !stale && !blocked;
     // The run that asked another Bot for this reply, if it still waits for it: the reply goes to it, not to the Chat (B8).
-    return { base, stale, allowed, silent: gate.postingDenied || ((p.mediaUnsupported || p.fileInputLimited) && !p.text) || (unasked(task, gate.c) && !(allowed && p.outcome === 'completed')), handBack: await handBackOf(tx, team, task, now) };
+    return { base, stale, allowed, blocked, silent: gate.postingDenied || ((p.mediaUnsupported || p.fileInputLimited) && !p.text) || (unasked(task, gate.c) && !(allowed && p.outcome === 'completed')), handBack: await handBackOf(tx, team, task, now) };
   }
   /**
    * A finished result enters its Chat: the reply as a message of the Bot, its document as an artifact revision, and the task as what that came to. The one
    * place this happens, for the host's own `completeTask` and for a maintainer's approval of a reply that was held (`approveReply`), which is the same
    * result later and with the maintainer in the host's place. `more` is written to the task with it.
    */
-  async post(tx, team, task, bot, identity, now, gate, { base, stale, allowed, silent, handBack: handedBack }, p, more) {
+  async post(tx, team, task, bot, identity, now, gate, { base, stale, allowed, blocked, silent, handBack: handedBack }, p, more) {
     const { readers, sourceCurrent } = gate, ref = team.collection('tasks').doc(task.taskId);
     // A sleeping parent may miss its detach timer. A late reply goes to the Chat.
     if (handedBack && handedBack.waiter.wait.expiresAt > now) {
       // What the run that waits for this reply is told: the reply, that it may not be shared here, or that the Bot did not finish. Nothing enters the Chat.
-      const settled = allowed ? p.outcome : stale ? 'failed' : sourceCurrent ? 'authorization_required' : 'failed';
+      const settled = allowed ? p.outcome : stale || blocked ? 'failed' : sourceCurrent ? 'authorization_required' : 'failed';
       const state = task.unverifiedOperations > 0 ? 'needs_reconciliation' : settled;
       // A waiting Bot's publication may have a wider audience than the
       // inputs of the delegated run, and it can publish into the Channel.
@@ -2181,7 +2192,7 @@ export class SharedBotsStore {
     if (handedBack) handBack(tx, team, handedBack, now, 'detached', '');
     if (!silent) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId,
       text: restricted ? 'This Bot reply is available to its original authorized readers.' :
-        allowed ? p.text : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,
+        allowed ? p.text : blocked ? blockedReply : stale ? '文档已被修改或不可用，本次修改未保存。请重新提问。' : gate.refusal,
       fields: { deliveryId: hash([task.taskId, 'delivery']), ...(artifactId ? { artifactId } : {}),
         ...(voiceReply ? { voiceReply: voiceReply.status } : {}),
         ...(restricted ? { restrictedReply: true } : {}),
@@ -2193,7 +2204,7 @@ export class SharedBotsStore {
       this.writeBotArtifact(tx, team, task, gate, now, { artifactId, document, replyText,
         revision: p.revises ? base.revision + 1 : 1, restricted });
     }
-    const settled = allowed ? p.outcome : stale ? 'failed' : sourceCurrent ? 'authorization_required' : 'failed';
+    const settled = allowed ? p.outcome : stale || blocked ? 'failed' : sourceCurrent ? 'authorization_required' : 'failed';
     // A run that ends while an operation's outcome is unknown is not finished: a person has to check it first.
     const state = task.unverifiedOperations > 0 ? 'needs_reconciliation' : settled;
     // No restricted body, document or diagnostic trace is persisted in shared projections/receipts.
@@ -2252,12 +2263,14 @@ export class SharedBotsStore {
     await this.assertEffectHost(tx, deployment, task, now);
     const proposal = p.kind === 'tool_approval' ? await this.proposal(tx, team, task, bot, deployment, p.approval) : null;
     const gate = await this.outputGate(tx, team, task, bot, p), { sourceCurrent, allowed } = gate;
-    if (!allowed) {
+    const blocked = allowed && [p.question, p.delegation?.request, proposal?.view.title,
+      ...(proposal?.view.changes ?? []).flatMap(change => [change.text, change.item?.text])].some(contentPolicy.blocksText);
+    if (!allowed || blocked) {
       // Same as a refused result: the generic notice is published, no question and no wait exist.
       const replyId = gate.postingDenied ? null : botId([p.taskId, 'reply']), changeId = botId([p.taskId, 'reply-change']);
-      if (replyId) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId, text: gate.refusal,
+      if (replyId) this.botMessage(tx, gate, task, bot, identity, now, { messageId: replyId, changeId, text: blocked ? blockedReply : gate.refusal,
         fields: { deliveryId: hash([task.taskId, 'delivery']) } });
-      const state = sourceCurrent ? 'authorization_required' : 'failed';
+      const state = sourceCurrent && !blocked ? 'authorization_required' : 'failed';
       tx.update(ref, { state, resultDigest: pauseDigest, replyId, artifactId: null, finishedAt: p.pausedAt, deliveredAt: now, ...shown(task, replyId, state) });
       if (lock?.taskId === task.taskId) tx.delete(lockRef);
       return { taskId: task.taskId, state, waitId: p.waitId, messageId: null, expiresAt: null };
@@ -2376,6 +2389,7 @@ export class SharedBotsStore {
       return change.data().submissionReceipt;
     }
     const channelGeneration = requireChannelGeneration(c, identity.uid, p.channelGeneration, deny);
+    if (!deciding && contentPolicy.blocksText(p.text)) deny(400, 'CONTENT_BLOCKED');
     const taskRef = team.collection('tasks').doc(wait.taskId), task = (await tx.get(taskRef)).data();
     if (wait.state !== 'pending' || wait.expiresAt <= now || !task || task.state !== 'waiting' || task.currentWaitId !== p.waitId) deny(409, 'WAIT_CLOSED');
     const bot = (await tx.get(team.collection('sharedBots').doc(task.sharedBotId))).data();
@@ -2711,6 +2725,7 @@ export class SharedBotsStore {
     }
     if (artifact.revision !== p.expectedRevision) deny(409, 'ARTIFACT_REVISION_CONFLICT');
     if (artifact.digest === digest) deny(409, 'ARTIFACT_UNCHANGED');
+    if ([p.document.title, p.document.body].some(contentPolicy.blocksText)) deny(400, 'CONTENT_BLOCKED');
     if (artifact.revision >= revisionLimit) deny(409, 'ARTIFACT_REVISION_LIMIT');
     const revision = artifact.revision + 1;
     tx.update(ref, { revision, digest, document: p.document, updatedAt: now });

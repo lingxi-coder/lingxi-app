@@ -4,6 +4,8 @@ import { diagnosticEvent } from './host-utils.js';
 
 export const SESSION_RUNTIME_DISPOSED_REASON = 'session runtime disposed';
 
+export { isTerminalModelError } from '../shared/turnOutcome.js';
+
 export function audioIdentityKey(identity: AudioOperationIdDto): string {
   return `${identity.service_epoch}:${identity.generation}:${identity.id}`;
 }

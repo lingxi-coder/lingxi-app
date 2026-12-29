@@ -1,3 +1,4 @@
+import { CH_BROWSER_PANEL, isPanelCommand } from '../shared/browserPanel.js';
 import { desktopFeatures, requireLocalApps } from '../shared/releaseFeatures.js';
 import { CH_BOT_DESKTOP_CHANGED } from '../shared/botDesktop.js';
 import { CH_DECISION } from '../shared/decision.js';
@@ -11,6 +12,8 @@ import { ProviderVaultClient, ProviderVaultError, vaultIdForAccount, vaultInstal
 import { ProviderVaultLinks, VaultLinksError } from './provider-vault-links.js';
 import { CH_PROVIDER_VAULT, CH_PROVIDER_VAULT_SYNCED, parseProviderVaultCommand, type ProviderVaultCommand, type ProviderVaultPull, type ProviderVaultReply, type ProviderVaultSynced, type ProviderVaultSyncResult } from '../shared/providerVault.js';
 import type { VaultExport } from '../../../../packages/llm-vault/contracts';
+import { CH_SAFETY_REPORT, CH_AI_REVOKE } from '../shared/desktopSafety.js';
+import { submitSafetyReport, type DesktopConsent } from './desktopSafety.js';
 import { CH_ACCOUNT, CH_ACCOUNT_CHANGED } from '../shared/account.js';
 import { CH_IMAGE_SAVE } from '../shared/imageSave.js';
 import { registerImageSave } from './imageSave.js';
@@ -83,7 +86,7 @@ import type { ResumePreviewListener, SessionRuntimeManager } from './sessionRunt
 import { validateNewAuthoringIntent, type AuthoringSessionIntent, type AuthoringSessionSource } from './local-apps/authoringSessionIntents.js';
 import type { LocalAppNewSessionIntent } from '../shared/localApps.js';
 import type { SessionRuntime } from './bridge.js';
-import { isSessionId } from './sessionIdentity.js';
+import { isSessionId, browserOwner } from './sessionIdentity.js';
 import { CH_PROJECT_APPS_DEFAULT, CH_PROJECT_CREATE, CH_PROJECT_FOLDER_PICK, MAX_PROJECT_ADDITIONAL_FOLDERS, type ProjectFolderSelection } from '../shared/projectCreation.js';
 import { CH_SESSION_WORKSPACE, sessionCatalogScope, type SessionCatalogRow, type SessionCatalogScope, type SessionOpenSelection, type SessionMetadataSelection, type SessionWorkspaceOperation } from '../shared/sessionWorkspace.js';
 import { CH_CONVERSATION_SHOWN, CH_CONVERSATION_SPACE, CH_PROJECT_OPEN, CH_SESSION_HANDOFF, CH_SESSION_HANDOFF_CANCEL, type ConversationSpace, type ConversationSpacesSnapshot, type OwnedConversation } from '../shared/conversationSpaces.js';
@@ -108,7 +111,7 @@ import { validateClipboardText, validateClientCommand } from './validation.js';
 import { readMicrophoneAccess, type MediaAccessReader } from './microphoneAccess.js';
 import type { NativeAudioManager } from './audio/nativeAudioManager.js';
 import { AccountCalls } from './audio/accountCalls.js';
-import { BotLiveRelay, botLiveTarget } from './audio/botLiveRelay.js';
+import { BotLiveRelay, botLiveTarget, botVoiceGuard } from './audio/botLiveRelay.js';
 import { AudioInteraction } from '../../../../packages/teams/audio-interaction.js';
 import { BotSpeechGrants } from '../../../../packages/teams/speech-grants.js';
 import { CH_BOT_SPEECH_INPUT } from '../../../../packages/teams/voice-input.js';
@@ -615,6 +618,7 @@ export class HostController {
         this.settings.getAudioConfigurationError() || this.account?.snapshot().user?.uid !== endpoint.uid) return;
     const epoch = this.account.sessionEpoch();
     const saved = this.botsUi.replyPreferences(bot);
+    const sameBotVoice = botVoiceGuard(saved);
     const revision = settings.voiceRevision ?? 0;
     if (saved.voice?.reply === 'text') return;
     const ready = (await audio.request({type:'get_snapshot'})).snapshot.realtimeReadiness;
@@ -626,16 +630,20 @@ export class HostController {
     const current = () => {
       if (this.account?.snapshot().user?.uid !== endpoint.uid || this.account.sessionEpoch() !== epoch ||
           this.bridge.get(endpoint.session) !== runtime || !runtime.realtimeAudioSupported ||
-          this.botsUi?.botIdOfSession(ref) !== bot || JSON.stringify(this.botsUi.replyPreferences(bot).voice) !== JSON.stringify(saved.voice) ||
+          this.botsUi?.botIdOfSession(ref) !== bot || !sameBotVoice(this.botsUi.replyPreferences(bot)) ||
           this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession || this.audioInteraction.busy ||
           this.botSpeechGrants.activeInput || this.settings.getAudioConfigurationError()) return false;
       const context = runtime.audioSessionContext;
       return context?.profileId === target.profileId && context.accountScope === target.accountScope &&
         context.sessionId === target.sessionId && (this.settings.getPublic().voiceRevision ?? 0) === target.revision;
     };
+    const cloud = config.conversation.cloud;
+    if (this.safety) await runtime.prepareAiConsent(cloud.binding === 'explicit_profile' ? cloud.profileId ?? undefined : runtime.audioSessionContext?.profileId, 'Audio');
     return { runtime, target, current, botName:saved.name, start(operationId) {
       if (!current() || runtime.turnActive) throw new Error('VOICE_UNAVAILABLE');
-      runtime.startRealtimeAudio(JSON.stringify({ operationId, kind: 'realtime', cloud: config.conversation.cloud,
+      runtime.startRealtimeAudio(JSON.stringify({ operationId, kind: 'realtime',
+        cloud: { binding: 'follow_session', modelId: target.model },
+        expectedAgent: { sessionId: target.sessionId, profileId: target.profileId, accountScope: target.accountScope },
         language: config.language, rate: config.rate, interaction:'interruptible', ...(voice && {voice:voice.id}),
         maxPayloadBytes:8 * 1024 * 1024, timeoutMs:120000 }));
     } };
@@ -681,10 +689,19 @@ export class HostController {
   private readonly draftAdmissionGenerations = new Map<ConversationSpace, number>();
   private bootstrapRevision = 0;
   private readonly closingProjects = new Set<string>();
+  private readonly panelOwners = new Map<string, { window:WebContents; project?:string|null; mode?:string|null }>();
+  private dropProjectPanels(project: string, mode?: string) {
+    for (const [owner, panel] of this.panelOwners) {
+      if (panel.project !== project || (mode && mode !== panel.mode)) continue;
+      this.panelOwners.delete(owner);
+      this.computerSettings?.dropPanel(browserOwner(owner));
+    }
+  }
+
   private readonly browserWatchers = new Map<WebContents, { token: string; owner: string; session: string }>();
 
   browserAudience(sessionId: string) {
-    // Harness ComputerTool::owner uses "<origin session>:main" for the parent agent.
+    // Match the full parent owner followed by the Runtime instance suffix.
     const audience = [...this.browserWatchers].filter(([, watch]) => sessionId.startsWith(watch.owner + ':'));
     if (!audience.length) return;
     const current = ([target, watch]: (typeof audience)[number]) => {
@@ -719,6 +736,7 @@ export class HostController {
   private realtimeAudioWindow?: WebContents;
   private realtimeAudioStartingSession?: string;
   private realtimeAudioStartToken?: AbortController;
+  private realtimeAudioRequestId?: string;
   private readonly audioInteraction = new AudioInteraction();
 
   private claimAudio(owner?: object, runtime?: SessionRuntime, direction?: 'input' | 'output') {
@@ -804,6 +822,9 @@ export class HostController {
 
   private accountSkills?: AccountSkillsService;
   attachAccountSkills(service: AccountSkillsService): void { this.accountSkills = service; }
+
+  private safety?: { consent: DesktopConsent; reporting: boolean };
+  attachSafety(consent: DesktopConsent, reporting: boolean) { this.safety = { consent, reporting }; }
 
   private account?: HostAccount;
   private offAccount?: () => void;
@@ -972,7 +993,7 @@ export class HostController {
     return delivery;
   }
 
-  private async validateSessionScope(value: unknown, purpose: 'project' | 'list' | 'create'): Promise<TerminalScope> {
+  private async validateSessionScope(value: unknown, purpose: 'project' | 'read' | 'create'): Promise<TerminalScope> {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid workspace scope');
     const candidate = value as Record<string, unknown>;
     const projectPath = this.requireProject(candidate['projectPath']);
@@ -1006,6 +1027,10 @@ export class HostController {
     const detachTerminals = () => {
       this.detachDesktop(webContents);
       this.browserWatchers.delete(webContents);
+      for (const [key, panel] of this.panelOwners) if (panel.window === webContents && webContents.isDestroyed()) {
+        this.panelOwners.delete(key);
+        this.computerSettings?.dropPanel(browserOwner(key));
+      }
       this.detachGit(webContents);
       this.terminalDeliveries.get(webContents)?.dispose();
       this.terminalDeliveries.delete(webContents);
@@ -1066,13 +1091,32 @@ export class HostController {
       this.assertSender(event);
       return result;
     });
+    this.ipc.handle(CH_BROWSER_PANEL, async (event: IpcMainInvokeEvent, session: string, cmd: unknown) => {
+      const current = () => {
+        this.assertSender(event);
+        const active = this.settings.getPublic().activeSession;
+        const bound = this.panelOwners.get(session);
+        if (!isSessionId(session) || session !== active?.sessionId ||
+            (bound && (bound.window !== event.sender || bound.project !== active.projectId || bound.mode !== active.mode)))
+          throw new Error('Browser session is no longer selected');
+      };
+      current();
+      if (!isPanelCommand(cmd)) throw new Error('Invalid browser panel command');
+      if (!this.computerSettings) throw new Error('Computer settings are unavailable');
+      const owner = browserOwner(session);
+      const active = this.settings.getPublic().activeSession!;
+      if (cmd.action === 'open') this.panelOwners.set(session,{window:event.sender, project:active.projectId,mode:active.mode});
+      else if (!this.panelOwners.has(session)) throw new Error('Reopen the browser panel');
+      if (cmd.action === 'close') this.panelOwners.delete(session);
+      return this.computerSettings.panel(owner,cmd,current);
+    });
     this.ipc.handle(CH_BROWSER_PREVIEW, (event: IpcMainInvokeEvent, token: string, session: string | null) => {
       this.assertSender(event);
       if (!isSessionId(token)) return;
       if (session === null) {
         if (this.browserWatchers.get(event.sender)?.token === token) this.browserWatchers.delete(event.sender);
       } else if (isSessionId(session)) {
-        const owner = createHash('sha256').update(session + ':main').digest('hex');
+        const owner = browserOwner(session);
         this.browserWatchers.set(event.sender, { token, owner, session });
       }
     });
@@ -1114,6 +1158,17 @@ export class HostController {
       this.assertSender(event);
       return result;
     });
+    if (this.safety) {
+      this.ipc.handle(CH_AI_REVOKE, (event: IpcMainInvokeEvent) => {
+        this.assertSender(event);
+        this.safety!.consent.revoke();
+      });
+      this.ipc.handle(CH_SAFETY_REPORT, (event: IpcMainInvokeEvent, report: unknown, uid: unknown) => {
+        this.assertSender(event);
+        if (!this.safety?.reporting || !this.account) throw new Error('SAFETY_REPORT_UNAVAILABLE');
+        return submitSafetyReport(this.account, uid, report, () => this.assertSender(event));
+      });
+    }
     this.ipc.handle(CH_ACCOUNT, (event: IpcMainInvokeEvent, command: unknown) => {
       this.assertSender(event);
       if (!this.account) throw new Error('Account service is unavailable');
@@ -1199,10 +1254,10 @@ export class HostController {
       if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid terminal request');
       const request = value as Record<string, unknown>;
       const kind = request['kind'];
-      if (kind === 'list' || kind === 'listTabs' || kind === 'snapshot' || kind === 'create') {
+      if (kind === 'listTabs' || kind === 'snapshot' || kind === 'create') {
         return this.enqueueNavigation(async () => {
           this.assertSender(event);
-          const scope = await this.validateSessionScope(request['scope'], kind === 'create' ? 'create' : 'list');
+          const scope = await this.validateSessionScope(request['scope'], kind === 'create' ? 'create' : 'read');
           this.assertSender(event);
           // A queued read for the old draft must not attach to a migrated shell.
           if (kind !== 'create' && scope.sessionId === TERMINAL_DRAFT_SESSION
@@ -1219,46 +1274,48 @@ export class HostController {
             return snapshot;
           }
           const delivery = this.terminalDelivery(event.sender);
-          if (kind === 'list' || kind === 'listTabs') {
-            const snapshots = kind === 'listTabs' ? this.terminals!.listTabs(scope) : this.terminals!.list(scope);
-            for (const snapshot of snapshots) delivery.watch(snapshot, kind === 'listTabs' ? 'metadata' : 'output');
-            return snapshots;
+          if (kind === 'listTabs') {
+            const tabs = this.terminals!.listTabs(scope);
+            for (const tab of tabs) delivery.watch(tab, 'metadata');
+            return tabs;
           }
           const snapshot = await this.terminals!.create(scope);
           delivery.watch(snapshot);
           return snapshot;
         });
       }
+      if (kind !== 'input' && kind !== 'resize' && kind !== 'close' && kind !== 'acknowledge') {
+        throw new Error('unsupported terminal request');
+      }
       const id = request['terminalId'];
-      if (typeof id !== 'string' || id.length > 128) throw new Error('invalid terminal id');
-      if (request['kind'] === 'acknowledge') {
+      if (typeof id !== 'string' || !id || id.length > 128) throw new Error('invalid terminal id');
+      if (kind === 'acknowledge') {
         const sequence = request['sequence'];
         if (!Number.isSafeInteger(sequence) || (sequence as number) < 0) throw new Error('invalid terminal sequence');
         this.terminalDeliveries.get(event.sender)?.acknowledge(id, sequence as number);
         return;
       }
-      const terminal = this.terminals.get(id);
+      const status = this.terminals.statusOf(id);
       // A final ResizeObserver tick can be in flight when a PTY exits or
       // closes. It has no effect once the PTY is gone. Input still fails.
-      if (request['kind'] === 'resize') {
+      if (kind === 'resize') {
         if (!Number.isInteger(request['cols']) || !Number.isInteger(request['rows'])
           || (request['cols'] as number) < 1 || (request['cols'] as number) > 1000
           || (request['rows'] as number) < 1 || (request['rows'] as number) > 1000) throw new Error('invalid terminal dimensions');
-        if (!terminal) return;
+        if (!status) return;
       }
-      if (!terminal) throw new Error('terminal no longer exists');
+      if (!status) throw new Error('terminal no longer exists');
       if (!this.terminalDeliveries.get(event.sender)?.has(id)) throw new Error('terminal is not attached to this window');
       const scope = this.terminals.scopeOf(id);
       if (!scope || !this.settings.isTrustedWorkspace(scope.projectPath) || this.isProjectClosing(scope.projectPath)) throw new Error('project is unavailable');
-      switch (request['kind']) {
+      switch (kind) {
         case 'input':
           if (typeof request['data'] !== 'string' || request['data'].length > 65_536) throw new Error('invalid terminal input');
           return this.terminals.input(id, request['data']);
         case 'resize':
-          if (terminal.status !== 'running') return;
+          if (status !== 'running') return;
           return this.terminals.resize(id, request['cols'] as number, request['rows'] as number);
         case 'close': return this.terminals.close(id);
-        default: throw new Error('unsupported terminal request');
       }
     });
     this.ipc.handle(CH_BOOTSTRAP, async (event: IpcMainInvokeEvent) => {
@@ -1953,6 +2010,7 @@ export class HostController {
         if (!memberships.includes(spaces.activeMode)) throw new Error('project is not in this conversation space');
         if (memberships.length > 1) {
           await this.settings.conversationSpaces.removeProject(projectPath, spaces.activeMode);
+          this.dropProjectPanels(projectPath, spaces.activeMode);
           if (this.draftSelections.get(spaces.activeMode)?.projectId === projectPath) this.draftSelections.delete(spaces.activeMode);
           const active = this.settings.getPublic().activeSession;
           if (active?.projectId === projectPath && active.mode === spaces.activeMode) {
@@ -2420,8 +2478,16 @@ export class HostController {
       traceRealtime('preflight_failed', reason);
       return new Error(realtimeFailureDetail(reason));
     };
-    this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown) => {
+    this.ipc.handle(CH_REALTIME_AUDIO_COMMAND, async (event: IpcMainInvokeEvent, command: unknown, request?: unknown) => {
       this.assertSender(event);
+      let requestId: string | undefined;
+      let requestedSession: string | undefined;
+      if (request !== undefined) {
+        if (!request || typeof request !== 'object' || !('requestId' in request) || !isSessionId(request.requestId) ||
+            !('sessionId' in request) || typeof request.sessionId !== 'string') throw new Error('Invalid realtime request');
+        requestId = request.requestId;
+        requestedSession = request.sessionId;
+      }
       const recording = isRecordedTurn(command) ? command : undefined;
       if (!recording && command !== 'start' && command !== 'commit' && command !== 'stop') throw new Error('invalid realtime audio command');
       if (!this.nativeAudio) throw new Error('native audio is unavailable on this host');
@@ -2453,7 +2519,7 @@ export class HostController {
         if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw rejectedRealtime('busy');
         const session = this.settings.getPublic().activeSession;
         const runtime = session ? this.bridge.get(session.sessionId) : undefined;
-        if (!session || !runtime) throw rejectedRealtime('session');
+        if (!session || !runtime || (requestedSession !== undefined && requestedSession !== session.sessionId)) throw rejectedRealtime('session');
         const botId = this.botsUi?.botIdOfSession(session);
         if (!recording && (botId || this.audioFlowLeases.has(event.sender)
           || this.botPlayback.get(event.sender)?.released === false)) throw new Error('Invalid realtime audio target');
@@ -2474,6 +2540,7 @@ export class HostController {
         const release = this.retainAudioRuntime(runtime);
         const startToken = new AbortController();
         this.realtimeAudioStartToken = startToken;
+        this.realtimeAudioRequestId = requestId;
         this.realtimeAudioStartingSession = session.sessionId;
         this.realtimeAudioWindow = event.sender;
         try {
@@ -2495,7 +2562,7 @@ export class HostController {
             await this.realtimeAudioController.start({ ...configuration, rate: 1, conversation: {
               mode: 'realtime', interaction: 'turn_based', voice: null,
               cloud: { binding: 'explicit_profile', profileId: destination.profileId, modelId: destination.model },
-            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked));
+            } }, undefined, runtime, recording, () => validSession() && sameAccount(checked), requestId);
             return;
           }
           // Never spend a previous account's approval on its replacement. A live
@@ -2545,7 +2612,7 @@ export class HostController {
               kind: 'realtime', configurationRevision: revision, profileId: capability.profileId, providerId: capability.providerId,
               modelId, sessionId: session.sessionId,
               ...(follow && context?.accountScope && context.accountScope !== 'unbound' ? { accountScope: context.accountScope } : {}),
-            }, runtime, recording, current);
+            }, runtime, recording, current, requestId);
             return;
           }
         } finally {
@@ -2554,7 +2621,7 @@ export class HostController {
           if (this.realtimeAudioStartToken === startToken) this.realtimeAudioStartToken = undefined;
           if (!this.realtimeAudioController.sessionId) this.realtimeAudioWindow = undefined;
         }
-      } else if (this.realtimeAudioWindow === event.sender) {
+      } else if (this.realtimeAudioWindow === event.sender && this.realtimeAudioRequestId === requestId) {
         if (command === 'stop') {
           // Closing belongs to the capturing window, even if the active tab
           // has since changed. A late preflight may never start the mic.
@@ -2782,6 +2849,7 @@ export class HostController {
       providerAccountSnapshot: this.providerAccounts?.latestSnapshot,
       connection: this.currentRuntime()?.connectionState ?? { status: 'idle' },
       bridgeRuntime: this.currentRuntime()?.runtimeVersions,
+      ...(this.diagnostics.pendingCount ? { pendingDiagnosticCount: this.diagnostics.pendingCount } : {}),
       diagnostics: this.diagnostics.snapshot(),
     }, null, 2)}\n`;
   }
@@ -3139,6 +3207,10 @@ export class HostController {
     retained.expires = undefined;
     this.handoffs.set(requestId, controller);
     try {
+      if (this.safety && !retained.prepared) {
+        await runtime.prepareAiConsent();
+        if (!current()) { this.discardHandoff(requestId); return null; }
+      }
       const result = retained.prepared ?? await runtime.prepareSessionHandoff(requestId, target, controller.signal, retry);
       retained.prepared = { cutoff: result.cutoff, summary: result.summary };
       if (!current()) { this.discardHandoff(requestId); return null; }
@@ -4203,6 +4275,8 @@ export class HostController {
         const title = source.row?.title ?? catalogTitle(sourceRef.projectPath) ?? catalogTitle(ref.projectPath);
         if (runtime?.hasActiveWork) throw new Error('Wait for active work and pending interactions before archiving this chat.');
         this.settings.setSessionArchived(sourceRef, true, title);
+        this.panelOwners.delete(ref.sessionId);
+        this.computerSettings?.dropPanel(browserOwner(ref.sessionId));
         const selected = this.settings.conversationSpaces.navigationFor(owner.mode).session;
         if (selected?.sessionId === owner.sessionId) await this.settings.conversationSpaces.setNavigation(owner.mode, owner.projectId);
         this.remoteControlUi?.sessionsChanged();
@@ -4260,6 +4334,7 @@ export class HostController {
       if (this.bridge.hasActiveWork(project)) throw new Error('cancel active work and pending interactions before removing a project');
       await this.terminals?.closeProject(project);
       await this.bridge.closeProject(project);
+      this.dropProjectPanels(project);
       this.settings.removeProject(project);
       await this.settings.conversationSpaces.removeProject(project);
       for (const [mode, draft] of this.draftSelections) if (draft.projectId === project) this.draftSelections.delete(mode);
@@ -4569,6 +4644,10 @@ export class HostController {
     this.accountSkills?.dispose();
     this.account?.dispose();
     this.ipc.removeHandler(IM_COMMAND);
+    if (this.safety) {
+      this.ipc.removeHandler(CH_SAFETY_REPORT);
+      this.ipc.removeHandler(CH_AI_REVOKE);
+    }
     this.ipc.removeHandler(CH_ACCOUNT);
     this.ipc.removeHandler(CH_SCHEDULED);
     for (const channel of this.remoteControlChannels) this.ipc.removeHandler(channel);
@@ -4595,7 +4674,7 @@ export class HostController {
       CH_PROJECT_OPEN, CH_PROJECT_SESSIONS_LIST, CH_SESSION_NEW, CH_SESSION_OPEN, CH_SESSION_CLEAR, CH_SESSION_ARCHIVE, CH_SESSION_ARCHIVE_PREFLIGHT,
       CH_SESSION_METADATA_CAPTURE, CH_SESSION_METADATA_RELEASE, CH_SESSION_TOUCH, CH_SESSION_RENAME,
       CH_SESSION_WORKSPACE, CH_NATIVE_AUDIO_FLOW_LEASE,
-      CH_WORKSPACE_FILES_SEARCH, CH_BROWSER_PREVIEW, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
+      CH_WORKSPACE_FILES_SEARCH, CH_BROWSER_PANEL, CH_BROWSER_PREVIEW, CH_COMPUTER_SETTINGS, CH_ACCOUNT_SKILLS,
       CH_PROVIDER_ACCOUNTS, CH_PROVIDER_ACCOUNTS_CANCEL, CH_PROVIDER_IDENTITIES, CH_USAGE_REPORT, CH_USAGE_WEEK, CH_USAGE_LIMITS, CH_USAGE_QUERY, CH_USAGE_SYNC, 'lingxi:usage:daily', 'lingxi:provider-accounts:routing:get', CH_PROJECT_SETTINGS, 'lingxi:provider-settings', CH_PROVIDER_VAULT,
       CH_PLUGIN_INSTALL_COUNTS,
       CH_PLUGIN_SECRET_GET, CH_PLUGIN_SECRET_SET, CH_PLUGIN_SECRET_CLEAR, CH_PLUGIN_SECRET_CLEANUP,

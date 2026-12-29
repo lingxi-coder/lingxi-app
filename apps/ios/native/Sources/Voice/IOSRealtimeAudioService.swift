@@ -71,6 +71,9 @@ final class IOSRealtimeAudioService {
     private var engineOwnerID: String?
     private var pendingEngineBinding: (engine: MobileEngineHandle, ownerID: String)?
     private var startupOwner: IOSAudioOwner?
+    private var activeRoute: IOSAudioProviderService.Route?
+    // The user-visible failure and the asynchronous hardware close are separate.
+    private var terminalFailure = false
     private var detachWhenStopped = false
     private var closeAfterCurrentTurn = false
     /// Provider response completion does not prove that an Agent tool or its
@@ -237,6 +240,7 @@ final class IOSRealtimeAudioService {
         guard duplex || snapshot.configuration.conversation.interaction == "turn_based" else { throw AudioServiceFailure.unsupported }
         turnOwnership.resetAfterSessionEnd()
         caption = ""
+        terminalFailure = false
         errorMessage = nil
         update(.connecting)
         let open = Task { @MainActor [self] in
@@ -252,13 +256,15 @@ final class IOSRealtimeAudioService {
             let pinned = try await IOSAudioProviderService.shared.pinRealtime(snapshot: snapshot, owner: owner)
             try Task.checkCancellation()
             guard generation == operation, self.engine === engine else { throw CancellationError() }
+            try IOSAudioProviderService.shared.checkRoute(pinned.route)
+            activeRoute = pinned.route
             let callback = IOSRealtimeAudioListenerAdapter()
             listener = callback
             eventTask = Task { @MainActor [weak self] in
                 do {
                     for try await event in callback.events {
                         guard let self, self.generation == operation, !Task.isCancelled else { return }
-                        await self.receive(event, generation: operation, owner: pinned.owner, requestJSON: pinned.requestJSON)
+                        await self.receive(event, generation: operation, owner: pinned.route.owner, requestJSON: pinned.requestJSON)
                     }
                 } catch is CancellationError {
                 } catch {
@@ -270,9 +276,10 @@ final class IOSRealtimeAudioService {
             do {
                 opened = try await startIosRealtimeAudio(engine: engine, providerHost: pinned.host, requestJson: pinned.requestJSON, listener: callback)
             } catch let MobileEngineError.Internal(payload) {
+                if let activeRoute { try IOSAudioProviderService.shared.checkRoute(activeRoute) }
                 throw IOSAudioProviderService.realtimeFailure(payload, request: pinned.requestJSON)
             }
-            guard generation == operation, self.engine === engine, !Task.isCancelled else {
+            guard generation == operation, self.engine === engine, !Task.isCancelled, routeIsCurrent else {
                 await opened.abort()
                 throw CancellationError()
             }
@@ -292,7 +299,9 @@ final class IOSRealtimeAudioService {
             }
         } catch {
             if generation == operation { openingTask = nil }
-            if generation == operation { await fail(error.localizedDescription, generation: operation) }
+            if generation == operation, !(error is CancellationError), !Task.isCancelled {
+                await fail(error.localizedDescription, generation: operation)
+            }
             throw error
         }
     }
@@ -300,7 +309,7 @@ final class IOSRealtimeAudioService {
     /// Admit the user action before scheduling the native call so navigation
     /// cannot close the owner between the tap and the first FFI suspension.
     func commitInput() {
-        guard !duplex else { return }
+        guard !duplex, ensureCurrentRoute() else { return }
         guard let session, phase == .listening, !closeAfterCurrentTurn,
               !turnOwnership.hasPendingWork else { return }
         let operation = generation
@@ -339,10 +348,29 @@ final class IOSRealtimeAudioService {
         } catch { scheduleFailure(error.localizedDescription, generation: operation) }
     }
 
+    private var routeIsCurrent: Bool {
+        guard let activeRoute else { return true }
+        return (try? IOSAudioProviderService.shared.checkRoute(activeRoute)) != nil
+    }
+
+    // Never wait for stop from a capture task that stop must itself join.
+    private func ensureCurrentRoute() -> Bool {
+        guard !routeIsCurrent else { return true }
+        inputEnabled = false
+        let staleGeneration = generation
+        Task { @MainActor [weak self] in
+            guard let self, self.generation == staleGeneration else { return }
+            await self.stop(abort: true)
+        }
+        return false
+    }
+
     @discardableResult
     func stop(abort: Bool) async -> Bool {
         if let flight = stopFlight { return await waitForStop(flight.id) }
+        if terminalFailure && !isActive { return true }
         generation &+= 1
+        activeRoute = nil
         startupOwner = nil
         let old = retiringSession ?? session
         session = nil
@@ -397,8 +425,10 @@ final class IOSRealtimeAudioService {
                 guard let self, self.stopFlight?.id == id else { return }
                 self.stopTimeouts.removeValue(forKey: waiterID)
                 self.stopWaiters.removeValue(forKey: waiterID)?.resume(returning: false)
-                self.errorMessage = "Realtime audio stop is not yet confirmed."
-                self.update(.failed)
+                if !self.terminalFailure {
+                    self.errorMessage = "Realtime audio stop is not yet confirmed."
+                    self.update(.failed)
+                }
             }
         }
     }
@@ -409,7 +439,7 @@ final class IOSRealtimeAudioService {
         stopUnconfirmed = !result
         if result {
             retiringSession = nil
-            errorMessage = nil
+            let releaseAfterNavigation = closeAfterCurrentTurn
             closeAfterCurrentTurn = false
             turnOwnership.resetAfterSessionEnd()
             if let pendingEngineBinding {
@@ -421,8 +451,12 @@ final class IOSRealtimeAudioService {
                 engineOwnerID = nil
             }
             detachWhenStopped = false
-            update(.idle)
-        } else {
+            if !terminalFailure || releaseAfterNavigation {
+                terminalFailure = false
+                errorMessage = nil
+                update(.idle)
+            }
+        } else if !terminalFailure {
             errorMessage = "Realtime audio stop could not be confirmed."
             update(.failed)
         }
@@ -453,7 +487,7 @@ final class IOSRealtimeAudioService {
     }
 
     private func receive(_ json: String, generation expectedGeneration: UInt64, owner: IOSAudioOwner?, requestJSON: String) async {
-        guard generation == expectedGeneration else { return }
+        guard generation == expectedGeneration, !terminalFailure, ensureCurrentRoute() else { return }
         guard let data = json.data(using: .utf8),
               let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let type = event["type"] as? String else {
@@ -462,7 +496,21 @@ final class IOSRealtimeAudioService {
         }
         switch type {
         case "session_ready":
-            IOSAudioProviderService.shared.bindSelectedAccount(event, owner: owner, requestJSON: requestJSON)
+            let provider = IOSAudioProviderService.shared
+            let scope = event["accountScope"] as? String
+            guard provider.acceptsScope(scope, profile: event["profileId"] as? String),
+                  activeRoute?.explicitScope == nil || scope == activeRoute?.explicitScope else {
+                await stop(abort: true)
+                return
+            }
+            if let selected = provider.bindSelectedAccount(event, owner: owner, requestJSON: requestJSON) {
+                activeRoute?.context = selected
+                activeRoute?.credential = provider.account(for: AudioCloudBinding(), owner: owner)?.key
+            } else if let current = activeRoute?.context, let scope, scope != "unbound",
+                      current.accountScope != scope || current.profileId != event["profileId"] as? String {
+                await stop(abort: true)
+                return
+            }
             // OpenAI reports both session.created and session.updated as ready.
             // They describe one device session, including while start is pending.
             guard deviceStartTask == nil else { return }
@@ -484,6 +532,7 @@ final class IOSRealtimeAudioService {
                         try await Task.sleep(for: .milliseconds(10))
                     }
                     guard self.generation == expectedGeneration, !Task.isCancelled else { return }
+                    guard self.ensureCurrentRoute() else { return }
                     self.inputEnabled = !self.closeAfterCurrentTurn && !self.turnOwnership.hasPendingWork
                         && self.pendingPlaybackAcknowledgements == 0 && !self.device.hasPendingOutput
                     if self.inputEnabled {
@@ -497,6 +546,7 @@ final class IOSRealtimeAudioService {
                         do {
                             for try await pcm in input {
                                 guard let self, self.generation == expectedGeneration, !Task.isCancelled else { return }
+                                guard self.ensureCurrentRoute() else { return }
                                 if self.inputEnabled || (self.duplex && !self.closeAfterCurrentTurn), let session = self.session { try await session.sendAudio(pcm: pcm) }
                             }
                         } catch is CancellationError {
@@ -525,6 +575,8 @@ final class IOSRealtimeAudioService {
             inputEnabled = false
             do { try device.enqueueOutput(pcm: pcm, sampleRateHz: rate, itemID: event["itemId"] as? String); update(.speaking) }
             catch { await fail(error.localizedDescription, generation: expectedGeneration) }
+        case "turn_completed" where event["status"] as? String == "failed":
+            await failProvider(event, requestJSON: requestJSON, generation: expectedGeneration)
         case "turn_completed":
             device.markAllOutputCompleted()
         case "agent_turn_completed":
@@ -558,8 +610,7 @@ final class IOSRealtimeAudioService {
         case "tool_cancelled", "usage": break
         case "closed": await stop(abort: false)
         case "error":
-            let issue = AudioAccountIssue.failure(event["error"] as? [String: Any] ?? event, selected: AudioAccountIssue.selectedAccount(in: requestJSON))
-            await fail(issue?.message ?? "Realtime audio failed.", generation: expectedGeneration)
+            await failProvider(event, requestJSON: requestJSON, generation: expectedGeneration)
         default: break
         }
     }
@@ -583,13 +634,20 @@ final class IOSRealtimeAudioService {
     var boundEngineForTesting: MobileEngineHandle? { engine }
     #endif
 
+    private func failProvider(_ event: [String: Any], requestJSON: String, generation: UInt64) async {
+        let details = event["status_details"] as? [String: Any]
+        let error = event["error"] as? [String: Any] ?? details?["error"] as? [String: Any] ?? event
+        let issue = AudioAccountIssue.failure(error, selected: AudioAccountIssue.selectedAccount(in: requestJSON))
+        await fail(issue?.message ?? "Realtime audio failed.", generation: generation)
+    }
+
     private func fail(_ message: String, generation expectedGeneration: UInt64) async {
-        guard generation == expectedGeneration else { return }
-        let stoppedGeneration = stopFlight == nil ? generation &+ 1 : generation
-        await stop(abort: true)
-        guard generation == stoppedGeneration else { return }
+        guard generation == expectedGeneration, !terminalFailure, ensureCurrentRoute() else { return }
+        inputEnabled = false
+        terminalFailure = true
         errorMessage = message
         update(.failed)
+        await stop(abort: true)
     }
 
     private func scheduleFailure(_ message: String, generation expectedGeneration: UInt64) {

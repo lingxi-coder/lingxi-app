@@ -71,6 +71,8 @@ targets:
       # Gitignored; compiled directly into this app target. They import the
       # per-namespace C/FFI clang modules from LingxiCodeFFI.xcframework below.
       - path: Generated
+      - path: Privacy/App/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Resources
         excludes:
           - Firebase/**
@@ -162,6 +164,9 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Account.entitlements
         MARKETING_VERSION: "2.4.1"
         CURRENT_PROJECT_VERSION: "8721"
+        # Enable both primary social providers together after Apple is verified
+        # for the target Firebase project. Email remains available independently.
+        LINGXI_SOCIAL_LOGIN_ENABLED: "NO"
         APS_ENVIRONMENT: development
         LINGXI_DEEP_LINK_SCHEME: lingxi
         LINGXI_DATASET_BROWSER_ORIGIN: https://lingxios.net
@@ -173,6 +178,7 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         StoreDebug:
+          LINGXI_SOCIAL_LOGIN_ENABLED: "YES"
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code
           FIREBASE_REVERSED_CLIENT_ID: com.googleusercontent.apps.55470483519-lpv35qh1vufvtpi63eg024osucdofeml
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE LINGXI_INTERNAL_FEATURES"
@@ -184,6 +190,7 @@ targets:
           FIREBASE_REVERSED_CLIENT_ID: com.googleusercontent.apps.55470483519-lpv35qh1vufvtpi63eg024osucdofeml
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE"
         FullDebug:
+          LINGXI_SOCIAL_LOGIN_ENABLED: "YES"
           PRODUCT_BUNDLE_IDENTIFIER: com.lingxi.code.full
           FIREBASE_REVERSED_CLIENT_ID: com.googleusercontent.apps.55470483519-qtq162qv2bl6f5ft5pb2538ra9mmrf22
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_FULL LINGXI_INTERNAL_FEATURES"
@@ -210,6 +217,7 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) LINGXI_STORE LINGXI_INTERNAL_FEATURES"
     preBuildScripts:
       - name: Prepare public background task permissions
+        basedOnDependencyAnalysis: false
         inputFiles:
           - $(SRCROOT)/Info.plist
         outputFiles:
@@ -223,6 +231,8 @@ targets:
           info = plistlib.loads(source.read_bytes())
           key = "BGTaskSchedulerPermittedIdentifiers"
           info[key] = [name for name in info[key] if ".local-app." not in name]
+          for permission in ("Calendars", "CalendarsFullAccess", "Contacts", "LocationWhenInUse"):
+              info.pop("NS" + permission + "UsageDescription", None)
           target.write_bytes(plistlib.dumps(info, sort_keys=False))
           PYTHON
       - name: Select Firebase application
@@ -231,6 +241,7 @@ targets:
           set -eu
           FIREBASE_CONFIG="${SRCROOT}/Resources/Firebase/${PRODUCT_BUNDLE_IDENTIFIER}/GoogleService-Info.plist"
           test -f "${FIREBASE_CONFIG}"
+          python3 -B "${SRCROOT}/scripts/verify-release-settings.py" "${FIREBASE_CONFIG}"
           # Reject a mismatched OAuth client before shipping an app whose Google
           # callback cannot return to the selected Store / Full variant.
           CONFIG_BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' "${FIREBASE_CONFIG}")
@@ -377,6 +388,8 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
+      - path: Privacy/Widget/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - path: Sources/ConversationWidget
       - path: Sources/ConversationWidgetShared
       # The Live Activity's status chips are localized in the EXTENSION, whose
@@ -466,6 +479,19 @@ schemes:
       config: StoreDebug
     archive:
       config: StoreRelease
+
+  # Public builds omit internal APIs referenced by the debug unit-test bundle.
+  LingxiCodeStoreNavigation:
+    build:
+      targets:
+        LingxiCode: all
+        LingxiCodeUITests: [test]
+    test:
+      config: StoreRelease
+      targets:
+        - name: LingxiCodeUITests
+          selectedTests:
+            - ConversationDataReleaseUITests
 
   LingxiCodeFull:
     build:

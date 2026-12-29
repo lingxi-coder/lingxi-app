@@ -83,7 +83,7 @@ runSettingsFixture(app, async () => {
     await wait('!!document.querySelector(".im-add")');
     if (await js('!!document.querySelector(".im-editor")')) throw Error('Unexpected initial editor');
     await click('Add connection');
-    await wait('document.querySelectorAll(".im-picker [data-channel]").length===17');
+    await wait('document.querySelectorAll(".im-picker [data-channel]").length===20');
     const ids = await js('[...document.querySelectorAll(".im-picker [data-channel]")].map(item=>item.dataset.channel)');
     const edit = (name, value) => js(`(() => {
       const input = document.querySelector('input[name="${name}"]');
@@ -113,7 +113,7 @@ runSettingsFixture(app, async () => {
         await wait('!!document.querySelector(".im-picker")');
       }
     }
-    console.log('17 channels opened from Add connection');
+    console.log('20 channels opened from Add connection');
     const editPort = (value) => edit('PORT', value);
     await editPort('80');
     await wait('document.querySelector("input").ariaInvalid==="true" && document.querySelector("button[type=submit]").disabled && !document.querySelector("code")');

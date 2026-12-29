@@ -113,7 +113,10 @@ export function visualizationLabels(locale: string) {
 }
 
 const visualScopes = new WeakMap<Pick<TeamsApi, 'datasets'>, Map<string, { add(card: CardObserver): () => void; observers: Set<CardObserver> }>>();
-const authErrors = new Set(['DATA_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'DATA_NOT_FOUND']);
+const authErrors = new Set([
+  'DATA_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_SESSION', 'SIGN_IN_REQUIRED', 'DATA_NOT_FOUND',
+  'MEMBERSHIP_REQUIRED', 'STALE_CHANNEL_MEMBERSHIP', 'CONVERSATION_REQUIRED', 'LIVE_GRANT_CHANGED',
+]);
 export const visualizationAccessLost = (error: unknown) => error instanceof Error && authErrors.has(error.message);
 type CardObserver = { message: string; version: string; grants: string[]; close(error: string): void };
 const scopeKey = (scope: VisualizationScope) => JSON.stringify([scope.teamId, scope.conversationId, scope.generation]);

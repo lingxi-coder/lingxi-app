@@ -33,6 +33,7 @@ def staged_assets(assets_root, source, abis):
         "mobile-linux-pins.json", "runtime-pins.json",
         "native-manifest.json", "mobile-linux-sdk-source.json", "licenses/NOTICE.md",
         "licenses/GPL-3.0-only.txt", "licenses/GPL-2.0-or-later.txt",
+        "licenses/LGPL-3.0-or-later.txt", "licenses/talloc-NOTICE.txt",
     }
     for abi, release in releases.items():
         filename = release.get("filename")

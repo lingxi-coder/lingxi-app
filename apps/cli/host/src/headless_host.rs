@@ -931,6 +931,32 @@ mod sdk_bash_rule_tests {
     use super::*;
     use clap::Parser;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn desktop_account_is_independent_of_sdk_output_mode() {
+        let account = "12345678-1234-4234-8234-123456789abc";
+        for (mode, expected) in [("lingxi", false), ("claude-code", true)] {
+            let argv = Argv::from_iter([
+                "lingxi-cli",
+                "-p",
+                "--model=openai/gpt-6-luna",
+                "--desktop-account",
+                account,
+                "--verbose",
+                "--output-format=stream-json",
+                "--allowedTools=Bash",
+                "--sdk-output-compatibility",
+                mode,
+            ])
+            .unwrap();
+            assert_eq!(
+                argv.desktop_account,
+                Some(uuid::Uuid::parse_str(account).unwrap())
+            );
+            assert_eq!(use_sdk_bash_rule_label(&argv), expected);
+        }
+    }
+
     #[test]
     fn compatibility_is_explicit_and_requires_the_top_level_bash_entry() {
         let parse = |args: &[&str]| {

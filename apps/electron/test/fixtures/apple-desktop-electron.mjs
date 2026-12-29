@@ -93,13 +93,15 @@ try {
     await window.webContents.debugger.sendCommand('DOM.enable');
     await window.webContents.debugger.sendCommand('CSS.enable');
     const { root } = await window.webContents.debugger.sendCommand('DOM.getDocument');
+    // The painted send action changes its fill on keyboard focus. The outer button is transparent.
+    const idleFill = await run(`getComputedStyle(document.querySelector('.composer-submit-button > .composer-action-icon')).backgroundColor`);
     const { nodeId } = await window.webContents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: 'button[aria-label="Send prompt"]' });
     await window.webContents.debugger.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] });
     await run(`document.querySelector('button[aria-label="Send prompt"]').focus()`);
     await delay(150);
     const sendCheck = await run(`(() => {
       const send = document.querySelector('button[aria-label="Send prompt"]');
-      const style = getComputedStyle(send);
+      const style = getComputedStyle(send.querySelector('.composer-action-icon'));
       const luminance = color => {
         const channels = color.match(/[0-9.]+/g).slice(0, 3).map(Number).map(value => {
           const normalized = color.startsWith('color(srgb') ? value : value / 255;
@@ -109,10 +111,15 @@ try {
       };
       const foreground = luminance(style.color);
       const background = luminance(style.backgroundColor);
-      return { focusVisible: send.matches(':focus-visible'), outline: style.outlineColor, outlineStyle: style.outlineStyle, outlineWidth: style.outlineWidth, foreground: style.color, background: style.backgroundColor, contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05) };
+      return {
+        focusVisible: !send.disabled && document.activeElement === send && send.matches(':focus-visible'),
+        foreground: style.color, background: style.backgroundColor,
+        contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
+      };
     })()`);
-    const sendPassed = sendCheck.focusVisible && sendCheck.outline !== 'rgb(255, 255, 255)' && sendCheck.outline !== 'rgba(0, 0, 0, 0)' && sendCheck.outlineStyle !== 'none' && parseFloat(sendCheck.outlineWidth) > 0 && sendCheck.foreground === 'rgb(255, 255, 255)' && sendCheck.contrast >= 4.5;
-    accessibility.push({ theme, name: 'primary-send-focus-and-contrast', passed: sendPassed, ...sendCheck });
+    const sendPassed = sendCheck.focusVisible && sendCheck.background !== idleFill
+      && sendCheck.background !== 'rgba(0, 0, 0, 0)' && sendCheck.contrast >= 4.5;
+    accessibility.push({ theme, name: 'primary-send-focus-and-contrast', passed: sendPassed, idleFill, ...sendCheck });
     checksPassed &&= sendPassed;
     writeFileSync(join(output, `send-focus-${theme}.png`), (await window.webContents.capturePage()).toPNG());
     await window.webContents.debugger.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] });
@@ -146,9 +153,12 @@ try {
     await wait(`Boolean(document.querySelector('.scheduled-detail'))`);
     await delay(200);
     const taskFit = await run(`(() => {
-      const root = document.querySelector('.scheduled-tasks').getBoundingClientRect();
-      const detail = document.querySelector('.scheduled-detail').getBoundingClientRect();
-      return getComputedStyle(document.querySelector('.scheduled-master')).display === 'none' && detail.left >= root.left && detail.right <= root.right + 1;
+      const editor = document.querySelector('.scheduled-detail');
+      const root = editor.closest('.scheduled-tasks').getBoundingClientRect();
+      const detail = editor.getBoundingClientRect();
+      const sidebar = document.querySelector('.scheduled-master').getBoundingClientRect();
+      return detail.width > 0 && detail.left >= root.left && detail.right <= root.right + 1
+        && detail.right <= innerWidth + 1 && sidebar.right <= detail.left + 1;
     })()`);
     accessibility.push({ theme, name: 'task-editor-with-sidebar-fit', passed: taskFit });
     checksPassed &&= taskFit;
@@ -160,7 +170,10 @@ try {
   console.log(JSON.stringify({ output, errors, accessibility }));
   if (errors.length || !checksPassed) process.exitCode = 1;
 } catch (error) { console.error(error); process.exitCode = 1; }
-finally { window.destroy(); app.exit(process.exitCode || 0); }
+finally {
+  if (process.exitCode) app.exit(1);
+  else app.quit();
+}
 
 }
 void main().catch(error => { console.error(error); app.exit(1); });

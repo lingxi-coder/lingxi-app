@@ -461,13 +461,15 @@ jobs:
       # Exercise Goal on API 30 and guest runtime regressions on the same
       # API 35 Google APIs image as the SDK's android-x86-runtime workflow.
       - name: Android emulator ${{ matrix.suite }}
+        id: emulator
+        continue-on-error: ${{ matrix.suite == 'regressions' }}
         # Keep collecting independent failures if the private checkout failed.
         if: "!cancelled() && (success() || steps.market.outcome == 'failure')"
-        env:
+        env: &android-suite-env
           LOCAL_APP_MARKET_CHECKOUT: ${{ steps.market.outcome == 'success' && format('{0}/.ci-market', github.workspace) || '' }}
         uses: reactivecircus/android-emulator-runner@v2
         timeout-minutes: ${{ matrix.suite == 'goal' && 30 || 90 }}
-        with:
+        with: &android-suite-options
           api-level: ${{ matrix.suite == 'goal' && 30 || 35 }}
           target: google_apis
           # Use a fixed phone viewport for the Compose interaction suite.
@@ -477,6 +479,20 @@ jobs:
           emulator-options: -memory 3072 -partition-size 8192 -no-snapshot-save -no-window -gpu software -feature -Vulkan -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           script: python3 scripts/tests/run_goal_mobile_ci.py android --rootfs-evidence "$RUNNER_TEMP/sdk-rootfs" ${{ matrix.suite == 'regressions' && '--regressions-only --paired-direct-apps' || '' }}
+
+      # Retry once only after both the ADB transport and an owned reverse
+      # mapping disappeared. Recreate the entire AVD including fixtures.
+      - name: Rerun interrupted regressions on a fresh emulator
+        id: recovery
+        if: "!cancelled() && steps.emulator.outcome == 'failure' && matrix.suite == 'regressions' && env.ANDROID_REQUIRED_REPLAY != ''"
+        uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 90
+        env: *android-suite-env
+        with: *android-suite-options
+
+      - name: Require a successful regression run
+        if: "!cancelled() && matrix.suite == 'regressions' && steps.emulator.outcome == 'failure' && steps.recovery.outcome != 'success'"
+        run: exit 1
 
   # ---------------------------------------------------------------------------
   # 4. Build the common simulator library and bindings once. Keep the device

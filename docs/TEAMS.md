@@ -241,6 +241,23 @@ Cache availability covers previously loaded documents and remains subject to SDK
 eviction. `fromCache` is observed with metadata changes. An empty cache does not
 prove the server has no messages.
 
+The native default database is shared by the team, inbox and friend readers.
+On account exit or replacement, confirmed membership loss or conversation
+denial, the mobile clients retire the current SDK instance, clear persistence,
+and reattach authorized readers. A temporary memory-only client prevents new
+reads from racing the old disk store. Startup checks the last cache owner and
+retries interrupted cleanup before allowing disk reads. The first upgrade
+without an owner marker may therefore need an online refill. This is a
+database-wide read-cache reset, so other conversations can need an online
+refill too. It does not wipe projects or other accounts' HTTP journals.
+Revocation cannot be observed by a disconnected device until it reconnects.
+The SDK cleanup operation does not promise forensic erasure.
+
+On iOS, shortly after a selected stream first connects or recovers, the viewer
+checks a distinct latest-message query (limit one). A missing server response
+causes only that viewer to reattach. This can add a billed read per check;
+no periodic polling runs in a healthy steady state.
+
 `CommandStorage` (IndexedDB on Web/Desktop) and the native atomic command files
 persist only pending HTTP command identities, payloads, claim/attempt metadata
 and acknowledgement receipts. Only those fields are read from a stored record;
@@ -262,7 +279,39 @@ queued work can be discarded. Submission locks prevent rapid repeated taps from
 creating multiple intents; completing a save does not erase a newly typed draft.
 
 There is no application-level fixed ordinary-message polling or HTTP list/sync
-read path. The SDK owns reconnect/retry and cache reconciliation. Pending HTTP
+read path. The SDK owns cache reconciliation and retries. After a live Teams
+directory falls back to cache, the mobile clients also check reachability up
+to 122 times over roughly fifteen minutes, with delays from two to eight
+seconds. A system offline-to-online transition can rearm recovery for
+an active reader still waiting for the server. The probe sends an unauthenticated
+HEAD to the default Firestore HTTPS origin (loopback in emulator tests).
+If a reader is still waiting, a 200 or 404 can trigger a transport restart,
+limited to one per ten seconds for the shared database. All registered
+readers reattach. The SDK reopens the same persistent store after termination
+unless logout or revocation requires deletion. A failed cleanup or owner
+write keeps the replacement in memory until a successful retry. Only an authorized server snapshot
+can confirm access. Concurrent Android HTTP callers share outstanding token requests by Firebase
+user object and refresh mode. Forced retries never reuse ordinary reads. On
+restoring an older login, ordinary requests allow up to one second for the
+Firestore-triggered Auth refresh to report a token change. The coordinator
+retains no completed tokens and does not control SDK-internal requests.
+When a cold launch requires deletion, the initial Android client uses memory
+only. Disk cleanup starts before any reads. Persistent access resumes only
+after successful cleanup, owner commit and the bounded startup window.
+
+For isolated cache tests, start a fresh demo fixture server for each destructive
+sequence. Use warm then offline in separate processes, or interrupted then
+resume followed by multi (TEAMS_CACHE_PHASE on iOS, teamsCachePhase with
+teamsCacheEmulator=true on Android). In interrupted, the external test driver
+must terminate the simulator app once the pending marker is durable, before
+the main thread resumes. Resume must read zero cached messages for the same
+signed-in user. Multi checks two active teams, single-team revocation, repeated
+identity changes and immediate re-login. The recovery phase also races a
+transport restart against revocation and blocks the fixture's owner metadata
+write, then verifies memory-only fallback, retry and empty cached results.
+Use only a disposable simulator and a local demo project.
+
+Pending HTTP
 commands retain bounded backoff and durable claims, with online/focus or
 command-journal changes waking recovery. Bot metadata uses sanitized SDK
 invalidation stamps and the next known presence/claim expiry; raw Bot run and

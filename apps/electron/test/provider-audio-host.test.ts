@@ -117,6 +117,17 @@ test('fresh provider and aggregate account errors retain their safe reason witho
   }
 });
 
+test('Bot duplex admission uses the explicit Rust capability for the selected model', async () => {
+  for (const agentDuplex of [true, false, undefined, 'true']) {
+    const { service } = host(() => ({ ...capability, agentDuplex }), undefined, true);
+    const config = audioConfigurationDefaults();
+    config.conversation.mode = 'realtime';
+    config.conversation.interaction = 'interruptible';
+    const snapshot = await service.capabilities(config);
+    assert.equal(snapshot.realtimeReadiness?.agentDuplex, agentDuplex === true);
+  }
+});
+
 test('credential presence alone does not turn a rejected capability into ready', async () => {
   const { service } = host(() => ({ ...capability, readiness: 'needs_configuration' }));
   const snapshot = await service.capabilities(audioConfigurationDefaults());

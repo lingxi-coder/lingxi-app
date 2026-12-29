@@ -12,6 +12,8 @@ import time
 import urllib.error
 import urllib.request
 
+from android_emulator_transport import emulator_reverse
+
 ROOT = Path(__file__).resolve().parents[2]
 REVISION = "7457a7dd587ea8dec49e0c8b026b5748060ac4c0"
 PORT = 8797
@@ -74,8 +76,5 @@ def android_market(checkout):
     with market_server(checkout) as (cert, _):
         der = ssl.PEM_cert_to_DER_cert(cert.read_text())
         encoded = base64.urlsafe_b64encode(der).decode("ascii").rstrip("=")
-        subprocess.run(["adb", "-e", "reverse", "--no-rebind", socket, socket], check=True)
-        try:
+        with emulator_reverse(socket, socket):
             yield {"localAppMarketRoot": ORIGIN, "localAppMarketCa": encoded}
-        finally:
-            subprocess.run(["adb", "-e", "reverse", "--remove", socket], check=True)

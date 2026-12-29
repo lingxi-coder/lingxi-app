@@ -8,6 +8,17 @@ const reply = (data: number, schemaVersion = 1) => ({
 });
 const noRetire = (error: Error) => assert.fail(error.message);
 
+test('a disconnected renderer can retire stale rows before reopening under a fresh grant', async () => {
+  let interruptions = 0;
+  await watchVisualization(initial, new AbortController().signal, async () => { throw new Error('DATA_UNAVAILABLE'); },
+    () => assert.fail('stale update'), noRetire, () => { interruptions++; });
+  assert.equal(interruptions, 1);
+  let denial = '';
+  await watchVisualization(initial, new AbortController().signal, async () => { throw new Error('DATA_ACCESS_REQUIRED'); },
+    () => assert.fail('revoked update'), error => { denial = error.message; }, () => assert.fail('must not reconnect'));
+  assert.equal(denial, 'DATA_ACCESS_REQUIRED');
+});
+
 test('a slow alias leaves another alias free to apply successive responses', async () => {
   const slow = new AbortController();
   const fast = new AbortController();
@@ -67,7 +78,8 @@ test('an expired cursor rebases once under current access and resumes from that 
 });
 
 test('denial retires the card and suppresses a sibling snapshot already in flight', async () => {
-  for (const code of ['DATA_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_DATA_REQUEST']) {
+  for (const code of ['DATA_ACCESS_REQUIRED', 'STALE_MEMBERSHIP', 'INVALID_DATA_REQUEST',
+    'MEMBERSHIP_REQUIRED', 'STALE_CHANNEL_MEMBERSHIP', 'CONVERSATION_REQUIRED', 'LIVE_GRANT_CHANGED', 'NOT_LIVE_DATASET']) {
     const controller = new AbortController();
     let finish!: (value: unknown) => void;
     const inFlight = new Promise(resolve => { finish = resolve; });

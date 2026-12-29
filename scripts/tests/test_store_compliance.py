@@ -18,6 +18,8 @@ SCRIPT_FILES = (
 POLICY_FILES = (
     "apps/android/native/app/build.gradle.kts",
     "apps/android/native/app/src/main/AndroidManifest.xml",
+    "apps/android/native/app/src/play/AndroidManifest.xml",
+    "apps/android/native/app/src/publicRelease/AndroidManifest.xml",
     "apps/android/native/app/src/direct/AndroidManifest.xml",
     "apps/android/native/app/src/voiceFixture/AndroidManifest.xml",
     "apps/ios/native/project.yml",
@@ -75,6 +77,20 @@ class StoreComplianceTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def test_only_exact_removal_markers_are_exempt(self):
+        for directory in ("play", "publicRelease"):
+            overlay = self.root / "apps/android/native/app/src" / directory / "AndroidManifest.xml"
+            original = overlay.read_text()
+            for change in (original.replace('tools:node="remove"', 'tools:node="merge"', 1),
+                           original.replace("</application>", '<service android:name=".Injected"/></application>'),
+                           original.replace('tools:node="remove"', 'tools:node="remove" tools:selector="other"')):
+                with self.subTest(directory=directory, change=change):
+                    overlay.write_text(change)
+                    self.assertNotEqual(self.scan("play").returncode, 0)
+            overlay.write_text(original)
+        (self.shared / "src/unreviewed.rs").write_text("// FOREGROUND_SERVICE_MEDIA_PROJECTION")
+        self.assertIn("forbidden Android screen capture", self.scan("play").stderr)
 
     def test_only_local_app_may_use_the_required_release_switch(self):
         manifest = self.root / "apps/android/native/app/src/main/AndroidManifest.xml"

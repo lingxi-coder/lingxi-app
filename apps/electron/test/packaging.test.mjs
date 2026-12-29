@@ -12,8 +12,10 @@ import {
   DEFAULT_SECRET_CANARY,
   FIXED_MTIME_SECONDS,
   artifactPaths,
-  assertArm64Architecture,
+  assertMacArchitecture,
+  macTargetTriple,
   bridgeClientFingerprint,
+  buildMacBridgeClient,
   copyProductionDependencies,
   createAsarArchive,
   normalizeTimestamp,
@@ -109,10 +111,14 @@ test('single-path timestamp normalization does not retouch signed descendants', 
 });
 
 test('artifact names are versioned and architecture-specific', () => {
-  const paths = artifactPaths('/tmp/desktop', { version: '1.2.3' });
-  assert.equal(paths.appPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64/LingXi Code.app'));
-  assert.equal(paths.zipPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip'));
-  assert.equal(paths.checksumPath, join('/tmp/desktop/dist/LingXi-Code-1.2.3-mac-arm64.zip.sha256'));
+  for (const arch of ['arm64', 'x64']) {
+    const paths = artifactPaths('/tmp/desktop', { version: '1.2.3' }, undefined, arch);
+    const base = `/tmp/desktop/dist/LingXi-Code-1.2.3-mac-${arch}`;
+    assert.equal(paths.appPath, join(base, 'LingXi Code.app'));
+    assert.equal(paths.zipPath, join(base + '.zip'));
+    assert.equal(paths.checksumPath, join(base + '.zip.sha256'));
+  }
+  assert.throws(() => artifactPaths('/tmp/desktop', { version: '1.2.3' }, undefined, 'ia32'), /unsupported/);
 });
 
 test('isolated Flare artifacts resolve under an external output root', () => {
@@ -121,8 +127,8 @@ test('isolated Flare artifacts resolve under an external output root', () => {
     const paths = artifactPaths('/tmp/desktop', { version: '1.2.3' }, outputRoot);
     const canonicalRoot = validatePackageOutputRoot(outputRoot);
     assert.equal(paths.releaseRoot, canonicalRoot);
-    assert.equal(paths.appPath, join(canonicalRoot, 'LingXi-Code-1.2.3-mac-arm64', 'LingXi Code.app'));
-    assert.equal(paths.zipPath, join(canonicalRoot, 'LingXi-Code-1.2.3-mac-arm64.zip'));
+    assert.equal(paths.appPath, join(canonicalRoot, `LingXi-Code-1.2.3-mac-${process.arch}`, 'LingXi Code.app'));
+    assert.equal(paths.zipPath, join(canonicalRoot, `LingXi-Code-1.2.3-mac-${process.arch}.zip`));
     assert.throws(() => validatePackageOutputRoot('relative/output'), /absolute path/);
     assert.throws(() => validatePackageOutputRoot(join(repoRoot, 'dist')), /outside the Product checkout/);
   } finally {
@@ -333,13 +339,17 @@ test('sandboxed preload accepts Electron only and rejects package requires', () 
   );
 });
 
-test('architecture validation accepts arm64 and rejects x86-only binaries', () => {
-  assert.doesNotThrow(() => assertArm64Architecture(['arm64'], 'fixture'));
-  assert.doesNotThrow(() => assertArm64Architecture(['x86_64', 'arm64'], 'fixture'));
-  assert.throws(
-    () => assertArm64Architecture(['x86_64'], 'fixture'),
-    /arm64 is required/,
-  );
+test('architecture validation requires the native Mach-O slice on Intel and Apple silicon', () => {
+  for (const [arch, slice, other, triple] of [
+    ['arm64', 'arm64', 'x86_64', 'aarch64-apple-darwin'],
+    ['x64', 'x86_64', 'arm64', 'x86_64-apple-darwin'],
+  ]) {
+    assert.equal(macTargetTriple(arch), triple);
+    assert.doesNotThrow(() => assertMacArchitecture([slice], 'fixture', arch));
+    assert.doesNotThrow(() => assertMacArchitecture('x86_64 arm64', 'fixture', arch));
+    assert.throws(() => assertMacArchitecture([other], 'fixture', arch), new RegExp(slice + ' is required'));
+  }
+  assert.throws(() => macTargetTriple('ia32'), /unsupported/);
 });
 
 test('credential broker packaging resolves Swift targets for both macOS CLI triples', () => {
@@ -666,6 +676,12 @@ test('the rewritten outer app Info.plist declares real native voice usage', { sk
     assert.equal(plist.CFBundleIdentifier, 'com.lingxi.code');
     assert.equal(plist.CFBundleShortVersionString, '9.9.9');
     assert.equal(plist.NSCameraUsageDescription, 'LingXi Code uses the camera only for a local app you explicitly authorize. You can revoke its access in Apps.');
+
+    rewriteInfoPlist(plistPath, '9.9.9', 'com.lingxi.code', { direct: true });
+    const direct = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plistPath], { encoding: 'utf8' }));
+    assert.equal('NSCameraUsageDescription' in direct, false);
+    assert.doesNotMatch(direct.NSMicrophoneUsageDescription, /local app/i);
+    assert.match(direct.NSMicrophoneUsageDescription, /voice input/);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }
@@ -827,4 +843,48 @@ test('Windows packaging does not use the tar of Git Bash', () => {
   assert.equal(tarCommand('win32', 'C:\\WINDOWS'), 'C:\\WINDOWS\\System32\\tar.exe');
   assert.equal(tarCommand('darwin'), 'tar');
   assert.equal(tarCommand('linux'), 'tar');
+});
+
+test('fast mac bridge SDK reuse checks the compiler, installed dependencies and all emitted files', t => {
+  const root = mkdtempSync(join(tmpdir(), 'bridge-mac-fast-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of ['src', 'dist', 'node_modules/.bin', 'node_modules/typescript/bin', 'node_modules/typescript/lib']) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'src/api.ts',
+    'node_modules/.package-lock.json', 'node_modules/typescript/package.json',
+    'node_modules/typescript/bin/tsc', 'node_modules/typescript/lib/tsc.js', 'node_modules/typescript/lib/_tsc.js'];
+  for (const file of files) writeFileSync(join(root, file), 'original');
+  symlinkSync('../typescript/bin/tsc', join(root, 'node_modules/.bin/tsc'));
+  let calls = 0;
+  const output = ['dist/index.js', 'dist/index.d.ts', 'dist/api.js', 'dist/api.d.ts.map'];
+  const run = (fast = true) => buildMacBridgeClient(root, fast, () => {
+    calls++;
+    for (const file of output) writeFileSync(join(root, file), 'compiled');
+  });
+  run();
+  run();
+  assert.equal(calls, 1);
+  for (const file of [...files, ...output]) {
+    const count = calls;
+    writeFileSync(join(root, file), 'changed!');
+    run();
+    run();
+    assert.equal(calls, count + 1, file);
+  }
+  const count = calls;
+  rmSync(join(root, 'dist/api.js'));
+  run();
+  assert.equal(calls, count + 1);
+  run(false);
+  run(false);
+  assert.equal(calls, count + 3, 'release builds never consume the fast cache');
+  writeFileSync(join(root, 'src/api.ts'), 'another change');
+  assert.throws(() => buildMacBridgeClient(root, true, () => { throw new Error('tsc failed'); }), /tsc failed/);
+  run();
+  assert.equal(calls, count + 4, 'failed builds do not refresh the receipt');
+  rmSync(join(root, 'node_modules/.package-lock.json'));
+  run();
+  run();
+  assert.equal(calls, count + 6, 'missing installation identity disables reuse');
 });

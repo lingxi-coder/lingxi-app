@@ -77,7 +77,7 @@ class DistributionTests(unittest.TestCase):
             {"name": key, "versionInfo": value, "licenseDeclared": labels[key],
              "licenseConcluded": "GPL-3.0-only" if key == "lingxi-app" else labels[key]}
             for key, value in versions.items()]}), True)
-        url = "https://source.lingxios.net/test"
+        url = "https://source.example.org/test"
         offer = (url + "\n" + "\n".join(versions.values())).encode()
         self.put(ev / "SOURCE-OFFER.md", offer)
         self.delivery["source"] = {"kind": "offer", "url": url, "sha256": sha(offer)}

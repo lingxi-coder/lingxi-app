@@ -2,11 +2,12 @@
 
 由一名记录员维护一个独立试点库，使用 Python 3.9+。不读取 Firebase、OTLP 或聊天记录。先征得参与者同意，再发放随机参与码。参与者自行保留同一码，换设备也沿用。库内不保存姓名、账号、设备、任务内容或结果文本。随机码和时间仍可关联多次行为，限制原始库及终端记录的访问，只分发汇总，试点结束按约定清理。
 
-从 lingxi-app 根目录执行，数据库放在仓库外的私有目录。
+从 lingxi-app 根目录执行，数据库放在仓库外的私有目录。已有试点请将 PILOT_DIR 指向原数据库所在目录，继续使用原文件。
 
 ```sh
-mkdir -p -m 700 "$HOME/.lingxi-pilot"
-pilot() { python3 scripts/telemetry/pilot.py --db "$HOME/.lingxi-pilot/january.sqlite" "$@"; }
+PILOT_DIR="${PILOT_DIR:-$HOME/.anonymous-pilot}"
+mkdir -p -m 700 "$PILOT_DIR"
+pilot() { python3 scripts/telemetry/pilot.py --db "$PILOT_DIR/january.sqlite" "$@"; }
 pilot init
 pilot new-key
 ```

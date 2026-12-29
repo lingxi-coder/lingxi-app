@@ -182,7 +182,7 @@ class VoiceCapture internal constructor(
         session = try {
             val openedSession = openRealtimeSession(language, object : RealtimeSpeechCallbacks {
                 override fun onReady() {
-                    if (generation != captureGeneration) return
+                    if (generation != captureGeneration || terminalResultDelivered.get()) return
                     VoiceCaptureStore.update {
                         it.copy(
                             phase = VoiceCapturePhase.Listening,
@@ -193,7 +193,7 @@ class VoiceCapture internal constructor(
                 }
 
                 override fun onPartial(text: String) {
-                    if (generation != captureGeneration) return
+                    if (generation != captureGeneration || terminalResultDelivered.get()) return
                     onPartialTranscript(text)
                     VoiceCaptureStore.update {
                         it.copy(
@@ -264,19 +264,8 @@ class VoiceCapture internal constructor(
                 }
 
                 override fun onClosed() {
-                    if (generation != captureGeneration) return
-                    if (session != null && pendingResult == null) {
-                        VoiceCaptureStore.update {
-                            if (it.phase == VoiceCapturePhase.Listening || it.phase == VoiceCapturePhase.Starting || it.phase == VoiceCapturePhase.Stopping) {
-                                it.copy(
-                                    phase = VoiceCapturePhase.Cancelled,
-                                    statusText = strings.resolve(R.string.voice_recording_cancelled, "录音已取消"),
-                                )
-                            } else {
-                                it
-                            }
-                        }
-                    }
+                    // Some recognizers close without a final transcript or error.
+                    onFinal("")
                 }
             })
             if (terminalResultDelivered.get()) null else openedSession
@@ -310,7 +299,7 @@ class VoiceCapture internal constructor(
     fun stop(onResult: ((VoiceCaptureResult) -> Unit)? = null) {
         if (!hasPermission()) {
             val callback = onResult ?: pendingResult
-            pendingResult = null
+            cancel()
             callback?.invoke(VoiceCaptureResult.PermissionDenied)
             return
         }
@@ -465,10 +454,7 @@ internal fun rememberVoiceCapture(
         com.lingxi.code.voice.audio.AndroidAudioSessionContext.reserve(owner)
         bindOwner(owner)
         capture.ensurePermission()
-        if (capture.isPermitted()) capture.start()
-    }
-    val onHoldRelease: () -> Unit = {
-        capture.stop { r ->
+        if (capture.isPermitted()) capture.start { r ->
             when (r) {
                 is VoiceCaptureResult.Transcript -> currentOnTranscript.value(r.text)
                 is VoiceCaptureResult.PermissionDenied -> currentOnError.value("permissionDenied", "Microphone permission denied")
@@ -478,7 +464,7 @@ internal fun rememberVoiceCapture(
         }
     }
 
-    return onHoldStart to onHoldRelease
+    return onHoldStart to { capture.stop() }
 }
 
 /** Adapts the service's live Listen operation to VoiceCapture's callback lifecycle. */

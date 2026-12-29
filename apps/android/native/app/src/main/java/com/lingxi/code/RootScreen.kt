@@ -1171,12 +1171,17 @@ internal fun RootScreen(
     val (startVoiceCapture, stopVoiceCapture) = rememberVoiceCapture(
         onTranscript = { transcript ->
             updateVoiceOwnerDraft(transcript)
+            if (voiceGestureOwner === voiceCaptureOwner) {
+                voiceGestureOwner = null
+                voiceActive = false
+            }
             voiceCaptureOwner = null
         },
         onPartialTranscript = { partial ->
             updateVoiceOwnerDraft(partial)
         },
         onError = { kind, message ->
+            if (voiceGestureOwner === voiceCaptureOwner) voiceGestureOwner = null
             if (voiceCaptureOwner === chatViewModel) {
                 audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(kind, message)
                 voiceActive = false

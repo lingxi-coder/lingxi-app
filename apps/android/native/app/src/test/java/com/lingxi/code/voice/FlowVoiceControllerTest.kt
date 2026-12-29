@@ -26,6 +26,48 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FlowVoiceControllerTest {
+    @Test fun realtimeCloseFencesLateDuplexEvents() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val config = AudioConfigurationV4(conversation = com.lingxi.code.voice.audio.AudioConversationPreference(
+            mode = "realtime", interaction = "interruptible",
+        ))
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(config, 1L))
+        service.onListenOpened = { it.ready() }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), interactions = lane)
+        flow.listen({}) {}
+        runCurrent()
+        val callbacks = checkNotNull(service.agentCallbacks)
+        callbacks.onClosed()
+        callbacks.onPlayback(true)
+        callbacks.onAgentTurnStarted()
+        callbacks.onTranscript("late", false, true)
+        runCurrent()
+        assertEquals(OrbPhase.Idle, flow.state.value.phase)
+        assertFalse(flow.state.value.didSend)
+        checkNotNull(lane.acquire()).release()
+        flow.dispose()
+    }
+
+    @Test fun cancelledOpenDrainsAndIgnoresLateTranscripts() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = {
+            service.drain = CompletableDeferred()
+            throw kotlinx.coroutines.CancellationException("stale open")
+        }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), Mutex(), lane)
+        flow.listen({ error("stale transcript") }) {}
+        runCurrent()
+        assertEquals(OrbPhase.Idle, flow.state.value.phase)
+        assertEquals(DeviceAudioErrorKind.Cancelled, flow.state.value.error?.kind)
+        assertTrue(lane.acquire() == null)
+        service.sessions.single().finish("late")
+        service.drain!!.complete(Unit)
+        runCurrent()
+        checkNotNull(lane.acquire()).release()
+        flow.dispose()
+    }
+
     @Test fun flowReservesThroughThinkingAndDoesNotReportListeningBeforeReady() = runTest {
         val lane = com.lingxi.code.voice.audio.AudioInteraction()
         val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))

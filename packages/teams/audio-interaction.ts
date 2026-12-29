@@ -23,8 +23,17 @@ export class AudioInteraction {
   get busy() { return this.owner !== undefined; }
 }
 
-class BrowserAudioInteraction extends AudioInteraction {
-  private readonly native = {};
+class BrowserAudioInteraction {
+  private readonly browser = new AudioInteraction();
+  private nativeReservations = 0;
+
+  get busy() { return this.nativeReservations > 0 || this.browser.busy; }
+
+  acquire() {
+    if (this.nativeReservations) return;
+    return this.browser.acquire();
+  }
+
   private preview?: { stop: () => void };
 
   playPreview(stop: () => void) {
@@ -40,8 +49,15 @@ class BrowserAudioInteraction extends AudioInteraction {
   }
 
   reserveNative() {
+    // Native state is observed after admission and may overlap a browser drain.
+    this.nativeReservations++;
     this.preview?.stop();
-    return this.acquire(this.native);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.nativeReservations--;
+    };
   }
 }
 

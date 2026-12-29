@@ -15,6 +15,7 @@ export function VoicePlayback({ element, ...props }: AudioHTMLAttributes<HTMLAud
     const interrupt = () => { node.pause(); stop(); };
     const play = () => {
       if (node.paused) return;
+      if (document.hidden) { interrupt(); return; }
       release ??= browserAudio.playPreview(interrupt);
       if (!release) node.pause();
     };

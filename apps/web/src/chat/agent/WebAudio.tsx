@@ -185,11 +185,22 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
         let transcript = '';
         recognition.onresult = event => { transcript = Array.from(event.results, result => result[0]?.transcript ?? '').join(' '); };
         recognition.onerror = () => fail(op);
-        recognition.onend = () => { release(); complete(transcript); };
-        signal.addEventListener('abort', () => recognition.abort(), { once: true });
-        op.finish = () => { op.finish = undefined; setPhase('sending'); recognition.stop(); };
+        const abort = () => {
+          try { recognition.abort(); } catch { /* An ending recognizer may reject abort. */ }
+        };
+        recognition.onend = () => {
+          signal.removeEventListener('abort', abort);
+          release();
+          complete(transcript);
+        };
+        signal.addEventListener('abort', abort, { once: true });
+        op.finish = () => {
+          op.finish = undefined;
+          setPhase('sending');
+          try { recognition.stop(); } catch (error) { fail(op, error); }
+        };
         recognition.onstart = () => {
-          if (current.current !== op || signal.aborted) return;
+          if (current.current !== op || signal.aborted || !op.finish) return;
           setPhase('recording');
           op.timer = setTimeout(() => op.finish?.(), seconds * 1000);
         };

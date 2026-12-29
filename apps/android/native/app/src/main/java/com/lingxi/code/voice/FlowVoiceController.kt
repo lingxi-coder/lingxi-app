@@ -229,31 +229,32 @@ internal class FlowVoiceController(
 
                 if (snapshot.configuration.conversation.mode == "realtime") {
                     val realtimeClosed = CompletableDeferred<Unit>()
+                    fun acceptsEvent() = isCurrent(token) && !realtimeClosed.isCompleted
                     val opened = audioService.openRealtimeAgent(owner, snapshot.configuration, object : RealtimeAgentCallbacks {
                         override fun onReady() {
-                            if (isCurrent(token) && mutableState.value.phase == OrbPhase.Starting) {
+                            if (acceptsEvent() && mutableState.value.phase == OrbPhase.Starting) {
                                 mutableState.value = mutableState.value.copy(phase = OrbPhase.Listening)
                             }
                         }
                         override fun onTranscript(text: String, assistant: Boolean, final: Boolean) {
-                            if (!isCurrent(token)) return
+                            if (!acceptsEvent()) return
                             // A provider can deliver transcription after the local Agent terminal.
                             // Captions never change the Agent's authoritative turn state.
                             mutableState.value = if (assistant) mutableState.value.copy(assistantCaption = text)
                             else mutableState.value.copy(userCaption = text, didSend = mutableState.value.didSend || final)
                         }
-                        override fun onPlayback(playing: Boolean) { if (isCurrent(token)) mutableState.value = mutableState.value.copy(
+                        override fun onPlayback(playing: Boolean) { if (acceptsEvent()) mutableState.value = mutableState.value.copy(
                             phase = if (playing) OrbPhase.Speaking else if (realtimeAgentActive.get()) OrbPhase.Thinking else OrbPhase.Listening,
                             isFinalizing = false) }
-                        override fun onAgentTurnStarted() { if (isCurrent(token)) {
+                        override fun onAgentTurnStarted() { if (acceptsEvent()) {
                             realtimeAgentActive.set(true)
                             mutableState.value = mutableState.value.copy(phase = OrbPhase.Thinking, isFinalizing = false)
                         } }
-                        override fun onAgentTurnCompleted() { if (isCurrent(token)) {
+                        override fun onAgentTurnCompleted() { if (acceptsEvent()) {
                             realtimeAgentActive.set(false)
                             mutableState.value = mutableState.value.copy(phase = OrbPhase.Listening, isFinalizing = false)
                         } }
-                        override fun onError(message: String) { if (isCurrent(token)) mutableState.value = mutableState.value.copy(
+                        override fun onError(message: String) { if (acceptsEvent()) mutableState.value = mutableState.value.copy(
                             phase = OrbPhase.Idle, error = DeviceAudioError(DeviceAudioErrorKind.Unavailable, message)) }
                         override fun onClosed() {
                             if (isCurrent(token)) {
@@ -363,6 +364,14 @@ internal class FlowVoiceController(
                     closed.await()
                 }
             } catch (cancelled: CancellationException) {
+                // The service can invalidate an open without an onClosed callback.
+                if (generation.compareAndSet(token, token + 1)) {
+                    realtimeAgentActive.set(false)
+                    mutableState.value = FlowVoiceState(
+                        error = DeviceAudioError(DeviceAudioErrorKind.Cancelled, cancelled.message.orEmpty()),
+                    )
+                    releaseInteraction()
+                }
                 throw cancelled
             } catch (error: Throwable) {
                 if (isCurrent(token)) {

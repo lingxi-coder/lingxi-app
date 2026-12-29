@@ -681,6 +681,8 @@ final class VoiceInteractionController {
     private var generation: UInt64 = 0
     private let controlsRealtimeSession: Bool
     private let ownership: VoiceInteractionOwnership
+    private let previewPlayback: VoicePreviewPlayback
+    private var backgroundRealtimeStop: Task<Bool, Never>?
     private var ownsRealtimeSession = false
     private var realtimeStartPending = false
     private var finishFlowAfterNavigation = false
@@ -694,6 +696,7 @@ final class VoiceInteractionController {
     init() {
         controlsRealtimeSession = true
         ownership = .shared
+        previewPlayback = .shared
         voiceCapture = VoiceCapture()
         let capability = VoiceCapabilityModel()
         self.capability = capability
@@ -714,6 +717,7 @@ final class VoiceInteractionController {
         bargeInRecognizer: (any VoiceBargeInRecognizing)? = nil,
         controlsRealtimeSession: Bool = true,
         ownership: VoiceInteractionOwnership? = nil,
+        previewPlayback: VoicePreviewPlayback? = nil,
         readinessOverride: (@MainActor () -> VoiceConfigurationReadiness)? = nil,
         permissionRequester: (@MainActor () async -> Void)? = nil,
         realtimeSession: (any VoiceRealtimeControlling)? = nil,
@@ -727,6 +731,7 @@ final class VoiceInteractionController {
         self.bargeInRecognizer = bargeInRecognizer
         self.controlsRealtimeSession = controlsRealtimeSession
         self.ownership = ownership ?? .shared
+        self.previewPlayback = previewPlayback ?? .shared
         self.readinessOverride = readinessOverride
         self.permissionRequester = permissionRequester ?? {
             await capability.requestPermissions()
@@ -924,7 +929,7 @@ final class VoiceInteractionController {
     }
 
     func retry() {
-        guard let requestedMode = mode else { return }
+        guard backgroundRealtimeStop == nil, let requestedMode = mode else { return }
         guard ownership.acquire(self) else {
             if deferExplicitStart(for: requestedMode, resetMode: false, resume: { [weak self] in self?.retry() }) { return }
             fail(String(localized: "voice_session_busy_retry"))
@@ -1090,14 +1095,6 @@ final class VoiceInteractionController {
             automaticPlaybackSnapshot = nil
             return
         }
-        if controlsRealtimeSession && ownsRealtimeSession {
-            let realtimeSession = realtimeSession
-            Task { @MainActor [weak self] in
-                if await realtimeSession.stop(abort: true) {
-                    self?.ownsRealtimeSession = false
-                }
-            }
-        }
         automaticPlaybackToken = nil
         automaticPlaybackOwner = nil
         automaticPlaybackSnapshot = nil
@@ -1111,6 +1108,20 @@ final class VoiceInteractionController {
         let ownedSource = preservesSubmittedFlowTurn ? nil : (activeFlowToken == nil ? nil : source)
         let context = flowContext
         invalidateTasks(keepingMode: true, cancelOwnedTurn: false)
+        if controlsRealtimeSession && ownsRealtimeSession {
+            let realtime = realtimeSession
+            let stop = backgroundRealtimeStop ?? Task { await realtime.stop(abort: true) }
+            backgroundRealtimeStop = stop
+            let operation = generation
+            Task { @MainActor [weak self] in
+                let stopped = await stop.value
+                guard let self, self.generation == operation else { return }
+                self.backgroundRealtimeStop = nil
+                self.ownsRealtimeSession = !stopped
+                if !stopped { self.fail(String(localized: "voice_session_busy_retry")) }
+                else if self.finishRealtimeAfterNavigation { self.close(cancelOwnedTurn: false) }
+            }
+        }
         stopFlowAudioDetached(context, capture: voiceCapture.cancelForDrain())
         speechPlayer.stop()
         flowPausedInBackground = preservesSubmittedFlowTurn
@@ -1158,6 +1169,15 @@ final class VoiceInteractionController {
             return
         }
         if controlsRealtimeSession && ownsRealtimeSession {
+            if backgroundRealtimeStop != nil {
+                close(cancelOwnedTurn: false)
+                return
+            }
+            if !realtimeStartPending && !realtimeSession.isActive {
+                ownsRealtimeSession = false
+                close(cancelOwnedTurn: false)
+                return
+            }
             finishRealtimeAfterNavigation = true
             if !realtimeStartPending { realtimeSession.finishCurrentTurnAndClose() }
             return
@@ -1259,8 +1279,9 @@ final class VoiceInteractionController {
     private func close(cancelOwnedTurn: Bool) {
         let ownedAudio = ownership.owns(self)
         let automaticStop = ownership.isAutomatic(self) ? beginAutomaticPlaybackCleanup() : nil
-        var realtimeStop: Task<Bool, Never>?
-        if controlsRealtimeSession && ownsRealtimeSession {
+        var realtimeStop = backgroundRealtimeStop
+        backgroundRealtimeStop = nil
+        if realtimeStop == nil && controlsRealtimeSession && ownsRealtimeSession {
             let realtimeSession = realtimeSession
             if cancelOwnedTurn {
                 realtimeStop = Task { await realtimeSession.stop(abort: true) }
@@ -1355,6 +1376,7 @@ final class VoiceInteractionController {
             if let error { self.detailOverride = error }
             switch state {
             case .idle:
+                if !self.realtimeSession.isActive { self.ownsRealtimeSession = false }
                 if self.finishRealtimeAfterNavigation {
                     self.ownsRealtimeSession = false
                     self.close(cancelOwnedTurn: false)
@@ -1375,7 +1397,7 @@ final class VoiceInteractionController {
             do {
                 await self.waitForFlowAudioCleanup()
                 guard !Task.isCancelled, self.generation == operation else { return }
-                guard await VoicePreviewPlayback.shared.stop() else { throw AudioServiceFailure.busy }
+                guard await self.previewPlayback.stop() else { throw AudioServiceFailure.busy }
                 guard !Task.isCancelled, self.generation == operation else { return }
                 try await realtime.start(snapshot: snapshot)
                 guard !Task.isCancelled, self.generation == operation else { return }
@@ -1551,9 +1573,18 @@ final class VoiceInteractionController {
             guard !Task.isCancelled, self.generation == operation else { return }
             await self.waitForFlowAudioCleanup()
             guard !Task.isCancelled, self.generation == operation else { return }
-            let stoppedPreview = await VoicePreviewPlayback.shared.stop()
+            let stoppedPreview = await self.previewPlayback.stop()
             guard !Task.isCancelled, self.generation == operation else { return }
-            guard stoppedPreview else { self.fail(String(localized: "voice_session_busy_retry")); return }
+            guard stoppedPreview else {
+                self.captureStartGeneration = nil
+                self.transitionTask = nil
+                if self.finishDictationAfterNavigation || self.finishFlowAfterNavigation {
+                    self.close(cancelOwnedTurn: false)
+                } else {
+                    self.fail(String(localized: "voice_session_busy_retry"))
+                }
+                return
+            }
             await self.stopPlaybackAndWait()
             guard !Task.isCancelled, self.generation == operation else { return }
             self.captureStartGeneration = nil

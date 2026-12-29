@@ -66,7 +66,8 @@ test('system dictation waits for ready and holds the lane until a cancelled reco
     onstart!: () => void;
     onend!: () => void;
     start() { current = this; }
-    abort() {}
+    stop() { throw new Error('already stopping'); }
+    abort() { throw new Error('already ending'); }
   }
   Object.defineProperty(globalThis, 'SpeechRecognition', { value: FakeRecognizer, configurable: true });
   const { browserAudio } = await import('../../../packages/teams/audio-interaction');
@@ -91,6 +92,15 @@ test('system dictation waits for ready and holds the lane until a cancelled reco
   await act(async () => { tree.unmount(); });
   original.onend();
   assert.ok(!browserAudio.busy);
+  await act(async () => { tree = create(createElement(Controls)); });
+  await act(async () => { button('Dictate').props.onClick(); });
+  await act(async () => { current.onstart(); });
+  await act(async () => { button('Finish dictation').props.onClick(); });
+  assert.ok(button('Dictate'));
+  assert.ok(browserAudio.busy);
+  await act(async () => { current.onend(); });
+  assert.ok(!browserAudio.busy);
+  await act(async () => { tree.unmount(); });
 });
 
 test('an unavailable microphone or realtime action refreshes configuration and offers settings without starting capture', async () => {

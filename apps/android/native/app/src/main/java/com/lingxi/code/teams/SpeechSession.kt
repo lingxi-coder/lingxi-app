@@ -45,6 +45,7 @@ internal class SpeechSession(
     private var waitAudio: Job? = null
     private var speaking: BotVoiceReply? = null
     private var media: AndroidMediaAudioPortSession? = null
+    private var mediaClaim: com.lingxi.code.voice.audio.AudioInteraction.Claim? = null
     private var cancelRequested = false
     private var suppress = false
     private var closed = false
@@ -182,7 +183,7 @@ internal class SpeechSession(
 
     fun begin() { if (phase == 0 && wave == null && !busy && ready()) phase = R.string.teams_speech_connecting }
     fun permission(granted: Boolean) {
-        if (closed || phase != R.string.teams_speech_connecting) return
+        if (closed || input != null || phase != R.string.teams_speech_connecting) return
         if (!granted || port()?.current?.invoke() != true) { close(); issue = R.string.teams_speech_permission; return }
         val system = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val devices = system.getDevices(AudioManager.GET_DEVICES_ALL).map { it.id }.toSet()
@@ -194,8 +195,13 @@ internal class SpeechSession(
         }
         input = scope.launch {
             val claim = com.lingxi.code.voice.audio.AudioInteraction.shared.acquire()
+            if (claim == null) {
+                close()
+                issue = R.string.voice_session_busy_retry
+                return@launch
+            }
+            mediaClaim = claim
             try {
-                if (claim == null) { issue = R.string.voice_session_busy_retry; return@launch }
                 system.registerAudioDeviceCallback(changes, null)
                 val lease = AndroidAudioServiceProvider.openMediaAudioPort(context,
                     AudioOwnerKey.ui("bot-call-${UUID.randomUUID()}"), capture = true, playback = true,
@@ -215,13 +221,16 @@ internal class SpeechSession(
                 if (!closed) disconnect()
                 // Composition may have been disposed. Stop the owner even if
                 // the UI scope was cancelled, retaining the lease for retries.
-                try { withContext(NonCancellable) { releaseMedia() } } finally { claim?.release() }
+                withContext(NonCancellable) { releaseMedia() }
             }
         }
     }
     private suspend fun releaseMedia() {
-        val current = media ?: return
-        if (runCatching { current.stop() }.isSuccess && current === media) media = null
+        val current = media
+        if (current != null && (runCatching { current.stop() }.isFailure || current !== media)) return
+        media = null
+        mediaClaim?.release()
+        mediaClaim = null
     }
 
     private fun pause(value: Boolean) { media?.setInputEnabled(!value) }

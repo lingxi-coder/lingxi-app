@@ -25,6 +25,50 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VoiceCaptureLifecycleTest {
+    @Test fun closeWithoutResultCompletesOnceAndFencesLateRecognition() {
+        lateinit var events: RealtimeSpeechCallbacks
+        val results = mutableListOf<VoiceCaptureResult>()
+        val capture = VoiceCapture({}, { true }, onPartialTranscript = { error("late partial") },
+            openRealtimeSession = { _, callbacks ->
+                events = callbacks
+                FakeRealtimeSession(callbacks)
+            }, transcribeOnce = { VoiceCaptureResult.Empty })
+        capture.start { results.add(it) }
+        events.onClosed()
+        events.onReady()
+        events.onPartial("late")
+        events.onFinal("late")
+        capture.stop()
+        assertEquals(VoiceCaptureResult.Empty, results.single())
+        assertEquals(VoiceCapturePhase.Completed, VoiceCaptureStore.state.value.phase)
+    }
+
+    @Test fun revokedPermissionCancelsCaptureBeforeDeliveringDenial() {
+        var permitted = true
+        lateinit var session: FakeRealtimeSession
+        val results = mutableListOf<VoiceCaptureResult>()
+        val capture = VoiceCapture({}, { permitted }, openRealtimeSession = { _, callbacks ->
+            FakeRealtimeSession(callbacks).also { session = it }
+        }, transcribeOnce = { VoiceCaptureResult.Empty })
+        capture.start { assertTrue(session.cancelled); results.add(it) }
+        permitted = false
+        capture.stop()
+        session.final("late")
+        assertEquals(VoiceCaptureResult.PermissionDenied, results.single())
+    }
+
+    @Test fun synchronousBusyIsDeliveredOnceBeforeHoldRelease() {
+        val results = mutableListOf<VoiceCaptureResult>()
+        val capture = VoiceCapture({}, { true }, openRealtimeSession = { _, callbacks ->
+            callbacks.onError("busy", "busy", true)
+            FakeRealtimeSession(callbacks)
+        }, transcribeOnce = { VoiceCaptureResult.Empty })
+        capture.start { results.add(it) }
+        assertEquals(VoiceCaptureResult.Failed("busy"), results.single())
+        capture.stop()
+        assertEquals(1, results.size)
+    }
+
     @Test
     fun heldCaptureWaitsForPlaybackCleanupAndDrainsBeforeReleasingAdmission() = runTest {
         val admission = Mutex()

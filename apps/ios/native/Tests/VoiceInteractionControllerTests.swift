@@ -941,6 +941,65 @@ final class VoiceInteractionControllerTests: XCTestCase {
         await settle()
     }
 
+    func testNavigationAfterSpontaneousRealtimeEndReleasesAudio() async {
+        let lane = VoiceInteractionOwnership()
+        let realtime = ControlledRealtimeSession()
+        let source = ControllerConversationSource()
+        let controller = makeController(sessions: [], realtimeSession: realtime, ownership: lane)
+        controller.startFlow(source: source)
+        await settle()
+        realtime.startGate.release()
+        await settle(30)
+        realtime.isActive = false
+        realtime.onStateChange?(.idle, "", nil)
+        controller.handleContextChange()
+        await settle()
+        XCTAssertEqual(realtime.finishCalls, 0)
+        XCTAssertTrue(lane.available)
+    }
+
+    func testNavigationJoinsBackgroundRealtimeStop() async {
+        let lane = VoiceInteractionOwnership()
+        let realtime = ControlledRealtimeSession()
+        let source = ControllerConversationSource()
+        let controller = makeController(sessions: [], realtimeSession: realtime, ownership: lane)
+        controller.startFlow(source: source)
+        await settle()
+        realtime.startGate.release()
+        await settle(30)
+        controller.handleBackground()
+        controller.handleContextChange()
+        await settle(30)
+        XCTAssertEqual(realtime.stopCalls, 1)
+        XCTAssertEqual(realtime.finishCalls, 0)
+        XCTAssertTrue(lane.available)
+    }
+
+    func testNavigationDuringFailedPreviewStopRetiresOnlyDictation() async {
+        let lane = VoiceInteractionOwnership()
+        let player = GatedAutomaticSpeechPlayer(stopSucceeds: false)
+        let preview = VoicePreviewPlayback(player: player, ownership: lane)
+        let playback = Task { try await preview.play(.init(text: "test", voiceIdentifier: "auto", languageIdentifier: "en", speed: 1)) }
+        await settle()
+        let controller = makeController(sessions: [], ownership: lane, previewPlayback: preview)
+        controller.startDictation { _ in XCTFail("preview still active") }
+        await settle(30)
+        XCTAssertTrue(player.stopStarted)
+        controller.handleContextChange()
+        player.finishStop()
+        await settle(30)
+        XCTAssertFalse(controller.hasOwnedAudio)
+        XCTAssertFalse(lane.available)
+        player.finishPlayback()
+        _ = await playback.result
+        player.allowStop()
+        let retry = Task { await preview.stop() }
+        await settle()
+        player.finishStop()
+        _ = await retry.value
+        XCTAssertTrue(lane.available)
+    }
+
     func testNavigationRetainsRealtimeStartupUntilItsOwnerCanDrain() async {
         let realtime = ControlledRealtimeSession()
         let source = ControllerConversationSource()
@@ -1437,7 +1496,8 @@ final class VoiceInteractionControllerTests: XCTestCase {
         realtimeSession: (any VoiceRealtimeControlling)? = nil,
         duplex: Bool = false,
         autoPlay: Bool = false,
-        ownership: VoiceInteractionOwnership? = nil
+        ownership: VoiceInteractionOwnership? = nil,
+        previewPlayback: VoicePreviewPlayback? = nil
     ) -> VoiceInteractionController {
         let factory = ControllerVoiceSessionFactory(sessions: sessions)
         let capture = VoiceCapture(makeSession: { factory.next() })
@@ -1475,6 +1535,7 @@ final class VoiceInteractionControllerTests: XCTestCase {
             speechPlayer: selectedPlayer,
             bargeInRecognizer: bargeInRecognizer,
             ownership: selectedOwnership,
+            previewPlayback: previewPlayback,
             readinessOverride: selectedReadiness,
             permissionRequester: permissionRequester,
             realtimeSession: realtimeSession,

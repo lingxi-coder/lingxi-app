@@ -4,6 +4,20 @@ import { AudioInteraction, browserAudio } from '../../../packages/teams/audio-in
 import { startBrowserTeamVoice } from '../../../packages/teams/voice-capture';
 import { flowOwnerLabel, parseVoiceOverlayView } from '../src/shared/voiceOverlay';
 
+test('native reservations survive browser cleanup and duplicate releases', () => {
+  const finishBrowser = browserAudio.acquire()!;
+  const first = browserAudio.reserveNative();
+  const second = browserAudio.reserveNative();
+  finishBrowser();
+  assert.equal(browserAudio.acquire(), undefined);
+  first();
+  first();
+  assert.ok(browserAudio.busy);
+  assert.equal(browserAudio.playPreview(() => {}), undefined);
+  second();
+  assert.equal(browserAudio.busy, false);
+});
+
 test('Flow retains input and output across thinking, UI close and delayed child cleanup', () => {
   const lane = new AudioInteraction();
   const flow = {};

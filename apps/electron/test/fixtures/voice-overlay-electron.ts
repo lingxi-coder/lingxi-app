@@ -9,6 +9,11 @@ import type { VoiceOverlayPhase, VoiceOverlayView } from '../../src/shared/voice
 
 const root = process.env['VOICE_OVERLAY_TEST_ROOT']!;
 const shots = process.env['VOICE_OVERLAY_TEST_SHOTS'];
+// On locked Windows CI desktops, Chromium can mark every window occluded.
+// Native hide/minimize and renderer throttling are still exercised below.
+if (process.platform === 'win32' && process.env['CI'] === 'true') {
+  app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+}
 app.setPath('userData', join(root, 'user-data'));
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(what: string, check: () => unknown | Promise<unknown>): Promise<void> {
@@ -52,6 +57,7 @@ async function main(): Promise<unknown> {
   const showOwner = async (phase: string) => {
     // A newly uncovered window can still be hidden to Chromium. Confirm the
     // visible state before changing how the overlay schedules its owner.
+    if (owner.isMinimized()) owner.restore();
     owner.show();
     owner.moveTop();
     await until(`${phase} visible owner`, async () => owner.isVisible() && !owner.isMinimized()

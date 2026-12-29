@@ -846,6 +846,7 @@
   "project_switch_failed_message %@": "프로젝트 전환 실패: %@",
   "project_switching_message": "프로젝트를 전환하는 중…",
   "project_sync_in_progress_notice": "프로젝트가 동기화 중입니다. 동기화가 끝날 때까지 기다려 주세요.",
+  "project_sync_review_backup": "원본 파일이 없습니다. 외부 폴더의 백업 “%1$s”을 확인하세요. 원본을 복원하거나 백업을 옮긴 후 다시 내보내세요.",
   "project_sync_state_auth_lost": "외부 디렉터리 권한 만료됨",
   "project_sync_state_conflict": "동기화 충돌 있음",
   "project_sync_state_error": "동기화 실패",

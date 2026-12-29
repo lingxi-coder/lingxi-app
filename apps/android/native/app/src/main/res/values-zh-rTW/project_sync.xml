@@ -1,3 +1,0 @@
-<resources>
-    <string name="project_sync_review_backup">外部資料夾中保留了備份「%1$s」，但原始檔案遺失。請先在檔案管理員中確認備份，還原原始檔案或移走備份後再匯出。</string>
-</resources>

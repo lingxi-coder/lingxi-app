@@ -13,6 +13,8 @@
     <string name="connect_destination">Official account ID</string>
     <string name="connect_bot_token">Bot token</string>
     <string name="connect_app_token">App token</string>
+    <string name="connect_tenant_id">Tenant ID</string>
+    <string name="connect_audience">HTTP endpoint URL (audience)</string>
     <string name="connect_app_id">App ID</string>
     <string name="connect_app_secret">App secret</string>
     <string name="connect_bot_id">Bot ID</string>
@@ -759,6 +761,7 @@
     <string name="project_resolving_conflicts_message">Resolving sync conflicts…</string>
     <string name="project_switching_message">Switching project…</string>
     <string name="project_sync_in_progress_notice">The project is syncing. Please wait for it to finish.</string>
+    <string name="project_sync_review_backup">The original file is missing. Review the backup “%1$s” in the external folder. Restore the original or move the backup before exporting again.</string>
     <string name="project_sync_state_auth_lost">External folder authorization lost</string>
     <string name="project_sync_state_conflict">Sync conflict</string>
     <string name="project_sync_state_error">Sync failed</string>

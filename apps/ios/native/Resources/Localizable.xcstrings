@@ -23508,6 +23508,40 @@
         }
       }
     },
+    "connect_audience": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP 端点网址（受众）"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP 端點網址（目標對象）"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP endpoint URL (audience)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP エンドポイント URL（対象）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HTTP 엔드포인트 URL (대상)"
+          }
+        }
+      }
+    },
     "connect_bot_id": {
       "localizations": {
         "zh-Hans": {
@@ -24456,6 +24490,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "이 기기의 보안 저장소에 접근할 수 없습니다. 다시 시도하세요."
+          }
+        }
+      }
+    },
+    "connect_tenant_id": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "租户 ID"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "租用戶 ID"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tenant ID"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テナント ID"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "테넌트 ID"
           }
         }
       }
@@ -60840,6 +60908,40 @@
         }
       }
     },
+    "project_sync_review_backup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部文件夹中保留了备份“%1$s”，但原文件缺失。请先在文件管理器中核对备份，恢复原文件或移走备份后再导出。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部資料夾中保留了備份「%1$s」，但原始檔案遺失。請先在檔案管理員中確認備份，還原原始檔案或移走備份後再匯出。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The original file is missing. Review the backup “%1$s” in the external folder. Restore the original or move the backup before exporting again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "元のファイルがありません。外部フォルダのバックアップ「%1$s」を確認してください。元のファイルを復元するか、バックアップを移動してから再度書き出してください。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "원본 파일이 없습니다. 외부 폴더의 백업 “%1$s”을 확인하세요. 원본을 복원하거나 백업을 옮긴 후 다시 내보내세요."
+          }
+        }
+      }
+    },
     "project_sync_state_auth_lost": {
       "localizations": {
         "zh-Hans": {
@@ -65018,40 +65120,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "계정 상태를 읽을 수 없음"
-          }
-        }
-      }
-    },
-    "provider_account_chat_usage": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本次对话"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "本次對話"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "This chat"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "このチャット"
-          }
-        },
-        "ko": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "이 채팅"
           }
         }
       }

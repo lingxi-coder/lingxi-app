@@ -171,6 +171,7 @@ class TeamsIndexRetryTest {
         val uid = "member"
         var generation = 1L
         var listed = true
+        var detailRequested = false
         val auth = mock(FirebaseAuth::class.java)
         val user = mock(FirebaseUser::class.java)
         val token = mock(GetTokenResult::class.java)
@@ -196,13 +197,17 @@ class TeamsIndexRetryTest {
         val model = TeamsViewModel(this, apiRoot = "https://fixture.invalid", auth = auth, db = db) { url, bearer, body ->
             assertEquals("testing", bearer)
             assertEquals(null, body)
-            yield()
             val team = """{"id":"$teamId","name":"Roster","memberCount":1,"role":"member","generation":$generation}"""
             when (url) {
-                "https://fixture.invalid/v1/teams/$teamId" ->
+                "https://fixture.invalid/v1/teams/$teamId" -> {
+                    detailRequested = true
                     JSONObject("""{"team":$team,"members":[],"invites":[],"rosterRevision":""}""")
-                "https://fixture.invalid/v1/teams" ->
+                }
+                "https://fixture.invalid/v1/teams" -> {
+                    // Give the selected detail a chance to finish before removing the team.
+                    yield()
                     JSONObject(if (listed) """{"teams":[$team]}""" else """{"teams":[]}""")
+                }
                 else -> throw AssertionError("Unexpected roster request: $url")
             }
         }
@@ -255,10 +260,12 @@ class TeamsIndexRetryTest {
             assertEquals(4, watches.size)
 
             model.select(teamId)
+            detailRequested = false
             listed = false
             model.refresh()
             waitFor(80)
             assertEquals(false, model.state.value.loading)
+            assertEquals(true, detailRequested)
             // Even a successful detail response cannot restore a team removed from the index.
             assertEquals("", model.state.value.selectedId)
             assertEquals(null, model.state.value.detail)

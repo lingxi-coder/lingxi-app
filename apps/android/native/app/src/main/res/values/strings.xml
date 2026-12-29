@@ -13,6 +13,8 @@
     <string name="connect_destination">官方账号 ID</string>
     <string name="connect_bot_token">机器人令牌</string>
     <string name="connect_app_token">应用令牌</string>
+    <string name="connect_tenant_id">租户 ID</string>
+    <string name="connect_audience">HTTP 端点网址（受众）</string>
     <string name="connect_app_id">应用 ID</string>
     <string name="connect_app_secret">应用密钥</string>
     <string name="connect_bot_id">机器人 ID</string>
@@ -759,6 +761,7 @@
     <string name="project_resolving_conflicts_message">正在解决同步冲突…</string>
     <string name="project_switching_message">正在切换项目…</string>
     <string name="project_sync_in_progress_notice">项目正在同步，请等待同步完成。</string>
+    <string name="project_sync_review_backup">外部文件夹中保留了备份“%1$s”，但原文件缺失。请先在文件管理器中核对备份，恢复原文件或移走备份后再导出。</string>
     <string name="project_sync_state_auth_lost">外部目录授权失效</string>
     <string name="project_sync_state_conflict">存在同步冲突</string>
     <string name="project_sync_state_error">同步失败</string>

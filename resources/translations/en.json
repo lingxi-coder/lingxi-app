@@ -846,6 +846,7 @@
   "project_switch_failed_message %@": "Failed to switch project: %@",
   "project_switching_message": "Switching project…",
   "project_sync_in_progress_notice": "The project is syncing. Please wait for it to finish.",
+  "project_sync_review_backup": "The original file is missing. Review the backup “%1$s” in the external folder. Restore the original or move the backup before exporting again.",
   "project_sync_state_auth_lost": "External folder authorization lost",
   "project_sync_state_conflict": "Sync conflict",
   "project_sync_state_error": "Sync failed",

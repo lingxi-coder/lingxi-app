@@ -231,3 +231,33 @@ async fn chat_recording_keeps_the_quota_reason_without_the_provider_body() {
     assert_eq!(wire.sent.lock().unwrap().len(), 1);
     lane.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn failure_delivery_keeps_ready_detail_but_releases_a_blocked_sender_on_cancel() {
+    let (output, mut rx) = mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let error = || RealtimeEvent::ProviderError {
+        code: Some("insufficient_quota".into()),
+        message: "fixture".into(),
+    };
+    assert!(send_failure_part(&output, &cancel, error()).await);
+    let blocked = send_failure_part(&output, &cancel, error());
+    tokio::pin!(blocked);
+    tokio::select! {
+        biased;
+        _ = &mut blocked => panic!("full queue must apply backpressure"),
+        _ = tokio::task::yield_now() => {}
+    }
+    cancel.cancel();
+    assert!(!tokio::time::timeout(Duration::from_secs(1), blocked)
+        .await
+        .expect("a cancelled session must release a blocked failure sender"));
+    assert!(matches!(
+        rx.recv().await,
+        Some(RealtimeAgentOutput::Provider(RealtimeEvent::ProviderError { code: Some(code), .. }))
+            if code == "insufficient_quota"
+    ));
+    assert!(rx.try_recv().is_err());
+    // If both arms are ready, preserve the approved error delivery.
+    assert!(send_failure_part(&output, &cancel, error()).await);
+}

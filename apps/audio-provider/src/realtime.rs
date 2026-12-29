@@ -167,6 +167,20 @@ fn isolated_batch(model: &str, event: RealtimeEvent) -> Result<Vec<RealtimeEvent
     Ok(batch)
 }
 
+// A local speech interruption does not cancel the session. Keep its failure
+// detail, but never strand shutdown behind a full output queue.
+async fn send_failure_part(
+    output: &mpsc::Sender<RealtimeAgentOutput>,
+    cancel: &CancellationToken,
+    event: RealtimeEvent,
+) -> bool {
+    tokio::select! {
+        biased;
+        sent = output.send(RealtimeAgentOutput::Provider(event)) => sent.is_ok(),
+        _ = cancel.cancelled() => false,
+    }
+}
+
 impl IsolatedRun {
     /// Match the Agent's response.done handling. The SDK emits the failure
     /// status and error detail as separate, ordered parts of the same frame.
@@ -202,18 +216,14 @@ impl IsolatedRun {
                     if !matches!(part, RealtimeEvent::Usage { .. }) {
                         break part;
                     }
-                    self.output
-                        .send(RealtimeAgentOutput::Provider(part))
-                        .await
-                        .map_err(|_| failed())?;
+                    if !send_failure_part(&self.output, &self.cancel, part).await {
+                        return Err(failed());
+                    }
                 }
             }
             _ => return Ok(event),
         };
-        let _ = self
-            .output
-            .send(RealtimeAgentOutput::Provider(terminal))
-            .await;
+        let _ = send_failure_part(&self.output, &self.cancel, terminal).await;
         Err(failed())
     }
 }

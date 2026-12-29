@@ -13,6 +13,8 @@
     <string name="connect_destination">공식 계정 ID</string>
     <string name="connect_bot_token">봇 토큰</string>
     <string name="connect_app_token">앱 토큰</string>
+    <string name="connect_tenant_id">테넌트 ID</string>
+    <string name="connect_audience">HTTP 엔드포인트 URL (대상)</string>
     <string name="connect_app_id">앱 ID</string>
     <string name="connect_app_secret">앱 시크릿</string>
     <string name="connect_bot_id">봇 ID</string>
@@ -759,6 +761,7 @@
     <string name="project_resolving_conflicts_message">동기화 충돌을 해결하는 중…</string>
     <string name="project_switching_message">프로젝트를 전환하는 중…</string>
     <string name="project_sync_in_progress_notice">프로젝트가 동기화 중입니다. 동기화가 끝날 때까지 기다려 주세요.</string>
+    <string name="project_sync_review_backup">원본 파일이 없습니다. 외부 폴더의 백업 “%1$s”을 확인하세요. 원본을 복원하거나 백업을 옮긴 후 다시 내보내세요.</string>
     <string name="project_sync_state_auth_lost">외부 디렉터리 권한 만료됨</string>
     <string name="project_sync_state_conflict">동기화 충돌 있음</string>
     <string name="project_sync_state_error">동기화 실패</string>

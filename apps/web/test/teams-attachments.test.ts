@@ -212,8 +212,11 @@ async function openGroup(context: Parameters<Parameters<typeof scenario>[1]>[0],
   await workspace.refresh(); workspace.selectConversation('test-chat');
   await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat' && workspace.getSnapshot().messages.length === thread.length && workspace.getSnapshot().botsLoaded, 'the chat');
   const pickerClicks: string[] = [];
+  const audioPauses: string[] = [];
   const page = await mount(workspace, snapshot => createElement(TeamConversationView, { workspace, snapshot, locale: 'en' }),
-    element => element.props.contentEditable ? editorNode() : {
+    element => element.props.contentEditable ? editorNode() : element.type === 'audio' ? {
+      ...hostNode(), paused: true, pause() { audioPauses.push(element.props.src); },
+    } : {
       ...hostNode(), click() { if (element.props.type === 'file') pickerClicks.push(element.props.accept); },
     });
   context.after(() => page.unmount());
@@ -221,7 +224,7 @@ async function openGroup(context: Parameters<Parameters<typeof scenario>[1]>[0],
   const chips = () => page.find(n => n.type === 'li' && classes(n).includes('tw-file')).map(n => textOf(n));
   const sendButton = () => page.oneByLabel('Send');
   const submits = () => sent.filter((command): command is Extract<MessageCommand, { action: 'submit' }> => 'schemaVersion' in command && command.action === 'submit');
-  return { fake, workspace, page, sent, service, choose, chips, sendButton, submits, pickerClicks, box: page.messageEditor };
+  return { fake, workspace, page, sent, service, choose, chips, sendButton, submits, pickerClicks, audioPauses, box: page.messageEditor };
 }
 
 scenario('Files are chosen, upload at once, and go out with the message; what cannot be sent says why (L2, L3)', async context => {
@@ -331,18 +334,22 @@ scenario('Retrying a draft attachment after reconnect uses the same upload and p
 });
 
 scenario('A voice draft can still be previewed after switching conversations', async context => {
-  const { workspace, page } = await openGroup(context, []);
+  const { workspace, page, audioPauses } = await openGroup(context, []);
   const { voiceWav } = await import('../../../packages/teams/voice-capture.js');
   const voice = new File([voiceWav([new Float32Array(16)], 16_000)], 'voice.wav', { type: 'audio/wav' });
   await page.during(() => { workspace.addFiles('test-chat', [voice]); });
+  const firstPreview = page.find(n => n.type === 'audio')[0]!.props.src;
   await page.during(() => workspace.selectConversation('other-chat'));
   await until(() => workspace.getSnapshot().selectedConversationId === 'other-chat', 'the other chat');
+  assert.deepEqual(audioPauses, [firstPreview]);
   assert.deepEqual(workspace.getSnapshot().draftFiles, []);
   await page.during(() => workspace.selectConversation('test-chat'));
   await until(() => workspace.getSnapshot().selectedConversationId === 'test-chat', 'back');
   const draft = workspace.getSnapshot().draftFiles[0]!;
   assert.equal(draft.voicePreview, voice);
+  const restoredPreview = page.find(n => n.type === 'audio')[0]!.props.src;
   await page.during(() => workspace.removeFile('test-chat', draft.uploadId));
+  assert.deepEqual(audioPauses, [firstPreview, restoredPreview]);
   assert.deepEqual(workspace.getSnapshot().draftFiles, []);
   workspace.close();
 });

@@ -114,7 +114,9 @@ enum AudioConfigurationRuntime {
                 providerCapabilities: includeProvider ? IOSAudioProviderService.shared.routeCapabilities : []
             ))
         case .speech:
-            let voices = speechInventory ?? SystemSpeechInventory.discover(language: language)
+            // Admission runs on the main actor. A cold system voice daemon can
+            // block indefinitely, so only the service's background refresh may query it.
+            let voices = speechInventory ?? IOSAudioService.shared.speechInventory
             return resolveAudioRoute(AudioRouteRequest(
                 kind: .speech,
                 preference: speechPreferenceForCall(

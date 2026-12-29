@@ -218,10 +218,24 @@ final class VoiceCapabilityTests: XCTestCase {
         XCTAssertNil(model.speechRoutePreview.effective?.voiceId)
     }
 
-    func testPerCallDefaultVoiceOverridesClearOnlyTheFixedVoice() throws {
-        guard let voice = AVSpeechSynthesisVoice.speechVoices().first else {
-            throw XCTSkip("This test host has no installed system speech voices")
-        }
+    func testSpeechAdmissionUsesTheCurrentServiceInventory() {
+        let snapshot = AudioConfigurationSnapshot(
+            configuration: AudioConfigurationV4(
+                recognition: AudioRecognitionPreference(source: .system),
+                speech: AudioSpeechPreference(source: .system)
+            ),
+            revision: 4
+        )
+        let inventory = IOSAudioService.shared.speechInventory
+        XCTAssertEqual(
+            AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot, includeProvider: false),
+            AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot, speechInventory: inventory, includeProvider: false)
+        )
+    }
+
+    func testPerCallDefaultVoiceOverridesClearOnlyTheFixedVoice() {
+        let voice = (identifier: "test.voice", language: "en-US")
+        let inventory = SystemSpeechInventory(identifiers: [voice.identifier], defaultLanguage: nil)
         let saved = AudioSpeechPreference(
             source: .system,
             offlineModelId: "saved-offline-model",
@@ -250,14 +264,15 @@ final class VoiceCapabilityTests: XCTestCase {
             ),
             revision: 4
         )
-        let storedRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot)
+        let storedRoute = AudioConfigurationRuntime.route(kind: .speech, snapshot: snapshot, speechInventory: inventory)
         XCTAssertEqual(storedRoute.effective?.voiceId, voice.identifier)
 
         for override in ["default", "auto"] {
             let route = AudioConfigurationRuntime.route(
                 kind: .speech,
                 snapshot: snapshot,
-                voiceOverride: override
+                voiceOverride: override,
+                speechInventory: inventory
             )
             XCTAssertEqual(route.effective?.source, .system)
             XCTAssertNil(route.effective?.voiceId)

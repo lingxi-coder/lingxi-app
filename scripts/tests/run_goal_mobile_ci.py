@@ -384,6 +384,27 @@ def android_regressions(command, results, paired_direct_apps):
             raise RuntimeError(f"Full tests also selected on Store: {sorted(overlap)}")
 
 
+def resolve_ios_packages(project):
+    # A stalled binary download can hang long after checkout. Retry in the same
+    # SourcePackages tree so SwiftPM reuses completed work and checks the pins.
+    budgets = (45, 45, 60)
+    for attempt, minutes in enumerate(budgets, 1):
+        print(f"Resolving iOS test dependencies ({attempt}/{len(budgets)}, {minutes} min)", flush=True)
+        try:
+            subprocess.run(["xcodebuild", "-resolvePackageDependencies", *project],
+                           cwd=IOS, check=True, timeout=minutes * 60,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            return
+        except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
+            log = (error.output or b"").decode(errors="replace")
+            print(log[-4000:], flush=True)
+            transient = isinstance(error, subprocess.TimeoutExpired) or any(
+                marker in log.lower() for marker in ("timed out", "connection reset", "network connection was lost")
+            )
+            if not transient or attempt == len(budgets):
+                raise
+
+
 def ios(address, simulator, include_regressions, regressions_only=False, regression_simulator=None):
     destination = ["-destination", f"platform=iOS Simulator,id={simulator}"]
     with tempfile.TemporaryDirectory(prefix="goal-ios-", dir=os.environ.get("RUNNER_TEMP")) as tmp:
@@ -395,12 +416,7 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
             "-scheme", "LingxiCode", "-derivedDataPath", str(derived), *package_options,
             "-clonedSourcePackagesDirPath", str(derived / "SourcePackages"), *destination,
         ]
-        # Cold clones of Firebase and its dependencies can exceed 90 minutes.
-        # Reserve 45 minutes for compilation and 45 for the two simulator suites
-        # inside the existing 240-minute step. Never build after a failed fetch.
-        print("Resolving iOS test dependencies", flush=True)
-        subprocess.run(["xcodebuild", "-resolvePackageDependencies", *project],
-                       cwd=IOS, check=True, timeout=150 * 60)
+        resolve_ios_packages(project)
         if cache and (output := os.environ.get("GITHUB_OUTPUT")):
             with open(output, "a", encoding="utf-8") as stream:
                 print("resolved=true", file=stream)
@@ -409,6 +425,9 @@ def ios(address, simulator, include_regressions, regressions_only=False, regress
                         "-disableAutomaticPackageResolution", "-skipPackageUpdates"],
                        cwd=IOS, check=True, timeout=45 * 60)
         [run_file] = (derived / "Build/Products").glob("*.xctestrun")
+        # Keep the paired CI simulator off during package downloads and compilation.
+        if regression_simulator and not regressions_only:
+            subprocess.run(["xcrun", "simctl", "bootstatus", simulator, "-b"], check=True, timeout=300)
         command = ["xcodebuild", "test-without-building", *destination]
         with run_file.open("rb") as source:
             test_run = plistlib.load(source)

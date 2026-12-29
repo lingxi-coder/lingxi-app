@@ -17,7 +17,7 @@ def repository_cache():
 
 
 class NativeHostTests(unittest.TestCase):
-    def run_suite(self, regressions_only, *, flat=False):
+    def run_suite(self, regressions_only, *, flat=False, paired=False):
         seen = []
         self.builds = []
         resolutions = []
@@ -26,7 +26,8 @@ class NativeHostTests(unittest.TestCase):
         def xcode(command, **kwargs):
             if "-resolvePackageDependencies" in command:
                 self.assertEqual(command[:2], ["xcodebuild", "-resolvePackageDependencies"])
-                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 150 * 60})
+                self.assertEqual(kwargs, {"cwd": ci.IOS, "check": True, "timeout": 45 * 60,
+                                          "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT})
                 resolutions.append(command[2:])
                 return
             if "build-for-testing" in command:
@@ -42,6 +43,12 @@ class NativeHostTests(unittest.TestCase):
                             {"TestConfigurations": [{"TestTargets": targets}]})
                 (root / "App.xctestrun").write_bytes(plistlib.dumps(run_file))
                 return
+            if command[0] == "xcrun":
+                self.assertEqual(command, ["xcrun", "simctl", "bootstatus", "sim", "-b"])
+                self.assertEqual(len(self.builds), 1)
+                self.assertEqual(seen, [])
+                seen.append("boot")
+                return
             path = Path(command[command.index("-xctestrun") + 1])
             spec = plistlib.loads(path.read_bytes())
             targets = ([spec[unit_target], spec["AppUITests"]] if flat else
@@ -56,7 +63,7 @@ class NativeHostTests(unittest.TestCase):
 
         with patch.object(ci.subprocess, "run", side_effect=xcode), \
                 patch.object(ci, "run_goal", side_effect=xcode), patch.object(ci, "verify_ios_goal"):
-            ci.ios("http://127.0.0.1:1234", "sim", True, regressions_only)
+            ci.ios("http://127.0.0.1:1234", "sim", True, regressions_only, "other" if paired else None)
         self.assertEqual(len(self.builds), 1)
         return seen
 
@@ -72,12 +79,23 @@ class NativeHostTests(unittest.TestCase):
                         ci.ios("http://127.0.0.1:1234", "sim", True)
                     self.assertEqual(output.read_text(), "previous=kept\n" + ("resolved=true\n" if resolved else ""))
 
+    def test_boot_after_build_for_paired_suites(self):
+        self.assertEqual(self.run_suite(False, paired=True), ["boot", "http://127.0.0.1:1234", None])
+
+    def test_stalled_download_reuses_project_and_budget(self):
+        errors = [subprocess.TimeoutExpired("xcodebuild", 2700),
+                  subprocess.CalledProcessError(74, "xcodebuild", output=b"The request timed out."), None]
+        with patch.object(ci.subprocess, "run", side_effect=errors) as run:
+            ci.resolve_ios_packages(["-clonedSourcePackagesDirPath", "/tmp/source packages"])
+            self.assertEqual(len({tuple(call.args[0]) for call in run.call_args_list}), 1)
+            self.assertEqual(sum(call.kwargs["timeout"] for call in run.call_args_list), 150 * 60)
+
     def test_failed_resolution_stops_before_compilation_and_tests(self):
-        for error in (subprocess.TimeoutExpired("xcodebuild", 9000), subprocess.CalledProcessError(1, "xcodebuild")):
+        for error in (subprocess.TimeoutExpired("xcodebuild", 2700), subprocess.CalledProcessError(1, "xcodebuild")):
             with self.subTest(error=type(error)), patch.object(ci.subprocess, "run", side_effect=error) as run:
                 with self.assertRaises(type(error)):
                     ci.ios("http://127.0.0.1:1234", "sim", True)
-                run.assert_called_once()
+                self.assertEqual(run.call_count, 3 if isinstance(error, subprocess.TimeoutExpired) else 1)
                 self.assertIn("-resolvePackageDependencies", run.call_args.args[0])
 
     def test_regression_host_does_not_start_a_conversation_or_oracle(self):

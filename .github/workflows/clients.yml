@@ -716,7 +716,6 @@ jobs:
           REGRESSION_SIMULATOR: ${{ steps.sim.outputs.regressions }}
           LINGXI_SWIFTPM_CACHE: ${{ runner.temp }}/lingxi-swiftpm
         run: |
-          xcrun simctl bootstatus "$GOAL_SIMULATOR" -b
           python3 scripts/tests/run_goal_mobile_ci.py ios --simulator "$GOAL_SIMULATOR" --include-regressions --regression-simulator "$REGRESSION_SIMULATOR"
 
       # A later build or simulator failure must not discard a successful cold fetch.

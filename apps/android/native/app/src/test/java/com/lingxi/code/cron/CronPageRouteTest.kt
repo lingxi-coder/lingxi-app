@@ -5,7 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
-/** The scheduled-task page's route (decision D14: a pushed page of the Chats tab): fallbacks and saved state. */
+/** The scheduled-task page's route (a section of its own): fallbacks and saved state. */
 class CronPageRouteTest {
     private fun save(route: CronPageRoute?): Any? = with(CronPageRoute.Saver) { SaverScope { true }.save(route) }
 

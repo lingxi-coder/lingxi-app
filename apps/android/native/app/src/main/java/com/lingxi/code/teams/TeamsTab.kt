@@ -161,7 +161,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
         if (uid == null || !teams.loaded) return@LaunchedEffect
         if (teams.teams.none { it.id == request.teamId && it.generation == request.generation }) {
             shell?.onInboxTeamHandled(request.id)
-            shell?.select(AppTab.Chats)
+            shell?.select(AppTab.Friends)
         } else if (teams.selectedId != request.teamId) {
             workspace.selectTeam(request.teamId)
         } else if (messaging.cache?.teamId == request.teamId && messaging.cache?.generation == request.generation) {
@@ -197,7 +197,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
                 shell.onTeamLinkHandled(request.id)
                 android.widget.Toast.makeText(linkContext, linkContext.getString(R.string.teams_link_unavailable), android.widget.Toast.LENGTH_LONG).show()
             }
-            // A link's screen is not the Chats row's: Back from it returns to the team, not to Chats.
+            // A link's screen was not opened from the notification list: Back from it returns to the team.
             is TeamShareLinks.Step.Open -> { fromInbox = false; setStack(listOf("c:${next.conversationId}")); shell.onTeamLinkHandled(request.id) }
             TeamShareLinks.Step.Bots -> {
                 fromInbox = false
@@ -211,7 +211,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
     fun dismissTop() {
         val next = stack.dropLast(1)
         setStack(next)
-        if (next.isEmpty() && fromInbox) { fromInbox = false; host.select(AppTab.Chats) }
+        if (next.isEmpty() && fromInbox) { fromInbox = false; host.select(AppTab.Friends) }
     }
     LaunchedEffect(joinCode, uid) {
         if (joinCode != null && uid != null) {
@@ -235,8 +235,7 @@ internal fun TeamsTab(joinCode: String?, onJoinCodeHandled: () -> Unit, modifier
 
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(TeamsTags.ROOT)) {
         if (stack.isEmpty()) {
-            val back = com.lingxi.code.tabs.LocalBackToMessages.current ?: { host.select(AppTab.Chats) }
-            com.lingxi.code.components.PageTopBar(stringResource(AppTab.Teams.titleRes), onBack = if (shell?.teamsFromMessages == true) back else null)
+            com.lingxi.code.components.PageTopBar(stringResource(AppTab.Teams.titleRes), onBack = if (shell?.teamsFromFriends == true) ({ host.select(AppTab.Friends) }) else null)
         }
         Box(Modifier.fillMaxSize()) {
         val team = teams.teams.firstOrNull { it.id == teams.selectedId }

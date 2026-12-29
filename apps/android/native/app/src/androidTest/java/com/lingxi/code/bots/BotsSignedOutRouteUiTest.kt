@@ -110,19 +110,19 @@ class BotsSignedOutRouteUiTest {
                     shell = remember { TabShellState(AppTab.Bots).apply { requestBots("validation-host", "validation-session") } }
                     Box(Modifier.requiredSize(if (wide) 900.dp else 400.dp, 1200.dp)
                         .consumeWindowInsets(WindowInsets.safeDrawing)) {
-                        MainTabShell(shell, false, chats = { com.lingxi.code.tabs.MainDrawerTitle("fixture-chats") }, settings = {})
+                        MainTabShell(shell, false, sessions = { com.lingxi.code.tabs.MainDrawerTitle("fixture-chats") }, settings = {})
                     }
                 }
             }
         }
         rule.onNodeWithTag(BotsTags.SIGNED_OUT).assertIsDisplayed()
         if (!wide) rule.onNodeWithTag("navigation.open").performClick()
-        AppTab.destinations.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
+        AppTab.entries.forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
         rule.runOnIdle {
             assertEquals(0, shell.depthOf(AppTab.Bots))
             assertNotNull("The route must wait for sign-in", shell.botsRequest)
         }
-        rule.onNodeWithTag(UiTags.tab("chats")).performClick()
+        rule.onNodeWithTag(UiTags.tab("chat")).performClick()
         rule.onNodeWithText("fixture-chats").assertIsDisplayed()
         if (!wide) rule.onNodeWithTag("navigation.open").performClick()
         rule.onNodeWithTag(UiTags.tab("bots")).performClick()

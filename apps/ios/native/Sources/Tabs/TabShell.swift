@@ -21,20 +21,24 @@ extension View {
 }
 
 /// Mount each section on first use. Switching sections retains navigation, search and editor state.
-struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
+struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
     @Environment(AppState.self) private var app
     @Environment(InboxStore.self) private var inbox
     @Environment(TeamsWorkspace.self) private var teams
     @Environment(BotsBadge.self) private var botsBadge
     @Environment(FriendsWorkspace.self) private var friends
     let navigation: AppNavigationModel
-    @ViewBuilder let chats: () -> Chats
-    @ViewBuilder let projects: () -> Projects
+    /// Scheduled results that finished since the page was last opened.
+    let newCronResults: Int
+    /// Opens a conversation of the Friends list, whose rows come from the unified inbox.
+    let openInboxRow: (InboxRow) -> Void
+    @ViewBuilder let chat: () -> Chat
+    @ViewBuilder let code: () -> Code
     @ViewBuilder let cron: () -> Cron
     @ViewBuilder let settings: () -> Settings
-    @SceneStorage("shell.selectedTab") private var storedTab = AppTab.chats.rawValue
+    @SceneStorage("shell.selectedTab") private var storedTab = AppTab.chat.rawValue
     @SceneStorage("shell.teamsFromMessages") private var storedTeamsFromMessages = false
-    @State private var visited: Set<AppTab> = [.chats]
+    @State private var visited: Set<AppTab> = [.chat]
     @State private var restored = false
     @SceneStorage("shell.drawer.teamsExpanded") private var teamsExpanded = false
 
@@ -46,8 +50,7 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
         GeometryReader { geometry in
             let persistent = TabLogic.isWide(width: geometry.size.width)
             MainNavigationDrawer(isOpen: $navigation.mainDrawerOpen, persistent: persistent, covered: covered,
-                gesturesEnabled: TabLogic.drawerAvailable(tab: selected, depth: navigation.depth(of: selected),
-                    messagesRoot: navigation.path.isEmpty, covered: covered),
+                gesturesEnabled: TabLogic.drawerAvailable(tab: selected, depth: navigation.depth(of: selected), covered: covered),
                 onRevealChange: { navigation.drawerRevealed = $0 }) {
                 menu
             } content: {
@@ -93,11 +96,11 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
 
     @ViewBuilder private func section(_ tab: AppTab) -> some View {
         switch tab {
-        case .chats: chats()
-        case .projects: projects()
+        case .chat: chat()
+        case .code: code()
         case .cron: cron()
         case .bots: BotsTab()
-        case .friends: FriendsTab()
+        case .friends: FriendsTab(openConversation: openInboxRow)
         case .teams: TeamsTab()
         case .notifications: NotificationsView(navigation: navigation)
         case .settings:
@@ -110,9 +113,9 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     private var menu: some View {
         VStack(spacing: 8) {
             destinations
-            DrawerAccountButton {
-                let selected = navigation.selectedTab
-                navigation.showSettings(.account, origin: selected == .settings ? nil : selected)
+            HStack(spacing: 4) {
+                DrawerAccountButton(selected: navigation.selectedTab == .settings) { navigation.userSelectedTab(.settings) }
+                notificationsButton
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
@@ -127,7 +130,12 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
     private var destinations: some View {
         ScrollView {
             VStack(spacing: 4) {
-                ForEach(AppTab.destinations, id: \.self) { tab in
+                ForEach(AppTabGroup.allCases, id: \.self) { group in
+                Text(group.title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14).padding(.top, 12)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(group.tabs, id: \.self) { tab in
                     let selected = navigation.selectedTab == tab
                     Button {
                         if tab == .teams { teamsExpanded.toggle() }
@@ -159,9 +167,28 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
                     .accessibilityIdentifier("tab." + tab.rawValue)
                     if tab == .teams && teamsExpanded { teamList }
                 }
+                }
             }.padding(12)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var notificationsButton: some View {
+        let count = inbox.notifications.count
+        return Button { navigation.userSelectedTab(.notifications) } label: {
+            Image(systemName: navigation.selectedTab == .notifications ? "bell.fill" : "bell")
+                .font(.title3)
+                .frame(width: 48, height: 48)
+                .overlay(alignment: .topTrailing) {
+                    if TabLogic.tabBadgeText(count) != nil { TeamsUnreadBadge(count: count, manual: false) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(AppTab.notifications.title))
+        .accessibilityValue(Text("tabs_badge_unread \(count)"), isEnabled: count > 0)
+        .accessibilityAddTraits(navigation.selectedTab == .notifications ? .isSelected : [])
+        .accessibilityIdentifier("tab.notifications")
     }
 
     private var teamList: some View {
@@ -206,10 +233,10 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
 
     private func badge(_ tab: AppTab) -> Int? {
         switch tab {
-        case .chats: inbox.unreadBadge
-        case .notifications: inbox.notifications.count
-        case .friends: FirebaseAccount.shared.user == nil ? nil : friends.badge
+        // Unread private chats, plus the requests and invitations waiting for an answer.
+        case .friends: FirebaseAccount.shared.user == nil ? nil : inbox.unreadBadge + friends.badge
         case .bots: FirebaseAccount.shared.user == nil ? nil : botsBadge.count
+        case .cron: newCronResults
         default: nil
         }
     }
@@ -217,13 +244,14 @@ struct TabShell<Chats: View, Projects: View, Cron: View, Settings: View>: View {
 
 private struct DrawerAccountButton: View {
     @ScaledMetric(relativeTo: .body) private var avatarScale: CGFloat = 100
+    let selected: Bool
     let action: () -> Void
 
     var body: some View {
         let account = FirebaseAccount.shared.user
         let title = account.map { $0.displayName ?? $0.email ?? String(localized: "settings_title_account") }
             ?? String(localized: "drawer_account_signed_out_title")
-        let subtitle: LocalizedStringKey = account == nil ? "drawer_account_signed_out_subtitle" : "account_signed_in"
+        let subtitle: LocalizedStringKey = account == nil ? "drawer_account_signed_out_subtitle" : "settings_title_main"
         Button(action: action) {
             HStack(spacing: 10) {
                 if let account {
@@ -241,12 +269,8 @@ private struct DrawerAccountButton: View {
                     Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
                     Text(subtitle).font(.footnote).foregroundStyle(.secondary)
                 }
-                .lineLimit(2)
+                .lineLimit(account == nil ? nil : 3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                Image(systemName: "chevron.forward")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
@@ -255,7 +279,8 @@ private struct DrawerAccountButton: View {
         .buttonStyle(DrawerAccountButtonStyle())
         .accessibilityLabel(Text(title))
         .accessibilityValue(Text(subtitle))
-        .accessibilityIdentifier("navigation.account")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("tab.settings")
     }
 }
 
@@ -268,11 +293,21 @@ private struct DrawerAccountButtonStyle: ButtonStyle {
     }
 }
 
+extension AppTabGroup {
+    var title: LocalizedStringKey {
+        switch self {
+        case .ai: "drawer_group_ai"
+        case .contacts: "drawer_group_contacts"
+        case .devices: "drawer_group_devices"
+        }
+    }
+}
+
 extension AppTab {
     var title: LocalizedStringKey {
         switch self {
-        case .chats: "inbox_title"
-        case .projects: "drawer_entry_projects"
+        case .chat: "session_mode_chat"
+        case .code: "session_mode_code"
         case .friends: "friends_title"
         case .bots: "drawer_remote_controllers"
         case .cron: "settings_title_cron"
@@ -283,8 +318,8 @@ extension AppTab {
     }
     var symbol: String {
         switch self {
-        case .chats: "bubble.left.and.bubble.right"
-        case .projects: "folder"
+        case .chat: "bubble.left"
+        case .code: "chevron.left.forwardslash.chevron.right"
         case .friends: "person.crop.circle"
         case .bots: "desktopcomputer"
         case .cron: "clock"

@@ -11,15 +11,13 @@ final class ConversationDataReleaseUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
-        // Public builds open the inbox, even with no existing conversation.
-        let inbox = app.collectionViews["inbox.list"].firstMatch
         app.openMainNavigation(timeout: 40)
         XCTAssertTrue(app.buttons["tab.bots"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["tab.teams"].firstMatch.exists)
         XCTAssertFalse(app.buttons["tab.apps"].exists)
         XCTAssertFalse(app.buttons["tab.datasets"].exists)
-        app.buttons["tab.chats"].firstMatch.tap()
-        XCTAssertTrue(inbox.waitForExistence(timeout: 15))
+        app.buttons["tab.chat"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 15))
 
         try open("lingxi://settings/general", in: app)
         XCTAssertTrue(app.navigationBars["通用"].waitForExistence(timeout: 20))

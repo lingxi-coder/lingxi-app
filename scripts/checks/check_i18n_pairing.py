@@ -254,6 +254,11 @@ INTENTIONAL_IDENTICAL_TO_BASE = {
     ("ja", "tw_list_separator"): "、",
     ("ja", "tw_conv_latest"): "最新",
     ("ja", "tw_list_change_separator"): "；",
+    # Reviewed 2026-12-28: "AI" is written the same in every language here.
+    ("zh-Hant", "drawer_group_ai"): "AI",
+    ("en", "drawer_group_ai"): "AI",
+    ("ja", "drawer_group_ai"): "AI",
+    ("ko", "drawer_group_ai"): "AI",
     # Reviewed 2026-11-20 (values added after the 17792c4f6 baseline). zh-Hant:
     # every character here is also the Traditional form, and the wording is
     # what zh-Hant uses elsewhere. en/ja/ko: token units, MCP, and Japanese

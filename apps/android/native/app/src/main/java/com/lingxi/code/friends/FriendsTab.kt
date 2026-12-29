@@ -46,13 +46,14 @@ import com.lingxi.code.tabs.LocalWideLayout
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.teams.TeamsMessageState
 import com.lingxi.code.teams.TeamsWorkspace
-import com.lingxi.code.theme.rememberReduceMotion
 import kotlinx.coroutines.delay
 
 /**
- * The Friends tab (docs/FRIENDS-CLIENTS.md D1-D16): the friends list, Add friend, Profile settings, Blocked people and a friend's chat,
+ * The Friends tab (docs/FRIENDS-CLIENTS.md D1-D16): the private chats, the contacts, Add friend, Profile settings, Blocked people and a friend's chat,
  * over the app-level [FriendsWorkspace]. A [request] (a friend link or a push) waits for sign-in, acts once and is handed back
  * through [onRequestHandled]; it never redeems, accepts or sends anything by itself.
+ *
+ * [conversations] draws the root, the list of private chats, given how to open the contacts and Add friend.
  *
  * Phone: the list is the root; the other screens are pushed above it (the tab bar hides while one is open). Wide (>= 840 dp): the list
  * on the left, whatever is pushed on the right.
@@ -62,7 +63,9 @@ import kotlinx.coroutines.delay
  */
 @Composable
 internal fun FriendsTab(
-    request: FriendsRequest?, onRequestHandled: (Long) -> Unit, modifier: Modifier = Modifier, workspaceOverride: FriendsWorkspace? = null, onTeamJoined: (() -> Unit)? = null,
+    request: FriendsRequest?, onRequestHandled: (Long) -> Unit,
+    conversations: @Composable (FriendsRootActions) -> Unit,
+    modifier: Modifier = Modifier, workspaceOverride: FriendsWorkspace? = null, onTeamJoined: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val workspace = workspaceOverride ?: remember(context) { FriendsWorkspace.get(context.applicationContext) }
@@ -82,18 +85,16 @@ internal fun FriendsTab(
     val host = LocalTabHost.current
     val wide = LocalWideLayout.current
     val listState = rememberLazyListState()
-    val reduceMotion = rememberReduceMotion()
     var scrollTop by remember { mutableIntStateOf(0) }
     var scrollToRequests by remember { mutableIntStateOf(0) }
 
-    // The pushed screens, newest last: "add", "profile", "blocked" or "chat:<uid>". Saved as text so it survives the tab leaving composition.
+    // The pushed screens, newest last: "contacts", "add", "profile", "blocked" or "chat:<uid>". Saved as text so it survives the tab leaving composition.
     val uid = state.uid
     var focusedOffer by remember(uid) { mutableStateOf<String?>(null) }
     var routeOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var stackText by rememberSaveable { mutableStateOf("") }
     var inboxConversation by rememberSaveable { mutableStateOf<String?>(null) }
     var inboxMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var fromInbox by rememberSaveable { mutableStateOf(false) }
     val ownsRoute = uid != null && routeOwner == uid
     val stack = if (ownsRoute) stackText.split('\n').filter { it.isNotEmpty() } else emptyList()
     fun setStack(next: List<String>) {
@@ -102,7 +103,6 @@ internal fun FriendsTab(
         if (next.none { it.startsWith("chat:") }) {
             inboxConversation = null
             inboxMessage = null
-            fromInbox = false
         }
     }
     fun openPage(page: String) = setStack(if (wide) listOf(page) else if (page in stack) stack else stack + page)
@@ -110,14 +110,9 @@ internal fun FriendsTab(
     fun openChat(friendUid: String) {
         inboxConversation = null
         inboxMessage = null
-        fromInbox = false
         setStack(if (wide) listOf("chat:$friendUid") else stack.filterNot { it == "add" || it.startsWith("chat:") } + "chat:$friendUid")
     }
-    fun close(page: String) {
-        val returnToInbox = page.startsWith("chat:") && fromInbox
-        setStack(stack.filterNot { it == page })
-        if (returnToInbox) host.select(AppTab.Chats)
-    }
+    fun close(page: String) = setStack(stack.filterNot { it == page })
 
     LaunchedEffect(uid) {
         if (uid != routeOwner) setStack(emptyList())
@@ -135,8 +130,8 @@ internal fun FriendsTab(
         if (uid == null) return@LaunchedEffect
         when (val target = pending.link) {
             is FriendLink.Add -> { setStack(emptyList()); workspace.link.lookup(FriendProof.Code(target.code)) }
-            FriendLink.Requests -> { focusedOffer = null; setStack(emptyList()); scrollToRequests++ }
-            is FriendLink.Offer -> { focusedOffer = target.teamId; setStack(emptyList()); scrollToRequests++ }
+            FriendLink.Requests -> { focusedOffer = null; setStack(listOf("contacts")); scrollToRequests++ }
+            is FriendLink.Offer -> { focusedOffer = target.teamId; setStack(listOf("contacts")); scrollToRequests++ }
             is FriendLink.Chat -> {
                 if (state.cardsFailed && !state.cardsLoaded) {
                     onRequestHandled(pending.id)
@@ -148,12 +143,14 @@ internal fun FriendsTab(
                     card.uid == target.uid && card.pair?.teamId == target.expectedTeam && card.pair?.generation == target.expectedGeneration
                 }) {
                     onRequestHandled(pending.id)
-                    host.select(AppTab.Chats)
+                    setStack(emptyList())
+                    workspace.chatUnavailable()
                     return@LaunchedEffect
                 }
                 if (state.friendCard(target.uid) != null) {
+                    // Opened from a conversation row or a notification: Back leads to the conversations.
+                    if (target.expectedTeam != null) setStack(emptyList())
                     openChat(target.uid)
-                    fromInbox = target.expectedTeam != null
                     inboxConversation = target.conversationId?.takeUnless { it == FriendsLogic.CHAT_CONVERSATION_ID }
                     inboxMessage = target.messageId
                 } else { setStack(emptyList()); workspace.chatUnavailable() }
@@ -177,7 +174,7 @@ internal fun FriendsTab(
     BackHandler(enabled = stack.isNotEmpty()) { stack.lastOrNull()?.let(::close) }
     // Re-tapping the tab pops to the list, then scrolls it to the top.
     OnTabReselected(AppTab.Friends) { if (stack.isNotEmpty()) setStack(emptyList()) else scrollTop++ }
-    LaunchedEffect(scrollTop) { if (scrollTop > 0) { if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0) } }
+    LaunchedEffect("contacts" in stack) { if ("contacts" !in stack) scrollToRequests = 0 }
 
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.systemBars).imePadding().testTag(FriendsTags.ROOT)) {
         if (uid == null) {
@@ -190,10 +187,9 @@ internal fun FriendsTab(
             }
         } else {
             val top = stack.lastOrNull().orEmpty()
-            val chatUid = stack.lastOrNull { it.startsWith("chat:") }?.removePrefix("chat:").orEmpty()
-            val list: @Composable (Modifier) -> Unit = { m ->
+            val contacts: @Composable (Modifier) -> Unit = { m ->
                 FriendsListScreen(
-                    state = state, uid = uid, projectedUnread = projectedUnread, openChatUid = if (wide) chatUid else "", listState = listState, scrollToRequests = scrollToRequests,
+                    state = state, uid = uid, projectedUnread = projectedUnread, onClose = if (wide) null else ({ close("contacts") }), listState = listState, scrollToRequests = scrollToRequests,
                     focusedOffer = focusedOffer,
                     onOpenChat = ::openChat, onAdd = { openPage("add") }, onMe = { openPage("me") }, onProfile = { openPage("profile") }, onBlocked = { openPage("blocked") },
                     onRetry = workspace::retry, onRetryProfile = workspace::loadProfile,
@@ -212,6 +208,7 @@ internal fun FriendsTab(
             }
             val page: @Composable (String, Modifier) -> Unit = { entry, m ->
                 when {
+                    entry == "contacts" -> contacts(m)
                     entry == "add" -> AddFriendScreen(
                         state, search, showBack = !wide, onClose = { close(entry) }, onOpenChat = ::openChat,
                         onLookup = workspace.search::lookup,
@@ -230,18 +227,23 @@ internal fun FriendsTab(
                     entry == "blocked" -> BlockedPeopleScreen(
                         state, showBack = !wide, onClose = { close(entry) }, onRetry = workspace::retry, onUnblock = workspace::unblock, modifier = m,
                     )
-                    entry.startsWith("chat:") -> FriendChatScreen(workspace, state, uid, entry.removePrefix("chat:"), showBack = !wide || fromInbox, onBack = { close(entry) }, modifier = m,
+                    entry.startsWith("chat:") -> FriendChatScreen(workspace, state, uid, entry.removePrefix("chat:"), showBack = !wide, onBack = { close(entry) }, modifier = m,
                         initialConversation = inboxConversation, notificationMessage = inboxMessage, onNotificationHandled = { inboxMessage = null })
                 }
             }
+            val requests by FriendsBadge.count.collectAsStateWithLifecycle()
+            val root = FriendsRootActions(visible = wide || top.isEmpty(), requests, scrollTop, onContacts = { openPage("contacts") }, onAdd = { openPage("add") })
             if (wide) {
                 Row(Modifier.fillMaxSize()) {
-                    list(Modifier.width(320.dp).fillMaxHeight())
+                    Box(Modifier.width(320.dp).fillMaxHeight()) { conversations(root) }
                     VerticalDivider()
                     if (top.isNotEmpty()) page(top, Modifier.weight(1f).fillMaxHeight())
                     else Box(Modifier.weight(1f).fillMaxHeight()) { TeamsMessageState(stringResource(R.string.friends_title), icon = Icons.Outlined.ChatBubbleOutline) }
                 }
-            } else if (top.isEmpty()) list(Modifier.fillMaxSize()) else page(top, Modifier.fillMaxSize())
+            } else {
+                conversations(root)
+                if (top.isNotEmpty()) page(top, Modifier.fillMaxSize())
+            }
 
             if (link.proof != null) FriendLinkDialog(
                 lookup = link,
@@ -255,6 +257,11 @@ internal fun FriendsTab(
         NoticeSnackbar(notice, notice?.let { friendsNoticeText(it) }) { notice?.let(workspace::clearNotice) }
     }
 }
+
+/** What the list of private chats needs from the Friends section. */
+internal class FriendsRootActions(
+    val visible: Boolean, val requests: Int, val scrollTop: Int, val onContacts: () -> Unit, val onAdd: () -> Unit,
+)
 
 /** How often the shown tab reads the device clock again (D28), on top of the expiry timer: it keeps "in 5 hours" right on a screen left open. */
 private const val CLOCK_TICK_MS = 60_000L

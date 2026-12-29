@@ -58,24 +58,25 @@ final class NativeStyleUITests: XCTestCase {
             app.launch()
             XCTAssertTrue(app.textViews["composer.input"].waitForExistence(timeout: 15))
             capture(app, "Chat-\(theme)")
-            app.buttons["drawer.open"].tap()
-            for (entry, root) in [("drawer.entry.apps", "apps.page"), ("drawer.terminal", "terminal.root")] {
+            app.navigationBars.buttons.firstMatch.tap()
+            for (entry, root) in [("home.apps", "apps.page"), ("home.terminal", "terminal.root")] {
+                XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 8), app.debugDescription)
+                capture(app, "Sessions-\(theme)")
+                app.buttons["home.more"].tap()
                 XCTAssertTrue(app.buttons[entry].waitForExistence(timeout: 8), app.debugDescription)
-                capture(app, "Workspace-\(theme)")
                 app.buttons[entry].tap()
                 XCTAssertTrue(app.descendants(matching: .any)[root].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
                 capture(app, "\(root)-\(theme)")
                 app.navigationBars.buttons["BackButton"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["drawer.terminal"].waitForExistence(timeout: 8), app.debugDescription)
             }
-            app.buttons["drawer.entry.projects"].tap()
-            XCTAssertTrue(app.descendants(matching: .any)["projects.page"].firstMatch.waitForExistence(timeout: 10))
-            capture(app, "projects.page-\(theme)")
+            app.selectTab(.code)
+            XCTAssertTrue(app.descendants(matching: .any)["home.code"].firstMatch.waitForExistence(timeout: 10))
+            capture(app, "home.code-\(theme)")
             app.selectTab(.cron)
             XCTAssertTrue(app.descendants(matching: .any)["cron.root"].firstMatch.waitForExistence(timeout: 10))
             capture(app, "cron.root-\(theme)")
-            app.selectTab(.chats)
-            XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 10))
+            app.selectTab(.chat)
+            XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 10))
             app.terminate()
         }
     }
@@ -90,7 +91,7 @@ final class NativeStyleUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         app.selectTab(.settings, timeout: 15)
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         XCTAssertTrue(search.exists || search.waitForExistence(timeout: 8), app.debugDescription)
         capture(app, "Settings-home-\(theme)")
 
@@ -135,8 +136,8 @@ final class NativeStyleUITests: XCTestCase {
         }
         let closeSearch = app.buttons["关闭"].firstMatch
         if closeSearch.exists && closeSearch.isHittable { closeSearch.tap() }
-        app.selectTab(.chats)
-        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 8))
+        app.selectTab(.chat)
+        XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 8))
     }
 
     private func capture(_ app: XCUIApplication, _ name: String) {

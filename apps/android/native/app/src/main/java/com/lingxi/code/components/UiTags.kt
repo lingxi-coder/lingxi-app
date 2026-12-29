@@ -11,10 +11,11 @@ package com.lingxi.code.components
  * source and its test.
  */
 object UiTags {
-    const val INBOX_WORKSPACE_ACTION = "inbox.workspaceAction"
+    /** The Friends list's way to the contacts page. */
+    const val FRIENDS_CONTACTS = "friends.contacts"
 
-    /** The conversation top-bar hamburger that opens the drawer. */
-    const val OPEN_DRAWER = "tag.openDrawer"
+    /** Back from the conversation to the list or project page under it. */
+    const val CONVERSATION_BACK = "tag.conversationBack"
 
     /** The composer's camera affordance that triggers an on-device photo capture. */
     const val COMPOSER_CAMERA = "tag.composerCamera"
@@ -90,12 +91,6 @@ object UiTags {
     /** The permission prompt's Deny action. */
     const val PERMISSION_DENY = "tag.permissionDeny"
 
-    /** The drawer's editable search field that filters sessions, projects and scheduled tasks. */
-    const val DRAWER_SEARCH = "tag.drawerSearch"
-
-    /** The persistent drawer shortcut that opens the full-screen Android shell. */
-    const val DRAWER_TERMINAL = "tag.drawerTerminal"
-
     /** The dismissible offline banner shown in the chat scaffold when offline. */
     const val OFFLINE_BANNER = "tag.offlineBanner"
 
@@ -111,9 +106,16 @@ object UiTags {
     /** The model-managed plan checklist pinned above the composer. */
     const val PLAN_TASKS_PANEL = "tag.planTasksPanel"
 
-    /** The drawer's fixed 定时任务 / 项目 entries above the recents list. */
-    const val DRAWER_ENTRY_CRON = "tag.drawerEntryCron"
-    const val DRAWER_ENTRY_PROJECTS = "tag.drawerEntryProjects"
+    /** A Chat or Code list page: its search, new-session action, menu and rows. */
+    fun sessionHome(mode: String): String = "home.$mode"
+    const val HOME_SEARCH = "home.search"
+    const val HOME_NEW_SESSION = "home.new-session"
+    const val HOME_MORE = "home.more"
+    const val HOME_TERMINAL = "home.terminal"
+    const val HOME_APPS = "home.apps"
+    fun homeSession(sessionId: String): String = "home.session.$sessionId"
+    fun homeSessionProject(sessionId: String): String = "home.session-project.$sessionId"
+    fun homeSessionFork(sessionId: String, targetModeKey: String): String = "home.session-fork.$sessionId.$targetModeKey"
 
     /** The new-chat mode bar, one chip per mode, and its workspace capsule. */
     const val NEW_CHAT_BAR = "tag.newChatBar"
@@ -131,18 +133,17 @@ object UiTags {
     const val SESSION_PANEL_SCHEDULE = "tag.sessionPanelSchedule"
     const val SESSION_PANEL_ARCHIVE = "tag.sessionPanelArchive"
 
-    /** The full-screen projects list, its create action, a project page and its new-session action. */
-    const val PROJECTS_PAGE = "tag.projectsPage"
+    /** Projects on the Code list, the create action, a project page and its new-session action. */
     const val PROJECTS_CREATE = "tag.projectsCreate"
     const val PROJECT_PAGE = "tag.projectPage"
     const val PROJECT_NEW_SESSION = "tag.projectNewSession"
     const val PROJECT_ROW_PREFIX = "tag.projectRow."
 
     fun projectRow(projectId: String): String = PROJECT_ROW_PREFIX + projectId
+    fun projectExpand(projectId: String): String = "tag.projectExpand.$projectId"
+    fun projectAll(projectId: String): String = "tag.projectAll.$projectId"
 
-    /** 应用: the drawer entry, the page with its 我的 / 市场 tabs, an app's page and the running app. */
-    const val DRAWER_ENTRY_APPS = "tag.drawerEntryApps"
-    const val DRAWER_RECENT_APP_PREFIX = "tag.drawerRecentApp."
+    /** 应用: the page with its 我的 / 市场 tabs, an app's page and the running app. */
     const val APPS_PAGE = "tag.appsPage"
     const val APPS_TAB_PREFIX = "tag.appsTab."
     const val APPS_SEARCH = "tag.appsSearch"
@@ -156,23 +157,9 @@ object UiTags {
     const val APP_RUNTIME_MORE = "tag.appRuntimeMore"
     const val APP_RUNTIME_CLOSE = "tag.appRuntimeClose"
 
-    fun drawerRecentApp(appId: String): String = DRAWER_RECENT_APP_PREFIX + appId
     fun appsTab(name: String): String = APPS_TAB_PREFIX + name
     fun appTile(appId: String): String = APP_TILE_PREFIX + appId
     fun marketRow(appId: String): String = MARKET_ROW_PREFIX + appId
-
-    /** The drawer's bottom account row (the gear is gone: Settings is a tab of the shell). */
-    const val DRAWER_ACCOUNT = "tag.drawerAccount"
-
-    /** Prefixes for the recents filter chips and rows; suffixed with a filter key / session id. */
-    const val DRAWER_FILTER_PREFIX = "tag.drawerFilter."
-    const val DRAWER_SESSION_PREFIX = "tag.drawerSession."
-    const val DRAWER_SESSION_FORK_PREFIX = "tag.drawerSessionFork."
-
-    fun drawerFilter(filterKey: String): String = DRAWER_FILTER_PREFIX + filterKey
-    fun drawerSession(sessionId: String): String = DRAWER_SESSION_PREFIX + sessionId
-    fun drawerSessionFork(sessionId: String, targetModeKey: String): String =
-        DRAWER_SESSION_FORK_PREFIX + sessionId + "." + targetModeKey
 
     /** The grouped settings home: search field, account card, and one row per group / page. */
     const val SETTINGS_SEARCH = "tag.settingsSearch"

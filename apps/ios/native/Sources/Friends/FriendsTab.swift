@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Where a push in the Friends tab goes.
 enum FriendsRoute: Hashable {
+    /// Everyone: my card, the invitations, the requests and every friend.
+    case contacts
     case chat(String)
     /// The Bots of a friendship (D21), over its chat.
     case bots(String)
@@ -16,7 +18,7 @@ enum FriendsRoute: Hashable {
     var chatUID: String? {
         switch self {
         case let .chat(uid), let .bots(uid), let .botChat(uid, _): uid
-        case .add, .me, .profile, .blocked: nil
+        case .contacts, .add, .me, .profile, .blocked: nil
         }
     }
 
@@ -24,7 +26,7 @@ enum FriendsRoute: Hashable {
     var stack: [FriendsRoute] {
         switch self {
         case let .bots(uid), let .botChat(uid, _): [.chat(uid), self]
-        case .chat, .add, .me, .profile, .blocked: [self]
+        case .contacts, .chat, .add, .me, .profile, .blocked: [self]
         }
     }
 }
@@ -41,7 +43,7 @@ private enum FriendsSheet: Identifiable {
     }
 }
 
-/// The Friends tab (docs/FRIENDS-CLIENTS.md D1, D3): the team invitations, requests and friends, Add friend, Profile
+/// The Friends tab (docs/FRIENDS-CLIENTS.md D1, D3): the private chats, the contacts (invitations, requests and friends), Add friend, Profile
 /// settings, Blocked people, and a friend's chat with its Bots. It reads the shell state from the environment:
 /// `TabCoordinator` (the `friend/*` link hand-off, depth, re-tap requests), `AppNavigationModel` (the sign-in jump to
 /// Settings/Account, which remembers this tab as the way back), the app-level `FriendsWorkspace` (data; started by the
@@ -58,6 +60,9 @@ struct FriendsTab: View {
     @Environment(TeamsWorkspace.self) private var teams
     @Environment(\.isWideLayout) private var wide
     @Environment(\.scenePhase) private var scenePhase
+
+    /// Opens a row of the conversation list.
+    let openConversation: (InboxRow) -> Void
 
     @State private var path: [FriendsRoute] = []
     /// Wide layout: the screen beside the list.
@@ -89,6 +94,7 @@ struct FriendsTab: View {
             .onChange(of: wide, initial: true) { _, isWide in adopt(wide: isWide) }
             .onChange(of: tabs.popToRootRequests[.friends]) { _, _ in path = [] }
             .onChange(of: tabs.scrollToTopRequests[.friends]) { _, _ in scrollToTop += 1 }
+            .onChange(of: contactsShown) { _, shown in if !shown { scrollToRequests = 0 } }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { friends.foregrounded() }
             }
@@ -104,7 +110,7 @@ struct FriendsTab: View {
             NavigationStack(path: $path) {
                 root
                     .navigationTitle(AppTab.friends.title)
-                    .mainDrawerToolbar(.friends, titleDisplayMode: .large)
+                    .mainDrawerToolbar(.friends)
                     .navigationDestination(for: FriendsRoute.self) { destination($0) }
             }
         }
@@ -113,8 +119,8 @@ struct FriendsTab: View {
     /// The root of the phone stack: the list, or the reason there is none.
     @ViewBuilder
     private var root: some View {
-        if friends.uid != nil {
-            list(selected: "")
+        if friends.uid != nil || InboxStore.showsFixtureRows {
+            conversations
         } else {
             signedOutView
         }
@@ -123,9 +129,7 @@ struct FriendsTab: View {
     private var widePanes: some View {
         HStack(spacing: 0) {
             NavigationStack {
-                list(selected: pane?.chatUID ?? "")
-                    .navigationTitle(AppTab.friends.title)
-                    .navigationBarTitleDisplayMode(.large)
+                conversations
             }
             .frame(width: 360)
             Divider()
@@ -141,9 +145,17 @@ struct FriendsTab: View {
         }
     }
 
-    private func list(selected: String) -> some View {
+    /// The root: private chats by latest activity.
+    private var conversations: some View {
+        UnifiedInboxView(requests: friends.badge, scrollToTop: scrollToTop, open: openConversation,
+                         openContacts: { open(.contacts) }, addFriend: { open(.add) })
+    }
+
+    private var contactsShown: Bool { wide ? pane == .contacts : path.contains(.contacts) }
+
+    private var contacts: some View {
         FriendsListView(
-            selectedChat: selected, scrollToTop: scrollToTop, scrollToRequests: scrollToRequests,
+            scrollToRequests: scrollToRequests,
             onOpen: { open(.chat($0)) }, onAdd: { open(.add) }, onMe: { open(.me) }, onProfile: { open(.profile) }, onBlocked: { open(.blocked) },
             onJoined: joined)
     }
@@ -153,6 +165,10 @@ struct FriendsTab: View {
         let authority = friends.authority
         let closeIfCurrent = { if isCurrent(route, authority: authority) { close() } }
         switch route {
+        case .contacts:
+            contacts
+                .navigationTitle("friends_contacts")
+                .navigationBarTitleDisplayMode(.inline)
         case let .chat(uid):
             let target = notification.flatMap { $0.peer == uid && $0.ref.conversationId == FriendsLogic.chatConversationID ? $0 : nil }
             FriendChatView(uid: uid, notification: target, onClose: closeIfCurrent, onBots: { push(.bots(uid)) })
@@ -198,7 +214,13 @@ struct FriendsTab: View {
 
     private func open(_ route: FriendsRoute, notification: FriendsInboxRoute? = nil) {
         self.notification = notification
-        if wide { pane = route } else { path = route.stack }
+        if wide {
+            pane = route
+        } else {
+            // Opened from the contacts, a screen goes back to them; a conversation row or a notification does not.
+            let base: [FriendsRoute] = path.first == .contacts && notification == nil && route != .contacts ? [.contacts] : []
+            path = base + route.stack
+        }
     }
 
     /// A screen over the friend's chat (its Bots): pushed on phones, the pane's content on wide layouts.
@@ -229,7 +251,7 @@ struct FriendsTab: View {
     }
 
     private func close() {
-        if wide { pane = nil } else { path = [] }
+        if wide { pane = nil } else { path = path.first == .contacts && path.count > 1 ? [.contacts] : [] }
     }
 
     private func reportDepth() {
@@ -289,11 +311,13 @@ struct FriendsTab: View {
             friends.focusedOffer = nil
             tabs.friendsRequest = nil
             resetNavigation()
+            open(.contacts)
             scrollToRequests += 1
         case let .offer(teamID):
             tabs.friendsRequest = nil
             resetNavigation()
             friends.focusedOffer = teamID
+            open(.contacts)
             scrollToRequests += 1
         case let .pair(teamID):
             guard friends.cardsLoaded || friends.cardsFailed else { return }

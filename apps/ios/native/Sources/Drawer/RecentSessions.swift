@@ -1,31 +1,5 @@
 import Foundation
 
-/// The 最近 list's mode filter chip. A pure list filter: choosing a chip never
-/// changes the live conversation's mode — the mode follows the session the user
-/// opens, and a new chat picks its own mode on the new-chat page.
-enum RecentsFilter: String, CaseIterable, Hashable, Sendable {
-    case all
-    case chat
-    case code
-
-    func accepts(_ mode: SessionMode) -> Bool {
-        switch self {
-        case .all: true
-        case .chat: mode == .chat
-        case .code: mode == .code
-        }
-    }
-
-    /// The mode this chip stands for, or nil for `.all`.
-    var mode: SessionMode? {
-        switch self {
-        case .all: nil
-        case .chat: .chat
-        case .code: .code
-        }
-    }
-}
-
 /// The bucket a recent session is listed under. Declaration order is display order.
 enum RecentBucket: Int, CaseIterable, Comparable, Sendable {
     case pinned
@@ -70,9 +44,52 @@ struct RecentGroup: Identifiable, Equatable, Sendable {
     var id: RecentBucket { bucket }
 }
 
+/// A pinned entry of the Code page: a project or a session.
+enum CodePin: Identifiable, Equatable, Sendable {
+    case project(String)
+    case session(RecentSession)
+
+    var id: String {
+        switch self {
+        case let .project(id): "project:" + id
+        case let .session(row): "session:" + row.id
+        }
+    }
+}
+
+/// The Code page: what is pinned, then the other projects, then the sessions outside every project. An entry is in
+/// one place only.
+struct CodeHome: Equatable, Sendable {
+    var pins: [CodePin] = []
+    /// Project ids, most recently active first.
+    var projects: [String] = []
+    var loose: [RecentSession] = []
+    /// The unpinned sessions of every project, newest first.
+    var sessions: [String: [RecentSession]] = [:]
+}
+
 enum RecentSessionsBuilder {
-    /// Flatten the per-workspace session catalogs into the single, mode-agnostic
-    /// recent list: pinned first, then today / yesterday / within seven days /
+    /// Arrange `groups` (one mode's sessions) and `projects` for the Code page. Pins are ordered together, the latest first.
+    static func codeHome(groups: [RecentGroup], projects: [ProjectSnapshot], projectPinnedAt: [String: Date]) -> CodeHome {
+        var home = CodeHome()
+        var pins: [(at: Date, pin: CodePin)] = []
+        for project in sortedProjects(projects, pinnedAt: projectPinnedAt) {
+            if let at = projectPinnedAt[ConversationScope.project(project.id).workspaceKey] {
+                pins.append((at, .project(project.id)))
+            } else {
+                home.projects.append(project.id)
+            }
+        }
+        for row in groups.flatMap(\.sessions) {
+            if let at = row.pinnedAt { pins.append((at, .session(row))) }
+            else if let id = row.scope.projectID { home.sessions[id, default: []].append(row) }
+            else { home.loose.append(row) }
+        }
+        home.pins = pins.sorted { $0.at > $1.at }.map(\.pin)
+        return home
+    }
+
+    /// Flatten the per-workspace session catalogs into one mode's recent list: pinned first, then today / yesterday / within seven days /
     /// earlier, newest first inside each bucket.
     ///
     /// Pure — the clock and calendar are parameters — so the bucket boundaries
@@ -84,7 +101,7 @@ enum RecentSessionsBuilder {
     /// - Parameter statusFor: live state per session id.
     static func groups(
         seeds: [WorkspaceGroupSeed],
-        filter: RecentsFilter,
+        mode: SessionMode,
         query: String,
         pinnedAt: [String: Date],
         statusFor: (String) -> RecentStatus = { _ in .idle },
@@ -96,7 +113,7 @@ enum RecentSessionsBuilder {
         var rows: [RecentSession] = []
         for seed in seeds {
             for row in seed.sessions {
-                guard seen.insert(row.id).inserted, filter.accepts(row.mode) else { continue }
+                guard seen.insert(row.id).inserted, row.mode == mode else { continue }
                 if !needle.isEmpty,
                    !row.title.localizedStandardContains(needle),
                    !seed.title.localizedStandardContains(needle) {
@@ -128,9 +145,9 @@ enum RecentSessionsBuilder {
         }
     }
 
-    /// One workspace's sessions, narrowed by the chip, newest first.
-    static func sessions(in rows: [WorkspaceSessionRow], filter: RecentsFilter) -> [WorkspaceSessionRow] {
-        rows.filter { filter.accepts($0.mode) }.sorted { lhs, rhs in
+    /// One workspace's sessions, of one mode, newest first.
+    static func sessions(in rows: [WorkspaceSessionRow], mode: SessionMode) -> [WorkspaceSessionRow] {
+        rows.filter { $0.mode == mode }.sorted { lhs, rhs in
             switch (lhs.modifiedAt, rhs.modifiedAt) {
             case let (l?, r?) where l != r: return l > r
             case (.some, .none): return true

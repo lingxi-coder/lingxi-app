@@ -9,8 +9,7 @@ final class TabLogicTests: XCTestCase {
     func testOnlyPrimaryRootsOfferTheCompactDrawer() throws {
         for row in try MobileVectors.rows("mobile", "drawerAvailable") {
             let tab = try XCTUnwrap(AppTab(rawValue: row["tab"] as? String ?? ""))
-            let result = TabLogic.drawerAvailable(tab: tab, depth: try XCTUnwrap(row["depth"] as? Int),
-                messagesRoot: try XCTUnwrap(row["messagesRoot"] as? Bool), covered: try XCTUnwrap(row["covered"] as? Bool))
+            let result = TabLogic.drawerAvailable(tab: tab, depth: try XCTUnwrap(row["depth"] as? Int), covered: try XCTUnwrap(row["covered"] as? Bool))
             XCTAssertEqual(result, row["expect"] as? Bool, "\(row)")
         }
     }
@@ -34,13 +33,15 @@ final class TabLogicTests: XCTestCase {
         }
     }
 
-    func testDrawerOrderAndLegacySelection() {
-        XCTAssertEqual(AppTab.destinations, [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings])
-        XCTAssertEqual(AppTab(rawValue: "teams"), .teams)
+    func testEverySectionIsInOneDrawerGroupOrTheFooter() {
+        XCTAssertEqual(AppTabGroup.allCases.map(\.tabs), [[.chat, .code, .cron], [.friends, .teams], [.bots]])
+        XCTAssertEqual(Set(AppTab.allCases).subtracting(AppTabGroup.allCases.flatMap(\.tabs)), [.settings, .notifications])
+        XCTAssertNil(AppTab(rawValue: "chats"))
     }
 
     func testLinkTargetsMapToTabs() {
-        XCTAssertEqual(LinkTarget.chats.tab, .chats)
+        XCTAssertEqual(LinkTarget.chat.tab, .chat)
+        XCTAssertEqual(LinkTarget.code.tab, .code)
         XCTAssertEqual(LinkTarget.bots.tab, .bots)
         XCTAssertEqual(LinkTarget.teams.tab, .teams)
         XCTAssertEqual(LinkTarget.friends.tab, .friends)
@@ -52,18 +53,18 @@ final class TabLogicTests: XCTestCase {
     /// Every route the canonical parser accepts has a destination; a 'remote' link needs three parts.
     func testTabForLinkCoversTheCanonicalParserGrammar() throws {
         let urls: [(String, LinkTarget)] = [
-            ("lingxi://session/abc?mode=code", .chats),
-            ("lingxi://new", .chats),
-            ("lingxi://project/p1", .projects),
+            ("lingxi://session/abc?mode=code", .chat),
+            ("lingxi://new", .chat),
+            ("lingxi://project/p1", .code),
             ("lingxi://settings/account", .settings),
             ("lingxi://provider/p1", .settings),
             ("lingxi://extensions/mcp/x", .settings),
-            ("lingxi://terminal/interactive", .chats),
-            ("lingxi://apps/a1", .chats),
-            ("lingxi://market/m1", .chats),
+            ("lingxi://terminal/interactive", .chat),
+            ("lingxi://apps/a1", .chat),
+            ("lingxi://market/m1", .chat),
             ("lingxi://cron/job/j1", .cron),
             ("lingxi://cron/run/r1", .cron),
-            ("lingxi://runtime/agent/r1", .chats),
+            ("lingxi://runtime/agent/r1", .chat),
             ("lingxi://remote/host1/session1", .bots),
             ("lingxi://team/inbox", .teams),
             ("lingxi://friend/requests", .friends),
@@ -123,11 +124,11 @@ final class TabLogicTests: XCTestCase {
     }
 
     func testReducedDoesNotMutateItsReceiver() {
-        let state = SettingsJumpState<String>(root: "main", stack: ["account"], origin: .chats)
+        let state = SettingsJumpState<String>(root: "main", stack: ["account"], origin: .chat)
         let result = state.reduced(by: .back)
         XCTAssertEqual(state.stack, ["account"])
-        XCTAssertEqual(state.origin, .chats)
-        XCTAssertEqual(result.leaveTo, .chats)
+        XCTAssertEqual(state.origin, .chat)
+        XCTAssertEqual(result.leaveTo, .chat)
         XCTAssertEqual(result.state.stack, [])
         XCTAssertNil(result.state.origin)
     }

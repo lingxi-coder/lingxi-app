@@ -8,8 +8,32 @@ struct TeamInboxRoute: Equatable {
 
 /// Stable restoration and route keys.
 enum AppTab: String, CaseIterable, Hashable, Sendable {
-    case chats, projects, friends, bots, cron, notifications, settings, teams
-    static let destinations: [AppTab] = [.chats, .projects, .teams, .friends, .bots, .cron, .notifications, .settings]
+    case chat, code, friends, bots, cron, notifications, settings, teams
+
+    /// The section that lists and opens sessions of `mode`.
+    init(mode: SessionMode) { self = mode == .chat ? .chat : .code }
+
+    /// The session mode of the Chat and Code sections; nil for every other section.
+    var mode: SessionMode? {
+        switch self {
+        case .chat: .chat
+        case .code: .code
+        case .friends, .bots, .cron, .notifications, .settings, .teams: nil
+        }
+    }
+}
+
+/// The drawer's labelled groups. A label is not a destination. Settings and Notifications live in the drawer's footer.
+enum AppTabGroup: String, CaseIterable, Sendable {
+    case ai, contacts, devices
+
+    var tabs: [AppTab] {
+        switch self {
+        case .ai: [.chat, .code, .cron]
+        case .contacts: [.friends, .teams]
+        case .devices: [.bots]
+        }
+    }
 }
 
 extension EnvironmentValues {
@@ -37,10 +61,15 @@ struct BotsRequest: Equatable {
 @Observable
 final class TabCoordinator {
     private(set) var selectionRevision: UInt64 = 0
-    var selected: AppTab = .chats {
-        didSet { if selected != oldValue { selectionRevision &+= 1 } }
+    var selected: AppTab = .chat {
+        didSet {
+            if selected != oldValue { selectionRevision &+= 1 }
+            if selected.mode != nil { sessionTab = selected }
+        }
     }
-    /// Pushed screens above each tab's root, as the tab reports them (`reportDepth`). The Chats and
+    /// The Chat or Code section used last: where session pages (terminal, apps, details) open from elsewhere.
+    private(set) var sessionTab: AppTab = .chat
+    /// Pushed screens above each tab's root, as the tab reports them (`reportDepth`). The Chat, Code and
     /// Settings stacks live in `AppNavigationModel`, which answers for them (`depth(of:)`).
     var depth: [AppTab: Int] = [:]
     /// Set by deep links and push routes; `BotsTab` consumes it and sets it back to nil.
@@ -83,7 +112,7 @@ final class TabCoordinator {
     }
 
     /// Re-tap of the active tab: unwind its stack, or, when it is at its root, ask it to scroll to top.
-    /// Chats and Settings are answered by `AppNavigationModel`, which owns those stacks.
+    /// Chat, Code and Settings are answered by `AppNavigationModel`, which owns those stacks.
     func reselect(_ tab: AppTab) {
         if (depth[tab] ?? 0) > 0 {
             popToRootRequests[tab, default: 0] += 1

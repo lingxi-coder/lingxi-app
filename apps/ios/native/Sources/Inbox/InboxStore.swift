@@ -28,6 +28,14 @@ private struct InboxListSignal: Sendable {
 @MainActor
 @Observable
 final class InboxStore {
+    /// UI tests list private chats without signing anyone in.
+    static var showsFixtureRows: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        IsolatedSimulatorTesting.enabled && ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_SEARCH"] == "1"
+        #else
+        false
+        #endif
+    }
     static let shared = InboxStore()
     let notifications = NotificationInboxStore()
     private(set) var notificationOffer: NotificationRow?
@@ -179,8 +187,7 @@ final class InboxStore {
         guard life == epoch else { return }
         var cache = storedCache
         #if DEBUG && targetEnvironment(simulator)
-        if IsolatedSimulatorTesting.enabled,
-           ProcessInfo.processInfo.environment["LINGXI_UI_TEST_INBOX_SEARCH"] == "1" {
+        if Self.showsFixtureRows {
             let now = InboxPush.now
             let rows: [(String, String, InboxCategory, String, String)] = [
                 ("qa-alpha", FriendsLogic.chatConversationID, .friend, "dm", "Alpha review"),

@@ -16,7 +16,7 @@ final class WorkspaceSessionCatalogTests: XCTestCase {
         for (rows, expected) in [(liveRows, active.transcriptPath), (cachedRows, cachedCopy.transcriptPath)] {
             let seed = WorkspaceGroupSeed(scope: .global, kind: .global, title: "Global", subtitle: nil,
                                           updatedAt: nil, sessions: rows)
-            let recent = RecentSessionsBuilder.groups(seeds: [seed], filter: .chat, query: "", pinnedAt: [:])
+            let recent = RecentSessionsBuilder.groups(seeds: [seed], mode: .chat, query: "", pinnedAt: [:])
                 .flatMap(\.sessions)
             XCTAssertEqual(recent.count, 1)
             XCTAssertEqual(recent.first?.transcriptPath, expected)

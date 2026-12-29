@@ -37,6 +37,8 @@ class InboxScreenUiTest {
         compose.runOnIdle { assertEquals(target, opened) }
     }
 
+    private var contacts = 0
+
     @Test fun filterSurvivesSectionChangesOnlyForTheSameSignedInAccount() {
         val owner = androidx.compose.runtime.mutableStateOf<String?>("account-a")
         val visible = androidx.compose.runtime.mutableStateOf(true)
@@ -45,7 +47,7 @@ class InboxScreenUiTest {
         compose.setContent {
             LingXiTheme(darkTheme = false) {
                 AccountInboxViewState(uid = owner.value, visible = visible.value) {
-                    InboxScreenContent(InboxState(uid = owner.value, rows = listOf(read)), controller, onOpen = {}, onOpenWorkspace = {})
+                    InboxScreenContent(InboxState(uid = owner.value, rows = listOf(read)), controller, onOpen = {}, requests = 0, scrollTop = 0, onOpenContacts = { contacts++ }, onAddFriend = {})
                 }
             }
         }
@@ -68,7 +70,7 @@ class InboxScreenUiTest {
         row.assertIsDisplayed()
     }
 
-    @Test fun privateChatsKeepsMoreWithoutTeamsOrSearch() {
+    @Test fun friendsListsPrivateChatsAndLeadsToContacts() {
         val activity = compose.activity
         val controller = InboxController.get(activity)
         val state = InboxState(rows = listOf(
@@ -78,11 +80,11 @@ class InboxScreenUiTest {
         ))
         compose.setContent {
             LingXiTheme(darkTheme = false) {
-                InboxScreenContent(state, controller, onOpen = {}, onOpenWorkspace = {})
+                InboxScreenContent(state, controller, onOpen = {}, requests = 0, scrollTop = 0, onOpenContacts = { contacts++ }, onAddFriend = {})
             }
         }
 
-        compose.onNodeWithText(activity.getString(R.string.inbox_title)).assertIsDisplayed()
+        compose.onNodeWithText(activity.getString(R.string.friends_title)).assertIsDisplayed()
         compose.onNodeWithText(activity.getString(R.string.teams_title)).assertDoesNotExist()
         compose.onNodeWithContentDescription(activity.getString(R.string.inbox_search)).assertDoesNotExist()
         compose.onNodeWithTag("inbox.search").assertDoesNotExist()
@@ -92,6 +94,9 @@ class InboxScreenUiTest {
         val beta = compose.onNodeWithText("Beta planning")
         alpha.assertIsDisplayed()
         beta.assertIsDisplayed()
+
+        compose.onNodeWithTag(com.lingxi.code.components.UiTags.FRIENDS_CONTACTS).performClick()
+        compose.runOnIdle { assertEquals(1, contacts) }
 
         more.assertIsDisplayed().performClick()
         compose.onNodeWithText(activity.getString(R.string.inbox_unread)).performClick()

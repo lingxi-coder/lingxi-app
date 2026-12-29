@@ -14,13 +14,13 @@ class RecentSessionsTest {
 
     @Test fun selectedRowRetainsItsOwnScopeModeAndTranscriptPath() {
         val live = row("same-id", mode = SessionMode.Chat).copy(transcriptPath = "/b/same-id.jsonl")
-        val selected = build(globalSessions = listOf(live)).single().sessions.single()
+        val selected = build(globalSessions = listOf(live), mode = SessionMode.Chat).single().sessions.single()
         assertEquals(ConversationScope.Global, selected.scope)
         assertEquals(SessionMode.Chat, selected.mode)
         assertEquals("/b/same-id.jsonl", selected.transcriptPath)
         val changedCatalog = live.copy(transcriptPath = "/a/same-id.jsonl")
         assertEquals("/b/same-id.jsonl", selected.transcriptPath)
-        assertEquals("/a/same-id.jsonl", build(globalSessions = listOf(changedCatalog)).single().sessions.single().transcriptPath)
+        assertEquals("/a/same-id.jsonl", build(globalSessions = listOf(changedCatalog), mode = SessionMode.Chat).single().sessions.single().transcriptPath)
     }
 
     // 2026-10-12 18:00:00 in UTC+8 (the user's zone) = 10:00:00 UTC.
@@ -70,7 +70,7 @@ class RecentSessionsTest {
     private fun build(
         globalSessions: List<SessionRow> = emptyList(),
         projects: List<Project> = emptyList(),
-        filter: RecentsFilter = RecentsFilter.All,
+        mode: SessionMode = SessionMode.Code,
         query: String = "",
         pinned: Map<String, Long> = emptyMap(),
         status: (String) -> RecentStatus = { RecentStatus.Idle },
@@ -78,7 +78,7 @@ class RecentSessionsTest {
         globalName = "全局",
         globalSessions = globalSessions,
         projects = projects,
-        filter = filter,
+        mode = mode,
         query = query,
         pinnedSessions = pinned,
         statusFor = status,
@@ -165,14 +165,13 @@ class RecentSessionsTest {
             row("g-chat", mode = SessionMode.Chat),
         )
 
-        fun ids(filter: RecentsFilter) = build(globalSessions, projects, filter)
+        fun ids(mode: SessionMode) = build(globalSessions, projects, mode)
             .flatMap { it.sessions }
             .map { it.uuid }
             .toSet()
 
-        assertEquals(setOf("g-code", "g-chat", "p-code", "p-chat"), ids(RecentsFilter.All))
-        assertEquals(setOf("g-chat", "p-chat"), ids(RecentsFilter.Chat))
-        assertEquals(setOf("g-code", "p-code"), ids(RecentsFilter.Code))
+        assertEquals(setOf("g-chat", "p-chat"), ids(SessionMode.Chat))
+        assertEquals(setOf("g-code", "p-code"), ids(SessionMode.Code))
     }
 
     @Test
@@ -260,10 +259,23 @@ class RecentSessionsTest {
     }
 
     @Test
-    fun `filter key round-trips and unknown keys fall back to all`() {
-        RecentsFilter.entries.forEach { assertEquals(it, RecentsFilter.fromKey(it.key)) }
-        assertEquals(RecentsFilter.All, RecentsFilter.fromKey("cron"))
-        assertEquals(RecentsFilter.All, RecentsFilter.fromKey(null))
+    fun `the code page lists every entry once with projects and sessions pinned together`() {
+        val projects = listOf(
+            project("plain", "Plain", projectSession("in-plain", modified = now - 5), projectSession("chat-in-plain", SessionMode.Chat)),
+            project("pinned", "Pinned", projectSession("in-pinned"), projectSession("pinned-in-pinned")),
+        )
+        val groups = build(listOf(row("loose"), row("pinned-loose")), projects, pinned = mapOf("pinned-loose" to 30L, "pinned-in-pinned" to 10L))
+        val home = buildCodeHome(groups, projects) { if (it == "project.pinned") 20L else null }
+
+        assertEquals(listOf("pinned-loose", "project:pinned", "pinned-in-pinned"), home.pins.map {
+            when (it) {
+                is CodePin.ProjectPin -> "project:${it.project.id}"
+                is CodePin.SessionPin -> it.session.uuid
+            }
+        })
+        assertEquals(listOf("plain"), home.projects.map { it.id })
+        assertEquals(listOf("loose"), home.loose.map { it.uuid })
+        assertEquals(mapOf("plain" to listOf("in-plain"), "pinned" to listOf("in-pinned")), home.sessions.mapValues { (_, rows) -> rows.map { it.uuid } })
     }
 
     @Test fun broadSearchKeepsStableUniqueKeysAndPinnedOrder() {

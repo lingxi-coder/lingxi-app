@@ -138,8 +138,8 @@ final class LingxiCodeUITests: XCTestCase {
         app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 12), app.debugDescription)
-        openDrawer()
-        app.buttons["drawer.entry.cron"].tap()
+        openSessionList()
+        app.selectTab(.cron)
         let create = app.buttons["cron.add"]
         XCTAssertTrue(create.waitForExistence(timeout: 12), app.debugDescription)
         XCTAssertEqual(app.navigationBars.matching(identifier: "Scheduled Tasks").count, 1, app.debugDescription)
@@ -352,9 +352,9 @@ final class LingxiCodeUITests: XCTestCase {
         add(settingsTopScreenshot)
 
         let advanced = app.buttons["设备与权限"]
-        XCTAssertTrue(scrollUntilHittable(advanced, in: app.collectionViews.firstMatch), app.debugDescription)
+        XCTAssertTrue(scrollUntilHittable(advanced, in: app.pageList), app.debugDescription)
         if !app.staticTexts["麦克风"].exists { advanced.tap() }
-        XCTAssertTrue(scrollUntilHittable(app.staticTexts["麦克风"], in: app.collectionViews.firstMatch), app.debugDescription)
+        XCTAssertTrue(scrollUntilHittable(app.staticTexts["麦克风"], in: app.pageList), app.debugDescription)
 
         let settingsAccessScreenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         settingsAccessScreenshot.name = "Voice-Settings-Access"
@@ -749,15 +749,12 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
         let initialContext = try XCTUnwrap(header.value as? String)
 
-        openDrawer()
-        XCTAssertTrue(app.buttons["drawer.entry.cron"].exists)
-        XCTAssertTrue(app.buttons["drawer.entry.projects"].exists)
-
-        app.buttons["drawer.entry.projects"].tap()
-        let create = app.buttons["projects.create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 8), app.debugDescription)
-        create.tap()
-        let createLocalProject = app.buttons["新建本地项目"]
+        openSessionList()
+        app.selectTab(.code)
+        let more = app.buttons["home.more"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        more.tap()
+        let createLocalProject = app.buttons["projects.create"].firstMatch
         XCTAssertTrue(createLocalProject.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue(waitUntilHittable(createLocalProject, timeout: 5), app.debugDescription)
         createLocalProject.tap()
@@ -932,13 +929,16 @@ final class LingxiCodeUITests: XCTestCase {
         app.buttons["composer.stop"].tap()
     }
 
-    func testWorkspaceSearchReturnsToTheConversationWithNativeBack() {
-        openDrawer()
-        let search = app.textFields["drawer.search"]
+    func testSessionSearchLeavesTheListForANewConversation() {
+        openSessionList()
+        let search = app.searchFields["搜索会话和项目"].firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 5), app.debugDescription)
         search.tap()
-        search.typeText("workspace search")
-        app.navigationBars.buttons.firstMatch.tap()
+        search.typeText("no such session")
+        XCTAssertTrue(app.staticTexts["没有匹配结果"].waitForExistence(timeout: 5), app.debugDescription)
+        // The system hides the navigation bar while a search is active.
+        app.buttons["关闭"].firstMatch.tap()
+        app.buttons["home.new-session"].firstMatch.tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(waitUntilGone(app.keyboards.firstMatch, timeout: 5))
     }
@@ -955,15 +955,16 @@ final class LingxiCodeUITests: XCTestCase {
 
         // Terminal — a push onto the detail column's stack, i.e. the one route
         // that changes the split view's column and the stack's path together.
-        openDrawer()
-        app.buttons["drawer.terminal"].tap()
+        openSessionList()
+        app.buttons["home.more"].firstMatch.tap()
+        app.buttons["home.terminal"].firstMatch.tap()
         XCTAssertTrue(
             app.descendants(matching: .any)["terminal.root"].waitForExistence(timeout: 15),
             app.debugDescription
         )
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["drawer.terminal"].waitForExistence(timeout: 10), app.debugDescription)
-        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["home.new-session"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["home.new-session"].firstMatch.tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
     }
 
@@ -991,7 +992,7 @@ final class LingxiCodeUITests: XCTestCase {
         add(hubShot)
         // Adding a provider is a modal: pick a preset, then fill in the editor.
         let addProvider = app.buttons["provider.add"]
-        XCTAssertTrue(scrollUntilHittable(addProvider, in: app.collectionViews.firstMatch), app.debugDescription)
+        XCTAssertTrue(scrollUntilHittable(addProvider, in: app.pageList), app.debugDescription)
         addProvider.tap()
         XCTAssertTrue(app.staticTexts["Anthropic"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["OpenAI"].exists)
@@ -1003,7 +1004,7 @@ final class LingxiCodeUITests: XCTestCase {
 
         let deepSeekPreset = app.buttons["provider.preset.deepseek"]
         XCTAssertTrue(deepSeekPreset.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertTrue(scrollUntilHittable(deepSeekPreset, in: app.collectionViews.firstMatch), app.debugDescription)
+        XCTAssertTrue(scrollUntilHittable(deepSeekPreset, in: app.pageList), app.debugDescription)
         deepSeekPreset.tap()
 
         let accounts = app.buttons["provider.accounts"]
@@ -1049,12 +1050,13 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(waitUntilHittable(settingsBack, timeout: 5), app.debugDescription)
         settingsBack.tap()
         XCTAssertTrue(chatSurface.waitForExistence(timeout: 10), app.debugDescription)
-        openDrawer()
+        openSessionList()
+        app.openMainNavigation()
         // Scheduled tasks are an unconditional sidebar entry, so what this leg
         // can honestly pin is that the provider round-trip leaves the sidebar
         // intact.
-        XCTAssertTrue(app.buttons["drawer.entry.projects"].exists, app.debugDescription)
-        XCTAssertTrue(app.buttons["drawer.entry.cron"].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["tab.code"].firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.buttons["tab.cron"].firstMatch.exists, app.debugDescription)
     }
 
     /// The chat's top bar keeps the summary menu and a new-chat button; the
@@ -1261,7 +1263,7 @@ final class LingxiCodeUITests: XCTestCase {
 
         // Search narrows the list: "sonnet" keeps the Claude row and drops
         // DeepSeek entirely.
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         XCTAssertTrue(search.waitForExistence(timeout: 3), app.debugDescription)
         search.tap()
         search.typeText("sonnet")
@@ -1359,27 +1361,23 @@ final class LingxiCodeUITests: XCTestCase {
         app.buttons["composer.model.provider.row.\(reference)"]
     }
 
-    /// Compact layout has an explicit trigger; iPad keeps its system control.
-    private func openDrawer() {
-        let projectsEntry = app.buttons["drawer.entry.projects"]
-        if projectsEntry.exists && projectsEntry.isHittable { return }
+    /// Back from the fixture's conversation to the list of its section.
+    private func openSessionList() {
+        let list = app.buttons["home.new-session"].firstMatch
+        if list.exists && list.isHittable { return }
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(waitUntilHittable(back, timeout: 5), app.debugDescription)
+        back.tap()
 
-        let compactTrigger = app.buttons["drawer.open"]
-        let trigger = compactTrigger.exists ? compactTrigger : app.navigationBars.firstMatch.buttons.element(boundBy: 0)
-        XCTAssertTrue(trigger.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(waitUntilHittable(trigger, timeout: 5), app.debugDescription)
-        trigger.tap()
-
-        if !projectsEntry.waitForExistence(timeout: 5),
-           trigger.exists,
-           waitUntilHittable(trigger, timeout: 2) {
+        if !list.waitForExistence(timeout: 5), back.exists, waitUntilHittable(back, timeout: 2) {
             // The UI-test fixture can finish its initial source refresh between
             // hit-testing and event delivery, replacing the chat surface once.
-            // Retry only while the original trigger is still actually hittable.
-            trigger.tap()
+            // Retry only while the original button is still actually hittable.
+            back.tap()
         }
-        XCTAssertTrue(projectsEntry.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(waitUntilHittable(projectsEntry, timeout: 5), app.debugDescription)
+        XCTAssertTrue(list.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(waitUntilHittable(list, timeout: 5), app.debugDescription)
     }
 
     /// The transcript identifies the chat column without depending on chrome.

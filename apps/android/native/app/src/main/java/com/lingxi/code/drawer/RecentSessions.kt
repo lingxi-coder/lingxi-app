@@ -5,36 +5,8 @@ import com.lingxi.code.model.ConversationScope
 import com.lingxi.code.model.Project
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.SessionRow
-
-/**
- * The 最近 list's mode filter chip. A pure list filter: choosing a chip never
- * changes the live conversation's mode — the mode follows the session the user
- * opens, and a new chat picks its own mode on the new-chat page.
- */
-enum class RecentsFilter(val key: String) {
-    All("all"),
-    Chat("chat"),
-    Code("code"),
-    ;
-
-    fun accepts(mode: SessionMode): Boolean = when (this) {
-        All -> true
-        Chat -> mode == SessionMode.Chat
-        Code -> mode == SessionMode.Code
-    }
-
-    /** The mode this chip stands for, or null for [All]. */
-    val mode: SessionMode?
-        get() = when (this) {
-            All -> null
-            Chat -> SessionMode.Chat
-            Code -> SessionMode.Code
-        }
-
-    companion object {
-        fun fromKey(key: String?): RecentsFilter = entries.firstOrNull { it.key == key } ?: All
-    }
-}
+import com.lingxi.code.project.projectWorkspaceKey
+import com.lingxi.code.project.sortProjectsForList
 
 /** The bucket a recent session is listed under. Declaration order is display order. */
 enum class RecentBucket {
@@ -46,7 +18,7 @@ enum class RecentBucket {
 }
 
 /**
- * What the drawer can honestly say about a session's live state. The engine is
+ * What a session list can honestly say about a session's live state. The engine is
  * bound to a single session at a time, so only the visible session can be
  * running or waiting for the user.
  */
@@ -56,7 +28,7 @@ enum class RecentStatus {
     AwaitingConfirmation,
 }
 
-/** One row of the unified recent-sessions list. */
+/** One row of a session list. */
 @Immutable
 data class RecentSession(
     val uuid: String,
@@ -79,8 +51,8 @@ data class RecentGroup(
 )
 
 /**
- * Flatten the global and per-project session catalogs into the single, mode-
- * agnostic recent list: pinned first, then today / yesterday / within seven
+ * Flatten the global and per-project session catalogs into the recent list of
+ * one [mode]: pinned first, then today / yesterday / within seven
  * days / earlier, newest first inside each bucket.
  *
  * PURE (no Android/engine types, the clock and zone are parameters) so the
@@ -96,7 +68,7 @@ internal fun buildRecentGroups(
     globalName: String,
     globalSessions: List<SessionRow>,
     projects: List<Project>,
-    filter: RecentsFilter,
+    mode: SessionMode,
     query: String,
     pinnedSessions: Map<String, Long>,
     statusFor: (String) -> RecentStatus,
@@ -131,7 +103,7 @@ internal fun buildRecentGroups(
     }
     val visible = all
         .distinctBy(RecentSession::uuid)
-        .filter { filter.accepts(it.mode) }
+        .filter { it.mode == mode }
         .filter { normalizedQuery.isEmpty() || it.matches(normalizedQuery) }
         .sortedWith(
             compareByDescending<RecentSession> { it.pinnedAtEpochMillis != null }
@@ -145,6 +117,38 @@ internal fun buildRecentGroups(
         .groupBy { it.bucket(today, utcOffsetSeconds) }
         .toSortedMap()
         .map { (bucket, sessions) -> RecentGroup(bucket, sessions) }
+}
+
+/** A pinned entry of the Code page. */
+internal sealed interface CodePin {
+    val pinnedAtEpochMillis: Long
+
+    data class ProjectPin(val project: Project, override val pinnedAtEpochMillis: Long) : CodePin
+    data class SessionPin(val session: RecentSession, override val pinnedAtEpochMillis: Long) : CodePin
+}
+
+/** The Code page: what is pinned, then the other projects, then the sessions outside every project. An entry is in one place only. */
+internal data class CodeHome(
+    val pins: List<CodePin>,
+    val projects: List<Project>,
+    val loose: List<RecentSession>,
+    /** The unpinned sessions of every project, newest first. */
+    val sessions: Map<String, List<RecentSession>>,
+)
+
+/** Arrange [groups] (Code sessions) and [projects]; pins are ordered together, the latest first. */
+internal fun buildCodeHome(groups: List<RecentGroup>, projects: List<Project>, projectPinnedAt: (String) -> Long?): CodeHome {
+    val (pinnedProjects, otherProjects) = sortProjectsForList(projects, projectPinnedAt)
+        .partition { projectPinnedAt(projectWorkspaceKey(it.id)) != null }
+    val (pinned, rest) = groups.flatMap { it.sessions }.partition { it.pinnedAtEpochMillis != null }
+    val pins = pinnedProjects.map { CodePin.ProjectPin(it, projectPinnedAt(projectWorkspaceKey(it.id)) ?: 0L) } +
+        pinned.map { CodePin.SessionPin(it, it.pinnedAtEpochMillis ?: 0L) }
+    return CodeHome(
+        pins = pins.sortedByDescending(CodePin::pinnedAtEpochMillis),
+        projects = otherProjects,
+        loose = rest.filter { it.scope !is ConversationScope.Project },
+        sessions = rest.filter { it.scope is ConversationScope.Project }.groupBy { (it.scope as ConversationScope.Project).projectId },
+    )
 }
 
 private fun SessionRow.toRecent(

@@ -61,8 +61,7 @@ class MobileAcceptanceUiTest {
 
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private data class Case(val locale: String, val fontScale: Float, val width: Int, val dark: Boolean)
-    private val labels = listOf(R.string.inbox_title, R.string.drawer_entry_projects, R.string.teams_title, R.string.friends_title,
-        R.string.drawer_remote_controllers, R.string.settings_title_cron, R.string.notifications_title, R.string.settings_title_main)
+    private val labels = AppTabGroup.entries.flatMap { group -> group.tabs.map { it.titleRes } + group.titleRes } + R.string.drawer_account_signed_out_title
 
     @Test fun fiveLocalesKeepAllDrawerLabelsReadableAtDefaultAndLargestText() {
         var current by mutableStateOf(Case("en", 1f, 320, false))
@@ -80,7 +79,7 @@ class MobileAcceptanceUiTest {
                     key(current) {
                         Box(Modifier.requiredSize(current.width.dp, 900.dp)) {
                             MainTabShell(rememberTabShellState(), false,
-                                chats = { MainDrawerTitle(localized.getString(AppTab.Chats.titleRes)) }, settings = { Text("fixture") },
+                                sessions = { MainDrawerTitle(localized.getString(AppTab.Chat.titleRes)) }, settings = { Text("fixture") },
                                 bots = { MainDrawerTitle(localized.getString(AppTab.Bots.titleRes)) }, teams = { Text("fixture") },
                                 botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)))
                         }
@@ -109,7 +108,7 @@ class MobileAcceptanceUiTest {
                     rule.onNode(
                         hasAnyAncestor(hasTestTag("navigation.drawer")) and hasText(label),
                         useUnmergedTree = true,
-                    ).performScrollTo()
+                    ).apply { if (id != R.string.drawer_account_signed_out_title) performScrollTo() }
                         .assertIsDisplayed()
                         .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                     // MultiParagraph retains available width when Text shrinks to intrinsic width.
@@ -146,7 +145,7 @@ class MobileAcceptanceUiTest {
         rule.setContent {
             LingXiTheme {
                 MainTabShell(rememberTabShellState(), false,
-                    chats = { MainDrawerTitle(rule.activity.getString(AppTab.Chats.titleRes)) }, settings = { Text("fixture") },
+                    sessions = { MainDrawerTitle(rule.activity.getString(AppTab.Chat.titleRes)) }, settings = { Text("fixture") },
                     bots = { MainDrawerTitle(rule.activity.getString(AppTab.Bots.titleRes)) }, teams = { Text("fixture") },
                     botsBadge = MutableStateFlow(125), teamsBadge = MutableStateFlow(ConversationUnread(3)))
             }
@@ -154,7 +153,7 @@ class MobileAcceptanceUiTest {
         val open = rule.onNodeWithTag("navigation.open")
         if (rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) open.performClick()
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.tabs_navigation_a11y)).assertExists()
-        rule.onNodeWithTag(UiTags.tab("chats")).assertIsSelected()
+        rule.onNodeWithTag(UiTags.tab("chat")).assertIsSelected()
         rule.onNodeWithTag(UiTags.tab("bots")).performClick()
         if (rule.onAllNodesWithTag("navigation.open").fetchSemanticsNodes().isNotEmpty()) open.performClick()
         rule.onNodeWithTag(UiTags.tab("bots")).assertIsSelected()

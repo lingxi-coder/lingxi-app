@@ -124,7 +124,6 @@ import kotlinx.coroutines.flow.collectLatest
  * and the [Composer]. The conversation itself is owned by [state]; user
  * intents are hoisted to the caller's [ChatViewModel] via the callbacks.
  *
- * @param onOpenDrawer opens the drawer (wired by the root shell).
  * @param isDark current appearance (drives inline visualization theming).
  * @param sessionMode / [workspaceName] the conversation's mode and workspace, shown
  *   under the title and used by the new-chat mode bar.
@@ -148,7 +147,6 @@ fun ChatScreen(
     onSelectReasoning: (String) -> Unit = {},
     isDark: Boolean,
     modifier: Modifier = Modifier,
-    onOpenDrawer: () -> Unit = {},
     sessionMode: SessionMode = SessionMode.Code,
     workspaceName: String = "",
     onOpenSessionPanel: (() -> Unit)? = null,
@@ -248,7 +246,8 @@ fun ChatScreen(
     onLinkedDetailHandled: () -> Unit = {},
     linkedMessageUuid: String? = null,
     onMessageLinkHandled: (Boolean) -> Unit = {},
-    onOpenInbox: (() -> Unit)? = null,
+    /** Back to the list or project page the conversation was opened from. */
+    onBack: (() -> Unit)? = null,
     onOpenSettings: (() -> Unit)? = null,
     onInboxVisibleMessages: (suspend (Set<String>) -> Unit)? = null,
     inboxReadKey: String? = null,
@@ -467,8 +466,7 @@ fun ChatScreen(
                         .filter(String::isNotBlank)
                         .joinToString(" · "),
                     subtitleColor = t.modeColor(sessionMode),
-                    onOpenDrawer = onOpenDrawer,
-                    onOpenInbox = onOpenInbox,
+                    onBack = onBack,
                     onOpenSettings = onOpenSettings,
                     onTitleClick = onOpenSessionPanel?.takeIf { !isNewChat && state.session.id != "new" },
                     onNewChat = onNewChat,
@@ -730,9 +728,9 @@ data class ComputerUseSetupStatus(
 @Composable
 private fun TopBar(
     title: String, subtitle: String, subtitleColor: Color,
-    onOpenDrawer: () -> Unit, onTitleClick: (() -> Unit)?, onNewChat: () -> Unit,
+    onTitleClick: (() -> Unit)?, onNewChat: () -> Unit,
     onOpenSideChats: (() -> Unit)?,
-    onOpenInbox: (() -> Unit)?,
+    onBack: (() -> Unit)?,
     onOpenSettings: (() -> Unit)?,
     onOpenFiles: (() -> Unit)?,
     onOpenComputerUseSettings: (() -> Unit)?,
@@ -756,14 +754,10 @@ private fun TopBar(
             }
         },
         navigationIcon = {
-            Row {
-                onOpenInbox?.let { open -> androidx.compose.material3.IconButton(onClick = open) {
-                    androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
-                        stringResource(R.string.onboarding_back))
-                } }
-                IconButton(LXIconName.Folder, t.text, 22.dp, onOpenDrawer,
-                    stringResource(R.string.session_details_workspace), Modifier.testTag(UiTags.OPEN_DRAWER))
-            }
+            onBack?.let { back -> androidx.compose.material3.IconButton(onClick = back, modifier = Modifier.testTag(UiTags.CONVERSATION_BACK)) {
+                androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                    stringResource(R.string.onboarding_back))
+            } }
         },
         actions = {
             onOpenSideChats?.let { open ->

@@ -5,8 +5,8 @@ package com.lingxi.code.tabs
  * showing (the import preview); [None] is a route the app does not know.
  */
 internal enum class LinkTarget(val key: String) {
-    Chats("chats"),
-    Projects("projects"),
+    Chat("chat"),
+    Code("code"),
     Cron("cron"),
     Bots("bots"),
     Teams("teams"),
@@ -18,8 +18,8 @@ internal enum class LinkTarget(val key: String) {
     /** The tab to select, or null when the link leaves the selection alone. */
     val tab: AppTab?
         get() = when (this) {
-            Chats -> AppTab.Chats
-            Projects -> AppTab.Projects
+            Chat -> AppTab.Chat
+            Code -> AppTab.Code
             Cron -> AppTab.Cron
             Bots -> AppTab.Bots
             Teams -> AppTab.Teams
@@ -37,13 +37,13 @@ internal object TabLogic {
     /** Badges stop counting here; the text then reads `99+`. */
     const val BADGE_CAP = 99
 
-    fun drawerAvailable(tab: AppTab, depth: Int, messagesRoot: Boolean, covered: Boolean): Boolean =
-        !covered && depth == 0 && (tab != AppTab.Chats || messagesRoot)
+    /** The menu opens from a section's own root; a pushed page shows Back instead. */
+    fun drawerAvailable(depth: Int, covered: Boolean): Boolean = !covered && depth == 0
 
     /** The tab a link route opens, by its first path segment. */
     fun tabForLink(route: String): LinkTarget = when (route.substringBefore('/')) {
-        "session", "new", "apps", "market", "runtime", "terminal" -> LinkTarget.Chats
-        "project" -> LinkTarget.Projects
+        "session", "new", "apps", "market", "runtime", "terminal" -> LinkTarget.Chat
+        "project" -> LinkTarget.Code
         "cron" -> LinkTarget.Cron
         "remote" -> LinkTarget.Bots
         "team" -> LinkTarget.Teams
@@ -93,7 +93,7 @@ internal data class SettingsJumpState(
 
     /**
      * [mainPage] names the Settings root: a jump to it leaves the stack empty. Back at the root with
-     * no origin changes nothing: the shell decides (Android selects Chats).
+     * no origin changes nothing: the shell decides (Android selects the last Chat or Code section).
      */
     fun reduce(event: Event, mainPage: String = MAIN_PAGE): Reduction = when (event) {
         is Event.Jump -> Reduction(

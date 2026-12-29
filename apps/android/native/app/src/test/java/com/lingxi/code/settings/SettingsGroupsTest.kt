@@ -76,7 +76,7 @@ class SettingsGroupsTest {
 
     @Test
     fun `scheduled tasks and placeholder pages are not settings pages`() {
-        // Scheduling is a pushed page of the Chats tab (decision D14), so no settings route names it.
+        // Scheduling is a section of its own, so no settings route names it.
         val routes = all.map { it.route } + desktopSettingsEntries.map { it.route }
         assertFalse(routes.any { it.startsWith("settings/cron") })
         assertFalse(SettingsRoutes.SKILLS in routes)

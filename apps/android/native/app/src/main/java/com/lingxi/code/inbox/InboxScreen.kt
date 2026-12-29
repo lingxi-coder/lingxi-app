@@ -20,6 +20,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Contacts
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +49,8 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lingxi.code.R
@@ -59,6 +64,7 @@ import com.lingxi.code.teams.ConversationPreview
 import com.lingxi.code.teams.listTimeText
 import com.lingxi.code.teams.rememberNowState
 import com.lingxi.code.theme.PersonAvatar
+import com.lingxi.code.theme.rememberReduceMotion
 
 /** Keep the list position and filter when switching sections, scoped to one account. */
 @Composable
@@ -73,13 +79,14 @@ internal fun AccountInboxViewState(uid: String?, visible: Boolean, content: @Com
 internal fun InboxScreen(
     controller: InboxController,
     onOpen: (InboxItem) -> Unit,
-    onOpenWorkspace: () -> Unit,
+    requests: Int,
+    scrollTop: Int,
+    onOpenContacts: () -> Unit,
+    onAddFriend: () -> Unit,
     modifier: Modifier = Modifier,
-    onNewChat: () -> Unit = {},
-    newChatEnabled: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    InboxScreenContent(state, controller, onOpen, onOpenWorkspace, modifier, onNewChat, newChatEnabled)
+    InboxScreenContent(state, controller, onOpen, requests, scrollTop, onOpenContacts, onAddFriend, modifier)
 }
 
 @Composable
@@ -87,22 +94,35 @@ internal fun InboxScreenContent(
     state: InboxState,
     controller: InboxController,
     onOpen: (InboxItem) -> Unit,
-    onOpenWorkspace: () -> Unit,
+    /** Requests and invitations waiting on the contacts page. */
+    requests: Int,
+    /** Increases when the section is tapped again at its root. */
+    scrollTop: Int,
+    onOpenContacts: () -> Unit,
+    onAddFriend: () -> Unit,
     modifier: Modifier = Modifier,
-    onNewChat: () -> Unit = {},
-    newChatEnabled: Boolean = true,
 ) {
     var filter by rememberSaveable(state.uid) { mutableStateOf(InboxFilter.All) }
     var menu by remember { mutableStateOf(false) }
     val query = InboxQuery(filter, category = "messages")
     val listState = key(filter) { rememberLazyListState() }
     LaunchedEffect(controller, query) { controller.show(query) }
+    val reduceMotion = rememberReduceMotion()
+    val shownScrollTop = remember { scrollTop }
+    LaunchedEffect(scrollTop) { if (scrollTop != shownScrollTop) { if (reduceMotion) listState.scrollToItem(0) else listState.animateScrollToItem(0) } }
     val rows = remember(state.rows, query) { state.rows.filter { it.matches(query) } }
 
     Surface(modifier.fillMaxSize().testTag("inbox.root")) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                MainDrawerTitle(stringResource(AppTab.Chats.titleRes), Modifier.weight(1f))
+                MainDrawerTitle(stringResource(AppTab.Friends.titleRes), Modifier.weight(1f))
+                val waiting = stringResource(R.string.tabs_badge_unread_fmt, requests)
+                IconButton(
+                    onClick = onOpenContacts,
+                    modifier = Modifier.testTag(UiTags.FRIENDS_CONTACTS).then(if (requests > 0) Modifier.semantics { stateDescription = waiting } else Modifier),
+                ) {
+                    BadgedBox(badge = { if (requests > 0) Badge() }) { Icon(Icons.Outlined.Contacts, stringResource(R.string.friends_contacts)) }
+                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, stringResource(R.string.inbox_options)) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -117,13 +137,9 @@ internal fun InboxScreenContent(
                             )
                         }
                         HorizontalDivider()
-                        DropdownMenuItem(enabled = newChatEnabled, text = { Text(stringResource(R.string.chat_new_conversation)) }, onClick = {
+                        DropdownMenuItem(text = { Text(stringResource(R.string.friends_add)) }, onClick = {
                             menu = false
-                            onNewChat()
-                        })
-                        DropdownMenuItem(modifier = Modifier.testTag(UiTags.INBOX_WORKSPACE_ACTION), text = { Text(stringResource(R.string.session_details_workspace)) }, onClick = {
-                            menu = false
-                            onOpenWorkspace()
+                            onAddFriend()
                         })
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.inbox_mark_all_read)) },

@@ -28,12 +28,12 @@ class SettingsBackActionTest {
 
     @Test
     fun thePageAJumpOpenedLeavesForTheOrigin() {
-        assertEquals(SettingsBackAction.LeaveTo(AppTab.Chats), settingsBackAction(pages(1), origin = AppTab.Chats))
+        assertEquals(SettingsBackAction.LeaveTo(AppTab.Chat), settingsBackAction(pages(1), origin = AppTab.Chat))
     }
 
     @Test
     fun deeperPagesPopBeforeAnythingLeaves() {
-        assertEquals(SettingsBackAction.Pop, settingsBackAction(pages(2), origin = AppTab.Chats))
+        assertEquals(SettingsBackAction.Pop, settingsBackAction(pages(2), origin = AppTab.Chat))
         assertEquals(SettingsBackAction.Pop, settingsBackAction(pages(3), origin = AppTab.Teams))
     }
 

@@ -5,16 +5,16 @@ import Foundation
 // (`mobile.drawerAvailable`, `.tabForLink`, `.tabBadgeText`, `.botsBadgeCount`, `.settingsJump`).
 // Android has the identical contract in `tabs/TabLogic.kt`.
 
-/// Where an incoming link opens: one of the five tabs, `stay` (a shell-level sheet on whatever tab is
+/// Where an incoming link opens: one of the sections, `stay` (a shell-level sheet on whatever tab is
 /// showing) or `none` (not a link this build routes: the existing "unavailable" toast).
 enum LinkTarget: String, Equatable, Sendable {
-    case chats, projects, cron, bots, teams, friends, settings, stay, none
+    case chat, code, cron, bots, teams, friends, settings, stay, none
 
     /// The tab to select, or `nil` when the link keeps the current tab (`stay`) or is unknown (`none`).
     var tab: AppTab? {
         switch self {
-        case .chats: .chats
-        case .projects: .projects
+        case .chat: .chat
+        case .code: .code
         case .cron: .cron
         case .bots: .bots
         case .teams: .teams
@@ -31,16 +31,16 @@ enum TabLogic {
 
     static func isWide(width: Double) -> Bool { width >= wideBreakpoint }
 
-    static func drawerAvailable(tab: AppTab, depth: Int, messagesRoot: Bool, covered: Bool) -> Bool {
-        !covered && depth == 0 && (tab != .chats || messagesRoot)
+    static func drawerAvailable(tab: AppTab, depth: Int, covered: Bool) -> Bool {
+        !covered && depth == 0
     }
 
-    /// §2.6: the tab a link route opens, from its first segment.
+    /// §2.6: the tab a link route opens, from its first segment. A session link then moves to the section of its own mode.
     static func tabForLink(_ route: String) -> LinkTarget {
         guard let first = route.split(separator: "/", omittingEmptySubsequences: true).first else { return .none }
         switch first {
-        case "session", "new", "apps", "market", "runtime", "terminal": return .chats
-        case "project": return .projects
+        case "session", "new", "apps", "market", "runtime", "terminal": return .chat
+        case "project": return .code
         case "cron": return .cron
         case "remote": return .bots
         case "team": return .teams

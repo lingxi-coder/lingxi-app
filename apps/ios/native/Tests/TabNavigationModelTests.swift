@@ -8,7 +8,7 @@ import XCTest
 @MainActor
 final class TabNavigationModelTests: XCTestCase {
 
-    func testLeavingChatsRejectsLateAppPresentationEvenAfterReturning() {
+    func testLeavingChatRejectsLateAppPresentationEvenAfterReturning() {
         for tab in [AppTab.bots, .teams, .friends, .settings] {
             let navigation = AppNavigationModel()
             navigation.openApps()
@@ -16,7 +16,7 @@ final class TabNavigationModelTests: XCTestCase {
             XCTAssertTrue(navigation.mayPresentImportedApp(capturedRevision: revision))
             navigation.tabs.select(tab)
             XCTAssertFalse(navigation.mayPresentImportedApp(capturedRevision: revision))
-            navigation.tabs.select(.chats)
+            navigation.tabs.select(.chat)
             XCTAssertFalse(navigation.mayPresentImportedApp(capturedRevision: revision))
             XCTAssertTrue(navigation.mayPresentImportedApp(capturedRevision: navigation.presentationRevision))
         }
@@ -39,10 +39,10 @@ final class TabNavigationModelTests: XCTestCase {
         XCTAssertFalse(navigation.tabs.teamsHomeRequested)
     }
 
-    func testTheModelStartsOnTheChatsTabWithNothingPushed() {
+    func testTheModelStartsOnTheChatTabWithNothingPushed() {
         let navigation = AppNavigationModel()
 
-        XCTAssertEqual(navigation.selectedTab, .chats)
+        XCTAssertEqual(navigation.selectedTab, .chat)
         XCTAssertFalse(navigation.settingsOpen)
         for tab in AppTab.allCases { XCTAssertEqual(navigation.depth(of: tab), 0, "\(tab)") }
         XCTAssertFalse(navigation.drawerOpenOrOpening)
@@ -66,10 +66,10 @@ final class TabNavigationModelTests: XCTestCase {
 
     func testAJumpReplacesTheStackAndRemembersWhereItCameFrom() {
         let navigation = AppNavigationModel()
-        navigation.showSettings(.account, origin: .chats)
+        navigation.showSettings(.account, origin: .chat)
         navigation.pushSettings(.voice)
         XCTAssertEqual(navigation.settingsPath, [.account, .voice])
-        XCTAssertEqual(navigation.settingsOrigin, .chats)
+        XCTAssertEqual(navigation.settingsOrigin, .chat)
 
         navigation.showSettings(.permissionMode, origin: .teams)
         XCTAssertEqual(navigation.settingsPath, [.permissionMode])
@@ -80,7 +80,7 @@ final class TabNavigationModelTests: XCTestCase {
         XCTAssertEqual(navigation.settingsOrigin, .bots)
     }
 
-    func testClosingSettingsReturnsToTheOriginElseChats() {
+    func testClosingSettingsReturnsToTheOriginElseTheLastSessionSection() {
         let navigation = AppNavigationModel()
         navigation.showSettings(.account, origin: .teams)
         navigation.closeSettings()
@@ -90,18 +90,18 @@ final class TabNavigationModelTests: XCTestCase {
 
         navigation.showSettings(.account)
         navigation.closeSettings()
-        XCTAssertEqual(navigation.selectedTab, .chats, "an external link has no origin")
+        XCTAssertEqual(navigation.selectedTab, .chat, "an external link has no origin")
 
         navigation.showSettings(.account, origin: .bots)
         navigation.leaveSettings()
-        XCTAssertEqual(navigation.selectedTab, .chats, "actions that belong to Chats ignore the origin")
+        XCTAssertEqual(navigation.selectedTab, .chat, "actions that belong to a session ignore the origin")
         XCTAssertNil(navigation.settingsOrigin)
     }
 
     /// The `NavigationStack` writes the path itself when the user goes Back; the Settings tab reports it.
     func testGoingBackOutOfTheLastPageLeavesToTheOrigin() {
         let navigation = AppNavigationModel()
-        navigation.showSettings(.providerList(.init(.llm)), origin: .chats)
+        navigation.showSettings(.providerList(.init(.llm)), origin: .chat)
         navigation.pushSettings(.mcpList)
         XCTAssertEqual(navigation.settingsPath.count, 2)
 
@@ -110,12 +110,12 @@ final class TabNavigationModelTests: XCTestCase {
         navigation.settingsPath.removeLast()
         navigation.settingsPathDidChange(from: old, to: navigation.settingsPath)
         XCTAssertEqual(navigation.selectedTab, .settings, "deeper pages pop first")
-        XCTAssertEqual(navigation.settingsOrigin, .chats)
+        XCTAssertEqual(navigation.settingsOrigin, .chat)
 
         old = navigation.settingsPath
         navigation.settingsPath.removeLast()
         navigation.settingsPathDidChange(from: old, to: navigation.settingsPath)
-        XCTAssertEqual(navigation.selectedTab, .chats, "Back at depth one leaves to where the jump came from")
+        XCTAssertEqual(navigation.selectedTab, .chat, "Back at depth one leaves to where the jump came from")
         XCTAssertNil(navigation.settingsOrigin)
         XCTAssertEqual(navigation.settingsPath, [])
     }
@@ -135,7 +135,7 @@ final class TabNavigationModelTests: XCTestCase {
 
     func testTheModelsOwnWritesAreNotMistakenForTheUsersBack() {
         let navigation = AppNavigationModel()
-        navigation.showSettings(.account, origin: .chats)
+        navigation.showSettings(.account, origin: .chat)
         let old = navigation.settingsPath
 
         // "Save, then pop to the root": page code calls the model; the tab then reports old -> new.
@@ -143,12 +143,12 @@ final class TabNavigationModelTests: XCTestCase {
         navigation.settingsPathDidChange(from: old, to: navigation.settingsPath)
 
         XCTAssertEqual(navigation.selectedTab, .settings)
-        XCTAssertEqual(navigation.settingsOrigin, .chats, "only the user's own Back leaves")
+        XCTAssertEqual(navigation.settingsOrigin, .chat, "only the user's own Back leaves")
     }
 
     func testTappingATabForgetsTheOrigin() {
         let navigation = AppNavigationModel()
-        navigation.showSettings(.account, origin: .chats)
+        navigation.showSettings(.account, origin: .chat)
 
         navigation.userSelectedTab(.teams)
         XCTAssertEqual(navigation.selectedTab, .teams)
@@ -157,18 +157,17 @@ final class TabNavigationModelTests: XCTestCase {
 
         navigation.userSelectedTab(.settings)
         navigation.closeSettings()
-        XCTAssertEqual(navigation.selectedTab, .chats)
+        XCTAssertEqual(navigation.selectedTab, .chat)
     }
 
     func testReTappingTheSelectedTabUnwindsItsStack() {
         let navigation = AppNavigationModel()
-        navigation.openProjects()
         navigation.openProject("project-a")
-        XCTAssertEqual(navigation.depth(of: .projects), 1)
-        navigation.userSelectedTab(.projects)
-        XCTAssertEqual(navigation.projectPath, [])
+        XCTAssertEqual(navigation.depth(of: .code), 1)
+        navigation.userSelectedTab(.code)
+        XCTAssertEqual(navigation.codePath, [])
 
-        navigation.showSettings(.account, origin: .chats)
+        navigation.showSettings(.account, origin: .chat)
         navigation.pushSettings(.voice)
         navigation.userSelectedTab(.settings)
         XCTAssertEqual(navigation.settingsPath, [])
@@ -197,7 +196,7 @@ final class TabNavigationModelTests: XCTestCase {
         }
     }
 
-    func testPagesAndOverlaysOfChatsSelectTheChatsTab() {
+    func testPagesAndOverlaysOfASessionSectionSelectTheChatTab() {
         let navigation = AppNavigationModel()
         let opens: [(String, (AppNavigationModel) -> Void)] = [
             ("terminal", { $0.openTerminal() }),
@@ -209,49 +208,76 @@ final class TabNavigationModelTests: XCTestCase {
             navigation.tabs.select(.teams)
             navigation.path.removeAll()
             open(navigation)
-            XCTAssertEqual(navigation.selectedTab, .chats, name)
-            XCTAssertEqual(navigation.depth(of: .chats), 1, name)
+            XCTAssertEqual(navigation.selectedTab, .chat, name)
+            XCTAssertEqual(navigation.depth(of: .chat), 1, name)
         }
 
         navigation.tabs.select(.bots)
         navigation.runApp("app-1")
-        XCTAssertEqual(navigation.selectedTab, .chats)
+        XCTAssertEqual(navigation.selectedTab, .chat)
         XCTAssertEqual(navigation.runningAppID, "app-1")
     }
 
-    func testProjectConversationReturnsToItsProjectAndCronLinksOpenTheirRun() {
+    func testAConversationOpensInItsModesSectionAndLeavesTheOtherStack() {
         let nav = AppNavigationModel()
-        nav.openProject("p1")
-        nav.showConversation()
-        XCTAssertEqual(nav.selectedTab, .chats)
-        XCTAssertEqual(nav.path, [.conversation])
-        nav.path = []
-        nav.messagePathChanged(from: [.conversation], to: [])
-        XCTAssertEqual(nav.selectedTab, .projects)
-        XCTAssertEqual(nav.projectPath, [.project(id: "p1")])
-        nav.requestCron(.cronRun(runID: "r1"), hasUnsavedChanges: false)
-        XCTAssertEqual(nav.selectedTab, .cron)
-        XCTAssertEqual(nav.cronEntry, .cronRun(runID: "r1"))
+        nav.showConversation(mode: .code)
+        XCTAssertEqual(nav.selectedTab, .code)
+        XCTAssertEqual(nav.codePath, [.conversation])
+        nav.showConversation(mode: .chat)
+        XCTAssertEqual(nav.selectedTab, .chat)
+        XCTAssertEqual(nav.chatPath, [.conversation])
+        XCTAssertEqual(nav.codePath, [], "there is one conversation surface")
     }
 
-    func testProjectTerminalReturnsToItsProjectAndLeavesMessagesAlone() {
+    func testAConversationOpenedFromAProjectStaysAboveIt() {
+        for tab in [AppTab.chat, .code] {
+            let nav = AppNavigationModel()
+            nav.tabs.select(tab)
+            nav.pushProject("p1")
+            nav.showConversation(mode: .code)
+            XCTAssertEqual(nav.selectedTab, tab)
+            XCTAssertEqual(nav.path, [.project(id: "p1"), .conversation])
+        }
+    }
+
+    func testAConversationOpenedFromAScheduledTaskReturnsThere() {
         let nav = AppNavigationModel()
-        nav.path = [.workspace]
+        nav.requestCron(.cronRun(runID: "r1"), hasUnsavedChanges: false)
+        XCTAssertEqual(nav.cronEntry, .cronRun(runID: "r1"))
+        nav.showConversation(mode: .chat)
+        XCTAssertEqual(nav.selectedTab, .chat)
+        nav.path = []
+        nav.sessionPathChanged(in: .chat, from: [.conversation], to: [])
+        XCTAssertEqual(nav.selectedTab, .cron)
+    }
+
+    func testTheDrawerEntriesLeadToTheirLists() {
+        let nav = AppNavigationModel()
+        nav.openProject("p1")
+        nav.userSelectedTab(.friends)
+        XCTAssertEqual(nav.codePath, [.project(id: "p1")], "leaving keeps the stack")
+        nav.userSelectedTab(.code)
+        XCTAssertEqual(nav.codePath, [])
+    }
+
+    func testProjectTerminalReturnsToItsProjectAndLeavesChatAlone() {
+        let nav = AppNavigationModel()
+        nav.chatPath = [.conversation]
         nav.openProject("p1")
         nav.openTerminal(projectID: "p1")
         XCTAssertTrue(nav.terminalPresented)
-        XCTAssertEqual(nav.selectedTab, .projects)
+        XCTAssertEqual(nav.selectedTab, .code)
         nav.dismissTerminal()
         XCTAssertFalse(nav.terminalPresented)
-        XCTAssertEqual(nav.projectPath, [.project(id: "p1")])
-        XCTAssertEqual(nav.path, [.workspace])
+        XCTAssertEqual(nav.codePath, [.project(id: "p1")])
+        XCTAssertEqual(nav.chatPath, [.conversation])
     }
 
     func testSettingsEditorSurvivesADrawerRoundTrip() {
         let nav = AppNavigationModel()
         nav.userSelectedTab(.settings)
         nav.pushSettings(.hooks)
-        nav.userSelectedTab(.projects)
+        nav.userSelectedTab(.code)
         nav.userSelectedTab(.settings)
         XCTAssertEqual(nav.settingsPath, [.hooks])
     }
@@ -262,11 +288,11 @@ final class TabNavigationModelTests: XCTestCase {
         let target = AppRoute.cronRun(runID: "run2")
         nav.requestCron(original, hasUnsavedChanges: false)
         let revision = nav.cronEntryRevision
-        nav.userSelectedTab(.projects)
+        nav.userSelectedTab(.code)
         nav.requestCron(target, hasUnsavedChanges: true)
         XCTAssertEqual(nav.pendingCronEntry, target)
         XCTAssertEqual(nav.cronEntryRevision, revision)
-        XCTAssertEqual(nav.selectedTab, .projects)
+        XCTAssertEqual(nav.selectedTab, .code)
         nav.pendingCronEntry = nil
         nav.userSelectedTab(.cron)
         XCTAssertEqual(nav.cronEntry, original)
@@ -285,7 +311,7 @@ final class TabNavigationModelTests: XCTestCase {
         let nav = AppNavigationModel()
         nav.openProject("linked")
         nav.restoreSection(.teams, teamsFromMessages: true)
-        XCTAssertEqual(nav.selectedTab, .projects)
+        XCTAssertEqual(nav.selectedTab, .code)
         XCTAssertFalse(nav.tabs.teamsFromMessages)
     }
 

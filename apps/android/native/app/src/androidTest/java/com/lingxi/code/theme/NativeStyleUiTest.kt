@@ -22,6 +22,7 @@ import com.lingxi.code.settings.*
 import com.lingxi.code.tabs.SettingsJump
 import com.lingxi.code.conversation.*
 import com.lingxi.code.model.EngineModelCatalog
+import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.SessionRef
 import com.lingxi.code.onboarding.SetupWizardOverlay
 import org.junit.Assert.*
@@ -169,13 +170,15 @@ class NativeStyleUiTest {
             LingXiTheme(darkTheme = dark.value) {
                 Surface(Modifier.fillMaxSize()) {
                     if (apps.value) com.lingxi.code.apps.UnifiedAppsPage(localApps, {}, {}, {}, { _, _, _ -> }, {})
-                    else com.lingxi.code.project.ProjectsPage(emptyList(), emptyMap(), null, {}, {}, {}, {})
+                    else com.lingxi.code.drawer.SessionHomePage(
+                        SessionMode.Code, com.lingxi.code.drawer.rememberSessionListState(), com.lingxi.code.model.EngineSessionState(), emptyList(), null, null, null,
+                        com.lingxi.code.drawer.SessionHomeActions({}, {}, {}, {}, {}, { _, _ -> }, {}, {}, {}))
                 }
             }
         }
         for (night in listOf(false, true)) {
             rule.runOnIdle { dark.value = night; apps.value = false }
-            capture("projects-${if (night) "dark" else "light"}")
+            capture("code-${if (night) "dark" else "light"}")
             rule.runOnIdle { apps.value = true }
             capture("apps-${if (night) "dark" else "light"}")
         }

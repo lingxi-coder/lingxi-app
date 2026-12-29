@@ -445,7 +445,6 @@
     <string name="cron_mode_label">Mode</string>
     <string name="cron_network_connected">Network connected</string>
     <string name="cron_network_waiting">Waiting for network</string>
-    <string name="cron_new_task_button">New Cron Task</string>
     <string name="cron_new_task_title">New Task</string>
     <string name="cron_next_earliest_run_label">Next Earliest Run</string>
     <string name="cron_next_fire_suffix_fmt"> · Next %1$s</string>
@@ -532,10 +531,8 @@
     <string name="drawer_account_signed_out_subtitle">Sync and account settings</string>
     <string name="drawer_account_signed_out_title">Sign in to LingXi</string>
     <string name="drawer_account_subtitle_mock">Pro · 5.5 / 8 segments</string>
-    <string name="drawer_chats_temp_notice">Temporary chats auto-archive after 30 days · convert to a project</string>
     <string name="drawer_clear_search_a11y">Clear search</string>
     <string name="drawer_close_a11y">Close drawer</string>
-    <string name="drawer_close_sidebar_a11y">Close sidebar</string>
     <string name="drawer_continue_session_in_progress">Wait for the current continue action to finish.</string>
     <string name="drawer_continue_session_timeout">Continuing this session timed out. Try again.</string>
     <string name="drawer_cron_new_results_fmt">%1$d new</string>
@@ -546,7 +543,6 @@
     <string name="drawer_empty_projects">No real project workspace yet</string>
     <string name="drawer_entry_projects">Projects</string>
     <string name="drawer_export_back">Sync Back to Folder</string>
-    <string name="drawer_export_back_short">Sync back to external</string>
     <string name="drawer_filter_all">All</string>
     <string name="drawer_global_session">Global Session</string>
     <string name="drawer_import_folder">Import External Folder</string>
@@ -555,15 +551,12 @@
     <string name="drawer_never_run">Never run</string>
     <string name="drawer_new_local_project">New Local Project</string>
     <string name="drawer_new_or_import_project">New or Import Project</string>
-    <string name="drawer_no_crons">No scheduled tasks yet</string>
     <string name="drawer_no_match">No matching results</string>
-    <string name="drawer_no_matching_sessions">No matching sessions</string>
-    <string name="drawer_no_projects_detail">No projects yet. Once created, working files are stored in the Android app directory.</string>
+    <string name="drawer_no_projects_detail">No projects yet. Once created, working files are stored in the app directory.</string>
     <string name="drawer_no_sessions">No sessions yet</string>
     <string name="drawer_no_workspaces">No workspaces yet</string>
     <string name="drawer_project_name_placeholder">Project Name</string>
     <string name="drawer_project_new_session">New Project Session</string>
-    <string name="drawer_project_new_session_short">New session</string>
     <string name="drawer_project_session_meta">%1$s · %2$d messages</string>
     <string name="drawer_projects_unavailable">Projects data source not yet connected</string>
     <string name="drawer_reauthorize">Reauthorize</string>
@@ -572,15 +565,12 @@
     <string name="drawer_recents_today">Today</string>
     <string name="drawer_recents_week">Past 7 Days</string>
     <string name="drawer_reimport">Reimport</string>
-    <string name="drawer_reimport_short">Reimport</string>
-    <string name="drawer_search_all_placeholder">Search chats, projects, scheduled tasks</string>
     <string name="drawer_search_chats_placeholder">Search sessions</string>
     <string name="drawer_search_placeholder">Search chats, projects, cron tasks, or apps</string>
     <string name="drawer_search_section_sessions">Chats</string>
     <string name="drawer_session_continue_chat">Continue in Chat</string>
     <string name="drawer_session_continue_code">Continue in Code</string>
     <string name="drawer_session_continue_in">Continue in %1$s</string>
-    <string name="drawer_session_meta">%1$s · %2$d messages</string>
     <string name="drawer_session_pin">Pin</string>
     <string name="drawer_session_unpin">Unpin</string>
     <string name="drawer_sessions_load_failed">Failed to load session list</string>
@@ -595,9 +585,7 @@
     <string name="drawer_workspace_details">Details</string>
     <string name="drawer_workspace_expand">Expand workspace %1$s</string>
     <string name="drawer_workspace_global">Global</string>
-    <string name="drawer_workspace_pin">Pin workspace %1$s</string>
     <string name="drawer_workspace_saved_note">The workspace is saved in the app\'s managed directory.</string>
-    <string name="drawer_workspace_unpin">Unpin workspace %1$s</string>
     <string name="drawer_workspaces_unavailable">Workspace data source not yet connected</string>
     <string name="dream_activities_footer">These can be combined — the more active, the more battery and compute they use.</string>
     <string name="dream_activity_plan">Draft Today\'s Plan</string>
@@ -3587,8 +3575,6 @@
     <string name="notifications_unseen">Unseen</string>
     <string name="notifications_unseen_count">%1$d unseen</string>
     <string name="inbox_title">Private chats</string>
-    <string name="inbox_badge_one_fmt">%1$d conversation needs attention</string>
-    <string name="inbox_badge_other_fmt">%1$d conversations need attention</string>
     <string name="inbox_assistant">Assistant</string>
     <string name="inbox_service">Services</string>
     <string name="inbox_all">All</string>
@@ -4092,4 +4078,12 @@
     <string name="teams_data_revoke">Stop sharing</string>
     <string name="teams_data_stop">Stop sharing</string>
     <string name="teams_data_view">View only</string>
+    <string name="drawer_group_ai">AI</string>
+    <string name="drawer_group_contacts">People</string>
+    <string name="drawer_group_devices">Devices</string>
+    <string name="friends_contacts">Contacts</string>
+    <string name="home_all_sessions">All sessions</string>
+    <string name="home_no_project">No project</string>
+    <string name="home_search_code">Search sessions and projects</string>
+    <string name="home_sessions">Sessions</string>
 </resources>

@@ -29,7 +29,6 @@ enum TerminalRouteCwd: Hashable {
 
 enum AppRoute: Hashable {
     case conversation
-    case workspace
     case terminal(
         sessionID: String,
         initialCommand: String?,
@@ -41,7 +40,6 @@ enum AppRoute: Hashable {
     /// The new-task form, opened with a prompt already filled in.
     case cronNew(prompt: String)
     case sessionDetails(sessionID: String)
-    case projects
     case project(id: String)
     /// 应用: the installed apps and the market; one app's page.
     case apps
@@ -51,10 +49,15 @@ enum AppRoute: Hashable {
 }
 
 extension AppRoute {
-    /// The terminal is a full-screen overlay of the Chats tab (§2.2, D16): it hides the tab bar even on
+    /// The terminal is a full-screen overlay of the Chat and Code sections (§2.2, D16): it hides the tab bar even on
     /// wide layouts, where other pushed pages keep it.
     var isTerminal: Bool {
         if case .terminal = self { return true }
+        return false
+    }
+
+    var isProject: Bool {
+        if case .project = self { return true }
         return false
     }
 }
@@ -63,7 +66,6 @@ extension AppRoute: Identifiable {
     var id: String {
         switch self {
         case .conversation: return "conversation"
-        case .workspace: return "workspace"
         case .terminal(let sessionID, _, let projectID, let requestedCwd):
             return "terminal:\(projectID ?? "global"):\(sessionID):\(requestedCwd?.displayValue ?? "default")"
         case .cron(let scopeID, let taskID):
@@ -74,8 +76,6 @@ extension AppRoute: Identifiable {
             return "cron-new"
         case .sessionDetails(let sessionID):
             return "session-details:\(sessionID)"
-        case .projects:
-            return "projects"
         case .apps:
             return "apps"
         case .localApp(let id):
@@ -95,18 +95,23 @@ extension AppRoute: Identifiable {
 final class AppNavigationModel {
     private var pagePresentationRevision: UInt64 = 0
     var presentationRevision: UInt64 { pagePresentationRevision &+ tabs.selectionRevision }
-    var path: [AppRoute] = [] {
-        didSet { if path != oldValue { pagePresentationRevision &+= 1 } }
+    /// The Chat and Code stacks. The live conversation is on at most one of them: there is one conversation surface.
+    var chatPath: [AppRoute] = [] {
+        didSet { if chatPath != oldValue { pagePresentationRevision &+= 1 } }
+    }
+    var codePath: [AppRoute] = [] {
+        didSet { if codePath != oldValue { pagePresentationRevision &+= 1 } }
+    }
+    /// The stack of the Chat or Code section in use (or used last).
+    var path: [AppRoute] {
+        get { tabs.sessionTab == .code ? codePath : chatPath }
+        set { if tabs.sessionTab == .code { codePath = newValue } else { chatPath = newValue } }
     }
     /// The installed app running full screen, if any.
     var runningAppID: String? {
         didSet { if runningAppID != oldValue { pagePresentationRevision &+= 1 } }
     }
-    /// The sidebar's recents filter chip. A list filter only — it never decides
-    /// which mode the live conversation is in.
-    var drawerFilter: RecentsFilter = .all
     var mainDrawerOpen = false
-    var projectPath: [AppRoute] = []
     var cronEntry: AppRoute = .cron(scopeID: nil, taskID: nil)
     var pendingCronEntry: AppRoute?
     private(set) var cronEntryRevision = 0
@@ -145,12 +150,12 @@ final class AppNavigationModel {
     /// Settings is a tab now, not a presentation: "open" means it is the selected tab.
     var settingsOpen: Bool { tabs.selected == .settings }
 
-    /// Pushed screens above `tab`'s root (§2.2). Chats and Settings are answered from the stacks this
+    /// Pushed screens above `tab`'s root (§2.2). Chat, Code and Settings are answered from the stacks this
     /// model owns, so the answer is current in the same update as the push itself; Bots, Teams and Friends report.
     func depth(of tab: AppTab) -> Int {
         switch tab {
-        case .chats: path.count
-        case .projects: projectPath.count
+        case .chat: chatPath.count
+        case .code: codePath.count
         case .cron: tabs.depth[.cron] ?? 0
         case .settings: settingsPath.count
         case .notifications, .bots, .teams, .friends: tabs.depth[tab] ?? 0
@@ -163,15 +168,27 @@ final class AppNavigationModel {
     func closeSidebar() { mainDrawerOpen = false }
     func focusDetail() { closeSidebar() }
 
-    func showConversation() {
-        if selectedTab == .projects || selectedTab == .cron { conversationOrigin = selectedTab }
-        tabs.select(.chats)
+    /// Show the live conversation in the section of `mode`. Opened from a project page it stays on that page's
+    /// stack, whichever section the page is in, so Back returns to the project.
+    func showConversation(mode: SessionMode) {
         closeSidebar()
-        path = [.conversation]
+        if selectedTab.mode != nil, let project = path.lastIndex(where: \.isProject) {
+            path = Array(path[...project]) + [.conversation]
+        } else {
+            if selectedTab == .cron { conversationOrigin = .cron }
+            tabs.select(AppTab(mode: mode))
+            path = [.conversation]
+        }
+        if tabs.sessionTab == .code { Self.dropConversation(from: &chatPath) } else { Self.dropConversation(from: &codePath) }
     }
 
-    func messagePathChanged(from old: [AppRoute], to new: [AppRoute]) {
-        guard selectedTab == .chats, new.isEmpty, old.first == .conversation, let origin = conversationOrigin else { return }
+    private static func dropConversation(from path: inout [AppRoute]) {
+        guard let index = path.firstIndex(of: .conversation) else { return }
+        path.removeSubrange(index...)
+    }
+
+    func sessionPathChanged(in tab: AppTab, from old: [AppRoute], to new: [AppRoute]) {
+        guard selectedTab == tab, new.isEmpty, old.first == .conversation, let origin = conversationOrigin else { return }
         conversationOrigin = nil
         tabs.select(origin)
     }
@@ -201,17 +218,17 @@ final class AppNavigationModel {
         tabs.select(.settings)
     }
 
-    /// "Close settings" (Done): the tab the user jumped from, else Chats; the stack is dropped.
+    /// "Close settings" (Done): the tab the user jumped from, else the last Chat or Code section; the stack is dropped.
     func closeSettings() {
-        leaveSettings(to: settingsOrigin ?? .chats)
+        leaveSettings(to: settingsOrigin)
     }
 
-    /// Leave Settings for `tab` and drop its stack and origin. For actions that belong to Chats
+    /// Leave Settings for `tab` and drop its stack and origin. For actions that belong to a session
     /// (switching project, opening the terminal) whatever the origin was.
-    func leaveSettings(to tab: AppTab = .chats) {
+    func leaveSettings(to tab: AppTab? = nil) {
         settingsOrigin = nil
         writeSettingsPath([])
-        tabs.select(tab)
+        tabs.select(tab ?? tabs.sessionTab)
     }
 
     func pushSettings(_ page: SettingsPage) {
@@ -260,7 +277,7 @@ final class AppNavigationModel {
     // MARK: Tab taps
 
     func restoreSection(_ tab: AppTab, teamsFromMessages: Bool) {
-        guard tabs.selectionRevision == 0, path.isEmpty else { return }
+        guard tabs.selectionRevision == 0, chatPath.isEmpty, codePath.isEmpty else { return }
         tabs.teamsFromMessages = tab == .teams && teamsFromMessages
         tabs.select(tab)
     }
@@ -282,7 +299,8 @@ final class AppNavigationModel {
         closeSidebar()
         conversationOrigin = nil
         adopt(settingsJump.reduced(by: .userSelectedTab).state)
-        if tab == .chats { path = [] }
+        // The drawer's Chat and Code entries always lead to their lists.
+        if tab == .chat { chatPath = [] } else if tab == .code { codePath = [] }
         if tab == tabs.selected {
             reselect(tab)
         } else {
@@ -292,9 +310,7 @@ final class AppNavigationModel {
 
     private func reselect(_ tab: AppTab) {
         switch tab {
-        case .chats:
-            if !path.isEmpty { path.removeAll() }
-        case .projects: projectPath = []
+        case .chat, .code: break // `userSelectedTab` already unwound them.
         case .cron: break // The editor owns its unsaved draft.
         case .settings:
             if settingsPath.isEmpty { tabs.requestScrollToTop(.settings) } else { resetSettings() }
@@ -312,26 +328,17 @@ final class AppNavigationModel {
         closeSidebar()
         let route = AppRoute.terminal(sessionID: sessionID, initialCommand: initialCommand,
                                       projectID: projectID, requestedCwd: requestedCwd)
-        if selectedTab == .projects {
-            projectPath.append(route)
-        } else {
-            tabs.select(.chats)
-            path.append(route)
-        }
+        tabs.select(tabs.sessionTab)
+        path.append(route)
     }
 
     var terminalPresented: Bool {
-        switch selectedTab {
-        case .projects: projectPath.last?.isTerminal == true
-        case .chats: path.last?.isTerminal == true
-        default: false
-        }
+        selectedTab.mode != nil && path.last?.isTerminal == true
     }
 
     func dismissTerminal() {
         guard terminalPresented else { return }
-        if selectedTab == .projects { projectPath.removeLast() }
-        else { path.removeLast() }
+        path.removeLast()
     }
 
     func openTerminal(
@@ -359,16 +366,16 @@ final class AppNavigationModel {
         tabs.select(.cron)
     }
 
-    func openProjects() {
-        closeSidebar()
-        projectPath = []
-        tabs.select(.projects)
-    }
-
+    /// A link or another section opens a project in Code.
     func openProject(_ projectID: String) {
         closeSidebar()
-        projectPath = [.project(id: projectID)]
-        tabs.select(.projects)
+        codePath = [.project(id: projectID)]
+        tabs.select(.code)
+    }
+
+    /// Chat or Code opens a project over its own list, which Back returns to.
+    func pushProject(_ projectID: String) {
+        path = [.project(id: projectID)]
     }
 
     func openApps() {
@@ -378,7 +385,7 @@ final class AppNavigationModel {
     func openLocalApp(_ appID: String) { pushPage(.localApp(id: appID)) }
 
     func mayPresent(capturedRevision: UInt64, on route: AppRoute) -> Bool {
-        presentationRevision == capturedRevision && path.last == route && selectedTab == .chats && runningAppID == nil
+        presentationRevision == capturedRevision && path.last == route && selectedTab.mode != nil && runningAppID == nil
     }
 
     func mayPresentImportedApp(capturedRevision: UInt64) -> Bool {
@@ -395,14 +402,12 @@ final class AppNavigationModel {
     func runApp(_ appID: String) {
         guard DistributionFeatures.localApps else { return }
         closeSidebar()
-        tabs.select(.chats)
+        tabs.select(tabs.sessionTab)
         runningAppID = appID
     }
 
     /// Replace a page of the same family at the top instead of stacking
-    /// duplicates (a second notification for the same task), and go back to
-    /// the projects list when it is already under the top (re-opening it from
-    /// a project page).
+    /// duplicates (a second notification for the same task).
     private func pushPage(_ route: AppRoute) {
         switch route {
         case .apps, .marketApp, .localApp:
@@ -410,11 +415,9 @@ final class AppNavigationModel {
         default: break
         }
         closeSidebar()
-        tabs.select(.chats)
+        tabs.select(tabs.sessionTab)
         if let last = path.last, last.isSamePage(as: route) {
             path[path.count - 1] = route
-        } else if route == .projects, let index = path.lastIndex(of: .projects) {
-            path.removeSubrange((index + 1)...)
         } else {
             path.append(route)
         }
@@ -422,7 +425,7 @@ final class AppNavigationModel {
 
     func openSessionDetails(sessionID: String) {
         closeSidebar()
-        tabs.select(.chats)
+        tabs.select(tabs.sessionTab)
         path.append(.sessionDetails(sessionID: sessionID))
     }
 
@@ -434,7 +437,7 @@ private extension AppRoute {
         switch (self, other) {
         case (.cron, .cron), (.cron, .cronRun), (.cronRun, .cron), (.cronRun, .cronRun),
              (.cronNew, .cronNew), (.cronNew, .cron), (.cron, .cronNew),
-             (.projects, .projects), (.project, .project),
+             (.project, .project),
              (.apps, .apps), (.localApp, .localApp), (.marketApp, .marketApp), (.marketBot, .marketBot):
             true
         default:

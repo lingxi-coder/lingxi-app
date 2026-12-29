@@ -228,12 +228,12 @@ class SettingsTabUiTest {
     @Test
     fun theArrowOnAJumpedPageLeavesForTheOriginWithTheStackCleared() {
         launch()
-        jumpTo(SettingsRoutes.PERMISSION_MODE, from = AppTab.Chats)
+        jumpTo(SettingsRoutes.PERMISSION_MODE, from = AppTab.Chat)
         assertEquals(1, depths.last())
 
         pressArrow()
 
-        assertEquals(listOf(AppTab.Chats), leftTo)
+        assertEquals(listOf(AppTab.Chat), leftTo)
         // Popped to the root before leaving, so coming back to Settings starts there.
         assertEquals(0, depths.last())
         assertOnTheRoot()
@@ -279,7 +279,7 @@ class SettingsTabUiTest {
     @Test
     fun aTabTapForgetsTheOrigin() {
         launch()
-        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chats)
+        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chat)
         // The user tapped the Settings tab: the shell no longer passes the origin.
         rule.runOnIdle { origin = null }
         rule.waitForIdle()
@@ -293,7 +293,7 @@ class SettingsTabUiTest {
     @Test
     fun aSecondJumpReplacesTheOriginToo() {
         launch()
-        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chats)
+        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chat)
         jumpTo(SettingsRoutes.PERMISSION_MODE, from = AppTab.Teams)
 
         pressArrow()
@@ -370,13 +370,13 @@ class SettingsTabUiTest {
     @Test
     fun wide_aJumpAndItsOriginWorkLikeOnAPhone() {
         launch(wide = true)
-        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chats)
+        jumpTo(SettingsRoutes.ACCOUNT, from = AppTab.Chat)
         rule.onNodeWithTag(SettingsTags.DESKTOP_NAV).assertIsDisplayed()
         assertEquals(1, depths.last())
 
         pressArrow()
 
-        assertEquals(listOf(AppTab.Chats), leftTo)
+        assertEquals(listOf(AppTab.Chat), leftTo)
         assertEquals(0, depths.last())
     }
 }

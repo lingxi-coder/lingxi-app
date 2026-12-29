@@ -7,14 +7,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.lingxi.code.R
 import com.lingxi.code.friends.FriendLink
+import com.lingxi.code.model.SessionMode
 import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 
 /** Stable keys for saved navigation state and routes. */
 enum class AppTab(val key: String, @StringRes val titleRes: Int) {
-    Chats("chats", R.string.inbox_title),
-    Projects("projects", R.string.drawer_entry_projects),
+    Chat("chat", R.string.session_mode_chat),
+    Code("code", R.string.session_mode_code),
     Cron("cron", R.string.settings_title_cron),
     Notifications("notifications", R.string.notifications_title),
     Bots("bots", R.string.drawer_remote_controllers),
@@ -22,12 +23,26 @@ enum class AppTab(val key: String, @StringRes val titleRes: Int) {
     Friends("friends", R.string.friends_title),
     Settings("settings", R.string.settings_title_main);
 
-    val usesLocalHost get() = this == Chats || this == Projects || this == Cron
+    /** The sessions this section lists, for the two sections that list sessions. */
+    val mode: SessionMode? get() = when (this) {
+        Chat -> SessionMode.Chat
+        Code -> SessionMode.Code
+        else -> null
+    }
+
+    val usesLocalHost get() = mode != null || this == Cron
 
     companion object {
-        val destinations = listOf(Chats, Projects, Teams, Friends, Bots, Cron, Notifications, Settings)
+        fun of(mode: SessionMode): AppTab = if (mode == SessionMode.Chat) Chat else Code
         fun fromKey(key: String?): AppTab? = entries.firstOrNull { it.key == key }
     }
+}
+
+/** The drawer's groups. Settings and Notifications are in its footer. */
+enum class AppTabGroup(@StringRes val titleRes: Int, val tabs: List<AppTab>) {
+    Ai(R.string.drawer_group_ai, listOf(AppTab.Chat, AppTab.Code, AppTab.Cron)),
+    Contacts(R.string.drawer_group_contacts, listOf(AppTab.Friends, AppTab.Teams)),
+    Devices(R.string.drawer_group_devices, listOf(AppTab.Bots)),
 }
 
 /** Content has room for the feature’s own list/detail panes. */
@@ -70,7 +85,7 @@ val LocalTabReselects = staticCompositionLocalOf<Flow<TabReselect>> { emptyFlow(
 
 /**
  * Runs [action] when the user taps [tab] while it is already selected: pop to the root when [depth] > 0,
- * otherwise scroll to the top (Bots / Teams / Settings; Chats ignores it). Section 2.3.
+ * otherwise scroll to the top (Bots / Teams / Friends / Settings). Section 2.3.
  */
 @Composable
 fun OnTabReselected(tab: AppTab, action: (depth: Int) -> Unit) {

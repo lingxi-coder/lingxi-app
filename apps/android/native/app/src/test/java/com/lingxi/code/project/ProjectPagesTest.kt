@@ -1,7 +1,6 @@
 package com.lingxi.code.project
 
 import androidx.compose.ui.graphics.Color
-import com.lingxi.code.drawer.RecentsFilter
 import com.lingxi.code.model.Project
 import com.lingxi.code.model.ProjectSession
 import com.lingxi.code.model.SessionMode
@@ -13,10 +12,9 @@ import org.junit.Test
 
 class ProjectPagesTest {
     @Test fun selectedProjectRowKeepsItsPathWhenTheCatalogChangesBeforeOpening() {
-        val oldRow = session("same-id", SessionMode.Chat, 1).copy(transcriptPath = "/a/session.jsonl")
-        val selected = projectSessionsFor(project("p", sessions = listOf(oldRow)), RecentsFilter.All).single()
-        val changed = oldRow.copy(mode = SessionMode.Code, transcriptPath = "/b/session.jsonl")
-        assertEquals(SessionMode.Chat, selected.mode)
+        val oldRow = session("same-id", SessionMode.Code, 1).copy(transcriptPath = "/a/session.jsonl")
+        val selected = projectCodeSessions(project("p", sessions = listOf(oldRow))).single()
+        val changed = oldRow.copy(transcriptPath = "/b/session.jsonl")
         assertEquals("/a/session.jsonl", selected.transcriptPath)
         assertTrue(selectedTranscriptPathMatches(selected.transcriptPath, oldRow.transcriptPath))
         assertFalse(selectedTranscriptPathMatches(selected.transcriptPath, changed.transcriptPath))
@@ -27,12 +25,10 @@ class ProjectPagesTest {
             session("id-$it", if (it % 2 == 0) SessionMode.Chat else SessionMode.Code, it.toLong())
         }
         val project = project("many", sessions = rows)
-        val all = projectSessionsFor(project, RecentsFilter.All)
-        val chat = projectSessionsFor(project, RecentsFilter.Chat)
-        assertEquals(1_000, all.map(::projectSessionRowKey).toSet().size)
-        assertEquals(all.filter { it.mode == SessionMode.Chat }.map(::projectSessionRowKey), chat.map(::projectSessionRowKey))
-        assertEquals("id-0", chat.last().id)
-        assertFalse(projectSessionRowKey(chat.first()) == projectSessionRowKey(chat.first().copy(transcriptPath = "/updated")))
+        val code = projectCodeSessions(project)
+        assertEquals(500, code.map(::projectSessionRowKey).toSet().size)
+        assertEquals("id-1", code.last().id)
+        assertFalse(projectSessionRowKey(code.first()) == projectSessionRowKey(code.first().copy(transcriptPath = "/updated")))
     }
 
     private fun session(id: String, mode: SessionMode, updatedAtEpochMillis: Long) = ProjectSession(
@@ -96,7 +92,7 @@ class ProjectPagesTest {
     }
 
     @Test
-    fun `project sessions are filtered by chip and newest first`() {
+    fun `the project page lists its code sessions newest first`() {
         val project = project(
             "p",
             sessions = listOf(
@@ -106,15 +102,7 @@ class ProjectPagesTest {
             ),
         )
 
-        assertEquals(
-            listOf("new-code", "chat", "old-code"),
-            projectSessionsFor(project, RecentsFilter.All).map { it.id },
-        )
-        assertEquals(listOf("chat"), projectSessionsFor(project, RecentsFilter.Chat).map { it.id })
-        assertEquals(
-            listOf("new-code", "old-code"),
-            projectSessionsFor(project, RecentsFilter.Code).map { it.id },
-        )
+        assertEquals(listOf("new-code", "old-code"), projectCodeSessions(project).map { it.id })
     }
 
     @Test

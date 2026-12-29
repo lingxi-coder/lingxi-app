@@ -10,9 +10,8 @@ import org.junit.Test
 class TabLogicTest {
     @Test fun onlyPrimaryRootsOfferTheCompactDrawer() {
         for (row in SharedVectors.mobile.getJSONArray("drawerAvailable").objects()) {
-            val tab = requireNotNull(AppTab.fromKey(row.getString("tab")))
-            assertEquals(row.toString(), row.getBoolean("expect"), TabLogic.drawerAvailable(
-                tab, row.getInt("depth"), row.getBoolean("messagesRoot"), row.getBoolean("covered")))
+            requireNotNull(AppTab.fromKey(row.getString("tab")))
+            assertEquals(row.toString(), row.getBoolean("expect"), TabLogic.drawerAvailable(row.getInt("depth"), row.getBoolean("covered")))
         }
     }
 
@@ -54,7 +53,8 @@ class TabLogicTest {
     }
 
     @Test fun aLinkTargetNamesItsTabOrNone() {
-        assertEquals(AppTab.Chats, LinkTarget.Chats.tab)
+        assertEquals(AppTab.Chat, LinkTarget.Chat.tab)
+        assertEquals(AppTab.Code, LinkTarget.Code.tab)
         assertEquals(AppTab.Bots, LinkTarget.Bots.tab)
         assertEquals(AppTab.Teams, LinkTarget.Teams.tab)
         assertEquals(AppTab.Friends, LinkTarget.Friends.tab)
@@ -63,11 +63,19 @@ class TabLogicTest {
         assertNull(LinkTarget.None.tab)
     }
 
+    @Test fun everySectionIsInOneDrawerGroupOrTheFooter() {
+        assertEquals(
+            listOf(listOf(AppTab.Chat, AppTab.Code, AppTab.Cron), listOf(AppTab.Friends, AppTab.Teams), listOf(AppTab.Bots)),
+            AppTabGroup.entries.map { it.tabs },
+        )
+        assertEquals(setOf(AppTab.Settings, AppTab.Notifications), AppTab.entries.toSet() - AppTabGroup.entries.flatMap { it.tabs }.toSet())
+    }
+
     @Test fun tabKeysAreTheSavedStateAndTagNames() {
-        assertEquals(listOf("chats", "projects", "teams", "friends", "bots", "cron", "notifications", "settings"), AppTab.destinations.map { it.key })
+        assertEquals(listOf("chat", "code", "cron", "notifications", "bots", "teams", "friends", "settings"), AppTab.entries.map { it.key })
         assertEquals(AppTab.Teams, AppTab.fromKey("teams"))
         AppTab.entries.forEach { assertEquals(it, AppTab.fromKey(it.key)) }
-        assertNull(AppTab.fromKey("home"))
+        assertNull(AppTab.fromKey("chats"))
         assertNull(AppTab.fromKey(null))
     }
 }

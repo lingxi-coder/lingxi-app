@@ -51,7 +51,7 @@ fun UnifiedAppRuntimePage(apps: UnifiedLocalApps, appId: String, onClose: () -> 
                 "No installed browser can open this application page. Install or enable a browser, then try again."
             }
             val value = apps.openExternalBrowser(appId)
-            launch = value; apps.markOpened(appId)
+            launch = value
             if (openBrowser) {
                 val needsData = LocalAppDatasetAccess.origin != null && LocalAppDatasetAccess.declarations(current).isNotEmpty()
                 if (needsData && LocalAppDatasetAccess.saved(context, current).isEmpty()) {

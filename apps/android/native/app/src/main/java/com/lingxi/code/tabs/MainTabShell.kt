@@ -63,7 +63,6 @@ import kotlinx.coroutines.launch
 
 internal val WideBreakpoint = 840.dp
 private val sidebarWidth = 232.dp
-internal val LocalBackToMessages = staticCompositionLocalOf<(() -> Unit)?> { null }
 private val LocalOpenMainDrawer = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
@@ -112,31 +111,30 @@ internal fun MainDrawerTitle(title: String, modifier: Modifier = Modifier) {
 internal fun MainTabShell(
     state: TabShellState,
     overlayOpen: Boolean,
-    chats: @Composable () -> Unit,
+    sessions: @Composable () -> Unit,
     settings: @Composable (Modifier) -> Unit,
     modifier: Modifier = Modifier,
     bots: @Composable (Modifier) -> Unit = { BotsTab(state.botsRequest, state::onBotsRequestHandled, it) },
     teams: @Composable (Modifier) -> Unit = { TeamsTab(state.teamsJoinCode, state::onTeamsJoinCodeHandled, it) },
-    friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, it) },
+    friends: @Composable (Modifier) -> Unit = { FriendsTab(state.friendsRequest, state::onFriendsRequestHandled, {}, it) },
     botsBadge: StateFlow<Int> = BotsBadge.count,
     drawerTeams: @Composable (active: Boolean, openHome: () -> Unit) -> Unit = { active, openHome -> DrawerTeams(active, openHome) },
     teamsBadge: StateFlow<ConversationUnread> = TeamsBadge.unread,
     friendsBadge: StateFlow<Int> = FriendsBadge.count,
-    chatsBadge: StateFlow<Int> = emptyChatBadge,
+    /** Unread private chats; they are listed in Friends. */
+    privateChatsBadge: StateFlow<Int> = emptyChatBadge,
     notificationCount: Int = 0,
     notifications: @Composable (Modifier) -> Unit = {},
-    messagesAtRoot: Boolean = true,
-    onMessages: () -> Unit = { state.onTabClick(AppTab.Chats) },
     account: AccountProfile? = null,
 ) {
     val botsCount by botsBadge.collectAsState()
     val teamsUnread by teamsBadge.collectAsState()
     val friendsCount by friendsBadge.collectAsState()
-    val chatsCount by chatsBadge.collectAsState()
+    val privateChatsCount by privateChatsBadge.collectAsState()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val selected = state.selected
-    val covered = overlayOpen || (selected.usesLocalHost && state.chatsFullScreenOverlay)
+    val covered = overlayOpen || (selected.usesLocalHost && state.sessionOverlay)
     val keyboard = LocalSoftwareKeyboardController.current
     val open: () -> Unit = { keyboard?.hide(); scope.launch { drawer.open() } }
     val close: () -> Unit = { scope.launch { drawer.close() } }
@@ -147,7 +145,7 @@ internal fun MainTabShell(
         val persistent = maxWidth >= WideBreakpoint
         val showSidebar = persistent && !covered
         val featureWide = maxWidth - (if (showSidebar) sidebarWidth else 0.dp) >= WideBreakpoint
-        val root = TabLogic.drawerAvailable(selected, state.depthOf(selected), messagesAtRoot, covered)
+        val root = TabLogic.drawerAvailable(state.depthOf(selected), covered)
         LaunchedEffect(selected, covered, persistent, root) {
             if (drawer.targetValue == DrawerValue.Open || drawer.isOpen) drawer.snapTo(DrawerValue.Closed)
         }
@@ -167,8 +165,17 @@ internal fun MainTabShell(
                             .padding(horizontal = 12.dp, vertical = 12.dp)
                             .testTag("navigation.drawer").semantics { contentDescription = navLabel }) {
                             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                                AppTab.destinations.forEach { item ->
-                                    val badge = tabBadge(item, botsCount, teamsUnread, friendsCount, chatsCount, notificationCount)
+                                AppTabGroup.entries.forEach { group ->
+                                    Text(stringResource(group.titleRes), Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp).semantics { heading() },
+                                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    group.tabs.forEach { item ->
+                                    val badge = when (item) {
+                                        AppTab.Bots -> ConversationUnread(botsCount)
+                                        AppTab.Teams -> teamsUnread
+                                        AppTab.Friends -> ConversationUnread(friendsCount + privateChatsCount)
+                                        AppTab.Cron -> ConversationUnread(state.newCronResults)
+                                        else -> ConversationUnread(0)
+                                    }
                                     val isTeams = item == AppTab.Teams
                                     val expansion = if (isTeams) stringResource(if (teamsExpanded) R.string.teams_section_expanded else R.string.teams_section_collapsed) else null
                                     NavigationDrawerItem(
@@ -178,38 +185,48 @@ internal fun MainTabShell(
                                         badge = if (isTeams) ({ LXIcon(if (teamsExpanded) LXIconName.Chevron else LXIconName.ChevronR, size = 18.dp) }) else null,
                                         onClick = {
                                             if (!isTeams && !persistent) close()
-                                            when (item) {
-                                                AppTab.Teams -> teamsExpanded = !teamsExpanded
-                                                AppTab.Chats -> onMessages()
-                                                AppTab.Settings -> state.openSettings()
-                                                else -> state.onTabClick(item)
-                                            }
+                                            if (isTeams) teamsExpanded = !teamsExpanded else state.onTabClick(item)
                                         },
                                         modifier = Modifier.testTag(UiTags.tab(item.key)).tabBadgeState(item, badge, expansion),
                                     )
                                     if (isTeams && teamsExpanded) drawerTeams(selected == AppTab.Teams) {
                                         state.openTeamsHome()
                                         if (!persistent) close()
-                                }
+                                    }
+                                    }
                                 }
                             }
                             Spacer(Modifier.height(8.dp))
-                            DrawerAccountRow(account) {
-                                if (!persistent) close()
-                                state.openSettings(SettingsRoutes.ACCOUNT, selected.takeUnless { it == AppTab.Settings })
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                DrawerAccountRow(account, selected == AppTab.Settings, Modifier.weight(1f)) {
+                                    if (!persistent) close()
+                                    state.openSettings()
+                                }
+                                val notices = ConversationUnread(notificationCount)
+                                // Not an IconButton: it clips the badge at large text sizes.
+                                Box(
+                                    Modifier.size(48.dp)
+                                        .background(if (selected == AppTab.Notifications) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, CircleShape)
+                                        .selectable(selected == AppTab.Notifications, interactionSource = null, indication = ripple(bounded = false, radius = 24.dp), role = Role.Button) {
+                                            if (!persistent) close()
+                                            state.onTabClick(AppTab.Notifications)
+                                        }
+                                        .testTag(UiTags.tab(AppTab.Notifications.key))
+                                        .tabBadgeState(AppTab.Notifications, notices, null),
+                                    contentAlignment = Alignment.Center,
+                                ) { TabIcon(AppTab.Notifications, notices, stringResource(AppTab.Notifications.titleRes)) }
                             }
                         }
                     }
                 },
             ) {
-                BackHandler(enabled = selected != AppTab.Chats && state.depthOf(selected) == 0 && !covered) {
-                    if (selected == AppTab.Settings && state.settingsNav.origin != null) state.closeSettings() else onMessages()
+                BackHandler(enabled = selected.mode == null && state.depthOf(selected) == 0 && !covered) {
+                    if (selected == AppTab.Settings) state.closeSettings() else state.select(state.sessionTab)
                 }
                 CompositionLocalProvider(LocalWideLayout provides featureWide,
-                    LocalBackToMessages provides onMessages,
                     LocalOpenMainDrawer provides (if (!persistent && !covered && root) open else null),
                     LocalInboxSurfaceCovered provides (LocalInboxSurfaceCovered.current || revealing)) {
-                    TabBodies(state, chats, settings, bots, teams, friends, notifications, Modifier.fillMaxSize())
+                    TabBodies(state, sessions, settings, bots, teams, friends, notifications, Modifier.fillMaxSize())
                 }
                 BackHandler(enabled = !persistent && !covered && drawer.isOpen, onBack = close)
             }
@@ -218,7 +235,7 @@ internal fun MainTabShell(
 }
 
 @Composable
-private fun DrawerAccountRow(account: AccountProfile?, onClick: () -> Unit) {
+private fun DrawerAccountRow(account: AccountProfile?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val title = if (account == null) {
         stringResource(R.string.drawer_account_signed_out_title)
@@ -228,12 +245,14 @@ private fun DrawerAccountRow(account: AccountProfile?, onClick: () -> Unit) {
             ?: stringResource(R.string.settings_title_account)
     }
     val subtitle = stringResource(
-        if (account == null) R.string.drawer_account_signed_out_subtitle else R.string.account_signed_in,
+        if (account == null) R.string.drawer_account_signed_out_subtitle else R.string.settings_title_main,
     )
+    // Only a name can be of any length.
+    val lines = if (account == null) Int.MAX_VALUE else 3
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(12.dp)).background(colors.surfaceContainerHighest)
-            .clickable(role = Role.Button, onClick = onClick).testTag("navigation.account")
+        modifier = modifier.heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp)).background(if (selected) colors.secondaryContainer else colors.surfaceContainerHighest)
+            .selectable(selected, role = Role.Button, onClick = onClick).testTag(UiTags.tab(AppTab.Settings.key))
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -247,18 +266,17 @@ private fun DrawerAccountRow(account: AccountProfile?, onClick: () -> Unit) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                maxLines = lines, overflow = TextOverflow.Ellipsis)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                maxLines = lines, overflow = TextOverflow.Ellipsis)
         }
-        LXIcon(LXIconName.ChevronR, size = 14.dp, color = colors.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun TabBodies(
     state: TabShellState,
-    chats: @Composable () -> Unit,
+    sessions: @Composable () -> Unit,
     settings: @Composable (Modifier) -> Unit,
     bots: @Composable (Modifier) -> Unit,
     teams: @Composable (Modifier) -> Unit,
@@ -272,13 +290,13 @@ private fun TabBodies(
     val keyboard = LocalSoftwareKeyboardController.current
     // A hidden composer must not keep the keyboard (or the focus) alive behind another tab.
     LaunchedEffect(selected) {
-        if (selected != AppTab.Chats) {
+        if (selected.mode == null) {
             focusManager.clearFocus(force = true)
             keyboard?.hide()
         }
     }
     Box(modifier) {
-        ChatsHost(active = selected.usesLocalHost, content = chats)
+        SessionHostLayer(active = selected.usesLocalHost, content = sessions)
         if (!selected.usesLocalHost) {
             saveable.SaveableStateProvider(selected.key) {
                 val body = Modifier.fillMaxSize()
@@ -290,7 +308,7 @@ private fun TabBodies(
                         LocalOpenVoiceSettings provides { state.openSettings(SettingsRoutes.VOICE, selected) },
                     ) { if (selected == AppTab.Teams) teams(body) else friends(body) }
                     AppTab.Settings -> settings(body)
-                    AppTab.Chats, AppTab.Projects, AppTab.Cron -> Unit
+                    AppTab.Chat, AppTab.Code, AppTab.Cron -> Unit
                 }
             }
         }
@@ -298,14 +316,14 @@ private fun TabBodies(
 }
 
 /**
- * Keeps the Chats tab composed while it is not the selected tab. Not placed, no semantics, and its
- * navigation dispatcher is disabled while hidden, so Back never closes a Chats page the user cannot see.
+ * Keeps the session host composed while another section is selected. Not placed, no semantics, and its
+ * navigation dispatcher is disabled while hidden, so Back never closes a page the user cannot see.
  */
 @Composable
-internal fun ChatsHost(active: Boolean, content: @Composable () -> Unit) {
+internal fun SessionHostLayer(active: Boolean, content: @Composable () -> Unit) {
     val navigation = rememberNavigationEventDispatcherOwner(enabled = active)
     // Keep a real Layout parent so its measure policy resets the Box child's measuredByParent
-    // even after Chats was visible. Hidden streaming updates cannot schedule independent remeasure.
+    // even after the host was visible. Hidden streaming updates cannot schedule independent remeasure.
     Layout(
         content = {
             CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides navigation) {
@@ -376,15 +394,6 @@ internal fun DrawerTeamRows(directory: TeamsState, unread: Map<String, Conversat
 
 private val emptyChatBadge: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(0)
 
-private fun tabBadge(tab: AppTab, botsCount: Int, teamsUnread: ConversationUnread, friendsCount: Int, chatsCount: Int, notificationCount: Int): ConversationUnread = when (tab) {
-    AppTab.Bots -> ConversationUnread(botsCount)
-    AppTab.Teams -> teamsUnread
-    AppTab.Friends -> ConversationUnread(friendsCount)
-    AppTab.Chats -> ConversationUnread(chatsCount)
-    AppTab.Notifications -> ConversationUnread(notificationCount)
-    AppTab.Projects, AppTab.Cron, AppTab.Settings -> ConversationUnread(0)
-}
-
 @Composable
 private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread, expansion: String?): Modifier {
     if (!badge.active && expansion == null) return this
@@ -392,17 +401,17 @@ private fun Modifier.tabBadgeState(tab: AppTab, badge: ConversationUnread, expan
     val unread = if (!badge.active) null else when (tab) {
         AppTab.Teams -> if (count == 0) stringResource(R.string.inbox_unread) else stringResource(R.string.tabs_badge_unread_fmt, count)
         AppTab.Friends -> stringResource(R.string.tabs_badge_unread_fmt, count)
-        AppTab.Chats -> stringResource(if (count == 1) R.string.inbox_badge_one_fmt else R.string.inbox_badge_other_fmt, count)
+        AppTab.Cron -> stringResource(R.string.drawer_cron_new_results_fmt, count)
         AppTab.Notifications -> stringResource(R.string.notifications_unseen_count, count)
         AppTab.Bots -> stringResource(R.string.remote_bot_waiting_fmt, count)
-        AppTab.Projects, AppTab.Cron, AppTab.Settings -> ""
+        AppTab.Chat, AppTab.Code, AppTab.Settings -> ""
     }
     val description = listOfNotNull(expansion, unread).joinToString(", ")
     return semantics { stateDescription = description }
 }
 
 @Composable
-private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
+private fun TabIcon(tab: AppTab, badge: ConversationUnread, description: String? = null) {
     val text = TabLogic.tabBadgeText(badge.count)
     BadgedBox(
         badge = {
@@ -414,13 +423,13 @@ private fun TabIcon(tab: AppTab, badge: ConversationUnread) {
             }
         },
     ) {
-        LXIcon(tab.icon(), size = 24.dp, color = LocalContentColor.current)
+        LXIcon(tab.icon(), size = 24.dp, color = LocalContentColor.current, contentDescription = description)
     }
 }
 
 private fun AppTab.icon(): LXIconName = when (this) {
-    AppTab.Chats -> LXIconName.Message
-    AppTab.Projects -> LXIconName.Folder
+    AppTab.Chat -> LXIconName.Message
+    AppTab.Code -> LXIconName.Code
     AppTab.Cron -> LXIconName.Clock
     AppTab.Notifications -> LXIconName.Bell
     AppTab.Bots -> LXIconName.Computer

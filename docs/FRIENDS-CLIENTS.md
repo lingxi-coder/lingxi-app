@@ -34,8 +34,8 @@ Shared test vectors, loaded by every client's unit tests and never adjusted per 
 | --- | --- |
 | Desktop | Rail mode `friends` after `teams`, before `apps`. `SidebarMode` and `AppPage` gain `friends`; `pageForMode`, `reconcileSidebarMode` and `restoredSidebarMode` treat it like `teams`. The sidebar is the Friends root (D3); the main area is a chat or one page (Add friend, My card, Profile settings, Blocked people). |
 | Web | `/friends` (list and chat) and `/friends/add`. Both belong to the `teams` security zone (`securityZone`, `firebase.json` headers and CSP, exactly as `/teams`). |
-| iOS | `AppTab.friends` after `.teams` and before `.settings`, titled "Friends" / "好友". |
-| Android | `AppTab.Friends` after `Teams` and before `Settings`, same title. |
+| iOS | `AppTab.friends` in the drawer group `.contacts`, before `.teams`, titled "Friends" / "好友". Its root is the list of private chats (`UnifiedInboxView`); D3 is the contacts page, opened from the root. |
+| Android | `AppTab.Friends` in the drawer group `Contacts`, before `Teams`, same title. Its root is the list of private chats (`InboxScreen`); D3 is the contacts page, opened from the root. |
 
 **D2 Account and data sources.**
 - Friends uses the Teams Firebase account. Signed out, Friends shows the Teams signed-out state with `friends_signin`.
@@ -57,7 +57,7 @@ Wire types are in appendix A.
 
 ### Screens
 
-**D3 Friends root.** Header: `friends_title`, an Add friend button (`friends_add`) and a "more" menu with exactly two
+**D3 Friends root** (on iOS and Android: the contacts page, titled `friends_contacts`). Header: `friends_title`, an Add friend button (`friends_add`) and a "more" menu with exactly two
 items, `friends_profile_title` and `friends_blocked_title` (these two screens are reached only from here, on every
 client). Body, top to bottom:
 1. Name banner when `profile.displayName` is `Member` (the backend fallback): `friends_name_prompt` with the action

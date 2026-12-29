@@ -422,8 +422,6 @@ class UnifiedLocalApps private constructor(private val context: Context) {
         return RestoredAuthoringSource(AuthoringDirectory.created(value.getString("sourceDirectory"),
             value.getString("sourceId"), value.getString("sourcePath"), request.selectionId), value.getJSONObject("record").appRecord())
     }
-    fun markOpened(id: String) { opened.edit().putLong(id, System.currentTimeMillis()).apply(); mutableState.value = mutableState.value.copy(openedRevision = mutableState.value.openedRevision + 1) }
-    fun drawerApps(records: List<AppRecord>) = records.map { MyApp(it.id, it.name, "", opened.getLong(it.id, 0).takeIf { time -> time > 0 }) }
     fun hostFile(guestPath: String): File {
         val dirs = MobileUserStorage.directories(context)
         require(guestPath.startsWith(dirs.guestHome + "/") && guestPath.split('/').none { it == "." || it == ".." }) { "Invalid Linux user directory" }

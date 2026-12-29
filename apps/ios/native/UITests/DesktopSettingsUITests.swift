@@ -13,13 +13,13 @@ final class DesktopSettingsUITests: XCTestCase {
         }
         app.launch()
         app.openSettingsTab(timeout: 12)
-        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(app.pageSearchField.waitForExistence(timeout: 5), app.debugDescription)
         return app
     }
 
     func testSearchKeepsDisconnectedEngineSettingsAccessible() {
         let app = launch()
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         search.tap()
         search.typeText("routing")
         let providers = app.buttons["settings.page.custom-providers"]
@@ -58,13 +58,13 @@ final class DesktopSettingsUITests: XCTestCase {
             let advanced = app.buttons["provider.advanced"]
             XCTAssertTrue(advanced.exists)
             attach("Models-\(theme)-\(largeText ? "large" : "standard")")
-            if !addProvider.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            if !addProvider.isHittable { app.pageList.swipeUp() }
             addProvider.tap()
             let preset = app.buttons["provider.preset.deepseek"]
             XCTAssertTrue(preset.waitForExistence(timeout: 8), app.debugDescription)
-            if !preset.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            if !preset.isHittable { app.pageList.swipeUp() }
             attach("Providers-\(theme)-\(largeText ? "large" : "standard")")
-            let presetSearch = app.searchFields.firstMatch
+            let presetSearch = app.pageSearchField
             presetSearch.tap()
             presetSearch.typeText("DeepSeek")
             XCTAssertTrue(preset.exists)
@@ -92,7 +92,7 @@ final class DesktopSettingsUITests: XCTestCase {
                 app.collectionViews.allElementsBoundByIndex.last!.swipeUp()
             }
             model.tap()
-            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.pageSearchField.waitForExistence(timeout: 5))
             let modelVisibility = app.buttons["provider.model.visibility"]
             for _ in 0..<8 {
                 if modelVisibility.isHittable { break }
@@ -126,7 +126,7 @@ final class DesktopSettingsUITests: XCTestCase {
             }
             XCTAssertTrue(custom.exists, app.debugDescription)
             attach("Model-selection-\(theme)-\(largeText ? "large" : "standard")")
-            let modelSearch = app.searchFields.firstMatch
+            let modelSearch = app.pageSearchField
             modelSearch.tap()
             modelSearch.typeText("no-such-model-native-ui")
             XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "provider.model.select.")).firstMatch.exists)
@@ -149,7 +149,7 @@ final class DesktopSettingsUITests: XCTestCase {
 
     func testRemovedWebProviderSettingsAreNotSearchable() {
         let app = launch()
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         search.tap()
         search.typeText("web")
         XCTAssertFalse(app.buttons["settings.page.web-search"].exists)
@@ -161,7 +161,7 @@ final class DesktopSettingsUITests: XCTestCase {
         for (theme, largeText, language) in [("light", false, "en"), ("dark", false, "zh-Hans"), ("light", true, "en")] {
             let app = launch(theme: theme, largeText: largeText, language: language)
             let account = app.buttons["settings.page.account"]
-            if !account.isHittable { app.collectionViews.firstMatch.swipeUp() }
+            if !account.isHittable { app.pageList.swipeUp() }
             account.tap()
             XCTAssertTrue(app.staticTexts["account.heading"].waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(app.buttons["settings.apply-saved"].exists)
@@ -247,7 +247,7 @@ final class DesktopSettingsUITests: XCTestCase {
         attach("Phone-LargeText-Composer")
         app.buttons["composer.model"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["composer.model.menu"].waitForExistence(timeout: 5), app.debugDescription)
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         XCTAssertTrue(search.isHittable, app.debugDescription)
         search.tap()
         search.typeText("sonnet")

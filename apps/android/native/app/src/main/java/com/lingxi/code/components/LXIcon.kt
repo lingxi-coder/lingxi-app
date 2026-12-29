@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Construction
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
@@ -70,6 +71,8 @@ enum class LXIconName {
     Bot,
     /** The Teams tab: a group of people ([Link], which the old Teams drawer row used, is not one). */
     Users,
+    /** The Code section. */
+    Code,
     /** The Friends tab: one person, as [Users] is a group. */
     User,
 }
@@ -165,6 +168,7 @@ val LXIconName.materialIcon: ImageVector get() = when (this) {
     LXIconName.ArrowRight -> Icons.AutoMirrored.Outlined.ArrowForward
     LXIconName.Bot -> Icons.Outlined.SmartToy
     LXIconName.Users -> Icons.Outlined.Groups
+    LXIconName.Code -> Icons.Outlined.Code
     LXIconName.User -> Icons.Outlined.Person
 }
 

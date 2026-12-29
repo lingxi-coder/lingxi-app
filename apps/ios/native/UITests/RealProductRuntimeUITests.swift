@@ -11,11 +11,10 @@ final class RealProductRuntimeUITests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.terminate()
         app.launch()
-        XCTAssertTrue(app.scrollViews["conversation.message-list"].waitForExistence(timeout: 30), app.debugDescription)
-        let trigger = app.navigationBars.firstMatch.buttons.element(boundBy: 0)
-        XCTAssertTrue(trigger.waitForExistence(timeout: 10), app.debugDescription)
-        trigger.tap()
-        let terminal = app.buttons["drawer.terminal"]
+        app.selectTab(.chat, timeout: 30)
+        XCTAssertTrue(app.buttons["home.more"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["home.more"].tap()
+        let terminal = app.buttons["home.terminal"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 10), app.debugDescription)
         terminal.tap()
         let input = app.textFields["terminal.input"]

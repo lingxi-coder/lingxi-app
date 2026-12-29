@@ -1,13 +1,14 @@
 import XCTest
 
 final class UnifiedInboxUITests: XCTestCase {
-    func testPrivateChatsKeepsMoreWithoutTeamsOrSearch() {
+    func testFriendsListsPrivateChatsAndLeadsToContacts() {
         let app = XCUIApplication()
         app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
         app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
         app.launchEnvironment["LINGXI_UI_TEST_INBOX_SEARCH"] = "1"
         app.launch()
+        app.selectTab(.friends, timeout: 20)
 
         let alpha = app.buttons["inbox.row.team:qa-alpha:friend_chat"]
         let beta = app.buttons["inbox.row.team:qa-beta:friend_chat"]
@@ -21,27 +22,10 @@ final class UnifiedInboxUITests: XCTestCase {
         let options = app.buttons["inbox.options"]
         XCTAssertTrue(options.isHittable)
         options.tap()
-        XCTAssertTrue(app.buttons["inbox.new-conversation"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["inbox.workspace"].exists)
-    }
-
-    func testPrivateChatsCanOpenAndReturnFromWorkspace() {
-        let app = XCUIApplication()
-        app.launchEnvironment["LINGXI_UI_TESTING"] = "1"
-        app.launchEnvironment["LINGXI_UI_TEST_INBOX"] = "1"
-        app.launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
-        app.launch()
-        let options = app.buttons["inbox.options"]
-        let workspace = app.buttons["inbox.workspace"]
-        XCTAssertTrue(options.waitForExistence(timeout: 20))
-        XCTAssertFalse(app.textViews["composer.input"].exists)
-        options.tap()
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        workspace.tap()
-        XCTAssertTrue(app.buttons["drawer.entry.projects"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["inbox.teams"].exists)
-        XCTAssertFalse(app.buttons["inbox.toggle-search"].exists)
+        XCTAssertTrue(app.buttons["inbox.add-friend"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["inbox.new-conversation"].exists)
+        XCTAssertFalse(app.buttons["inbox.workspace"].exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
+        XCTAssertTrue(app.buttons["friends.contacts"].waitForExistence(timeout: 5))
     }
 }

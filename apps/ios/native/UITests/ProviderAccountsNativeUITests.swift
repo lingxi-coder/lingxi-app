@@ -53,7 +53,7 @@ final class ProviderAccountsNativeUITests: XCTestCase {
         let delete = app.buttons["Remove this account"]
         for _ in 0..<8 {
             if delete.isHittable { break }
-            app.collectionViews.firstMatch.swipeUp()
+            app.pageList.swipeUp()
         }
         XCTAssertTrue(delete.isHittable, app.debugDescription)
         delete.tap()
@@ -188,7 +188,7 @@ final class ProviderAccountsNativeUITests: XCTestCase {
         addProvider.tap()
         let preset = app.buttons["provider.preset.\(presetID)"]
         XCTAssertTrue(preset.waitForExistence(timeout: 15), app.debugDescription)
-        if !preset.isHittable { app.collectionViews.firstMatch.swipeUp() }
+        if !preset.isHittable { app.pageList.swipeUp() }
         preset.tap()
         let accounts = app.buttons["provider.accounts"]
         XCTAssertTrue(accounts.waitForExistence(timeout: 10), app.debugDescription)

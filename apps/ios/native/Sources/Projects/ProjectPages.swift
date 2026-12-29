@@ -1,145 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The projects list: where workspaces are created and imported. Replaces the
-/// per-project cards the sidebar used to carry.
-struct ProjectsPage: View {
-    @Environment(\.theme) private var t
-    @Bindable var projectStore: ProjectStore
-    /// Pin time per workspace key (`project.<id>`).
-    let workspacePinnedAt: [String: Date]
-    let mode: SessionMode
-    let onOpenProject: (String) -> Void
-
-    @State private var createName = ""
-    @State private var showCreateAlert = false
-    @State private var showFolderPicker = false
-
-    private var projects: [ProjectSnapshot] {
-        RecentSessionsBuilder.sortedProjects(projectStore.projects.filter { $0.record.visibleModes.contains(mode) }, pinnedAt: workspacePinnedAt)
-    }
-
-    var body: some View {
-        List {
-            if projects.isEmpty {
-                VStack(spacing: 12) {
-                    Image(systemName: "folder").font(.largeTitle).foregroundStyle(t.accent).accessibilityHidden(true)
-                    Text("drawer_no_projects_detail")
-                        .font(.subheadline).foregroundStyle(t.text2).multilineTextAlignment(.center)
-                        .accessibilityIdentifier("projects.empty")
-                    Menu {
-                        projectActions
-                    } label: {
-                        Text("drawer_new_or_import_project").frame(minHeight: 32)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(t.accent)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 32)
-                .listRowBackground(Color.clear)
-            }
-            ForEach(projects) { project in
-                Button { onOpenProject(project.id) } label: {
-                    HStack(spacing: 12) {
-                        LXIcon(name: .folder, size: 18, color: t.text3, stroke: 1.8)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(project.record.name)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(t.text)
-                                    .lineLimit(1)
-                                if workspacePinnedAt[ConversationScope.project(project.id).workspaceKey] != nil {
-                                    Image(systemName: "pin.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(t.text4)
-                                }
-                            }
-                            Text("\(project.record.syncState.label) · \(project.sessions.filter { !$0.isArchived && $0.mode == mode }.count)")
-                                .font(.caption)
-                                .foregroundStyle(t.text4)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 8)
-                        LXIcon(name: .chevronR, size: 12, color: t.text4, stroke: 1.7)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("projects.row.\(project.id)")
-            }
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(t.windowBg.ignoresSafeArea())
-        .navigationTitle(AppTab.projects.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    projectActions
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("drawer_new_or_import_project")
-                .accessibilityIdentifier("projects.create")
-            }
-        }
-        .alert(String(localized: "drawer_new_local_project"), isPresented: $showCreateAlert) {
-            TextField("drawer_project_name_placeholder", text: $createName)
-            Button("common_create") { createProject() }
-                .disabled(createName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("common_cancel", role: .cancel) {}
-        } message: {
-            Text("drawer_workspace_saved_note")
-        }
-        .fileImporter(
-            isPresented: $showFolderPicker,
-            allowedContentTypes: [.folder],
-            allowsMultipleSelection: false,
-            onCompletion: importFolder
-        )
-        .accessibilityIdentifier("projects.page")
-    }
-
-    @ViewBuilder private var projectActions: some View {
-        Button("drawer_new_local_project") {
-            createName = ""
-            showCreateAlert = true
-        }
-        Button("drawer_import_folder") { showFolderPicker = true }
-    }
-
-    private func createProject() {
-        let name = createName
-        Task { @MainActor in
-            do {
-                let project = try await projectStore.createInternal(name: name, mode: mode)
-                onOpenProject(project.id)
-            } catch {
-                projectStore.errorMessage = error.localizedDescription
-            }
-        }
-    }
-
-    private func importFolder(_ result: Result<[URL], Error>) {
-        switch result {
-        case let .success(urls):
-            guard let url = urls.first else { return }
-            Task { @MainActor in
-                do {
-                    let project = try await projectStore.importExternal(name: url.lastPathComponent, directoryURL: url, mode: mode)
-                    onOpenProject(project.id)
-                } catch {
-                    projectStore.errorMessage = error.localizedDescription
-                }
-            }
-        case let .failure(error):
-            projectStore.errorMessage = error.localizedDescription
-        }
-    }
-}
-
 /// One project: its sessions, its scheduled tasks, its terminal and — for
 /// imported folders — the sync operations.
 struct ProjectPage: View {
@@ -148,13 +9,14 @@ struct ProjectPage: View {
     @Bindable var projectStore: ProjectStore
     let projectID: String
     let activeScope: ConversationScope
+    /// The live conversation's mode; its catalog is only fresher than the index for that mode.
+    let activeMode: SessionMode
     let mode: SessionMode
     let cronState: CronRepositoryState
     let isPinned: Bool
     let activeSession: String
     let onTogglePinned: () -> Void
-    /// nil while the list shows every mode: the caller keeps its current mode.
-    let onNewSession: (SessionMode?) -> Void
+    let onNewSession: () -> Void
     let onOpenSession: (SessionMode, String, String?) -> Void
     /// `(scopeID, taskID)`; `(nil, nil)` opens the full task list.
     let onOpenCron: (String?, String?) -> Void
@@ -169,13 +31,14 @@ struct ProjectPage: View {
         projectStore: ProjectStore,
         projectID: String,
         activeScope: ConversationScope,
+        activeMode: SessionMode,
         mode: SessionMode,
         source: any ConversationSource,
         cronState: CronRepositoryState,
         isPinned: Bool,
         activeSession: String,
         onTogglePinned: @escaping () -> Void,
-        onNewSession: @escaping (SessionMode?) -> Void,
+        onNewSession: @escaping () -> Void,
         onOpenSession: @escaping (SessionMode, String, String?) -> Void,
         onOpenCron: @escaping (String?, String?) -> Void,
         onOpenTerminal: @escaping () -> Void,
@@ -184,6 +47,7 @@ struct ProjectPage: View {
         self.projectStore = projectStore
         self.projectID = projectID
         self.activeScope = activeScope
+        self.activeMode = activeMode
         self.mode = mode
         self.cronState = cronState
         self.isPinned = isPinned
@@ -255,15 +119,15 @@ struct ProjectPage: View {
         // The bound project's live catalog is fresher than the cached index.
         let scope = ConversationScope.project(projectID)
         let index = projectStore.sessionListingIndex()
-        let live = activeScope == scope ? convo.engineSessions.filter { index?.allows($0.id, in: scope) == true } : []
+        let live = activeScope == scope && activeMode == mode ? convo.engineSessions.filter { index?.allows($0.id, in: scope) == true } : []
         let cached = project.sessions.filter { index?.allows($0.sessionId, in: scope) == true }
         let scopeRows = WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: cached)
-        let rows = RecentSessionsBuilder.sessions(in: scopeRows, filter: mode == .chat ? .chat : .code)
+        let rows = RecentSessionsBuilder.sessions(in: scopeRows, mode: mode)
         let tasks = cronState.tasks.filter { $0.scope.projectID == projectID }
         List {
             Section {
                 HStack(spacing: 8) {
-                    Button { onNewSession(mode) } label: {
+                    Button { onNewSession() } label: {
                         Label("chat_new_chat", systemImage: "square.and.pencil")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)

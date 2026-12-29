@@ -2027,65 +2027,56 @@
     },
     "drawerAvailable": [
       {
-        "tab": "chats",
+        "tab": "chat",
         "depth": 0,
-        "messagesRoot": true,
         "covered": false,
         "expect": true
       },
       {
-        "tab": "chats",
-        "depth": 0,
-        "messagesRoot": false,
+        "tab": "chat",
+        "depth": 1,
         "covered": false,
         "expect": false
       },
       {
-        "tab": "projects",
+        "tab": "code",
         "depth": 0,
-        "messagesRoot": true,
         "covered": false,
         "expect": true
       },
       {
-        "tab": "projects",
+        "tab": "code",
         "depth": 1,
-        "messagesRoot": true,
         "covered": false,
         "expect": false
       },
       {
         "tab": "cron",
         "depth": 1,
-        "messagesRoot": true,
         "covered": false,
         "expect": false
       },
       {
         "tab": "teams",
         "depth": 0,
-        "messagesRoot": true,
         "covered": false,
         "expect": true
       },
       {
         "tab": "teams",
         "depth": 1,
-        "messagesRoot": true,
         "covered": false,
         "expect": false
       },
       {
         "tab": "settings",
         "depth": 0,
-        "messagesRoot": true,
         "covered": true,
         "expect": false
       },
       {
         "tab": "notifications",
         "depth": 0,
-        "messagesRoot": true,
         "covered": false,
         "expect": true
       }
@@ -2093,31 +2084,31 @@
     "tabForLink": [
       {
         "route": "session/abc",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "new",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "project/p",
-        "expect": "projects"
+        "expect": "code"
       },
       {
         "route": "apps/a",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "market/m",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "runtime/agent/r1",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "terminal/interactive",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "cron/run/r1",
@@ -2178,12 +2169,12 @@
     ],
     "settingsJump": [
       {
-        "name": "jump from chats then back",
+        "name": "jump from chat then back",
         "events": [
           {
             "type": "jump",
             "page": "account",
-            "origin": "chats"
+            "origin": "chat"
           },
           {
             "type": "back"
@@ -2194,12 +2185,12 @@
             "event": {
               "type": "jump",
               "page": "account",
-              "origin": "chats"
+              "origin": "chat"
             },
             "stack": [
               "account"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {
@@ -2208,7 +2199,7 @@
             },
             "stack": [],
             "origin": null,
-            "leaveTo": "chats"
+            "leaveTo": "chat"
           }
         ]
       },
@@ -2218,7 +2209,7 @@
           {
             "type": "jump",
             "page": "providerList",
-            "origin": "chats"
+            "origin": "chat"
           },
           {
             "type": "push",
@@ -2236,12 +2227,12 @@
             "event": {
               "type": "jump",
               "page": "providerList",
-              "origin": "chats"
+              "origin": "chat"
             },
             "stack": [
               "providerList"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {
@@ -2253,7 +2244,7 @@
               "providerList",
               "providerEdit"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {
@@ -2263,7 +2254,7 @@
             "stack": [
               "providerList"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {
@@ -2272,7 +2263,7 @@
             },
             "stack": [],
             "origin": null,
-            "leaveTo": "chats"
+            "leaveTo": "chat"
           }
         ]
       },
@@ -2449,7 +2440,7 @@
           {
             "type": "jump",
             "page": "account",
-            "origin": "chats"
+            "origin": "chat"
           },
           {
             "type": "push",
@@ -2469,12 +2460,12 @@
             "event": {
               "type": "jump",
               "page": "account",
-              "origin": "chats"
+              "origin": "chat"
             },
             "stack": [
               "account"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {
@@ -2486,7 +2477,7 @@
               "account",
               "x"
             ],
-            "origin": "chats",
+            "origin": "chat",
             "leaveTo": null
           },
           {

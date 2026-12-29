@@ -2,7 +2,8 @@ import UIKit
 import XCTest
 
 enum ShellTab: String, CaseIterable {
-    case chats, projects, teams, friends, bots, cron, notifications, settings
+    /// In drawer order; the last two share the footer.
+    case chat, code, cron, friends, teams, bots, settings, notifications
     var identifier: String { "tab." + rawValue }
 }
 
@@ -12,8 +13,20 @@ extension XCUIApplication {
         launchEnvironment["LINGXI_ISOLATED_SIM_TEST"] = "1"
     }
 
+    // The Chat and Code lists stay in the hierarchy while another section covers them, so `firstMatch` may find them first.
+    /// The list of the page on screen, when that is not the Chat or Code list.
+    var pageList: XCUIElement {
+        collectionViews.matching(NSPredicate(format: "NOT (identifier IN %@)", ["home.chat", "home.code"])).firstMatch
+    }
+
+    /// The search field of the page on screen, when that is not the Chat or Code list.
+    var pageSearchField: XCUIElement {
+        let home = ["搜索会话", "搜尋會話", "Search sessions", "会話を検索", "대화 검색", "搜索会话和项目", "搜尋會話和專案", "Search sessions and projects", "会話とプロジェクトを検索", "대화 및 프로젝트 검색"]
+        return searchFields.matching(NSPredicate(format: "NOT (placeholderValue IN %@)", home)).firstMatch
+    }
+
     func openMainNavigation(timeout: TimeInterval = 12, file: StaticString = #filePath, line: UInt = #line) {
-        if buttons[ShellTab.chats.identifier].firstMatch.isHittable { return }
+        if buttons[ShellTab.chat.identifier].firstMatch.isHittable { return }
         let open = buttons["navigation.open"].firstMatch
         guard open.waitForExistence(timeout: timeout) else {
             XCTFail("Drawer trigger did not appear. " + debugDescription, file: file, line: line)
@@ -72,7 +85,7 @@ final class TabNavigationUITests: XCTestCase {
         app.isolateSimulatorServices()
         app.launchArguments += ["-AppleLanguages", "(zh-Hans)"]
         app.launch()
-        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 20), app.debugDescription)
     }
 
     func testTabletRotationPreservesTheSelectedDestination() throws {
@@ -87,29 +100,33 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(row.isSelected)
     }
 
-    func testDrawerAccountOpensSignInAndReturnsToNotifications() {
+    func testDrawerAccountOpensSettings() {
         app.selectTab(.notifications)
         app.openMainNavigation()
-        let account = app.buttons["navigation.account"]
+        let account = app.buttons["tab.settings"].firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 8))
         XCTAssertEqual(account.label, "登录灵犀账户")
         account.tap()
 
-        XCTAssertTrue(app.textFields["account.email"].waitForExistence(timeout: 8))
-        app.settingsPageBackButton().tap()
-        XCTAssertTrue(app.descendants(matching: .any)["notifications.list"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 8))
     }
 
-    func testProjectConversationReturnsToTheProject() {
-        app.selectTab(.projects)
-        app.buttons["projects.create"].tap()
-        app.buttons["新建本地项目"].tap()
+    /// Leaves the new project's page open and returns its "new session" button.
+    private func createProject() -> XCUIElement {
+        app.selectTab(.code)
+        app.buttons["home.more"].firstMatch.tap()
+        app.buttons["projects.create"].firstMatch.tap()
         let alert = app.alerts.firstMatch
         alert.textFields.firstMatch.tap()
         alert.textFields.firstMatch.typeText("Drawer " + UUID().uuidString.prefix(8))
         alert.buttons["创建"].tap()
         let newChat = app.buttons["project.new-session"].firstMatch
         XCTAssertTrue(newChat.waitForExistence(timeout: 15), app.debugDescription)
+        return newChat
+    }
+
+    func testProjectConversationReturnsToTheProject() {
+        let newChat = createProject()
         app.buttons["project.terminal"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["terminal.root"].firstMatch.waitForExistence(timeout: 12))
         app.navigationBars.buttons["BackButton"].firstMatch.tap()
@@ -120,7 +137,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(newChat.waitForExistence(timeout: 10), app.debugDescription)
     }
 
-    func testEightSectionsOpenTheirPages() {
+    func testEverySectionOpensItsPage() {
         let compact = app.windows.firstMatch.frame.width < 840
         let titleButton = app.buttons["navigation.open"].firstMatch
         func assertTitle(_ title: String) {
@@ -133,11 +150,12 @@ final class TabNavigationUITests: XCTestCase {
             }
         }
 
-        assertTitle("私聊")
+        assertTitle("Chat")
         app.openMainNavigation()
         let rows = ShellTab.allCases.map { app.buttons[$0.identifier].firstMatch }
         XCTAssertTrue(rows.allSatisfy(\.exists))
-        XCTAssertEqual(rows.map { $0.frame.minY }, rows.map { $0.frame.minY }.sorted())
+        let tops = rows.dropLast(2).map { $0.frame.minY }
+        XCTAssertEqual(tops, tops.sorted())
         XCTAssertFalse(app.buttons["navigation.teams.home"].exists)
         XCTAssertFalse(app.tabBars.firstMatch.exists)
         let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -155,7 +173,7 @@ final class TabNavigationUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         assertTitle("团队")
         let titles: [(ShellTab, String)] = [
-            (.projects, "项目"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
+            (.code, "Code"), (.friends, "好友"), (.bots, "远程控制器"), (.cron, "定时任务"), (.notifications, "通知")
         ]
         for (section, title) in titles {
             app.selectTab(section)
@@ -164,38 +182,23 @@ final class TabNavigationUITests: XCTestCase {
         app.selectTab(.settings)
         XCTAssertTrue(app.descendants(matching: .any)["settings.root"].firstMatch.waitForExistence(timeout: 10))
         assertTitle("设置")
-        app.selectTab(.chats)
-        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 10))
+        app.selectTab(.chat)
+        XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 10))
     }
 
     func testCompactDrawerUsesTheEdgeAndDismissesFromTheBackdrop() throws {
         try XCTSkipUnless(app.windows.firstMatch.frame.width < 840)
         let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
         edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)))
-        let projects = app.buttons["tab.projects"].firstMatch
-        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        let code = app.buttons["tab.code"].firstMatch
+        XCTAssertTrue(code.waitForExistence(timeout: 5))
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
-        XCTAssertTrue(app.buttons["inbox.options"].waitForExistence(timeout: 5))
-        XCTAssertFalse(projects.isHittable)
+        XCTAssertTrue(app.buttons["home.new-session"].waitForExistence(timeout: 5))
+        XCTAssertFalse(code.isHittable)
     }
 
-    func testTeamsAndWorkspaceReturnToMessages() {
-        app.selectTab(.teams)
-        app.buttons["navigation.teams.home"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["teams.signedout"].firstMatch.waitForExistence(timeout: 12))
-        app.selectTab(.chats)
-        let options = app.buttons["inbox.options"]
-        XCTAssertTrue(options.waitForExistence(timeout: 12))
-        options.tap()
-        app.buttons["inbox.workspace"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["drawer.search"].firstMatch.waitForExistence(timeout: 12))
-        app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(options.waitForExistence(timeout: 12))
-    }
-
-    func testNewConversationWorksFromTheEmptyInboxAndKeepsItsDraft() {
-        app.buttons["inbox.options"].tap()
-        app.buttons["inbox.new-conversation"].tap()
+    func testNewConversationWorksFromTheEmptyListAndKeepsItsDraft() {
+        app.buttons["home.new-session"].tap()
         let input = app.textViews["composer.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 15))
         input.tap()
@@ -209,7 +212,7 @@ final class TabNavigationUITests: XCTestCase {
         let dismiss = app.keyboards.buttons["隐藏键盘"].firstMatch
         if dismiss.isHittable { dismiss.tap() }
         // UIKit keeps a zero-height keyboard in the accessibility tree.
-        XCTAssertTrue(app.buttons["tab.chats"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["tab.chat"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
     }
 
     func testSettingsAccountDraftSurvivesSidebarNavigation() throws {
@@ -223,7 +226,7 @@ final class TabNavigationUITests: XCTestCase {
         email.tap()
         email.typeText("drawer@example.test")
         dismissTabletKeyboard()
-        app.selectTab(.projects)
+        app.selectTab(.code)
         app.selectTab(.settings)
         XCTAssertTrue(email.waitForExistence(timeout: 8))
         XCTAssertEqual(email.value as? String, "drawer@example.test")
@@ -232,24 +235,24 @@ final class TabNavigationUITests: XCTestCase {
     func testCronShortcutKeepsTheEditedTaskUntilDiscardIsConfirmed() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let name = app.textFields["任务名称"]
+        _ = createProject()
         app.selectTab(.cron)
         app.buttons["cron.add"].tap()
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         name.tap()
         name.typeText("Drawer draft")
         dismissTabletKeyboard()
-        func openWorkspaceShortcut() {
-            app.selectTab(.chats)
-            app.buttons["inbox.options"].tap()
-            app.buttons["inbox.workspace"].tap()
-            app.buttons["drawer.entry.cron"].tap()
+        func openProjectShortcut() {
+            app.selectTab(.code)
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "projects.row.")).firstMatch.tap()
+            app.buttons["project.cron.manage"].tap()
             XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 8))
         }
-        openWorkspaceShortcut()
+        openProjectShortcut()
         app.alerts.buttons["继续编辑"].tap()
         app.selectTab(.cron)
         XCTAssertEqual(name.value as? String, "Drawer draft")
-        openWorkspaceShortcut()
+        openProjectShortcut()
         app.alerts.buttons["放弃"].tap()
         XCTAssertTrue(app.buttons["cron.add"].waitForExistence(timeout: 10))
         XCTAssertFalse(name.exists)

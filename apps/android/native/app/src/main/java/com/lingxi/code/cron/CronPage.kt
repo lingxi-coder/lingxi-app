@@ -30,7 +30,7 @@ import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.theme.LingXiTheme
 
-/** Where the scheduled-task page is opened (decision D14: a pushed page of the Chats tab, not a Settings page). */
+/** Where the scheduled-task page is opened (a section of its own, not a Settings page). */
 sealed interface CronPageRoute {
     /** The task list. */
     data object Tasks : CronPageRoute
@@ -81,7 +81,7 @@ internal object CronPageTags {
 }
 
 /**
- * The scheduled-task page, mounted by `RootScreen` above the chat as a pushed page of the Chats tab
+ * The scheduled-task page, the root of the Scheduled tasks section
  * (SPEC-mobile-team-bot-ui decision D14: scheduling is not a Settings page). A back-arrow top bar over
  * [CronScreen]; [onClose] leaves the page.
  *

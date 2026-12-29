@@ -18,6 +18,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -58,6 +59,7 @@ import com.lingxi.code.account.AccountProfile
 import com.lingxi.code.inbox.ConversationUnread
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.friends.FriendLink
+import com.lingxi.code.model.SessionMode
 import com.lingxi.code.settings.SettingsRoutes
 import com.lingxi.code.theme.LingXiTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -124,13 +126,13 @@ class TabShellUiTest {
                         MainTabShell(
                             state = shell,
                             overlayOpen = overlayOpen,
-                            chats = {
+                            sessions = {
                                 Column {
                                     MainDrawerTitle(stringResource(shell.selected.titleRes))
                                     com.lingxi.code.inbox.NotificationsSettingsButton {
-                                        shell.openSettings(SettingsRoutes.MAIN, AppTab.Chats)
+                                        shell.openSettings(SettingsRoutes.MAIN, shell.selected)
                                     }
-                                    StandInChats(shell, log)
+                                    StandInSessions(shell, log)
                                 }
                             },
                             notifications = { StandInTab(AppTab.Notifications, it, log) },
@@ -193,25 +195,29 @@ class TabShellUiTest {
         if (widthDp >= WideBreakpoint) rule.onNodeWithTag(UiTags.tab(tab.key)).assertIsSelected()
     }
 
-    @Test fun compactDrawerOffersEightSectionsAndBackDismissesIt() {
+    @Test fun compactDrawerOffersEverySectionUnderItsGroupAndBackDismissesIt() {
         launch()
         rule.onNodeWithTag("navigation.open")
-            .assertTextEquals(rule.activity.getString(AppTab.Chats.titleRes))
+            .assertTextEquals(rule.activity.getString(AppTab.Chat.titleRes))
             .performTouchInput { click(Offset(width * 0.8f, centerY)) }
-        AppTab.destinations.forEach {
-            rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed().assertTextEquals(rule.activity.getString(it.titleRes))
+        AppTabGroup.entries.forEach { group ->
+            rule.onNodeWithText(rule.activity.getString(group.titleRes)).assertIsDisplayed()
+            group.tabs.forEach {
+                rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed().assertTextEquals(rule.activity.getString(it.titleRes))
+            }
         }
+        listOf(AppTab.Settings, AppTab.Notifications).forEach { rule.onNodeWithTag(UiTags.tab(it.key)).assertIsDisplayed() }
         rule.onNodeWithTag("navigation.team.alpha").assertDoesNotExist()
         pressBack()
-        assertSelected(AppTab.Chats)
-        for (destination in AppTab.destinations) {
+        assertSelected(AppTab.Chat)
+        for (destination in AppTab.entries) {
             tap(destination)
             assertSelected(destination)
             rule.onNodeWithTag("navigation.open").assertIsDisplayed().assertTextEquals(rule.activity.getString(destination.titleRes))
         }
     }
 
-    @Test fun drawerAccountReflectsTheSessionAndReturnsToTheOrigin() {
+    @Test fun drawerAccountReflectsTheSessionAndOpensSettings() {
         launch()
         tap(AppTab.Notifications)
         rule.onNodeWithTag("navigation.open").performClick()
@@ -219,12 +225,12 @@ class TabShellUiTest {
             directory = directory.copy(teams = List(24) { firstTeam.copy(id = "team-$it", name = "Team $it") })
         }
         rule.onNodeWithTag(UiTags.tab(AppTab.Teams.key)).performClick()
-        val row = rule.onNodeWithTag("navigation.account")
+        val row = rule.onNodeWithTag(UiTags.tab(AppTab.Settings.key))
         val signIn = rule.activity.getString(R.string.drawer_account_signed_out_title)
         row.assertIsDisplayed().assertTextContains(signIn)
 
         rule.runOnIdle { account = AccountProfile("test-user", "alex@example.test", "Alex", true) }
-        row.assertTextContains("Alex").assertTextContains(rule.activity.getString(R.string.account_signed_in))
+        row.assertTextContains("Alex").assertTextContains(rule.activity.getString(R.string.settings_title_main))
         rule.runOnIdle { account = account?.copy(name = null) }
         row.assertTextContains("alex@example.test")
         rule.runOnIdle { account = null }
@@ -232,10 +238,10 @@ class TabShellUiTest {
 
         assertSelected(AppTab.Settings)
         val jump = rule.runOnIdle { state.settingsJump }
-        assertEquals(SettingsRoutes.ACCOUNT, jump?.route)
-        assertEquals(AppTab.Notifications, jump?.origin)
+        assertEquals(SettingsRoutes.MAIN, jump?.route)
+        assertNull("Settings is a section of its own from here", jump?.origin)
         pressBack()
-        assertSelected(AppTab.Notifications)
+        assertSelected(AppTab.Chat)
     }
 
     @Test fun drawerTeamListExpandsSwitchesTeamsAndFollowsMembershipChanges() {
@@ -266,13 +272,13 @@ class TabShellUiTest {
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Test
-    fun hiddenChatsKeepsItsTopBarComposedWithoutMeasuringItEvenAfterItWasVisible() {
+    fun hiddenSessionsKeepItsTopBarComposedWithoutMeasuringItEvenAfterItWasVisible() {
         var title by mutableStateOf("first chat title")
         val measures = AtomicInteger()
         rule.setContent {
             LingXiTheme {
                 state = remember { TabShellState(AppTab.Teams) }
-                MainTabShell(state, false, chats = {
+                MainTabShell(state, false, sessions = {
                     TopAppBar(title = { Column {
                         Text(title, onTextLayout = { measures.incrementAndGet() })
                         Text("A second line exercises the title baseline")
@@ -282,7 +288,7 @@ class TabShellUiTest {
         }
         rule.onNodeWithText("visible teams").assertIsDisplayed()
         assertEquals("A cold hidden chat must not measure its title", 0, measures.get())
-        rule.runOnIdle { state.select(AppTab.Chats) }
+        rule.runOnIdle { state.select(AppTab.Chat) }
         rule.onNodeWithText("first chat title").assertIsDisplayed()
         assertTrue(measures.get() > 0)
         rule.runOnIdle { state.select(AppTab.Teams) }
@@ -291,25 +297,25 @@ class TabShellUiTest {
         rule.waitForIdle()
         assertEquals("Hidden updates must stay out of layout", before, measures.get())
         rule.onNodeWithText("visible teams").assertIsDisplayed()
-        rule.runOnIdle { state.select(AppTab.Chats) }
+        rule.runOnIdle { state.select(AppTab.Chat) }
         rule.onNodeWithText("Streaming changed this title while Teams is selected").assertIsDisplayed()
     }
 
     @Test
-    fun chatsStaysComposedWhileAnotherTabIsSelected() {
+    fun theSessionsStayComposedWhileAnotherTabIsSelected() {
         launch()
-        rule.onNodeWithTag("chats.draft").performClick()
-        rule.onNodeWithTag("chats.draft").performClick()
-        rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=2")
+        rule.onNodeWithTag("sessions.draft").performClick()
+        rule.onNodeWithTag("sessions.draft").performClick()
+        rule.onNodeWithTag("sessions.drafts").assertTextEquals("drafts=2")
 
         openSettings()
         // Out of sight and out of the accessibility tree ...
-        rule.onNodeWithTag("chats.drafts").assertDoesNotExist()
+        rule.onNodeWithTag("sessions.drafts").assertDoesNotExist()
         rule.onNodeWithTag("body.settings").assertIsDisplayed()
-        tap(AppTab.Chats)
+        tap(AppTab.Chat)
 
         // ... but never recreated: this counter is plain `remember`, not saved state.
-        rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=2")
+        rule.onNodeWithTag("sessions.drafts").assertTextEquals("drafts=2")
     }
 
     @Test
@@ -353,13 +359,13 @@ class TabShellUiTest {
     // --- Back -------------------------------------------------------------------------------
 
     @Test
-    fun back_onAnotherTabRootReturnsToChats() {
+    fun back_onAnotherTabRootReturnsToTheSessions() {
         launch()
         openSettings()
 
         pressBack()
 
-        assertSelected(AppTab.Chats)
+        assertSelected(AppTab.Chat)
         assertBarShown()
     }
 
@@ -376,37 +382,37 @@ class TabShellUiTest {
         assertEquals(listOf("teams.pop"), log)
 
         pressBack()
-        assertSelected(AppTab.Chats)
+        assertSelected(AppTab.Chat)
     }
 
     @Test
-    fun back_neverReachesAChatsPageTheUserCannotSee() {
+    fun back_neverReachesASessionPageTheUserCannotSee() {
         launch()
-        rule.onNodeWithTag("chats.push").performClick()
+        rule.onNodeWithTag("sessions.push").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("chats.pages").assertTextEquals("pages=1")
+        rule.onNodeWithTag("sessions.pages").assertTextEquals("pages=1")
         assertNoBar()
 
-        // A link selects Bots while a Chats page is open.
+        // A link selects Bots while a session page is open.
         rule.runOnUiThread { state.select(AppTab.Bots) }
         rule.waitForIdle()
         assertBarShown()
         pressBack()
 
-        // Back left Bots for Chats; the Chats page stayed open and nothing in Chats handled the press.
-        assertEquals(AppTab.Chats, rule.runOnUiThread { state.selected })
-        assertTrue("Chats must not handle Back while hidden: $log", log.none { it == "chats.closePage" })
-        rule.onNodeWithTag("chats.pages").assertTextEquals("pages=1")
+        // Back left Bots for Chat; the page stayed open and nothing on it handled the press.
+        assertEquals(AppTab.Chat, rule.runOnUiThread { state.selected })
+        assertTrue("The session page must not handle Back while hidden: $log", log.none { it == "sessions.closePage" })
+        rule.onNodeWithTag("sessions.pages").assertTextEquals("pages=1")
 
-        // Now that Chats is showing again, its own page is the next thing Back closes.
+        // Now that Chat is showing again, its own page is the next thing Back closes.
         pressBack()
-        assertEquals(listOf("chats.closePage"), log)
-        rule.onNodeWithTag("chats.pages").assertTextEquals("pages=0")
+        assertEquals(listOf("sessions.closePage"), log)
+        rule.onNodeWithTag("sessions.pages").assertTextEquals("pages=0")
         assertBarShown()
     }
 
     @Test
-    fun wide_backPopsTheVisibleTabBeforeReturningToChats() {
+    fun wide_backPopsTheVisibleTabBeforeReturningToTheSessions() {
         launch(WIDE_WIDTH)
         tap(AppTab.Teams)
         rule.onNodeWithTag("teams.push").performClick()
@@ -415,7 +421,7 @@ class TabShellUiTest {
         rule.onNodeWithTag("teams.depth").assertTextEquals("depth=0")
         assertSelected(AppTab.Teams)
         pressBack()
-        assertSelected(AppTab.Chats)
+        assertSelected(AppTab.Chat)
     }
 
     // --- links and shortcuts ----------------------------------------------------------------
@@ -424,14 +430,14 @@ class TabShellUiTest {
     fun openSettingsSelectsSettingsAndPublishesTheJumpOnce() {
         launch()
 
-        rule.runOnUiThread { state.openSettings(SettingsRoutes.ACCOUNT, AppTab.Chats) }
+        rule.runOnUiThread { state.openSettings(SettingsRoutes.ACCOUNT, AppTab.Chat) }
         rule.waitForIdle()
 
         assertEquals(AppTab.Settings, rule.runOnUiThread { state.selected })
         val jump = rule.runOnUiThread { state.settingsJump }
         assertNotNull(jump)
         assertEquals(SettingsRoutes.ACCOUNT, jump!!.route)
-        assertEquals(AppTab.Chats, jump.origin)
+        assertEquals(AppTab.Chat, jump.origin)
 
         rule.runOnUiThread { state.onSettingsJumpHandled(jump.id) }
         assertNull(rule.runOnUiThread { state.settingsJump })
@@ -466,7 +472,7 @@ class TabShellUiTest {
         assertNull(rule.runOnUiThread { state.friendsRequest })
 
         // A Friends link is selected like the others from any tab, and each kind of link keeps its own payload.
-        tap(AppTab.Chats)
+        tap(AppTab.Chat)
         rule.runOnUiThread { state.requestFriends(FriendLink.Chat("u2")) }
         rule.waitForIdle()
         assertSelected(AppTab.Friends)
@@ -497,11 +503,11 @@ class TabShellUiTest {
         assertSelected(AppTab.Friends)
         assertEquals(listOf("friends.pop"), log)
 
-        // On its root a re-tap scrolls to the top, and Back goes to Chats.
+        // On its root a re-tap scrolls to the top, and Back goes to Chat.
         tap(AppTab.Friends)
         assertEquals(listOf("friends.pop", "friends.top"), log)
         pressBack()
-        assertSelected(AppTab.Chats)
+        assertSelected(AppTab.Chat)
     }
 
     // --- the wide layout --------------------------------------------------------------------
@@ -529,28 +535,43 @@ class TabShellUiTest {
     }
 
     @Test
-    fun wide_retapOnChatsClosesItsPushedPages() {
+    fun wide_retapOnChatClosesItsPushedPages() {
         launch(width = WIDE_WIDTH)
-        rule.onNodeWithTag("chats.push").performClick()
+        rule.onNodeWithTag("sessions.push").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("chats.pages").assertTextEquals("pages=1")
+        rule.onNodeWithTag("sessions.pages").assertTextEquals("pages=1")
         rule.onNodeWithTag("navigation.drawer").assertIsDisplayed()
 
-        tap(AppTab.Chats)
+        tap(AppTab.Chat)
 
-        rule.onNodeWithTag("chats.pages").assertTextEquals("pages=0")
+        rule.onNodeWithTag("sessions.pages").assertTextEquals("pages=0")
+    }
+
+    @Test fun chatAndCodeKeepTheirOwnStacksAndBackReturnsToTheSectionLeft() {
+        launch()
+        rule.runOnIdle { state.showConversation(SessionMode.Code) }
+        rule.waitForIdle()
+        assertSelected(AppTab.Code)
+        assertNoBar()
+
+        rule.runOnIdle { state.select(AppTab.Friends) }
+        rule.waitForIdle()
+        pressBack()
+        assertSelected(AppTab.Code)
+        assertEquals(1, rule.runOnIdle { state.depthOf(AppTab.Code) })
+        assertEquals(0, rule.runOnIdle { state.depthOf(AppTab.Chat) })
     }
 
     @Test fun resizingPreservesTheDestinationAndTheLiveConversation() {
         launch(838.dp)
-        rule.onNodeWithTag("chats.draft").performClick()
+        rule.onNodeWithTag("sessions.draft").performClick()
         tap(AppTab.Notifications)
         rule.runOnIdle { widthDp = 840.dp }
         assertBarShown()
         assertSelected(AppTab.Notifications)
         rule.runOnIdle { widthDp = PHONE_WIDTH }
-        tap(AppTab.Chats)
-        rule.onNodeWithTag("chats.drafts").assertTextEquals("drafts=1")
+        tap(AppTab.Chat)
+        rule.onNodeWithTag("sessions.drafts").assertTextEquals("drafts=1")
     }
 
     private companion object {
@@ -560,38 +581,39 @@ class TabShellUiTest {
 }
 
 /**
- * What the real Chats tab (`RootScreen`) tells the shell: its pushed pages, whether the drawer is open
- * and whether a full-screen overlay covers it. The counters use plain `remember` on purpose, so a
- * recreated Chats shows up as a reset.
+ * What the real session host (`RootScreen`) tells the shell: its pushed pages and whether a full-screen
+ * overlay covers it. The counters use plain `remember` on purpose, so a
+ * recreated host shows up as a reset.
  */
 @Composable
-private fun StandInChats(state: TabShellState, log: MutableList<String>) {
+private fun StandInSessions(state: TabShellState, log: MutableList<String>) {
     var drafts by remember { mutableIntStateOf(0) }
     var pages by remember { mutableIntStateOf(0) }
-    var drawerOpen by remember { mutableStateOf(false) }
     var overlay by remember { mutableStateOf(false) }
-    LaunchedEffect(pages, drawerOpen, overlay) { state.reportChatsChrome(pages, drawerOpen, overlay) }
+    LaunchedEffect(pages, overlay) { state.reportSessionChrome(pages, overlay) }
     BackHandler(enabled = pages > 0) {
-        log += "chats.closePage"
+        log += "sessions.closePage"
         pages -= 1
     }
-    OnTabReselected(AppTab.Chats) { depth -> if (depth > 0) pages = 0 }
+    DisposableEffect(state) {
+        state.onCloseSessionPages = { pages = 0 }
+        onDispose { state.onCloseSessionPages = {} }
+    }
     var input by remember { mutableStateOf("") }
-    Box(Modifier.fillMaxSize().testTag("chats.root")) {
+    Box(Modifier.fillMaxSize().testTag("sessions.root")) {
         Column(Modifier.fillMaxSize()) {
-            Text("drafts=$drafts", Modifier.testTag("chats.drafts"))
-            Text("pages=$pages", Modifier.testTag("chats.pages"))
-            Text("wide=${LocalWideLayout.current}", Modifier.testTag("chats.wide"))
-            Button(onClick = { drafts += 1 }, Modifier.testTag("chats.draft")) { Text("draft") }
-            Button(onClick = { pages += 1 }, Modifier.testTag("chats.push")) { Text("push page") }
-            Button(onClick = { drawerOpen = !drawerOpen }, Modifier.testTag("chats.drawer")) { Text("drawer") }
-            Button(onClick = { overlay = !overlay }, Modifier.testTag("chats.overlay")) { Text("overlay") }
-            BasicTextField(value = input, onValueChange = { input = it }, modifier = Modifier.testTag("chats.input"))
+            Text("drafts=$drafts", Modifier.testTag("sessions.drafts"))
+            Text("pages=$pages", Modifier.testTag("sessions.pages"))
+            Text("wide=${LocalWideLayout.current}", Modifier.testTag("sessions.wide"))
+            Button(onClick = { drafts += 1 }, Modifier.testTag("sessions.draft")) { Text("draft") }
+            Button(onClick = { pages += 1 }, Modifier.testTag("sessions.push")) { Text("push page") }
+            Button(onClick = { overlay = !overlay }, Modifier.testTag("sessions.overlay")) { Text("overlay") }
+            BasicTextField(value = input, onValueChange = { input = it }, modifier = Modifier.testTag("sessions.input"))
         }
         // On the bottom edge, padding the navigation-bar inset the way the real composer area does.
         Text(
             "probe",
-            Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).testTag("chats.probe"),
+            Modifier.align(Alignment.BottomStart).windowInsetsPadding(WindowInsets.navigationBars).testTag("sessions.probe"),
         )
     }
 }

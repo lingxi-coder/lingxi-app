@@ -126,11 +126,11 @@ class FriendsScreensUiTest {
         rule.waitForIdle()
     }
 
-    private fun showList(initial: FriendsState, open: String = "", height: Dp = 1600.dp) {
+    private fun showList(initial: FriendsState, height: Dp = 1600.dp) {
         state = initial
         show(height) {
             FriendsListScreen(
-                state = state, uid = uid, openChatUid = open, listState = rememberLazyListState(), scrollToRequests = 0,
+                state = state, uid = uid, onClose = { events += "close" }, listState = rememberLazyListState(), scrollToRequests = 0,
                 onOpenChat = { events += "chat:$it" }, onAdd = { events += "add" }, onMe = { events += "me" }, onProfile = { events += "profile" }, onBlocked = { events += "blocked" },
                 onRetry = { events += "retry" }, onRetryProfile = { events += "retryProfile" },
                 onAccept = { events += "accept:$it" }, onDecline = { events += "decline:$it" }, onCancel = { events += "cancel:$it" },
@@ -247,15 +247,6 @@ class FriendsScreensUiTest {
         rule.onNodeWithTag(FriendsTags.row("b")).assert(hasText(text(R.string.teams_preview_you), substring = true) and hasText("mine", substring = true))
         rule.onNodeWithTag(FriendsTags.row("c")).assert(hasText(text(R.string.teams_message_recalled)))
         rule.onNodeWithTag(FriendsTags.row("d")).assert(hasText(text(R.string.teams_preview_non_text)))
-    }
-
-    @Test fun theChatInFrontCountsAsReadAndEveryOtherFriendKeepsItsUnread() {
-        showList(
-            loaded(friend("a", "Ann", at = base, lastSeq = 9, readSeq = 4), friend("b", "Bob", at = base - 1, lastSeq = 7, readSeq = 4)).copy(openChatUid = "a"),
-            open = "a",
-        )
-        rule.onNodeWithTag(FriendsTags.row("a")).assert(hasContentDescription(text(R.string.tabs_badge_unread_fmt, 5)).not())
-        rule.onNodeWithTag(FriendsTags.row("b")).assert(hasContentDescription(text(R.string.tabs_badge_unread_fmt, 3)))
     }
 
     @Test fun tappingARowOpensThatFriendsChat() {
@@ -1146,7 +1137,7 @@ class FriendsScreensUiTest {
         rule.setContent {
             LingXiTheme(darkTheme = false) {
                 CompositionLocalProvider(LocalTabHost provides host) {
-                    FriendsTab(request = request, onRequestHandled = { events += "handled:$it" })
+                    FriendsTab(request = request, onRequestHandled = { events += "handled:$it" }, conversations = {})
                 }
             }
         }

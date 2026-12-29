@@ -68,14 +68,14 @@ final class RecentSessionsTests: XCTestCase {
 
     private func groups(
         _ seeds: [WorkspaceGroupSeed],
-        filter: RecentsFilter = .all,
+        mode: SessionMode = .code,
         query: String = "",
         pinnedAt: [String: Date] = [:],
         statusFor: (String) -> RecentStatus = { _ in .idle }
     ) -> [RecentGroup] {
         RecentSessionsBuilder.groups(
             seeds: seeds,
-            filter: filter,
+            mode: mode,
             query: query,
             pinnedAt: pinnedAt,
             statusFor: statusFor,
@@ -128,15 +128,14 @@ final class RecentSessionsTests: XCTestCase {
             seed(.project("p"), "Alpha", [row("p-chat", mode: .chat, daysAgo: 1)]),
         ]
 
-        XCTAssertEqual(groups(seeds, filter: .all).flatMap(\.sessions).map(\.id), ["g-chat", "g-code", "p-chat"])
-        XCTAssertEqual(groups(seeds, filter: .chat).flatMap(\.sessions).map(\.id), ["g-chat", "p-chat"])
-        XCTAssertEqual(groups(seeds, filter: .code).flatMap(\.sessions).map(\.id), ["g-code"])
+        XCTAssertEqual(groups(seeds, mode: .chat).flatMap(\.sessions).map(\.id), ["g-chat", "p-chat"])
+        XCTAssertEqual(groups(seeds, mode: .code).flatMap(\.sessions).map(\.id), ["g-code"])
     }
 
     func testRowsCarryTheirWorkspaceAndMode() {
         let result = groups([
             seed(.project("p"), "Alpha", [row("s", mode: .chat)])
-        ])
+        ], mode: .chat)
         let session = try! XCTUnwrap(result.first?.sessions.first)
 
         XCTAssertEqual(session.scope, .project("p"))
@@ -189,13 +188,9 @@ final class RecentSessionsTests: XCTestCase {
             row("new-code", mode: .code, daysAgo: 1),
         ]
 
+        XCTAssertEqual(RecentSessionsBuilder.sessions(in: rows, mode: .chat).map(\.id), ["chat"])
         XCTAssertEqual(
-            RecentSessionsBuilder.sessions(in: rows, filter: .all).map(\.id),
-            ["new-code", "chat", "old-code"]
-        )
-        XCTAssertEqual(RecentSessionsBuilder.sessions(in: rows, filter: .chat).map(\.id), ["chat"])
-        XCTAssertEqual(
-            RecentSessionsBuilder.sessions(in: rows, filter: .code).map(\.id),
+            RecentSessionsBuilder.sessions(in: rows, mode: .code).map(\.id),
             ["new-code", "old-code"]
         )
     }
@@ -217,6 +212,25 @@ final class RecentSessionsTests: XCTestCase {
             workspace: ProjectWorkspace(projectId: id, hostURL: URL(fileURLWithPath: "/tmp/\(id)")),
             sessions: sessions
         )
+    }
+
+    func testTheCodePageListsEveryEntryOnceWithProjectsAndSessionsPinnedTogether() {
+        let result = groups(
+            [
+                seed(.global, "Global", [row("loose", mode: .code), row("pinned-loose", mode: .code)]),
+                seed(.project("plain"), "Plain", [row("in-plain", mode: .code)]),
+                seed(.project("pinned"), "Pinned", [row("in-pinned", mode: .code), row("pinned-in-pinned", mode: .code)]),
+            ],
+            pinnedAt: ["pinned-loose": now, "pinned-in-pinned": now.addingTimeInterval(-20)]
+        )
+        let home = RecentSessionsBuilder.codeHome(
+            groups: result, projects: [project("plain"), project("pinned")],
+            projectPinnedAt: [ConversationScope.project("pinned").workspaceKey: now.addingTimeInterval(-10)])
+
+        XCTAssertEqual(home.pins.map(\.id), ["session:pinned-loose", "project:pinned", "session:pinned-in-pinned"])
+        XCTAssertEqual(home.projects, ["plain"])
+        XCTAssertEqual(home.loose.map(\.id), ["loose"])
+        XCTAssertEqual(home.sessions.mapValues { $0.map(\.id) }, ["plain": ["in-plain"], "pinned": ["in-pinned"]])
     }
 
     func testPinnedProjectsLeadAndUnpinnedOrderByActivityThenName() {

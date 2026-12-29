@@ -1573,7 +1573,7 @@
       },
       {
         "route": "session/abc",
-        "expect": "chats"
+        "expect": "chat"
       },
       {
         "route": "remote/h/s",

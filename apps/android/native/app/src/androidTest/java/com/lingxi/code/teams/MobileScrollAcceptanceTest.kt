@@ -125,7 +125,7 @@ class MobileScrollAcceptanceTest {
                             }
                             if (target == 2) TeamConversationScreen(workspace, uid, team, teams, messaging, "c1", false, {}, modifier = screen)
                             else MainTabShell(remember { TabShellState(AppTab.Teams) }, false,
-                                chats = { if (target == 1) ChatScreen(hiddenChats, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false) else Text("Baseline Chats") },
+                                sessions = { if (target == 1) ChatScreen(hiddenChats, onSend = {}, onNewChat = {}, onSelectModel = {}, isDark = false) else Text("Baseline Chats") },
                                 settings = {}, bots = {}, botsBadge = MutableStateFlow(0), teamsBadge = MutableStateFlow(ConversationUnread(0)),
                                 teams = { TeamsListScreen(uid, teams, messaging, emptySet(), emptyMap(), "", rememberLazyListState(), {}, {}, {}, {}, {}, {}, {}, modifier = screen) })
                         }

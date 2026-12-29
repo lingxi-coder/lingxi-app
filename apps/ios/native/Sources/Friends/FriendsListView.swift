@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The root of the Friends tab (docs/FRIENDS-CLIENTS.md D3, D4, D27): the name banner, the team invitations, the requests,
+/// The contacts page of the Friends tab (docs/FRIENDS-CLIENTS.md D3, D4, D27): the name banner, the team invitations, the requests,
 /// and one row per friend with the preview, the time and the unread count of its chat. Everything comes from the cards and
 /// the offers the workspace listens to; the rules (order, filter, preview, expiry) are `FriendsLogic` and `TeamsListLogic`.
 struct FriendsListView: View {
@@ -8,10 +8,7 @@ struct FriendsListView: View {
     @Environment(\.isWideLayout) private var wide
     @Environment(\.locale) private var locale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The chat open beside the list (wide layout); highlighted. Empty on phones.
-    var selectedChat = ""
-    /// Increase when the tab is tapped again at its root, and when `friend/requests` was opened.
-    var scrollToTop = 0
+    /// Increase when `friend/requests` was opened.
     var scrollToRequests = 0
     let onOpen: (String) -> Void
     let onAdd: () -> Void
@@ -27,7 +24,6 @@ struct FriendsListView: View {
     @State private var showAllSent = false
     /// `friend/requests` was opened: scroll to the team invitations or the requests as soon as there are any.
     @State private var scrollPending = false
-    private static let topID = "friends.list.top"
     private static let offersID = "friends.list.offers"
     private static let requestsID = "friends.list.requests"
 
@@ -38,10 +34,6 @@ struct FriendsListView: View {
         let strings = TeamsListStrings.current
         return ScrollViewReader { proxy in
             List {
-                Color.clear.frame(height: 1)
-                    .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(Color.clear)
-                    .id(Self.topID)
-                    .accessibilityHidden(true)
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { meRow }
                 if friends.profile?.displayName == FriendsLogic.placeholderName { namePrompt }
                 // The empty state also waits for the offers: they are a listener of their own, and an invitation is something to show.
@@ -84,10 +76,8 @@ struct FriendsListView: View {
                 friends.reload()
                 friends.refreshClock()
             }
-            .onChange(of: scrollToTop) { _, _ in
-                withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo(Self.topID, anchor: .top) }
-            }
-            .onChange(of: scrollToRequests) { _, _ in
+            .onChange(of: scrollToRequests, initial: true) { _, request in
+                guard request > 0 else { return }
                 scrollPending = true
                 scrollToRequestsIfReady(proxy)
             }
@@ -311,8 +301,7 @@ struct FriendsListView: View {
             }
         }
         .buttonStyle(ConversationRowButtonStyle())
-        .listRowBackground(card.uid == selectedChat ? Color.accentColor.opacity(0.12) : Color.clear)
-        .accessibilityAddTraits(card.uid == selectedChat ? .isSelected : [])
+        .listRowBackground(Color.clear)
         .accessibilityIdentifier("friends.row.\(card.uid)")
     }
 }

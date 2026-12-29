@@ -3,9 +3,14 @@ import SwiftUI
 struct UnifiedInboxView: View {
     @Environment(InboxStore.self) private var inbox
     @Environment(TeamsWorkspace.self) private var teams
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Requests and invitations waiting on the contacts page.
+    let requests: Int
+    /// Increase when the section is tapped again at its root.
+    let scrollToTop: Int
     let open: (InboxRow) -> Void
-    let openWorkspace: () -> Void
-    let newConversation: () -> Void
+    let openContacts: () -> Void
+    let addFriend: () -> Void
 
     @State private var selection: Set<String> = []
     @State private var selecting = false
@@ -14,6 +19,7 @@ struct UnifiedInboxView: View {
 
     var body: some View {
         @Bindable var inbox = inbox
+        ScrollViewReader { proxy in
         List {
             if let issue = inbox.issue {
                 Button(issueTitle(issue), systemImage: "exclamationmark.circle") { inbox.clearIssue(); inbox.refreshNow() }
@@ -63,9 +69,24 @@ struct UnifiedInboxView: View {
         }
         .listStyle(.plain)
         .accessibilityIdentifier("inbox.list")
-        .navigationTitle(AppTab.chats.title)
+        .onChange(of: scrollToTop) { _, _ in
+            if let first = inbox.visible.first { withAnimation(.lxMotion(reduceMotion)) { proxy.scrollTo(first.id, anchor: .top) } }
+        }
+        }
+        .navigationTitle(AppTab.friends.title)
         .refreshable { inbox.refreshNow() }
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(action: openContacts) {
+                    Image(systemName: "person.text.rectangle")
+                        .overlay(alignment: .topTrailing) {
+                            if requests > 0 { Circle().fill(.red).frame(width: 8, height: 8).offset(x: 4, y: -4) }
+                        }
+                }
+                .accessibilityLabel(Text("friends_contacts"))
+                .accessibilityValue(Text("tabs_badge_unread \(requests)"), isEnabled: requests > 0)
+                .accessibilityIdentifier("friends.contacts")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("inbox_options", systemImage: "ellipsis.circle") {
                     Picker("inbox_filter", selection: $inbox.filter) {
@@ -74,10 +95,8 @@ struct UnifiedInboxView: View {
                         Text("inbox_attention").tag(InboxFilter.attention)
                     }
                     .accessibilityIdentifier("inbox.filter")
-                    Button("chat_new_conversation", systemImage: "square.and.pencil", action: newConversation)
-                        .accessibilityIdentifier("inbox.new-conversation")
-                    Button("session_details_workspace", systemImage: "folder", action: openWorkspace)
-                        .accessibilityIdentifier("inbox.workspace")
+                    Button("friends_add", systemImage: "person.badge.plus", action: addFriend)
+                        .accessibilityIdentifier("inbox.add-friend")
                     Button(selecting ? "inbox_select_done" : "inbox_select") {
                         selecting.toggle()
                         selection = []

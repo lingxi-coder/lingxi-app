@@ -94,17 +94,12 @@ import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.cron.CronRunStatus
 import com.lingxi.code.cron.CronSchedulingMode
 import com.lingxi.code.account.AccountViewModel
-import com.lingxi.code.drawer.DrawerAccount
-import com.lingxi.code.drawer.DrawerContent
-import com.lingxi.code.drawer.DrawerProductionData
-import com.lingxi.code.drawer.rememberDrawerUiState
 import com.lingxi.code.conversation.SessionPanel
 import com.lingxi.code.conversation.SessionPanelModel
 import com.lingxi.code.conversation.WorkspaceDirectorySheet
 import com.lingxi.code.conversation.WorkspaceFilesDialog
 import com.lingxi.code.conversation.permissionModeLabel
 import com.lingxi.code.project.ProjectPage
-import com.lingxi.code.project.ProjectsPage
 import com.lingxi.code.apps.UnifiedAppRuntimePage
 import com.lingxi.code.apps.UnifiedAppsPage
 import com.lingxi.code.apps.UnifiedLocalApps
@@ -286,11 +281,10 @@ internal fun shouldTransferNewDraft(
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun RootScreen(
     isDark: Boolean,
-    tabState: com.lingxi.code.tabs.TabShellState? = null,
+    tabState: com.lingxi.code.tabs.TabShellState = com.lingxi.code.tabs.rememberTabShellState(),
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit = {},
     /** The drawer's account row: Settings / Account, with Back returning to Chats. */
-    onOpenAccount: () -> Unit = { onOpenSettings() },
     onOpenModelSettings: () -> Unit = {},
     onOpenPermissionSettings: () -> Unit = { onOpenSettings() },
     onOpenProviderSettings: (String?) -> Unit = { onOpenModelSettings() },
@@ -301,11 +295,6 @@ internal fun RootScreen(
     onOpenBotsTab: () -> Unit = {},
     /** A scheduled run's session was chosen on the scheduled-task page: the host opens it in the chat. */
     onOpenScheduledSession: (com.lingxi.code.cron.CronRunRecord) -> Unit = {},
-    /**
-     * What the tab shell needs for its bar rule: how many pages are pushed over the chat, whether the
-     * phone drawer is open or opening, and whether a full-screen overlay (a running app, the voice flow) covers it.
-     */
-    onChromeChanged: (pushedPages: Int, drawerOpen: Boolean, fullScreenOverlay: Boolean) -> Unit = { _, _, _ -> },
     modelSetupRequired: Boolean = false,
     // FlowMode (心流) profile bits, read from the persisted AppearancePrefs and
     // passed down so the voice-orb overlay can label itself + gate its text input.
@@ -337,13 +326,8 @@ internal fun RootScreen(
     requestedProjectSwitch: String? = null,
     onProjectSwitchHandled: () -> Unit = {},
     inbox: com.lingxi.code.inbox.InboxController? = null,
-    inboxOpen: Boolean = false,
-    workspaceRequest: Int = 0,
-    newChatRequest: Long? = null,
-    canOpenNewChat: (Long) -> Boolean = { false },
-    onNewChatResult: (Long, Boolean) -> Unit = { _, _ -> },
-    onShowProjectConversation: () -> Unit = {},
-    onOpenInbox: (() -> Unit)? = null,
+    /** The terminal, onboarding or an import preview is above the shell. */
+    covered: Boolean = false,
     onOpenInboxAlert: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -410,18 +394,9 @@ internal fun RootScreen(
             false
         }
     }
-    if (newChatRequest != null && (projectState.storageUnavailable || scopeStateValid == false)) {
-        LaunchedEffect(newChatRequest) {
-            if (canOpenNewChat(newChatRequest)) {
-                onNewChatResult(newChatRequest, false)
-                scopeStateValidationRetry++
-                projectStore.reload()
-            }
-        }
-    }
     if (com.lingxi.code.conversation.shouldBlockForUnavailableStorage(
             projectState.loading || projectState.storageUnavailable, sessionHost.hasRegisteredOwner(chatViewModel))) {
-        ConversationStorageUnavailable(context, modifier, projectState.loading, projectState.unavailableScopes, projectStore::reload)
+        ConversationStorageUnavailable(tabState, context, modifier, projectState.loading, projectState.unavailableScopes, projectStore::reload)
         return
     }
     val cronRepository = remember(context) { AndroidCronRepository.get(context) }
@@ -459,7 +434,7 @@ internal fun RootScreen(
     var newDraftScope by remember { mutableStateOf<ConversationScope?>(null) }
     if (com.lingxi.code.conversation.shouldBlockForOwnerStateValidation(
             scopeStateValid, sessionHost.hasRegisteredOwner(chatViewModel))) {
-        ConversationStorageUnavailable(context, modifier, scopeStateValid == null, emptyList()) {
+        ConversationStorageUnavailable(tabState, context, modifier, scopeStateValid == null, emptyList()) {
             scopeStateValidationRetry++
             projectStore.reload()
         }
@@ -635,9 +610,7 @@ internal fun RootScreen(
             source.takeIf { chat.canChangePlan(hasPendingPermission = pending != null) }
         }.distinctUntilChanged().collect { onPlanControlOwnerChanged(it) }
     }
-    val drawerUi = rememberDrawerUiState()
-    var workspaceOpen by rememberSaveable { mutableStateOf(false) }
-    var workspaceFromInbox by rememberSaveable { mutableStateOf(false) }
+    val sessionList = com.lingxi.code.drawer.rememberSessionListState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(sessionHost, chatViewModel, scopeStateValid, projectState.loading, projectState.storageUnavailable) {
@@ -660,8 +633,7 @@ internal fun RootScreen(
         }
     }
 
-    // The conversation mode follows the session the user opens or starts; the
-    // drawer's Chat/Code chips are only a list filter and never decide it.
+    // The conversation mode follows the session the user opens or starts.
     fun setConversationMode(mode: SessionMode) {
         activeSessionMode = mode
     }
@@ -887,17 +859,12 @@ internal fun RootScreen(
             if (!drawerBootstrapComplete) {
                 val restoredMode = scopeStore.readActiveMode() ?: SessionMode.Code
                 activeSessionMode = restoredMode
-                drawerUi.replaceSessionPins(scopeStore.readPinnedSessions())
+                sessionList.pinnedSessions = scopeStore.readPinnedSessions()
                 // Results that already exist when this first runs are not "new".
                 cronResultsSeenAt = scopeStore.readCronResultsSeenAt().takeIf { it > 0L }
                     ?: System.currentTimeMillis().also { scopeStore.persistCronResultsSeenAt(it) }
-                val presentation = scopeStore.readWorkspacePresentation()
-                drawerUi.replaceWorkspacePresentation(
-                    collapsed = presentation.filterValues { it.collapsed }.keys,
-                    pinned = presentation.mapNotNull { (key, state) ->
-                        state.pinnedAtEpochMillis?.let { key to it }
-                    }.toMap(),
-                )
+                sessionList.pinnedWorkspaces = scopeStore.readWorkspacePresentation()
+                    .mapNotNull { (key, state) -> state.pinnedAtEpochMillis?.let { key to it } }.toMap()
                 drawerBootstrapComplete = true
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -907,20 +874,15 @@ internal fun RootScreen(
         }
     }
 
-    LaunchedEffect(sourceScope) {
-        drawerUi.selectWorkspace(sourceScope.persistenceKey())
-    }
-
-    // Refresh the session catalog whenever the drawer transitions to open, so the
-    // list is fresh each time the user reaches for it (the engine re-reports via
-    // SessionList). `isOpen` flips on the open animation's start, so this fires
-    // once per open, not per frame.
-    LaunchedEffect(workspaceOpen) {
-        if (workspaceOpen) {
+    // Refresh the session catalog whenever a Chat or Code list comes into view.
+    val visibleList = tabState.selected.takeIf { it.mode != null && !tabState.conversationVisible && tabState.projectOn(it) == null }
+    LaunchedEffect(visibleList) {
+        if (visibleList != null) {
             chatViewModel.refreshSessions()
             cronRepository.refresh()
         }
     }
+    LaunchedEffect(activeSessionMode) { tabState.conversationModeChanged(activeSessionMode) }
 
     // Voice-flow overlay visibility, hoisted here (the Android analog of the iOS
     // RootView's `voiceActive` flag): the composer's mic long-press flips it on,
@@ -930,8 +892,8 @@ internal fun RootScreen(
     var audioGuidance by remember { mutableStateOf<com.lingxi.code.voice.AudioSetupGuidance?>(null) }
     val captureState by com.lingxi.code.voice.VoiceCaptureStore.state.collectAsState()
     LaunchedEffect(captureState.phase, captureState.errorMessage) {
-        // The capture state is the app's, not this screen's: a failure while another tab is using the microphone is that tab's to explain.
-        if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.Failed && (tabState == null || tabState.selected == com.lingxi.code.tabs.AppTab.Chats)) {
+        // The capture state is the app's, not this screen's: a failure while another page is using the microphone is that page's to explain.
+        if (captureState.phase == com.lingxi.code.voice.VoiceCapturePhase.Failed && tabState.conversationVisible) {
             audioGuidance = com.lingxi.code.voice.AudioSetupGuidance.fromError(message = captureState.errorMessage ?: captureState.statusText)
             voiceActive = false
         }
@@ -1275,8 +1237,6 @@ internal fun RootScreen(
         runCatching { chatViewModel.engineSource.value.submitClientCommand(ClientCommand.RefreshProviderCatalog(if (isOnline) "network_restored" else "network_lost")) }
     }
 
-    fun closeDrawer() { workspaceOpen = false }
-
     /**
      * Transactionally rebind the conversation engine to [engineScope]. For a
      * Project scope [project] supplies the workspace snapshot (as before);
@@ -1358,7 +1318,7 @@ internal fun RootScreen(
                         }) {
                             sessionHost.activate(retained)
                             onActivated(retained.viewModel, true)
-                            drawerUi.selectSession(sessionId)
+                            sessionList.activeSession = sessionId
                             restoredModeSessionKey = engineScope.sessionStateKey(sessionModeOverride)
                             newDraftScope = null
                             activeSessionMode = sessionModeOverride
@@ -1521,7 +1481,7 @@ internal fun RootScreen(
                                         onActivated(owner, false)
                                     }) false
                                 else {
-                                    drawerUi.selectSession(confirmed.id)
+                                    sessionList.activeSession = confirmed.id
                                     restoredModeSessionKey = engineScope.sessionStateKey(sessionModeOverride)
                                     newDraftScope = engineScope.takeIf { newSession }
                                     activeSessionMode = sessionModeOverride
@@ -1670,7 +1630,7 @@ internal fun RootScreen(
         if (projectState.loading) return@LaunchedEffect
         val project = projectState.projects.firstOrNull { it.record.id == projectId }
         if (project != null) {
-            switchEngineScope(project = project, target = null, newSession = true)
+            if (switchEngineScope(project = project, target = null, newSession = true)) tabState.showConversation(activeSessionMode)
         }
         onProjectSwitchHandled()
     }
@@ -1708,14 +1668,21 @@ internal fun RootScreen(
         onConversationLaunchHandled()
     }
 
+    /** The conversation shows its own failures; an action started from a list has only a toast. */
+    fun reportSessionActionFailure(message: String) {
+        if (tabState.conversationVisible) chatViewModel.reportHostError(message)
+        else android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
     suspend fun continueSessionInMode(
         sessionScope: ConversationScope,
         row: SessionRow,
         targetMode: SessionMode,
         navigationIntent: Long,
+        tabRevision: Long,
     ) {
         if (pendingHandoffRequest != null) {
-            chatViewModel.reportHostError(resources.getString(R.string.drawer_continue_session_in_progress))
+            reportSessionActionFailure(resources.getString(R.string.drawer_continue_session_in_progress))
             return
         }
         val request = PendingHandoffRequest(sessionScope, row.mode, targetMode, row.uuid, row.title)
@@ -1842,7 +1809,7 @@ internal fun RootScreen(
                         if (navigationIntent == navigationSequence.get() && switchEngineScope(
                                 ConversationScope.Global, null, SessionRef(targetId, confirmed.session.title), false,
                                 sessionModeOverride = targetMode, navigationIntent = navigationIntent,
-                            )) closeDrawer()
+                            ) && tabState.selectionRevision == tabRevision) tabState.showConversation(targetMode)
                     }
                     is ClientEvent.SessionHandoffFailed -> error(event.message)
                     else -> {
@@ -1858,7 +1825,7 @@ internal fun RootScreen(
                 }
                 throw error
             }
-            chatViewModel.reportHostError(error.message ?: error::class.simpleName.orEmpty())
+            reportSessionActionFailure(error.message ?: error::class.simpleName.orEmpty())
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 targetLease?.let { sessionHost.release(it, discard = !targetIndexed) }
@@ -1872,7 +1839,8 @@ internal fun RootScreen(
     fun launchHandoff(ownerScope: ConversationScope, row: SessionRow, mode: SessionMode) {
         if (handoffJob?.isActive == true) return
         val intent = nextNavigationIntent()
-        handoffJob = scope.launch { continueSessionInMode(ownerScope, row, mode, intent) }
+        val tabRevision = tabState.selectionRevision
+        handoffJob = scope.launch { continueSessionInMode(ownerScope, row, mode, intent, tabRevision) }
     }
 
     // Persist the mode-scoped last-active session once the engine confirms it.
@@ -2090,13 +2058,10 @@ internal fun RootScreen(
             EngineSessionState.ready(cachedGlobalRows)
         }).let { it.copy(rows = (it.rows + scheduledSessionRows).distinctBy(SessionRow::uuid)) }
     }
-    val drawerProductionData = DrawerProductionData(
-        workspaces = listOf(LocalProjectWorkspace.copy(name = stringResource(R.string.project_storage_local))),
-        projects = projectState.projects.filter { activeSessionMode in it.record.visibleModes }.map { project ->
-            project.copy(sessions = project.sessions.filter { it.mode == activeSessionMode })
-                .toDrawerProject(com.lingxi.code.conversation.conversationStrings(context))
-        },
-        crons = cronState.tasks.map { cron ->
+    val listProjects = remember(projectState.projects, context) {
+        projectState.projects.map { it.toDrawerProject(com.lingxi.code.conversation.conversationStrings(context)) }
+    }
+    val projectCrons = cronState.tasks.map { cron ->
             val automation = com.lingxi.code.cron.CronAutomation.from(cron.task)
             val status = cron.activeRun?.status ?: cron.lastRun?.status
             Cron(
@@ -2126,12 +2091,7 @@ internal fun RootScreen(
                 },
                 enabled = cron.schedulingMode != CronSchedulingMode.Unsupported,
             )
-        },
-        projectStatusMessage = projectState.operation?.message,
-    )
-    LaunchedEffect(Unit) {
-        if (drawerUi.activeWs.isBlank()) drawerUi.selectWorkspace(ConversationScope.Global.persistenceKey())
-    }
+        }
 
     var showCreateProject by remember { mutableStateOf(false) }
     var pendingImportName by remember { mutableStateOf<String?>(null) }
@@ -2211,8 +2171,6 @@ internal fun RootScreen(
     LaunchedEffect(conflictSignature) {
         if (conflictSignature == null) dismissedConflictSignature = null
     }
-    var projectsPageOpen by rememberSaveable { mutableStateOf(false) }
-    var projectPageId by rememberSaveable { mutableStateOf<String?>(null) }
     // 应用: the page, one app's page and the running app, each drawn over the last.
     var appsPageOpen by if (distribution.localApps) rememberSaveable { mutableStateOf(false) } else remember { mutableStateOf(false) }
     // 定时任务 is a page of the chat (decision D14), not a Settings page.
@@ -2241,9 +2199,6 @@ internal fun RootScreen(
     // Do not construct the app library (including its lifecycle callbacks) in public builds.
     val localApps by remember(appContext) { lazy { UnifiedLocalApps.get(appContext) } }
     val appLibrary = if (distribution.localApps) localApps.state.collectAsState().value else com.lingxi.code.apps.AppLibraryState()
-    val drawerApps = remember(appLibrary.apps, appLibrary.openedRevision) {
-        if (distribution.localApps) localApps.drawerApps(appLibrary.apps) else emptyList()
-    }
     var workspacePickerOpen by rememberSaveable { mutableStateOf(false) }
     var filesBrowserOpen by rememberSaveable { mutableStateOf(false) }
     var sessionPanelOpen by rememberSaveable { mutableStateOf(false) }
@@ -2319,13 +2274,17 @@ internal fun RootScreen(
                     return matches.singleOrNull()
                 }
                 try {
+                    when (parts.first()) {
+                        "session", "new", "runtime" -> tabState.showConversation(
+                            link.params["mode"]?.let { com.lingxi.code.model.sessionModeFromWireValue(it) } ?: activeSessionMode)
+                        "apps", "market" -> tabState.select(tabState.sessionTab)
+                    }
                     if (parts.first() !in setOf("project", "apps", "market")) {
                         appPageSequence.incrementAndGet()
                         appsPageOpen = false
                         marketInstallId = null
                         localAppDetailsId = null
                         sessionPanelOpen = false
-                        workspaceOpen = false
                     }
                     if (parts.first() in setOf("settings", "provider", "extensions", "cron", "terminal", "runtime", "import") && link.params["workspace"] != null) {
                         val targetScope = resolveLinkedScope(link.params["workspace"])
@@ -2406,11 +2365,10 @@ internal fun RootScreen(
                             val project = (resolveLinkedScope(id) as? ConversationScope.Project)?.projectId
                                 ?: projectState.projects.firstOrNull { it.record.id == id }?.record?.id
                                 ?: error(resources.getString(R.string.deep_link_workspace_missing))
-                            projectPageId = project
+                            tabState.openProject(project)
                         }
                         "market" -> {
                             appPageSequence.incrementAndGet()
-                            if (tabState == null) { projectsPageOpen = false; projectPageId = null }
                             sessionPanelOpen = false
                             appsPageOpen = true; runtimeAppId = null; localAppDetailsId = null; marketInstallId = id
                         }
@@ -2481,22 +2439,14 @@ internal fun RootScreen(
             generation = appLibrary.apps,
         )
     }
-    // Leaves the projects pages, e.g. once a project was created or imported from
-    // them and the conversation has moved into it.
-    fun closeProjectPages() {
-        if (tabState != null) {
-            if (tabState.selected == AppTab.Projects) onShowProjectConversation()
-            return
-        }
-        projectPageId = null
-        projectsPageOpen = false
-    }
+    // A project started from the Code list opens its page; one started from the conversation's workspace picker moves
+    // the conversation into it.
+    val newProjectMode = if (tabState.conversationVisible) activeSessionMode else tabState.selected.mode ?: SessionMode.Code
     suspend fun showCreatedProject(project: ProjectSnapshot) {
-        if (tabState?.selected == AppTab.Projects) {
-            projectPageId = project.record.id
-        } else if (switchEngineScope(project, null, true)) {
-            closeDrawer()
-            closeProjectPages()
+        if (tabState.conversationVisible) {
+            if (switchEngineScope(project, null, true)) tabState.showConversation(activeSessionMode)
+        } else if (tabState.selected.mode != null) {
+            tabState.pushProject(project.record.id)
         }
     }
     val importProjectLauncher = rememberLauncherForActivityResult(
@@ -2508,7 +2458,7 @@ internal fun RootScreen(
         pendingReauthorizeProjectId = null
         if (uri != null && name != null) {
             scope.launch {
-                runCatching { projectStore.importSaf(name, uri, activeSessionMode) }
+                runCatching { projectStore.importSaf(name, uri, newProjectMode) }
                     .onSuccess { created -> showCreatedProject(created) }
             }
         } else if (uri != null && reauthorizeProjectId != null) {
@@ -2520,26 +2470,18 @@ internal fun RootScreen(
 
     // Scheduled-task runs are reached from the scheduled-task page, never from
     // the recents list.
-    val drawerEngineSessions = globalDrawerSessions.let { catalog ->
+    val listedSessions = globalDrawerSessions.let { catalog ->
         val scheduledIds = scheduledSessionRows.mapTo(mutableSetOf()) { it.uuid }
-        catalog.copy(rows = catalog.rows.filter { it.uuid !in scheduledIds && it.mode == activeSessionMode })
+        catalog.copy(rows = catalog.rows.filter { it.uuid !in scheduledIds })
     }
     val newCronResults = cronState.generatedSessions.count { run ->
         run.sessionId != null && (run.finishedAtMs ?: 0L) > cronResultsSeenAt
     }
+    LaunchedEffect(newCronResults) { tabState.newCronResults = newCronResults }
     fun markCronResultsSeen() {
         val now = System.currentTimeMillis()
         cronResultsSeenAt = now
         queueScopeStateWrite { scopeStore.persistCronResultsSeenAt(now) }
-    }
-    val accountModel: AccountViewModel = viewModel()
-    val accountState by accountModel.state.collectAsStateWithLifecycle()
-    val accountFallbackName = stringResource(R.string.settings_title_account)
-    val drawerAccount = accountState.user?.let { user ->
-        DrawerAccount(
-            displayName = user.name ?: user.email ?: accountFallbackName,
-            email = user.email,
-        )
     }
     // A scheduled-task workspace is not a place to start chatting: new chats from
     // there go to the global workspace.
@@ -2564,7 +2506,7 @@ internal fun RootScreen(
         if (source !== currentEngineSource || owner.isBlank() || owner == "new" || workspace == null ||
             canonicalSessionId(workspace.sessionId) != canonicalSessionId(owner) || workspace.cwd.isBlank() ||
             (sessionId != "interactive" && canonicalSessionId(sessionId) != canonicalSessionId(owner))) {
-            chatViewModel.reportHostError(resources.getString(R.string.workspace_session_changed))
+            reportSessionActionFailure(resources.getString(R.string.workspace_session_changed))
             return
         }
         onOpenTerminal(sessionId, command, workspace.cwd, "conversation:${canonicalSessionId(owner)}")
@@ -2575,27 +2517,26 @@ internal fun RootScreen(
     } ?: when (val current = newChatScope) {
         ConversationScope.Global, ConversationScope.Scheduled -> stringResource(R.string.common_global)
         is ConversationScope.Project ->
-            drawerProductionData.projects.orEmpty().firstOrNull { it.id == current.projectId }?.name
+            listProjects.firstOrNull { it.id == current.projectId }?.name
                 ?: stringResource(R.string.drawer_entry_projects)
     }
 
     /**
-     * Open an existing project session. The recents list and the project page
-     * mix modes, so the opened session decides the conversation mode: after a
-     * rebind the mode is set explicitly, or the mode effect would bounce the
-     * engine back to the previous mode.
+     * Open an existing session from a list or a project page. The opened session decides the conversation mode. The
+     * conversation is shown only while the user is still where they chose it.
      */
-    fun openProjectSession(projectId: String, selected: com.lingxi.code.model.ProjectSession) {
-        val project = projectState.projects.firstOrNull { it.record.id == projectId } ?: return
-        val resumeTarget = SessionRef(selected.id, selected.title)
+    fun openSession(target: ConversationScope, session: SessionRef, mode: SessionMode, transcriptPath: String?) {
+        val project = projectSnapshotForScope(target)
+        if (target is ConversationScope.Project && project == null) return
         val intent = nextNavigationIntent()
+        val revision = tabState.selectionRevision
         scope.launch {
-            if (switchEngineScope(project = project, target = resumeTarget, newSession = false,
-                    sessionModeOverride = selected.mode, navigationIntent = intent,
-                    selectedTranscriptPath = selected.transcriptPath, requireSelectedTranscript = true)) {
-                closeDrawer()
-                closeProjectPages()
-            }
+            val opened = switchEngineScope(target, project, session, false,
+                sessionModeOverride = mode, navigationIntent = intent,
+                selectedTranscriptPath = transcriptPath, requireSelectedTranscript = true)
+            if (tabState.selectionRevision != revision || intent != navigationSequence.get()) return@launch
+            if (opened) tabState.showConversation(mode)
+            else android.widget.Toast.makeText(context, R.string.chat_resume_session_failed, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -2612,6 +2553,7 @@ internal fun RootScreen(
         if (target is ConversationScope.Project && project == null) return
         val carried = draft
         val intent = nextNavigationIntent()
+        val revision = tabState.selectionRevision
         scope.launch {
             queueCurrentDraft()
             if (switchEngineScope(engineScope = target, project = project, target = null,
@@ -2622,37 +2564,16 @@ internal fun RootScreen(
                     val combined = if (carried.isEmpty()) current else com.lingxi.code.conversation.mergeHandoffDraft(carried, current)
                     publishOwnerDraft(owner, target, owner.state.value.session.id, combined)
                 }
-                closeDrawer()
-                closeProjectPages()
+                if (tabState.selectionRevision == revision) tabState.showConversation(mode)
+            } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision && !tabState.conversationVisible) {
+                android.widget.Toast.makeText(context, R.string.chat_new_session_failed, android.widget.Toast.LENGTH_LONG).show()
+                if (scopeStateValid == false) {
+                    scopeStateValidationRetry++
+                    projectStore.reload()
+                }
             }
         }
     }
-
-    val currentNewChatGuard by rememberUpdatedState(canOpenNewChat)
-    val currentNewChatResult by rememberUpdatedState(onNewChatResult)
-    LaunchedEffect(newChatRequest) {
-        val revision = newChatRequest ?: return@LaunchedEffect
-        if (!currentNewChatGuard(revision)) return@LaunchedEffect
-        val intent = nextNavigationIntent()
-        queueCurrentDraft()
-        val opened = switchEngineScope(ConversationScope.Global, null, null, newSession = true,
-            sessionModeOverride = activeSessionMode, navigationIntent = intent,
-            presentationIsCurrent = { currentNewChatGuard(revision) })
-        if (opened && currentNewChatGuard(revision)) closeDrawer()
-        currentNewChatResult(revision, opened && intent == navigationSequence.get())
-    }
-    var handledWorkspaceRequest by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(workspaceRequest) {
-        if (workspaceRequest != handledWorkspaceRequest) {
-            handledWorkspaceRequest = workspaceRequest
-            workspaceFromInbox = true
-            workspaceOpen = true
-        }
-    }
-
-    /** Start a new conversation in a project, in the current or explicitly selected mode. */
-    fun startProjectSession(projectId: String, mode: SessionMode = activeSessionMode) =
-        startNewSessionIn(ConversationScope.Project(projectId), mode)
 
     fun authoringEntryMode(): SessionMode? {
         if (!distribution.localApps) return null
@@ -2670,13 +2591,13 @@ internal fun RootScreen(
         val owner = chatViewModel
         val navigation = navigationSequence.get()
         val pageNavigation = appPageSequence.get()
-        val tabRevision = tabState?.selectionRevision
+        val tabRevision = tabState.selectionRevision
         return object : com.lingxi.code.apps.AppAuthoringOperationHost {
             override fun <T> launch(work: suspend () -> T, complete: (Result<T>, Boolean) -> Unit) {
                 sessionHost.launchAuthoringOperation(work,
                     isCurrent = { rootCompositionAlive.get() && navigation == navigationSequence.get() && pageNavigation == appPageSequence.get() &&
                         sessionHost.selected.value === owner &&
-                        (tabState == null || (tabState.selected == com.lingxi.code.tabs.AppTab.Chats && tabRevision == tabState.selectionRevision)) &&
+                        tabState.selected.mode != null && tabRevision == tabState.selectionRevision &&
                         pageIsVisible() },
                     hiddenFailure = { failure -> owner.reportHostError(if (com.lingxi.code.apps.isAppDevelopmentCodeRequired(failure))
                         resources.getString(R.string.local_app_development_requires_code) else failure.message ?: "App operation failed") }, complete = complete)
@@ -2694,10 +2615,9 @@ internal fun RootScreen(
             return
         }
         val intent = nextNavigationIntent()
-        val tabRevision = tabState?.selectionRevision
+        val tabRevision = tabState.selectionRevision
         fun presentationIsCurrent() = intent == navigationSequence.get() &&
-            (recoveryOriginIsCurrent?.invoke() ?: (tabState == null ||
-                (tabState.selected == AppTab.Chats && tabRevision == tabState.selectionRevision)))
+            (recoveryOriginIsCurrent?.invoke() ?: (tabState.selected.mode != null && tabRevision == tabState.selectionRevision))
         scope.launch {
             var activatedOwner: ChatViewModel? = null
             var activatedRetained = false
@@ -2948,7 +2868,7 @@ internal fun RootScreen(
                 }
                 if (sessionHost.selected.value === authoringVm && presentationIsCurrent()) {
                     appsPageOpen = false; marketInstallId = null; localAppDetailsId = null; runtimeAppId = null
-                    closeDrawer(); closeProjectPages()
+                    tabState.showConversation(activeSessionMode)
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
             catch (error: Exception) {
@@ -2968,10 +2888,9 @@ internal fun RootScreen(
             return
         }
         val recoveryNavigation = nextNavigationIntent()
-        val origin = tabState?.selected
-        val revision = tabState?.selectionRevision
-        fun originIsCurrent() = (tabState == null || (tabState.selected == origin && tabState.selectionRevision == revision)) &&
-            (origin == null || origin == AppTab.Chats || (origin == AppTab.Projects && projectPageId == projectId))
+        val origin = tabState.selected
+        val revision = tabState.selectionRevision
+        fun originIsCurrent() = origin.mode != null && tabState.selected == origin && tabState.selectionRevision == revision
         scope.launch {
             try {
                 fun currentProject() = projectStore.state.value.projects.singleOrNull {
@@ -3009,44 +2928,29 @@ internal fun RootScreen(
         }
     }
 
-    val localTab = tabState?.selected ?: AppTab.Chats
-    val inProjects = localTab == AppTab.Projects
+    val localTab = tabState.selected
     val inCron = localTab == AppTab.Cron
-    val openedProject = projectPageId?.let { id -> drawerProductionData.projects.orEmpty().firstOrNull { it.id == id } }
-    val showProjectList = inProjects || (tabState == null && projectsPageOpen)
-    val projectVisible = showProjectList || (tabState == null && projectPageId != null)
-    val showWorkspace = localTab == AppTab.Chats && workspaceOpen
-    fun leaveWorkspace() {
-        closeDrawer()
-        if (workspaceFromInbox) onOpenInbox?.invoke()
-    }
-    LaunchedEffect(inProjects, openedProject?.id) {
-        if (inProjects) tabState?.reportDepth(AppTab.Projects, if (openedProject == null) 0 else 1)
+    val openedProjectId = tabState.projectOn(localTab)
+    val openedProject = openedProjectId?.let { id -> listProjects.firstOrNull { it.id == id } }
+    // A project that no longer exists has no page to stay on.
+    LaunchedEffect(openedProjectId, openedProject == null, projectState.loading) {
+        if (openedProjectId != null && openedProject == null && !projectState.loading && !projectState.storageUnavailable && !tabState.conversationVisible)
+            tabState.closeProject()
     }
     LaunchedEffect(inCron) { if (inCron) markCronResultsSeen() }
-    fun selectProjectPage(id: String?) {
-        if (projectPageId != id) {
-            nextNavigationIntent()
-            projectPageId = id
-        }
-    }
-    OnTabReselected(AppTab.Projects) { selectProjectPage(null) }
     val pushedPages = listOf(
-        showWorkspace, appsPageOpen, marketInstallId != null, localAppDetailsId != null, runtimeAppId != null,
+        appsPageOpen, marketInstallId != null, localAppDetailsId != null, runtimeAppId != null,
     ).count { it }
-    val latestOnChromeChanged by rememberUpdatedState(onChromeChanged)
-    LaunchedEffect(pushedPages, runtimeAppId != null, voiceActive, inboxOpen, localTab) {
-        latestOnChromeChanged(pushedPages, false, runtimeAppId != null || voiceActive)
+    LaunchedEffect(pushedPages, runtimeAppId != null, voiceActive) {
+        tabState.reportSessionChrome(pushedPages, runtimeAppId != null || voiceActive)
     }
-    // Reselecting Messages dismisses its pushed pages.
-    OnTabReselected(AppTab.Chats) { pushed ->
-        if (pushed > 0) {
-            workspaceOpen = false
+    androidx.compose.runtime.DisposableEffect(tabState) {
+        tabState.onCloseSessionPages = {
             appsPageOpen = false
             marketInstallId = null
             localAppDetailsId = null
-            runtimeAppId = null
         }
+        onDispose { tabState.onCloseSessionPages = {} }
     }
 
     val inboxState = inbox?.state?.collectAsState()
@@ -3055,8 +2959,8 @@ internal fun RootScreen(
     val currentInboxRef = inboxRow?.ref ?: localInboxEntry?.item?.ref
     val sideChatVisible by chatViewModel.sideChats.visible.collectAsState()
     val inboxSurfaceVisible = com.lingxi.code.inbox.inboxSurfaceVisible()
-    val inboxForeground = !inboxOpen && tabState?.selected == AppTab.Chats && pushedPages == 0 &&
-        !showWorkspace && !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
+    val inboxForeground = !covered && tabState.conversationVisible && pushedPages == 0 &&
+        !voiceActive && requestedDeepLink == null && linkedMessageUuid == null &&
         !filesBrowserOpen && !workspacePickerOpen && !sessionPanelOpen && !showCreateProject && !sideChatVisible &&
         pendingPermission == null && state.pendingQuestions.isEmpty() && draftLinkReview == null && inboxSurfaceVisible
     com.lingxi.code.inbox.InboxPresence(inbox, currentInboxRef.takeIf { inboxForeground })
@@ -3070,91 +2974,7 @@ internal fun RootScreen(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
-        if (showWorkspace) {
-            BackHandler(onBack = ::leaveWorkspace)
-            DrawerContent(
-                ui = drawerUi,
-                onSelectSession = selectSession@ { ref ->
-                    val row = globalDrawerSessions.rows.firstOrNull { it.uuid == ref.id } ?: return@selectSession
-                    val targetScope = if (scheduledSessionRows.any { it.uuid == ref.id }) ConversationScope.Scheduled else ConversationScope.Global
-                    scope.launch {
-                        if (switchEngineScope(targetScope, null, ref, false,
-                                sessionModeOverride = row.mode)) closeDrawer()
-                    }
-                },
-                onOpenAccount = onOpenAccount,
-                onOpenTerminal = { openCurrentOwnerTerminal("interactive", null) },
-                onClose = ::leaveWorkspace,
-                engineSessions = drawerEngineSessions,
-                onResumeSession = { uuid ->
-                    globalDrawerSessions.rows.firstOrNull { it.uuid == uuid }?.let { row ->
-                        val targetScope = if (scheduledSessionRows.any { it.uuid == uuid }) ConversationScope.Scheduled else ConversationScope.Global
-                        scope.launch {
-                            if (switchEngineScope(targetScope, null, SessionRef(row.uuid, row.title), false,
-                                    sessionModeOverride = row.mode)) closeDrawer()
-                        }
-                    }
-                },
-                onContinueSession = { sessionScope, row, targetMode ->
-                    launchHandoff(sessionScope, row, targetMode)
-                },
-                onToggleSessionPinned = { sessionId ->
-                    drawerUi.toggleSessionPinned(sessionId)
-                    queueScopeStateWrite { scopeStore.persistSessionPinned(sessionId, drawerUi.sessionPinnedAt(sessionId)) }
-                },
-                productionData = drawerProductionData,
-                onOpenRecentSession = { row ->
-                    val intent = nextNavigationIntent()
-                    val targetScope = row.scope
-                    val project = projectSnapshotForScope(targetScope)
-                    scope.launch {
-                        if (switchEngineScope(targetScope, project, SessionRef(row.uuid, row.title), false,
-                                sessionModeOverride = row.mode, navigationIntent = intent,
-                                selectedTranscriptPath = row.transcriptPath, requireSelectedTranscript = true)) {
-                            closeDrawer()
-                            closeProjectPages()
-                        }
-                    }
-                },
-                onOpenCron = { taskKey ->
-                    markCronResultsSeen()
-                    closeDrawer()
-                    tabState?.select(AppTab.Cron)
-                    openCronPage(CronPageRoute.task(taskKey))
-                },
-                onOpenCronList = {
-                    markCronResultsSeen()
-                    closeDrawer()
-                    tabState?.select(AppTab.Cron)
-                    openCronPage(CronPageRoute.Tasks)
-                },
-                onOpenProjects = {
-                    closeDrawer()
-                    if (tabState == null) projectsPageOpen = true else tabState.select(AppTab.Projects)
-                },
-                onOpenProject = { projectId ->
-                    closeDrawer()
-                    tabState?.select(AppTab.Projects)
-                    projectPageId = projectId
-                },
-                runningSessionId = state.session.id.takeIf { it != "new" && state.isStreaming },
-                awaitingSessionId = state.session.id.takeIf {
-                    it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty())
-                },
-                newCronResults = newCronResults,
-                account = drawerAccount,
-                apps = drawerApps,
-                onOpenApps = {
-                    appPageSequence.incrementAndGet()
-                    appsPageOpen = true
-                },
-                onOpenApp = { appId ->
-                    appPageSequence.incrementAndGet()
-                    runtimeAppId = appId
-                },
-            )
-        }
-        com.lingxi.code.tabs.ChatsHost(active = localTab == AppTab.Chats && !showWorkspace) {
+        com.lingxi.code.tabs.SessionHostLayer(active = tabState.conversationVisible) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -3165,7 +2985,7 @@ internal fun RootScreen(
                 val requestedMessageUuid = linkedMessageUuid.takeIf { linkedSessionId == state.session.id.removePrefix("sess:") }
                 val messageRequest = linkedMessageRequest
                 ChatScreen(
-                    onOpenInbox = onOpenInbox,
+                    onBack = tabState::leaveConversation,
                     onOpenSettings = onOpenSettings,
                     onInboxVisibleMessages = if (inboxForeground && inboxRow != null && !state.streaming) { visible ->
                         val current = maxOf(inboxRow.readThrough, inboxRow.baselineCursor)
@@ -3231,7 +3051,6 @@ internal fun RootScreen(
                     },
                     modeSelectionEnabled = !state.sessionTransitioning,
                     onPickWorkspace = { workspacePickerOpen = true },
-                    onOpenDrawer = { workspaceFromInbox = false; workspaceOpen = true },
                     // Ordinary mic and Flow Mode are separate controls.
                     onMicClick = {
                         if (!voiceActive && (!voiceCapability.recognitionSupported ||
@@ -3438,13 +3257,6 @@ internal fun RootScreen(
             }
         }
 
-        if (pendingHandoffRequest != null && handoffCanCancel) {
-            Snackbar(
-                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
-                action = { TextButton(onClick = { handoffJob?.cancel() }) { Text(stringResource(R.string.common_cancel)) } },
-            ) { Text(stringResource(R.string.session_handoff_preparing)) }
-        }
-
         // Immersive voice overlay (full-screen, above everything else).
         VoiceFlowOverlay(visible = voiceActive)
 
@@ -3472,27 +3284,52 @@ internal fun RootScreen(
         ComputerUseApprovalDialog()
 
         val sectionState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-        // Save the list's scroll position while a project owns focus and accessibility.
-        AnimatedVisibility(
-            visible = showProjectList && openedProject == null,
-            enter = slideInHorizontally(initialOffsetX = { it }),
-            exit = slideOutHorizontally(targetOffsetX = { it }),
+        // The lists keep their scroll position while a project or the conversation is over them.
+        for (tab in listOf(AppTab.Chat, AppTab.Code)) if (localTab == tab) AnimatedVisibility(
+            visible = !tabState.conversationVisible && openedProject == null,
+            enter = androidx.compose.animation.EnterTransition.None,
+            exit = androidx.compose.animation.fadeOut(),
         ) {
-            BackHandler(enabled = !inProjects) { projectsPageOpen = false }
-            sectionState.SaveableStateProvider("projects") {
-                ProjectsPage(
-                    projects = drawerProductionData.projects.orEmpty(),
-                    pinnedWorkspaces = drawerUi.pinnedWorkspaces.filterKeys { it.startsWith("${activeSessionMode.wireValue}:") }
-                        .mapKeys { it.key.removePrefix("${activeSessionMode.wireValue}:") },
-                    statusMessage = drawerProductionData.projectStatusMessage,
-                    onBack = if (inProjects) null else ({ projectsPageOpen = false }),
-                    onOpenProject = ::selectProjectPage,
-                    onTogglePinned = { projectId ->
-                        val key = "project.$projectId"
-                        drawerUi.toggleWorkspacePinned(activeSessionMode, key)
-                        queueScopeStateWrite { scopeStore.persistWorkspacePinned("${activeSessionMode.wireValue}:$key", drawerUi.pinnedAt(activeSessionMode, key)) }
+            val mode = checkNotNull(tab.mode)
+            sectionState.SaveableStateProvider("home.${tab.key}") {
+                com.lingxi.code.drawer.SessionHomePage(
+                    mode = mode,
+                    list = sessionList,
+                    sessions = listedSessions,
+                    projects = listProjects,
+                    statusMessage = projectState.operation?.message,
+                    runningSessionId = state.session.id.takeIf { it != "new" && state.isStreaming },
+                    awaitingSessionId = state.session.id.takeIf {
+                        it != "new" && (pendingPermission != null || state.pendingQuestions.isNotEmpty())
                     },
-                    onCreateProject = { showCreateProject = true },
+                    actions = com.lingxi.code.drawer.SessionHomeActions(
+                        onNewSession = {
+                            rememberModeSelection(mode)
+                            startNewSessionIn(ConversationScope.Global, mode)
+                        },
+                        onOpenSession = { openSession(it.scope, SessionRef(it.uuid, it.title), it.mode, it.transcriptPath) },
+                        onOpenProject = tabState::pushProject,
+                        onToggleSessionPinned = { id ->
+                            sessionList.toggleSessionPinned(id)
+                            queueScopeStateWrite { scopeStore.persistSessionPinned(id, sessionList.sessionPinnedAt(id)) }
+                        },
+                        onToggleProjectPinned = { id ->
+                            val key = com.lingxi.code.project.projectWorkspaceKey(id)
+                            sessionList.toggleWorkspacePinned(mode, key)
+                            queueScopeStateWrite { scopeStore.persistWorkspacePinned("${mode.wireValue}:$key", sessionList.workspacePinnedAt(mode, key)) }
+                        },
+                        onContinueInMode = { row, target ->
+                            launchHandoff(row.scope, SessionRow(uuid = row.uuid, title = row.title, messageCount = row.messageCount,
+                                relativeTime = row.relativeTime, mode = row.mode, modifiedAtEpochSeconds = row.modifiedAtEpochSeconds,
+                                transcriptPath = row.transcriptPath), target)
+                        },
+                        onCreateProject = { showCreateProject = true },
+                        onOpenTerminal = { openCurrentOwnerTerminal("interactive", null) },
+                        onOpenApps = if (!distribution.localApps) null else ({
+                            appPageSequence.incrementAndGet()
+                            appsPageOpen = true
+                        }),
+                    ),
                 )
             }
         }
@@ -3502,28 +3339,26 @@ internal fun RootScreen(
         var lastOpenedProject by remember { mutableStateOf<Project?>(null) }
         LaunchedEffect(openedProject) { if (openedProject != null) lastOpenedProject = openedProject }
         AnimatedVisibility(
-            visible = projectVisible && openedProject != null,
+            visible = openedProject != null && !tabState.conversationVisible,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
             val shown = openedProject ?: lastOpenedProject
             if (shown != null) {
-                BackHandler { selectProjectPage(null) }
+                BackHandler(onBack = tabState::closeProject)
                 ProjectPage(
                     project = shown,
-                    crons = drawerProductionData.crons.orEmpty().filter { it.id.startsWith("${shown.id}:") },
-                    activeSession = drawerUi.activeSession,
-                    onBack = { selectProjectPage(null) },
-                    onNewSession = { mode ->
-                        if (mode != null) {
-                            rememberModeSelection(mode)
-                        }
-                        startProjectSession(shown.id, mode ?: activeSessionMode)
+                    crons = projectCrons.filter { it.id.startsWith("${shown.id}:") },
+                    activeSession = sessionList.activeSession,
+                    onBack = tabState::closeProject,
+                    onNewSession = {
+                        rememberModeSelection(SessionMode.Code)
+                        startNewSessionIn(ConversationScope.Project(shown.id), SessionMode.Code)
                     },
-                    onOpenSession = { selected -> openProjectSession(shown.id, selected) },
+                    onOpenSession = { openSession(ConversationScope.Project(shown.id), SessionRef(it.id, it.title), it.mode, it.transcriptPath) },
                     onOpenCron = { taskKey ->
                         markCronResultsSeen()
-                        tabState?.select(AppTab.Cron)
+                        tabState.select(AppTab.Cron)
                         openCronPage(CronPageRoute.task(taskKey))
                     },
                     onReimport = { runProjectSync(shown.id) { projectStore.reimport(shown.id) } },
@@ -3541,6 +3376,14 @@ internal fun RootScreen(
             }
         }
 
+        // Above the lists and the project page: a handoff starts from a list as well as from the conversation.
+        if (pendingHandoffRequest != null && handoffCanCancel) {
+            Snackbar(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                action = { TextButton(onClick = { handoffJob?.cancel() }) { Text(stringResource(R.string.common_cancel)) } },
+            ) { Text(stringResource(R.string.session_handoff_preparing)) }
+        }
+
         val authoringRecoveryProjects = projectState.projects.mapNotNull { project ->
             project.record.authoringIntentId?.let { selection ->
                 com.lingxi.code.apps.PendingAuthoringRecovery(project.record.id, selection, project.record.name)
@@ -3553,7 +3396,7 @@ internal fun RootScreen(
                 com.lingxi.code.apps.AuthoringIntentStore(appContext))
         }
         AnimatedVisibility(
-            visible = distribution.localApps && localTab == AppTab.Chats && appsPageOpen,
+            visible = distribution.localApps && localTab.mode != null && appsPageOpen,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3584,7 +3427,7 @@ internal fun RootScreen(
         var lastLocalAppDetailsId by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(localAppDetailsId) { if (localAppDetailsId != null) lastLocalAppDetailsId = localAppDetailsId }
         AnimatedVisibility(
-            visible = distribution.localApps && localTab == AppTab.Chats && localAppDetailsId != null,
+            visible = distribution.localApps && localTab.mode != null && localAppDetailsId != null,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3603,11 +3446,11 @@ internal fun RootScreen(
                     canStartAuthoring = { authoringEntryMode() != null },
                     captureOperation = { captureAppAuthoringOperation { localAppDetailsId == shownId } },
                     captureNavigation = {
-                        val tabRevision = tabState?.selectionRevision
+                        val tabRevision = tabState.selectionRevision
                         val pageRevision = appPageSequence.get()
                         val current = {
                             rootCompositionAlive.get() && pageRevision == appPageSequence.get() && localAppDetailsId == shownId &&
-                                (tabState == null || (tabState.selected == com.lingxi.code.tabs.AppTab.Chats && tabRevision == tabState.selectionRevision))
+                                tabState.selected.mode != null && tabRevision == tabState.selectionRevision
                         }
                         current
                     },
@@ -3640,7 +3483,7 @@ internal fun RootScreen(
         var lastCronPage by remember { mutableStateOf<CronPageRoute?>(null) }
         LaunchedEffect(cronPage) { if (cronPage != null) lastCronPage = cronPage }
         AnimatedVisibility(
-            visible = inCron || (tabState == null && cronPage != null),
+            visible = inCron,
             enter = slideInHorizontally(initialOffsetX = { it }),
             exit = slideOutHorizontally(targetOffsetX = { it }),
         ) {
@@ -3655,8 +3498,8 @@ internal fun RootScreen(
                             onOpenSession = { run -> cronPage = null; onOpenScheduledSession(run) },
                             drawerRoot = inCron,
                             draftDirty = cronDraftDirty,
-                            onDepthChanged = { if (inCron) tabState?.reportDepth(AppTab.Cron, it) },
-                            onClose = { cronPage = null; if (inCron) onOpenInbox?.invoke() },
+                            onDepthChanged = { if (inCron) tabState.reportDepth(AppTab.Cron, it) },
+                            onClose = { cronPage = null; if (inCron) tabState.select(tabState.sessionTab) },
                         )
                     }
                 }
@@ -3684,7 +3527,7 @@ internal fun RootScreen(
                     modelName = state.model.name,
                     effortLabel = state.reasoning?.let { effortLabel(it.selection) },
                     permissionLabel = permissionModeLabel(settingsState.effectivePermissionMode),
-                    pinned = drawerUi.sessionPinnedAt(state.session.id) != null,
+                    pinned = sessionList.sessionPinnedAt(state.session.id) != null,
                     canArchive = sourceScope != ConversationScope.Scheduled,
                     handoffSourceMode = handoffReference?.sourceMode,
                     handoffSourceId = handoffReference?.sourceSessionId,
@@ -3718,12 +3561,12 @@ internal fun RootScreen(
                 onTogglePinned = {
                     sessionPanelOpen = false
                     val id = state.session.id
-                    drawerUi.toggleSessionPinned(id)
-                    queueScopeStateWrite { scopeStore.persistSessionPinned(id, drawerUi.sessionPinnedAt(id)) }
+                    sessionList.toggleSessionPinned(id)
+                    queueScopeStateWrite { scopeStore.persistSessionPinned(id, sessionList.sessionPinnedAt(id)) }
                 },
                 onMakeScheduled = {
                     sessionPanelOpen = false
-                    tabState?.select(AppTab.Cron)
+                    tabState.select(AppTab.Cron)
                     openCronPage(CronPageRoute.new(
                         state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }
                             ?.text.orEmpty().take(500),
@@ -3815,7 +3658,7 @@ internal fun RootScreen(
                 }
             }
             WorkspaceDirectorySheet(
-                projects = drawerProductionData.projects.orEmpty(),
+                projects = listProjects.filter { project -> projectState.projects.any { it.record.id == project.id && activeSessionMode in it.record.visibleModes } },
                 currentScope = newChatScope,
                 workspaceGuestPath = com.lingxi.code.project.MobileUserStorage.directories(context).globalGuestCwd(activeSessionMode),
                 verifiedProjects = verifiedWorkspaceProjects,
@@ -3864,7 +3707,7 @@ internal fun RootScreen(
             onCreateInternal = { name ->
                 showCreateProject = false
                 scope.launch {
-                    runCatching { projectStore.createInternal(name, activeSessionMode) }
+                    runCatching { projectStore.createInternal(name, newProjectMode) }
                         .onSuccess { created -> showCreatedProject(created) }
                 }
             },
@@ -4209,8 +4052,13 @@ internal fun appendVoiceTranscript(base: String, transcript: String): String = w
     else -> "$base $transcript"
 }
 
+/**
+ * Stands in for Chat and Code while their storage cannot be read. The menu has to stay reachable, so the page has the
+ * section's top bar, and Back out of a restored conversation or project page.
+ */
 @Composable
 private fun ConversationStorageUnavailable(
+    tabState: com.lingxi.code.tabs.TabShellState,
     context: Context,
     modifier: Modifier,
     loading: Boolean,
@@ -4218,13 +4066,22 @@ private fun ConversationStorageUnavailable(
     onRetry: () -> Unit,
 ) {
     var filesOpen by remember { mutableStateOf(false) }
-    androidx.compose.foundation.layout.Column(modifier = modifier.fillMaxSize().padding(24.dp)) {
-        Text(if (loading) stringResource(R.string.remote_session_loading) else
-            listOf(stringResource(R.string.conversation_state_unavailable), scopes.joinToString())
-                .filter(String::isNotBlank).joinToString("\n"))
-        if (!loading) {
-            TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
-            TextButton(onClick = { filesOpen = true }) { Text(stringResource(R.string.remote_files)) }
+    val leave: (() -> Unit)? = when {
+        tabState.conversationVisible -> tabState::leaveConversation
+        tabState.projectOn(tabState.selected) != null -> tabState::closeProject
+        else -> null
+    }
+    BackHandler(enabled = leave != null) { leave?.invoke() }
+    androidx.compose.foundation.layout.Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
+        com.lingxi.code.components.PageTopBar(stringResource(tabState.selected.titleRes), onBack = leave)
+        androidx.compose.foundation.layout.Column(Modifier.weight(1f).padding(24.dp)) {
+            Text(if (loading) stringResource(R.string.remote_session_loading) else
+                listOf(stringResource(R.string.conversation_state_unavailable), scopes.joinToString())
+                    .filter(String::isNotBlank).joinToString("\n"))
+            if (!loading) {
+                TextButton(onClick = onRetry) { Text(stringResource(R.string.common_retry)) }
+                TextButton(onClick = { filesOpen = true }) { Text(stringResource(R.string.remote_files)) }
+            }
         }
     }
     if (filesOpen) {

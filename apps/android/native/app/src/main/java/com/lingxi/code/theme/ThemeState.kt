@@ -66,6 +66,7 @@ data class AppearancePrefs(
     val flowDefault: Boolean = true,    // open FlowMode by default for voice
     val inputDialog: Boolean = true,    // show the FlowMode pop-up text input
     val setupDone: Boolean = false,     // first-run setup complete
+    val lastSection: String? = null,    // the section shown when the app was last used
     val voiceLang: String = "",         // chosen offline voice-pack language ("zh"/"en"/"")
 )
 
@@ -82,6 +83,7 @@ private object PrefKeys {
     val INPUT_DIALOG = booleanPreferencesKey("inputDialog")
     val SETUP_DONE = booleanPreferencesKey("setupDone")
     val VOICE_LANG = stringPreferencesKey("voiceLang")
+    val LAST_SECTION = stringPreferencesKey("lastSection")
 }
 
 /**
@@ -107,6 +109,7 @@ class AppearanceStore(private val context: Context) {
             inputDialog = p[PrefKeys.INPUT_DIALOG] ?: true,
             setupDone = p[PrefKeys.SETUP_DONE] ?: false,
             voiceLang = p[PrefKeys.VOICE_LANG] ?: "",
+            lastSection = p[PrefKeys.LAST_SECTION],
         )
     }
 
@@ -124,6 +127,10 @@ class AppearanceStore(private val context: Context) {
 
     suspend fun setFontSize(size: Float) {
         context.appearanceDataStore.edit { it[PrefKeys.FONT_SIZE] = size.toDouble() }
+    }
+
+    suspend fun setLastSection(key: String) {
+        context.appearanceDataStore.edit { it[PrefKeys.LAST_SECTION] = key }
     }
 
     suspend fun setVoiceLang(lang: String) {

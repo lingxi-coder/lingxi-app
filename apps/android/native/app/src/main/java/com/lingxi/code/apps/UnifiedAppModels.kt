@@ -80,7 +80,7 @@ data class AppAuthoringResolution(
     val sourceId: String?, val sourcePath: String?,
 )
 data class BrowserReviewRequest(val appId: String, val runId: String?)
-data class AppLibraryState(val apps: List<AppRecord> = emptyList(), val loading: Boolean = true, val error: String? = null, val openedRevision: Long = 0)
+data class AppLibraryState(val apps: List<AppRecord> = emptyList(), val loading: Boolean = true, val error: String? = null)
 class AppServiceException(val code: String, message: String) : Exception(message)
 
 internal fun isAppDevelopmentCodeRequired(error: Throwable): Boolean =

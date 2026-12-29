@@ -21,7 +21,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(app.textViews["files.text-preview"].waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertTrue((app.textViews["files.text-preview"].value as? String ?? "").contains("Read-only file preview"))
         app.buttons["files.preview.close"].tap()
-        let search = app.searchFields.firstMatch
+        let search = app.pageSearchField
         search.tap(); search.typeText("note2")
         XCTAssertTrue(app.buttons["workspace.folder.note2.txt"].exists)
         XCTAssertFalse(app.buttons["workspace.folder.note10.txt"].exists)

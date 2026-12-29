@@ -2,6 +2,7 @@ package com.lingxi.code.tabs
 
 import androidx.compose.runtime.saveable.SaverScope
 import com.lingxi.code.friends.FriendLink
+import com.lingxi.code.model.SessionMode
 import com.lingxi.code.settings.SettingsRoutes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -21,32 +22,32 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TabShellStateTest {
-    @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheMessagesShortcut() {
+    @Test fun drawerTeamsResetsPendingTargetsAndPreservesTheFriendsShortcut() {
         val state = TabShellState()
         state.requestTeams("INVITE")
         state.openTeamsHome()
         assertEquals(AppTab.Teams, state.selected)
         assertNull(state.teamsJoinCode)
         assertTrue(state.teamsHomeRequested)
-        assertFalse(state.teamsFromMessages)
-        state.openTeamsHome(fromMessages = true)
-        assertTrue(state.teamsFromMessages)
+        assertFalse(state.teamsFromFriends)
+        state.openTeamsHome(fromFriends = true)
+        assertTrue(state.teamsFromFriends)
         state.openTeamLink(com.lingxi.code.teams.TeamShareLinks.Request.Conversation("team", "conversation"))
         assertFalse(state.teamsHomeRequested)
-        assertFalse(state.teamsFromMessages)
+        assertFalse(state.teamsFromFriends)
     }
 
     @Test
     fun everySelectionRouteInvalidatesThePreviousPresentation() {
         val state = TabShellState()
         val revision = state.selectionRevision
-        state.select(AppTab.Chats)
+        state.select(AppTab.Chat)
         assertEquals(revision, state.selectionRevision)
         val routes: List<() -> Unit> = listOf(
             { state.requestBots("host", null) },
             { state.requestTeams(null) },
             { state.requestFriends(FriendLink.Requests) },
-            { state.openSettings(SettingsRoutes.ACCOUNT, AppTab.Chats) },
+            { state.openSettings(SettingsRoutes.ACCOUNT, AppTab.Chat) },
             { state.closeSettings() },
             { state.onTabClick(AppTab.Teams) },
         )
@@ -58,17 +59,17 @@ class TabShellStateTest {
     }
 
     @Test
-    fun startsOnTheChatsRoot() {
+    fun startsOnTheChatRoot() {
         val state = TabShellState()
 
-        assertEquals(AppTab.Chats, state.selected)
+        assertEquals(AppTab.Chat, state.selected)
         AppTab.entries.forEach { assertEquals(0, state.depthOf(it)) }
         assertNull(state.settingsJump)
         assertNull(state.botsRequest)
         assertNull(state.teamsJoinCode)
         assertNull(state.friendsRequest)
-        assertFalse(state.chatsDrawerOpen)
-        assertFalse(state.chatsFullScreenOverlay)
+        assertFalse(state.sessionOverlay)
+        assertFalse(state.conversationVisible)
     }
 
     @Test
@@ -83,19 +84,153 @@ class TabShellStateTest {
         assertEquals(0, state.depthOf(AppTab.Settings))
     }
 
+    // --- Chat and Code ----------------------------------------------------------------------
+
     @Test
-    fun chatsReportsItsPagesDrawerAndOverlayTogether() {
+    fun theHostsPagesCountOnTheSectionInUse() {
         val state = TabShellState()
 
-        state.reportChatsChrome(pushedPages = 2, drawerOpen = true, fullScreenOverlay = true)
-        assertEquals(2, state.depthOf(AppTab.Chats))
-        assertTrue(state.chatsDrawerOpen)
-        assertTrue(state.chatsFullScreenOverlay)
+        state.reportSessionChrome(pushedPages = 2, fullScreenOverlay = true)
+        assertEquals(2, state.depthOf(AppTab.Chat))
+        assertEquals(0, state.depthOf(AppTab.Code))
+        assertTrue(state.sessionOverlay)
 
-        state.reportChatsChrome(pushedPages = 0, drawerOpen = false, fullScreenOverlay = false)
-        assertEquals(0, state.depthOf(AppTab.Chats))
-        assertFalse(state.chatsDrawerOpen)
-        assertFalse(state.chatsFullScreenOverlay)
+        state.reportSessionChrome(pushedPages = 0, fullScreenOverlay = false)
+        assertEquals(0, state.depthOf(AppTab.Chat))
+        assertFalse(state.sessionOverlay)
+    }
+
+    @Test
+    fun aConversationOpensInItsModesSectionAndBackReturnsToTheList() {
+        val state = TabShellState()
+
+        state.showConversation(SessionMode.Code)
+        assertEquals(AppTab.Code, state.selected)
+        assertTrue(state.conversationVisible)
+        assertEquals(1, state.depthOf(AppTab.Code))
+
+        state.leaveConversation()
+        assertEquals(AppTab.Code, state.selected)
+        assertEquals(0, state.depthOf(AppTab.Code))
+    }
+
+    @Test
+    fun aConversationOpenedFromAProjectStaysAboveIt() {
+        val state = TabShellState()
+        state.pushProject("p1")
+        assertEquals(1, state.depthOf(AppTab.Chat))
+
+        state.showConversation(SessionMode.Code)
+        state.conversationModeChanged(SessionMode.Code)
+        assertEquals(AppTab.Chat, state.selected)
+        assertEquals(2, state.depthOf(AppTab.Chat))
+
+        state.leaveConversation()
+        assertEquals("p1", state.projectOn(AppTab.Chat))
+        state.closeProject()
+        assertEquals(0, state.depthOf(AppTab.Chat))
+    }
+
+    @Test
+    fun theConversationIsOnOneStackAndFollowsItsMode() {
+        val state = TabShellState()
+        state.showConversation(SessionMode.Chat)
+        state.conversationModeChanged(SessionMode.Code)
+        assertEquals(AppTab.Code, state.selected)
+        assertEquals(0, state.depthOf(AppTab.Chat))
+        assertEquals(1, state.depthOf(AppTab.Code))
+
+        // Hidden behind another section, it moves without pulling the user back.
+        state.select(AppTab.Friends)
+        state.conversationModeChanged(SessionMode.Chat)
+        assertEquals(AppTab.Friends, state.selected)
+        assertEquals(AppTab.Chat, state.conversationTab)
+        assertFalse(state.conversationVisible)
+    }
+
+    @Test
+    fun aConversationOpenedFromAProjectWhileAnotherIsHiddenKeepsTheProjectUnderIt() {
+        val state = TabShellState()
+        state.showConversation(SessionMode.Chat)
+        state.openProject("p1")
+        val revision = state.selectionRevision
+
+        // The switch reports the new mode before the opener gets to show the conversation.
+        state.conversationModeChanged(SessionMode.Code)
+        assertEquals("p1", state.projectOn(AppTab.Code))
+        assertEquals(revision, state.selectionRevision)
+        assertFalse(state.conversationVisible)
+
+        state.showConversation(SessionMode.Code)
+        assertTrue(state.conversationVisible)
+        assertEquals(2, state.depthOf(AppTab.Code))
+        state.leaveConversation()
+        assertEquals(AppTab.Code, state.selected)
+        assertEquals("p1", state.projectOn(AppTab.Code))
+    }
+
+    @Test
+    fun aProjectLinkForgetsTheScheduledTaskTheConversationCameFrom() {
+        val state = TabShellState(selected = AppTab.Cron)
+        state.showConversation(SessionMode.Chat)
+        state.openProject("p1")
+        state.showConversation(SessionMode.Code)
+        state.leaveConversation()
+        assertEquals(AppTab.Code, state.selected)
+        assertEquals("p1", state.projectOn(AppTab.Code))
+    }
+
+    @Test
+    fun aConversationOpenedFromAScheduledTaskReturnsThere() {
+        val state = TabShellState(selected = AppTab.Cron)
+        state.showConversation(SessionMode.Chat)
+        state.leaveConversation()
+        assertEquals(AppTab.Cron, state.selected)
+    }
+
+    @Test
+    fun theDrawerEntriesLeadToTheListsAndCloseTheirPages() {
+        val state = TabShellState()
+        var closed = 0
+        state.onCloseSessionPages = { closed++ }
+        state.openProject("p1")
+        state.showConversation(SessionMode.Code)
+        closed = 0
+
+        state.onTabClick(AppTab.Friends)
+        assertEquals(2, state.depthOf(AppTab.Code))
+        assertEquals(0, closed)
+
+        state.onTabClick(AppTab.Code)
+        assertEquals(0, state.depthOf(AppTab.Code))
+        assertEquals(1, closed)
+    }
+
+    @Test
+    fun whatIsPushedChangesTheRevision() {
+        val state = TabShellState()
+        for (step in listOf<() -> Unit>({ state.pushProject("p") }, { state.showConversation(SessionMode.Chat) }, { state.leaveConversation() }, { state.closeProject() })) {
+            val before = state.selectionRevision
+            step()
+            assertTrue(state.selectionRevision > before)
+        }
+    }
+
+    @Test
+    fun theLastSectionIsRestoredOnlyOnAFreshUntouchedStart() {
+        val fresh = TabShellState().apply { awaitsLastSection = true }
+        fresh.restoreSection(AppTab.Code)
+        assertEquals(AppTab.Code, fresh.selected)
+        assertEquals(AppTab.Code, fresh.sessionTab)
+
+        val linked = TabShellState().apply { awaitsLastSection = true }
+        linked.requestBots("host", null)
+        linked.restoreSection(AppTab.Code)
+        assertEquals(AppTab.Bots, linked.selected)
+
+        val recreated = TabShellState(selected = AppTab.Friends)
+        recreated.restoreSection(AppTab.Code)
+        assertEquals(AppTab.Friends, recreated.selected)
     }
 
     // --- Settings jumps ---------------------------------------------------------------------
@@ -119,10 +254,10 @@ class TabShellStateTest {
     fun aJumpToTheRootLeavesTheStackEmpty() {
         val state = TabShellState()
 
-        state.openSettings(SettingsRoutes.MAIN, origin = AppTab.Chats)
+        state.openSettings(SettingsRoutes.MAIN, origin = AppTab.Chat)
 
         assertEquals(emptyList<String>(), state.settingsNav.stack)
-        assertEquals(AppTab.Chats, state.settingsNav.origin)
+        assertEquals(AppTab.Chat, state.settingsNav.origin)
     }
 
     @Test
@@ -168,7 +303,7 @@ class TabShellStateTest {
     @Test
     fun backDeeperThanOnePagePopsInsideSettings() {
         val state = TabShellState()
-        state.openSettings("provider/llm/edit/a", origin = AppTab.Chats)
+        state.openSettings("provider/llm/edit/a", origin = AppTab.Chat)
         state.mirrorSettingsStack(listOf("provider/llm/edit/a", "provider/llm/model/b"))
 
         val leftTo = state.settingsBack()
@@ -176,11 +311,11 @@ class TabShellStateTest {
         assertNull(leftTo)
         assertEquals(AppTab.Settings, state.selected)
         assertEquals(listOf("provider/llm/edit/a"), state.settingsNav.stack)
-        assertEquals(AppTab.Chats, state.settingsNav.origin)
+        assertEquals(AppTab.Chat, state.settingsNav.origin)
     }
 
     @Test
-    fun closingSettingsGoesToTheOriginElseToChats() {
+    fun closingSettingsGoesToTheOriginElseToTheLastSessionSection() {
         val withOrigin = TabShellState()
         withOrigin.openSettings(SettingsRoutes.ACCOUNT, origin = AppTab.Bots)
         withOrigin.closeSettings()
@@ -189,7 +324,12 @@ class TabShellStateTest {
 
         val withoutOrigin = TabShellState(selected = AppTab.Settings)
         withoutOrigin.closeSettings()
-        assertEquals(AppTab.Chats, withoutOrigin.selected)
+        assertEquals(AppTab.Chat, withoutOrigin.selected)
+
+        val fromCode = TabShellState(selected = AppTab.Code)
+        fromCode.openSettings()
+        fromCode.closeSettings()
+        assertEquals(AppTab.Code, fromCode.selected)
     }
 
     @Test
@@ -238,7 +378,7 @@ class TabShellStateTest {
         assertNull(state.teamsJoinCode)
 
         // A link without a code (`team/inbox`) just opens the tab.
-        state.select(AppTab.Chats)
+        state.select(AppTab.Chat)
         state.requestTeams(null)
         assertEquals(AppTab.Teams, state.selected)
         assertNull(state.teamsJoinCode)
@@ -271,7 +411,7 @@ class TabShellStateTest {
 
         // Only tab navigation is saved (D8: a pending friend link lives in memory only).
         val saved = with(TabShellState.Saver) { SaverScope { true }.save(state) }.toString()
-        assertEquals("[friends, ]", saved)
+        assertEquals("[friends, , , chat, , , , ]", saved)
         assertFalse(saved.contains("aB0_"))
     }
 
@@ -322,10 +462,24 @@ class TabShellStateTest {
     }
 
     @Test
-    fun anUnknownSavedTabFallsBackToChats() {
-        val restored = TabShellState.Saver.restore(listOf("renamed-tab", ""))
+    fun savedStateKeepsWhatIsPushedOnChatAndCode() {
+        val state = TabShellState()
+        state.pushProject("in-chat")
+        state.openProject("in-code")
+        state.showConversation(SessionMode.Code)
+        state.select(AppTab.Friends)
+        val restored = TabShellState.Saver.restore(with(TabShellState.Saver) { SaverScope { true }.save(state) }!!)!!
+        assertEquals("in-chat", restored.projectOn(AppTab.Chat))
+        assertEquals("in-code", restored.projectOn(AppTab.Code))
+        assertEquals(AppTab.Code, restored.conversationTab)
+        assertEquals(AppTab.Code, restored.sessionTab)
+    }
 
-        assertEquals(AppTab.Chats, restored!!.selected)
+    @Test
+    fun anUnknownSavedTabFallsBackToChat() {
+        val restored = TabShellState.Saver.restore(listOf("renamed-tab", "", "", "", "", "", "", ""))
+
+        assertEquals(AppTab.Chat, restored!!.selected)
         assertNull(restored.settingsNav.origin)
     }
 }

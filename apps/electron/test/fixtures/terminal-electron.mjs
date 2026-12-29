@@ -16,6 +16,13 @@ async function main() {
     const wait = async expr => { trace(`waiting: ${expr}`); for (let n = 0; n < 300; n++) { if (await run(expr)) { trace(`ready: ${expr}`); return; } await delay(20); } throw new Error(`Timeout: ${expr}\n${await run('document.body.innerText')}\n${JSON.stringify(await run('window.terminalFixture?.state()'))}`); };
     const click = selector => run(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const state = () => run('window.terminalFixture.state()');
+    // A tab is selected before xterm has applied its initial snapshot and focus.
+    // Verify the new terminal owns focus before handing it back to the composer.
+    const waitForNewTerminal = () => wait(`(() => {
+      const { selected, acks } = window.terminalFixture.state();
+      return selected && acks.some(ack => ack.id === selected && ack.sequence === 0) &&
+        document.getElementById('terminal-' + selected)?.contains(document.activeElement);
+    })()`);
     await wait('Boolean(window.terminalFixture)');
     await click('#toggle');
     await wait('document.querySelector(".xterm-helper-textarea") && window.terminalFixture.state().acks.length > 0');
@@ -49,10 +56,12 @@ async function main() {
     await wait('!document.querySelector("#desktop-terminal").inert'); result.shortcutWorks = true;
     await click('[aria-label="New terminal"]'); await wait(`window.terminalFixture.state().count === 2 && window.terminalFixture.state().selected && window.terminalFixture.state().selected !== '${first}'`);
     const second = (await state()).selected;
+    await waitForNewTerminal();
     await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-b")');
     await wait('window.terminalFixture.state().session === "session-b" && !window.terminalFixture.state().selected');
     result.switchFocusPreserved = await run('document.activeElement.id === "composer"');
     await click('#toggle'); await wait('window.terminalFixture.state().count === 3 && window.terminalFixture.state().selected');
+    await waitForNewTerminal();
     await run('document.querySelector("#composer").focus(); window.terminalFixture.session("session-a")');
     await wait(`window.terminalFixture.state().session === 'session-a' && window.terminalFixture.state().open && window.terminalFixture.state().selected === ${JSON.stringify(second)}`);
     result.restoredSelection = (await state()).selected === second && (await state()).open && await run('document.activeElement.id === "composer"');

@@ -11,6 +11,7 @@ struct InlineVoicePanel: View {
 
     let controller: VoiceInteractionController
     let onConfigure: () -> Void
+    var ownerLabel: String = ""
 
     var body: some View {
         ZStack {
@@ -23,7 +24,8 @@ struct InlineVoicePanel: View {
             }
             .buttonStyle(.plain)
             .opacity(controller.phase == .configurationRequired ? 0 : 1)
-            .allowsHitTesting(controller.phase != .configurationRequired)
+            .disabled(controller.handsFree)
+            .allowsHitTesting(controller.phase != .configurationRequired && !controller.handsFree)
             .accessibilityLabel(controller.orbAccessibilityLabel)
             .accessibilityHint(controller.orbAccessibilityHint)
 
@@ -72,7 +74,16 @@ struct InlineVoicePanel: View {
             Text(controller.mode == .flow ? "voice_flow_mode_label" : "settings_section_voice_input")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(theme.text)
-            Spacer()
+            if controller.mode == .flow && !ownerLabel.isEmpty {
+                Text(verbatim: ownerLabel)
+                    .font(.caption)
+                    .foregroundStyle(theme.text2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(-1)
+                    .accessibilityIdentifier("voice.owner")
+            }
+            Spacer(minLength: 0)
             if controller.phase == .failed || controller.phase == .paused {
                 Button("common_retry", action: controller.retry)
                     .font(.footnote.weight(.semibold))

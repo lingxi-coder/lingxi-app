@@ -384,6 +384,44 @@ final class SessionHostOwnershipTests: XCTestCase {
     }
 
     @MainActor
+    func testMediaRespectsFlowAndStaleRelease() throws {
+        let lane = VoiceAudioOwnership<NSObject>()
+        let flow = NSObject(), speech = NSObject()
+        XCTAssertTrue(lane.acquire(flow, kind: .explicit))
+        XCTAssertNil(lane.acquireMedia())
+        XCTAssertTrue(lane.acquire(flow, kind: .explicit))
+        XCTAssertTrue(lane.release(flow))
+        let first = try XCTUnwrap(lane.acquireMedia())
+        XCTAssertFalse(lane.acquire(flow, kind: .explicit))
+        lane.enqueueAutomatic(speech)
+        XCTAssertNil(lane.nextAutomatic())
+        lane.releaseMedia(first)
+        let second = try XCTUnwrap(lane.acquireMedia())
+        lane.releaseMedia(first)
+        XCTAssertNil(lane.acquireMedia())
+        lane.releaseMedia(second)
+        XCTAssertTrue(lane.nextAutomatic() === speech)
+    }
+
+    @MainActor
+    func testPreviewBlocksMediaAndAutomaticButAllowsExplicitReservation() throws {
+        let lane = VoiceAudioOwnership<NSObject>()
+        let first = try XCTUnwrap(lane.acquirePreview())
+        let input = NSObject()
+        XCTAssertNil(lane.acquireMedia())
+        XCTAssertFalse(lane.acquire(input, kind: .automatic))
+        XCTAssertTrue(lane.acquire(input, kind: .explicit))
+        lane.releasePreview(first)
+        XCTAssertNil(lane.acquireMedia())
+        XCTAssertTrue(lane.release(input))
+        let second = try XCTUnwrap(lane.acquirePreview())
+        lane.releasePreview(first)
+        XCTAssertFalse(lane.available)
+        lane.releasePreview(second)
+        XCTAssertTrue(lane.available)
+    }
+
+    @MainActor
     func testExplicitAudioReservesAgainstQueuedAutomaticPlayback() {
         let lane = VoiceAudioOwnership<NSObject>()
         let a = NSObject(), b = NSObject(), c = NSObject()

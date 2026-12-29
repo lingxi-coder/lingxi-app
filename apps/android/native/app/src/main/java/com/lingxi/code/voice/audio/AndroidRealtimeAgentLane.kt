@@ -157,12 +157,13 @@ internal class AndroidRealtimeAgentLane(
                         canTruncate = event.optJSONObject("capabilities")?.optBoolean("audioTruncation") == true
                         captureJob = scope.launch {
                             try {
-                                driver.streamCapture(captureLease, input) { pcm ->
+                                driver.streamCapture(captureLease, input, onChunk = { pcm ->
                                     if (isLive()) checkNotNull(providerSession).sendAudio(pcm)
-                                }
+                                }, onReady = {
+                                    if (isLive()) callbacks.onReady()
+                                })
                             } catch (error: Throwable) { events.close(error) }
                         }
-                        callbacks.onReady()
                     }
                     "interrupted" -> {
                         finishPlayback(acknowledge = false)

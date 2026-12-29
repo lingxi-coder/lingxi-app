@@ -1,5 +1,6 @@
 package com.lingxi.code.voice
 
+import com.lingxi.code.voice.audio.AudioInteraction
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -427,6 +428,8 @@ internal fun rememberVoiceCapture(
             onPartialTranscript = { currentOnPartial.value(it) },
             openRealtimeSession = { language, callbacks ->
                 ServiceRealtimeListenSession(coroutineScope, callbacks, audioAdmission,
+                    interactions = AudioInteraction.shared,
+                    busyMessage = context.getString(R.string.voice_session_busy_retry),
                     drain = { AndroidAudioServiceProvider.perform(context, owner, DeviceAudioOperation.EndOwner) }) { serviceCallbacks ->
                     AndroidAudioServiceProvider.openRealtimeListen(context, owner, language, serviceCallbacks)
                 }
@@ -484,6 +487,8 @@ internal class ServiceRealtimeListenSession(
     callbacks: RealtimeSpeechCallbacks,
     private val audioAdmission: Mutex? = null,
     private val drain: suspend () -> Unit = {},
+    private val interactions: AudioInteraction = AudioInteraction(),
+    private val busyMessage: String = "Audio session busy",
     private val openServiceSession: suspend (RealtimeSpeechCallbacks) -> RealtimeSpeechSession,
 ) : RealtimeSpeechSession {
     private val callbacks = callbacks
@@ -495,7 +500,9 @@ internal class ServiceRealtimeListenSession(
     private var waitingForAdmission = audioAdmission != null
     private val job: Job = scope.launch(start = CoroutineStart.LAZY) {
         var admissionHeld = false
+        val claim = interactions.acquire(audioAdmission)
         try {
+            if (claim == null) throw AudioOperationException(DeviceAudioErrorKind.Busy, busyMessage)
             audioAdmission?.lock()
             admissionHeld = audioAdmission != null
             val shouldOpen = synchronized(stateLock) {
@@ -515,7 +522,7 @@ internal class ServiceRealtimeListenSession(
             nativeSession = session
             if (stopRequested) session.stop()
             if (terminal) session.cancel()
-            if (admissionHeld) closed.await()
+            closed.await()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             if (!terminal) {
                 terminal = true
@@ -545,9 +552,11 @@ internal class ServiceRealtimeListenSession(
                 callbacks.onClosed()
             }
         } finally {
-            if (admissionHeld) {
-                try { withContext(NonCancellable) { drain() } }
-                finally { audioAdmission?.unlock() }
+            try {
+                if (claim != null && (admissionHeld || audioAdmission == null)) withContext(NonCancellable) { drain() }
+            } finally {
+                if (admissionHeld) audioAdmission?.unlock()
+                claim?.release()
             }
         }
     }

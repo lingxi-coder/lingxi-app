@@ -1,5 +1,6 @@
 package com.lingxi.code.voice
 
+import com.lingxi.code.voice.audio.AudioInteraction
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -47,7 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-enum class OrbPhase { Idle, Listening, Thinking, Speaking }
+enum class OrbPhase { Idle, Starting, Listening, Thinking, Speaking }
 
 private sealed interface FlowListenTerminal {
     data class Transcript(val text: String) : FlowListenTerminal
@@ -100,13 +101,22 @@ private class AndroidFlowVoiceAudioService(private val context: Context) : FlowV
 
 internal data class FlowVoiceState(
     val phase: OrbPhase = OrbPhase.Idle,
+    val realtime: Boolean = false,
+    val duplex: Boolean = false,
     val userCaption: String = "",
     val assistantCaption: String = "",
     val didSend: Boolean = false,
     val isFinalizing: Boolean = false,
     val error: DeviceAudioError? = null,
     val configurationRevision: Long? = null,
-)
+) {
+    val acceptsOrbTap: Boolean get() = when (phase) {
+        OrbPhase.Starting -> false
+        OrbPhase.Listening -> !duplex && !isFinalizing
+        OrbPhase.Thinking, OrbPhase.Speaking -> !realtime
+        OrbPhase.Idle -> true
+    }
+}
 
 /** Owns the Flow listen/reply lifecycle and pinned configuration outside Compose. */
 internal class FlowVoiceController(
@@ -115,6 +125,8 @@ internal class FlowVoiceController(
     private var requestMicrophonePermission: () -> Unit,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val audioAdmission: Mutex? = null,
+    private val interactions: AudioInteraction = AudioInteraction(),
+    private val busyMessage: String = "Audio session busy",
 ) {
     internal val audioOwner = AudioOwnerKey.ui("flow-mode-${java.util.UUID.randomUUID()}")
     private val owner get() = audioOwner
@@ -125,7 +137,17 @@ internal class FlowVoiceController(
     fun hasAudioWork(): Boolean = operation?.isActive == true || pendingPermissionListen != null ||
         mutableState.value.phase != OrbPhase.Idle
 
+    var ownerLabel: String = ""
+    private var claim: AudioInteraction.Claim? = null
+    private fun releaseInteraction() {
+        val retiring = claim ?: return
+        claim = null
+        val active = operation
+        if (active == null) retiring.release() else active.invokeOnCompletion { retiring.release() }
+    }
+
     private var operation: Job? = null
+    private var retiring: Job? = null
     private var replyStream: Channel<ReplySnapshot>? = null
     private data class ReplySnapshot(val text: String, val final: Boolean)
     private var listenSession: RealtimeSpeechSession? = null
@@ -144,10 +166,18 @@ internal class FlowVoiceController(
         val cancelCurrentTurn: Boolean,
     )
 
-    fun listen(onSend: (String) -> Unit, onCancel: () -> Unit) =
+    fun listen(onSend: (String) -> Unit, onCancel: () -> Unit) {
+        val current = mutableState.value
+        if (current.realtime && !current.acceptsOrbTap) return
         listenImpl(onSend, onCancel, cancelCurrentTurn = true)
+    }
 
     private fun listenImpl(onSend: (String) -> Unit, onCancel: () -> Unit, cancelCurrentTurn: Boolean) {
+        if (claim == null) claim = interactions.acquire(audioAdmission)
+        if (claim == null) {
+            mutableState.value = FlowVoiceState(error = DeviceAudioError(DeviceAudioErrorKind.Busy, busyMessage))
+            return
+        }
         val token = generation.incrementAndGet()
         navigationRequested = false
         realtimeAgentActive.set(false)
@@ -160,14 +190,18 @@ internal class FlowVoiceController(
         pendingPermissionListen = null
         if (!hasMicrophonePermission()) {
             pendingPermissionListen = PendingPermissionListen(token, onSend, onCancel, cancelCurrentTurn)
-            requestMicrophonePermission()
-            mutableState.value = FlowVoiceState(
-                error = DeviceAudioError(DeviceAudioErrorKind.PermissionDenied, "Microphone permission is required to listen."),
-            )
+            mutableState.value = FlowVoiceState(phase = OrbPhase.Starting)
+            try {
+                requestMicrophonePermission()
+            } catch (error: Exception) {
+                pendingPermissionListen = null
+                releaseInteraction()
+                mutableState.value = FlowVoiceState(error = error.toDeviceAudioError())
+            }
             return
         }
 
-        mutableState.value = FlowVoiceState(phase = OrbPhase.Listening)
+        mutableState.value = FlowVoiceState(phase = OrbPhase.Starting)
         if (cancelCurrentTurn) onCancel()
         val listenJob = scope.launch(start = CoroutineStart.LAZY) {
             var admissionHeld = false
@@ -175,7 +209,8 @@ internal class FlowVoiceController(
                 audioAdmission?.lock()
                 admissionHeld = audioAdmission != null
                 // Drain prior playback on this stable owner before admitting another listen.
-                audioService.perform(owner, DeviceAudioOperation.EndOwner)
+                val drained = audioService.perform(owner, DeviceAudioOperation.EndOwner)
+                if (drained is DeviceAudioResult.Failed) throw AudioDriverException(drained.error)
                 if (!isCurrent(token)) return@launch
                 val snapshot = audioService.configurationSnapshot()
                 pinnedConfiguration = snapshot
@@ -184,15 +219,22 @@ internal class FlowVoiceController(
                     mutableState.value = FlowVoiceState()
                     return@launch
                 }
+                val realtime = snapshot.configuration.conversation.mode == "realtime"
                 mutableState.value = FlowVoiceState(
-                    phase = OrbPhase.Listening,
+                    phase = OrbPhase.Starting,
+                    realtime = realtime,
+                    duplex = realtime && snapshot.configuration.conversation.interaction == "interruptible",
                     configurationRevision = snapshot.revision,
                 )
 
                 if (snapshot.configuration.conversation.mode == "realtime") {
                     val realtimeClosed = CompletableDeferred<Unit>()
                     val opened = audioService.openRealtimeAgent(owner, snapshot.configuration, object : RealtimeAgentCallbacks {
-                        override fun onReady() { if (isCurrent(token)) mutableState.value = mutableState.value.copy(phase = OrbPhase.Listening) }
+                        override fun onReady() {
+                            if (isCurrent(token) && mutableState.value.phase == OrbPhase.Starting) {
+                                mutableState.value = mutableState.value.copy(phase = OrbPhase.Listening)
+                            }
+                        }
                         override fun onTranscript(text: String, assistant: Boolean, final: Boolean) {
                             if (!isCurrent(token)) return
                             // A provider can deliver transcription after the local Agent terminal.
@@ -233,6 +275,12 @@ internal class FlowVoiceController(
                 val closeCallbackHandled = AtomicBoolean(false)
                 val terminal = AtomicReference<FlowListenTerminal?>(null)
                 val callbacks = object : RealtimeSpeechCallbacks {
+                    override fun onReady() {
+                        if (isCurrent(token) && mutableState.value.phase == OrbPhase.Starting) {
+                            mutableState.value = mutableState.value.copy(phase = OrbPhase.Listening)
+                        }
+                    }
+
                     override fun onFinal(text: String) {
                         if (!isCurrent(token)) return
                         terminal.compareAndSet(null, FlowListenTerminal.Transcript(text.trim()))
@@ -328,7 +376,15 @@ internal class FlowVoiceController(
                     listenSession = null
                     listenSessionGeneration = null
                 }
+                // Native listening runs outside this coroutine. A cancelled UI job
+                // must drain its exact owner before another start obtains the mutex.
+                if (!isCurrent(token) && (admissionHeld || audioAdmission == null)) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        runCatching { audioService.perform(owner, DeviceAudioOperation.EndOwner) }
+                    }
+                }
                 if (admissionHeld) audioAdmission?.unlock()
+                if (isCurrent(token) && mutableState.value.phase == OrbPhase.Idle) releaseInteraction()
             }
         }
         operation = listenJob
@@ -340,6 +396,7 @@ internal class FlowVoiceController(
         pendingPermissionListen = null
         if (!isCurrent(pending.generation)) return
         if (!granted || !hasMicrophonePermission()) {
+            releaseInteraction()
             mutableState.value = FlowVoiceState(
                 error = DeviceAudioError(DeviceAudioErrorKind.PermissionDenied, "Microphone permission is required to listen."),
             )
@@ -364,6 +421,7 @@ internal class FlowVoiceController(
             replyStream?.cancel()
             operation?.cancel()
             mutableState.value = current.copy(phase = OrbPhase.Idle)
+            releaseInteraction()
             return
         }
         mutableState.value = current.copy(assistantCaption = text)
@@ -421,6 +479,7 @@ internal class FlowVoiceController(
             stream.cancel()
             if (isCurrent(token) && stream === replyStream) {
                 mutableState.value = mutableState.value.copy(phase = OrbPhase.Idle)
+                releaseInteraction()
             }
         }
     }
@@ -454,7 +513,7 @@ internal class FlowVoiceController(
     /** Hide input for this owner while allowing an admitted reply to finish. */
     fun navigationAway() {
         navigationRequested = true
-        if (pendingPermissionListen != null || (pinnedConfiguration == null && !mutableState.value.isFinalizing)) {
+        if (mutableState.value.phase == OrbPhase.Starting || pendingPermissionListen != null || (pinnedConfiguration == null && !mutableState.value.isFinalizing)) {
             pause()
         } else if (pinnedConfiguration?.configuration?.conversation?.mode == "realtime") {
             (listenSession as? NavigationDrainingRealtimeSession)?.finishForNavigation()
@@ -473,6 +532,8 @@ internal class FlowVoiceController(
     /** Backgrounding ends device work. The overlay stays visible and waits for an explicit listen. */
     fun pause() {
         generation.incrementAndGet()
+        operation?.let { retiring = it }
+        releaseInteraction()
         realtimeAgentActive.set(false)
         cancelListenSession()
         replyStream?.cancel()
@@ -485,17 +546,12 @@ internal class FlowVoiceController(
         mutableState.value = FlowVoiceState()
     }
 
-    fun close() {
-        pause()
-        scope.launch {
-            runCatching { audioService.perform(owner, DeviceAudioOperation.EndOwner) }
-        }
-    }
+    fun close() = pause()
 
     fun dispose() {
         pause()
         scope.launch {
-            try { runCatching { audioService.perform(owner, DeviceAudioOperation.EndOwner) } }
+            try { retiring?.join() }
             finally { AndroidAudioSessionContext.release(owner) }
             scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
         }
@@ -553,12 +609,19 @@ internal fun rememberFlowVoiceController(
             },
             requestMicrophonePermission = {},
             audioAdmission = audioAdmission,
+            interactions = AudioInteraction.shared,
+            busyMessage = context.getString(com.lingxi.code.R.string.voice_session_busy_retry),
         ).also { AndroidAudioSessionContext.reserve(it.audioOwner) } }
     }
     SideEffect {
         controller.updatePermissionRequest {
-            pendingPermissionOwner.set(controller)
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            check(pendingPermissionOwner.compareAndSet(null, controller)) { "Microphone permission request pending" }
+            try {
+                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } catch (error: Exception) {
+                pendingPermissionOwner.compareAndSet(controller, null)
+                throw error
+            }
         }
     }
     DisposableEffect(controller) {

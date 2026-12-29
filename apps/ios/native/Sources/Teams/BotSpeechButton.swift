@@ -78,7 +78,9 @@ private struct SpeechHost: View {
         } else { session.close() }
     }
 
-    private func label(_ key: String) -> Text { Text(LocalizedStringKey("teams_speech_" + key)) }
+    private func label(_ key: String) -> Text {
+        Text(LocalizedStringKey(key == "busy" ? "voice_session_busy_retry" : "teams_speech_" + key))
+    }
 
     private var panel: some View {
         NavigationStack {

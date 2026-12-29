@@ -60,6 +60,56 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertEqual(controller.capturePhase, .idle)
     }
 
+    func testPreviewStopIsSharedAndFailedStopKeepsTheClaimUntilRetry() async {
+        let ownership = VoiceInteractionOwnership()
+        let player = GatedAutomaticSpeechPlayer(stopSucceeds: false)
+        let preview = VoicePreviewPlayback(player: player, ownership: ownership)
+        let playback = Task { try await preview.play(.init(text: "test", voiceIdentifier: "auto", languageIdentifier: "en", speed: 1)) }
+        await settle()
+        XCTAssertThrowsError(try ownership.acquireMedia())
+        let first = Task { await preview.stop() }
+        let second = Task { await preview.stop() }
+        await settle()
+        player.finishStop()
+        let firstResult = await first.value
+        let secondResult = await second.value
+        XCTAssertFalse(firstResult)
+        XCTAssertFalse(secondResult)
+        player.finishPlayback()
+        _ = await playback.result
+        XCTAssertThrowsError(try ownership.acquireMedia())
+        player.allowStop()
+        let retry = Task { await preview.stop() }
+        await settle()
+        player.finishStop()
+        let confirmed = await retry.value
+        XCTAssertTrue(confirmed)
+        XCTAssertTrue(ownership.available)
+    }
+
+    func testFlowWaitsForCancelledDictationAndRetainsItsLabel() async {
+        let lane = VoiceInteractionOwnership()
+        let old = ControllerVoiceSession(transcript: "late", ignoresCancellation: true)
+        let next = ControllerVoiceSession(transcript: "next")
+        let controller = makeController(sessions: [old, next], ownership: lane)
+        let source = ControllerConversationSource()
+        controller.startDictation { _ in XCTFail("cancelled transcript") }
+        await settle()
+        controller.cancelDictation()
+        controller.startFlow(source: source, ownerLabel: "Project A · Session A")
+        await settle()
+        XCTAssertEqual(old.cancelCalls, 1)
+        XCTAssertEqual(next.transcribeCalls, 0)
+        XCTAssertThrowsError(try lane.acquireMedia())
+        old.finishRecording()
+        await settle(40)
+        XCTAssertEqual(controller.flowOwnerLabel, "Project A · Session A")
+        XCTAssertEqual(next.transcribeCalls, 1)
+        controller.close()
+        await settle()
+        XCTAssertTrue(lane.available)
+    }
+
     func testFlowAutomaticallySendsSpeaksAndListensAgain() async {
         let first = ControllerVoiceSession(
             transcript: "hello agent",
@@ -872,6 +922,25 @@ final class VoiceInteractionControllerTests: XCTestCase {
         XCTAssertFalse(controller.hasOwnedAudio)
     }
 
+    func testDuplexOrbNeverCommitsOrInterruptsManually() async {
+        let realtime = ControlledRealtimeSession()
+        let source = ControllerConversationSource()
+        let controller = makeController(sessions: [], realtimeSession: realtime, duplex: true)
+        controller.startFlow(source: source)
+        realtime.startGate.release()
+        await settle(30)
+        for phase in [IOSRealtimeAudioPhase.listening, .thinking, .speaking] {
+            realtime.onStateChange?(phase, "", nil)
+            XCTAssertTrue(controller.handsFree)
+            controller.handleOrbTap()
+        }
+        await settle()
+        XCTAssertEqual(realtime.manualActions, 0)
+        XCTAssertEqual(realtime.startCalls, 1)
+        controller.close()
+        await settle()
+    }
+
     func testNavigationRetainsRealtimeStartupUntilItsOwnerCanDrain() async {
         let realtime = ControlledRealtimeSession()
         let source = ControllerConversationSource()
@@ -1366,6 +1435,7 @@ final class VoiceInteractionControllerTests: XCTestCase {
         readinessProvider: (@MainActor () -> VoiceConfigurationReadiness)? = nil,
         permissionRequester: (@MainActor () async -> Void)? = nil,
         realtimeSession: (any VoiceRealtimeControlling)? = nil,
+        duplex: Bool = false,
         autoPlay: Bool = false,
         ownership: VoiceInteractionOwnership? = nil
     ) -> VoiceInteractionController {
@@ -1378,6 +1448,7 @@ final class VoiceInteractionControllerTests: XCTestCase {
         if realtimeSession != nil {
             var configuration = store.configuration
             configuration.conversation.mode = "realtime"
+            if duplex { configuration.conversation.interaction = "interruptible" }
             _ = try! store.save(configuration, expectedRevision: store.revision)
         }
         let capability = VoiceCapabilityModel(defaults: defaults, store: store)
@@ -1454,8 +1525,9 @@ private final class ControlledRealtimeSession: VoiceRealtimeControlling {
         onStateChange?(.listening, "", nil)
     }
     func stop(abort: Bool) async -> Bool { stopCalls += 1; isActive = false; return true }
-    func commitInput() {}
-    func interrupt() async {}
+    private(set) var manualActions = 0
+    func commitInput() { manualActions += 1 }
+    func interrupt() async { manualActions += 1 }
     func finishCurrentTurnAndClose() {
         finishCalls += 1
         isActive = false

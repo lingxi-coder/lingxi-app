@@ -161,7 +161,8 @@ import {
   type ContextMention, type MentionMenuEntry,
 } from '../bridge/composerMentions';
 import { MarkdownContent } from './MarkdownContent';
-import type { VoiceOverlayAction, VoiceOverlayView } from '../../shared/voiceOverlay';
+import { browserAudio } from '../../../../../packages/teams/audio-interaction';
+import { flowOwnerLabel, type VoiceOverlayAction, type VoiceOverlayView } from '../../shared/voiceOverlay';
 import { voiceOverlayView } from './voice/voiceOverlayView';
 import { providerById } from '../../shared/providers';
 import { MAX_IMAGE_ATTACHMENTS } from '../../shared/imageInput';
@@ -1979,6 +1980,11 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const botAudio = audio?.botVoice;
   const voicePrefs = bridge.bootstrap?.settings.voice ?? audioConfigurationDefaults();
   const audioSnapshot = bridge.audioSnapshot ?? defaultNativeAudioSnapshot();
+  const nativeVoiceBusy = !sideChat && (flowMode || audioSnapshot.activeRecordingCount > 0 || audioSnapshot.activePlaybackCount > 0);
+  useLayoutEffect(() => {
+    if (!nativeVoiceBusy) return;
+    return browserAudio.reserveNative();
+  }, [nativeVoiceBusy]);
   const lastAudioOperation = useRef<FlowOperation['kind']>('recognition');
   const voice = composerVoice(voicePrefs, audioSnapshot, bridge.bootstrap?.providerAccountSnapshot, activeSessionId, lastAudioOperation.current);
   const { dictation, conversation: conversationAudioGate, selectionKeys, inputBlock, flowBlock } = voice;
@@ -2900,15 +2906,24 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppDraft, onL
   const retryAfterEdit = routeEdited && (overlayState.phase === 'failed' || overlayState.phase === 'configurationRequired');
   const failedQuota = overlayState.phase === 'failed' && !audioGuidance?.gateKey && audioGuidance?.quotaOperation;
   const quotaDetail = overlayQuota || (!retryAfterEdit && failedQuota);
+  // Only expose the display name to the always-on-top window, never the workspace path.
+  const boundSession = bridge.activeSession?.sessionId === flowOwnerSessionId.current ? bridge.activeSession : undefined;
+  const boundTitle = boundSession && bridge.bootstrap?.projectCatalogs?.[boundSession.projectPath ?? '']?.sessions
+    .find(session => session.uuid === boundSession.sessionId)?.title?.trim();
+  const boundProject = boundSession?.projectId !== undefined ? boundSession.projectId
+    : boundSession && bridge.bootstrap?.conversationSpaces.sessions.find(entry =>
+      entry.sessionId === boundSession.sessionId && entry.projectPath === boundSession.projectPath)?.projectId;
+  const ownerLabel = boundSession ? flowOwnerLabel(bot?.name || basename(boundProject ?? undefined),
+    boundTitle || boundSession.sessionId.slice(0, 8)) : undefined;
   const flowView = flowMode && activeSessionId === flowOwnerSessionId.current && (!selectionChanged || retryAfterEdit || overlayQuota)
-    ? JSON.stringify(voiceOverlayView({
+    ? JSON.stringify({ ownerLabel, ...voiceOverlayView({
       state: quotaDetail ? { phase: 'failed', generation: overlayState.generation, detail: voice.quotaDetail(quotaDetail) }
         : retryAfterEdit ? { phase: 'failed', generation: overlayState.generation, detail: tr('audio_guide_retry_detail') }
         : overlayState,
       duplex: flowDuplex.current,
       realtimeTurnBased: isRealtime,
       recordedTurn,
-    })) : null;
+    }) }) : null;
   const pressOverlay = useRef<(action: VoiceOverlayAction) => void>(() => {});
   pressOverlay.current = action => {
     if (flowOwnerSessionId.current !== activeAudioSessionId.current) return;

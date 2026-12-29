@@ -1,3 +1,5 @@
+import { browserAudio } from './audio-interaction.js';
+
 export const VOICE_SECONDS = 60;
 const WAV_RATE = 16_000;
 const WAV_HEADER_BYTES = 44;
@@ -80,7 +82,12 @@ export function limitTeamVoiceWav(wav: Uint8Array<ArrayBuffer>): Blob {
 
 export const startBrowserTeamVoice = async (signal: AbortSignal, maxSeconds = VOICE_SECONDS): Promise<TeamVoiceSession> => {
   if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === 'undefined') throw new Error('unsupported');
-  const context = new AudioContext({ sampleRate: WAV_RATE });
+  const release = browserAudio.acquire();
+  if (!release) throw Object.assign(new Error('Audio input busy'), { code: 'AUDIO_BUSY' });
+  let context: AudioContext;
+  try { context = new AudioContext({ sampleRate: WAV_RATE }); }
+  catch (error) { release(); throw error; }
+  let requesting = false;
   let stream: MediaStream | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
   let processor: AudioWorkletNode | undefined;
@@ -102,14 +109,24 @@ export const startBrowserTeamVoice = async (signal: AbortSignal, maxSeconds = VO
     processor?.disconnect();
     source?.disconnect();
     stream?.getTracks().forEach(track => track.stop());
+    if (!requesting) release();
     void context.close().catch(() => {});
     if (reason !== undefined) fail(reason);
   };
   signal.addEventListener('abort', abort, { once: true });
   try {
     signal.throwIfAborted();
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
-    if (signal.aborted) { stream.getTracks().forEach(track => track.stop()); signal.throwIfAborted(); }
+    requesting = true;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
+    } finally {
+      requesting = false;
+      if (detached) {
+        stream?.getTracks().forEach(track => track.stop());
+        release();
+      }
+    }
+    signal.throwIfAborted();
     if (!context.audioWorklet) throw new Error('unsupported');
     await context.audioWorklet.addModule(new URL('./team-voice-worklet.js?no-inline', import.meta.url).href);
     signal.throwIfAborted();

@@ -1,3 +1,4 @@
+import { VoicePlayback } from './VoicePlayback.js';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MAX_SOURCE_BYTES, planWave, recognizeParts, speechTime, type SpeechInputApi, type SpeechProgress } from './voice-input';
@@ -326,7 +327,7 @@ function SpeechDialog<T>({ raw, tr, theme: t, busy: blocked, bind, api, disabled
       </>}
       {source && <>
         <b>{source.title}</b>
-        <audio src={source.url} preload="metadata" controls aria-label={source.title} />
+        <VoicePlayback src={source.url} preload="metadata" controls aria-label={source.title} />
         {duration && (busy || retry > 0 || text !== undefined) ? <>
           <div className="bot-speech-progress" role="status"><progress max={parts.length} value={done}/>{done} / {parts.length}</div>
           {parts.length > 1 && <ol>{parts.map(part => <li key={part.index} data-state={part.state}>

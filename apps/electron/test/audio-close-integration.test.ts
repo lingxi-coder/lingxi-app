@@ -422,6 +422,34 @@ test('silent listening does not free a mismatched flight and can retry its close
   } finally { await ui.close(); await f.close(); }
 });
 
+test('a second window cannot record or speak while Flow thinks or while its input drains', async () => {
+  const f = await fixture(), ui = await uiOwnerFixture(f.manager);
+  try {
+    const frame = { url: 'http://127.0.0.1:4242' };
+    const sender = { ...ui.event.sender, id: 8, mainFrame: frame };
+    ui.host.registerWindow(sender as any, frame.url);
+    const event = { sender, senderFrame: frame };
+    const other = (retain: boolean) => ui.handlers.get(CH_NATIVE_AUDIO_FLOW_LEASE)!(event, ui.sessionId,
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', retain);
+    ui.lease(true);
+    assert.throws(() => other(true), /busy/);
+    for (const type of ['start_recording', 'speak']) {
+      await assert.rejects(ui.handlers.get(CH_NATIVE_AUDIO_OPERATION)!(event, { type }), /busy/);
+    }
+    assert.equal(f.helper.writes.length, 1);
+    const listening = ui.listen(), request = await envelope(f.helper, 1);
+    await assert.rejects(ui.listen(), /busy/);
+    assert.equal(f.helper.writes.length, 2);
+    ui.lease(false);
+    assert.throws(() => other(true), /busy/);
+    f.helper.respond(request, { type: 'transcript', text: 'done', language: 'en-US' });
+    assert.equal((await listening).result.type, 'transcript');
+    other(true);
+    other(false);
+    assert.equal(ui.runtime.hasActiveAudio, false);
+  } finally { await ui.close(); await f.close(); }
+});
+
 test('UI audio releases its runtime after ordinary completion and before-admission rejection', async () => {
   const f = await fixture(), ui = await uiOwnerFixture(f.manager);
   try {

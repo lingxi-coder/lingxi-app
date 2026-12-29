@@ -472,45 +472,55 @@ final class VoicePreviewPlayback {
     static let shared = VoicePreviewPlayback(player: IOSAudioService.shared.speechPlayer)
 
     private let player: any VoiceSpeechPlaying
+    private let ownership: VoiceInteractionOwnership
     private var activeID: UUID?
     private var activeTask: Task<VoiceSpeechPlaybackOutcome, Error>?
+    private var stopping: Task<Bool, Never>?
+    private var needsStopConfirmation = false
 
-    init(player: any VoiceSpeechPlaying) {
+    init(player: any VoiceSpeechPlaying, ownership: VoiceInteractionOwnership? = nil) {
         self.player = player
+        self.ownership = ownership ?? .shared
     }
 
     func play(_ request: VoiceSpeechRequest) async throws -> VoiceSpeechPlaybackOutcome {
-        await stop()
-        let id = UUID()
+        guard await stop() else { throw AudioServiceFailure.busy }
+        try Task.checkCancellation()
+        let id = try ownership.acquirePreview()
         let player = player
         let task = Task { @MainActor in
-            try await player.speak(request)
+            try Task.checkCancellation()
+            return try await player.speak(request)
         }
         activeID = id
         activeTask = task
-        do {
-            let result = try await task.value
-            clearIfCurrent(id)
-            return result
-        } catch {
-            clearIfCurrent(id)
-            throw error
-        }
+        defer { if !needsStopConfirmation { clearIfCurrent(id) } }
+        return try await task.value
     }
 
-    func stop() async {
-        guard let task = activeTask else { return }
-        activeID = nil
-        activeTask = nil
-        task.cancel()
-        _ = await player.stopAutomaticPlaybackAndWait()
-        _ = await task.result
+    @discardableResult
+    func stop() async -> Bool {
+        if let stopping { return await stopping.value }
+        guard let task = activeTask, let id = activeID else { return true }
+        needsStopConfirmation = true
+        let stop = Task { @MainActor in
+            defer { stopping = nil }
+            task.cancel()
+            guard await player.stopAutomaticPlaybackAndWait() else { return false }
+            _ = await task.result
+            clearIfCurrent(id)
+            return true
+        }
+        stopping = stop
+        return await stop.value
     }
 
     private func clearIfCurrent(_ id: UUID) {
         guard activeID == id else { return }
         activeID = nil
         activeTask = nil
+        needsStopConfirmation = false
+        ownership.releasePreview(id)
     }
 }
 
@@ -546,6 +556,24 @@ private final class FlowResponseContext {
 final class VoiceInteractionOwnership {
     static let shared = VoiceInteractionOwnership()
     private let lane = VoiceAudioOwnership<VoiceInteractionController>()
+
+    var available: Bool { lane.available }
+    func acquirePreview() throws -> UUID {
+        guard let id = lane.acquirePreview() else { throw AudioServiceFailure.busy }
+        return id
+    }
+    func releasePreview(_ id: UUID) {
+        lane.releasePreview(id)
+        drainAutomatic()
+    }
+    func acquireMedia() throws -> UUID {
+        guard let id = lane.acquireMedia() else { throw AudioServiceFailure.busy }
+        return id
+    }
+    func releaseMedia(_ id: UUID) {
+        lane.releaseMedia(id)
+        drainAutomatic()
+    }
 
     func acquire(_ candidate: VoiceInteractionController) -> Bool {
         guard !(lane.owner === candidate && lane.kind == .automatic) else { return false }
@@ -741,8 +769,14 @@ final class VoiceInteractionController {
         mode == .flow && activeAudioConfigurationSnapshot?.configuration.conversation.mode == "realtime"
     }
 
+    var handsFree: Bool {
+        usesRealtimeConversation && activeAudioConfigurationSnapshot?.configuration.conversation.interaction == "interruptible"
+            && (phase == .listening || phase == .thinking || phase == .speaking)
+    }
+
     var statusDetail: String {
         if let detailOverride, !detailOverride.isEmpty { return detailOverride }
+        if handsFree { return String(localized: "audio_realtime_interruptible") }
         switch phase {
         case .requestingPermission: return String(localized: "voice_needs_permission_setup")
         case .configurationRequired:
@@ -771,6 +805,7 @@ final class VoiceInteractionController {
     var orbAccessibilityLabel: String { statusTitle }
 
     var orbAccessibilityHint: String {
+        if handsFree { return String(localized: "audio_realtime_interruptible") }
         switch phase {
         case .listening:
             return mode == .flow ? String(localized: "voice_hint_listening_flow") : String(localized: "voice_hint_listening_dictation")
@@ -783,7 +818,7 @@ final class VoiceInteractionController {
     }
 
     func startDictation(audioOwner: IOSAudioOwner? = nil, onTranscript: @escaping (String) -> Void) {
-        guard mode != .flow else { return }
+        guard mode != .flow, !ownsRealtimeSession else { return }
         guard phase != .requestingPermission else { return }
         guard ownership.acquire(self) else {
             if deferExplicitStart(for: .dictation, resume: { [weak self] in
@@ -806,16 +841,19 @@ final class VoiceInteractionController {
         scheduleListening()
     }
 
-    func startFlow(source: any ConversationSource, onRejectedTranscript: @escaping (String) -> Void = { _ in }) {
+    private(set) var flowOwnerLabel = ""
+
+    func startFlow(source: any ConversationSource, ownerLabel: String = "", onRejectedTranscript: @escaping (String) -> Void = { _ in }) {
         guard controlsRealtimeSession, !source.isTemporaryConversation, source.isAvailableForPrompts else { return }
-        guard mode != .flow else { return }
+        guard mode != .flow, !ownsRealtimeSession else { return }
         guard mode != .dictation || voiceCapture.phase == .idle else { return }
+        flowOwnerLabel = ownerLabel
         guard ownership.acquire(self) else {
             mode = .flow
             self.source = source
             rejectedFlowTranscript = onRejectedTranscript
             if deferExplicitStart(for: .flow, resume: { [weak self] in
-                self?.startFlow(source: source, onRejectedTranscript: onRejectedTranscript)
+                self?.startFlow(source: source, ownerLabel: ownerLabel, onRejectedTranscript: onRejectedTranscript)
             }) { return }
             fail(String(localized: "voice_session_busy_retry"))
             return
@@ -866,6 +904,7 @@ final class VoiceInteractionController {
     }
 
     func handleOrbTap() {
+        guard !handsFree else { return }
         if mode == .flow, controlsRealtimeSession, ownsRealtimeSession,
            realtimeSession.isActive, phase == .thinking || phase == .speaking {
             let realtimeSession = realtimeSession
@@ -1072,8 +1111,7 @@ final class VoiceInteractionController {
         let ownedSource = preservesSubmittedFlowTurn ? nil : (activeFlowToken == nil ? nil : source)
         let context = flowContext
         invalidateTasks(keepingMode: true, cancelOwnedTurn: false)
-        stopFlowAudioDetached(context)
-        voiceCapture.cancel()
+        stopFlowAudioDetached(context, capture: voiceCapture.cancelForDrain())
         speechPlayer.stop()
         flowPausedInBackground = preservesSubmittedFlowTurn
         if !preservesSubmittedFlowTurn {
@@ -1235,8 +1273,7 @@ final class VoiceInteractionController {
         let activeSpeech = speechTask
         let hasOwnedPlayback = activeSpeech != nil || context?.speechSession != nil
         invalidateTasks(keepingMode: false, cancelOwnedTurn: false)
-        stopFlowAudioDetached(context)
-        let capture = voiceCapture.cancelForDrain()
+        stopFlowAudioDetached(context, capture: voiceCapture.cancelForDrain())
         if ownedAudio, automaticStop == nil, hasOwnedPlayback { speechPlayer.stop() }
         activeFlowToken = nil
         flowSubmitPending = false
@@ -1262,11 +1299,11 @@ final class VoiceInteractionController {
             let closedGeneration = generation
             let cleanup = audioCleanupTask?.task
             Task { @MainActor [weak self] in
-                await capture?.value
                 await activeSpeech?.value
                 await cleanup?.value
+                let stopped = await realtimeStop?.value ?? true
                 guard let self, self.generation == closedGeneration, self.mode == nil else { return }
-                if let realtimeStop, !(await realtimeStop.value) {
+                if !stopped {
                     self.mode = .flow
                     self.ownsRealtimeSession = true
                     self.fail(String(localized: "voice_stop_failed_message \(String(localized: "voice_session_busy_retry"))"))
@@ -1336,6 +1373,10 @@ final class VoiceInteractionController {
         transitionTask = Task { @MainActor [weak self] in
             guard let self, !Task.isCancelled, self.generation == operation else { return }
             do {
+                await self.waitForFlowAudioCleanup()
+                guard !Task.isCancelled, self.generation == operation else { return }
+                guard await VoicePreviewPlayback.shared.stop() else { throw AudioServiceFailure.busy }
+                guard !Task.isCancelled, self.generation == operation else { return }
                 try await realtime.start(snapshot: snapshot)
                 guard !Task.isCancelled, self.generation == operation else { return }
                 self.realtimeStartPending = false
@@ -1385,8 +1426,7 @@ final class VoiceInteractionController {
             let context = flowContext
             let hadSpeech = speechTask != nil || context?.speechSession != nil
             invalidateTasks(keepingMode: false, cancelOwnedTurn: false)
-            stopFlowAudioDetached(context)
-            voiceCapture.cancel()
+            stopFlowAudioDetached(context, capture: voiceCapture.cancelForDrain())
             if hadSpeech { speechPlayer.stop() }
             activeFlowToken = nil
             suppressedFlowToken = nil
@@ -1511,8 +1551,9 @@ final class VoiceInteractionController {
             guard !Task.isCancelled, self.generation == operation else { return }
             await self.waitForFlowAudioCleanup()
             guard !Task.isCancelled, self.generation == operation else { return }
-            await VoicePreviewPlayback.shared.stop()
+            let stoppedPreview = await VoicePreviewPlayback.shared.stop()
             guard !Task.isCancelled, self.generation == operation else { return }
+            guard stoppedPreview else { self.fail(String(localized: "voice_session_busy_retry")); return }
             await self.stopPlaybackAndWait()
             guard !Task.isCancelled, self.generation == operation else { return }
             self.captureStartGeneration = nil
@@ -2213,7 +2254,7 @@ final class VoiceInteractionController {
     }
 
     private func fail(_ message: String, preservingCaption: Bool = false) {
-        voiceCapture.cancel()
+        stopFlowAudioDetached(nil, capture: voiceCapture.cancelForDrain())
         if !preservingCaption { caption = "" }
         detailOverride = message
         resumeAfterConfiguration = false
@@ -2246,15 +2287,18 @@ final class VoiceInteractionController {
         if !keepingMode { activeFlowToken = nil }
     }
 
-    private func stopFlowAudioDetached(_ context: FlowResponseContext?) {
-        guard let context else { return }
+    // A controller can switch from dictation to Flow before its old close task
+    // runs. Keep the exact capture in the same cleanup chain as duplex output.
+    private func stopFlowAudioDetached(_ context: FlowResponseContext?, capture: Task<Void, Never>? = nil) {
+        guard context != nil || capture != nil else { return }
         let previousCleanup = audioCleanupTask?.task
         let cleanupID = nextAudioCleanupID
         nextAudioCleanupID &+= 1
         let task = Task { @MainActor in
             if let previousCleanup { await previousCleanup.value }
-            await context.speechSession?.stop()
-            await context.bargeInSession?.stop()
+            await context?.speechSession?.stop()
+            await context?.bargeInSession?.stop()
+            await capture?.value
         }
         audioCleanupTask = (cleanupID, task)
     }

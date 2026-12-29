@@ -46,6 +46,13 @@ internal fun validChatWave(bytes: ByteArray): Boolean {
         b.getInt(32) == 0x100002 && b.getInt(36) == 0x61746164 && b.getInt(40) == bytes.size - 44
 }
 
+private suspend fun playClip(context: android.content.Context, owner: AudioOwnerKey, audio: DeviceAudioOperation.Play): DeviceAudioResult {
+    val claim = com.lingxi.code.voice.audio.AudioInteraction.shared.acquire()
+        ?: return DeviceAudioResult.Failed(com.lingxi.code.voice.audio.DeviceAudioError(
+            com.lingxi.code.voice.audio.DeviceAudioErrorKind.Busy, context.getString(R.string.voice_session_busy_retry)))
+    return try { AndroidAudioServiceProvider.perform(context, owner, audio) } finally { claim.release() }
+}
+
 @Composable
 internal fun RecordedPromptButton(
     engine: EngineConversationSource, session: String, reference: String, send: (RecordedPrompt, String) -> Unit, native: NativeReplyTarget?,
@@ -148,7 +155,7 @@ private fun RecordingDialog(
                         scope.launch {
                             busy = true
                             try {
-                                val playback = AndroidAudioServiceProvider.perform(context, AudioOwnerKey.ui("preview-" + UUID.randomUUID()),
+                                val playback = playClip(context, AudioOwnerKey.ui("preview-" + UUID.randomUUID()),
                                     DeviceAudioOperation.Play(wav.copyOfRange(44, wav.size), 16000))
                                 failed = playback is com.lingxi.code.voice.audio.DeviceAudioResult.Failed
                             } finally { busy = false }
@@ -176,7 +183,7 @@ private fun RecordingDialog(
                         ensureActive()
                         check(engine.recordingBinding() == bound)
                         waiting = false
-                        val playback = AndroidAudioServiceProvider.perform(context, AudioOwnerKey.ui("reply-" + UUID.randomUUID()),
+                        val playback = playClip(context, AudioOwnerKey.ui("reply-" + UUID.randomUUID()),
                             DeviceAudioOperation.Play(pcm, 24000))
                         check(playback !is DeviceAudioResult.Failed)
                         close()

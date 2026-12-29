@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { browserAudio } from '../../../packages/teams/audio-interaction';
 import { CaptureCleanupRequired, openCallMicrophone } from '../../../packages/teams/call-microphone';
 import { DirectVoiceCall, type CallState, type CallTask, type DirectVoicePort, type VoiceReply } from '../../../packages/teams/direct-voice';
 import { directBotPort, knownPlaybackWarning } from '../src/renderer/audio/directBotCall';
@@ -296,6 +297,7 @@ test('cancelled permission closes AudioContext immediately and guards the device
     t.mock.timers.tick(60_000);
     assert.equal(f.call.snapshot.phase, 'unconfirmed');
     assert.equal(f.call.waitingForPermission, true);
+    assert.equal(browserAudio.acquire(), undefined);
     assert.equal(f.counts.release, 0);
     assert.equal(closed, 1);
     assert.notEqual(f.call.snapshot.phase, 'ended');
@@ -308,6 +310,7 @@ test('cancelled permission closes AudioContext immediately and guards the device
     else reject(new Error('permission denied'));
     await Promise.all([started, ending]);
     assert.equal(stopped, grant ? 2 : 0);
+    assert.equal(browserAudio.busy, false);
     assert.equal(f.call.waitingForPermission, false);
     assert.equal(f.call.snapshot.phase, 'ended');
     assert.equal(f.counts.transcribe, 0);

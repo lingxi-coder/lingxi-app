@@ -937,9 +937,7 @@ internal fun RootScreen(
         }
     }
 
-    // FlowMode (心流) voice-orb overlay visibility — a TAP on the composer mic
-    // flips it on (the long-press STT path still drives `voiceActive`). The
-    // overlay renders above the drawer + conversation + voice-flow overlay.
+    // Flow has a dedicated button. Tapping or holding the mic starts dictation.
     var flowActive by remember(chatViewModel) {
         if (viewModel == null) sessionHost.flowVisibleState(chatViewModel) else mutableStateOf(false)
     }
@@ -3285,6 +3283,10 @@ internal fun RootScreen(
                         audioGuidance = null
                         flowActive = !flowActive
                         if (flowActive) {
+                            flowVoiceController.ownerLabel = listOf(
+                                projectSnapshotForScope(sourceScope)?.record?.name ?: currentWorkspaceName,
+                                state.session.title.ifBlank { state.session.id.take(8) },
+                            ).distinct().joinToString(" · ")
                             if (viewModel == null) sessionHost.yieldOtherOwnersAutomaticSpeech(chatViewModel)
                             voiceSpeechPlayer.stop()
                         }
@@ -3299,6 +3301,7 @@ internal fun RootScreen(
                     flowModePanel = {
                         FlowModeOverlay(
                             visible = flowActive,
+                            ownerLabel = flowVoiceController.ownerLabel,
                             assistantName = assistantName,
                             inputDialog = inputDialog,
                             assistantText = orbAssistantText,

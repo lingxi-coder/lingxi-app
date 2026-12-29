@@ -109,6 +109,7 @@ import { readMicrophoneAccess, type MediaAccessReader } from './microphoneAccess
 import type { NativeAudioManager } from './audio/nativeAudioManager.js';
 import { AccountCalls } from './audio/accountCalls.js';
 import { BotLiveRelay, botLiveTarget } from './audio/botLiveRelay.js';
+import { AudioInteraction } from '../../../../packages/teams/audio-interaction.js';
 import { BotSpeechGrants } from '../../../../packages/teams/speech-grants.js';
 import { CH_BOT_SPEECH_INPUT } from '../../../../packages/teams/voice-input.js';
 import {
@@ -626,7 +627,7 @@ export class HostController {
       if (this.account?.snapshot().user?.uid !== endpoint.uid || this.account.sessionEpoch() !== epoch ||
           this.bridge.get(endpoint.session) !== runtime || !runtime.realtimeAudioSupported ||
           this.botsUi?.botIdOfSession(ref) !== bot || JSON.stringify(this.botsUi.replyPreferences(bot).voice) !== JSON.stringify(saved.voice) ||
-          this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession || this.audioFlowLeases.size ||
+          this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession || this.audioInteraction.busy ||
           this.botSpeechGrants.activeInput || this.settings.getAudioConfigurationError()) return false;
       const context = runtime.audioSessionContext;
       return context?.profileId === target.profileId && context.accountScope === target.accountScope &&
@@ -718,6 +719,24 @@ export class HostController {
   private realtimeAudioWindow?: WebContents;
   private realtimeAudioStartingSession?: string;
   private realtimeAudioStartToken?: AbortController;
+  private readonly audioInteraction = new AudioInteraction();
+
+  private claimAudio(owner?: object, runtime?: SessionRuntime, direction?: 'input' | 'output') {
+    if (!this.realtimeAudioStartingSession && !this.realtimeAudioController?.sessionId && !this.liveVoice.active) {
+      const release = this.audioInteraction.acquire(owner, direction);
+      if (release) {
+        try {
+          const releaseRuntime = runtime && this.retainAudioRuntime(runtime);
+          return () => { release(); releaseRuntime?.(); };
+        } catch (error) {
+          release();
+          throw error;
+        }
+      }
+    }
+    throw new Error('Audio session busy');
+  }
+
   private readonly audioFlowLeases = new Map<WebContents, { sessionId: string; leaseId: string; runtime: SessionRuntime; release: () => void }>();
   private readonly detachedAudioLeases = new Set<{ release: () => void }>();
   private readonly sessionCatalog: ProjectSessionCatalog;
@@ -2298,7 +2317,7 @@ export class HostController {
       return this.botSpeechGrants.handle(sender.id, input, {
         scope: () => {
           if (sender.isDestroyed() || !this.targets.has(sender) || this.settings.getAudioConfigurationError()
-            || this.liveVoice.active || this.audioFlowLeases.size || this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession
+            || this.liveVoice.active || this.audioInteraction.busy || this.realtimeAudioController?.sessionId || this.realtimeAudioStartingSession
             || audio.getSnapshot().activeRecordingCount > 0) return;
           const settings = this.settings.getPublic();
           return JSON.stringify([this.account?.sessionEpoch(), settings.activeSession?.sessionId, settings.voiceRevision ?? 0]);
@@ -2341,7 +2360,7 @@ export class HostController {
         const { configuration, issue } = resolveBotVoice(saved.voice ?? audioConfigurationDefaults(), voice ?? defaultBotVoice, session?.accountScope);
         if (issue) throw new Error('Bot voice unavailable');
         const language = resolveAudioLanguage(configuration.language, this.nativeAudio.getSnapshot().localeTag);
-        const release = this.retainAudioRuntime(runtime);
+        const release = this.claimAudio(undefined, runtime);
         const playback = { id: lease.playbackId, released: false };
         this.botPlayback.set(event.sender, playback);
         // A timeout can settle the promise before the helper closes. Keep
@@ -2371,7 +2390,12 @@ export class HostController {
       const runtime = owner?.runtime ?? (sessionId ? this.bridge.get(sessionId) : undefined);
       if (owner && !runtime) throw new Error('audio flow session is unavailable');
       const session = runtime?.audioSessionContext;
-      const release = owner ? this.retainAudioRuntime(owner.runtime) : () => {};
+      // Stop/status must always reach the original handle, even during teardown.
+      const type = operation && typeof operation === 'object' && 'type' in operation ? operation.type : undefined;
+      const direction = type === 'listen' || type === 'capture' || type === 'start_recording' ? 'input'
+        : type === 'speak' || type === 'play' ? 'output' : undefined;
+      const release = direction ? this.claimAudio(owner, owner?.runtime, direction)
+        : owner ? this.retainAudioRuntime(owner.runtime) : undefined;
       return this.nativeAudio.executeUiAudioOperation(
         operation,
         preview ? `settings-${event.sender.id}` : String(event.sender.id),
@@ -2384,7 +2408,8 @@ export class HostController {
           ...(owner && (flow as { localSpeechOnly?: unknown }).localSpeechOnly === true ? { localSpeechOnly: true } : {}),
           ...(streamID ? { flowStreamID: streamID } : {}),
         },
-        owner ? release : undefined,
+        // NativeAudioManager waits for the recording origin and close receipts.
+        release,
       );
     });
     // Never include the provider message, transcript, session or account identifiers.
@@ -2423,7 +2448,7 @@ export class HostController {
       });
       if (command === 'start' || recording) {
         traceRealtime('preflight');
-        if (this.liveVoice.active || this.botSpeechGrants.activeInput) throw rejectedRealtime('busy');
+        if (this.audioInteraction.busy || this.liveVoice.active || this.botSpeechGrants.activeInput) throw rejectedRealtime('busy');
         if (this.settings.getAudioConfigurationError()) throw rejectedRealtime('configuration');
         if (this.realtimeAudioWindow && this.realtimeAudioWindow !== event.sender) throw rejectedRealtime('busy');
         const session = this.settings.getPublic().activeSession;
@@ -2560,8 +2585,9 @@ export class HostController {
       if (previous) throw new Error('another conversation owns audio flow');
       const runtime = this.bridge.get(sessionId);
       if (!runtime || this.settings.getPublic().activeSession?.sessionId !== sessionId) throw new Error('audio flow session is unavailable');
-      const release = this.retainAudioRuntime(runtime);
-      this.audioFlowLeases.set(event.sender, { sessionId, leaseId, runtime, release });
+      const lease = { sessionId, leaseId, runtime, release: (): void => {} };
+      lease.release = this.claimAudio(lease, runtime);
+      this.audioFlowLeases.set(event.sender, lease);
     });
     this.ipc.handle(CH_NATIVE_AUDIO_CANCEL, async (event: IpcMainInvokeEvent, flow?: unknown) => {
       this.assertSender(event);

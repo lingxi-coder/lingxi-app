@@ -115,7 +115,13 @@ final class TeamVoiceCapture {
     private let device = IOSRealtimeAudioDevice()
 
     func record(limitSeconds: Int = 60, onStart: () -> Void) async throws -> Data {
+        try Task.checkCancellation()
+        guard await VoicePreviewPlayback.shared.stop() else { throw AudioServiceFailure.busy }
+        try Task.checkCancellation()
+        let claim = try VoiceInteractionOwnership.shared.acquireMedia()
+        defer { VoiceInteractionOwnership.shared.releaseMedia(claim) }
         let invalidations = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
+        try Task.checkCancellation()
         do {
             let frames = try await device.startTimestamped(
                 inputSampleRateHz: Self.sampleRate, audioSessionPurpose: .recognition
@@ -222,6 +228,8 @@ struct TeamVoiceButton: View {
                 let wav = try await selected.record(limitSeconds: limitSeconds) { if capture === selected { began = Date() } }
                 guard capture === selected, !Task.isCancelled else { return }
                 onFile(TeamChosenFile(name: String(localized: "teams_media_voice") + " \(UUID().uuidString.prefix(8)).wav", type: "audio/wav", data: wav, voiceMessage: true))
+            } catch AudioServiceFailure.busy {
+                if capture === selected { problem = "voice_session_busy_retry" }
             } catch AudioServiceFailure.permissionDenied {
                 if capture === selected { problem = "teams_media_mic_denied" }
             } catch {
@@ -251,7 +259,22 @@ struct TeamAudioControls: View {
     @State private var duration = 0.0
     @State private var playing = false
 
+    @State private var claim: UUID?
+    @State private var blocked = false
+    var startOnAppear = false
+
+    private func releasePlayback() {
+        if let claim {
+            VoiceInteractionOwnership.shared.releaseMedia(claim)
+            self.claim = nil
+        }
+        playing = false
+    }
+
     private func play() {
+        if claim == nil { claim = try? VoiceInteractionOwnership.shared.acquireMedia() }
+        blocked = claim == nil
+        guard !blocked else { return }
         if duration > 0, elapsed >= duration - 0.1 { player.seek(to: .zero) }
         player.play()
         playing = true
@@ -262,7 +285,7 @@ struct TeamAudioControls: View {
             Button {
                 if player.rate > 0 || playing {
                     player.pause()
-                    playing = false
+                    releasePlayback()
                 } else if authorizeReplay != nil {
                     checking = true
                 } else {
@@ -281,7 +304,10 @@ struct TeamAudioControls: View {
                 checking = false
                 if authorized && scene == .active { play() }
             }
-            .onChange(of: scene) { _, phase in if phase != .active { checking = false } }
+            .onChange(of: scene) { _, phase in
+                if phase != .active { checking = false; player.pause(); releasePlayback() }
+            }
+            if blocked { Text("voice_session_busy_retry").font(.caption) }
             Slider(value: Binding(get: { elapsed }, set: { time in
                 elapsed = time
                 player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
@@ -290,16 +316,20 @@ struct TeamAudioControls: View {
         }
         .frame(maxWidth: 240)
         .onAppear {
+            if startOnAppear && scene == .active { play() }
             observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.15, preferredTimescale: 600), queue: .main) { time in
                 MainActor.assumeIsolated {
                     duration = player.currentItem?.duration.seconds.finiteOrZero ?? 0
                     elapsed = min(duration, time.seconds.finiteOrZero)
-                    playing = player.rate > 0
                 }
             }
         }
+        .onReceive(player.publisher(for: \.timeControlStatus).receive(on: DispatchQueue.main)) { status in
+            if status == .paused && player.timeControlStatus == .paused { releasePlayback() }
+        }
         .onDisappear {
             player.pause()
+            releasePlayback()
             if let observer { player.removeTimeObserver(observer); self.observer = nil }
         }
     }
@@ -315,6 +345,7 @@ struct TeamMediaPlayback: View {
     let video: Bool
     var authorizeReplay: (@MainActor () async -> Bool)? = nil
     @State private var firstOpen = true
+    @State private var startAudio = false
     @State private var player: AVPlayer?
     @State private var expanded = false
     @State private var failed = false
@@ -345,7 +376,7 @@ struct TeamMediaPlayback: View {
                             }
                             .onDisappear { player.pause() }
                         }
-                    } else { TeamAudioControls(player: player, authorizeReplay: authorizeReplay) }
+                    } else { TeamAudioControls(player: player, authorizeReplay: authorizeReplay, startOnAppear: startAudio) }
                 }
                 .onReceive(item.publisher(for: \.status).receive(on: DispatchQueue.main)) { status in
                     if status == .failed { failed = true; expanded = false }
@@ -357,7 +388,8 @@ struct TeamMediaPlayback: View {
             let opened = AVPlayer(url: url)
             player = opened
             // This file was just fetched by an explicit tap and verified by the model.
-            if firstOpen && authorizeReplay != nil && scene == .active { opened.play() }
+            startAudio = firstOpen && authorizeReplay != nil && scene == .active && !video
+            if firstOpen && authorizeReplay != nil && scene == .active && video { opened.play() }
             firstOpen = false
         }
         .onDisappear { player?.pause(); player = nil }

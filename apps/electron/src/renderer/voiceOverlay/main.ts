@@ -12,6 +12,7 @@ const button = (id: string, action: VoiceOverlayAction) => {
 
 const panel = element('panel');
 const title = element('title');
+const owner = element('owner');
 const status = element('status');
 const detail = element('detail');
 const canvas = element<HTMLCanvasElement>('canvas');
@@ -49,12 +50,16 @@ function label(node: HTMLElement, text: string): void {
 api.onLevel(level => orb.hear(level));
 api.onView(view => {
   panel.classList.toggle('shown', view !== null);
-  if (!view) return;
+  owner.textContent = view?.ownerLabel ?? '';
+  owner.title = owner.textContent;
+  panel.classList.toggle('owned', !!view?.ownerLabel);
+  if (!view) { panel.removeAttribute('aria-label'); return; }
   phase = view.phase;
   document.documentElement.lang = view.language;
   panel.dataset['phase'] = phase;
-  panel.setAttribute('aria-label', view.label);
+  panel.setAttribute('aria-label', [view.label, view.ownerLabel].filter(Boolean).join(' · '));
   status.textContent = view.status;
+  status.title = view.status;
   title.textContent = view.title;
   detail.textContent = view.detail;
   detail.setAttribute('role', phase === 'failed' ? 'alert' : 'status');

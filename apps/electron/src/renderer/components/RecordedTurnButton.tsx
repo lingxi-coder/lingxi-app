@@ -1,3 +1,4 @@
+import { VoicePlayback } from '../../../../../packages/teams/VoicePlayback';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ProviderAccountSnapshot } from '../../shared/providerAccounts';
 import { voiceAccountName } from '../audio/voiceAccounts';
@@ -183,7 +184,7 @@ export function RecordedTurnButton({ audio, target: initial, alternate, onSend, 
       {(chat || reply === "native") && <input type="text" maxLength={4096} style={{ width: '100%', padding: 8 }}
         value={question} placeholder={tr('audio_optional_question')} onChange={event => setQuestion(event.currentTarget.value)} />}
       {capturing && <p>{tr('voice_listening')} · {elapsed} s</p>}
-      {clip && url && <audio controls src={url} style={{ width: '100%' }} />}
+      {clip && url && <VoicePlayback controls src={url} style={{ width: '100%' }} />}
       {error && <p role="alert" style={{ color: t.danger }}>{tr('audio_clip_error')}</p>}
       {!busy && <input type="file" accept=".wav,audio/wav" aria-label="WAV" onChange={event => {
         const file = event.target.files?.[0];

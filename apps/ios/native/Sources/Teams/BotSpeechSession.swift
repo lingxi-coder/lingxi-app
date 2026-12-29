@@ -86,7 +86,8 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
                 guard let data = BotWave(bytes) else { throw CancellationError() }
                 wave = data
                 parts = SpeechParts(count: data.count)
-            } catch { if version == epoch { issue = url == nil ? "permission" : "invalid" } }
+            } catch AudioServiceFailure.busy { if version == epoch { issue = "busy" } }
+            catch { if version == epoch { issue = url == nil ? "permission" : "invalid" } }
         }
     }
 
@@ -167,8 +168,21 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
         offer = info
     }
 
+    private var audioClaim: UUID?
+
+    private func reserveCallAudio() -> Bool {
+        guard let id = try? VoiceInteractionOwnership.shared.acquireMedia() else {
+            issue = "busy"
+            return false
+        }
+        audioClaim = id
+        issue = nil
+        return true
+    }
+
     func beginLive() {
         guard valid, phase == .idle, wave == nil, !busy, let port, !port.busy, let offer, let live else { return }
+        guard reserveCallAudio() else { return }
         finishVoice = port.retainUntilStopped?()
         direct = true
         phase = .connecting
@@ -215,15 +229,23 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
 
     func begin() {
         guard valid, phase == .idle, wave == nil, !busy, let port, !port.busy else { return }
+        guard reserveCallAudio() else { return }
         phase = .connecting
         listen(port)
     }
 
     private func listen(_ port: BotVoicePort) {
         listener = Task {
+            guard active, !Task.isCancelled, audioClaim != nil else { return }
             if !direct, !(await allow()) { if active { close(issue) }; return }
             guard active, !Task.isCancelled, port.current() else { if active { close("disconnected") }; return }
             let events = await VoiceAudioSessionCoordinator.shared.invalidationEvents()
+            // A hangup can complete while the invalidation stream is registering.
+            // Never reopen a stopped device for the cancelled call.
+            guard active, !Task.isCancelled, audioClaim != nil, port.current() else {
+                if active { close("disconnected") }
+                return
+            }
             do {
                 let stream = try await device.startTimestamped(inputSampleRateHz: 16000, outputSampleRateHz: 16000)
                 guard active, port.current(), !Task.isCancelled else { close("disconnected"); return }
@@ -476,6 +498,11 @@ final class BotSpeechSession: NSObject, ObservableObject, AVSpeechSynthesizerDel
             var released = await device.stop()
             released = released && stopped && !voice.isSpeaking
             guard version == epoch else { return }
+            // Network handoff may still fail after the local device is free.
+            if released, let claim = audioClaim {
+                audioClaim = nil
+                VoiceInteractionOwnership.shared.releaseMedia(claim)
+            }
             if direct && released {
                 released = (try? await live?.confirmStopped(transfer)) == true
             }

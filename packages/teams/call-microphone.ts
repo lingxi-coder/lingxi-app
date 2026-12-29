@@ -1,3 +1,4 @@
+import { browserAudio } from './audio-interaction.js';
 import type { DirectVoicePort } from './direct-voice.js';
 
 /** A partial open still owns resources when cleanup fails. Retain the retry
@@ -19,7 +20,12 @@ export const openCallMicrophone: DirectVoicePort['open'] = async (signal, delive
   if (permission) throw new Error('CAPTURE_PENDING');
   const devices = navigator.mediaDevices;
   if (!devices?.getUserMedia || typeof AudioContext === 'undefined') throw new Error('UNAVAILABLE');
-  const context = new AudioContext({ sampleRate: 16000 });
+  // The call owns both directions, including muted and turn-processing gaps.
+  const release = browserAudio.acquire();
+  if (!release) throw new Error('CAPTURE_PENDING');
+  let context: AudioContext;
+  try { context = new AudioContext({ sampleRate: 16000 }); }
+  catch (error) { release(); throw error; }
   let stream: MediaStream | undefined;
   let source: MediaStreamAudioSourceNode | undefined;
   let sink: AudioWorkletNode | undefined;
@@ -43,7 +49,7 @@ export const openCallMicrophone: DirectVoicePort['open'] = async (signal, delive
     silence();
     if (permission === signal && context.state !== 'closed') void closeContext().catch(() => undefined);
   }
-  async function close() {
+  const close = async () => {
     closing = true;
     signal.removeEventListener('abort', cancel);
     devices.removeEventListener('devicechange', interrupt);
@@ -58,7 +64,8 @@ export const openCallMicrophone: DirectVoicePort['open'] = async (signal, delive
     if (context.state !== 'closed') await closeContext();
     if (context.state !== 'closed' || stream?.getTracks().some(t => t.readyState !== 'ended')) throw new Error('CAPTURE_OPEN');
     if (permission === signal) permission = undefined;
-  }
+    release();
+  };
   signal.addEventListener('abort', cancel, { once: true });
   try {
     if (context.sampleRate !== 16000 || !context.audioWorklet) throw new Error('UNSUPPORTED');

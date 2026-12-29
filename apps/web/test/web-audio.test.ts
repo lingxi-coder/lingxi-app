@@ -57,6 +57,42 @@ test('web audio keeps the exact manual choice, then the active provider, then th
   assert.equal(webAudioRoute('recognition', 'automatic', providers, undefined, true, true)?.source, 'system');
 });
 
+test('system dictation waits for ready and holds the lane until a cancelled recognizer ends', async t => {
+  const { create, act } = createRequire(import.meta.url)('react-test-renderer');
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'SpeechRecognition');
+  t.after(() => previous ? Object.defineProperty(globalThis, 'SpeechRecognition', previous) : Reflect.deleteProperty(globalThis, 'SpeechRecognition'));
+  let current!: FakeRecognizer;
+  class FakeRecognizer {
+    onstart!: () => void;
+    onend!: () => void;
+    start() { current = this; }
+    abort() {}
+  }
+  Object.defineProperty(globalThis, 'SpeechRecognition', { value: FakeRecognizer, configurable: true });
+  const { browserAudio } = await import('../../../packages/teams/audio-interaction');
+  function Controls() {
+    const audio = useWebAudio({ locale: 'en', scope: 'test', insert: () => assert.fail('stale result') });
+    return createElement(Fragment, null, audio.notice, audio.controls);
+  }
+  let tree: any;
+  await act(async () => { tree = create(createElement(Controls)); });
+  const button = (label: string) => tree.root.findByProps({ 'aria-label': label });
+  await act(async () => { button('Dictate').props.onClick(); });
+  assert.ok(button('Cancel audio'));
+  await act(async () => { current.onstart(); });
+  assert.ok(button('Finish dictation'));
+  await act(async () => { tree.unmount(); });
+  assert.ok(browserAudio.busy);
+  const original = current;
+  await act(async () => { tree = create(createElement(Controls)); });
+  await act(async () => { button('Dictate').props.onClick(); });
+  assert.equal(current, original);
+  assert.match(tree.root.findByProps({ role: 'status' }).children[0], /Finish the current recording/);
+  await act(async () => { tree.unmount(); });
+  original.onend();
+  assert.ok(!browserAudio.busy);
+});
+
 test('an unavailable microphone or realtime action refreshes configuration and offers settings without starting capture', async () => {
   const { create, act } = createRequire(import.meta.url)('react-test-renderer');
   let refreshes = 0, settings = 0;

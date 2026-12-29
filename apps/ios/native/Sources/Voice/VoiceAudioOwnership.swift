@@ -10,10 +10,40 @@ final class VoiceAudioOwnership<Owner: AnyObject> {
     private(set) var kind: Kind?
     private var reservation: Owner?
     private var waiting: [Owner] = []
+    private var media: UUID?
+    private var preview: UUID?
+
+    var available: Bool { owner == nil && reservation == nil && media == nil && preview == nil }
+
+    // Only explicit voice input may reserve during a preview. Both capture
+    // paths await the preview's stop before they open the device.
+    func acquirePreview() -> UUID? {
+        guard available else { return nil }
+        let id = UUID()
+        preview = id
+        return id
+    }
+
+    func releasePreview(_ id: UUID) {
+        if preview == id { preview = nil }
+    }
+
+    // Recordings and previews have no conversation controller. Never let a late
+    // completion of one clip release another clip, or a reserved Flow turn.
+    func acquireMedia() -> UUID? {
+        guard available else { return nil }
+        let id = UUID()
+        media = id
+        return id
+    }
+
+    func releaseMedia(_ id: UUID) {
+        if media == id { media = nil }
+    }
     var waitingCount: Int { waiting.count }
 
     func acquire(_ candidate: Owner, kind: Kind) -> Bool {
-        guard reservation == nil || reservation === candidate,
+        guard media == nil, preview == nil || kind == .explicit, reservation == nil || reservation === candidate,
               owner == nil || owner === candidate else { return false }
         if owner === candidate, self.kind != kind { return false }
         owner = candidate
@@ -53,7 +83,7 @@ final class VoiceAudioOwnership<Owner: AnyObject> {
     }
 
     func nextAutomatic() -> Owner? {
-        guard owner == nil, reservation == nil, !waiting.isEmpty else { return nil }
+        guard available, !waiting.isEmpty else { return nil }
         return waiting.removeFirst()
     }
 }

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { VoicePicker } from '../../../../../packages/chat-ui/VoicePicker';
 import { audioGlyphs } from '../../../../../packages/chat-ui/audioGlyphs';
 import type { VaultProvider } from '../../../../../packages/llm-vault/contracts';
+import { browserAudio } from '../../../../../packages/teams/audio-interaction';
 import { startBrowserTeamVoice, VOICE_SECONDS } from '../../../../../packages/teams/voice-capture';
 import { resolveAudioRoute, type AudioProviderKind } from '../../../../electron/src/shared/generatedAudioConfiguration';
 import type { LlmClient } from './client';
@@ -12,6 +13,7 @@ type BrowserRecognition = {
   lang: string;
   onresult(event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }): void;
   onerror(event: { error: string }): void;
+  onstart(): void;
   onend(): void;
   start(): void;
   stop(): void;
@@ -66,7 +68,7 @@ type Props = {
   insert(text: string): void;
 };
 
-type Operation = { controller: AbortController; finish?: () => void; timer?: ReturnType<typeof setTimeout> };
+type Operation = { release?: () => void; controller: AbortController; finish?: () => void; timer?: ReturnType<typeof setTimeout> };
 
 function glyph(name: keyof typeof audioGlyphs) {
   return <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8"
@@ -83,7 +85,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
   const t = (en: string, zh: string) => locale === 'zh' ? zh : en;
   const key = uid ? 'lingxi.agent.audio.' + uid : undefined;
   const [choices, setChoices] = useState(() => readChoices(key));
-  const [panel, setPanel] = useState<'audio' | 'realtime' | 'failed'>();
+  const [panel, setPanel] = useState<'audio' | 'realtime' | 'busy' | 'failed'>();
   const [phase, setPhase] = useState<'starting' | 'recording' | 'sending' | 'playing'>();
   const [playing, setPlaying] = useState<string>();
   const current = useRef<Operation>();
@@ -115,6 +117,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     current.current = undefined;
     clearTimeout(operation?.timer);
     operation?.controller.abort();
+    operation?.release?.();
     setPhase(undefined);
     setPlaying(undefined);
   };
@@ -127,14 +130,18 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     };
   }, [binding]);
   useEffect(() => { setChoices(readChoices(key)); setPanel(undefined); }, [key, scope]);
-  const setup = (kind: 'audio' | 'realtime' | 'failed') => { setPanel(kind); refresh?.(); };
+  const setup = (kind: 'audio' | 'realtime' | 'busy' | 'failed') => { setPanel(kind); refresh?.(); };
   const begin = (): Operation => {
     stop(); setPanel(undefined);
     const operation = { controller: new AbortController() };
     current.current = operation;
     return operation;
   };
-  const fail = (op: Operation) => { if (current.current === op) { stop(); setup('failed'); } };
+  const fail = (op: Operation, error?: unknown) => {
+    if (current.current !== op) return;
+    stop();
+    setup((error as { code?: unknown } | null)?.code === 'AUDIO_BUSY' ? 'busy' : 'failed');
+  };
   const pin = (p: VaultProvider) => ({ providerId: p.id, revision: p.revision, generationId: p.generationId ?? null });
   const dictate = async () => {
     if (current.current) {
@@ -170,20 +177,31 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
           } catch { fail(op); }
         };
       } else if (Recognition && routes['recognition']?.source === 'system') {
+        const release = browserAudio.acquire();
+        if (!release) { fail(op, { code: 'AUDIO_BUSY' }); return; }
+        op.release = release;
         const recognition = new Recognition();
         recognition.lang = navigator.language;
         let transcript = '';
         recognition.onresult = event => { transcript = Array.from(event.results, result => result[0]?.transcript ?? '').join(' '); };
         recognition.onerror = () => fail(op);
-        recognition.onend = () => complete(transcript);
+        recognition.onend = () => { release(); complete(transcript); };
         signal.addEventListener('abort', () => recognition.abort(), { once: true });
         op.finish = () => { op.finish = undefined; setPhase('sending'); recognition.stop(); };
+        recognition.onstart = () => {
+          if (current.current !== op || signal.aborted) return;
+          setPhase('recording');
+          op.timer = setTimeout(() => op.finish?.(), seconds * 1000);
+        };
         recognition.start();
+        // abort() requests shutdown. onend confirms that input is free.
+        op.release = undefined;
+        return;
       } else { fail(op); return; }
       if (signal.aborted) return;
       setPhase('recording');
       op.timer = setTimeout(() => op.finish?.(), seconds * 1000);
-    } catch { fail(op); }
+    } catch (error) { fail(op, error); }
   };
 
   const speak = async (id: string, text: string) => {
@@ -193,6 +211,8 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     const op = begin();
     const { signal } = op.controller;
     const done = () => { if (current.current === op) stop(); };
+    op.release = browserAudio.acquire();
+    if (!op.release) { fail(op, { code: 'AUDIO_BUSY' }); return; }
     setPlaying(id); setPhase('playing');
     try {
       const provider = selectedProviders['speech'];
@@ -231,6 +251,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
       <button type="button" autoFocus onClick={closePanel}>{t('Close', '关闭')}</button>
     </header>
     <span role="status">{panel === 'realtime' ? t('Live voice is unavailable in this browser.', '此浏览器暂不支持实时语音。')
+      : panel === 'busy' ? t('Finish the current recording or playback, then try again.', '请先结束当前录音或播放，再重试。')
       : panel === 'failed' ? t('Voice failed. Check permissions and the selected source.', '语音处理失败，请检查权限和所选来源。')
       : t('Voice unavailable. Refresh settings or choose another source.', '语音不可用，请刷新配置或更换语音来源。')}</span>
     {key && (['recognition', 'speech'] as const).map(kind => {

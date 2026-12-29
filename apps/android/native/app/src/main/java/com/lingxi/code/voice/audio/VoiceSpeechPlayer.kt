@@ -21,10 +21,12 @@ internal class VoiceSpeechPlayer(
     private val performAudio: suspend (AudioOwnerKey, DeviceAudioOperation) -> DeviceAudioResult,
     private val admission: Mutex? = null,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val interactions: AudioInteraction = AudioInteraction(),
 ) {
     constructor(context: Context, admission: Mutex? = null) : this(
         performAudio = { owner, operation -> AndroidAudioServiceProvider.perform(context.applicationContext, owner, operation) },
         admission = admission,
+        interactions = AudioInteraction.shared,
     )
 
     internal val audioOwner = AudioOwnerKey.ui("speech-player-${UUID.randomUUID()}")
@@ -72,19 +74,20 @@ internal class VoiceSpeechPlayer(
                 while (generation.get() == token) {
                     if (!awaitStart()) return@launch
                     var deferred = false
-                    suspend fun playIfReady(): DeviceAudioResult? = when {
-                        generation.get() != token -> null
-                        !mayStart() -> { deferred = true; null }
-                        else -> {
-                            val current = currentCoroutineContext()[Job]
-                            if (automatic) synchronized(this@VoiceSpeechPlayer) { activeAutomaticPlayback = current }
-                            try {
-                                currentCoroutineContext().ensureActive()
-                                play()
-                            } finally {
-                                if (automatic) synchronized(this@VoiceSpeechPlayer) {
-                                    if (activeAutomaticPlayback === current) activeAutomaticPlayback = null
-                                }
+                    suspend fun playIfReady(): DeviceAudioResult? {
+                        if (generation.get() != token) return null
+                        if (!mayStart()) { deferred = true; return null }
+                        val claim = interactions.acquireSpeech(admission)
+                            ?: return DeviceAudioResult.Failed(DeviceAudioError(DeviceAudioErrorKind.Busy, "Audio session busy"))
+                        val current = currentCoroutineContext()[Job]
+                        if (automatic) synchronized(this@VoiceSpeechPlayer) { activeAutomaticPlayback = current }
+                        try {
+                            currentCoroutineContext().ensureActive()
+                            return play()
+                        } finally {
+                            claim.release()
+                            if (automatic) synchronized(this@VoiceSpeechPlayer) {
+                                if (activeAutomaticPlayback === current) activeAutomaticPlayback = null
                             }
                         }
                     }

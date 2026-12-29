@@ -193,7 +193,9 @@ internal class SpeechSession(
             override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { if (removed.isNotEmpty()) disconnect() }
         }
         input = scope.launch {
+            val claim = com.lingxi.code.voice.audio.AudioInteraction.shared.acquire()
             try {
+                if (claim == null) { issue = R.string.voice_session_busy_retry; return@launch }
                 system.registerAudioDeviceCallback(changes, null)
                 val lease = AndroidAudioServiceProvider.openMediaAudioPort(context,
                     AudioOwnerKey.ui("bot-call-${UUID.randomUUID()}"), capture = true, playback = true,
@@ -213,7 +215,7 @@ internal class SpeechSession(
                 if (!closed) disconnect()
                 // Composition may have been disposed. Stop the owner even if
                 // the UI scope was cancelled, retaining the lease for retries.
-                withContext(NonCancellable) { releaseMedia() }
+                try { withContext(NonCancellable) { releaseMedia() } } finally { claim?.release() }
             }
         }
     }

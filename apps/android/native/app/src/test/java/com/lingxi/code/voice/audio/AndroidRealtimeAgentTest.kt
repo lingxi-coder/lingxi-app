@@ -30,6 +30,23 @@ class AndroidRealtimeAgentTest {
     }
 
     @Test
+    fun providerReadinessDoesNotAdvertiseListeningBeforeDeviceStart() = runTest {
+        val cloud = Cloud()
+        val gate = CompletableDeferred<Unit>()
+        val driver = Driver().also { it.readyGate = gate }
+        val callbacks = Callbacks()
+        val core = AndroidAudioServiceCore(Runtime(), driver, 64, provider = cloud)
+        core.openRealtimeAgent(request, config, callbacks)
+        driver.opening.await()
+        assertFalse(callbacks.ready.isCompleted)
+        gate.complete(Unit)
+        callbacks.ready.await()
+        driver.captureStarted.await()
+        assertEquals(1, driver.captures)
+        core.cancel(request.identity)
+    }
+
+    @Test
     fun interruptiblePlaybackKeepsCaptureAndDoesNotAcknowledgeDiscardedAudio() = runTest {
         val cloud = Cloud()
         val driver = Driver()
@@ -206,7 +223,8 @@ class AndroidRealtimeAgentTest {
         val transcripts = mutableListOf<String>()
         val closed = CompletableDeferred<Unit>()
         val turnCompleted = CompletableDeferred<Unit>()
-        override fun onReady() = Unit
+        val ready = CompletableDeferred<Unit>()
+        override fun onReady() { ready.complete(Unit) }
         override fun onTranscript(text: String, assistant: Boolean, final: Boolean) { transcripts += text }
         override fun onPlayback(playing: Boolean) = Unit
         override fun onAgentTurnCompleted() { turnCompleted.complete(Unit) }
@@ -256,6 +274,15 @@ class AndroidRealtimeAgentTest {
     }
 
     private class Driver : AndroidAudioDeviceDriver {
+        val opening = CompletableDeferred<Unit>()
+        var readyGate: CompletableDeferred<Unit>? = null
+        override suspend fun streamCapture(lease: AudioLease, format: RealtimePcmFormat,
+            onChunk: suspend (ByteArray) -> Unit, onReady: () -> Unit) {
+            opening.complete(Unit)
+            readyGate?.await()
+            onReady()
+            streamCapture(lease, format, onChunk)
+        }
         var captures = 0
         val captureStarted = CompletableDeferred<Unit>()
         val playbackStarted = CompletableDeferred<Unit>()

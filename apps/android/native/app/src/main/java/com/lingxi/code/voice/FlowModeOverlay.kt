@@ -150,7 +150,7 @@ private class OrbSim {
         tm += dt
         val baseTarget: Float; val breathDepth: Float; val breathSpeed: Float; val wobTarget: Float
         when (phase) {
-            OrbPhase.Idle ->      { baseTarget = 1.0f;  breathDepth = 0.03f;  breathSpeed = 0.9f; wobTarget = 0.10f }
+            OrbPhase.Starting, OrbPhase.Idle -> { baseTarget = 1.0f;  breathDepth = 0.03f;  breathSpeed = 0.9f; wobTarget = 0.10f }
             OrbPhase.Listening -> { baseTarget = 1.07f; breathDepth = 0.04f;  breathSpeed = 1.5f; wobTarget = 0.16f }
             OrbPhase.Thinking ->  { baseTarget = 1.04f; breathDepth = 0.03f;  breathSpeed = 1.2f; wobTarget = 0.13f; hueShift += dt * 40f }
             OrbPhase.Speaking ->  { baseTarget = 1.26f; breathDepth = 0.035f; breathSpeed = 1.8f; wobTarget = 0.22f }
@@ -317,6 +317,7 @@ private fun LaunchedFrameLoop(onFrame: (now: Long, dt: Float) -> Unit) {
 @Composable
 internal fun FlowModeOverlay(
     visible: Boolean,
+    ownerLabel: String,
     assistantName: String,
     inputDialog: Boolean,
     assistantText: String,
@@ -339,6 +340,7 @@ internal fun FlowModeOverlay(
         modifier = modifier,
     ) {
         if (visible) FlowModeContent(
+            ownerLabel,
             assistantName,
             inputDialog,
             assistantText,
@@ -353,6 +355,7 @@ internal fun FlowModeOverlay(
 
 @Composable
 private fun FlowModeContent(
+    ownerLabel: String,
     assistantName: String,
     inputDialog: Boolean,
     assistantText: String,
@@ -373,7 +376,7 @@ private fun FlowModeContent(
     // The live caption: the user's recognized text while thinking, the streaming
     // assistant reply while speaking.
     val caption = when (phase) {
-        OrbPhase.Listening -> ""
+        OrbPhase.Starting, OrbPhase.Listening -> ""
         OrbPhase.Thinking -> voiceState.assistantCaption.ifBlank { voiceState.userCaption }
         OrbPhase.Speaking -> voiceState.assistantCaption.ifBlank { assistantText }
         OrbPhase.Idle -> if (voiceState.didSend) voiceState.assistantCaption.ifBlank { assistantText } else ""
@@ -381,17 +384,28 @@ private fun FlowModeContent(
     val isAi = (phase == OrbPhase.Thinking && voiceState.assistantCaption.isNotBlank()) || phase == OrbPhase.Speaking || (phase == OrbPhase.Idle && voiceState.didSend)
 
     val label = when (phase) {
-        OrbPhase.Idle, OrbPhase.Listening -> stringResource(R.string.voice_flow_listening_label)
+        OrbPhase.Idle -> stringResource(R.string.voice_flow_mode_label)
+        OrbPhase.Starting -> stringResource(R.string.voice_starting_mic)
+        OrbPhase.Listening -> stringResource(R.string.voice_flow_listening_label)
         OrbPhase.Thinking -> stringResource(R.string.voice_flow_thinking_label)
         OrbPhase.Speaking -> name
     }
     val sub = when (phase) {
+        OrbPhase.Starting -> ""
         OrbPhase.Idle -> voiceState.error?.message.orEmpty()
         OrbPhase.Listening -> stringResource(
-            if (voiceState.isFinalizing) R.string.voice_flow_finalizing_hint else R.string.voice_flow_listening_hint,
+            when {
+                voiceState.duplex -> R.string.audio_realtime_interruptible
+                voiceState.isFinalizing -> R.string.voice_flow_finalizing_hint
+                else -> R.string.voice_flow_listening_hint
+            },
         )
         OrbPhase.Thinking -> stringResource(R.string.voice_flow_thinking_hint)
-        OrbPhase.Speaking -> stringResource(R.string.voice_flow_speaking_hint)
+        OrbPhase.Speaking -> stringResource(when {
+            voiceState.duplex -> R.string.audio_realtime_interruptible
+            voiceState.realtime -> R.string.audio_realtime_turn_based
+            else -> R.string.voice_flow_speaking_hint
+        })
     }
 
     Box(
@@ -412,7 +426,7 @@ private fun FlowModeContent(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
-                    enabled = phase != OrbPhase.Listening || !voiceState.isFinalizing,
+                    enabled = voiceState.acceptsOrbTap,
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {
@@ -444,6 +458,14 @@ private fun FlowModeContent(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+            Text(
+                ownerLabel,
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
             CircleGlassButton(LXIconName.X, stringResource(R.string.voice_flow_exit_a11y)) {
                 controller.close()
                 closeCancellation.cancelOnce(onCancel)

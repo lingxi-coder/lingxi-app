@@ -1237,6 +1237,8 @@ private struct AudioPromptSheet: View {
                             operation = Task {
                                 defer { busy = false }
                                 do {
+                                    let claim = try VoiceInteractionOwnership.shared.acquireMedia()
+                                    defer { VoiceInteractionOwnership.shared.releaseMedia(claim) }
                                     _ = try await player.play(pcm: Data(clip.dropFirst(44)), sampleRateHz: 16000, maximumBytes: 640000)
                                 } catch { failed = true }
                             }
@@ -1266,6 +1268,8 @@ private struct AudioPromptSheet: View {
                                 guard await engine.recordingBinding() == target, native.question != nil || NativeVoiceTarget.current == native
                                 else { throw AudioServiceFailure.unavailable }
                                 waiting = false
+                                let claim = try VoiceInteractionOwnership.shared.acquireMedia()
+                                defer { VoiceInteractionOwnership.shared.releaseMedia(claim) }
                                 _ = try await player.play(pcm: pcm, sampleRateHz: 24000, maximumBytes: 8388608)
                                 dismiss()
                             } catch { replyFailed = true }

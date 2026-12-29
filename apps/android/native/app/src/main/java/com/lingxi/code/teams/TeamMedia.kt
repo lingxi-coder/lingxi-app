@@ -1,5 +1,6 @@
 package com.lingxi.code.teams
 
+import com.lingxi.code.voice.audio.AudioInteraction
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -102,8 +103,10 @@ internal fun TeamVoiceMessageButton(
         val done = CompletableDeferred<Unit>()
         finish = done
         busy(true)
-        recording = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val claim = AudioInteraction.shared.acquire()
             try {
+                if (claim == null) { problem = R.string.voice_session_busy_retry; return@launch }
                 val port = AndroidAudioServiceProvider.openMediaAudioPort(context, AudioOwnerKey.ui("teams-voice-${UUID.randomUUID()}"),
                     capture = true, playback = false, sampleRateHz = VoiceRate)
                 val pcm = ByteArrayOutputStream()
@@ -127,7 +130,7 @@ internal fun TeamVoiceMessageButton(
                         try { withTimeoutOrNull(limitSeconds * 1000L) { done.await() } }
                         finally { capture.cancelAndJoin(); timer.cancel() }
                     }
-                } finally { port.stop() }
+                } finally { withContext(NonCancellable) { port.stop() } }
                 ensureActive()
                 if (pcm.size() > 0) receive(TeamChosenFile(
                     "${context.getString(R.string.teams_media_voice)} ${UUID.randomUUID().toString().take(8)}.wav",
@@ -135,8 +138,10 @@ internal fun TeamVoiceMessageButton(
                 else problem = R.string.teams_media_record_failed
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { problem = R.string.teams_media_record_failed }
-            finally { beginning = 0; recording = null; finish = null; busy(false) }
+            finally { claim?.release(); beginning = 0; recording = null; finish = null; busy(false) }
         }
+        recording = job
+        job.start()
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -352,14 +357,28 @@ internal fun TeamMediaPlayback(file: File, video: Boolean, authorizeReplay: (sus
     var length by remember(player) { mutableLongStateOf(0L) }
     var checking by remember(player) { mutableStateOf(false) }
     val replayScope = rememberCoroutineScope()
+    var playbackClaim by remember(player) { mutableStateOf<AudioInteraction.Claim?>(null) }
+    fun releasePlayback() {
+        playbackClaim?.release()
+        playbackClaim = null
+    }
+    fun play() {
+        if (!video && playbackClaim == null) {
+            playbackClaim = AudioInteraction.shared.acquire()
+            if (playbackClaim == null) { error = true; return }
+        }
+        error = false
+        player.play()
+    }
     var firstPlay by remember(file) { mutableStateOf(authorizeReplay != null) }
     DisposableEffect(player, owner) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) player.pause() }
         owner.lifecycle.addObserver(observer)
         val listener = object : Player.Listener {
-            override fun onPlayerError(failure: androidx.media3.common.PlaybackException) { error = true }
+            override fun onPlayerError(failure: androidx.media3.common.PlaybackException) { releasePlayback(); error = true }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (!video) {
+                    if (!player.playWhenReady || player.playbackState == Player.STATE_ENDED) releasePlayback()
                     playing = player.isPlaying
                     elapsed = player.currentPosition
                     length = player.duration.coerceAtLeast(0L)
@@ -371,12 +390,13 @@ internal fun TeamMediaPlayback(file: File, video: Boolean, authorizeReplay: (sus
         // The first tap has just fetched and verified the complete file. Never autoplay a cached remount.
         if (firstPlay) {
             firstPlay = false
-            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) player.play()
+            if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) play()
         }
         onDispose {
             owner.lifecycle.removeObserver(observer)
             player.removeListener(listener)
             player.release()
+            releasePlayback()
         }
     }
     if (video) {
@@ -411,7 +431,7 @@ internal fun TeamMediaPlayback(file: File, video: Boolean, authorizeReplay: (sus
                             if (authorizeReplay != null && !authorizeReplay()) return@launch
                             if (!isActive || !owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
                             if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-                            player.play()
+                            play()
                         } finally { checking = false }
                     }
                 }

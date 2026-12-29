@@ -40,7 +40,8 @@ class VoiceCaptureLifecycleTest {
             DeviceAudioOperation.EndOwner -> DeviceAudioResult.OwnerEnded
             else -> error("unexpected operation")
         }
-        val playerA = VoiceSpeechPlayer(::speak, admission, dispatcher)
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val playerA = VoiceSpeechPlayer(::speak, admission, dispatcher, lane)
         playerA.speakAsync("A", automatic = true)
         runCurrent()
 
@@ -50,7 +51,7 @@ class VoiceCaptureLifecycleTest {
         val capture = VoiceCapture(
             requestPermission = {}, hasPermission = { true },
             openRealtimeSession = { _, callbacks ->
-                ServiceRealtimeListenSession(scope, callbacks, admission, drain = { captureCleanup.await() }) { serviceCallbacks ->
+                ServiceRealtimeListenSession(scope, callbacks, admission, interactions = lane, drain = { captureCleanup.await() }) { serviceCallbacks ->
                     opened++
                     FakeRealtimeSession(serviceCallbacks).also { it.finalOnStop = "B transcript"; it.ready() }
                 }
@@ -71,9 +72,11 @@ class VoiceCaptureLifecycleTest {
         val nextOwner = launch { admission.withLock { nextOwnerAdmitted = true } }
         runCurrent()
         assertTrue(!nextOwnerAdmitted)
+        assertNull(lane.acquire())
         captureCleanup.complete(Unit)
         runCurrent()
         assertTrue(nextOwnerAdmitted)
+        checkNotNull(lane.acquire()).release()
         nextOwner.join()
         capture.dispose()
         playerA.dispose()

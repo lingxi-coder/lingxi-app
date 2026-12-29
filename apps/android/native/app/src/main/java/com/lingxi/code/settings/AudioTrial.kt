@@ -53,7 +53,12 @@ internal class AudioTrial(
         active = input
         val owner = AudioOwnerKey.ui("settings-trial-" + UUID.randomUUID())
         job = scope.launch {
+            val claim = com.lingxi.code.voice.audio.AudioInteraction.shared.acquire()
             try {
+                if (claim == null) {
+                    result = input to context.getString(R.string.voice_session_busy_retry)
+                    return@launch
+                }
                 val text = if (input) listen(owner) else {
                     val played = AndroidAudioServiceProvider.perform(
                         context, owner, DeviceAudioOperation.Speak(
@@ -72,6 +77,7 @@ internal class AudioTrial(
                 ensureActive()
                 result = input to context.getString(R.string.audio_test_error)
             } finally {
+                claim?.release()
                 active = null
             }
         }

@@ -26,6 +26,90 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FlowVoiceControllerTest {
+    @Test fun flowReservesThroughThinkingAndDoesNotReportListeningBeforeReady() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = {}
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), interactions = lane)
+        val clip = checkNotNull(lane.acquire())
+        flow.listen({}) {}
+        assertEquals(DeviceAudioErrorKind.Busy, flow.state.value.error?.kind)
+        assertTrue(service.sessions.isEmpty())
+        clip.release()
+        flow.listen({}) {}
+        runCurrent()
+        assertEquals(OrbPhase.Starting, flow.state.value.phase)
+        val input = service.sessions.single()
+        input.ready()
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        input.finish("question")
+        runCurrent()
+        assertEquals(OrbPhase.Thinking, flow.state.value.phase)
+        assertTrue(lane.acquire() == null)
+        flow.updateReply("answer", streaming = false)
+        runCurrent()
+        assertEquals(1, service.operations.filterIsInstance<DeviceAudioOperation.Speak>().size)
+        checkNotNull(lane.acquire()).release()
+        flow.dispose()
+    }
+
+    @Test fun closeHoldsTheClaimUntilNativeCleanupAndCannotEndTheReplacement() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        service.onListenOpened = { it.ready() }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), Mutex(), lane)
+        flow.listen({}) {}
+        runCurrent()
+        service.drain = CompletableDeferred()
+        flow.close()
+        runCurrent()
+        assertTrue(lane.acquire() == null)
+        flow.listen({}) {}
+        assertEquals(DeviceAudioErrorKind.Busy, flow.state.value.error?.kind)
+        service.drain!!.complete(Unit)
+        runCurrent()
+        flow.listen({}) {}
+        runCurrent()
+        assertEquals(2, service.sessions.size)
+        assertFalse(service.sessions.last().cancelled)
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        flow.dispose()
+    }
+
+    @Test fun interruptibleFlowOwnsBothDirectionsUntilClose() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val config = AudioConfigurationV4(conversation = com.lingxi.code.voice.audio.AudioConversationPreference(
+            mode = "realtime", interaction = "interruptible",
+        ))
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(config, 1L))
+        service.onListenOpened = { it.ready() }
+        val flow = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler), interactions = lane)
+        flow.listen({}) {}
+        runCurrent()
+        flow.stopListening()
+        assertFalse(service.sessions.single().stopRequested)
+        val callbacks = checkNotNull(service.agentCallbacks)
+        callbacks.onAgentTurnStarted()
+        assertFalse(flow.state.value.acceptsOrbTap)
+        flow.listen({}) { error("duplex must not restart") }
+        callbacks.onPlayback(true)
+        assertFalse(flow.state.value.acceptsOrbTap)
+        flow.listen({}) { error("duplex must not restart") }
+        assertEquals(1, service.sessions.size)
+        assertFalse(service.sessions.single().cancelled)
+        callbacks.onAgentTurnCompleted()
+        callbacks.onPlayback(true)
+        assertEquals(OrbPhase.Speaking, flow.state.value.phase)
+        assertTrue(lane.acquire() == null)
+        callbacks.onPlayback(false)
+        assertEquals(OrbPhase.Listening, flow.state.value.phase)
+        assertTrue(lane.acquire() == null)
+        flow.close()
+        runCurrent()
+        checkNotNull(lane.acquire()).release()
+        flow.dispose()
+    }
+
     @Test fun rejectedVoiceSubmissionFinishesOnlyItsOwnListenGeneration() = runTest {
         val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), revision = 1L))
         val controller = FlowVoiceController(service, { true }, {}, UnconfinedTestDispatcher(testScheduler))
@@ -69,7 +153,8 @@ class FlowVoiceControllerTest {
             else -> error("unexpected operation")
         }
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val playerA = VoiceSpeechPlayer(::speak, admission, dispatcher)
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val playerA = VoiceSpeechPlayer(::speak, admission, dispatcher, lane)
         playerA.speakAsync("first", automatic = true, awaitStart = gate::awaitStart, mayStart = gate::mayStart)
         playerA.speakAsync("queued", automatic = true, awaitStart = gate::awaitStart, mayStart = gate::mayStart)
         runCurrent()
@@ -77,13 +162,15 @@ class FlowVoiceControllerTest {
 
         val serviceB = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), revision = 1L))
         serviceB.onListenOpened = { it.ready() }
-        val flowB = FlowVoiceController(serviceB, { true }, {}, dispatcher, admission)
+        val flowB = FlowVoiceController(serviceB, { true }, {}, dispatcher, admission, lane)
         flowVisible = true
         gate.signal()
         playerA.yieldAutomaticPlayback()
         flowB.ensureListening({}, {})
         runCurrent()
         assertTrue(serviceB.sessions.isEmpty()) // cleanup still owns device admission
+        assertEquals(OrbPhase.Starting, flowB.state.value.phase)
+        assertTrue(lane.acquire() == null)
         assertTrue(playerA.hasAudioWork())
 
         cleanup.complete(Unit)
@@ -114,7 +201,8 @@ class FlowVoiceControllerTest {
 
         controller.listen(sent::add) {}
         assertEquals(1, requestCount)
-        assertEquals(OrbPhase.Idle, controller.state.value.phase)
+        assertEquals(OrbPhase.Starting, controller.state.value.phase)
+        assertTrue(controller.state.value.error == null)
         assertTrue(service.listenOperations.isEmpty())
 
         permissionGranted = true
@@ -124,6 +212,24 @@ class FlowVoiceControllerTest {
         assertEquals(listOf("recognized"), sent)
         assertEquals(OrbPhase.Thinking, controller.state.value.phase)
         assertEquals(1, service.listenOperations.size)
+        controller.dispose()
+    }
+
+    @Test
+    fun permissionFailureReleasesTheInteractionWithoutOpeningInput() = runTest {
+        val lane = com.lingxi.code.voice.audio.AudioInteraction()
+        val service = FakeFlowAudioService(VersionedAudioConfiguration(AudioConfigurationV4(), 1L))
+        val controller = FlowVoiceController(service, { false }, {}, UnconfinedTestDispatcher(testScheduler), interactions = lane)
+        controller.listen({}) {}
+        assertTrue(lane.acquire() == null)
+        controller.onMicrophonePermissionResult(false)
+        assertEquals(DeviceAudioErrorKind.PermissionDenied, controller.state.value.error?.kind)
+        checkNotNull(lane.acquire()).release()
+        controller.updatePermissionRequest { error("permission launcher unavailable") }
+        controller.listen({}) {}
+        assertEquals(OrbPhase.Idle, controller.state.value.phase)
+        checkNotNull(lane.acquire()).release()
+        assertTrue(service.sessions.isEmpty())
         controller.dispose()
     }
 
@@ -564,6 +670,7 @@ class FlowVoiceControllerTest {
     }
 
     private class FakeFlowAudioService(var snapshot: VersionedAudioConfiguration) : FlowVoiceAudioService {
+        var drain: CompletableDeferred<Unit>? = null
         var providerReady = false
         val speechPolicies = mutableListOf<DeviceAudioRoutePolicy>()
         override suspend fun usesSessionSpeech(owner: AudioOwnerKey, snapshot: VersionedAudioConfiguration) = providerReady
@@ -599,7 +706,7 @@ class FlowVoiceControllerTest {
             if (operation is DeviceAudioOperation.Speak) speechPolicies += routePolicy
             return when (operation) {
                 is DeviceAudioOperation.Speak -> DeviceAudioResult.PlaybackCompleted(100L)
-                DeviceAudioOperation.EndOwner -> DeviceAudioResult.OwnerEnded
+                DeviceAudioOperation.EndOwner -> { drain?.await(); DeviceAudioResult.OwnerEnded }
                 else -> error("unexpected flow operation: $operation")
             }
         }

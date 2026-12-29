@@ -293,7 +293,8 @@ struct ChatView: View {
                 } else if voiceInteraction.isPresented {
                     InlineVoicePanel(
                         controller: voiceInteraction,
-                        onConfigure: onOpenVoiceSettings
+                        onConfigure: onOpenVoiceSettings,
+                        ownerLabel: voiceInteraction.flowOwnerLabel
                     )
                 } else if source.hasActiveRealtimeAudio {
                     HStack {
@@ -1244,7 +1245,8 @@ struct ChatView: View {
         guard !convo.sessionTransitionPending else { return }
         cancelVoiceHold()
         composerFocused = false
-        voiceInteraction.startFlow(source: source, onRejectedTranscript: appendVoiceTranscript)
+        let owner = [projectName ?? workspaceName, sessionTitle].filter { !$0.isEmpty }.joined(separator: " · ")
+        voiceInteraction.startFlow(source: source, ownerLabel: owner, onRejectedTranscript: appendVoiceTranscript)
     }
 
     private func cancelVoiceHold() {

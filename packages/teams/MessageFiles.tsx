@@ -1,3 +1,4 @@
+import { VoicePlayback } from './VoicePlayback.js';
 import { useEffect, useRef, useState, type ReactElement } from 'react';
 import { ATTACHMENT_PREVIEW_BYTES, downloadAttachment, previewAttachment, fileSize, isImage, isMediaAttachment, type DraftFile, type MessageAttachment } from './attachments.js';
 import { messageErrorText } from './errors.js';
@@ -206,7 +207,7 @@ function DraftVoicePreview({ file, name }: { file: Blob; name: string }) {
     setUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  return url ? <audio className="tw-media-audio" src={url} controls preload="metadata" aria-label={name} /> : null;
+  return url ? <VoicePlayback className="tw-media-audio" src={url} controls preload="metadata" aria-label={name} /> : null;
 }
 
 function MessageMedia({ api, scope, file, locale, save, onRevoke, voiceReply }: {
@@ -298,7 +299,7 @@ function MessageMedia({ api, scope, file, locale, save, onRevoke, voiceReply }: 
     {url ? isVideo ? !expanded && <video className="tw-media-video" ref={inline} src={url} width={320} height={180}
       onLoadedMetadata={event => { event.currentTarget.currentTime = playAt.current; }}
       onError={() => setError(t('teams_media_play_failed'))} controls playsInline preload="metadata" aria-label={file.name} />
-      : <audio className="tw-media-audio" ref={audio} src={url} controls preload="metadata"
+      : <VoicePlayback className="tw-media-audio" element={audio} src={url} controls preload="metadata"
         aria-label={voiceReply ? t('teams_bot_voice_reply') : file.name}
         autoPlay={!!voiceReply} onEnded={voiceReply ? discardVoice : undefined}
         onLoadedMetadata={voiceReply ? event => { event.currentTarget.currentTime = playAt.current; } : undefined}

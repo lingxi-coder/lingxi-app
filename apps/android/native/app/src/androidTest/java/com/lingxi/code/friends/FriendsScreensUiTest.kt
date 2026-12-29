@@ -403,7 +403,7 @@ class FriendsScreensUiTest {
 
     @Test fun theHeaderOffersAddAndAMenuWithExactlyProfileSettingsAndBlockedPeople() {
         showList(loaded(friend("a", "Ann")))
-        rule.onNodeWithText(text(R.string.friends_title)).assertIsDisplayed()
+        rule.onNodeWithText(text(R.string.friends_contacts)).assertIsDisplayed()
         rule.onNodeWithTag(FriendsTags.ADD).performClick()
         assertEquals(listOf("add"), events)
 

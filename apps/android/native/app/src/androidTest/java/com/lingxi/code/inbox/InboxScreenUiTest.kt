@@ -2,6 +2,9 @@ package com.lingxi.code.inbox
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -84,7 +87,9 @@ class InboxScreenUiTest {
             }
         }
 
-        compose.onNodeWithText(activity.getString(R.string.friends_title)).assertIsDisplayed()
+        // Empty conversations also show the category name as their preview.
+        compose.onNode(hasText(activity.getString(R.string.friends_title)) and
+            SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
         compose.onNodeWithText(activity.getString(R.string.teams_title)).assertDoesNotExist()
         compose.onNodeWithContentDescription(activity.getString(R.string.inbox_search)).assertDoesNotExist()
         compose.onNodeWithTag("inbox.search").assertDoesNotExist()

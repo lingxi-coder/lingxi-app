@@ -8,6 +8,7 @@
 mod client;
 mod memory;
 mod mirror;
+mod sse;
 pub mod tree;
 
 use std::sync::Arc;

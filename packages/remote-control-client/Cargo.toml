@@ -29,7 +29,6 @@ base64 = "0.22"
 zeroize = "1"
 lru = "0.18.5"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
-eventsource-stream = "0.2"
 lingxi-webrtc-core = { workspace = true, optional = true }
 media-api = { workspace = true, optional = true }
 media-runtime = { workspace = true, optional = true }

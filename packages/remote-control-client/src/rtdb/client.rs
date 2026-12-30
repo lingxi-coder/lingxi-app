@@ -4,9 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bytes::Bytes;
-use eventsource_stream::Eventsource;
-use futures_util::{StreamExt, TryStreamExt};
 use reqwest::{header, Method, StatusCode, Url};
 use serde_json::{Map, Value};
 use tokio::sync::{mpsc, Notify};
@@ -497,32 +494,6 @@ async fn listen_http_error(
     )
 }
 
-// eventsource-stream 0.2.3 slices one byte off an initial three-byte UTF-8 BOM.
-// Track only a possible prefix across chunks and stop inspecting after the first
-// non-BOM byte. Later U+FEFF characters belong to the event payload.
-fn strip_sse_preamble() -> impl FnMut(Bytes) -> Bytes {
-    const BOM: &[u8] = b"\xef\xbb\xbf";
-    let mut matched = Some(0);
-    move |chunk| {
-        let Some(mut n) = matched else {
-            return chunk;
-        };
-        for (i, &byte) in chunk.iter().enumerate() {
-            if byte != BOM[n] {
-                matched = None;
-                if n == 0 {
-                    return chunk.slice(i..);
-                }
-                // A different UTF-8 character may share the first one or two bytes.
-                return Bytes::from([&BOM[..n], &chunk[i..]].concat());
-            }
-            n = (n + 1) % BOM.len();
-        }
-        matched = Some(n);
-        Bytes::new()
-    }
-}
-
 async fn pump(
     response: reqwest::Response,
     sender: &mpsc::UnboundedSender<ListenItem>,
@@ -530,10 +501,7 @@ async fn pump(
     state: &mut SseState,
     connected_at: Instant,
 ) -> Next {
-    let mut stream = response
-        .bytes_stream()
-        .map_ok(strip_sse_preamble())
-        .eventsource();
+    let mut stream = super::sse::Events::new(response);
     loop {
         let item = tokio::select! {
             () = control.cancel.cancelled() => return Next::Stop,
@@ -541,13 +509,12 @@ async fn pump(
             item = tokio::time::timeout(SSE_IDLE_TIMEOUT, stream.next()) => item,
         };
         let event = match item {
-            Err(_elapsed) => return Next::Backoff,
-            Ok(None | Some(Err(_))) => return Next::Backoff,
-            Ok(Some(Ok(event))) => event,
+            Ok(Some(event)) => event,
+            _ => return Next::Backoff,
         };
-        match event.event.as_str() {
+        match event.kind.as_str() {
             "put" | "patch" => {
-                let Some(parsed) = parse_event(&event.event, &event.data) else {
+                let Some(parsed) = parse_event(&event.kind, &event.data) else {
                     // A stream that sends garbage is not trusted further.
                     return Next::Backoff;
                 };
@@ -591,6 +558,8 @@ fn parse_event(kind: &str, data: &str) -> Option<RtdbEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
+    use futures_util::StreamExt;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
@@ -691,18 +660,6 @@ mod tests {
                 assert!(receiver.try_recv().is_err());
             }
         }
-    }
-
-    #[test]
-    fn sse_preamble_preserves_partial_matches_and_later_boms() {
-        let mut strip = strip_sse_preamble();
-        assert!(strip(Bytes::from_static(b"\xef\xbb")).is_empty());
-        assert!(strip(Bytes::new()).is_empty());
-        assert_eq!(strip(Bytes::from_static(b"\x80")), &b"\xef\xbb\x80"[..]);
-        assert_eq!(
-            strip(Bytes::from_static(b"\xef\xbb\xbf")),
-            &b"\xef\xbb\xbf"[..]
-        );
     }
 
     async fn settle_token_tasks() {

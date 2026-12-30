@@ -289,10 +289,6 @@ criteria = "safe-to-deploy"
 version = "5.4.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.eventsource-stream]]
-version = "0.2.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.fancy-regex]]
 version = "0.18.0"
 criteria = "safe-to-deploy"

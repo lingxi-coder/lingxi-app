@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -32,8 +33,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -56,6 +59,7 @@ import com.lingxi.code.theme.LingXiTheme
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -295,9 +299,19 @@ class FriendsScreensUiTest {
                 request("i2", FriendState.Incoming, "Ian", note = "hi", since = base - 1),
             ),
         )
-        val tall = rule.onNode(hasText(long)).fetchSemanticsNode().boundsInRoot.height
-        val short = rule.onNode(hasText("hi")).fetchSemanticsNode().boundsInRoot.height
-        assertTrue("a long note is $tall px high, a one-line note $short px", tall <= short * 2 + 1f)
+        // The space between baselines need not equal a single line's measured height.
+        fun noteLayout(note: String): TextLayoutResult {
+            val layouts = mutableListOf<TextLayoutResult>()
+            rule.onNodeWithText(note, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single()
+        }
+        val tall = noteLayout(long)
+        val short = noteLayout("hi")
+        assertEquals(2, tall.lineCount)
+        assertTrue("the long note should end in an ellipsis", tall.isLineEllipsized(1))
+        assertEquals(1, short.lineCount)
+        assertFalse("the short note should be complete", short.isLineEllipsized(0))
     }
 
     @Test fun aGroupPastTwentyRowsEndsWithShowAllWhichExpandsIt() {

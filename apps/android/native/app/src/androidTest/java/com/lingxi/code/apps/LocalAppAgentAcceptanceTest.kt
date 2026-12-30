@@ -63,6 +63,24 @@ class LocalAppAgentAcceptanceTest {
 
     /** Fixture-only helpers: recovering a page must not resubmit a Chat or Agent run. */
     private fun browserRecoveryHelpers(): String = """
+        // The external browser shares the Host's bounded read slots with
+        // the native observer. Only repeat reads, never creation or submission.
+        async function readFixture(read) {
+          const pauses=[100,250,500,1000];
+          for(let attempt=0;;attempt++){
+            try { return await read(); }
+            catch(error){
+              const status=error?.transport?.httpStatus;
+              const temporary=status===429||
+                ['busy','agent_storage_unavailable','chat_storage_unavailable'].includes(error?.code)||
+                (error?.code==='host_unavailable'&&(
+                  [502,503,504].includes(status)||
+                  ['timeout','fetch_failed','body_failed'].includes(error.transport?.reason)));
+              if(!temporary||attempt>=pauses.length) throw error;
+              await new Promise(resolve=>setTimeout(resolve,pauses[attempt]));
+            }
+          }
+        }
         async function createFixtureChatOnce(options) {
           const saved=(await localApp.agent.chats.pendingCreations()).find(item=>item.requestId===options.requestId);
           if(saved){
@@ -994,20 +1012,6 @@ class LocalAppAgentAcceptanceTest {
               let replayCallbacks=[];
               let eventTimeline=[];
               ${browserRecoveryHelpers()}
-              // The native observer polls the same Host during recovery. Match its
-              // bounded backoff for reads only, never for Chat creation or send.
-              async function readAfterWake(read){
-                const pauses=[100,250,500,1000];
-                for(let attempt=0;;attempt++){
-                  try { return await read(); }
-                  catch(error){
-                    const temporary=error?.transport?.httpStatus===429||
-                      ['busy','agent_storage_unavailable','chat_storage_unavailable'].includes(error?.code);
-                    if(!temporary||attempt>=pauses.length) throw error;
-                    await new Promise(resolve=>setTimeout(resolve,pauses[attempt]));
-                  }
-                }
-              }
               function loadState(){try{return JSON.parse(localStorage.getItem(storageKey)||'{}');}catch(_error){return {};}}
               function saveState(value){localStorage.setItem(storageKey,JSON.stringify(value));}
               document.addEventListener('visibilitychange',()=>{
@@ -1054,7 +1058,7 @@ class LocalAppAgentAcceptanceTest {
                   await new Promise(resolve=>setTimeout(resolve,150));
                 }
                 phase='replay';
-                const replay=await readAfterWake(()=>{
+                const replay=await readFixture(()=>{
                   // A failed stream may already have delivered a prefix of this run.
                   const callbacks=[];
                   replayCallbacks=callbacks;
@@ -1065,12 +1069,12 @@ class LocalAppAgentAcceptanceTest {
                 const reply=replay.newMessages?.[0];
                 replayResultPresent=Boolean(reply?.content);
                 phase='task-get';
-                const task=await readAfterWake(()=>localApp.agent.tasks.get(runId));
+                const task=await readFixture(()=>localApp.agent.tasks.get(runId));
                 recoveredTaskState=typeof task.state==='string'?task.state:'unknown';
                 const taskError=task.error&&typeof task.error==='object'?task.error:null;
                 recoveredTaskErrorCode=typeof taskError?.code==='string'?taskError.code.replace(/[^A-Za-z0-9_-]/g,'').slice(0,24):null;
                 phase='events';
-                const eventPage=await readAfterWake(()=>localApp.agent.tasks.events({runId}));
+                const eventPage=await readFixture(()=>localApp.agent.tasks.events({runId}));
                 eventTimeline=eventPage.events.map(event=>({
                   sequence:Number.isSafeInteger(event.sequence)?event.sequence:null,
                   type:typeof event.type==='string'?event.type:'unknown',
@@ -1090,7 +1094,7 @@ class LocalAppAgentAcceptanceTest {
                   throw new Error('Same-run read-only recovery did not replay one terminal Skill task.');
                 }
                 phase='history';
-                const history=await readAfterWake(()=>chat.history({limit:50}));
+                const history=await readFixture(()=>chat.history({limit:50}));
                 if(!history.messages.some(message=>message.role==='assistant'&&message.id===reply.id&&message.content===reply.content)){
                   throw new Error('Persistent Chat history did not retain an assistant turn.');
                 }
@@ -2158,7 +2162,7 @@ class LocalAppAgentAcceptanceTest {
                 const chatOptions={requestId:'$chatRequestId',title:'AG-UI Chat acceptance $runId'};
                 const chat=await createFixtureChatOnce(chatOptions);
                 const isolated=await createFixtureChatOnce({requestId:'$isolatedRequestId',title:'AG-UI Chat isolation $runId'});
-                const confirmed=await localApp.agent.chats.creationStatus(chatOptions);
+                const confirmed=await readFixture(()=>localApp.agent.chats.creationStatus(chatOptions));
                 if(!confirmed||confirmed.id!==chat.id||chat.id!==chatOptions.requestId){
                   throw new Error('Read-only Chat creation status did not match the request.');
                 }
@@ -2190,12 +2194,12 @@ class LocalAppAgentAcceptanceTest {
                 if(ownsSequence&&await reserveFixtureRun('$runId')){
                   result=await chat.send(input);
                 }else{
-                  const existing=await localApp.agent.tasks.get('$runId');
+                  const existing=await readFixture(()=>localApp.agent.tasks.get('$runId'));
                   if(existing.threadId!==chat.id) throw new Error('Saved run belongs to another Chat.');
                   result=await localApp.agent.createClient({threadId:chat.id}).connectAgent({runId:'$runId'});
                 }
                 const firstReply=assistantReply(result,'context-seed');
-                const task=await localApp.agent.tasks.get('$runId');
+                const task=await readFixture(()=>localApp.agent.tasks.get('$runId'));
                 const followupInput={
                   threadId:chat.id,runId:'$followupRunId',messages:[{
                     id:'message-$followupRunId',role:'user',content:[{type:'text',text:'What exact marker did I ask you to remember in the previous message? Reply with only the marker.'}]
@@ -2210,25 +2214,25 @@ class LocalAppAgentAcceptanceTest {
                 if(ownsSequence&&await reserveFixtureRun('$followupRunId')){
                   followupResult=await chat.send(followupInput);
                 }else{
-                  const existing=await localApp.agent.tasks.get('$followupRunId');
+                  const existing=await readFixture(()=>localApp.agent.tasks.get('$followupRunId'));
                   if(existing.threadId!==chat.id) throw new Error('Saved follow-up belongs to another Chat.');
                   followupResult=await localApp.agent.createClient({threadId:chat.id}).connectAgent({runId:'$followupRunId'});
                 }
                 const followupReply=assistantReply(followupResult,'$contextMarker');
-                const followupTask=await localApp.agent.tasks.get('$followupRunId');
+                const followupTask=await readFixture(()=>localApp.agent.tasks.get('$followupRunId'));
                 phase='H';
-                const history=await chat.history({limit:50});
+                const history=await readFixture(()=>chat.history({limit:50}));
                 phase='O';
-                const reopened=await localApp.agent.chats.open(chat.id);
+                const reopened=await readFixture(()=>localApp.agent.chats.open(chat.id));
                 phase='Q';
-                const reopenedHistory=await reopened.history({limit:50});
+                const reopenedHistory=await readFixture(()=>reopened.history({limit:50}));
                 phase='I';
-                const isolatedHistory=await isolated.history({limit:50});
+                const isolatedHistory=await readFixture(()=>isolated.history({limit:50}));
                 phase='L';
-                const listed=await localApp.agent.chats.list({limit:50});
+                const listed=await readFixture(()=>localApp.agent.chats.list({limit:50}));
                 phase='E';
-                const eventPage=await localApp.agent.tasks.events({runId:'$runId'});
-                const followupEvents=await localApp.agent.tasks.events({runId:'$followupRunId'});
+                const eventPage=await readFixture(()=>localApp.agent.tasks.events({runId:'$runId'}));
+                const followupEvents=await readFixture(()=>localApp.agent.tasks.events({runId:'$followupRunId'}));
                 phase='P';
                 const reconnect=localApp.agent.createClient({threadId:task.threadId});
                 const replayCallbacks=[];

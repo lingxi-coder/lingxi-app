@@ -35,6 +35,15 @@ class AndroidFailureTests(unittest.TestCase):
         self.assertEqual(android_failure_location(detail, "example.CardTest"),
                          "java.lang.AssertionError at CardTest.kt:8")
 
+    def test_new_session_timeout_only_reports_known_page_tags(self):
+        case = "example.AppFlowUiTest"
+        for tag in ("home.new-session", "home.chat", "tag.conversationBack"):
+            detail = Element("failure", message=f"Page did not appear ({tag})\nprivate conversation")
+            self.assertEqual(android_failure_location(detail, case), f"failure, page={tag}")
+            self.assertEqual(android_failure_location(detail, "example.OtherTest"), "failure")
+        detail = Element("failure", message="Page did not appear (home.chat.private)")
+        self.assertEqual(android_failure_location(detail, case), "failure")
+
     def test_agent_browser_diagnostics_are_allowlisted(self):
         case = "example.apps.LocalAppAgentAcceptanceTest"
         detail = Element("failure", message="Browser-side acceptance failed: phase=R2, code=browser_, private")

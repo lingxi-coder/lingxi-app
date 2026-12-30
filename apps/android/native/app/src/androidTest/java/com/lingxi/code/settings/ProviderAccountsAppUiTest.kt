@@ -78,14 +78,19 @@ class ProviderAccountsAppUiTest {
         compose.onNodeWithText(entry.displayName).performScrollTo().performClick()
     }
 
-    // The scrollable sheet adds the optional name below the key when expanded,
-    // but puts the display name above the key when editing an existing account.
+    // The sheet scrolls its fields and secondary actions. Add and Save are
+    // fixed below that viewport and have no scrollable ancestor.
     private fun sheetControl(labelId: Int, action: SemanticsMatcher): SemanticsNodeInteraction {
         val control = hasText(label(labelId)) and action and hasAnyAncestor(isDialog())
         compose.waitUntil(10_000) {
             compose.onAllNodes(control and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
-        return compose.onNode(control).performScrollTo().assertIsDisplayed().assertIsEnabled()
+        val node = compose.onNode(control)
+        if (hasAnyAncestor(hasScrollAction()).matches(node.fetchSemanticsNode())) {
+            node.performScrollTo()
+        }
+        compose.waitUntil(10_000) { node.isDisplayed() }
+        return node.assertIsDisplayed().assertIsEnabled()
     }
 
     private fun fillField(labelId: Int, value: String) {

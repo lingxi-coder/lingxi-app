@@ -319,6 +319,12 @@ def android_failure_location(detail, classname):
     if not frame and re.fullmatch(r"\w+Test", test):
         frame = re.search(r"\bat [\w.$-]+\((" + re.escape(test) + r"\.(?:kt|java):\d+)\)", trace)
     location = f" at {frame[1]}" if frame else ""
+    if test == "AppFlowUiTest":
+        # All three new-session waits share the same assertion site. Never
+        # include arbitrary tags or the UI tree printed after the failure.
+        page = re.search(r"Page did not appear \((home\.new-session|home\.chat|tag\.conversationBack)\)", trace)
+        if page:
+            location += f", page={page[1]}"
     if test == "LocalAppAgentAcceptanceTest":
         # Browser messages and request bodies are private. Only report known
         # phases and operations from the test harness.

@@ -2,6 +2,7 @@ package com.lingxi.code
 
 import android.view.WindowManager
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDialog
@@ -176,7 +177,10 @@ class AppFlowUiTest {
         chooseSection("chat")
         awaitPage(UiTags.HOME_NEW_SESSION)
         val projects = rule.runOnUiThread { projectStore() }
-        rule.waitUntil(15_000) { !projects.state.value.loading }
+        fun projectsReady() = projects.state.value.run {
+            !loading && !storageUnavailable && operation == null && errorMessage == null
+        }
+        rule.waitUntil(15_000) { projectsReady() }
         // Fail admission in the same UI turn as the tap. Once the failure is
         // rendered, the storage recovery screen replaces the new-session button.
         val newChat = rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).assertIsDisplayed()
@@ -187,11 +191,13 @@ class AppFlowUiTest {
         }
         // The rejected request triggers a project reload. Only the second tap
         // may leave the list and open the composer.
-        rule.waitUntil(15_000) { !projects.state.value.loading && !projects.state.value.storageUnavailable }
+        // A background index refresh can republish the list while the failed
+        // operation still owns an error dialog. Wait for the reload to settle.
+        rule.waitUntil(15_000) { projectsReady() }
         awaitPage(UiTags.sessionHome("chat"))
         rule.onNodeWithTag(UiTags.sessionHome("chat")).assertIsDisplayed()
         rule.onNodeWithTag(UiTags.COMPOSER_SEND).assertDoesNotExist()
-        rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).performClick()
+        rule.onNodeWithTag(UiTags.HOME_NEW_SESSION).assertIsDisplayed().assertIsEnabled().performClick()
         awaitPage(UiTags.CONVERSATION_BACK, 20_000)
         rule.onNodeWithTag(UiTags.sessionHome("chat")).assertDoesNotExist()
     }

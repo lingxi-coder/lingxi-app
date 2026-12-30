@@ -16,11 +16,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
-import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -69,13 +71,19 @@ class CronScreenUiTest {
                     bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
                 }
             }
-            val expression = compose.onNode(hasText(context.getString(com.lingxi.code.R.string.cron_advanced_expression_label)) and hasSetTextAction())
-            expression.performScrollTo().performTextClearance()
-            expression.performTextInput("invalid")
-            compose.onNodeWithText(context.getString(R.string.settings_save)).performScrollTo().performClick()
+            val expression = hasText(context.getString(R.string.cron_advanced_expression_label)) and hasSetTextAction()
+            compose.onNode(expression).performScrollTo().performTextReplacement("invalid")
+            compose.onNode(expression and hasText("invalid")).assertExists()
+            // The editor loads the workspace model catalog asynchronously, even for a global task.
+            val save = hasText(context.getString(R.string.settings_save)) and hasClickAction()
+            compose.waitUntil(20_000) {
+                compose.onAllNodes(save and isEnabled()).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(save).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
             compose.waitUntil(20_000) {
                 compose.onAllNodesWithText("invalid cron expression", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithText("invalid cron expression", substring = true).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText(name).assertExists()
             org.junit.Assert.assertEquals("0 9 * * *", store.list().first { it.id == task.id }.cron)
         } finally {

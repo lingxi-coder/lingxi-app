@@ -78,6 +78,7 @@ data class ProjectSessionSummary(
     val workspaceDirectory: String? = null,
     val originalProjectDirectory: String? = null,
     val transcriptPath: String? = null,
+    val hasUserTitle: Boolean = false,
 )
 
 data class ProjectSyncFile(

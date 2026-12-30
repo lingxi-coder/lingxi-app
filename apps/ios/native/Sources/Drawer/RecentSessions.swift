@@ -33,12 +33,14 @@ struct RecentSession: Identifiable, Equatable, Sendable {
     let pinnedAt: Date?
     let status: RecentStatus
     let transcriptPath: String?
+    var draftPreview: String?
+    var displayTitle: String { draftPreview ?? title }
 
     var workspaceKey: String { scope.workspaceKey }
     var orderKey: String { "\(mode.rawValue):\(workspaceKey)" }
 
     func matchesSearch(_ needle: String) -> Bool {
-        needle.isEmpty || title.localizedStandardContains(needle) || relativeTime.localizedStandardContains(needle)
+        needle.isEmpty || displayTitle.localizedStandardContains(needle) || relativeTime.localizedStandardContains(needle)
             || workspaceName.localizedStandardContains(needle)
     }
 
@@ -198,7 +200,7 @@ enum RecentSessionsBuilder {
             for row in seed.sessions {
                 guard row.mode == mode, seen.insert(canonicalSessionID(row.id)).inserted else { continue }
                 if !needle.isEmpty,
-                   !row.title.localizedStandardContains(needle),
+                   !row.displayTitle.localizedStandardContains(needle),
                    !row.relativeTime.localizedStandardContains(needle),
                    !seed.title.localizedStandardContains(needle) {
                     continue
@@ -215,7 +217,8 @@ enum RecentSessionsBuilder {
                         modifiedAt: row.modifiedAt,
                         pinnedAt: pinnedAt[row.id],
                         status: statusFor(row.id),
-                        transcriptPath: row.transcriptPath
+                        transcriptPath: row.transcriptPath,
+                        draftPreview: row.draftPreview
                     )
                 )
             }

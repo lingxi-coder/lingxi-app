@@ -357,6 +357,7 @@
     <string name="chat_new_chat">새 대화 만들기</string>
     <string name="chat_new_chat_hint">LingXi가 수행할 작업을 설명하세요</string>
     <string name="chat_new_conversation">새 대화</string>
+    <string name="session_unsent_draft">초안</string>
     <string name="chat_new_session_failed">새 세션 생성 실패</string>
     <string name="chat_notice_cancelled">이번 turn을 취소했습니다.</string>
     <string name="chat_notice_max_turns">최대 turn 수에 도달하여 대화가 중지되었습니다.</string>

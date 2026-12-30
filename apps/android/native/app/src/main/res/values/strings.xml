@@ -357,6 +357,7 @@
     <string name="chat_new_chat">新建对话</string>
     <string name="chat_new_chat_hint">描述你想让 LingXi 完成的事情</string>
     <string name="chat_new_conversation">新对话</string>
+    <string name="session_unsent_draft">草稿</string>
     <string name="chat_new_session_failed">新建会话失败</string>
     <string name="chat_notice_cancelled">已取消本轮。</string>
     <string name="chat_notice_max_turns">已达最大轮数，对话已停止。</string>

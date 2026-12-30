@@ -128,6 +128,10 @@ import com.lingxi.code.model.sessionStateKey
 import com.lingxi.code.model.toDto
 import com.lingxi.code.model.toUi
 import com.lingxi.code.model.withCachedRows
+import com.lingxi.code.model.isNewConversationTitle
+import com.lingxi.code.project.ComposerDraft
+import com.lingxi.code.project.ComposerDraftCatalog
+import com.lingxi.code.project.ComposerKey
 import com.lingxi.code.project.ConflictResolution
 import com.lingxi.code.project.CreateProjectDialog
 import com.lingxi.code.project.LocalProjectWorkspace
@@ -135,6 +139,7 @@ import com.lingxi.code.project.ProjectConflictDialog
 import com.lingxi.code.project.ProjectSyncConflict
 import com.lingxi.code.project.ProjectErrorDialog
 import com.lingxi.code.project.ProjectOperationKind
+import com.lingxi.code.project.ProjectSessionSummary
 import com.lingxi.code.project.ProjectSnapshot
 import com.lingxi.code.project.ProjectStore
 import com.lingxi.code.project.ProjectStoreState
@@ -476,6 +481,31 @@ internal fun RootScreen(
     }
     var pendingModeNavigation by remember { mutableStateOf<ModeNavigation?>(null) }
     val navigationMutex = remember { Mutex() }
+    val sessionList = com.lingxi.code.drawer.rememberSessionListState()
+    fun composerCatalog(saved: Map<ComposerKey, ComposerDraft>, includeLive: Boolean = true) = ComposerDraftCatalog(
+        if (includeLive) sessionHost.composerDrafts(saved) else saved, sessionList.pinnedSessions.keys,
+        resources.getString(R.string.inbox_notice_attachment), resources.getString(R.string.conversation_handoff_ready),
+        resources.getString(R.string.session_unsent_draft),
+    )
+
+    // The active slot stays authoritative on startup. For an ordinary New Chat,
+    // use the same unsent owner in this workspace and mode, never a handoff.
+    suspend fun ordinaryDraft(target: ConversationScope, mode: SessionMode): ProjectSessionSummary? {
+        val drafts = composerCatalog(scopeStore.readComposerDrafts())
+        val index = projectStore.state.value
+        if (index.loading || index.storageUnavailable || target == ConversationScope.Scheduled) return null
+        val rows = when (target) {
+            is ConversationScope.Project -> index.projects.firstOrNull { it.record.id == target.projectId &&
+                it.record.authoringIntentId == null }?.sessions ?: return null
+            ConversationScope.Global -> index.globalSessions
+            ConversationScope.Scheduled -> return null
+        }
+        return drafts.reusable(target, mode, rows)?.takeIf { row ->
+            com.lingxi.code.conversation.sessionTranscriptPath(
+                target, row.sessionId, mode, projectStore.state.value, cronRepository.state.value.generatedSessions,
+            ) == row.transcriptPath
+        }
+    }
     LaunchedEffect(chatViewModel, reconnectToken, drawerBootstrapComplete, projectState.loading, projectState.activeProjectId, projectState.storageUnavailable, scopeStateValid) {
         if (!drawerBootstrapComplete || projectState.loading || projectState.storageUnavailable || scopeStateValid != true) return@LaunchedEffect
         if (!validateOwnerIndexes()) return@LaunchedEffect
@@ -492,6 +522,7 @@ internal fun RootScreen(
                     val launchSessionId = if (initialBinding) {
                         val slotId = scopeStore.read(launchScope.sessionStateKey(activeSessionMode))?.lastActiveSessionId
                             ?.takeUnless { it.isBlank() || it == "new" }
+                            ?: ordinaryDraft(launchScope, activeSessionMode)?.sessionId
                         newDraftScope = launchScope.takeIf { slotId == null }
                         // This startup target has already been selected. Waiting for
                         // its confirmation must not reopen an older mode-slot owner.
@@ -552,7 +583,13 @@ internal fun RootScreen(
                         if (confirmed != null && !chatViewModel.sessionOwnerRejected && validateOwnerIndexes() && !projectStore.state.value.storageUnavailable &&
                             scopeStore.claimSessionOwner(confirmed.session.id, launchWorkspaceKey, ownerMode) { scopeStateValid == true && !projectStore.state.value.storageUnavailable }) {
                             sessionHost.register(chatViewModel, launchScope, ownerMode)
-                            if (!scopeStore.persistActiveSelection(launchWorkspaceKey, ownerMode) { scopeStateValid == true && !projectStore.state.value.storageUnavailable }) {
+                            val indexed = com.lingxi.code.conversation.sessionTranscriptPath(launchScope, confirmed.session.id,
+                                ownerMode, projectStore.state.value, launchCronRows)
+                            if (!scopeStore.persistActiveSelection(launchWorkspaceKey, ownerMode,
+                                    indexedSessionId = confirmed.session.id.takeIf { indexed != null },
+                                    ordinaryDraftId = confirmed.session.id.takeIf { launchSessionId == null && launchScope != ConversationScope.Scheduled }) {
+                                    scopeStateValid == true && !projectStore.state.value.storageUnavailable
+                                }) {
                                 chatViewModel.reportConversationLaunchFailed()
                             }
                         } else {
@@ -630,7 +667,6 @@ internal fun RootScreen(
             source.takeIf { chat.canChangePlan(hasPendingPermission = pending != null) }
         }.distinctUntilChanged().collect { onPlanControlOwnerChanged(it) }
     }
-    val sessionList = com.lingxi.code.drawer.rememberSessionListState()
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(sessionHost, chatViewModel, scopeStateValid, projectState.loading, projectState.storageUnavailable) {
@@ -1325,10 +1361,19 @@ internal fun RootScreen(
         preparedAuthoringGrant: com.lingxi.code.project.PreparedAuthoringGrant? = null,
         authoringIntent: com.lingxi.code.apps.AuthoringIntent? = null,
         workspaceDraftText: String? = null,
+        ordinaryNew: Boolean = false,
         onActivated: (ChatViewModel, Boolean) -> Unit = { _, _ -> },
         presentationIsCurrent: () -> Boolean = { true },
     ): Boolean {
         fun navigationIsCurrent() = navigationIntent == navigationSequence.get() && presentationIsCurrent()
+        // The catalog may predate a just-accepted prompt. Never land New Chat
+        // inside a conversation which has since become a submitted session.
+        fun remainsUnsent(owner: ChatViewModel): Boolean {
+            if (!ordinaryNew || newSession) return true
+            val current = owner.state.value
+            return current.messages.isEmpty() && !current.blocksEngineReconnect(owner.pendingPermission.value != null) &&
+                owner.engineSource.value.turnAdmissionReady && !owner.sideChats.hasLiveChats && !sessionHost.ownerHasVoiceWork(owner)
+        }
         return try {
             val destination = target ?: SessionRef("new", resources.getString(R.string.chat_new_conversation))
             if (viewModel != null || !navigationIsCurrent()) return false
@@ -1385,7 +1430,8 @@ internal fun RootScreen(
                             retained, engineScope, sessionModeOverride, sessionId, expectedRuntimeGeneration,
                             selectedTranscriptPath.takeIf { requireSelectedTranscript })
                         val selected = projectStore.publishRetainedActive(projectId, allowCommit = {
-                            navigationIsCurrent() && retainedAuthoringMatches() && savedPathMatchesSelection() && retainedMatches()
+                            navigationIsCurrent() && retainedAuthoringMatches() && savedPathMatchesSelection() && retainedMatches() &&
+                                remainsUnsent(retained.viewModel)
                         }) {
                             sessionHost.activate(retained)
                             onActivated(retained.viewModel, true)
@@ -1547,7 +1593,8 @@ internal fun RootScreen(
                             val carried = workspaceDraftText?.let {
                                 ScopeStateStore.WorkspaceDraft(sourceScope.persistenceKey(), state.session.id, confirmed.id, it)
                             }
-                            if (!scopeStore.persistActiveSelection(engineScope.persistenceKey(), sessionModeOverride, carried) {
+                            if (!scopeStore.persistActiveSelection(engineScope.persistenceKey(), sessionModeOverride, carried,
+                                    ordinaryDraftId = confirmed.id.takeIf { ordinaryNew && newSession }) {
                                     scopeStateValid == true && !projectStore.state.value.storageUnavailable && navigationIsCurrent()
                                 }) {
                                 runCatching { projectStore.persistActive(previousProject) { sessionHost.selected.value === previousOwner } }
@@ -1559,7 +1606,7 @@ internal fun RootScreen(
                                 return@withContext
                             }
                             val published = synchronized(com.lingxi.code.conversation.SessionAdmissionGate.lock) {
-                                if (!projectStore.publishActive(persisted, allowCommit = { navigationIsCurrent() }) {
+                                if (!projectStore.publishActive(persisted, allowCommit = { navigationIsCurrent() && remainsUnsent(owner) }) {
                                         sessionHost.activate(lease)
                                         onActivated(owner, false)
                                     }) false
@@ -1693,9 +1740,11 @@ internal fun RootScreen(
             val resume = summary?.let { SessionRef(it.sessionId, it.title) } ?: slot
                 ?.takeIf { !isArchived && knownOwner == ScopeStateStore.SessionOwner(targetScope.persistenceKey(), mode) }
                 ?.let { SessionRef(it, "") }
+                ?: ordinaryDraft(targetScope, mode)?.let { SessionRef(it.sessionId, it.title) }
             queueCurrentDraft()
             val opened = switchEngineScope(targetScope, projectSnapshotForScope(targetScope), resume, resume == null,
-                sessionModeOverride = mode, navigationIntent = intent, presentationIsCurrent = ::stillVisible)
+                sessionModeOverride = mode, navigationIntent = intent, presentationIsCurrent = ::stillVisible,
+                ordinaryNew = resume == null && targetScope != ConversationScope.Scheduled)
             if (!opened && stillVisible() && intent == navigationSequence.get()) chatViewModel.reportConversationLaunchFailed()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -2053,7 +2102,8 @@ internal fun RootScreen(
             currentWorkspace?.let { canonicalSessionId(it.sessionId) == canonicalSessionId(state.session.id) && it.transcriptPath.isNotBlank() } == true &&
             (if (sourceProjectId == null) projectState.globalSessions else projectState.projects.firstOrNull { it.record.id == sourceProjectId }?.sessions.orEmpty()).none {
                 it.sessionId == state.session.id && !it.transcriptPath.isNullOrBlank() &&
-                    (it.messageCount > 0 || state.messages.none { message -> message.role == com.lingxi.code.model.Role.User })
+                    ((it.messageCount > 0 && (it.hasUserTitle || !isNewConversationTitle(it.title))) ||
+                        state.messages.none { message -> message.role == com.lingxi.code.model.Role.User })
             } &&
             sourceScope != ConversationScope.Scheduled
         ) {
@@ -2163,6 +2213,7 @@ internal fun RootScreen(
                 uuid = cached.sessionId,
                 title = cached.title,
                 messageCount = cached.messageCount,
+                hasUserTitle = cached.hasUserTitle,
                 relativeTime = cached.relativeTime,
                 mode = cached.mode,
                 modifiedAtEpochSeconds = cached.updatedAtEpochMillis / 1000L,
@@ -2194,8 +2245,22 @@ internal fun RootScreen(
             EngineSessionState.ready(cachedGlobalRows)
         }).let { it.copy(rows = (it.rows + scheduledSessionRows).distinctBy(SessionRow::uuid)) }
     }
-    val listProjects = remember(projectState.projects, context) {
-        projectState.projects.map { it.toDrawerProject(com.lingxi.code.conversation.conversationStrings(context)) }
+    val listsVisible = tabState.selected.mode != null && !tabState.conversationVisible
+    var savedDrafts by remember(scopeStore) { mutableStateOf(emptyMap<ComposerKey, ComposerDraft>()) }
+    LaunchedEffect(listsVisible, ownerRevision, scopeStateValid, projectState.storageUnavailable, projectState.projects, projectState.globalSessions) {
+        if (!listsVisible || scopeStateValid != true || projectState.storageUnavailable) return@LaunchedEffect
+        try {
+            savedDrafts = scopeStore.readComposerDrafts()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            reportScopeStateFailure(failure)
+        }
+    }
+    val draftCatalog = composerCatalog(savedDrafts, includeLive = listsVisible)
+    val listProjects = remember(projectState.projects, context, draftCatalog) {
+        val strings = com.lingxi.code.conversation.conversationStrings(context)
+        projectState.projects.map { draftCatalog.project(it).toDrawerProject(strings) }
     }
     val projectCrons = cronState.tasks.map { cron ->
             val automation = com.lingxi.code.cron.CronAutomation.from(cron.task)
@@ -2606,9 +2671,15 @@ internal fun RootScreen(
 
     // Scheduled-task runs are reached from the scheduled-task page, never from
     // the recents list.
-    val listedSessions = globalDrawerSessions.let { catalog ->
+    val listedSessions = remember(globalDrawerSessions, scheduledSessionRows, draftCatalog) {
+        val catalog = globalDrawerSessions
         val scheduledIds = scheduledSessionRows.mapTo(mutableSetOf()) { it.uuid }
-        catalog.copy(rows = catalog.rows.filter { it.uuid !in scheduledIds })
+        catalog.copy(rows = catalog.rows.mapNotNull { row ->
+            if (row.uuid in scheduledIds) return@mapNotNull null
+            val label = draftCatalog.title(ConversationScope.Global, row.mode, row.uuid, row.title,
+                row.messageCount, row.hasUserTitle) ?: return@mapNotNull null
+            if (label == row.title) row else row.copy(title = label)
+        })
     }
     val newCronResults = cronState.generatedSessions.count { run ->
         run.sessionId != null && (run.finishedAtMs ?: 0L) > cronResultsSeenAt
@@ -2692,7 +2763,7 @@ internal fun RootScreen(
     }
 
     /**
-     * Start an independent conversation in [target] and [mode]. [carryDraft]
+     * Open the ordinary unsent composer in [target] and [mode]. [carryDraft]
      * copies the visible draft only for an explicit workspace choice.
      */
     fun startNewSessionIn(
@@ -2724,8 +2795,19 @@ internal fun RootScreen(
         }
         scope.launch {
             queueCurrentDraft()
-            if (switchEngineScope(engineScope = target, project = project, target = null,
-                    newSession = true, sessionModeOverride = mode, navigationIntent = intent,
+            val previous = if (carryDraft) null else try {
+                ordinaryDraft(target, mode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                reportScopeStateFailure(failure)
+                return@launch
+            }
+            var opened = switchEngineScope(engineScope = target, project = project,
+                    target = previous?.let { SessionRef(it.sessionId, it.title) },
+                    newSession = previous == null, sessionModeOverride = mode, navigationIntent = intent,
+                    selectedTranscriptPath = previous?.transcriptPath, requireSelectedTranscript = previous != null,
+                    ordinaryNew = !carryDraft,
                     presentationIsCurrent = ::stillVisible, workspaceDraftText = textToCopy,
                     onActivated = { owner, _ ->
                         // Capture the admitted owner before indexing awaits I/O.
@@ -2737,7 +2819,15 @@ internal fun RootScreen(
                                 sessionHost.draftOwnership(owner).attachmentRevision.longValue++
                             }
                         }
-                    }) && intent == navigationSequence.get()) {
+                    })
+            // A stale or no-longer-empty candidate must not block New Chat.
+            // Leave its owner and drafts untouched and admit a fresh owner normally.
+            if (!opened && previous != null && intent == navigationSequence.get() && stillVisible() &&
+                scopeStateValid == true && !projectStore.state.value.storageUnavailable && validateOwnerIndexes()) {
+                opened = switchEngineScope(target, project, null, true, sessionModeOverride = mode, navigationIntent = intent,
+                    presentationIsCurrent = ::stillVisible, ordinaryNew = true)
+            }
+            if (opened && intent == navigationSequence.get()) {
                 if (tabState.selectionRevision == revision) tabState.showConversation(mode)
             } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision &&
                 (carryDraft || !tabState.conversationVisible)) {
@@ -3351,9 +3441,7 @@ internal fun RootScreen(
                         } else chatViewModel.admitComposerSend(text, attachment != null)
                     },
                     onSendWithAttachment = ::submitComposer,
-                    // "新对话": reset the local transcript immediately AND tell the
-                    // engine to begin a new session (NewSession). For the mock the
-                    // engine call is a no-op, so this still behaves like newChat.
+                    // Use the global draft for this mode, just like the list's New Chat action.
                     onNewChat = {
                         val (targetScope, targetMode) = com.lingxi.code.model.defaultNewChatTarget(activeSessionMode)
                         startNewSessionIn(targetScope, targetMode)

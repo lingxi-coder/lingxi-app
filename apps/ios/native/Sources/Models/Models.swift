@@ -625,6 +625,7 @@ struct EngineSession: Identifiable, Equatable {
     var ref: SessionRef { SessionRef(id: id, title: title) }
     var transcriptPath: String? = nil
     var workspaceDirectory: String? = nil
+    var hasUserTitle = false
 
 }
 

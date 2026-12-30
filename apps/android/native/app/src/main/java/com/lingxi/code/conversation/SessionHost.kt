@@ -14,6 +14,9 @@ import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.SessionRef
 import com.lingxi.code.model.canonicalSessionId
 import com.lingxi.code.model.persistenceKey
+import com.lingxi.code.project.ComposerDraft
+import com.lingxi.code.project.ComposerKey
+import com.lingxi.code.project.firstSubmittedSessionTitle
 import com.lingxi.code.voice.FlowVoiceController
 import com.lingxi.code.voice.VoiceCapturePhase
 import com.lingxi.code.voice.VoiceCaptureStore
@@ -241,6 +244,35 @@ internal class SessionHost(private val context: Context, initialGeneration: Int)
         return entry.speechPlayer ?: VoiceSpeechPlayer(appContext, voiceAdmission).also { entry.speechPlayer = it }
     }
     fun allOwners(): List<ChatViewModel> = entries.map { it.viewModel }
+    /** A pending disk write must not supersede newer text, an attachment, or an accepted first message. */
+    fun composerDrafts(saved: Map<ComposerKey, ComposerDraft>): Map<ComposerKey, ComposerDraft> = buildMap {
+        putAll(saved)
+        for (entry in this@SessionHost.entries) {
+            val owner = entry.viewModel
+            val state = owner.state.value
+            val scope = owner.sourceScope.value
+            val id = canonicalSessionId(state.session.id)
+            val mode = state.sessionMode ?: continue
+            if (id == "new" || find(scope, id) !== owner) continue
+            val key = ComposerKey(scope, mode, id)
+            val prior = saved[key] ?: ComposerDraft()
+            val draft = entry.draftOwnership
+            val loaded = draft.loaded.value && draft.scope.value == scope && draft.sessionId.value == id
+            val source = owner.engineSource.value
+            val submitted = state.messages.firstOrNull { it.role == com.lingxi.code.model.Role.User }
+            put(key, prior.copy(
+                hasText = if (loaded) entry.draft.value.isNotBlank() else prior.hasText,
+                attachment = entry.attachment.value != null,
+                active = state.blocksEngineReconnect(owner.pendingPermission.value != null) ||
+                    owner.sideChats.hasLiveChats || entry.flowController?.hasAudioWork() == true ||
+                    entry.speechPlayer?.hasAudioWork() == true || !source.turnAdmissionReady ||
+                    source.pendingAuthoringSourceIdentity() != null || state.messages.isNotEmpty() ||
+                    draft.rejected.isNotEmpty() || state.visualizationChip != null,
+                submitted = submitted?.let { firstSubmittedSessionTitle(it.text) },
+                ordinary = prior.ordinary && state.sessionReady && !owner.sessionOwnerRejected,
+            ))
+        }
+    }
     fun ownerHasVoiceWork(vm: ChatViewModel): Boolean = entries.firstOrNull { it.viewModel === vm }?.let {
         it.flowController?.hasAudioWork() == true || it.speechPlayer?.hasAudioWork() == true
     } == true

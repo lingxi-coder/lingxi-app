@@ -4,6 +4,66 @@ import XCTest
 
 @MainActor
 final class WorkspaceSessionCatalogTests: XCTestCase {
+    func testColdLaunchAnchorsStayOutOfHistoryAndSearchWithoutDeletingDraftOwners() {
+        let labels = ["新对话", "New Conversation", "新對話", "新しい会話", "새 대화"]
+        let anchors = (0..<50).map { n -> ProjectSessionSummary in
+            var row = cached("s\(n)", pending: n >= 24)
+            row.title = labels[n % labels.count]
+            row.messageCount = 0
+            row.transcriptPath = "/sessions/s\(n).jsonl"
+            return row
+        }
+        let liveRows = anchors.prefix(10).map {
+            EngineSession(id: $0.sessionId, title: "新对话", mode: .chat, messageCount: 0,
+                          modifiedAt: nil, relativeTime: "", transcriptPath: $0.transcriptPath)
+        }
+        for live in [[], liveRows] {
+            let all = WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: anchors)
+            XCTAssertEqual(all.count, 50)
+            let hidden = WorkspaceGroupBuilder.visibleRows(all, mode: .chat, keep: { _ in false }, preview: { _ in nil })
+            XCTAssertTrue(hidden.isEmpty)
+            let visible = WorkspaceGroupBuilder.visibleRows(all, mode: .chat, keep: { ["s1", "s2"].contains($0) },
+                                                          preview: { $0 == "s3" ? "unsent idea" : nil })
+            XCTAssertEqual(Set(visible.map(\.id)), ["s1", "s2", "s3"])
+            let seed = WorkspaceGroupSeed(scope: .global, kind: .global, title: "Global", subtitle: nil,
+                                          updatedAt: nil, sessions: visible)
+            let found = RecentSessionsBuilder.groups(seeds: [seed], mode: .chat, query: "idea", pinnedAt: [:])
+                .flatMap(\.sessions)
+            XCTAssertEqual(found.map(\.id), ["s3"])
+            XCTAssertEqual(found.first?.displayTitle, "unsent idea")
+            XCTAssertEqual(found.first?.transcriptPath, "/sessions/s3.jsonl")
+            XCTAssertNotEqual(found.first?.title, "unsent idea")
+        }
+    }
+
+    func testNamedEmptyAndSubmittedSessionsSurviveDraftFiltering() {
+        var explicit = cached("explicit")
+        explicit.messageCount = 0
+        explicit.hasUserTitle = true
+        explicit.title = "新对话"
+        var named = cached("named")
+        named.messageCount = 0
+        var sent = cached("sent")
+        sent.title = "New Conversation"
+        var code = named
+        code.mode = .code
+        code.sessionId = "code"
+        let all = WorkspaceGroupBuilder.mergedSessionRows(live: [], cached: [explicit, named, sent, code])
+        let visible = WorkspaceGroupBuilder.visibleRows(all, mode: .chat, keep: { _ in false }, preview: { _ in nil })
+        XCTAssertEqual(visible.map(\.id), ["explicit", "named", "sent"])
+    }
+
+    func testConfirmationWithAnchorTitleKeepsFirstPromptUntilAnActualRename() {
+        let pending = cached("first", pending: true)
+        var confirmed = live("first", title: "新对话")
+        let merged = WorkspaceGroupBuilder.mergedSessionRows(live: [confirmed], cached: [pending])
+        XCTAssertEqual(merged.map(\.title), ["First prompt"])
+        XCTAssertEqual(merged.map(\.messageCount), [2])
+        confirmed.hasUserTitle = true
+        let renamed = WorkspaceGroupBuilder.mergedSessionRows(live: [confirmed], cached: [pending])
+        XCTAssertEqual(renamed.map(\.title), ["新对话"])
+    }
+
     func testRecentProjectionRetainsTheDisplayedPhysicalSource() {
         let id = "11111111-2222-4333-8444-555555555555"
         var active = live(id)

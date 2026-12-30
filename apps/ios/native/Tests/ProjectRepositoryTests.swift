@@ -744,6 +744,7 @@ final class ProjectRepositoryTests: XCTestCase {
         let owner = SessionOwnerEvidence(scope: .global, mode: .code, transcriptPath: path)
         _ = try repo.cacheSessionTitle(projectId: nil, sessionId: "s", title: "New title", expected: owner)
         row.title = "New title"
+        row.hasUserTitle = true
         XCTAssertEqual(ProjectRepository(projectsRoot: root).load().globalSessions.first, row)
     }
 
@@ -805,6 +806,28 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertTrue(repository.load().globalSessions[0].isArchived)
     }
 
+    func testFirstPromptAfterCatalogConfirmationRespectsAnExplicitPlaceholderRename() throws {
+        let repository = ProjectRepository(projectsRoot: root)
+        let path = "/catalog/first.jsonl"
+        let anchor = ProjectSessionSummary(sessionId: "first", title: "新对话", messageCount: 2,
+                                           relativeTime: "Before", updatedAt: Date(), mode: .chat, transcriptPath: path)
+        _ = try repository.updateSessions(projectId: nil, sessions: [anchor])
+        func record() throws -> ProjectSessionSummary {
+            let state = try repository.recordStartedSession(projectId: nil, sessionId: "first", title: "First prompt",
+                                                            mode: .chat, initialMessageCount: 1, authoritativeTranscriptPath: path)
+            return try XCTUnwrap(state.globalSessions.first)
+        }
+        let confirmed = try record()
+        XCTAssertEqual(confirmed.title, "First prompt")
+        XCTAssertEqual(confirmed.messageCount, 2)
+        let owner = SessionOwnerEvidence(scope: .global, mode: .chat, transcriptPath: path)
+        _ = try repository.cacheSessionTitle(projectId: nil, sessionId: "first", title: "新对话", expected: owner)
+        _ = try repository.updateSessions(projectId: nil, sessions: [anchor])
+        let renamed = try record()
+        XCTAssertTrue(renamed.hasUserTitle)
+        XCTAssertEqual(renamed.title, "新对话")
+    }
+
     func testStaleZeroMessageCatalogDoesNotAcknowledgeFirstSubmission() throws {
         let repository = ProjectRepository(projectsRoot: root)
         var incoming = ProjectSessionSummary(sessionId: "first", title: "New conversation", messageCount: 0,
@@ -816,6 +839,12 @@ final class ProjectRepositoryTests: XCTestCase {
         XCTAssertEqual(pending.title, "First prompt")
         XCTAssertEqual(pending.messageCount, 1)
         XCTAssertTrue(pending.pendingCatalogConfirmation)
+        incoming.messageCount = 2
+        incoming.title = "新对话"
+        _ = try repository.updateSessions(projectId: nil, sessions: [incoming])
+        let acknowledged = try XCTUnwrap(repository.load().globalSessions.first)
+        XCTAssertEqual(acknowledged.title, "First prompt")
+        XCTAssertFalse(acknowledged.pendingCatalogConfirmation)
         incoming.title = "Confirmed"
         incoming.messageCount = 1
         _ = try repository.updateSessions(projectId: nil, sessions: [incoming])

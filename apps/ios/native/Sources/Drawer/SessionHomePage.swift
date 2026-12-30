@@ -12,6 +12,40 @@ func normalizedSessionTitle(_ input: String) -> String? {
     return title
 }
 
+/// Both home and project detail use the same account's composer state. Only
+/// empty default rows need a draft lookup. An empty live edit wins over disk.
+@MainActor
+struct SessionListPresentation {
+    let host: SessionHost
+    let preferences: ProjectScopedPreferences
+    let pinnedAt: [String: Date]
+
+    func rows(live: [EngineSession], cached: [ProjectSessionSummary], scope: ConversationScope,
+              mode: SessionMode, project: ProjectSnapshot? = nil) -> [WorkspaceSessionRow] {
+        let rows = WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: cached)
+        if let project, !MobileUserStorage.localAppSourceDirectories(for: project).isEmpty {
+            return rows.filter { $0.mode == mode }
+        }
+        return WorkspaceGroupBuilder.visibleRows(rows, mode: mode, keep: { id in
+            if pinnedAt[id] != nil || host.status(sessionID: id) != .idle { return true }
+            guard let entry = host.entry(sessionID: id, scope: scope, mode: mode) else { return false }
+            let model = entry.source.model
+            return !model.messages.isEmpty || entry.hasUnresolvedInput || entry.voice.hasOwnedAudio || entry.source.hasLiveSideChats ||
+                !ConversationSourceReplacementPolicy.allowsReplacement(of: model,
+                    hasActiveRealtimeAudio: entry.source.hasActiveRealtimeAudio, allowPendingSessionTransition: true)
+        }, preview: { id in
+            let entry = host.entry(sessionID: id, scope: scope, mode: mode)
+            let draft = entry?.draft ?? preferences.draft(scope: scope, mode: mode, ownerSessionID: id)
+            let text = firstSubmittedSessionTitle(draft)
+            if !text.isEmpty { return text }
+            if entry?.attachment != nil { return String(localized: "inbox_notice_attachment") }
+            let handoff = entry.map { $0.handoffReference != nil }
+                ?? (preferences.handoffReference(sessionID: id, scope: scope, mode: mode) != nil)
+            return handoff ? String(localized: "conversation_handoff_ready") : nil
+        })
+    }
+}
+
 /// The root of the Chat and Code sections: one mode's sessions, with what is pinned on top.
 ///
 /// Chat is a list by day; a session that belongs to a project names it and leads there. Code lists the projects, each
@@ -28,7 +62,7 @@ struct SessionHomePage: View {
     let source: any ConversationSource
     /// The engine has started, so it can be asked for its sessions.
     let engineReady: Bool
-    let sessionPinnedAt: [String: Date]
+    let presentation: SessionListPresentation
     let inbox: InboxStore
     let inboxProjection: InboxLocalSession.Projection
     let sessionOrders: [String: [String]]
@@ -36,7 +70,6 @@ struct SessionHomePage: View {
     let onMoved: (RecentSession) -> Void
     /// Pin time per workspace key (`project.<id>`).
     let workspacePinnedAt: [String: Date]
-    let statusForSession: (String) -> RecentStatus
     let onNewSession: () -> Void
     let onPrepareRename: PrepareSessionMetadata?
     let onOpenSession: (ConversationScope, SessionMode, String, String?) -> Void
@@ -67,14 +100,13 @@ struct SessionHomePage: View {
         activeSession: String,
         source: any ConversationSource,
         engineReady: Bool,
-        sessionPinnedAt: [String: Date],
+        presentation: SessionListPresentation,
         inbox: InboxStore,
         inboxProjection: InboxLocalSession.Projection,
         sessionOrders: [String: [String]],
         onSetOrder: @escaping (String, [String]) -> Void,
         onMoved: @escaping (RecentSession) -> Void = { _ in },
         workspacePinnedAt: [String: Date],
-        statusForSession: @escaping (String) -> RecentStatus,
         onNewSession: @escaping () -> Void,
         onPrepareRename: PrepareSessionMetadata? = nil,
         onOpenSession: @escaping (ConversationScope, SessionMode, String, String?) -> Void,
@@ -93,14 +125,13 @@ struct SessionHomePage: View {
         self.activeSession = activeSession
         self.source = source
         self.engineReady = engineReady
-        self.sessionPinnedAt = sessionPinnedAt
+        self.presentation = presentation
         self.inbox = inbox
         self.inboxProjection = inboxProjection
         self.sessionOrders = sessionOrders
         self.onSetOrder = onSetOrder
         self.onMoved = onMoved
         self.workspacePinnedAt = workspacePinnedAt
-        self.statusForSession = statusForSession
         self.onNewSession = onNewSession
         self.onPrepareRename = onPrepareRename
         self.onOpenSession = onOpenSession
@@ -126,16 +157,19 @@ struct SessionHomePage: View {
     /// may belong to a project that only Code lists, so every project contributes.
     private var groups: [RecentGroup] {
         guard let ownership = projectStore.sessionListingIndex() else { return [] }
-        func seed(_ scope: ConversationScope, _ kind: WorkspaceGroupKind, _ title: String, _ cached: [ProjectSessionSummary]) -> WorkspaceGroupSeed {
+        func seed(_ scope: ConversationScope, _ kind: WorkspaceGroupKind, _ title: String, _ cached: [ProjectSessionSummary],
+                  project: ProjectSnapshot? = nil) -> WorkspaceGroupSeed {
             // The live catalog belongs to the live conversation's workspace and mode; everything else is the index.
             let live = activeScope == scope && activeMode == mode ? convo.engineSessions.filter { ownership.allows($0.id, in: scope) } : []
             return WorkspaceGroupSeed(
                 scope: scope, kind: kind, title: title, subtitle: nil, updatedAt: nil,
-                sessions: WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: cached.filter { ownership.allows($0.sessionId, in: scope) }))
+                sessions: presentation.rows(live: live, cached: cached.filter { ownership.allows($0.sessionId, in: scope) },
+                                            scope: scope, mode: mode, project: project))
         }
         let seeds = [seed(.global, .global, String(localized: "common_global"), projectStore.globalSessions)]
-            + projectStore.projects.map { seed(.project($0.id), .project, $0.record.name, $0.sessions) }
-        return RecentSessionsBuilder.groups(seeds: seeds, mode: mode, query: "", pinnedAt: sessionPinnedAt, statusFor: statusForSession)
+            + projectStore.projects.map { seed(.project($0.id), .project, $0.record.name, $0.sessions, project: $0) }
+        return RecentSessionsBuilder.groups(seeds: seeds, mode: mode, query: "", pinnedAt: presentation.pinnedAt,
+                                             statusFor: { presentation.host.status(sessionID: $0) })
     }
 
     // MARK: Body
@@ -438,7 +472,8 @@ struct SessionHomePage: View {
                     if read?.isUnread == true {
                         Circle().fill(t.accent).frame(width: 7, height: 7).accessibilityHidden(true)
                     }
-                    Text(row.title)
+                    if row.draftPreview != nil { Image(systemName: "square.and.pencil").foregroundStyle(t.text3) }
+                    Text(row.displayTitle)
                         .font(.system(size: nested ? max(12, bodySize - 2) : bodySize,
                                       weight: read?.isUnread == true ? .semibold : (active ? .medium : .regular)))
                         .foregroundStyle(t.text).lineLimit(1)
@@ -627,7 +662,7 @@ private struct SessionOrderForm: View {
         NavigationStack {
             List {
                 ForEach(rows) { row in
-                    Text(row.title).lineLimit(1)
+                    Text(row.displayTitle).lineLimit(1)
                         .accessibilityIdentifier("home.order.\(row.id)")
                 }
                 .onMove { offsets, destination in

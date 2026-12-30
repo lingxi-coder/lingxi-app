@@ -2,6 +2,74 @@ import XCTest
 @testable import LingxiCode
 
 final class SessionDraftOwnershipTests: XCTestCase {
+    func testOrdinaryDraftSurvivesColdLaunchWithoutReplacingHistoryOrAnotherAccount() throws {
+        let suite = "SessionDraftOwnershipTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let writer = ProjectScopedPreferences(defaults: defaults)
+        writer.setDraftAccountUID("first")
+        let id = UUID().uuidString.lowercased()
+        let row = ProjectSessionSummary(sessionId: id, title: "新对话", messageCount: 0, relativeTime: "",
+            updatedAt: Date(), mode: .chat, transcriptPath: "/workspace/\(id).jsonl")
+        let history = ProjectSessionSummary(sessionId: "history", title: "Sent", messageCount: 2, relativeTime: "",
+            updatedAt: Date(), mode: .chat, transcriptPath: "/workspace/history.jsonl")
+        let rows = [history, row]
+        XCTAssertNil(writer.ordinaryDraft(scope: .global, mode: .chat, sessions: rows))
+        writer.setDraft("unsent", scope: .global, mode: .chat, ownerSessionID: id)
+        writer.rememberOrdinaryDraft(id, scope: .global, mode: .chat)
+        writer.setActiveSessionID(id, scope: .global, mode: .chat)
+        let reader = ProjectScopedPreferences(defaults: defaults)
+        reader.setDraftAccountUID("second")
+        XCTAssertEqual(reader.launchSessionID(scope: .global, mode: .chat, sessions: rows), "")
+        reader.setDraftAccountUID("first")
+        XCTAssertEqual(reader.launchSessionID(scope: .global, mode: .chat, sessions: rows), id)
+        reader.setActiveSessionID("", scope: .global, mode: .chat)
+        XCTAssertEqual(reader.launchSessionID(scope: .global, mode: .chat, sessions: rows), id)
+        XCTAssertEqual(reader.draft(scope: .global, mode: .chat, ownerSessionID: id), "unsent")
+        XCTAssertNil(reader.ordinaryDraft(scope: .global, mode: .code, sessions: rows))
+        XCTAssertNil(reader.ordinaryDraft(scope: .project("p"), mode: .chat, sessions: rows))
+        reader.setActiveSessionID(history.sessionId, scope: .global, mode: .chat)
+        XCTAssertEqual(reader.launchSessionID(scope: .global, mode: .chat, sessions: rows), history.sessionId)
+        XCTAssertEqual(reader.ordinaryDraft(scope: .global, mode: .chat, sessions: rows)?.sessionId, id)
+        reader.setActiveSessionID("", scope: .global, mode: .chat)
+        reader.setDraft("pending transfer", scope: .global, mode: .chat, ownerSessionID: "")
+        XCTAssertEqual(reader.launchSessionID(scope: .global, mode: .chat, sessions: rows), "")
+    }
+
+    func testOrdinaryDraftRequiresAnUnsentUntitledAndUnpinnedOwner() throws {
+        let suite = "SessionDraftOwnershipTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        let id = UUID().uuidString.lowercased()
+        let scope = ConversationScope.project("letters")
+        let row = ProjectSessionSummary(sessionId: id, title: "New Conversation", messageCount: 0,
+            relativeTime: "", updatedAt: Date(), mode: .code, transcriptPath: "/workspace/\(id).jsonl")
+        preferences.rememberOrdinaryDraft(id, scope: scope, mode: .code)
+        preferences.retireOrdinaryDraft(UUID().uuidString, scope: scope, mode: .code)
+        func candidate(_ edit: (inout ProjectSessionSummary) -> Void = { _ in }) -> ProjectSessionSummary? {
+            var copy = row
+            edit(&copy)
+            return preferences.ordinaryDraft(scope: scope, mode: .code, sessions: [copy])
+        }
+        XCTAssertEqual(candidate(), row)
+        XCTAssertNil(candidate { $0.messageCount = 1 })
+        XCTAssertNil(candidate { $0.title = "Personal draft" })
+        XCTAssertNil(candidate { $0.hasUserTitle = true })
+        XCTAssertNil(candidate { $0.isArchived = true })
+        XCTAssertNil(candidate { $0.mode = .chat })
+        XCTAssertNil(candidate { $0.transcriptPath = nil })
+        _ = preferences.setSessionPinned(true, sessionID: id)
+        XCTAssertNil(candidate())
+        _ = preferences.setSessionPinned(false, sessionID: id)
+        preferences.setHandoffReference(SessionHandoffReference(sourceScopeKey: "global", sourceSessionID: "other",
+            sourceMode: .chat, targetMode: .code, cutoff: "c", requestID: "r"), sessionID: id, scope: scope, mode: .code)
+        XCTAssertNil(candidate())
+        preferences.setHandoffReference(nil, sessionID: id, scope: scope, mode: .code)
+        preferences.retireOrdinaryDraft(id, scope: scope, mode: .code)
+        XCTAssertNil(candidate())
+    }
+
     func testDraftBindingsExpireOnAccountChangesEvenWhenReturningToTheSameUID() {
         let preferences = ProjectScopedPreferences()
         preferences.setDraftAccountUID("alice")

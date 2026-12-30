@@ -31,6 +31,39 @@ class ScopeStateStoreTest {
 
     private fun store() = ScopeStateStore(File(temp.root, "scope-state.json"))
 
+    @Test fun newChatSlotSurvivesHistorySelectionWithoutClaimingAnotherModeOrWorkspace() = runTest {
+        val state = store()
+        assertTrue(state.claimSessionOwner("a", "global", SessionMode.Chat))
+        assertTrue(state.claimSessionOwner("b", "global", SessionMode.Chat))
+        assertTrue(state.claimSessionOwner("c", "project.p", SessionMode.Code))
+        assertTrue(state.persistActiveSelection("global", SessionMode.Chat, ordinaryDraftId = "a"))
+        assertTrue(state.persistActiveSelection("global", SessionMode.Chat, indexedSessionId = "b"))
+        assertTrue(state.persistActiveSelection("project.p", SessionMode.Code, ordinaryDraftId = "c"))
+        assertFalse(state.persistActiveSelection("global", SessionMode.Chat, ordinaryDraftId = "c"))
+        assertFalse(state.persistActiveSelection("global", SessionMode.Code, ordinaryDraftId = "a"))
+        assertFalse(state.persistActiveSelection("global", SessionMode.Chat, ordinaryDraftId = "b") { false })
+        val reopened = store()
+        assertEquals(ScopeStateStore.ScopeState("b", "a"), reopened.read("global#chat"))
+        assertEquals(mapOf(
+            ComposerKey(ConversationScope.Global, SessionMode.Chat, "a") to ComposerDraft(ordinary = true),
+            ComposerKey(ConversationScope.Project("p"), SessionMode.Code, "c") to ComposerDraft(ordinary = true),
+        ), reopened.readComposerDrafts())
+    }
+
+    @Test fun persistedDraftPresenceFollowsTheRecordedWorkspaceAndModeWithoutExposingText() = runTest {
+        val store = store()
+        assertTrue(store.claimSessionOwner("a", "global", SessionMode.Chat))
+        assertTrue(store.claimSessionOwner("b", "project.p", SessionMode.Code))
+        store.persistConversationDraft("global", "a", " hello\nworld ")
+        store.persistConversationDraft("project.p", "a", "wrong scope")
+        store.persistHandoffDraft("project.p", "b", "", ScopeStateStore.ConversationHandoff(
+            "global", "a", SessionMode.Chat, SessionMode.Code, "12", "request"))
+        assertEquals(mapOf(
+            ComposerKey(ConversationScope.Global, SessionMode.Chat, "a") to ComposerDraft(hasText = true),
+            ComposerKey(ConversationScope.Project("p"), SessionMode.Code, "b") to ComposerDraft(handoff = true),
+        ), store().readComposerDrafts())
+    }
+
     @Test fun manualSessionOrderPersistsBySectionWithoutChangingPinsOrDrafts() = runTest {
         val store = store()
         store.persistSessionPinned("s1", 5L)

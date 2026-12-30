@@ -37,7 +37,7 @@ class ScopeStateStore internal constructor(
     // Screens recreate this store, but all instances write the same app file.
     private val mutex = stateMutex
 
-    data class ScopeState(val lastActiveSessionId: String? = null)
+    data class ScopeState(val lastActiveSessionId: String? = null, val ordinaryDraftId: String? = null)
 
     data class WorkspacePresentationState(
         val pinnedAtEpochMillis: Long? = null,
@@ -86,17 +86,24 @@ class ScopeStateStore internal constructor(
         mode: SessionMode,
         workspaceDraft: WorkspaceDraft? = null,
         indexedSessionId: String? = null,
+        ordinaryDraftId: String? = null,
         allowCommit: () -> Boolean = { true },
     ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val snapshot = load()
             // A previously indexed owner can restore its exact slot in the
             // same write as its mode, even if the app closes before recomposition.
-            val scopes = if (indexedSessionId == null) snapshot.scopes else {
-                val id = canonicalSessionId(indexedSessionId)
-                if (snapshot.sessionOwners[id] != SessionOwner(scopeKey, mode)) return@withLock false
+            val scopes = if (indexedSessionId == null && ordinaryDraftId == null) snapshot.scopes else {
+                val selected = indexedSessionId?.let(::canonicalSessionId)
+                val ordinary = ordinaryDraftId?.let(::canonicalSessionId)
+                val owner = SessionOwner(scopeKey, mode)
+                if (selected != null && snapshot.sessionOwners[selected] != owner) return@withLock false
+                if (ordinary != null && (scopeKey == "scheduled" || workspaceDraft != null ||
+                        snapshot.sessionOwners[ordinary] != owner || (selected != null && selected != ordinary) ||
+                        conversationDraftKey(scopeKey, ordinary) in snapshot.handoffs)) return@withLock false
                 val slot = conversationScopeFromKey(scopeKey)?.sessionStateKey(mode) ?: return@withLock false
-                snapshot.scopes + (slot to ScopeState(lastActiveSessionId = id))
+                val current = snapshot.scopes[slot] ?: ScopeState()
+                snapshot.scopes + (slot to ScopeState(selected ?: current.lastActiveSessionId, ordinary ?: current.ordinaryDraftId))
             }
             val selection = snapshot.copy(activeMode = mode, scopes = scopes,
                 activeScopes = snapshot.activeScopes + (mode.wireValue to scopeKey))
@@ -322,6 +329,25 @@ class ScopeStateStore internal constructor(
         }
     }
 
+    /** One off-main read for the list. Never offer another workspace's draft, even for the same UUID. */
+    internal suspend fun readComposerDrafts(): Map<ComposerKey, ComposerDraft> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val snapshot = load()
+            buildMap {
+                for ((id, owner) in snapshot.sessionOwners) {
+                    val scope = conversationScopeFromKey(owner.scopeKey) ?: continue
+                    val key = conversationDraftKey(owner.scopeKey, id)
+                    val hasText = !snapshot.conversationDrafts[key].isNullOrBlank()
+                    val handoff = snapshot.handoffs[key]?.targetMode == owner.mode
+                    val ordinary = snapshot.scopes[scope.sessionStateKey(owner.mode)]?.ordinaryDraftId == id
+                    if (hasText || handoff || ordinary) {
+                        put(ComposerKey(scope, owner.mode, id), ComposerDraft(hasText, handoff, ordinary = ordinary))
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun persistConversationDraft(scopeKey: String, sessionId: String, draft: String) {
         require(sessionId.isNotBlank() && sessionId != "new")
         mutate { snapshot ->
@@ -478,7 +504,8 @@ class ScopeStateStore internal constructor(
                 snapshot.scopes.forEach { (key, state) ->
                     scopes.put(
                         key,
-                        JSONObject().put("lastActiveSessionId", state.lastActiveSessionId),
+                        JSONObject().put("lastActiveSessionId", state.lastActiveSessionId)
+                            .put("ordinaryDraftId", state.ordinaryDraftId),
                     )
                 }
             },
@@ -530,7 +557,8 @@ class ScopeStateStore internal constructor(
                     else entry.optString("lastActiveSessionId").takeIf { it.isNotBlank() }
                 put(
                     key,
-                    ScopeState(lastActiveSessionId = lastSessionId),
+                    ScopeState(lastActiveSessionId = lastSessionId,
+                        ordinaryDraftId = entry.optString("ordinaryDraftId").takeIf { it.isNotBlank() }),
                 )
             }
         }

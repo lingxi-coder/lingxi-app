@@ -130,6 +130,18 @@ final class SessionHost {
         /// Several live, unindexed sessions can share a space. Only the owner
         /// that last opened its blank slot may mirror edits or retire that slot.
         fileprivate(set) var ownsBlankDraft = false
+        fileprivate var ordinaryDraftAccountRevision: UInt64?
+
+        func retireSubmittedDraft(in preferences: ProjectScopedPreferences) {
+            guard !source.model.messages.isEmpty else { return }
+            retireOrdinaryDraft(in: preferences)
+        }
+
+        func retireOrdinaryDraft(in preferences: ProjectScopedPreferences) {
+            guard ordinaryDraftAccountRevision == preferences.draftAccountRevision else { return }
+            ordinaryDraftAccountRevision = nil
+            preferences.retireOrdinaryDraft(sessionID, scope: scope, mode: mode)
+        }
 
         /// A failed restore changes the selection before the live source
         /// changes. Never load the rollback target into the failed owner.
@@ -173,6 +185,10 @@ final class SessionHost {
             preferences.setDraft(draft, scope: scope, mode: mode, ownerSessionID: ownerID)
             preferences.setDraftSourceCodeUnits(draftSourceCodeUnits, scope: scope, mode: mode, ownerSessionID: ownerID)
             preferences.setHandoffReference(handoffReference, sessionID: ownerID, scope: scope, mode: mode)
+            if indexed, ordinaryDraftAccountRevision == preferences.draftAccountRevision,
+               source.model.messages.isEmpty, handoffReference == nil {
+                preferences.rememberOrdinaryDraft(ownerID, scope: scope, mode: mode)
+            }
             guard indexed, ownsBlankDraft else { return }
             ownsBlankDraft = false
             // The user may already be in the other mode. Repoint this slot
@@ -227,6 +243,16 @@ final class SessionHost {
 
         var sessionID: String {
             claimedSessionID.isEmpty ? initialSessionID : claimedSessionID
+        }
+
+        /// Rejected prompts and expired side conversations remain owned by
+        /// this source until their explicit restore or discard.
+        var hasUnresolvedInput: Bool {
+            #if canImport(harness_runtimeFFI)
+            if !source.model.unsentPrompts.isEmpty { return true }
+            if let engine = source as? EngineConversationSource, !engine.sideChats.expiredArchives.isEmpty { return true }
+            #endif
+            return false
         }
     }
 
@@ -421,15 +447,8 @@ final class SessionHost {
     }
 
     func releaseIdleSource(_ source: any ConversationSource) {
-        guard let entry = entry(for: source) else { return }
-        #if canImport(harness_runtimeFFI)
-        // An unshown rejected input is still owned by this source. It can be
-        // moved only by the same-identity replacement transaction below.
-        guard source.model.unsentPrompts.isEmpty else { return }
-        if let engine = source as? EngineConversationSource,
-           !engine.sideChats.expiredArchives.isEmpty { return }
-        #endif
-        guard !entry.voice.hasOwnedAudio, !source.hasLiveSideChats,
+        guard let entry = entry(for: source), !entry.hasUnresolvedInput,
+              !entry.voice.hasOwnedAudio, !source.hasLiveSideChats,
               ConversationSourceReplacementPolicy.allowsReplacement(
                 of: source.model, hasActiveRealtimeAudio: source.hasActiveRealtimeAudio) else { return }
         removeEntry(entry)
@@ -518,6 +537,7 @@ final class SessionHost {
         next.draftSourceCodeUnits = previous.draftSourceCodeUnits
         next.handoffReference = previous.handoffReference
         next.ownsBlankDraft = previous.ownsBlankDraft
+        next.ordinaryDraftAccountRevision = previous.ordinaryDraftAccountRevision
         previous.ownsBlankDraft = false
         previous.replacement = next
         return next
@@ -576,6 +596,53 @@ final class SessionHost {
         for other in entries where other.scope == entry.scope && other.mode == entry.mode {
             other.ownsBlankDraft = other === entry
         }
+    }
+
+    /// The ordinary New action has one slot per account, workspace and mode.
+    /// Unlike the temporary blank slot, this survives the first UUID assignment.
+    func claimOrdinaryDraft(for entry: Entry, in preferences: ProjectScopedPreferences) {
+        guard entry.scope == .global || entry.scope.projectID != nil,
+              entry.handoffReference == nil else { return }
+        // Resume can deliver a real transcript before the cached empty row
+        // catches up. Leave that conversation intact and free only its slot.
+        guard entry.source.model.messages.isEmpty else {
+            preferences.retireOrdinaryDraft(entry.sessionID, scope: entry.scope, mode: entry.mode)
+            return
+        }
+        for other in entries where other.scope == entry.scope && other.mode == entry.mode {
+            other.ordinaryDraftAccountRevision = other === entry ? preferences.draftAccountRevision : nil
+        }
+        preferences.rememberOrdinaryDraft(entry.sessionID, scope: entry.scope, mode: entry.mode)
+    }
+
+    func ordinaryDraft(in scope: ConversationScope, mode: SessionMode, preferences: ProjectScopedPreferences,
+                       sessions: [ProjectSessionSummary]) -> (id: String, retained: Entry?, path: String?)? {
+        let saved = preferences.ordinaryDraft(scope: scope, mode: mode, sessions: sessions)
+        let live = entries.first {
+            $0.scope == scope && $0.mode == mode && $0.ordinaryDraftAccountRevision == preferences.draftAccountRevision
+        }
+        guard let entry = live ?? saved.flatMap({ self.entry(sessionID: $0.sessionId, scope: scope, mode: mode) }) else {
+            guard let saved, !hasPreparingClaim(sessionID: saved.sessionId) else { return nil }
+            return (saved.sessionId, nil, saved.transcriptPath)
+        }
+        let model = entry.source.model
+        let id = canonicalSessionID(entry.sessionID)
+        // A tap from Home may arrive while the exact cold restore is waiting
+        // for its first SessionResumed. Join only that indexed empty owner.
+        let restoringDraft = model.sessionTransitionPending && model.activeSessionId.isEmpty &&
+            !id.isEmpty && canonicalSessionID(entry.initialSessionID) == id &&
+            saved.map { canonicalSessionID($0.sessionId) } == id
+        guard !entry.hasUnresolvedInput, entry.handoffReference == nil, !entry.voice.hasOwnedAudio, !entry.source.hasLiveSideChats,
+              model.messages.isEmpty, model.items.isEmpty, model.activeTurnToken == nil,
+              restoringDraft || model.isNew || (entry.initialSessionID.isEmpty && model.activeSessionId.isEmpty),
+              ConversationSourceReplacementPolicy.allowsReplacement(of: model,
+                  hasActiveRealtimeAudio: entry.source.hasActiveRealtimeAudio,
+                  allowPendingSessionTransition: restoringDraft) else { return nil }
+        if let row = sessions.first(where: { canonicalSessionID($0.sessionId) == id }),
+           !preferences.permitsOrdinaryDraft(row, mode: mode) { return nil }
+        if let row = model.engineSessions.first(where: { canonicalSessionID($0.id) == id }),
+           row.messageCount != 0 || row.hasUserTitle || !SessionDraftPolicy.isPlaceholder(row.title) { return nil }
+        return (entry.sessionID, entry, nil)
     }
 
     /// Session IDs are not durable until the index write completes. Reuse the

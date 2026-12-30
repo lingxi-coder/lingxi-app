@@ -15,6 +15,7 @@ struct ProjectPage: View {
     let cronState: CronRepositoryState
     let isPinned: Bool
     let activeSession: String
+    let presentation: SessionListPresentation
     let onTogglePinned: () -> Void
     let onNewSession: () -> Void
     let onOpenSession: (SessionMode, String, String?) -> Void
@@ -37,6 +38,7 @@ struct ProjectPage: View {
         cronState: CronRepositoryState,
         isPinned: Bool,
         activeSession: String,
+        presentation: SessionListPresentation,
         onTogglePinned: @escaping () -> Void,
         onNewSession: @escaping () -> Void,
         onOpenSession: @escaping (SessionMode, String, String?) -> Void,
@@ -52,6 +54,7 @@ struct ProjectPage: View {
         self.cronState = cronState
         self.isPinned = isPinned
         self.activeSession = activeSession
+        self.presentation = presentation
         self.onTogglePinned = onTogglePinned
         self.onNewSession = onNewSession
         self.onOpenSession = onOpenSession
@@ -121,7 +124,7 @@ struct ProjectPage: View {
         let index = projectStore.sessionListingIndex()
         let live = activeScope == scope && activeMode == mode ? convo.engineSessions.filter { index?.allows($0.id, in: scope) == true } : []
         let cached = project.sessions.filter { index?.allows($0.sessionId, in: scope) == true }
-        let scopeRows = WorkspaceGroupBuilder.mergedSessionRows(live: live, cached: cached)
+        let scopeRows = presentation.rows(live: live, cached: cached, scope: scope, mode: mode, project: project)
         let rows = RecentSessionsBuilder.sessions(in: scopeRows, mode: mode)
         let tasks = cronState.tasks.filter { $0.scope.projectID == projectID }
         List {
@@ -174,7 +177,7 @@ struct ProjectPage: View {
                         HStack(spacing: 10) {
                             row.mode.glyph(t, size: 15)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(row.title)
+                                Text(row.displayTitle)
                                     .font(.subheadline.weight(row.id == activeSession ? .semibold : .medium))
                                     .foregroundStyle(t.text)
                                     .lineLimit(1)

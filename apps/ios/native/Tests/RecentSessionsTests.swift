@@ -18,6 +18,13 @@ final class RecentSessionsTests: XCTestCase {
         )]
         XCTAssertEqual(model.sessionReference(for: "named", cachedTitle: "旧名称").title,
                        "更新后的名称")
+        var anchor = EngineSession(id: "named", title: "新对话", mode: .chat,
+                                   messageCount: 2, modifiedAt: nil, relativeTime: "")
+        model.engineSessions = [anchor]
+        XCTAssertEqual(model.sessionReference(for: "named", cachedTitle: "First prompt").title, "First prompt")
+        anchor.hasUserTitle = true
+        model.engineSessions = [anchor]
+        XCTAssertEqual(model.sessionReference(for: "named", cachedTitle: "First prompt").title, "新对话")
         // A delayed catalog for a different session never supplies this title.
         XCTAssertEqual(model.sessionReference(for: "other", cachedTitle: "全局缓存名称").title,
                        "全局缓存名称")

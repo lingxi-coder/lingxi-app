@@ -40,7 +40,7 @@ class ProjectRepositorySessionModeTest {
         assertTrue(runCatching { repo.cacheSessionTitle(null, "s", "Stale", SessionMode.Code, "/guest/stale.jsonl") }.isFailure)
         assertEquals(original, repository().load().globalSessions.single())
         repo.cacheSessionTitle(null, "s", "New title", SessionMode.Code, path)
-        assertEquals(original.copy(title = "New title"), repository().load().globalSessions.single())
+        assertEquals(original.copy(title = "New title", hasUserTitle = true), repository().load().globalSessions.single())
     }
 
     @Test fun archiveRechecksTheDisplayedModeAndTranscriptAtCommit() {
@@ -64,6 +64,20 @@ class ProjectRepositorySessionModeTest {
         repo.updateSessions(null, listOf(row))
         val state = repo.recordStartedSession(null, "s", "Provisional", SessionMode.Chat, initialMessageCount = 1)
         assertEquals(row, state.globalSessions.single())
+    }
+
+    @Test
+    fun firstPromptSurvivesAnchorRefreshAndExplicitPlaceholderRenameSurvivesReload() {
+        val repo = repository()
+        val row = ProjectSessionSummary("s", "新对话", 2, "Earlier", 700L, SessionMode.Chat, transcriptPath = "/s.jsonl")
+        repo.updateSessions(null, listOf(row))
+        repo.recordStartedSession(null, "s", "First prompt", SessionMode.Chat, initialMessageCount = 1)
+        assertEquals("First prompt", repo.updateSessions(null, listOf(row)).globalSessions.single().title)
+        repo.cacheSessionTitle(null, "s", "新对话", SessionMode.Chat, "/s.jsonl")
+        val named = repository().load().globalSessions.single()
+        assertTrue(named.hasUserTitle)
+        assertEquals("新对话", repo.recordStartedSession(null, "s", "First prompt", SessionMode.Chat, initialMessageCount = 1)
+            .globalSessions.single().title)
     }
 
     @Test

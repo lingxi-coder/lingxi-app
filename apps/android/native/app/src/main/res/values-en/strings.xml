@@ -357,6 +357,7 @@
     <string name="chat_new_chat">New Chat</string>
     <string name="chat_new_chat_hint">Describe what you want LingXi to accomplish</string>
     <string name="chat_new_conversation">New Conversation</string>
+    <string name="session_unsent_draft">Draft</string>
     <string name="chat_new_session_failed">Failed to create new session</string>
     <string name="chat_notice_cancelled">This turn was cancelled.</string>
     <string name="chat_notice_max_turns">Reached the maximum number of turns; the conversation has stopped.</string>

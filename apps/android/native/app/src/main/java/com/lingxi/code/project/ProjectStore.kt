@@ -314,6 +314,7 @@ class ProjectStore private constructor(
                             ProjectSessionSummary(
                                 sessionId = row.uuid,
                                 title = row.title,
+                                hasUserTitle = row.hasUserTitle,
                                 transcriptPath = row.transcriptPath,
                                 workspaceDirectory = row.workspaceDirectory,
                                 messageCount = row.messageCount,

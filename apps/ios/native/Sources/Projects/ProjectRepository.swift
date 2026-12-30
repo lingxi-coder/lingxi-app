@@ -832,6 +832,10 @@ final class ProjectRepository: @unchecked Sendable {
                 if let cached, cached.pendingCatalogConfirmation, row.messageCount < cached.messageCount {
                     return cached
                 }
+                if let prior = SessionDraftPolicy.titleFallback(for: row.title, hasUserTitle: row.hasUserTitle, cached: cached) {
+                    row.title = prior.title
+                    row.hasUserTitle = prior.hasUserTitle
+                }
                 row.workspaceDirectory = row.workspaceDirectory ?? cached?.workspaceDirectory
                 row.originalProjectDirectory = row.originalProjectDirectory ?? cached?.originalProjectDirectory
                 if row.transcriptPath?.isEmpty != false { row.transcriptPath = cached?.transcriptPath }
@@ -893,9 +897,15 @@ final class ProjectRepository: @unchecked Sendable {
         }
         // A late start callback must not overwrite a catalog title or reorder an existing conversation.
         let established = existing.flatMap { $0.messageCount > 0 && $0.messageCount >= initialMessageCount ? $0 : nil }
+        let preservedTitle = existing.flatMap { row -> String? in
+            if row.hasUserTitle { return row.title }
+            if initialMessageCount > 0, SessionDraftPolicy.isPlaceholder(row.title) { return nil }
+            return established?.title
+        }
         let started = ProjectSessionSummary(
             sessionId: canonicalID,
-            title: established?.title ?? (title.isEmpty ? (existing?.title ?? String(localized: "chat_new_conversation")) : title),
+            title: preservedTitle ?? (title.isEmpty ? (existing?.title ?? String(localized: "chat_new_conversation")) : title),
+            hasUserTitle: existing?.hasUserTitle ?? false,
             messageCount: max(existing?.messageCount ?? 0, initialMessageCount),
             relativeTime: established?.relativeTime ?? String(localized: "project_relative_time_just_now"),
             updatedAt: established?.updatedAt ?? timestamp,
@@ -940,7 +950,10 @@ final class ProjectRepository: @unchecked Sendable {
 
     func cacheSessionTitle(projectId: String?, sessionId: String, title: String,
                            expected: SessionOwnerEvidence) throws -> ProjectRepositoryState {
-        try editSession(projectId: projectId, sessionId: sessionId, expected: expected) { $0.title = title }
+        try editSession(projectId: projectId, sessionId: sessionId, expected: expected) {
+            $0.title = title
+            $0.hasUserTitle = true
+        }
     }
 
     private func editSession(projectId: String?, sessionId: String, expected: SessionOwnerEvidence?,

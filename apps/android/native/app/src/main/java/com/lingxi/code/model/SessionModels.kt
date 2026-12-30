@@ -94,17 +94,28 @@ data class EngineSessionState(
 fun EngineSessionState.withCachedRows(cachedRows: List<SessionRow>, pendingSessionIds: Set<String> = emptySet()): EngineSessionState {
     if (cachedRows.isEmpty()) return this
     val liveIds = rows.mapTo(mutableSetOf()) { it.uuid }
-    val live = if (pendingSessionIds.isEmpty()) rows else {
-        val pending = HashMap<String, SessionRow>()
-        for (cached in cachedRows) {
-            if (cached.uuid in pendingSessionIds) pending.putIfAbsent(cached.uuid, cached)
-        }
-        rows.map { row ->
-            pending[row.uuid]?.takeIf { it.messageCount > row.messageCount } ?: row
+    val saved = cachedRows.associateBy { it.uuid }
+    val live = rows.map { row ->
+        val cached = saved[row.uuid]?.takeIf { it.mode == row.mode &&
+            (it.transcriptPath == null || row.transcriptPath == null || it.transcriptPath == row.transcriptPath) }
+        when {
+            cached == null -> row
+            row.uuid in pendingSessionIds && cached.messageCount > row.messageCount -> cached
+            row.hasUserTitle || !isNewConversationTitle(row.title) -> row
+            cached.hasUserTitle -> row.copy(title = cached.title, hasUserTitle = true)
+            row.messageCount > 0 && cached.messageCount > 0 && !isNewConversationTitle(cached.title) -> row.copy(title = cached.title)
+            else -> row
         }
     }
     val merged = live + cachedRows.filterNot { it.uuid in liveIds }
     return EngineSessionState.ready(merged)
+}
+
+// Native indexes keep the title in the language used at creation. The runtime
+// also returns the Chinese anchor when the device is using another language.
+internal fun isNewConversationTitle(title: String): Boolean = when (title.trim()) {
+    "", "新对话", "新對話", "New Conversation", "New conversation", "新しい会話", "새 대화" -> true
+    else -> false
 }
 
 /**
@@ -129,6 +140,7 @@ data class SessionRow(
     val transcriptPath: String? = null,
     val workspaceDirectory: String? = null,
     val inboxActivityJson: String? = null,
+    val hasUserTitle: Boolean = false,
 )
 
 /**

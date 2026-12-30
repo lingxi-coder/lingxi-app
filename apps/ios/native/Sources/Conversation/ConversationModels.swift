@@ -793,7 +793,12 @@ final class ConversationModel: ObservableObject {
     /// first prompt precedence. Display surfaces must not derive a second title
     /// from transcript state, or let an empty/resuming session hide its name.
     func sessionReference(for id: String, cachedTitle: String? = nil) -> SessionRef {
-        let listedTitle = engineSessions.first(where: { $0.id == id })?.title
+        let listed = engineSessions.first(where: { $0.id == id })
+        if let listed, !listed.hasUserTitle, SessionDraftPolicy.isPlaceholder(listed.title),
+           let cachedTitle, !SessionDraftPolicy.isPlaceholder(cachedTitle) {
+            return SessionRef(id: id, title: cachedTitle)
+        }
+        let listedTitle = listed?.title
         let title = [listedTitle, cachedTitle].compactMap { $0 }.first {
             !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         } ?? String(localized: "chat_new_conversation")

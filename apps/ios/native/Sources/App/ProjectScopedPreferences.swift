@@ -181,6 +181,61 @@ struct ProjectScopedPreferences {
         defaults.set(value, forKey: key("active-session", scope: scope, mode: mode))
     }
 
+    /// Selecting a history row must not displace the ordinary unsent composer.
+    /// Handoffs and explicit workspace copies have their own independent owners.
+    private func ordinaryDraftKey(_ scope: ConversationScope, _ mode: SessionMode) -> String {
+        draftAccount.key(key("ordinary-draft-owner", scope: scope, mode: mode))
+    }
+
+    func rememberOrdinaryDraft(_ id: String, scope: ConversationScope, mode: SessionMode) {
+        guard scope == .global || scope.projectID != nil, UUID(uuidString: id) != nil else { return }
+        let slot = ordinaryDraftKey(scope, mode)
+        let owner = canonicalSessionID(id)
+        if defaults.string(forKey: slot) != owner { defaults.set(owner, forKey: slot) }
+    }
+
+    func retireOrdinaryDraft(_ id: String, scope: ConversationScope, mode: SessionMode) {
+        let slot = ordinaryDraftKey(scope, mode)
+        if defaults.string(forKey: slot) == canonicalSessionID(id) { defaults.removeObject(forKey: slot) }
+    }
+
+    func permitsOrdinaryDraft(_ row: ProjectSessionSummary, mode: SessionMode) -> Bool {
+        let pins = sessionPinnedAt()
+        return row.mode == mode && !row.isArchived && row.messageCount == 0 &&
+            !row.hasUserTitle && SessionDraftPolicy.isPlaceholder(row.title) &&
+            pins[canonicalSessionID(row.sessionId)] == nil && pins[row.sessionId] == nil
+    }
+
+    func ordinaryDraft(scope: ConversationScope, mode: SessionMode,
+                       sessions: [ProjectSessionSummary]) -> ProjectSessionSummary? {
+        guard scope == .global || scope.projectID != nil,
+              let id = defaults.string(forKey: ordinaryDraftKey(scope, mode)),
+              let row = sessions.first(where: { canonicalSessionID($0.sessionId) == id }),
+              permitsOrdinaryDraft(row, mode: mode),
+              let path = row.transcriptPath, (path as NSString).isAbsolutePath,
+              handoffReference(sessionID: id, scope: scope, mode: mode) == nil else { return nil }
+        return row
+    }
+
+    func launchSessionID(scope: ConversationScope, mode: SessionMode, sessions: [ProjectSessionSummary]) -> String {
+        let selected = ConversationModeRestorePolicy.sessionID(
+            mode: mode, scoped: storedActiveSessionID(scope: scope, mode: mode), sessions: sessions)
+        let saved = ordinaryDraft(scope: scope, mode: mode, sessions: sessions)
+        // Selection is shared with history, but an unsent composer belongs to
+        // its account. A different account's selection cannot open that slot.
+        if !selected.isEmpty {
+            let id = canonicalSessionID(selected)
+            guard let row = sessions.first(where: { canonicalSessionID($0.sessionId) == id }),
+                  permitsOrdinaryDraft(row, mode: mode), saved?.sessionId != row.sessionId,
+                  !hasDraft(scope: scope, mode: mode, ownerSessionID: id),
+                  handoffReference(sessionID: id, scope: scope, mode: mode) == nil else { return selected }
+        }
+        // A pending transfer can still live in the blank slot before it has an ID.
+        guard draft(scope: scope, mode: mode, ownerSessionID: "").isEmpty,
+              handoffReference(sessionID: "", scope: scope, mode: mode) == nil else { return "" }
+        return saved?.sessionId ?? ""
+    }
+
     /// Session scope is immutable even when its cwd later points into another Project.
     func sessionScope(sessionID: String) -> ConversationScope? {
         let id = canonicalSessionID(sessionID)

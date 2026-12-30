@@ -4,6 +4,7 @@ import android.content.Context
 import com.lingxi.code.R
 import com.lingxi.code.model.SessionMode
 import com.lingxi.code.model.canonicalSessionId
+import com.lingxi.code.model.isNewConversationTitle
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -400,7 +401,13 @@ internal class ProjectRepository(
                 if (cached?.pendingCatalogConfirmation == true && row.messageCount < cached.messageCount) {
                     return@map cached
                 }
+                val anchor = !row.hasUserTitle && isNewConversationTitle(row.title)
                 row.copy(
+                    // A mobile empty-session anchor can outlive the first prompt.
+                    // An explicit rename or a real catalog title always wins.
+                    title = if (anchor && cached != null && (cached.hasUserTitle ||
+                        (row.messageCount > 0 && cached.messageCount > 0 && !isNewConversationTitle(cached.title)))) cached.title else row.title,
+                    hasUserTitle = row.hasUserTitle || (anchor && cached?.hasUserTitle == true),
                     isArchived = cached?.isArchived ?: false,
                     workspaceDirectory = row.workspaceDirectory ?: cached?.workspaceDirectory,
                     originalProjectDirectory = row.originalProjectDirectory ?: cached?.originalProjectDirectory,
@@ -471,9 +478,12 @@ internal class ProjectRepository(
         val established = existing?.takeIf { it.messageCount > 0 && it.messageCount >= initialMessageCount }
         val started = ProjectSessionSummary(
             sessionId = canonicalId,
-            title = established?.title ?: title.ifBlank {
-                existing?.title ?: strings.resolve(R.string.chat_new_conversation, "新对话")
+            title = when {
+                existing?.hasUserTitle == true -> existing.title
+                established != null && (initialMessageCount == 0 || !isNewConversationTitle(established.title)) -> established.title
+                else -> title.ifBlank { existing?.title ?: strings.resolve(R.string.chat_new_conversation, "新对话") }
             },
+            hasUserTitle = existing?.hasUserTitle == true,
             messageCount = maxOf(existing?.messageCount ?: 0, initialMessageCount.coerceAtLeast(0)),
             relativeTime = established?.relativeTime ?: strings.resolve(R.string.project_relative_time_just_now, "刚刚"),
             updatedAtEpochMillis = established?.updatedAtEpochMillis ?: timestamp,
@@ -516,7 +526,9 @@ internal class ProjectRepository(
 
     fun cacheSessionTitle(
         projectId: String?, sessionId: String, title: String, expectedMode: SessionMode, expectedTranscriptPath: String,
-    ): ProjectStoreState = editSession(projectId, sessionId, expectedMode, expectedTranscriptPath) { it.copy(title = title) }
+    ): ProjectStoreState = editSession(projectId, sessionId, expectedMode, expectedTranscriptPath) {
+        it.copy(title = title, hasUserTitle = true)
+    }
 
     private fun editSession(
         projectId: String?, sessionId: String, expectedMode: SessionMode?, expectedTranscriptPath: String?,
@@ -862,6 +874,7 @@ internal class ProjectRepository(
                         JSONObject()
                             .put("sessionId", session.sessionId)
                             .put("title", session.title)
+                            .put("hasUserTitle", session.hasUserTitle)
                             .put("messageCount", session.messageCount)
                             .put("relativeTime", session.relativeTime)
                             .put("updatedAtEpochMillis", session.updatedAtEpochMillis)
@@ -886,6 +899,7 @@ internal class ProjectRepository(
                 pendingCatalogConfirmation = row.getBoolean("pendingCatalogConfirmation"),
                 sessionId = canonicalSessionId(row.getString("sessionId")),
                 title = row.getString("title"),
+                hasUserTitle = row.optBoolean("hasUserTitle", false),
                 workspaceDirectory = row.optNullableString("workspaceDirectory"),
                 originalProjectDirectory = row.optNullableString("originalProjectDirectory"),
                 transcriptPath = row.optNullableString("transcriptPath"),

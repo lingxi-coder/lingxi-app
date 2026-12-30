@@ -120,6 +120,7 @@ fun reduceSessionEvent(
                     transcriptPath = dto.path,
                     workspaceDirectory = dto.workspacePath,
                     inboxActivityJson = dto.activityJson,
+                    hasUserTitle = dto.userTitle != null,
                 )
             },
         )

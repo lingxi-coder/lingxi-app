@@ -222,9 +222,30 @@ struct ProjectWorkspace: Equatable, Sendable {
     }
 }
 
+enum SessionDraftPolicy {
+    // The engine stores a Chinese anchor, while the native index can still
+    // contain a localized provisional title from a previous app language.
+    static func isPlaceholder(_ title: String) -> Bool {
+        switch title.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "", "新对话", "新對話", "New Conversation", "New conversation", "新しい会話", "새 대화": true
+        default: false
+        }
+    }
+
+    /// A catalog refresh can acknowledge a send while still reporting the
+    /// engine's empty-session label. Keep the submitted title in that case.
+    static func titleFallback(for title: String, hasUserTitle: Bool,
+                              cached: ProjectSessionSummary?) -> ProjectSessionSummary? {
+        guard !hasUserTitle, isPlaceholder(title), let cached,
+              cached.hasUserTitle || (cached.messageCount > 0 && !isPlaceholder(cached.title)) else { return nil }
+        return cached
+    }
+}
+
 struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
     var sessionId: String
     var title: String
+    var hasUserTitle: Bool
     var messageCount: Int
     var relativeTime: String
     var updatedAt: Date
@@ -238,6 +259,7 @@ struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
     init(
         sessionId: String,
         title: String,
+        hasUserTitle: Bool = false,
         messageCount: Int,
         relativeTime: String,
         updatedAt: Date,
@@ -250,6 +272,7 @@ struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
     ) {
         self.sessionId = sessionId
         self.title = title
+        self.hasUserTitle = hasUserTitle
         self.messageCount = messageCount
         self.relativeTime = relativeTime
         self.updatedAt = updatedAt
@@ -264,6 +287,7 @@ struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case sessionId
         case title
+        case hasUserTitle
         case messageCount
         case relativeTime
         case updatedAt
@@ -277,6 +301,7 @@ struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         sessionId = try container.decode(String.self, forKey: .sessionId)
         title = try container.decode(String.self, forKey: .title)
+        hasUserTitle = try container.decodeIfPresent(Bool.self, forKey: .hasUserTitle) ?? false
         messageCount = try container.decode(Int.self, forKey: .messageCount)
         relativeTime = try container.decode(String.self, forKey: .relativeTime)
         updatedAt = try container.decode(Date.self, forKey: .updatedAt)
@@ -292,6 +317,7 @@ struct ProjectSessionSummary: Identifiable, Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(sessionId, forKey: .sessionId)
         try container.encode(title, forKey: .title)
+        if hasUserTitle { try container.encode(true, forKey: .hasUserTitle) }
         try container.encode(messageCount, forKey: .messageCount)
         try container.encode(relativeTime, forKey: .relativeTime)
         try container.encode(updatedAt, forKey: .updatedAt)

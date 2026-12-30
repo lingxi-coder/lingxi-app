@@ -708,6 +708,103 @@ final class SessionHostOwnershipTests: XCTestCase {
         XCTAssertEqual(reopened.handoffReference(sessionID: "later", scope: .global, mode: .code), reference)
     }
 
+    func testNewReusesOrdinaryOwnerAndAttachmentUntilTheFirstMessage() throws {
+        let suite = "SessionHostOwnershipTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        let host = SessionHost()
+        let source = MockConversationSource(sessionMode: .chat)
+        source.startNewConversation()
+        source.model.activeSessionId = ""
+        let entry = try host.retain(source: source, scope: .global, mode: .chat,
+                                    sessionID: "", workspace: "/chat", draft: "unsent")
+        host.claimOrdinaryDraft(for: entry, in: preferences)
+        #if canImport(UIKit)
+        entry.attachment = ComposerAttachment(image: UIImage(), width: 1, height: 1)
+        #else
+        entry.attachment = ComposerAttachment(width: 1, height: 1, mediaType: "image/jpeg", base64: "AQ==")
+        #endif
+        XCTAssertTrue(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [])?.retained === entry)
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .code, preferences: preferences, sessions: []))
+        XCTAssertNil(host.ordinaryDraft(in: .project("other"), mode: .chat, preferences: preferences, sessions: []))
+        let id = UUID().uuidString.lowercased()
+        source.model.activeSessionId = id
+        host.sync(entry)
+        entry.persistSessionDraft(in: preferences, ownerID: id, indexed: true)
+        let row = ProjectSessionSummary(sessionId: id, title: "新对话", messageCount: 0, relativeTime: "",
+            updatedAt: Date(), mode: .chat, transcriptPath: "/workspace/\(id).jsonl")
+        let reused = try XCTUnwrap(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        XCTAssertTrue(reused.retained === entry)
+        XCTAssertEqual(reused.retained?.draft, "unsent")
+        XCTAssertNotNil(reused.retained?.attachment)
+        let reopened = SessionHost()
+        let cold = reopened.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row])
+        XCTAssertEqual(cold?.path, row.transcriptPath)
+        XCTAssertEqual(cold?.id, id)
+        let resuming = MockConversationSource(sessionMode: .chat)
+        resuming.startNewConversation()
+        resuming.model.isNew = false
+        resuming.model.sessionTransitionPending = true
+        let restored = try reopened.retain(source: resuming, scope: .global, mode: .chat,
+                                            sessionID: id, workspace: "/chat", draft: "unsent")
+        XCTAssertTrue(reopened.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row])?.retained === restored)
+        resuming.model.activeSessionId = UUID().uuidString
+        XCTAssertNil(reopened.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        source.model.streaming = true
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        source.model.streaming = false
+        source.model.messages = [Message(role: .user, text: "sent")]
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        entry.retireSubmittedDraft(in: preferences)
+        XCTAssertNil(preferences.ordinaryDraft(scope: .global, mode: .chat, sessions: [row]))
+    }
+
+    func testFailedDraftRestoreReleasesOnlyTheMatchingSlot() throws {
+        let suite = "SessionHostOwnershipTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        let host = SessionHost()
+        let source = MockConversationSource(sessionMode: .chat)
+        source.startNewConversation()
+        source.model.sessionTransitionPending = true
+        let id = UUID().uuidString.lowercased()
+        let row = ProjectSessionSummary(sessionId: id, title: "新对话", messageCount: 0, relativeTime: "",
+            updatedAt: Date(), mode: .chat, transcriptPath: "/workspace/\(id).jsonl")
+        let entry = try host.retain(source: source, scope: .global, mode: .chat, sessionID: id,
+                                    workspace: "/chat", draft: "preserve")
+        preferences.setDraft(entry.draft, scope: .global, mode: .chat, ownerSessionID: id)
+        host.claimOrdinaryDraft(for: entry, in: preferences)
+        XCTAssertNotNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        entry.retireOrdinaryDraft(in: preferences)
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: [row]))
+        XCTAssertEqual(preferences.draft(scope: .global, mode: .chat, ownerSessionID: id), "preserve")
+        XCTAssertTrue(host.entry(sessionID: id, scope: .global, mode: .chat) === entry)
+    }
+
+    func testRetainedDraftDoesNotCrossAnAccountChangeOrReplaceAHandoff() throws {
+        let suite = "SessionHostOwnershipTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = ProjectScopedPreferences(defaults: defaults)
+        preferences.setDraftAccountUID("first")
+        let host = SessionHost()
+        let source = MockConversationSource(sessionMode: .chat)
+        source.startNewConversation()
+        source.model.activeSessionId = ""
+        let entry = try host.retain(source: source, scope: .global, mode: .chat,
+                                    sessionID: "", workspace: "/chat", draft: "keep")
+        entry.handoffReference = SessionHandoffReference(sourceScopeKey: "global", sourceSessionID: "s",
+            sourceMode: .code, targetMode: .chat, cutoff: "c", requestID: "r")
+        host.claimOrdinaryDraft(for: entry, in: preferences)
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: []))
+        entry.handoffReference = nil
+        host.claimOrdinaryDraft(for: entry, in: preferences)
+        preferences.setDraftAccountUID("second")
+        XCTAssertNil(host.ordinaryDraft(in: .global, mode: .chat, preferences: preferences, sessions: []))
+    }
+
     func testSeparateOwnersRetainTurnsAndDraftsAcrossNavigation() async throws {
         let host = SessionHost()
         let first = MockConversationSource(sessionMode: .chat)

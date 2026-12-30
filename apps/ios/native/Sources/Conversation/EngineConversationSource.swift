@@ -5926,7 +5926,8 @@ final class EngineConversationSource: ConversationSource {
                               messageCount: Int($0.messageCount),
                               modifiedAt: date,
                               relativeTime: times.label(for: date, fallback: $0.modifiedRfc3339),
-                              transcriptPath: $0.path, workspaceDirectory: $0.workspacePath)
+                              transcriptPath: $0.path, workspaceDirectory: $0.workspacePath,
+                              hasUserTitle: $0.userTitle != nil)
             }
             // Publish the authoritative rows before flipping the loaded
             // bit. `ConversationProjectBridge` persists on the loaded

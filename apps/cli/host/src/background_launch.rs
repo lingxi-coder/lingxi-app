@@ -17,7 +17,7 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 /// Current on-disk `launch.json` schema.
-pub const LAUNCH_SPEC_VERSION: u32 = 3;
+pub const LAUNCH_SPEC_VERSION: u32 = 4;
 /// Filename under `jobs/<short>/`.
 pub const LAUNCH_SPEC_FILE: &str = "launch.json";
 /// Owner-only runtime identity for orphan process-tree cleanup.
@@ -39,6 +39,14 @@ pub struct LaunchSpecRef {
     pub schema_version: u32,
     /// Absolute path to the owner-only launch file.
     pub path: String,
+}
+
+#[cfg(test)]
+pub(crate) fn test_launch_reference(short: &str) -> LaunchSpecRef {
+    LaunchSpecRef {
+        schema_version: LAUNCH_SPEC_VERSION,
+        path: format!("/fixture/jobs/{short}/{LAUNCH_SPEC_FILE}"),
+    }
 }
 
 /// Whether the child starts a new session or opens an existing transcript.
@@ -128,7 +136,7 @@ pub(crate) enum BackgroundPermission {
 /// SDK stream formatting and top-level routing flags are deliberately absent:
 /// the PTY child is always an interactive, prompt-less, non-background TUI.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 pub struct BackgroundLaunchOptions {
     /// A live fork carries an already-admitted conversation scope.
     pub(crate) preserve_admitted_context: bool,
@@ -177,6 +185,7 @@ pub struct BackgroundLaunchOptions {
     pub max_thinking_tokens: Option<u32>,
     pub debug: Option<String>,
     pub dangerously_skip_permissions: bool,
+    #[serde(deserialize_with = "required_option")]
     pub(crate) permission_mode: Option<BackgroundPermission>,
     pub name: Option<String>,
     pub setting_sources: Option<String>,
@@ -185,7 +194,7 @@ pub struct BackgroundLaunchOptions {
     pub mcp_debug: bool,
     pub ide: bool,
     pub permission_prompt_tool: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "required_option")]
     pub permission_prompts: Option<String>,
     pub allow_dangerously_skip_permissions: bool,
     pub disable_slash_commands: bool,
@@ -194,7 +203,6 @@ pub struct BackgroundLaunchOptions {
     pub ax_screen_reader: bool,
     pub file: Option<Vec<String>>,
     pub worktree: Option<String>,
-    #[serde(default)]
     pub tmux: Option<String>,
     pub brief: bool,
 }
@@ -533,8 +541,7 @@ pub struct BackgroundLaunchSpec {
     pub short: String,
     pub created_at: i64,
     /// Set only after the foreground process completed workspace-trust and
-    /// dangerous-bypass confirmation. Missing on older files means false.
-    #[serde(default)]
+    /// dangerous-bypass confirmation.
     pub preflight_approved: bool,
     pub launch: BackgroundLaunchKind,
     pub session_id: String,
@@ -556,10 +563,8 @@ pub struct BackgroundLaunchSpec {
     )]
     pub initial_prompt: Option<Utf16JsonProjection>,
     /// Live TUI boundary state for a mid-turn foreground→background handoff.
-    /// Older launch specs omit it and resume with an empty composer/queue.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "required_option")]
     pub handoff: Option<lingxi_core::host::BackgroundingSnapshot>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell_handoff: Vec<lingxi_core::host::shell_handoff::ShellTaskHandoff>,
     pub options: BackgroundLaunchOptions,
     /// Allowlisted environment inherited by the PTY child. `launch.json` is
@@ -1193,8 +1198,57 @@ mod tests {
         let bytes = serde_json::to_vec(&spec).unwrap();
         let restored: BackgroundLaunchSpec = serde_json::from_slice(&bytes).unwrap();
         assert!(restored.tui_argv().permission_prompts_none());
-        let legacy: BackgroundLaunchOptions = serde_json::from_str("{}").unwrap();
-        assert!(legacy.permission_prompts.is_none());
+    }
+
+    #[test]
+    fn launch_spec_rejects_missing_authorization_and_handoff_fields() {
+        let spec = sample("face0001", BackgroundLaunchKind::Fresh);
+        let encoded = serde_json::to_value(&spec).unwrap();
+        for field in ["preflightApproved", "handoff", "shellHandoff"] {
+            let mut incomplete = encoded.clone();
+            assert!(incomplete.as_object_mut().unwrap().remove(field).is_some());
+            assert!(
+                serde_json::from_value::<BackgroundLaunchSpec>(incomplete).is_err(),
+                "{field}"
+            );
+        }
+        for field in [
+            "safe_mode",
+            "permission_mode",
+            "permission_prompts",
+            "dangerously_skip_permissions",
+        ] {
+            let mut incomplete = encoded.clone();
+            assert!(incomplete["options"]
+                .as_object_mut()
+                .unwrap()
+                .remove(field)
+                .is_some());
+            assert!(
+                serde_json::from_value::<BackgroundLaunchSpec>(incomplete).is_err(),
+                "{field}"
+            );
+        }
+        assert!(serde_json::from_str::<BackgroundLaunchOptions>("{}").is_err());
+    }
+
+    #[test]
+    fn obsolete_launch_version_cannot_start_a_worker() {
+        let home = tmpdir();
+        let short = "face0001";
+        let spec = sample(short, BackgroundLaunchKind::Fresh);
+        write_launch_spec(&home, short, &spec).unwrap();
+        let mut data = serde_json::to_value(spec).unwrap();
+        data["schemaVersion"] = serde_json::json!(LAUNCH_SPEC_VERSION - 1);
+        std::fs::write(
+            launch_spec_path(&home, short),
+            serde_json::to_vec(&data).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            read_launch_spec(&home, short).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
     }
 
     #[test]

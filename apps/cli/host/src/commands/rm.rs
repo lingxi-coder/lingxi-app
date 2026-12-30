@@ -1231,7 +1231,7 @@ mod tests {
                 launch: crate::daemon_roster::Launch::Prompt {
                     args: vec!["hello".to_string()],
                 },
-                launch_spec: None,
+                launch_spec: crate::background_launch::test_launch_reference(short),
                 env: std::collections::BTreeMap::new(),
                 reattach_env: None,
                 worktree: Some(crate::daemon_roster::Worktree {

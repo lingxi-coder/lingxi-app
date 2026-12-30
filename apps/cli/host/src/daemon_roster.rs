@@ -43,8 +43,6 @@ const ROSTER_LOCK_FILE: &str = ".locks/roster.lock";
 
 /// Wire protocol version the daemon speaks (binary `Ip`).
 pub const PROTO: u32 = 2;
-/// Minimum acceptable protocol version (binary `Zen`).
-pub const PROTO_MIN: u32 = 1;
 /// Maximum roster file size before it is treated as corrupt (binary `yef` =
 /// 8 MiB). Anything larger is quarantined, not parsed.
 pub const MAX_ROSTER_BYTES: u64 = 8_388_608;
@@ -187,7 +185,7 @@ pub fn with_roster_lock<T>(
 /// write is byte-faithful: `proto, supervisorPid, updatedAt, workers`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Roster {
-    /// Protocol version (`proto`, int in `[PROTO_MIN, PROTO]`).
+    /// Current roster protocol version.
     pub proto: u32,
     /// PID of the supervisor that last wrote this roster.
     #[serde(rename = "supervisorPid")]
@@ -294,14 +292,9 @@ pub struct Dispatch {
     pub cwd: String,
     /// How the worker is launched (discriminated on `mode`).
     pub launch: Launch,
-    /// Owner-only durable launch context. Protocol-v1 records omit this and
-    /// are migrated on first worker load.
-    #[serde(
-        rename = "launchSpec",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub launch_spec: Option<LaunchSpecRef>,
+    /// Reference to the private launch context. Credentials stay out of this file.
+    #[serde(rename = "launchSpec")]
+    pub launch_spec: LaunchSpecRef,
     /// Extra environment (default `{}`).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -679,11 +672,12 @@ pub fn read_roster(runtime_dir: &Path, supervisor_pid: i32, emit_events: bool) -
     // Stage 3: schema validation.
     match serde_json::from_value::<Roster>(raw.clone()) {
         Ok(mut roster) => {
-            // Envelope `proto` must be in [PROTO_MIN, PROTO] (zod
-            // `.int().min(PROTO_MIN).max(PROTO)`). An out-of-range proto (e.g. a
-            // future 2.2.x supervisor's proto:2, or a corrupt proto:0) is a schema
-            // failure → quarantine + fresh roster, NOT adopt the incompatible fleet.
-            if roster.proto < PROTO_MIN || roster.proto > PROTO {
+            if roster.proto != PROTO
+                || roster
+                    .workers
+                    .values()
+                    .any(|worker| worker.dispatch.proto != PROTO)
+            {
                 let orphaned = count_workers(&raw);
                 if emit_events {
                     emit_parse_failed(orphaned as i64, 1, "schema", Some("proto"), None);
@@ -1111,7 +1105,7 @@ mod tests {
                 launch: Launch::Prompt {
                     args: vec!["hello".to_string()],
                 },
-                launch_spec: None,
+                launch_spec: crate::background_launch::test_launch_reference("abcd1234"),
                 env: BTreeMap::new(),
                 reattach_env: None,
                 worktree: None,
@@ -1259,7 +1253,7 @@ mod tests {
         // Well-formed JSON, two workers, but each worker is missing required
         // fields → schema validation fails; orphaned == 2.
         let raw = r#"{
-            "proto": 1,
+            "proto": 2,
             "supervisorPid": 10,
             "updatedAt": 1,
             "workers": { "aaaaaaaa": {"pid": 1}, "bbbbbbbb": {"pid": 2} }
@@ -1294,7 +1288,8 @@ mod tests {
     fn source_catch_falls_back_to_fleet() {
         // Unknown source string → fleet (zod `.catch`).
         let d: Dispatch = serde_json::from_value(serde_json::json!({
-            "proto": 1, "short": "abcd1234",
+            "proto": PROTO, "short": "abcd1234",
+            "launchSpec": crate::background_launch::test_launch_reference("abcd1234"),
             "sessionId": "s", "createdAt": 1,
             "source": "totally-bogus",
             "cwd": "/x",
@@ -1311,7 +1306,8 @@ mod tests {
         // A WRONG-TYPED source (integer) coerces to fleet like zod `.catch`,
         // instead of erroring the record (which would quarantine the roster).
         let d: Dispatch = serde_json::from_value(serde_json::json!({
-            "proto": 1, "short": "abcd1234",
+            "proto": PROTO, "short": "abcd1234",
+            "launchSpec": crate::background_launch::test_launch_reference("abcd1234"),
             "sessionId": "s", "createdAt": 1,
             "source": 42,
             "cwd": "/x",
@@ -1319,6 +1315,34 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(d.source, DispatchSource::Fleet);
+    }
+
+    #[test]
+    fn missing_launch_reference_and_previous_roster_protocol_are_rejected() {
+        let mut dispatch = serde_json::to_value(sample_worker(42, None).dispatch).unwrap();
+        dispatch
+            .as_object_mut()
+            .unwrap()
+            .remove("launchSpec")
+            .unwrap();
+        assert!(serde_json::from_value::<Dispatch>(dispatch).is_err());
+
+        for nested in [false, true] {
+            let dir = tmpdir();
+            let mut roster = empty_roster(10);
+            let mut entry = sample_worker(42, None);
+            if nested {
+                entry.dispatch.proto = PROTO - 1;
+            } else {
+                roster.proto = PROTO - 1;
+            }
+            roster.workers.insert("abcd1234".into(), entry);
+            std::fs::write(roster_path(&dir), serde_json::to_vec(&roster).unwrap()).unwrap();
+            assert!(matches!(
+                read_roster(&dir, 5, false),
+                ReadOutcome::Corrupt { .. }
+            ));
+        }
     }
 
     #[test]

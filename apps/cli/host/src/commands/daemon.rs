@@ -1512,24 +1512,12 @@ fn heartbeat<PP: ProcProbe, WS: WorkerSpawner>(
 }
 
 fn claim_is_stale(job: &agents_registry::JobState, now_ms: i64) -> bool {
-    let Some(created_at) = job.claim_created_at else {
-        // Transitional rows written by older builds predate lease metadata.
-        // Treat them as recoverable legacy claims; each phase-specific recovery
-        // path still proves roster/PTY state before making work runnable.
-        return matches!(
-            job.phase.as_deref(),
-            Some(
-                crate::commands::respawn::PHASE_CREATING
-                    | crate::commands::respawn::PHASE_LAUNCHING
-                    | crate::commands::respawn::PHASE_RESTARTING
-            )
-        );
+    // Recovery needs proof that an actual lease has expired. A missing
+    // timestamp or duration must never authorize a second worker.
+    let (Some(created_at), Some(lease)) = (job.claim_created_at, job.claim_lease_ms) else {
+        return false;
     };
-    let lease = job
-        .claim_lease_ms
-        .unwrap_or(crate::commands::respawn::CLAIM_LEASE_MS)
-        .max(0);
-    now_ms.saturating_sub(created_at) >= lease
+    lease > 0 && now_ms.saturating_sub(created_at) >= lease
 }
 
 fn clear_claim_to_queued(
@@ -1813,12 +1801,11 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
         if job.state != "working" {
             continue;
         }
-        let phase = job
-            .phase
-            .clone()
-            .unwrap_or_else(|| crate::commands::respawn::PHASE_QUEUED.to_string());
+        let Some(phase) = job.phase.as_deref() else {
+            continue;
+        };
         if matches!(
-            phase.as_str(),
+            phase,
             crate::commands::respawn::PHASE_CREATING
                 | crate::commands::respawn::PHASE_RESTARTING
                 | crate::commands::respawn::PHASE_DELETING
@@ -1971,11 +1958,7 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
             // absent, release the in-memory claim so a queued resume can run.
             claimed.remove(&short);
         }
-        let spawn_phase = job
-            .phase
-            .as_deref()
-            .unwrap_or(crate::commands::respawn::PHASE_QUEUED);
-        if spawn_phase != crate::commands::respawn::PHASE_QUEUED {
+        if job.phase.as_deref() != Some(crate::commands::respawn::PHASE_QUEUED) {
             continue;
         }
 
@@ -2005,21 +1988,32 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
             }
         }
 
-        // The owner-only launch spec is the canonical handoff for provider
-        // credentials and other child-only environment. A dead foreground
-        // roster row is deliberately reaped before this point, so relying on
-        // that row silently strips the environment from the detached worker.
-        // Retain the roster fallback only for legacy jobs without a launch
-        // spec; the spawned roster record itself is sanitized below.
-        let mut worker_env = crate::background_launch::read_launch_spec(runtime_dir, &short)
-            .map(|spec| spec.env)
-            .unwrap_or_else(|_| {
-                roster
-                    .workers
-                    .get(&short)
-                    .map(|record| record.dispatch.env.clone())
-                    .unwrap_or_default()
+        // Only the private, current launch file can authorize a new worker.
+        // Never reconstruct credentials or permissions from a roster entry.
+        let spec = crate::background_launch::read_launch_spec(runtime_dir, &short)
+            .ok()
+            .filter(|spec| {
+                let valid_binding = match (&spec.worktree_path, &spec.worktree_ownership_token) {
+                    (Some(path), Some(token)) => !path.is_empty() && !token.is_empty(),
+                    (None, None) => true,
+                    _ => false,
+                };
+                spec.preflight_approved
+                    && job.session_id.as_deref() == Some(spec.session_id.as_str())
+                    && valid_binding
             });
+        let Some(mut spec) = spec else {
+            if !durable_owner_may_still_be_live(runtime_dir, &short, &job, proc_probe) {
+                fail_stale_claim(
+                    runtime_dir,
+                    &short,
+                    &job,
+                    "background launch context is missing or incompatible",
+                );
+            }
+            continue;
+        };
+        let mut worker_env = std::mem::take(&mut spec.env);
         let worker_generation = job
             .worker_generation
             .clone()
@@ -2086,10 +2080,6 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
             crate::bg_attach::ATTACH_AUTH_ENV.to_string(),
             attach_auth.clone(),
         );
-        let previous_dispatch = roster
-            .workers
-            .get(&short)
-            .map(|record| record.dispatch.clone());
         match spawner.spawn_worker(&short, &worker_env) {
             Ok(child_pid) => {
                 // Persist the authenticated endpoint before the separate job
@@ -2098,13 +2088,12 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
                 // executing the initial prompt again.
                 let proc_start = proc_probe.start_time(child_pid);
                 let record = worker_record_for_job(
-                    &short,
+                    &spec,
                     &job,
                     child_pid,
                     proc_start.clone(),
                     version,
                     runtime_dir,
-                    previous_dispatch,
                     attach_sock_s,
                     attach_auth,
                 );
@@ -2269,151 +2258,65 @@ fn spawn_pending_workers<PP: ProcProbe, WS: WorkerSpawner>(
 /// plus `rvAuth`/`ptyAuth` let `agents attach` connect to the still-running
 /// worker instead of spawning a second `--resume` writer.
 fn worker_record_for_job(
-    short: &str,
+    spec: &crate::background_launch::BackgroundLaunchSpec,
     job: &agents_registry::JobState,
     pid: i32,
     proc_start: Option<String>,
     version: &str,
     runtime_dir: &Path,
-    previous_dispatch: Option<Dispatch>,
     attach_sock: String,
     attach_auth: String,
 ) -> WorkerRecord {
-    let session_id = job.session_id.clone().unwrap_or_default();
-    let launch_spec = crate::background_launch::read_launch_spec(runtime_dir, short).ok();
-    let previous_worktree = previous_dispatch
-        .as_ref()
-        .and_then(|dispatch| dispatch.worktree.clone());
-    let cwd = launch_spec
-        .as_ref()
-        .map(|spec| spec.cwd.clone())
-        .or_else(|| job.cwd.clone())
-        .unwrap_or_default();
-    let worktree_path = launch_spec
-        .as_ref()
-        .and_then(|spec| spec.worktree_path.clone())
-        .or_else(|| {
-            previous_worktree
-                .as_ref()
-                .map(|worktree| worktree.path.clone())
-        });
-    let canonical_launch = launch_spec
-        .as_ref()
-        .map(|spec| match spec.launch {
-            crate::background_launch::BackgroundLaunchKind::Fresh => Launch::Prompt {
-                args: vec!["--background".to_string()],
-            },
-            crate::background_launch::BackgroundLaunchKind::Resume
-            | crate::background_launch::BackgroundLaunchKind::Fork => Launch::Resume {
-                session_id: spec.session_id.clone(),
-                transcript_path: Some(spec.transcript_path.clone()),
-                fork: spec.launch == crate::background_launch::BackgroundLaunchKind::Fork,
-                flag_args: Vec::new(),
-            },
-        })
-        .or_else(|| {
-            previous_dispatch
-                .as_ref()
-                .map(|dispatch| dispatch.launch.clone())
-        })
-        .unwrap_or_else(|| Launch::Prompt {
-            args: vec!["--background".to_string()],
-        });
-    let canonical_launch_spec = launch_spec
-        .as_ref()
-        .map(|spec| spec.reference(runtime_dir))
-        .or_else(|| {
-            previous_dispatch
-                .as_ref()
-                .and_then(|dispatch| dispatch.launch_spec.clone())
-        });
-    let canonical_worktree = worktree_path.as_ref().map(|path| {
-        previous_worktree
-            .filter(|worktree| worktree.path == *path)
-            .unwrap_or_else(|| crate::daemon_roster::Worktree {
-                path: path.clone(),
-                ownership_token: launch_spec
-                    .as_ref()
-                    .and_then(|spec| spec.worktree_ownership_token.clone())
-                    .or_else(|| {
-                        previous_dispatch.as_ref().and_then(|dispatch| {
-                            dispatch
-                                .worktree
-                                .as_ref()
-                                .filter(|worktree| worktree.path == *path)
-                                .map(|worktree| worktree.ownership_token.clone())
-                        })
-                    })
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-            })
-    });
-    let (cols, rows) = launch_spec
-        .as_ref()
-        .map(|spec| {
-            (
-                Some(u32::from(spec.terminal.cols)),
-                Some(u32::from(spec.terminal.rows)),
-            )
-        })
-        .unwrap_or_else(|| {
-            previous_dispatch
-                .as_ref()
-                .map(|dispatch| (dispatch.cols, dispatch.rows))
-                .unwrap_or((None, None))
-        });
+    // The metadata must describe the same launch that supplied the child
+    // environment, even if the worker has already updated its launch file.
     let now = now_millis();
-    // P1-12: the roster's `attachStallRespawns` is sourced from the DURABLE
-    // counter, so it survives the respawn that increments it. Previously the
-    // field was written `None` everywhere and read nowhere — dead.
-    let stall_respawns = read_respawn_count(runtime_dir, short);
-    let mut dispatch = previous_dispatch.unwrap_or_else(|| Dispatch {
+    let stall_respawns = read_respawn_count(runtime_dir, &spec.short);
+    let launch = match spec.launch {
+        crate::background_launch::BackgroundLaunchKind::Fresh => Launch::Prompt {
+            args: vec!["--background".to_string()],
+        },
+        crate::background_launch::BackgroundLaunchKind::Resume
+        | crate::background_launch::BackgroundLaunchKind::Fork => Launch::Resume {
+            session_id: spec.session_id.clone(),
+            transcript_path: Some(spec.transcript_path.clone()),
+            fork: spec.launch == crate::background_launch::BackgroundLaunchKind::Fork,
+            flag_args: Vec::new(),
+        },
+    };
+    let worktree = spec
+        .worktree_path
+        .as_ref()
+        .zip(spec.worktree_ownership_token.as_ref())
+        .map(|(path, token)| crate::daemon_roster::Worktree {
+            path: path.clone(),
+            ownership_token: token.clone(),
+        });
+    let mut dispatch = Dispatch {
         proto: PROTO,
-        short: short.to_string(),
+        short: spec.short.clone(),
         nonce: None,
-        session_id: session_id.clone(),
-        created_at: now,
+        session_id: spec.session_id.clone(),
+        created_at: spec.created_at,
         source: DispatchSource::Shell,
-        cwd: cwd.clone(),
-        launch: canonical_launch.clone(),
-        launch_spec: canonical_launch_spec.clone(),
+        cwd: spec.cwd.clone(),
+        launch,
+        launch_spec: spec.reference(runtime_dir),
         env: BTreeMap::new(),
         reattach_env: None,
-        worktree: canonical_worktree.clone(),
-        isolation: if canonical_worktree.is_some() {
+        isolation: if worktree.is_some() {
             Isolation::Worktree
         } else {
             Isolation::None
         },
+        worktree,
         respawn_flags: Vec::new(),
         attach_stall_respawns: (stall_respawns > 0).then_some(stall_respawns),
         agent: None,
         routine: None,
         seed: job.intent.clone().map(|intent| Seed { intent, name: None }),
-        cols,
-        rows,
-    });
-    // An ADOPTED dispatch predates this respawn, so its counter is stale;
-    // the durable file is the source of truth either way.
-    dispatch.attach_stall_respawns = (stall_respawns > 0).then_some(stall_respawns);
-    // Canonicalize the fresh/resume/fork launch and worktree from the owner-only
-    // launch spec. The foreground handoff record normally disappears when its
-    // short-lived PID exits before daemon adoption, so relying on that record
-    // would silently downgrade resume/fork jobs to a generic prompt launch.
-    dispatch.proto = PROTO;
-    dispatch.short = short.to_string();
-    dispatch.session_id.clone_from(&session_id);
-    dispatch.cwd.clone_from(&cwd);
-    dispatch.launch = canonical_launch;
-    dispatch.launch_spec = canonical_launch_spec;
-    dispatch.worktree = canonical_worktree;
-    dispatch.isolation = if dispatch.worktree.is_some() {
-        Isolation::Worktree
-    } else {
-        Isolation::None
+        cols: Some(u32::from(spec.terminal.cols)),
+        rows: Some(u32::from(spec.terminal.rows)),
     };
-    dispatch.cols = cols;
-    dispatch.rows = rows;
-    dispatch.env.clear();
     // Keep only the non-secret generation attestation required to prove that
     // roster ownership and state.json still name the same writer. Child-only
     // provider credentials remain exclusively in the owner-mode launch spec.
@@ -2427,15 +2330,15 @@ fn worker_record_for_job(
     WorkerRecord {
         pid,
         proc_start,
-        session_id: session_id.clone(),
+        session_id: spec.session_id.clone(),
         rendezvous_sock: attach_sock.clone(),
         pty_sock: Some(attach_sock),
         messaging_sock: None,
         cli_version: Some(version.to_string()),
         started_at: now,
         attempt: 0,
-        cwd: cwd.clone(),
-        worktree_path,
+        cwd: spec.cwd.clone(),
+        worktree_path: spec.worktree_path.clone(),
         dispatch,
         pending_respawn: None,
         dec_modes: None,
@@ -2883,7 +2786,7 @@ mod tests {
                 launch: Launch::Prompt {
                     args: vec!["hi".to_string()],
                 },
-                launch_spec: None,
+                launch_spec: crate::background_launch::test_launch_reference("abcd1234"),
                 env: std::collections::BTreeMap::new(),
                 reattach_env: None,
                 worktree: None,
@@ -3121,10 +3024,79 @@ mod tests {
     // ---- worker spawn (Piece B) ---------------------------------------------
 
     #[test]
+    fn queued_job_cannot_use_roster_environment_without_current_launch_context() {
+        let dir = tmpdir();
+        let short = "cafe0188";
+        seed_working_job(&dir, short);
+        let mut roster = empty_roster(1);
+        let mut record = worker(991);
+        record
+            .dispatch
+            .env
+            .insert("SENTINEL".into(), "must-not-leak".into());
+        roster.workers.insert(short.into(), record);
+        let mut claimed = HashSet::new();
+        let proc = FakeProc {
+            alive: HashMap::new(),
+            start: HashMap::new(),
+        };
+        spawn_pending_workers(
+            &dir,
+            &mut roster,
+            "0.0.0",
+            &proc,
+            &mut NeverSpawner,
+            &mut claimed,
+        );
+        let job = agents_registry::read_job(&dir, short).unwrap();
+        assert_eq!(job.state, "failed");
+        assert!(claimed.is_empty());
+    }
+
+    #[test]
+    fn queued_worker_requires_approval_matching_session_and_complete_worktree_binding() {
+        use crate::background_launch::{read_launch_spec, write_launch_spec};
+        let dir = tmpdir();
+        for short in ["cafe0189", "cafe0190", "cafe0191"] {
+            seed_working_job(&dir, short);
+            seed_resumable_launch_spec(&dir, short);
+            let mut spec = read_launch_spec(&dir, short).unwrap();
+            match short {
+                "cafe0189" => spec.preflight_approved = false,
+                "cafe0190" => spec.session_id = uuid::Uuid::new_v4().to_string(),
+                _ => spec.worktree_path = Some(dir.display().to_string()),
+            }
+            write_launch_spec(&dir, short, &spec).unwrap();
+        }
+        let mut roster = empty_roster(1);
+        let mut claimed = HashSet::new();
+        let proc = FakeProc {
+            alive: HashMap::new(),
+            start: HashMap::new(),
+        };
+        spawn_pending_workers(
+            &dir,
+            &mut roster,
+            "0.0.0",
+            &proc,
+            &mut NeverSpawner,
+            &mut claimed,
+        );
+        for short in ["cafe0189", "cafe0190", "cafe0191"] {
+            assert_eq!(
+                agents_registry::read_job(&dir, short).unwrap().state,
+                "failed"
+            );
+        }
+        assert!(claimed.is_empty() && roster.workers.is_empty());
+    }
+
+    #[test]
     fn one_pending_job_spawns_one_worker_and_records_pid() {
         let _supervisor_guard = supervisor_lock();
         let dir = tmpdir();
         seed_working_job(&dir, "bc7c6b33");
+        seed_resumable_launch_spec(&dir, "bc7c6b33");
 
         let proc = FakeProc {
             alive: HashMap::new(),
@@ -3239,6 +3211,7 @@ mod tests {
     fn delete_transition_during_spawn_revokes_roster_publication() {
         let dir = tmpdir();
         seed_working_job(&dir, "dead0002");
+        seed_resumable_launch_spec(&dir, "dead0002");
         let mut roster = empty_roster(1);
         let mut claimed = HashSet::new();
         let proc = FakeProc {
@@ -3751,7 +3724,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_launch_claim_without_timestamp_is_recovered() {
+    fn incomplete_lease_cannot_authorize_relaunch() {
         let dir = tmpdir();
         seed_working_job(&dir, "5a1e0008");
         let queued = agents_registry::read_job(&dir, "5a1e0008").unwrap();
@@ -3789,10 +3762,10 @@ mod tests {
         let job = agents_registry::read_job(&dir, "5a1e0008").unwrap();
         assert_eq!(
             job.phase.as_deref(),
-            Some(crate::commands::respawn::PHASE_QUEUED)
+            Some(crate::commands::respawn::PHASE_LAUNCHING)
         );
-        assert_eq!(job.claim_token, None);
-        assert!(!claimed.contains("5a1e0008"));
+        assert_eq!(job.claim_token.as_deref(), Some("legacy-claim"));
+        assert!(claimed.contains("5a1e0008"));
     }
 
     #[test]
@@ -4101,7 +4074,7 @@ mod tests {
         );
         assert_eq!(
             rec.dispatch.launch_spec,
-            Some(spec.reference(&dir)),
+            spec.reference(&dir),
             "daemon adoption must retain the exact owner-only launch file"
         );
         match &rec.dispatch.launch {
@@ -4189,6 +4162,7 @@ mod tests {
         let _supervisor_guard = supervisor_lock();
         let dir = tmpdir();
         seed_working_job(&dir, "ffff6666");
+        seed_resumable_launch_spec(&dir, "ffff6666");
 
         // The first fake worker pid (90_000) is reported alive — as a real
         // freshly-spawned process would be — so heartbeat 2 sees the live worker
@@ -4605,6 +4579,7 @@ mod tests {
         let dir = tmpdir();
         let short = "cafe0002";
         seed_working_job(&dir, short);
+        seed_resumable_launch_spec(&dir, short);
         let mut claimed = HashSet::new();
         let mut spawner = FakeWorkerSpawner::default();
         let mut proc = FakeProc {

@@ -310,21 +310,37 @@ test('Team and hosted Bot sender consent isolates recipients, questions, service
 test('public AI rows offer reporting without supplying content to the host on render', async t => {
   const React = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
+  const { AssistantActions } = await import('../../../packages/chat-ui/AssistantActions');
+  const { withDesktopLocale } = await import('./support/language');
   const { Stage } = await import('../src/renderer/components/Stage.js');
   const { Theme } = await import('../src/renderer/theme/ThemeContext.js');
   const { tokens } = await import('../src/renderer/theme/tokens.js');
   const win = Object.getOwnPropertyDescriptor(globalThis, 'window');
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'React');
-  Object.assign(globalThis, { React, window: { lingxi: { safety: { report: () => assert.fail('unexpected transmission') } } } });
+  // The closed More menu omits its items from server markup. Observe the
+  // actions Stage passes to the real component through the test JSX runtime.
+  const createElement = t.mock.fn(React.createElement);
+  const report = t.mock.fn();
+  Object.assign(globalThis, { React: { ...React, createElement }, window: { lingxi: { safety: { report } } } });
   t.after(() => {
     if (win) Object.defineProperty(globalThis, 'window', win); else Reflect.deleteProperty(globalThis, 'window');
     if (previous) Object.defineProperty(globalThis, 'React', previous); else Reflect.deleteProperty(globalThis, 'React');
   });
-  const html = renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) },
+  const html = withDesktopLocale('en', () => renderToStaticMarkup(React.createElement(Theme.Provider, { value: tokens(false) },
     React.createElement(Stage, { sessionKey: 'report', liveItems: [
       { id: 'user', type: 'narration', role: 'user', text: 'my own private work' },
       { id: 'agent', type: 'narration', role: 'assistant', text: 'review this answer' },
-    ] })));
-  assert.equal(html.match(/aria-label="Report content"/g)?.length, 1);
-  assert.doesNotMatch(html, /<textarea/);
+    ] }))));
+  assert.match(html, /class="assistant-actions"[\s\S]*aria-label="More"[^>]*aria-expanded="false"/);
+  assert.doesNotMatch(html, /<textarea|aria-label="Report content"/);
+  const rows = createElement.mock.calls.filter(call => call.arguments[0] === AssistantActions);
+  assert.equal(rows.length, 1);
+  const props = rows[0]!.arguments[1] as React.ComponentProps<typeof AssistantActions>;
+  assert.equal(props.text, 'review this answer');
+  const reports = props.more?.filter(item => item.icon === 'report') ?? [];
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]!.label, 'Report content');
+  assert.equal(report.mock.callCount(), 0);
+  reports[0]!.onSelect();
+  assert.equal(report.mock.callCount(), 0);
 });

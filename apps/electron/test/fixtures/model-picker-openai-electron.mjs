@@ -1,4 +1,5 @@
 import { app, BrowserWindow } from 'electron';
+import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { runSettingsFixture } from './settings-screen-process.mjs';
 app.setPath('userData', process.env.LINGXI_TEST_USER_DATA);
 app.commandLine.appendSwitch('disable-gpu');
@@ -8,6 +9,10 @@ async function main() {
   try {
     const js = source => window.webContents.executeJavaScript(source);
     await window.loadURL(process.argv.find(value => value.startsWith('http://')));
+    await configureFixtureWindow(window, { nativeInput: true });
+    // Exercise the real swipe spring before the reduced-motion case below.
+    const debug = window.webContents.debugger;
+    await debug.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
     const until = async expression => {
       const deadline = Date.now() + 8000;
       while (!await js(expression)) { if (Date.now() > deadline) throw new Error(`Missing state: ${expression}`); await new Promise(resolve => setTimeout(resolve, 20)); }
@@ -37,7 +42,13 @@ async function main() {
     const remove = index => `${row(index)}.querySelector('.session-account-remove:enabled')`;
     const noExpanded = "!document.querySelector('.session-account-choice[aria-expanded=true]')";
     const center = async index => {
-      await until(`!${row(index)}.getAnimations().length && !document.querySelector('.session-account-popup').getAnimations().length`);
+      await until(`(() => {
+        const button = ${choice(index)};
+        if (button.disabled || ${row(index)}.getAnimations().length || document.querySelector('.session-account-popup').getAnimations().length) return false;
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
+        return hit?.closest('.session-account-choice') === button;
+      })()`);
       return js(`(() => {
         const rect = ${choice(index)}.getBoundingClientRect();
         return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
@@ -192,8 +203,6 @@ async function main() {
     await until(choices + "[0].title.includes('Team') && !!window.__finishOrder");
     await js('window.__finishOrder(false)');
     await until(choices + "[0].title.includes('Ari') && !!document.querySelector('.session-account-note[role=alert]')");
-    const debug = window.webContents.debugger;
-    debug.attach();
     const touch = (type, point) => debug.sendCommand('Input.dispatchTouchEvent', {
       type, touchPoints: point ? [point] : [],
     });

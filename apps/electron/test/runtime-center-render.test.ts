@@ -139,7 +139,7 @@ test('Todos checklist and submitted Plan body render as distinct detail content'
   bridge.runtimeCenter = { ...bridge.runtimeCenter, inspectorOpen: true, activeItem: planTab, tabs: [planTab] };
   const document = render(React.createElement(RuntimeCenterInspector, { bridge }));
   assert.ok(document.includes('Approved'));
-  assert.ok(document.includes('compatibility</span>'));
+  assert.ok(document.includes('<strong>compatibility</strong>'));
   assert.ok(!document.includes('**compatibility**'));
   assert.ok(!document.includes('Implement integration'));
   const todoTab = { kind: 'section', id: 'todos' } as const;

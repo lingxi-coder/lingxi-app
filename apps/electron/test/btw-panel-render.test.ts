@@ -67,7 +67,7 @@ test('/btw completion renders Markdown through the existing subagent transcript'
   const html = renderInspector(finishSideQuestion(begin(), SESSION_ID, 1, 'Finish **verification** and run `npm test`.'));
   assert.ok(html.includes(QUESTION));
   assert.match(html, />done<\/span>/);
-  assert.ok(html.includes('verification</span>'));
+  assert.ok(html.includes('<strong>verification</strong>'));
   assert.match(html, /<code[^>]*>npm test<\/code>/);
   assert.ok(!html.includes('**verification**'));
   assert.ok(!html.includes('>running</span>'));

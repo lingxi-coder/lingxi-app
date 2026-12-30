@@ -28,7 +28,9 @@ async function main() {
   }));
   try {
     await window.loadURL(url);
-    await configureFixtureWindow(window);
+    // Hidden Xvfb windows can defer a native pointermove beyond the row's
+    // long-press deadline, turning a drag into a menu before the move arrives.
+    await configureFixtureWindow(window, { nativeInput: true });
     const run = script => window.webContents.executeJavaScript(script);
     await run(`(() => {
       window.sessionGesturesInputTrace = [];
@@ -105,8 +107,8 @@ async function main() {
     const focusForInput = async phase => {
       inputPhase = phase;
       traceInput('focus-request');
-      // configureFixtureWindow supplies Chromium focus without sharing the
-      // system pointer, whose movements can cancel a hold or drag mid-test.
+      // The CI desktop maps native input windows. Hidden macOS fixtures
+      // still use emulated focus to isolate them from the system pointer.
       await wait('document.hasFocus()');
       traceInput('emulated-focus-confirmed');
     };
@@ -125,15 +127,24 @@ async function main() {
       const hit = document.elementFromPoint(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
       return hit?.closest('[data-session-id]') === button;
     })()`;
-    const input = async (type, p, extra = {}) => {
+    const sendInput = (type, p, extra = {}) => {
       const event = { type, ...p, ...extra };
       if (type.startsWith('mouse') && Number.isFinite(event.x) && Number.isFinite(event.y)) lastSentMouse = { x: event.x, y: event.y, type };
       traceInput('sendInputEvent', { type, x: event.x, y: event.y, button: event.button, modifiers: event.modifiers });
       window.webContents.sendInputEvent(event);
+    };
+    const input = async (type, p, extra) => {
+      sendInput(type, p, extra);
       await delay(40);
     };
-    const down = p => input('mouseDown', p, { button: 'left', clickCount: 1 });
-    const up = p => input('mouseUp', p, { button: 'left', clickCount: 1 });
+    const left = { button: 'left', clickCount: 1 };
+    const down = p => input('mouseDown', p, left);
+    const up = p => input('mouseUp', p, left);
+    const startDrag = p => {
+      // Queue both native events in the same task, before waiting for feedback.
+      sendInput('mouseDown', p, left);
+      return input('mouseMove', { x: p.x + 12, y: p.y }, { button: 'left', modifiers: ['leftButtonDown'] });
+    };
     const click = async id => { await wait(hitTargetExpression(id)); const p = await point(id); await input('mouseMove', p); await down(p); await up(p); };
     const opened = () => run('window.sessionGesturesFixture.opened');
     await wait(`Boolean(${selector('gamma')})`);
@@ -189,11 +200,12 @@ async function main() {
       const target = await point(targetId);
       await input('mouseMove', source);
       await wait(hitTargetExpression(sourceId));
-      await down(source);
-      await input('mouseMove', { x: source.x + 12, y: source.y }, { button: 'left', modifiers: ['leftButtonDown'] });
+      await startDrag(source);
       await wait(`${selector(sourceId)}.closest('.sidebar-tree-row')?.dataset.dragging === 'true'`);
       // The sensor accepts destination moves only after activation finishes.
       await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      assert.equal(await run('Boolean(document.querySelector(\'[role="menu"]\'))'), false,
+        `dragging ${sourceId} must not open the long-press menu`);
       await wait(hitTargetExpression(targetId));
       await input('mouseMove', target, { button: 'left', modifiers: ['leftButtonDown'] });
       if (!sameGroup) {
@@ -225,8 +237,7 @@ async function main() {
     await click('gamma');
     assert.deepEqual(await opened(), ['alpha', 'gamma'], 'click works immediately after drag');
     const currentGamma = await point('gamma');
-    await down(currentGamma);
-    await input('mouseMove', { x: currentGamma.x + 12, y: currentGamma.y }, { button: 'left', modifiers: ['leftButtonDown'] });
+    await startDrag(currentGamma);
     await up({ x: currentGamma.x + 12, y: currentGamma.y });
     assert.equal(await run('window.sessionGesturesFixture.preferences.length'), 1, 'same-row drag does not persist an order');
     await click('gamma');
@@ -246,12 +257,16 @@ async function main() {
     // Cancellation has no mouse sendInputEvent equivalent. Deliver it to the actual
     // captured pointer after a native mouse down, then release outside the row.
     await focusForInput('cancel gamma pointer gesture');
-    await run(`${selector('gamma')}.addEventListener('pointerdown', event => { window.fixturePointerId = event.pointerId; }, { once: true })`);
+    // Observe capture after React handles pointerdown, without a renderer
+    // round trip between the native press and its activation movement.
+    await run(`document.addEventListener('pointerdown', event => {
+      window.fixturePointerId = event.pointerId;
+      window.fixtureCaptured = event.isTrusted && ${selector('gamma')}.hasPointerCapture(event.pointerId);
+    }, { once: true })`);
     const cancelPoint = await point('gamma');
     await input('mouseMove', cancelPoint);
-    await down(cancelPoint);
-    assert.equal(await run(`${selector('gamma')}.hasPointerCapture(window.fixturePointerId)`), true, 'native pointer down captures the actual pointer');
-    await input('mouseMove', { x: cancelPoint.x + 12, y: cancelPoint.y }, { button: 'left', modifiers: ['leftButtonDown'] });
+    await startDrag(cancelPoint);
+    assert.equal(await run('window.fixtureCaptured'), true, 'native pointer down captures the actual pointer');
     await run(`${selector('gamma')}.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: window.fixturePointerId }))`);
     await input('mouseMove', { x: 600, y: 600 }, { button: 'left', modifiers: ['leftButtonDown'] });
     await up({ x: 600, y: 600 });

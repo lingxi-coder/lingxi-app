@@ -108,7 +108,10 @@ export function withDom(context: TestContext): void {
   Object.defineProperty(globalThis, 'ResizeObserver', { configurable: true, value: TestResizeObserver });
   Object.defineProperty(globalThis, 'getComputedStyle', { configurable: true, value: () => ({ fontSize: '16px' }) });
   Object.defineProperty(globalThis, 'HTMLElement', { configurable: true, value: FakeElement });
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: { activeElement: null, addEventListener() {}, removeEventListener() {}, contains: () => true, getElementById: () => null } });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    activeElement: null, addEventListener() {}, removeEventListener() {}, contains: () => true,
+    getElementById: () => null, querySelector: () => null,
+  } });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {},
     requestAnimationFrame: (callback: FrameRequestCallback) => { queueMicrotask(() => callback(0)); return 0; } } });
   const restore = () => {

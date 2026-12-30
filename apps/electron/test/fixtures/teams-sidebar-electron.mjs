@@ -883,9 +883,18 @@ try {
     await press(detailsButton);
     await wait(`document.querySelector('${drawer} .tw-link-share')`);
     assert.equal(await shown(`${drawer} .tw-channel-tools button[aria-haspopup="dialog"]`), true);
-    await press(detailsButton);
+    // Move to the row in the same task as dismissal, before the drawer's
+    // deferred focus restoration can run. A later frame must respect the move.
+    await run(`(() => {
+      const trigger = document.querySelector('${detailsButton}');
+      trigger.focus();
+      trigger.click();
+      document.querySelector(${JSON.stringify(groupRow)}).focus();
+    })()`);
     await wait(`!document.querySelector('${drawer}')`);
-    await run(`(() => { const row = document.querySelector(${JSON.stringify(groupRow)}); row.focus(); row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); })()`);
+    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+    assert.equal(await run(`document.activeElement?.matches(${JSON.stringify(groupRow)})`), true, 'closing details must not steal focus back from the conversation row');
+    await run(`document.activeElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
     await wait(`document.querySelector('${sidebar} [role="menuitem"]')`);
     assert.equal(await run(`document.querySelector('${sidebar} [role="menuitem"]').textContent.trim()`), 'Conversation settings');
     await click(`${sidebar} [role="menuitem"]`);

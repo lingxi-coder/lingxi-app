@@ -63,13 +63,18 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
 
   const dismiss = useCallback(() => { setRequest(undefined); setExpanded(false); }, []);
   const close = useCallback(() => {
+    const focusAtClose = document.activeElement;
     dismiss();
     // A context menu item is removed before showModal can remember it.
     // Recover the originating row only if native focus restoration left
     // the document without a target and another dialog has not opened.
     if (modal && !current?.opener) return;
     const restore = (retry: boolean) => {
-      if (modal && (document.activeElement !== document.body || document.querySelector('dialog[open]'))) return;
+      // A later interaction can move focus before either restoration frame.
+      // Leave that target (or a newly opened dialog) in control.
+      const active = document.activeElement;
+      if (document.querySelector('dialog[open]')) return;
+      if (active !== document.body && (modal || active !== focusAtClose)) return;
       const usable = (element?: HTMLElement | null) => element?.isConnected && element.getClientRects().length > 0 &&
         !element.closest('[inert], :disabled') && getComputedStyle(element).visibility === 'visible';
       const opener = current?.opener;

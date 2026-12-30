@@ -22,7 +22,7 @@ test('Fusion echoes its complete request and renders its reply as a conversation
   assert.equal(state.commandResult, null);
   assert.equal(state.running, false);
   assert.equal(state.pendingSlashName, null);
-  assert.deepEqual(state.items[1], { type: 'narration', id: 'i2', role: 'assistant', text: 'Fusion started: **quality**' });
+  assert.deepEqual(state.items[1], { type: 'narration', id: 'i2', role: 'assistant', text: 'Fusion started: **quality**', notice: true });
   const followup = beginSlashCommand(state, '/fusion --fast Investigate the first option');
   assert.equal(followup.items.length, 3);
   assert.equal(new Set(followup.items.map((item) => item.id)).size, 3);
@@ -38,7 +38,7 @@ test('Fusion setup, validation failures, and transport errors stay in the conver
       assert.equal(state.commandResult, null);
       assert.equal(state.running, false);
       assert.equal(state.lastError, 'Provider unavailable');
-      assert.deepEqual(state.items[1], { type: 'narration', id: 'i2', role: 'assistant', text: 'Provider unavailable', tone: 'danger' });
+      assert.deepEqual(state.items[1], { type: 'narration', id: 'i2', role: 'assistant', text: 'Provider unavailable', notice: true, tone: 'danger' });
     }
   }
 });

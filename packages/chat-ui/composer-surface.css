@@ -58,19 +58,30 @@
 }
 
 .composer-action-icon {
-  --action-fill: var(--composer-accent);
+  --action-fill: light-dark(#000, #fff);
   display: block;
   flex: none;
   border-radius: 50%;
   background: var(--action-fill);
-  color: var(--composer-on-accent);
+  color: light-dark(#fff, #000);
 }
 
-.composer-action-icon[data-action='stop'] { --action-fill: var(--composer-stop); }
+.composer-action-icon[data-action='stop'] { --action-fill: light-dark(#1c1c1c, #e6e6e6); }
+button:is([aria-pressed='true'], [aria-expanded='true']) > .composer-action-icon { --action-fill: light-dark(#404040, #ccc); }
 button:enabled:hover > .composer-action-icon { background: color-mix(in srgb, var(--action-fill) 86%, currentColor); }
-button:enabled:focus-visible > .composer-action-icon { background: var(--composer-ink); }
+button:enabled:focus-visible > .composer-action-icon { background: light-dark(#555, #aaa); }
 button:enabled:active > .composer-action-icon { opacity: .76; }
 button:disabled > .composer-action-icon { opacity: .5; }
+
+@supports not (color: light-dark(black, white)) {
+  .composer-action-icon {
+    background: var(--composer-ink, CanvasText);
+    color: var(--composer-surface, Canvas);
+  }
+  button:enabled:is(:hover, :focus-visible) > .composer-action-icon {
+    background: color-mix(in srgb, var(--composer-ink, CanvasText) 72%, currentColor);
+  }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   .composer-toolbar button:has(> .composer-action-icon) { transition: scale 160ms ease-out; }

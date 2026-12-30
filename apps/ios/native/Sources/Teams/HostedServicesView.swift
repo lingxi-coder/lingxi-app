@@ -397,7 +397,7 @@ private struct HostedServiceSessionView: View {
                     } else {
                         Spacer()
                         Button { Task { await model.send(draft) } } label: {
-                            Image(systemName: "arrow.up.circle.fill").font(.title).minimumHitTarget()
+                            ComposerTurnActionIcon(action: .send).minimumHitTarget()
                         }
                         .disabled(model.busy || !model.canType || service.withdrawn || !TeamsComposeLogic.canSendText(draft.text))
                         .accessibilityLabel(Text("teams_message_send"))

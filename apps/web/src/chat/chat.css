@@ -123,11 +123,8 @@
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-position: right 5px center, right 1px center; background-size: 4px 4px; background-repeat: no-repeat; }
 .agent-model-chip select:focus { outline: 0; }
 .agent-model-setup { color: var(--accent-strong); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); background: var(--accent-soft); }
-.agent-send { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); cursor: pointer; transition: opacity .15s, background .15s; }
-.agent-send:disabled { opacity: .35; cursor: default; }
-.agent-stop { background: var(--danger); }
-.agent-send:focus-visible { background: var(--ink); color: var(--bg); }
-.agent-send:enabled:active { opacity: .76; transition: none; }
+.agent-send { display: inline-grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: transparent; cursor: pointer; }
+.agent-send:disabled { cursor: default; }
 .chat-side-me:focus-visible, .chat-side-menu button:focus-visible, .chat-icon-button:focus-visible,
 .agent-preset:focus-visible, .agent-model-chip:focus-within, .agent-composer .tw-link:focus-visible {
   background: var(--accent-soft);

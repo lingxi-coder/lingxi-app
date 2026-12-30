@@ -631,7 +631,6 @@
   --composer-surface: var(--tw-surface);
   --composer-ink: var(--tw-fg);
   --composer-accent: var(--tw-accent);
-  --composer-on-accent: var(--tw-accent-fg);
 }
 .tw-compose-box:focus-within { --composer-surface: color-mix(in srgb, var(--tw-surface) 94%, var(--tw-selected)); }
 .tw-compose-context { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px 0; }

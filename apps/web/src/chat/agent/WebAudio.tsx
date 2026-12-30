@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { VoicePicker } from '../../../../../packages/chat-ui/VoicePicker';
+import { ComposerActionIcon } from '../../../../../packages/chat-ui/ComposerSurface';
 import { audioGlyphs } from '../../../../../packages/chat-ui/audioGlyphs';
 import type { VaultProvider } from '../../../../../packages/llm-vault/contracts';
 import { browserAudio } from '../../../../../packages/teams/audio-interaction';
@@ -265,7 +266,7 @@ export function useWebAudio({ locale, uid, scope, client, providers = [], active
     {dictation}
     <button ref={settingsButton} type="button" className="web-voice-action" aria-label={t('Realtime voice and settings', '实时语音与设置')}
       title={t('Realtime voice and settings', '实时语音与设置')} aria-expanded={!!panel} aria-controls={panel ? panelId : undefined} disabled={!!phase || disabled}
-      onClick={() => panel ? setPanel(undefined) : setup('realtime')}>{glyph('waveform')}</button>
+      onClick={() => panel ? setPanel(undefined) : setup('realtime')}><ComposerActionIcon action="voice" /></button>
   </>;
   const notice = panel ? <section id={panelId} className="web-voice-panel" aria-label={t('Voice & audio', '语音与音频')}
     onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closePanel(); } }}>

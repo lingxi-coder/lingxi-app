@@ -5,13 +5,13 @@ import { wantsDataTools } from './dataIntent';
 import { useWebAudio } from './WebAudio';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import type { ChatEvent, VaultProvider } from '../../../../../packages/llm-vault/contracts';
-import { ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
+import { ComposerActionIcon, ComposerEditor, ComposerSurface, ComposerToolbar } from '../../../../../packages/chat-ui/ComposerSurface';
 import { sendsOnEnter } from '../../../../../packages/teams/compose';
 import { PersonalDatasetPicker } from '../../../../../packages/teams/PersonalDatasetPicker';
 import type { TeamsApi } from '../../../../../packages/teams/index';
 import { ShareLinkButton } from '../../../../../packages/teams/ShareLinkButton';
 import type { ChatTarget } from '../../app/router';
-import { IconArrowUp, IconRefresh, IconSliders, IconStop, IconTrash } from '../../components/Icons';
+import { IconRefresh, IconSliders, IconTrash } from '../../components/Icons';
 import { Markdown } from '../../remote/markdown';
 import { LlmError, type DatasetAttachment, type DatasetTurn, type DatasetTurnRequest, type LlmClient } from './client';
 import { DatasetTurnControls } from './DatasetTurnControls';
@@ -416,8 +416,8 @@ function AgentPane({ uid, name, locale, target, client, datasetApi, history, ope
       </button>}
       {voice.controls}
       {streaming
-        ? <button type="button" className="agent-send agent-stop" aria-label={t('Stop', '停止')} onClick={() => streaming.abort()}><IconStop width={16} height={16} /></button>
-        : <button type="button" className="agent-send" aria-label={t('Send', '发送')} disabled={deletingChat || !draft.trim() || !!pendingData || providers.state !== 'ready'} onClick={send}><IconArrowUp width={18} height={18} /></button>}
+        ? <button type="button" className="agent-send agent-stop" aria-label={t('Stop', '停止')} onClick={() => streaming.abort()}><ComposerActionIcon action="stop" /></button>
+        : <button type="button" className="agent-send" aria-label={t('Send', '发送')} disabled={deletingChat || !draft.trim() || !!pendingData || providers.state !== 'ready'} onClick={send}><ComposerActionIcon action="send" /></button>}
     </ComposerToolbar>
   </ComposerSurface>;
 

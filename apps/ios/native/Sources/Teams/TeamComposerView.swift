@@ -485,7 +485,15 @@ struct TeamComposerView: View {
             }
             let canSend = !voiceBusy && !preparingFiles && !busy && availabilityBlock == nil && TeamMessageFormat.isValid(draft.formats ?? [], in: draft.text) && TeamAttachments.canSend(text: draft.text, files: files)
             Button(action: onSend) {
-                ComposerTurnActionIcon(systemName: editing != nil ? "checkmark" : "arrow.up", symbolSize: 15, background: theme.accent)
+                if editing != nil {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(theme.windowBg)
+                        .frame(width: 36, height: 36)
+                        .background(theme.accent, in: Circle())
+                } else {
+                    ComposerTurnActionIcon(action: .send)
+                }
             }
             .buttonStyle(ComposerActionButtonStyle())
             .disabled(!canSend)

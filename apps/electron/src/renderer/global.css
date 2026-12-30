@@ -1072,7 +1072,7 @@ body {
 .composer-toolbar button:hover:not(:disabled, :has(> .composer-action-icon)) {
   background-color: color-mix(in oklab, currentColor 6%, transparent);
 }
-.composer-toolbar button:focus-visible {
+.composer-toolbar button:focus-visible:not(:has(> .composer-action-icon)) {
   outline: none;
   box-shadow: inset 0 0 0 32px color-mix(in srgb, var(--composer-accent) 16%, transparent);
 }

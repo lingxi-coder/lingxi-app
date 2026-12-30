@@ -103,7 +103,7 @@ try {
     await window.webContents.debugger.sendCommand('CSS.enable');
     const { root } = await window.webContents.debugger.sendCommand('DOM.getDocument');
     // The painted send action changes its fill on keyboard focus. The outer button is transparent.
-    const idleFill = await run(`getComputedStyle(document.querySelector('.composer-submit-button > .composer-action-icon')).backgroundColor`);
+    const idleFill = await run(`getComputedStyle(document.querySelector('.composer-action-icon[data-action="send"]')).backgroundColor`);
     const { nodeId } = await window.webContents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: 'button[aria-label="Send prompt"]' });
     await window.webContents.debugger.sendCommand('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] });
     await run(`document.querySelector('button[aria-label="Send prompt"]').focus()`);
@@ -126,7 +126,8 @@ try {
         contrast: (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05),
       };
     })()`);
-    const sendPassed = sendCheck.focusVisible && sendCheck.background !== idleFill
+    const sendPassed = idleFill === (theme === 'light' ? 'rgb(0, 0, 0)' : 'rgb(255, 255, 255)')
+      && sendCheck.focusVisible && sendCheck.background !== idleFill
       && sendCheck.background !== 'rgba(0, 0, 0, 0)' && sendCheck.contrast >= 4.5;
     accessibility.push({ theme, name: 'primary-send-focus-and-contrast', passed: sendPassed, idleFill, ...sendCheck });
     checksPassed &&= sendPassed;

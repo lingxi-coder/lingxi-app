@@ -434,18 +434,14 @@ test('composer keeps its idle input compact and aligns the primary action contro
   assert.match(markup, /class="composer-action-icon" data-action="send"/);
   assert.match(markup, /class="composer-action-icon" data-action="stop"/);
 
-  for (const marker of ['aria-label="Start ordinary recording"', `aria-label="${tr('composer_flow_mode')}"`]) {
-    const tag = openingTag(markup, marker);
-    assert.match(tag, /width:40px/);
-    assert.match(tag, /height:40px/);
-    assert.match(tag, /border-radius:50%/);
-  }
-
   const microphoneTag = openingTag(markup, 'aria-label="Start ordinary recording"');
   const flowTag = openingTag(markup, `aria-label="${tr('composer_flow_mode')}"`);
+  assert.match(microphoneTag, /width:40px/);
+  assert.match(microphoneTag, /height:40px/);
+  assert.match(microphoneTag, /border-radius:50%/);
   assert.match(microphoneTag, /background:transparent/);
-  assert.match(flowTag, /background:transparent/, 'the flow icon must use the same transparent treatment as the microphone');
-  assert.doesNotMatch(flowTag, /box-shadow/, 'the flow icon must not restore the old circular halo');
+  assert.match(flowTag, /class="composer-submit-button"/);
+  assert.match(markup, /class="composer-action-icon" data-action="voice"/);
 
   assert.doesNotMatch(markup, /aria-label="Goal active"/);
   assert.doesNotMatch(markup, /Enter to send/);

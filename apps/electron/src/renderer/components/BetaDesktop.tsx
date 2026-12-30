@@ -4002,12 +4002,11 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppSession, l
           void addFiles([...event.dataTransfer.files]);
         }}
         style={{
+          colorScheme: t.dark ? 'dark' : 'light',
           '--composer-border': imageDragActive ? t.accent : t.borderStrong,
           '--composer-surface': imageDragActive ? t.accentBg : t.surface,
           '--composer-ink': t.text,
           '--composer-accent': t.accent2,
-          '--composer-on-accent': t.windowBg,
-          '--composer-stop': t.danger,
         } as CSSProperties}
       >
         {!bridge.sessionLoading && bridge.conversation.commandResult && !slashMenuOpen && !fileMenuOpen && !previewPath && !modelOpen && !permissionOpen && (
@@ -4303,14 +4302,13 @@ export function BetaComposer({ bot, onOpenBotVoice, sideChat, localAppSession, l
           {!sideChat && (!bot || flowMode) && conversationAudioGate.visible && !canStop && !hasPrompt && <button
             type="button"
             disabled={!ready && canStartAudio(conversationAudioGate) && !flowMode}
-            className="composer-icon-action"
+            className="composer-submit-button"
             aria-label={flowMode ? tr('voice_close_flow_mode_a11y') : tr('composer_flow_mode')}
             aria-pressed={flowMode}
             title={flowMode ? tr('voice_close_flow_mode_a11y') : tr('composer_flow_mode')}
             onClick={toggleFlowMode}
-            style={{ ...composerPrimaryActionStyle(t, ready || !canStartAudio(conversationAudioGate) || flowMode), color: flowMode ? t.accent : t.text }}
           >
-            <Icon name="waveform" size={18} color="currentColor" stroke={2.15} />
+            <ComposerActionIcon action="voice" />
           </button>}
           <div className="composer-submit-actions" style={!canStop && !hasPrompt ? { display: 'none' } : undefined}>
             <span className="composer-stop-presence" data-visible={canStop && !hasPrompt} aria-hidden={!canStop || hasPrompt}>

@@ -594,16 +594,8 @@ struct Composer: View {
 
     private var flowModeButton: some View {
         Button(action: onFlowModeTap) {
-            Image(systemName: "waveform")
-            .font(.system(size: 18, weight: .medium))
-            .foregroundStyle(voiceInteractionMode == .flow ? t.accent : t.text)
-            .frame(width: 36, height: 36)
-            .background(
-                voiceInteractionMode == .flow
-                    ? t.accent.tint(0.15)
-                    : t.surfaceHover,
-                in: Circle()
-            )
+            ComposerTurnActionIcon(action: .voice)
+                .opacity(voiceInteractionMode == .flow ? 0.75 : 1)
         }
         .buttonStyle(ComposerActionButtonStyle())
         .accessibilityLabel("composer_flow_mode")
@@ -685,11 +677,7 @@ struct Composer: View {
                 // Desktop gives a drafted message precedence over Stop so
                 // users can queue text while a turn is running.
                 Button(action: send) {
-                    ComposerTurnActionIcon(
-                        systemName: "arrow.up",
-                        symbolSize: 15,
-                        background: t.accent
-                    )
+                    ComposerTurnActionIcon(action: .send)
                 }
                 .buttonStyle(ComposerActionButtonStyle())
                 .accessibilityLabel(streaming ? "composer_queue" : "composer_send")
@@ -698,11 +686,7 @@ struct Composer: View {
                 .opacity(canSubmit ? 1 : 0.45)
             } else if streaming || showDiscardRecovery {
                 Button(action: onStop) {
-                    ComposerTurnActionIcon(
-                        systemName: "stop.fill",
-                        symbolSize: 11,
-                        background: t.danger
-                    )
+                    ComposerTurnActionIcon(action: .stop)
                 }
                 .buttonStyle(ComposerActionButtonStyle())
                 .accessibilityLabel(showDiscardRecovery ? "composer_discard_recovery" : "composer_stop")
@@ -1224,17 +1208,39 @@ struct ComposerActionButtonStyle: ButtonStyle {
 }
 
 struct ComposerTurnActionIcon: View {
+    enum Action { case voice, send, stop }
     @Environment(\.theme) private var theme
-    let systemName: String
-    let symbolSize: CGFloat
-    let background: Color
+    let action: Action
 
     var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: symbolSize, weight: .bold))
-            .foregroundStyle(theme.windowBg)
-            .frame(width: 36, height: 36)
-            .background(background, in: Circle())
+        let ink: Color = theme.isDark ? .black : .white
+        let fill: Color = theme.isDark ? .white : .black
+        Canvas { context, size in
+            // Same 32-unit artwork as the shared desktop and web composer.
+            context.scaleBy(x: size.width / 32, y: size.height / 32)
+            var path = Path()
+            switch action {
+            case .voice:
+                for (index, height) in [CGFloat(4), 12, 8, 3].enumerated() {
+                    let x = CGFloat(10 + 4 * index)
+                    path.move(to: CGPoint(x: x, y: 16 - height / 2))
+                    path.addLine(to: CGPoint(x: x, y: 16 + height / 2))
+                }
+                context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+            case .send:
+                path.move(to: CGPoint(x: 16, y: 22))
+                path.addLine(to: CGPoint(x: 16, y: 10))
+                path.move(to: CGPoint(x: 10.75, y: 15.25))
+                path.addLine(to: CGPoint(x: 16, y: 10))
+                path.addLine(to: CGPoint(x: 21.25, y: 15.25))
+                context.stroke(path, with: .color(ink), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            case .stop:
+                let square = CGRect(x: 11, y: 11, width: 10, height: 10)
+                context.fill(Path(roundedRect: square, cornerRadius: 1.5), with: .color(ink))
+            }
+        }
+        .frame(width: 36, height: 36)
+        .background(action == .stop ? Color(white: theme.isDark ? 0.9 : 0.11) : fill, in: Circle())
     }
 }
 

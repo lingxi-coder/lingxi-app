@@ -450,8 +450,6 @@
   --composer-surface: var(--surface);
   --composer-ink: var(--ink);
   --composer-accent: var(--accent);
-  --composer-on-accent: var(--on-accent);
-  --composer-stop: var(--danger);
   --composer-attachment-text: var(--ink-2);
   --composer-attachment-fill: var(--bg);
   min-inline-size: 0;
@@ -481,7 +479,9 @@
   cursor: pointer;
 }
 .rc-chat-action:is(:hover, :focus-visible):not(:disabled, :has(> .composer-action-icon)) { outline: none; background: var(--accent-soft); color: var(--ink); }
-.rc-chat-action:disabled { opacity: .52; cursor: default; }
+.rc-chat-action:focus-visible:has(> .composer-action-icon) { outline: none; }
+.rc-chat-action:disabled { cursor: default; }
+.rc-chat-action:disabled:not(:has(> .composer-action-icon)) { opacity: .52; }
 .rc-composer .rc-add-attachment { inline-size: 40px; block-size: 40px; }
 .rc-attachment-menu {
   box-sizing: border-box;

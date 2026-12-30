@@ -9,6 +9,7 @@
 }
 .web-voice-action[aria-pressed=true], .web-voice-action[aria-expanded=true] { color: var(--accent); }
 .web-voice-action:disabled { opacity: .42; cursor: default; }
+.web-voice-action:has(> .composer-action-icon) { border-radius: 50%; background: transparent; opacity: 1; }
 .web-voice-panel {
   --voice-hover: var(--surface-2);
   --voice-tint: var(--accent-soft);
@@ -64,7 +65,7 @@
 }
 .web-voice-panel footer button { background: var(--surface-2); }
 .web-voice-panel button:is(:hover, :focus-visible) { background: var(--accent-soft); outline: none; }
-.web-voice-action:enabled:active, .web-voice-panel button:active { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.web-voice-action:enabled:active:not(:has(> .composer-action-icon)), .web-voice-panel button:active { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
 @container (max-width: 26rem) {
   .web-voice-source[data-automatic=true] small { grid-column: 1 / -1; }
   .web-voice-source[data-automatic=true] .voice-picker { grid-row: 1; padding-inline-end: 0; }

@@ -7,6 +7,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -55,12 +56,17 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -85,7 +91,6 @@ import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.ModelDetailsDialog
 import com.lingxi.code.components.ModelDetailsInfoButton
 import com.lingxi.code.components.UiTags
-import com.lingxi.code.components.tint
 import com.lingxi.code.bindings.client.ClientTextDto
 import com.lingxi.code.bindings.client.ImageRefDto
 import com.lingxi.code.model.ReasoningControl
@@ -104,8 +109,8 @@ import com.lingxi.code.theme.lingxiOutlinedColors
  * The bottom composer pill — ported from the iOS `Composer`.
  *
  * A rounded surface holding a multi-line text field, an attach (+) button, a
- * [ModelChip] dropdown, and a trailing action that swaps between a mic (when
- * empty) and an accent send button (when there is text). Send is hoisted via
+ * [ModelChip] dropdown, and a trailing voice, send, or stop action.
+ * Send is hoisted via
  * [onSend]; the selected [model] and [onModelChange] keep model selection in the
  * caller's state. [onMicLongPress] hooks the future voice-flow overlay.
  *
@@ -514,7 +519,7 @@ fun Composer(
                         showDiscardRecovery -> ComposerStopButton(
                             discardRecoveryDescription, UiTags.COMPOSER_DISCARD, onDiscardRecovery,
                         )
-                        // Idle with text: the accent Send button.
+                        // Idle with text: show Send.
                         hasText -> ComposerSendButton(
                             label = sendDescription,
                             enabled = submitEnabled,
@@ -531,8 +536,7 @@ fun Composer(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(CircleShape)
-                                    .background(if (flowModeActive) t.accent.tint(0.15f) else Color.Transparent)
-                                    .clickable(enabled = enabled, onClick = onFlowModeClick)
+                                    .clickable(enabled = enabled, role = Role.Button, onClick = onFlowModeClick)
                                     .semantics {
                                         contentDescription = if (flowModeActive) {
                                             flowModeOnDescription
@@ -542,11 +546,9 @@ fun Composer(
                                     },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                LXIcon(
-                                    name = LXIconName.AudioWave,
-                                    size = 18.dp,
-                                    color = if (flowModeActive) t.accent else t.text2,
-                                    stroke = 1.65f,
+                                ComposerTurnActionIcon(
+                                    TurnAction.Voice,
+                                    Modifier.alpha(if (!enabled) 0.45f else if (flowModeActive) 0.75f else 1f),
                                 )
                             }
                         }
@@ -618,17 +620,51 @@ internal fun ComposerInputSurface(
     )
 }
 
-// Keep a full touch target around the 36dp visual control.
+private enum class TurnAction { Voice, Send, Stop }
+
+// Draw the shared 32-unit artwork inside the existing 48dp touch target.
+@Composable
+private fun ComposerTurnActionIcon(action: TurnAction, modifier: Modifier = Modifier) {
+    val dark = LingXiTheme.palette.isDark
+    val ink = if (dark) Color.Black else Color.White
+    val fill = when {
+        action == TurnAction.Stop -> if (dark) Color(0xFFE6E6E6) else Color(0xFF1C1C1C)
+        dark -> Color.White
+        else -> Color.Black
+    }
+    Canvas(modifier.size(36.dp).background(fill, CircleShape)) {
+        val unit = size.width / 32f
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float, width: Float) {
+            drawLine(ink, Offset(x1 * unit, y1 * unit), Offset(x2 * unit, y2 * unit), width * unit, StrokeCap.Round)
+        }
+        when (action) {
+            TurnAction.Voice -> {
+                line(10f, 14f, 10f, 18f, 1.7f)
+                line(14f, 10f, 14f, 22f, 1.7f)
+                line(18f, 12f, 18f, 20f, 1.7f)
+                line(22f, 14.5f, 22f, 17.5f, 1.7f)
+            }
+            TurnAction.Send -> {
+                line(16f, 22f, 16f, 10f, 1.25f)
+                line(10.75f, 15.25f, 16f, 10f, 1.25f)
+                line(16f, 10f, 21.25f, 15.25f, 1.25f)
+            }
+            TurnAction.Stop -> drawRoundRect(
+                ink, Offset(11f * unit, 11f * unit), Size(10f * unit, 10f * unit), CornerRadius(1.5f * unit),
+            )
+        }
+    }
+}
+
 @Composable
 private fun ComposerStopButton(label: String, tag: String, onClick: () -> Unit) {
     Box(
         Modifier.size(48.dp).clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .testTag(tag).semantics { contentDescription = label }
-            .padding(6.dp).background(MaterialTheme.colorScheme.error, CircleShape),
+            .testTag(tag).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(12.dp).background(MaterialTheme.colorScheme.onError, RoundedCornerShape(3.dp)))
+        ComposerTurnActionIcon(TurnAction.Stop)
     }
 }
 
@@ -640,15 +676,23 @@ internal fun ComposerSendButton(
     modifier: Modifier = Modifier,
     icon: LXIconName = LXIconName.ArrowUp,
 ) {
-    val accent = LingXiTheme.palette.accent
     Box(
         modifier.size(48.dp).clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(6.dp)
-            .background(if (enabled) accent else accent.copy(alpha = 0.45f), CircleShape),
+            .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        LXIcon(icon, size = 18.dp, stroke = 2.2f, color = MaterialTheme.colorScheme.onPrimary, contentDescription = label)
+        if (icon == LXIconName.ArrowUp) {
+            ComposerTurnActionIcon(TurnAction.Send, Modifier.alpha(if (enabled) 1f else 0.45f))
+        } else {
+            val accent = LingXiTheme.palette.accent
+            Box(
+                Modifier.size(36.dp).background(if (enabled) accent else accent.copy(alpha = 0.45f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                LXIcon(icon, size = 18.dp, stroke = 2.2f, color = MaterialTheme.colorScheme.onPrimary)
+            }
+        }
     }
 }
 

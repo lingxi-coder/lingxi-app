@@ -921,11 +921,15 @@ for(const action of ['startTask','continueTask'])test(`a false ${action} retry c
  let release=()=>{},falseAck=false,inflight:Promise<unknown>|undefined,runs=0;const gate=new Promise<void>(resolve=>{release=resolve;});
  const f=action==='continueTask'?durable(t,async o=>o.bootstrap.type==='inspect_task'?checkpoint():o.bootstrap.type==='run'?interrupted():done()):fixture(t,async o=>{
   if(o.bootstrap.type==='inspect_scope')return {status:'inspected',cursor};if(o.bootstrap.type==='inspect_result')return {status:'not_found',cursor};if(o.bootstrap.type==='inspect_task')return absentCheckpoint();runs++;return done();});
+ // Hold the retry clock at the second response until the simulated restart.
+ // Slow fsync must not let a third RPC race the pending-state assertion.
+ let pausedAt:number|undefined;
+ (f.connector as any).options.monotonicNow=()=>pausedAt??performance.now();
  (f.connector as any).options.retryMs=100;await f.connector.publishLocalBot('owner',f.input);const original=f.mock.service.hostMessages,requests:any[]=[];
- f.mock.service.hostMessages=async(c,command)=>{if(command.action===action){requests.push(command);if(requests.length===1){inflight=gate.then(()=>original(c,command));throw Error('SERVICE_UNAVAILABLE');}if(requests.length===2){falseAck=true;return {execute:false,taskId:'task00001'} as any;}}return original(c,command);};
+ f.mock.service.hostMessages=async(c,command)=>{if(command.action===action){requests.push(command);if(requests.length===1){inflight=gate.then(()=>original(c,command));throw Error('SERVICE_UNAVAILABLE');}if(requests.length===2){pausedAt=performance.now();falseAck=true;return {execute:false,taskId:'task00001'} as any;}}return original(c,command);};
  f.mock.tasks.push(queued());f.mock.wake();await settle(()=>falseAck);await f.connector.idle();f.connector.close();
  const pending=(await f.privateStore.executions('owner'))[0]!;assert.equal(pending.grant!.phase,'pending');assert.equal(pending.grant!.rpcAttempts,2);assert.ok(existsSync(pending.batch.path));assert.equal(completions(f).length,0);assert.deepEqual(requests[0],requests[1]);
- release();await inflight;assert.equal(f.mock.tasks[0].state,'running');
+ pausedAt=undefined;release();await inflight;assert.equal(f.mock.tasks[0].state,'running');
  const restarted=new TeamConnector({...((f.connector as any).options),retryMs:10});t.after(()=>restarted.close());await finished({...f,connector:restarted});
  assert.equal(requests.length,2);assert.equal(completions(f)[0].payload.outcome,'completed');assert.equal(action==='startTask'?runs:(f as ReturnType<typeof durable>).launches.length,action==='startTask'?1:2);
 });
@@ -2739,7 +2743,14 @@ test('the tools of a Local App are listed as many whole tools as fit, the number
   apps.state.tools={calendar:[toolOf('app_000',{inputSchema:{type:'object',properties:{when:{type:'string'}}}})]};
   outcomes.push(await o.operate!(call('calendar','app_000',{q:'x'})));outcomes.push(await o.operate!(listTools('calendar')));outcomes.push(await o.operate!(call('calendar','app_000',{when:'now'})));
   for(let i=1;i<=64;i++)outcomes.push(await o.operate!(call('calendar','app_000',{when:String(i)},`task00001/t1/c${i}`)));return done();},{localApps:['calendar']},apps,{localApps:['calendar']});
- await f.connector.publishLocalBot('owner',f.input);f.mock.tasks.push(queued());f.mock.wake();await waitFor(()=>completions(f).length===1,20000);await f.connector.idle();
+ await f.connector.publishLocalBot('owner',f.input);f.mock.tasks.push(queued());f.mock.wake();
+ // Each accepted call persists a step. Bound stalls rather than the cumulative
+ // time of 64 filesystem commits on a busy test machine.
+ while (!completions(f).length) {
+  const previous=outcomes.length;
+  await waitFor(()=>outcomes.length>previous||completions(f).length>0,20000);
+ }
+ assert.equal(completions(f).length,1);await f.connector.idle();
  const shown=outcomes[0].result.tools;assert.ok(shown.length>20&&shown.length<tools.length);assert.ok(bytes(outcomes[0].result)<=OPERATION_BYTES);
  assert.deepEqual(shown.map((tool:any)=>tool.name),tools.slice(0,shown.length).map(tool=>tool.name),'in the order the host lists them');
  assert.deepEqual(outcomes[1],{established:true,succeeded:false,result:{error:'LOCAL_APP_TOOL_UNAVAILABLE'}});

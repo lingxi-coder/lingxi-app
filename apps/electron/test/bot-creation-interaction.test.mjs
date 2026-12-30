@@ -1,3 +1,4 @@
+import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -20,7 +21,7 @@ test('Bot setup works through the whole window: describe, prepare chat, stream p
   let child;
   try {
     await vite.listen();
-    child = spawn(electronBinary, [join(fixtureRoot, 'bot-creation-electron.mjs'), `http://127.0.0.1:${vite.httpServer.address().port}/bot-creation-fixture.html`], {
+    child = spawn(electronBinary, [...electronTestSwitches, join(fixtureRoot, 'bot-creation-electron.mjs'), `http://127.0.0.1:${vite.httpServer.address().port}/bot-creation-fixture.html`], {
       cwd: root, env: { ...process.env, ELECTRON_ENABLE_LOGGING: '0', ELECTRON_IS_DEV: '0', LINGXI_TEST_USER_DATA: join(temporary, 'electron') }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = ''; let errors = '';

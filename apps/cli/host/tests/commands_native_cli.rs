@@ -484,16 +484,17 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     let (actual_names, actual_remainder) = parse_runtime_command_preview(actual);
     let (mut expected_product_names, native_remainder) = parse_runtime_command_preview(native);
 
-    // The capture lists the prompt skill /workflow-authoring by name. The
-    // separate local command /workflows only contributes to "and N more".
+    // The capture lists /workflow-authoring by name. The manual-only
+    // /deep-research skill contributes to "and N more" without being listed.
     let authoring = expected_product_names
         .iter()
         .position(|name| name == "workflow-authoring")
         .expect("Native capture lists the workflow authoring skill");
     expected_product_names.remove(authoring);
+    assert_eq!(native_remainder, Some(30), "Native 2.1.295 capture");
     let expected_remainder = native_remainder
         .and_then(|count| count.checked_sub(1))
-        .expect("Native remainder includes the retired /workflows command");
+        .expect("Native remainder includes the retired /deep-research skill");
     let guide_positions = expected_product_names
         .iter()
         .enumerate()
@@ -529,7 +530,7 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     assert_eq!(
         actual_remainder,
         Some(expected_remainder),
-        "only /workflows was removed from the Native non-prompt commands"
+        "only /deep-research was removed from the unlisted Native commands"
     );
 }
 
@@ -594,6 +595,37 @@ struct CliFixtureEnvironment {
     cwd_path: PathBuf,
 }
 
+// The fixture polls for exit to enforce a deadline. Drain both pipes during
+// that wait so a full pipe cannot block a streaming CLI or truncate its output.
+struct CliOutputReaders {
+    stdout: thread::JoinHandle<Vec<u8>>,
+    stderr: thread::JoinHandle<Vec<u8>>,
+}
+
+impl CliOutputReaders {
+    fn start(child: &mut std::process::Child) -> Self {
+        fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                pipe.read_to_end(&mut bytes).expect("read CLI output");
+                bytes
+            })
+        }
+        Self {
+            stdout: drain(child.stdout.take().unwrap()),
+            stderr: drain(child.stderr.take().unwrap()),
+        }
+    }
+
+    fn wait(self, mut child: std::process::Child) -> std::process::Output {
+        std::process::Output {
+            status: child.wait().unwrap(),
+            stdout: self.stdout.join().unwrap(),
+            stderr: self.stderr.join().unwrap(),
+        }
+    }
+}
+
 impl CliFixtureEnvironment {
     fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
@@ -646,6 +678,7 @@ impl CliFixtureEnvironment {
             .stderr(Stdio::piped());
 
         let mut child = command.spawn().unwrap();
+        let readers = CliOutputReaders::start(&mut child);
         child.stdin.take().unwrap().write_all(input).unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -659,7 +692,7 @@ impl CliFixtureEnvironment {
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let output = child.wait_with_output().unwrap();
+        let output = readers.wait(child);
         let requests = stub.finish();
         (output, requests)
     }
@@ -1581,6 +1614,7 @@ fn public_cli_sigint_during_stream_open_matches_native_2_1_295() {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = ChildGuard(Some(command.spawn().unwrap()));
+    let readers = CliOutputReaders::start(child.child());
 
     let post_request = post_rx
         .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1614,7 +1648,7 @@ fn public_cli_sigint_during_stream_open_matches_native_2_1_295() {
     if !exited_without_cleanup {
         let _ = child.child().kill();
     }
-    let output = child.take().wait_with_output().unwrap();
+    let output = readers.wait(child.take());
     let _ = release_tx.send(());
     let requests = stub.join().unwrap();
     assert!(exited_without_cleanup, "SIGINT must exit within 60 seconds");

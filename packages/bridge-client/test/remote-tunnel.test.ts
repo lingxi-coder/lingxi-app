@@ -234,26 +234,42 @@ test('a message of several MiB crosses the tunnel intact, and the sender is held
   c.host.close('test_done');
 });
 
-test('RpcPeers talk over the tunnel in both directions at once', async () => {
+test('RpcPeers talk over the tunnel in both directions at once', { timeout: 10_000 }, async (t) => {
   const c = await connect();
   const viewerRpc = new RpcPeer(new MessageTransport(c.viewer), { clock: c.clock });
   const hostRpc = new RpcPeer(new MessageTransport(c.host), { clock: c.clock });
-  hostRpc.onRequest((method, params) => ({ method, reversed: String(params).split('').reverse().join('') }));
-  viewerRpc.onRequest((method) => `viewer answers ${method}`);
+  t.after(() => {
+    viewerRpc.close();
+    hostRpc.close();
+  });
+  let received = 0;
+  hostRpc.onRequest((method, params) => {
+    received++;
+    return { method, reversed: String(params).split('').reverse().join('') };
+  });
+  viewerRpc.onRequest((method) => {
+    received++;
+    return `viewer answers ${method}`;
+  });
 
-  const results: unknown[] = [];
   const requests = [
     ...Array.from({ length: 20 }, (_, n) => viewerRpc.request('reverse', `request-${n}`)),
     hostRpc.request('ask-viewer'),
   ];
-  for (const request of requests) void request.then((value) => results.push(value));
-  await drive(c.clock, () => results.length === requests.length, 'all answers');
-  assert.deepEqual(await Promise.all(requests), [
+  // Only the two batch flushes need fake time. Advancing on every event-loop
+  // turn can expire the RPCs while the real tunnel workers are still running.
+  async function flushBatches() {
+    await settle();
+    c.clock.advance(TUNNEL_FLUSH_DELAY_MS);
+    await until(() => received === requests.length, 'both peers to receive their requests');
+    await settle();
+    c.clock.advance(TUNNEL_FLUSH_DELAY_MS);
+  }
+  const [answers] = await Promise.all([Promise.all(requests), flushBatches()]);
+  assert.deepEqual(answers, [
     ...Array.from({ length: 20 }, (_, n) => ({ method: 'reverse', reversed: `request-${n}`.split('').reverse().join('') })),
     'viewer answers ask-viewer',
   ]);
-  viewerRpc.close();
-  hostRpc.close();
 });
 
 test('stream reconnects replay old frames; nothing is delivered twice', async () => {

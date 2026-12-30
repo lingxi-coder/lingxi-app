@@ -40,11 +40,17 @@ class NativeStyleUiTest {
     @get:Rule val rule = createAndroidComposeRule<androidx.activity.ComponentActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
-    private fun capture(name: String) {
+    private fun capture(name: String, tag: String? = null) {
         rule.waitForIdle()
         val file = File(context.getExternalFilesDir("native-ui-audit"), "$name.png")
         file.parentFile?.mkdirs()
-        file.outputStream().use { rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val image = if (tag == null) rule.onRoot().captureToImage().asAndroidBitmap() else {
+            // A bottom sheet is in a separate window. Cropping its local bounds
+            // against the activity can capture only the scrim on a short sheet.
+            rule.onNodeWithTag(tag).assertIsDisplayed()
+            checkNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        }
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun everySettingsDestinationInBothAppearances() {
@@ -70,6 +76,40 @@ class NativeStyleUiTest {
             capture("settings-${if (night) "dark" else "light"}-$index")
             rule.onRoot().assertIsDisplayed()
         }
+    }
+
+    @Test fun discordEditorInBothAppearances() {
+        val dark = mutableStateOf(false)
+        val appearance = AppearanceStore(context)
+        rule.setContent {
+            LingXiTheme(darkTheme = dark.value) {
+                SettingsHost(appearanceStore = appearance, isDark = dark.value, accentId = Accents.DEFAULT_ID,
+                    jump = SettingsJump(id = 1L, route = SettingsRoutes.CONNECT, origin = null))
+            }
+        }
+        rule.waitUntil(timeoutMillis = 15_000) {
+            rule.onAllNodesWithTag("connect.add").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("connect.add").performScrollTo().performClick()
+        val discord = rule.onNodeWithTag("connect.choose.discord")
+        discord.performScrollTo().assertIsDisplayed()
+        capture("connect-chooser-light", "connect.sheet")
+        discord.performClick()
+        val senders = rule.onNodeWithTag("connect.field.ALLOW")
+        val token = rule.onNodeWithTag("connect.field.BOT_TOKEN")
+        val save = rule.onNodeWithTag("connect.save")
+        senders.assertIsDisplayed()
+        token.assertIsDisplayed()
+        save.assertIsNotEnabled()
+        capture("connect-discord-light", "connect.sheet")
+        rule.runOnIdle { dark.value = true }
+        capture("connect-discord-dark", "connect.sheet")
+        // Use fake, in-memory values and never submit the draft to device storage.
+        senders.performTextInput("abc")
+        token.performTextInput("test-only")
+        save.assertIsNotEnabled()
+        senders.performTextReplacement("100,200")
+        save.assertIsEnabled()
     }
 
     @Test fun voiceSettingsRateInBothAppearances() {

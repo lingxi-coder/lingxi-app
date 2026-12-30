@@ -17,6 +17,41 @@ final class DesktopSettingsUITests: XCTestCase {
         return app
     }
 
+    func testConnectUsesLocalizedFieldNamesForTextAndSecureInputs() throws {
+        let app = launch()
+        let connect = app.buttons["settings.group.connect"].firstMatch
+        if !connect.isHittable { app.pageList.swipeUp() }
+        connect.tap()
+        let add = app.buttons["connect.add"].firstMatch
+        let existing = app.buttons["connect.row.discord"].firstMatch
+        if !add.waitForExistence(timeout: 6) || existing.exists {
+            try XCTSkipIf(existing.exists, "Leave the configured Discord account untouched")
+            XCTFail("Connect did not load")
+            return
+        }
+        add.tap()
+        let discord = app.buttons["connect.choose.discord"].firstMatch
+        if !discord.waitForExistence(timeout: 5) || !discord.isHittable { app.swipeUp() }
+        discord.tap()
+        let sender = app.textFields["connect.field.ALLOW"].firstMatch
+        let token = app.secureTextFields["connect.field.BOT_TOKEN"].firstMatch
+        XCTAssertTrue(sender.waitForExistence(timeout: 5))
+        XCTAssertEqual(sender.label, "允许私信的用户 ID")
+        XCTAssertEqual(token.label, "机器人令牌")
+        let back = app.buttons["connect.back"].firstMatch
+        let cancel = app.buttons["connect.cancel"].firstMatch
+        let save = app.buttons["connect.save"].firstMatch
+        XCTAssertFalse(cancel.exists)
+        XCTAssertEqual(save.label, "保存")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertLessThan(back.frame.maxX, save.frame.minX)
+        back.tap()
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        XCTAssertFalse(save.exists)
+        cancel.tap()
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+    }
+
     func testSearchKeepsDisconnectedEngineSettingsAccessible() {
         let app = launch()
         let search = app.pageSearchField

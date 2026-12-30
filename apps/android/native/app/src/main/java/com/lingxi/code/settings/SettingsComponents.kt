@@ -3,6 +3,7 @@ package com.lingxi.code.settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.selection.selectable
@@ -14,10 +15,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.lingxi.code.R
 import com.lingxi.code.components.LXIcon
 import com.lingxi.code.components.LXIconName
 import com.lingxi.code.components.LocalControlLabel
 import com.lingxi.code.theme.LXFont
+import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.lingxiOutlinedColors
 
@@ -117,6 +120,25 @@ fun DashedAddButton(title: String, modifier: Modifier = Modifier, onClick: () ->
         Spacer(Modifier.width(8.dp))
         Text(title)
     }
+}
+
+@Composable
+internal fun SettingsSearchField(query: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onChange,
+        label = { Text(settingsLabel("Search settings")) },
+        leadingIcon = { LXIcon(LXIconName.Search, size = 20.dp) },
+        trailingIcon = if (query.isNotEmpty()) {{
+            IconButton(onClick = { onChange("") }) {
+                LXIcon(LXIconName.X, size = 18.dp, contentDescription = stringResource(R.string.drawer_clear_search_a11y))
+            }
+        }} else null,
+        singleLine = true,
+        shape = LXRadius.field,
+        modifier = modifier.fillMaxWidth(),
+        colors = lingxiOutlinedColors(),
+    )
 }
 
 @Composable

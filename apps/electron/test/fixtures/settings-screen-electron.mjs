@@ -2,6 +2,7 @@ import { configureFixtureWindow } from './electron-test-environment.mjs';
 import { runSettingsFixture } from './settings-screen-process.mjs';
 import { app, BrowserWindow } from 'electron';
 import fusionEnabled from '../../../../config/fusion-enabled.json' with { type: 'json' };
+import connectCatalog from '../../../../resources/connect/channels.json' with { type: 'json' };
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -21,6 +22,129 @@ async function waitFor(webContents, expression, timeout = 8000) {
     await delay(25);
   }
   throw new Error(`timed out waiting for: ${expression}`);
+}
+
+// Run in the renderer. Check the actual scrollport and hit targets, including
+// fields which only become visible after scrolling a short window.
+function measureConnectEditor() {
+  const modal = document.querySelector('.im-modal[open]');
+  const detail = modal.querySelector('.im-detail');
+  const inputs = [...detail.querySelectorAll('input')];
+  const buttons = [...modal.querySelectorAll('footer button')];
+  const reachable = element => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && rect.left >= 0 && rect.right <= innerWidth + 1 &&
+      rect.top >= 0 && rect.bottom <= innerHeight + 1 &&
+      element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  };
+  const fields = inputs.map(input => {
+    input.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    const label = input.labels[0]?.textContent.trim();
+    return {
+      name: input.name,
+      type: input.type,
+      autocomplete: input.autocomplete,
+      labelled: !!label && !label.startsWith('connect_'),
+      editable: reachable(input) && input.required && !input.readOnly && !input.disabled,
+      section: input.closest('.im-field-section')?.dataset.section,
+    };
+  });
+  detail.scrollTop = detail.scrollHeight;
+  const sections = [...detail.querySelectorAll('.im-field-section')];
+  return {
+    fields,
+    title: modal.querySelector('header h2').textContent,
+    scheme: getComputedStyle(modal).colorScheme,
+    groups: sections.map(section => section.querySelector('h3')?.textContent.trim()),
+    fits: [modal, ...modal.querySelectorAll('header, .im-editor, .im-detail, .im-row, footer')]
+      .every(el => el.scrollWidth <= el.clientWidth + 1),
+    scrollable: detail.scrollHeight <= detail.clientHeight + 1 ||
+      (['auto', 'scroll'].includes(getComputedStyle(detail).overflowY) && detail.scrollTop > 0),
+    actions: buttons.length === 2 && buttons.every(reachable),
+  };
+}
+
+async function runConnectPicker(window, webContents) {
+  const ids = [...connectCatalog.map(channel => channel.id), 'qq', 'teams', 'googlechat'];
+  const run = expression => webContents.executeJavaScript(expression);
+  const wait = expression => waitFor(webContents, expression);
+  const key = keyCode => {
+    webContents.sendInputEvent({ type: 'keyDown', keyCode });
+    webContents.sendInputEvent({ type: 'keyUp', keyCode });
+  };
+  const capture = async name => {
+    const folder = process.env.LINGXI_SETTINGS_SCREENSHOT_DIR;
+    if (!folder) return;
+    mkdirSync(folder, { recursive: true });
+    await delay(160);
+    const theme = new URL(url).searchParams.get('theme');
+    writeFileSync(join(folder, theme + '-' + name + '.png'), (await window.capturePage()).toPNG());
+  };
+  await configureFixtureWindow(window);
+  window.setContentSize(760, 600);
+  if (process.env.LINGXI_SETTINGS_SCREENSHOT_DIR) window.showInactive();
+  await run(`
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    window.lingxi.imChannels = async command => {
+      if (command.action !== 'list') throw new Error('Read-only fixture');
+      return ${JSON.stringify(ids)}.map(id => ({
+        id, scope: 'fixture', status: 'stopped', revision: '', values: {}, saved: [], sessions: [],
+      }));
+    };
+    window.__settingsScreenTest.selectPage('im-channels');
+  `);
+  await wait('!!document.querySelector(".im-welcome .im-add")');
+  await run('document.querySelector(".im-add").click()');
+  await wait('document.activeElement.matches(".im-search input")');
+  await capture('connect-picker');
+  await webContents.insertText('discord');
+  await wait('document.querySelectorAll(".im-picker .im-item").length === 1');
+  key('Enter');
+  await wait('document.activeElement.id === "im-ALLOW"');
+  const editor = await run(`(() => {
+    const modal = document.querySelector('.im-modal[open]');
+    return {
+      title: modal.querySelector('h2').textContent,
+      secret: modal.querySelector('#im-BOT_TOKEN')?.type,
+      aligned: modal.querySelector('#im-BOT_TOKEN').offsetLeft === modal.querySelector('#im-ALLOW').offsetLeft,
+      fits: [...modal.querySelectorAll('.im-row, .im-detail, footer')].every(el => el.scrollWidth <= el.clientWidth + 1),
+    };
+  })()`);
+  await capture('discord-editor');
+  await run('document.querySelector(".im-modal header button").click()');
+  await wait('document.activeElement.matches(".im-search input") && document.activeElement.value === "discord"');
+  key('Escape');
+  await wait(`document.activeElement.matches(".im-search input") && !document.activeElement.value &&
+    document.querySelectorAll(".im-picker .im-item").length === ${ids.length}`);
+
+  const layouts = [];
+  for (const [width, height] of [[760, 700], [520, 380]]) {
+    window.setContentSize(width, height);
+    await wait(`innerWidth === ${width} && innerHeight === ${height}`);
+    for (const id of ids) {
+      await run(`document.querySelector('.im-picker [data-channel="${id}"]').click()`);
+      await wait('!!document.querySelector(".im-editor input")');
+      await capture(`connect-${id}-${width}`);
+      const layout = await run(`(${measureConnectEditor})()`);
+      // Fakechat is initially valid because its only field has a default port.
+      // Clear all port defaults to test genuinely blank forms, then restore
+      // them so navigating back never discards an unsaved change.
+      const port = await run('document.querySelector("#im-PORT")?.value');
+      const setPort = value => run(`(() => {
+        const input = document.querySelector('#im-PORT');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      })()`);
+      if (port) await setPort('');
+      const blankBlocked = await run(`[...document.querySelectorAll('.im-editor input')].every(input => !input.value) &&
+        document.querySelector('.im-editor button[type=submit]').disabled`);
+      if (port) await setPort(port);
+      layouts.push({ id, width, ...layout, blankBlocked });
+      await run('document.querySelector(".im-modal header button").click()');
+      await wait('document.activeElement.matches(".im-search input")');
+    }
+  }
+  return { editor, layouts };
 }
 
 async function runUsageScenario(window, webContents) {
@@ -1899,6 +2023,7 @@ async function main() {
       : scenario === 'macos-controls' ? await runMacosControls(window, webContents)
       : scenario === 'tools-layout' ? await runToolsLayout(window, webContents)
       : scenario === 'macos-audit' ? await runMacosAudit(window, webContents)
+      : scenario === 'connect-picker' ? await runConnectPicker(window, webContents)
       : scenario === 'usage' ? await runUsageScenario(window, webContents)
       : scenario === 'provider-region' ? await runProviderRegionScenario(window, webContents)
       : scenario === 'customize' ? await runCustomizeScenario(window, webContents)

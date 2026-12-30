@@ -52,6 +52,16 @@ function channelDescription(id: string) {
   return remote;
 }
 
+// Distinguish services with the same initial even when color is unavailable.
+const channelMarks: Record<string, [string, string]> = {
+  qq: ['QQ', '#1269b3'], teams: ['MT', '#514ca6'], googlechat: ['GC', '#137a56'],
+  weixin: ['WX', '#087944'], slack: ['SL', '#6c376f'], discord: ['DC', '#505dc8'],
+  imessage: ['iM', '#147b43'], wecom: ['WC', '#2066b6'], feishu: ['FS', '#275ac7'],
+  lark: ['LK', '#10777e'], dingtalk: ['DT', '#2063c1'], whatsapp: ['WA', '#157746'],
+  messenger: ['MS', '#3654df'], instagram: ['IG', '#ae3364'], line: ['LN', '#11723e'],
+  viber: ['VB', '#754da7'], matrix: ['MX', '#353539'], zulip: ['ZU', '#166d78'],
+};
+
 function ChannelIcon({ channel }: { channel: Channel }) {
   if (channel.id === 'fakechat') return (
     <span className="im-channel-icon" aria-hidden="true">
@@ -60,15 +70,10 @@ function ChannelIcon({ channel }: { channel: Channel }) {
         </svg>
       </span>
   );
-  const colors: Record<string, string> = {
-    qq: '#1277c0', teams: '#514ca6', googlechat: '#137a56',
-    weixin: '#149e5f', telegram: '#1684bb', slack: '#6c376f', discord: '#5865cc', imessage: '#178849',
-    wecom: '#256fc6', feishu: '#3266d7', lark: '#168e92', dingtalk: '#2671d8', whatsapp: '#17804c',
-    messenger: '#3654df', instagram: '#c83f75', line: '#168344', viber: '#7954ad', matrix: '#353539', zulip: '#1a7984',
-  };
+  const [mark, background] = channelMarks[channel.id] ?? [channel.id[0]!.toUpperCase(), '#0c71a7'];
   return (
-    <span className="im-channel-icon" aria-hidden="true" style={{ background: colors[channel.id] }}>
-      {channel.id === 'telegram' ? <Icon name="send" size={18} /> : channel.id[0]!.toUpperCase()}
+    <span className="im-channel-icon" aria-hidden="true" style={{ background }}>
+      {channel.id === 'telegram' ? <Icon name="send" size={18} /> : mark}
     </span>
   );
 }
@@ -89,7 +94,7 @@ function ConnectionDialog({ title, onClose, onBack, children, busy, picker = fal
   useLayoutEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();
-    dialog.querySelector<HTMLInputElement>('input[type=search]')?.focus();
+    dialog.querySelector<HTMLInputElement>('input:enabled:not([readonly])')?.focus({ preventScroll: true });
     return () => dialog.close();
   }, []);
   return (
@@ -111,10 +116,10 @@ function ConnectionDialog({ title, onClose, onBack, children, busy, picker = fal
   );
 }
 
-function ChannelPicker({ available, onSelect, onClose }: {
-  available: Channel[]; onSelect: (id: string) => void; onClose: () => void;
+function ChannelPicker({ available, query, onQuery, onSelect, onClose }: {
+  available: Channel[]; query: string; onQuery: (value: string) => void;
+  onSelect: (id: string) => void; onClose: () => void;
 }) {
-  const [query, setQuery] = useState('');
   const search = query.trim().toLowerCase();
   const results = available.filter(channel => (channel.id + ' ' + channel.label).toLowerCase().includes(search));
   return (
@@ -122,7 +127,17 @@ function ChannelPicker({ available, onSelect, onClose }: {
       <label className="im-search">
         <Icon name="search" size={16} />
         <input type="search" value={query} placeholder={tr('desktop_connect_search')} aria-label={tr('desktop_connect_search')}
-          onChange={event => setQuery(event.target.value)} />
+          onChange={event => onQuery(event.target.value)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Enter' && results.length === 1) {
+              event.preventDefault();
+              onSelect(results[0].id);
+            } else if (event.key === 'Escape' && query) {
+              event.preventDefault();
+              onQuery('');
+            }
+          }} />
       </label>
       <div className="im-channel-list">
         {results.map(channel => (
@@ -134,7 +149,7 @@ function ChannelPicker({ available, onSelect, onClose }: {
             <Icon name="chevronR" size={15} />
           </button>
         ))}
-        {!results.length && <p>{tr('desktop_connect_no_results')}</p>}
+        {!results.length && <p role="status">{tr('desktop_connect_no_results')}</p>}
       </div>
     </ConnectionDialog>
   );
@@ -160,7 +175,7 @@ function LocalAddress({ address, webhook }: { address: string; webhook: boolean 
   }
 
   return (
-    <div className="im-row">
+    <div className="im-row im-endpoint">
       <div>
         {tr(webhook ? 'desktop_connect_callback' : 'desktop_connect_address')}
         {webhook && <p>{tr('desktop_connect_forward')}</p>}
@@ -168,7 +183,7 @@ function LocalAddress({ address, webhook }: { address: string; webhook: boolean 
       <div className="im-address">
         {address ? (
           <>
-            <code>{address}</code>
+            <code dir="ltr">{address}</code>
             <button type="button" className="im-icon-button" aria-label={tr('desktop_connect_copy')}
               onClick={() => void copy()}>
               <Icon name={result === 'copied' ? 'check' : 'copy'} size={15} />
@@ -183,16 +198,53 @@ function LocalAddress({ address, webhook }: { address: string; webhook: boolean 
   );
 }
 
+const guidHint = 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx';
+const fieldExamples: Record<string, string> = {
+  PORT: '8787', GRAPH_VERSION: 'vXX.X', AUDIENCE: 'https://chat.example.org/events',
+  ROOMS: '!room:example.org', USER: '@bot:example.org', EMAIL: 'bot@zulip.example.org',
+  PHONE_ID: '123456789012345', PAGE_ID: '123456789012345', ACCOUNT_ID: '17841400000000000',
+  DESTINATION: 'U…', TENANT_ID: guidHint, APP_SECRET: 'App Secret', VERIFY_TOKEN: 'Verify Token',
+  ACCESS_TOKEN: 'Access Token', CHANNEL_SECRET: 'Channel Secret', API_KEY: 'API Key',
+};
+const channelExamples: Record<string, Record<string, string>> = {
+  discord: { ALLOW: '123456789012345678', BOT_TOKEN: 'Discord · Bot Token' },
+  telegram: { ALLOW: '123456789', BOT_TOKEN: '123456789:…' },
+  slack: { ALLOW: 'U0123456789', APP_TOKEN: 'xapp-…', BOT_TOKEN: 'xoxb-…' },
+  imessage: { ALLOW: '+12025550123, mail@example.org' },
+  weixin: { BOT_TOKEN: 'iLink · Bot Token' },
+  wecom: { BOT_ID: 'aibot…', SECRET: 'Bot Secret' },
+  feishu: { ALLOW: 'ou_…', APP_ID: 'cli_0123456789abcdef' },
+  lark: { ALLOW: 'ou_…', APP_ID: 'cli_0123456789abcdef' },
+  dingtalk: { CLIENT_ID: 'ding…' },
+  whatsapp: { ALLOW: '12025550123' },
+  messenger: { ALLOW: '1234567890123456' },
+  instagram: { ALLOW: '12345678901234567' },
+  line: { ALLOW: 'U…', ACCESS_TOKEN: 'Channel Access Token' },
+  viber: { BOT_TOKEN: 'Viber · Bot Token' },
+  matrix: { ALLOW: '@user:example.org', SERVER: 'https://matrix.example.org' },
+  zulip: { ALLOW: '123456', SERVER: 'https://zulip.example.org' },
+  qq: { APP_ID: '123456789' },
+  teams: { APP_ID: guidHint, ALLOW: guidHint },
+};
+
 function fieldHint(key: string, channel: Channel, saved: boolean) {
   if (saved) return tr('connect_saved');
-  if (key === 'ALLOW') return channel.senderHint;
-  if (key === 'SERVER') return 'https://…';
-  if (key === 'GRAPH_VERSION') return 'vXX.X';
-  if (key === 'AUDIENCE') return 'https://chat.example.org/events';
-  if (key === 'APP_ID' && channel.id === 'qq') return '123456789';
-  if (key === 'TENANT_ID' || (key === 'APP_ID' && channel.id === 'teams')) return 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx';
-  if (key === 'APP_ID') return 'cli_0123456789abcdef';
-  return '';
+  return channelExamples[channel.id]?.[key] ?? fieldExamples[key]
+    ?? (key === 'ALLOW' ? channel.senderHint : '');
+}
+
+function fieldSection(key: string) {
+  if (key === 'ALLOW' || key === 'ROOMS') return 'access';
+  if (['SERVER', 'PORT', 'GRAPH_VERSION', 'AUDIENCE'].includes(key)) return 'connection';
+  return 'identity';
+}
+
+function fieldInputMode(key: string, id: string) {
+  if (key === 'SERVER' || key === 'AUDIENCE') return 'url';
+  if (key === 'EMAIL') return 'email';
+  if (['PORT', 'PHONE_ID', 'PAGE_ID', 'ACCOUNT_ID'].includes(key) || (key === 'APP_ID' && id === 'qq')) return 'numeric';
+  // Sender lists also need a comma, including those made up of numeric IDs.
+  return 'text';
 }
 
 function RemoveDialog({ name, onCancel, onRemove }: {
@@ -338,6 +390,58 @@ function ConnectionEditor({ row, channel, busy, disconnected, error, clearError,
     </ConnectionDialog>
   );
 
+  function renderField(key: string) {
+    const secret = secretField(key);
+    const saved = base.saved.includes(key);
+    const portField = key === 'PORT';
+    const invalid = invalidFields.includes(key) && (portField || !!value(key) || edit?.draft[key] !== undefined);
+    const example = fieldHint(key, channel, saved && !serverChanged);
+    const sender = key === 'ALLOW' && channel.senderHint !== example ? channel.senderHint : undefined;
+    const hint = portField && invalid ? tr('connect_port_range')
+      : portField && local && row.status === 'failed' && !dirty ? tr('desktop_connect_port_failed')
+      : saved && serverChanged && !value(key).trim() ? tr('connect_new_server')
+      : key === 'ALLOW' && numericSenderChannels.has(channel.id) ? tr('connect_numeric_ids')
+      : invalid ? tr('connect_invalid')
+      : key === 'ALLOW' || key === 'ROOMS' ? tr('connect_separate') : '';
+    return (
+      <div className="im-row im-field" key={key}>
+        <div className={portField ? 'im-port-label' : undefined}>
+          <label htmlFor={`im-${key}`}>{tr(key === 'ALLOW' ? `connect_sender_${channel.id}` : `connect_${key.toLowerCase()}`)}</label>
+          {hint && <p id={`im-hint-${key}`} className={invalid || portField ? 'im-error' : undefined} role={invalid ? 'alert' : undefined}>
+            {sender && <bdi className="im-sender-hint">{sender}</bdi>}{hint}
+          </p>}
+        </div>
+        <input id={`im-${key}`} type={secret ? 'password' : 'text'} name={key}
+          inputMode={fieldInputMode(key, channel.id)} autoCapitalize="none" autoCorrect="off" dir="ltr"
+          autoComplete={secret ? 'new-password' : 'off'} spellCheck={false}
+          required={!saved || serverChanged} readOnly={active || busy}
+          aria-invalid={invalid || undefined} aria-describedby={hint ? `im-hint-${key}` : undefined}
+          placeholder={active && saved ? '••••••••' : example}
+          value={value(key)}
+          onChange={event => {
+            const draft = { ...edit?.draft, [key]: event.target.value };
+            setEdit(Object.keys(draft).some(k => draft[k] !== savedValue(k)) ? { base, draft } : undefined);
+            clearError();
+          }}
+        />
+      </div>
+    );
+  }
+
+  const endpoint = hasPort && (!conflict || active) && <LocalAddress key={address} address={address} webhook={webhook} />;
+  const fields = channel.fields.length < 4 ? (
+    <Card>{channel.fields.map(renderField)}{endpoint}</Card>
+  ) : ['access', 'identity', 'connection'].map(section => {
+    const keys = channel.fields.filter(key => fieldSection(key) === section);
+    if (!keys.length) return null;
+    return (
+      <section key={section} className="im-field-section" data-section={section} aria-labelledby={`im-section-${section}`}>
+        <h3 id={`im-section-${section}`}>{tr(`connect_section_${section}`)}</h3>
+        <Card>{keys.map(renderField)}{section === 'connection' && endpoint}</Card>
+      </section>
+    );
+  });
+
   return (
     <ConnectionDialog title={channel.label} busy={busy} onClose={close} onBack={!row.revision ? back : undefined}>
       <form className="im-editor" autoComplete="off" aria-busy={busy} onSubmit={event => {
@@ -352,44 +456,7 @@ function ConnectionEditor({ row, channel, busy, disconnected, error, clearError,
               <p>{channelDescription(channel.id)}</p>
             </div>
           </div>
-          <Card>
-            {channel.fields.map(key => {
-              const secret = secretField(key);
-              const saved = base.saved.includes(key);
-              const portField = key === 'PORT';
-              const invalid = invalidFields.includes(key) && (portField || !!value(key) || edit?.draft[key] !== undefined);
-              const hint = portField && invalid ? tr('connect_port_range')
-                : portField && local && row.status === 'failed' && !dirty ? tr('desktop_connect_port_failed')
-                : saved && serverChanged && !value(key).trim() ? tr('connect_new_server')
-                : key === 'ALLOW' && numericSenderChannels.has(channel.id) ? tr('connect_numeric_ids')
-                : invalid ? tr('connect_invalid')
-                : key === 'ALLOW' || key === 'ROOMS' ? tr('connect_separate') : '';
-              return (
-                <div className="im-row im-field" key={key}>
-                  <div className={portField ? 'im-port-label' : undefined}>
-                    <label htmlFor={`im-${key}`}>{tr(`connect_${key.toLowerCase()}`)}</label>
-                    {hint && <p id={`im-hint-${key}`} className={invalid || portField ? 'im-error' : undefined} role={invalid ? 'alert' : undefined}>
-                      {hint}
-                    </p>}
-                  </div>
-                  <input id={`im-${key}`} type={secret ? 'password' : 'text'} name={key}
-                    inputMode={portField ? 'numeric' : undefined}
-                    autoComplete={secret ? 'new-password' : 'off'} spellCheck={false}
-                    required={!saved || serverChanged} readOnly={active || busy}
-                    aria-invalid={invalid || undefined} aria-describedby={hint ? `im-hint-${key}` : undefined}
-                    placeholder={active && saved ? '••••••••' : fieldHint(key, channel, saved && !serverChanged)}
-                    value={value(key)}
-                    onChange={event => {
-                      const draft = { ...edit?.draft, [key]: event.target.value };
-                      setEdit(Object.keys(draft).some(k => draft[k] !== savedValue(k)) ? { base, draft } : undefined);
-                      clearError();
-                    }}
-                  />
-                </div>
-              );
-            })}
-            {hasPort && (!conflict || active) && <LocalAddress key={address} address={address} webhook={webhook} />}
-          </Card>
+          {fields}
           {row.revision && !conflict && <Sessions row={row} disabled={disabled || row.status === 'stopping'}
             onAction={(action, key, generation) => act(action, { key, generation })} />}
         </div>
@@ -440,6 +507,7 @@ function AccountConnections() {
   const t = useT();
   const [rows, setRows] = useState<ImState[]>([]);
   const [selected, select] = useState<string>();
+  const [channelQuery, setChannelQuery] = useState('');
   const [error, setError] = useState(false);
   const [disconnected, setDisconnected] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -500,9 +568,11 @@ function AccountConnections() {
   }, [api, retry]);
 
   const scope = rows[0]?.scope;
-  useLayoutEffect(() => { select(undefined); setError(false); }, [scope]);
+  useLayoutEffect(() => { select(undefined); setChannelQuery(''); setError(false); }, [scope]);
 
   const show = (id?: string) => {
+    // Keep the picker search on Back, clear it on dismissal or save.
+    if (!id) setChannelQuery('');
     setError(false);
     select(id);
   };
@@ -543,6 +613,7 @@ function AccountConnections() {
   return (
     <section className="im-settings" style={{
       '--im-surface': t.surface, '--im-fill': t.surfaceHover, '--im-divider': t.border,
+      '--im-choice-count': available.length,
       '--im-text': t.text, '--im-secondary': t.text2, '--im-muted': t.text3,
       '--im-accent': t.accent, '--im-focus': t.accentBg, '--im-danger': t.danger, '--im-warn': t.warn,
       colorScheme: t.dark ? 'dark' : 'light',
@@ -552,7 +623,10 @@ function AccountConnections() {
         {saved.length > 0 && (available.length ? add : <p>{tr('connect_all_added')}</p>)}
       </header>
       {!api || rows.length === 0 ? (
-        <p role="status">{tr(disconnected || !api ? 'desktop_connect_service' : 'desktop_shell_reading')}</p>
+        <div className="im-empty im-welcome" role="status">
+          <Icon name="plug" size={32} />
+          <p>{tr(disconnected || !api ? 'desktop_connect_service' : 'desktop_shell_reading')}</p>
+        </div>
       ) : saved.length === 0 ? (
         <div className="im-empty im-welcome">
           <Icon name="plug" size={32} />
@@ -578,7 +652,8 @@ function AccountConnections() {
           })}
         </Card>
       )}
-      {selected === 'add' && <ChannelPicker available={available} onSelect={show} onClose={() => show()} />}
+      {selected === 'add' && <ChannelPicker available={available} query={channelQuery}
+        onQuery={setChannelQuery} onSelect={show} onClose={() => show()} />}
       {channel && row && (
         <ConnectionEditor key={row.scope + row.id} row={row} channel={channel} busy={busy}
           disconnected={disconnected} error={error} clearError={() => setError(false)}

@@ -1,6 +1,47 @@
 import XCTest
 @testable import LingxiCode
 
+final class ConnectChannelPresentationTests: XCTestCase {
+    func testEveryMobileChannelIsSearchableAndKeepsAllFieldsExactlyOnce() throws {
+        let channels = try ConnectChannel.catalog()
+        XCTAssertEqual(channels.count, 17)
+        XCTAssertEqual(Set(channels.map(\.monogram)).count, channels.count)
+        for channel in channels {
+            XCTAssertTrue(channel.matches("   "))
+            XCTAssertTrue(channel.matches(" \(channel.id.uppercased()) "), channel.id)
+            XCTAssertTrue(channel.matches(channel.label), channel.id)
+            XCTAssertFalse(channel.matches("no-such-channel"))
+            let sections = channel.sections
+            let keys = sections.flatMap(\.keys)
+            XCTAssertEqual(keys.sorted(), channel.fields.sorted(), channel.id)
+            XCTAssertEqual(keys.first, channel.fields.first, channel.id)
+            XCTAssertFalse(sections.contains { $0.keys.isEmpty })
+            if keys.count < 4 {
+                XCTAssertEqual(sections.count, 1)
+                XCTAssertNil(sections.first?.id)
+            } else {
+                XCTAssertEqual(sections.map(\.id), [.access, .identity, .connection], channel.id)
+            }
+            for key in keys {
+                XCTAssertFalse(channel.fieldName(key).hasPrefix("connect_"), "\(channel.id).\(key)")
+                if ConnectChannel.secret(key) { XCTAssertTrue(channel.example(key).isEmpty) }
+            }
+        }
+    }
+
+    func testGroupedEditorsKeepAccountAndAccessFieldsDistinct() throws {
+        let channels = try ConnectChannel.catalog()
+        let matrix = try XCTUnwrap(channels.first { $0.id == "matrix" })
+        XCTAssertEqual(matrix.sections.map(\.keys), [["ALLOW", "ROOMS"], ["USER", "ACCESS_TOKEN"], ["SERVER"]])
+        XCTAssertTrue(matrix.matches("tri"))
+        let wecom = try XCTUnwrap(channels.first { $0.id == "wecom" })
+        XCTAssertTrue(wecom.matches("企业微信"))
+        XCTAssertFalse(wecom.matches("weixin"))
+        let mobile = try XCTUnwrap(channels.first { $0.id == "imessage" })
+        XCTAssertNotEqual(mobile.fieldName("ALLOW"), wecom.fieldName("ALLOW"))
+    }
+}
+
 final class ConnectRepositoryTests: XCTestCase {
     func testDeferredDraftAndApprovalAreBoundToOneLogin() {
         let owner = ConnectOwner(uid: "a", generation: UUID())

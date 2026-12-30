@@ -61,6 +61,9 @@ data class Palette(
     /** True when this palette is the dark appearance. */
     val isDark: Boolean,
 ) {
+    // Inset groups sit above a neutral canvas in both appearances.
+    val groupedBackground: Color get() = if (isDark) windowBg else appBg
+    val groupedSurface: Color get() = if (isDark) surface else windowBg
     val selection: Color get() = lerp(sidebarBg, accent, 0.10f)
 
     /** Return a copy with the accent swapped (Appearance accent override). */

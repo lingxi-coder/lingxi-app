@@ -227,7 +227,7 @@ fun SettingsHost(
 
             SettingsConnectionBanner(engineSettingsState, reconnectSafely)
             Row(Modifier.fillMaxSize()) {
-            if (wide) Box(Modifier.width(280.dp).verticalScroll(listScroll).padding(16.dp).testTag(SettingsTags.DESKTOP_NAV)) {
+            if (wide) Box(Modifier.width(280.dp).verticalScroll(listScroll).testTag(SettingsTags.DESKTOP_NAV)) {
                 // The root's right pane is the General page, so that entry is the one to mark there.
                 DesktopSettingsNavigation(
                     // Replace the page on the right rather than stacking one per tap: Back then ends a jump in one step.

@@ -102,6 +102,31 @@ class DesktopSettingsUiTest {
             file.outputStream().use { rule.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it) }
         }
     }
+
+    @Test fun discordSearchKeepsTheConnectionSelectedAndCanBeCleared() {
+        val selected = mutableStateOf(SettingsRoutes.GENERAL)
+        val dark = mutableStateOf(false)
+        rule.setContent {
+            LingXiTheme(darkTheme = dark.value) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    DesktopSettingsNavigation(onNavigate = { selected.value = it }, selected = selected.value)
+                }
+            }
+        }
+        rule.onNode(hasSetTextAction()).performTextInput("Discord")
+        rule.onNodeWithText(label(R.string.settings_appearance)).assertDoesNotExist()
+        val connect = rule.onNodeWithText(label(R.string.settings_group_connect))
+        connect.performScrollTo().assertIsNotSelected().performClick().assertIsSelected()
+        rule.runOnIdle {
+            assertEquals(SettingsRoutes.CONNECT, selected.value)
+            dark.value = true
+        }
+        connect.assertIsSelected()
+        rule.onNodeWithContentDescription(label(R.string.drawer_clear_search_a11y)).performScrollTo().performClick()
+        rule.onNodeWithText(label(R.string.settings_appearance)).assertExists()
+        connect.assertIsSelected()
+    }
+
     @Test fun searchFindsProviderRoutingAndNavigates() {
         var destination = ""
         lateinit var focusManager: androidx.compose.ui.focus.FocusManager

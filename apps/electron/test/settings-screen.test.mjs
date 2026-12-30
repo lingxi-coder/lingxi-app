@@ -1,5 +1,6 @@
 import { electronTestSwitches } from './fixtures/electron-test-environment.mjs';
 import fusionEnabled from '../../../config/fusion-enabled.json' with { type: 'json' };
+import connectCatalog from '../../../resources/connect/channels.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,6 +59,48 @@ async function runScenario(scenario, fixtureTheme = process.env.LINGXI_SETTINGS_
     rmSync(temporaryUserData, { recursive: true, force: true });
   }
 }
+
+test('Connect opens Discord from search, preserves the query until Escape and fits all editors in short windows', async () => {
+  const channels = [
+    ...connectCatalog,
+    { id: 'qq', label: 'QQ Bot · C2C', fields: ['ALLOW', 'APP_ID', 'APP_SECRET', 'PORT'] },
+    { id: 'teams', label: 'Microsoft Teams · Personal', fields: ['ALLOW', 'TENANT_ID', 'APP_ID', 'APP_SECRET', 'PORT'] },
+    { id: 'googlechat', label: 'Google Chat · DM', fields: ['ALLOW', 'AUDIENCE', 'PORT'] },
+  ];
+  for (const theme of ['light', 'dark']) {
+    const { editor, layouts } = await runScenario('connect-picker', theme);
+    assert.deepEqual(editor, { title: 'Discord', secret: 'password', aligned: true, fits: true });
+    for (const width of [760, 520]) {
+      const rows = layouts.filter(row => row.width === width);
+      assert.deepEqual(rows.map(row => row.id), channels.map(channel => channel.id));
+      for (const [index, row] of rows.entries()) {
+        const { label, fields } = channels[index];
+        const context = `${theme} ${width}px ${row.id}`;
+        assert.equal(row.title, label, context);
+        assert.equal(row.scheme, theme, context);
+        assert.deepEqual(row.fields.map(field => field.name).sort(), [...fields].sort(), context);
+        for (const { name, type, autocomplete, labelled, editable, section } of row.fields) {
+          const field = `${context} ${name}`;
+          const secret = /(?:TOKEN|SECRET|API_KEY)$/.test(name);
+          assert.equal(type, secret ? 'password' : 'text', field);
+          if (secret) assert.equal(autocomplete, 'new-password', field);
+          assert.ok(labelled && editable, `${field} needs an accessible label and editable input`);
+          if (fields.length >= 4) {
+            const group = ['ALLOW', 'ROOMS'].includes(name) ? 'access'
+              : ['SERVER', 'GRAPH_VERSION', 'AUDIENCE', 'PORT'].includes(name) ? 'connection' : 'identity';
+            assert.equal(section, group, field);
+          }
+        }
+        if (fields.length >= 4) {
+          assert.ok(row.groups.length >= 2 && row.groups.every(title => title && !title.startsWith('connect_')),
+            `${context} needs localized field groups`);
+        }
+        assert.ok(row.blankBlocked, `${context} allows an empty submission`);
+        assert.ok(row.fits && row.scrollable && row.actions, `${context} overflow or unreachable controls`);
+      }
+    }
+  }
+});
 
 test('usage shows account limits and switches local per-key charts in both appearances', async () => {
   for (const theme of ['light', 'dark']) assert.deepEqual(await runScenario('usage', theme), { limits: [68, 31], fits: true });

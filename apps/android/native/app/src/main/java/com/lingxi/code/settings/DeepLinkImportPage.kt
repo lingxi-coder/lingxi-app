@@ -1,5 +1,6 @@
 package com.lingxi.code.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import com.lingxi.code.theme.ConfirmDialog
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 /**
@@ -33,15 +35,17 @@ internal fun DeepLinkImportPage(link: DeepLink, bridge: SettingsEngineBridge, on
     val coroutine = rememberCoroutineScope()
     val kind = link.route.substringAfter('/')
     val kindLabel = settingsLabel(when (kind) { "mcp" -> "MCP servers"; "plugin" -> "Plugins & marketplace"; "skill" -> "Skills"; else -> "Custom providers & routing" })
-    var draft by remember(link) { mutableStateOf(JSONObject(link.payload).toString(2)) }
-    var scope by remember(link) { mutableStateOf(link.params["scope"] ?: "user") }
+    val initialDraft = remember(link) { JSONObject(link.payload).toString(2) }
+    val initialScope = link.params["scope"] ?: "user"
+    var draft by remember(link) { mutableStateOf(initialDraft) }
+    var scope by remember(link) { mutableStateOf(initialScope) }
     var reviewed by remember(link, state.generation) { mutableStateOf<String?>(null) }
     var baseline by remember(link, state.generation) { mutableStateOf<String?>(null) }
     var revision by remember(link, state.generation) { mutableStateOf<String?>(null) }
     var previewId by remember(link, state.generation) { mutableStateOf<ULong?>(null) }
-    var confirm by remember { mutableStateOf(false) }
+    var confirm by remember(link) { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var applied by remember { mutableStateOf(false) }
+    var applied by remember(link) { mutableStateOf(false) }
     var conflicts by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(kind, state.connected) {
         if (state.connected) runCatching {
@@ -62,58 +66,80 @@ internal fun DeepLinkImportPage(link: DeepLink, bridge: SettingsEngineBridge, on
         "skill" -> state.catalogs["skills"]
         else -> state.snapshot?.layersJson
     }
+    var confirmDiscard by remember(link) { mutableStateOf(false) }
+    fun requestClose() {
+        if (!applied && (draft != initialDraft || scope != initialScope)) confirmDiscard = true else onClose()
+    }
+    BackHandler(onBack = ::requestClose)
     Surface(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            TextButton(onClick = onClose) { Text(stringResource(if (applied) R.string.common_done else R.string.settings_link_import_cancel)) }
-            Text(stringResource(R.string.settings_link_import_title_fmt, kindLabel), style = MaterialTheme.typography.headlineSmall)
-            Text(stringResource(R.string.settings_link_import_intro))
-            SingleChoiceRow(listOf("user", "project"), scope, { scope = it; reviewed = null })
-            OutlinedTextField(draft, { draft = it; reviewed = null }, label = { Text(stringResource(R.string.settings_link_import_proposal)) }, modifier = Modifier.fillMaxWidth(), minLines = 6, readOnly = applied, colors = lingxiOutlinedColors())
-            Button(enabled = !applied && state.connected && state.pending == null && !state.savingSettings, onClick = {
-                coroutine.launch {
-                    runCatching {
-                        val parsed = prepareDeepLinkImportProposal(kind, draft, scope)
-                        baseline = currentBaseline() ?: error(copy(R.string.settings_link_import_wait_catalog))
-                        revision = when (kind) {
-                            "mcp" -> JSONObject(baseline!!).optJSONArray("scopes")?.records()?.firstOrNull { it.optString("scope") == scope }?.optString("revision_sha256")?.takeIf(String::isNotBlank)
-                            "plugin" -> JSONObject(baseline!!).optJSONObject("revisions")?.optString(scope)?.takeIf(String::isNotBlank)
-                            "skill" -> "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                            else -> null
-                        }
-                        if (kind in setOf("mcp", "plugin")) check(revision != null) { copy(R.string.settings_link_import_wait_scope) }
-                        conflicts = when (kind) {
-                            "provider" -> {
-                                val existing = JSONObject(state.snapshot?.layersJson ?: "{}").optJSONObject(scope)?.optJSONObject("providers") ?: JSONObject()
-                                parseProviderImport(parsed.toString(), existing).entries.filter { it.conflict }.map { it.id }
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            SettingsModalHeader(
+                title = stringResource(R.string.settings_link_import_title_fmt, kindLabel),
+                action = stringResource(if (applied) R.string.common_done else R.string.settings_link_import_cancel),
+                onAction = ::requestClose,
+                done = applied,
+            )
+            Column(
+                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.settings_link_import_intro))
+                SingleChoiceRow(listOf("user", "project"), scope, { scope = it; reviewed = null })
+                OutlinedTextField(draft, { draft = it; reviewed = null }, label = { Text(stringResource(R.string.settings_link_import_proposal)) }, modifier = Modifier.fillMaxWidth(), minLines = 6, readOnly = applied, colors = lingxiOutlinedColors())
+                Button(enabled = !applied && state.connected && state.pending == null && !state.savingSettings, onClick = {
+                    coroutine.launch {
+                        runCatching {
+                            val parsed = prepareDeepLinkImportProposal(kind, draft, scope)
+                            baseline = currentBaseline() ?: error(copy(R.string.settings_link_import_wait_catalog))
+                            revision = when (kind) {
+                                "mcp" -> JSONObject(baseline!!).optJSONArray("scopes")?.records()?.firstOrNull { it.optString("scope") == scope }?.optString("revision_sha256")?.takeIf(String::isNotBlank)
+                                "plugin" -> JSONObject(baseline!!).optJSONObject("revisions")?.optString(scope)?.takeIf(String::isNotBlank)
+                                "skill" -> "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                                else -> null
                             }
-                            "mcp" -> {
-                                val raw = JSONObject(baseline!!).optJSONArray("scopes")?.records()?.firstOrNull { it.optString("scope") == scope }?.optString("raw_json")
-                                val name = parsed.getString("name")
-                                if (JSONObject(raw ?: "{}").optJSONObject("mcpServers")?.has(name) == true) listOf(name) else emptyList()
+                            if (kind in setOf("mcp", "plugin")) check(revision != null) { copy(R.string.settings_link_import_wait_scope) }
+                            conflicts = when (kind) {
+                                "provider" -> {
+                                    val existing = JSONObject(state.snapshot?.layersJson ?: "{}").optJSONObject(scope)?.optJSONObject("providers") ?: JSONObject()
+                                    parseProviderImport(parsed.toString(), existing).entries.filter { it.conflict }.map { it.id }
+                                }
+                                "mcp" -> {
+                                    val raw = JSONObject(baseline!!).optJSONArray("scopes")?.records()?.firstOrNull { it.optString("scope") == scope }?.optString("raw_json")
+                                    val name = parsed.getString("name")
+                                    if (JSONObject(raw ?: "{}").optJSONObject("mcpServers")?.has(name) == true) listOf(name) else emptyList()
+                                }
+                                else -> emptyList()
                             }
-                            else -> emptyList()
-                        }
-                        if (kind == "plugin") {
-                            previewId = bridge.admin("plugins", "preview_operation", scope = scope, revision = revision, payload = parsed.put("scope",scope).toString())
-                        }
-                        reviewed = parsed.toString()
-                        error = null
-                    }.onFailure { error = it.message ?: copy(R.string.settings_link_import_invalid); reviewed = null }
+                            if (kind == "plugin") {
+                                previewId = bridge.admin("plugins", "preview_operation", scope = scope, revision = revision, payload = parsed.put("scope",scope).toString())
+                            }
+                            reviewed = parsed.toString()
+                            error = null
+                        }.onFailure { error = it.message ?: copy(R.string.settings_link_import_invalid); reviewed = null }
+                    }
+                }) { Text(stringResource(R.string.settings_parity_import_preview)) }
+                if (reviewed != null && !applied) {
+                    Text(stringResource(R.string.settings_link_import_destination_fmt, settingsLabel(scope), kindLabel))
+                    if (conflicts.isNotEmpty()) Text(stringResource(R.string.settings_link_import_conflicts_fmt, conflicts.joinToString(", ")), color = MaterialTheme.colorScheme.error)
+                    Text(JSONObject(reviewed!!).toString(2))
+                    val pluginPreview = state.operation?.takeIf { it.operationId == previewId && it.status == ConfigurationOperationStatusDto.SUCCEEDED }
+                    pluginPreview?.detailsJson?.let { Text(it) }
+                    Button(enabled = state.pending == null && (kind != "plugin" || pluginPreview != null), onClick = { confirm = true }) { Text(stringResource(R.string.settings_link_import_review_confirm)) }
                 }
-            }) { Text(stringResource(R.string.settings_parity_import_preview)) }
-            if (reviewed != null && !applied) {
-                Text(stringResource(R.string.settings_link_import_destination_fmt, settingsLabel(scope), kindLabel))
-                if (conflicts.isNotEmpty()) Text(stringResource(R.string.settings_link_import_conflicts_fmt, conflicts.joinToString(", ")), color = MaterialTheme.colorScheme.error)
-                Text(JSONObject(reviewed!!).toString(2))
-                val pluginPreview = state.operation?.takeIf { it.operationId == previewId && it.status == ConfigurationOperationStatusDto.SUCCEEDED }
-                pluginPreview?.detailsJson?.let { Text(it) }
-                Button(enabled = state.pending == null && (kind != "plugin" || pluginPreview != null), onClick = { confirm = true }) { Text(stringResource(R.string.settings_link_import_review_confirm)) }
+                if (applied) Text(stringResource(R.string.settings_link_import_saved))
+                error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
+                state.notice?.let { Text(it) }
             }
-            if (applied) Text(stringResource(R.string.settings_link_import_saved))
-            error?.let { Text(settingsLabel(it), color = MaterialTheme.colorScheme.error) }
-            state.notice?.let { Text(it) }
         }
     }
+    if (confirmDiscard) ConfirmDialog(
+        title = stringResource(R.string.cron_discard_title),
+        confirm = stringResource(R.string.cron_discard),
+        cancel = stringResource(R.string.cron_keep_editing),
+        destructive = true,
+        onConfirm = onClose,
+        onDismiss = { confirmDiscard = false },
+    )
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text(stringResource(R.string.settings_link_import_confirm_title_fmt, settingsLabel(scope))) }, text = { Text(stringResource(R.string.settings_link_import_confirm_body_fmt, kindLabel)) },
         confirmButton = { TextButton(onClick = {
             confirm = false

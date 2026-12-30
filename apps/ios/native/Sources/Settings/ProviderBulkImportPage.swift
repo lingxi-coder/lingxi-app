@@ -59,7 +59,10 @@ struct ProviderBulkImportPage: View {
                 }.padding()
             }
             .navigationTitle("settings_parity_import_providers")
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("common_cancel") { dismiss() }.disabled(importing) } }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                SettingsDismissAction(id: "provider.import.cancel", enabled: !importing) { dismiss() }
+            }
             .interactiveDismissDisabled(importing)
             .fileImporter(isPresented: $showingFile, allowedContentTypes: [.json, .plainText], allowsMultipleSelection: false) { result in
                 loadFile(result)

@@ -501,9 +501,9 @@ struct PublicExtensionDirectoryList: View {
                     removalTitle: removalTitle(item),
                     remove: { pendingDetailAction = { remove(item) }; selectedItem = nil }
                 )
-                .toolbar { ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "common_close")) { selectedItem = nil }
-                } }
+                .toolbar {
+                    SettingsDismissAction(id: "settings.extension.close", role: .close) { selectedItem = nil }
+                }
             }
         }
     }
@@ -520,11 +520,12 @@ struct PublicExtensionDirectoryList: View {
                         Text(item.localizedDescription(locale: locale)).font(.subheadline).foregroundStyle(theme.text2)
                     }
                     Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.forward").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("settings.extension.detail.\(item.id)")
             let metadata = [item.publisher, skillsOnly ? String(format: String(localized: "extension_directory_skills_count"), item.skills.count) : item.version, statusTitle(item)]
                 .compactMap { $0 }.joined(separator: " · ")
             Text(metadata).font(.caption).foregroundStyle(.secondary)

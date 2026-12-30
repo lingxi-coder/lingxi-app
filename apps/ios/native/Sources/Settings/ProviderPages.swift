@@ -165,7 +165,7 @@ struct ModelsSettingsPage: View {
                     Image(systemName: "checkmark.circle.fill").foregroundStyle(t.accent)
                         .accessibilityLabel(String(localized: "settings_badge_default"))
                 }
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
                     .accessibilityHidden(true)
             }
@@ -315,16 +315,11 @@ struct ModelsSettingsPage: View {
         }
         return Section {
             ForEach(entries) { entry in
-                Button { host.push(entry.page) } label: {
-                    HStack {
-                        Text(entry.title).foregroundStyle(Color.primary)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.footnote.weight(.semibold)).foregroundStyle(Color(uiColor: .tertiaryLabel))
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: 28)
-                    .contentShape(Rectangle())
+                // Keep the pushed form on the same stack as Advanced.
+                NavigationLink {
+                    host.linkedPage(for: entry.page)
+                } label: {
+                    Text(entry.title)
                 }
                 .accessibilityIdentifier(entry.accessibilityID)
             }
@@ -333,6 +328,7 @@ struct ModelsSettingsPage: View {
             } label: {
                 Text("provider_accounts_title")
             }
+            .accessibilityIdentifier("provider.engine.accounts")
         }
         .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
     }
@@ -428,7 +424,7 @@ struct ProviderAddSheet: View {
                                     Text(preset.name).foregroundStyle(Color.primary)
                                 }
                                 Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.forward")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(Color(uiColor: .tertiaryLabel))
                             }
@@ -450,12 +446,7 @@ struct ProviderAddSheet: View {
             .navigationTitle(String(localized: "settings_title_add_llm"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("common_cancel", systemImage: "xmark", role: .cancel) { dismiss() }
-                        .labelStyle(.iconOnly)
-                        .tint(.primary)
-                        .accessibilityIdentifier("provider.cancel")
-                }
+                SettingsDismissAction(id: "provider.cancel") { dismiss() }
             }
             .navigationDestination(for: String.self) { presetID in
                 ProviderEditorForm(draft: repository.makeNewDraft(presetID: presetID)) {
@@ -487,15 +478,9 @@ struct ProviderEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            ProviderEditorForm(draft: draft) {
+            ProviderEditorForm(draft: draft, onCancel: { dismiss() }) {
                 dismiss()
                 onSaved()
-            }
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "common_cancel")) { dismiss() }
-                        .accessibilityIdentifier("provider.cancel")
-                }
             }
         }
     }
@@ -513,11 +498,13 @@ struct ProviderEditorForm: View {
     @State private var removing = false
     @State private var confirmingRemove = false
     @State private var actionError: String?
+    let onCancel: (() -> Void)?
     let onSaved: () -> Void
 
-    init(draft: ProviderEditorDraft, onSaved: @escaping () -> Void) {
+    init(draft: ProviderEditorDraft, onCancel: (() -> Void)? = nil, onSaved: @escaping () -> Void) {
         _draft = State(initialValue: draft)
         _title = State(initialValue: draft.profile.name)
+        self.onCancel = onCancel
         self.onSaved = onSaved
     }
 
@@ -555,16 +542,15 @@ struct ProviderEditorForm: View {
         .disabled(busy)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .interactiveDismissDisabled(busy)
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                if saving {
-                    ProgressView()
-                } else {
-                    Button(String(localized: "settings_save")) { save() }
-                        .fontWeight(.semibold)
-                        .disabled(busy)
-                        .accessibilityIdentifier("provider.save")
-                }
+            if let onCancel {
+                SettingsDismissAction(id: "provider.cancel", enabled: !busy, action: onCancel)
+            }
+            if saving {
+                ToolbarItem(placement: .confirmationAction) { ProgressView() }
+            } else {
+                SettingsConfirmAction(id: "provider.save", enabled: !busy, action: save)
             }
         }
         .confirmationDialog(

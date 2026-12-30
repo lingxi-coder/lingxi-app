@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -376,7 +375,9 @@ internal fun PublicExtensionDirectory(
     val mcpState = mcpBridge?.state?.collectAsState()?.value
     LaunchedEffect(mcpState?.generation) { selectedId = null; removeMcp = null }
     val selectedEntry = entries.firstOrNull { it.id == selectedId }
-    BackHandler(selectedEntry != null && removeMcp == null) { selectedId = null }
+    if (selectedEntry != null) {
+        SettingsInlinePage(selectedEntry.name) { if (removeMcp == null) selectedId = null }
+    }
     removeMcp?.let { target ->
         AlertDialog(
             onDismissRequest = { if (!removing) removeMcp = null },
@@ -467,9 +468,6 @@ internal fun PublicExtensionDirectory(
                         }
                     } == true
                     val installed = entry.marketplace?.let { publicMarketplacePluginId(it, registeredMarketplaces) } in installedPluginIds
-                    if (selectedEntry != null) {
-                        TextButton(onClick = { selectedId = null }) { Text(stringResource(R.string.extension_directory_back)) }
-                    }
                     PublicExtensionCard(
                         entry = entry,
                         languageTag = languageTag,
@@ -656,7 +654,7 @@ internal fun McpDirectoryPage(bridge: SettingsEngineBridge, runtimeServers: List
     var selectedTab by remember(state.generation) { mutableStateOf(0) }
     var editor by remember(state.generation) { mutableStateOf<McpEditorTarget?>(null) }
     var editorDirty by remember(state.generation, editor) { mutableStateOf(false) }
-    val guardExit = rememberMcpExitGuard(editorDirty)
+    val guardExit = rememberSettingsExitGuard(editorDirty)
 
     LaunchedEffect(state.connected) {
         if (state.connected) runCatching { bridge.admin("mcp", "get_snapshot") }
@@ -664,7 +662,9 @@ internal fun McpDirectoryPage(bridge: SettingsEngineBridge, runtimeServers: List
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (editor != null) {
-            TextButton(onClick = { guardExit { editor = null } }) { Text(stringResource(R.string.extension_directory_back)) }
+            SettingsInlinePage(editor?.name ?: stringResource(R.string.settings_mcp_servers)) {
+                guardExit { editor = null }
+            }
             McpConfigurationPage(
                 bridge = bridge,
                 initialName = editor?.name,

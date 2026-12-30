@@ -49,7 +49,17 @@ extension XCUIApplication {
         XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: timeout), debugDescription, file: file, line: line)
         menu.tap()
         let action = buttons[identifier].firstMatch
-        XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: timeout), debugDescription, file: file, line: line)
+        if identifier == "settings.gear", UIDevice.current.userInterfaceIdiom == .phone {
+            // The last row may be clipped. XCTest can fail just querying
+            // its hit point until the menu has scrolled.
+            XCTAssertTrue(action.waitForExistence(timeout: timeout), file: file, line: line)
+            if action.frame.midY > frame.midY {
+                let tools = buttons["conversation.summary.category.tools"].firstMatch
+                if tools.exists && tools.isHittable { tools.swipeUp() }
+            }
+        } else {
+            XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: timeout), debugDescription, file: file, line: line)
+        }
         action.tap()
     }
 

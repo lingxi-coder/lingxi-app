@@ -643,6 +643,7 @@ struct DesktopCustomProvidersPage: View {
                 Button("settings_parity_add_profile") { select(nil) }
                 Button("settings_parity_import_providers") { showingImport = true }
                     .disabled(!repository.canEdit(key: "providers", layer: layer))
+                    .accessibilityIdentifier("settings.providers.import")
             }
             GroupBox(String(localized: "settings_provider_profile")) {
                 VStack(alignment: .leading, spacing: 10) {

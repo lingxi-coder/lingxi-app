@@ -190,7 +190,7 @@ internal fun PluginsPage(bridge: SettingsEngineBridge, onDetail: (String) -> Uni
     var selectedDirectoryTab by remember(state.generation) { mutableStateOf(0) }
     var mcpEditor by remember(state.generation) { mutableStateOf<McpEditorTarget?>(null) }
     var editorDirty by remember(state.generation, mcpEditor) { mutableStateOf(false) }
-    val guardExit = rememberMcpExitGuard(editorDirty)
+    val guardExit = rememberSettingsExitGuard(editorDirty)
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var marketplaceConflictNotice by remember(state.generation) { mutableStateOf<String?>(null) }
@@ -263,7 +263,9 @@ internal fun PluginsPage(bridge: SettingsEngineBridge, onDetail: (String) -> Uni
             )
         }
         if (mcpEditor != null) {
-            TextButton(onClick = { guardExit { mcpEditor = null } }) { Text(stringResource(R.string.extension_directory_back)) }
+            SettingsInlinePage(mcpEditor?.name ?: stringResource(R.string.settings_mcp_servers)) {
+                guardExit { mcpEditor = null }
+            }
             McpConfigurationPage(
                 bridge = bridge,
                 initialName = mcpEditor?.name,

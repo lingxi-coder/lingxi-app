@@ -1,11 +1,7 @@
 package com.lingxi.code.settings
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,12 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,17 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,7 +45,6 @@ import com.lingxi.code.R
 import com.lingxi.code.model.ProviderKind
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.tabs.LocalWideLayout
-import com.lingxi.code.tabs.MainDrawerTitle
 import com.lingxi.code.tabs.OnTabReselected
 import com.lingxi.code.tabs.SettingsJump
 import com.lingxi.code.theme.AppearanceStore
@@ -140,6 +124,11 @@ fun SettingsHost(
     }
     val backEntry by navController.currentBackStackEntryAsState()
     val route = backEntry?.destination?.route
+    val inlineNavigation = remember { SettingsInlineNavigation() }
+    val inlinePage = backEntry?.let { inlineNavigation.targets[it] }
+    val guardExit = androidx.compose.runtime.key(backEntry) {
+        rememberSettingsExitGuard(draftRegistry.hasUnsavedDrafts)
+    }
     val navigationStack by navController.currentBackStack.collectAsStateWithLifecycle()
     // The pages above the root, bottom first. The root is the start destination, so it is the first routed entry.
     val pagesAboveRoot = remember(navigationStack) { navigationStack.mapNotNull { it.destination.route }.drop(1) }
@@ -176,7 +165,7 @@ fun SettingsHost(
     // Tapping the tab again: pop to the root, then scroll the root to its top (section 2.3).
     OnTabReselected(AppTab.Settings) { shown ->
         if (shown > 0) {
-            navController.popBackStack(SettingsRoutes.MAIN, inclusive = false)
+            guardExit { navController.popBackStack(SettingsRoutes.MAIN, inclusive = false) }
         } else {
             scope.launch { launch { rootScroll.animateScrollTo(0) }; listScroll.animateScrollTo(0) }
         }
@@ -191,7 +180,7 @@ fun SettingsHost(
 
     // Back from the top bar's arrow, or from a system press that ends a jump (see the handler below).
     val backAction = settingsBackAction(pagesAboveRoot, origin)
-    val goBack: () -> Unit = {
+    val leavePage: () -> Unit = {
         when (val action = backAction) {
             SettingsBackAction.Pop -> navController.popBackStack()
             is SettingsBackAction.LeaveTo -> {
@@ -203,12 +192,12 @@ fun SettingsHost(
         }
     }
 
+    val goBack: () -> Unit = inlinePage?.onBack ?: { guardExit(leavePage) }
+
     androidx.compose.material3.Surface(
         color = t.windowBg,
         contentColor = t.text,
-        modifier = modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.systemBars),
+        modifier = modifier.fillMaxSize(),
     ) {
         // 经一个恒定存在的 flow 收集，而不是 `projectStore?.state?.collect…()`：
         // 后者会让一次 @Composable 调用变成条件调用（projectStore 可空），而直接读
@@ -227,13 +216,13 @@ fun SettingsHost(
         )
         androidx.compose.runtime.CompositionLocalProvider(
             LocalSettingsDraftRegistry provides draftRegistry,
+            LocalSettingsInlineNavigation provides inlineNavigation,
             LocalSettingsProjectSwitching provides projectSwitching,
         ) {
-        Column(Modifier.fillMaxSize()) {
-            SettingsTopBar(
-                title = titleFor(backEntry, state),
-                showBack = depth > 0 || backAction is SettingsBackAction.LeaveTo,
-                onBack = goBack,
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars)) {
+            SettingsNavigationBar(
+                title = inlinePage?.title ?: titleFor(backEntry, state),
+                onBack = if (depth > 0 || backAction is SettingsBackAction.LeaveTo) goBack else null,
             )
 
             SettingsConnectionBanner(engineSettingsState, reconnectSafely)
@@ -242,7 +231,11 @@ fun SettingsHost(
                 // The root's right pane is the General page, so that entry is the one to mark there.
                 DesktopSettingsNavigation(
                     // Replace the page on the right rather than stacking one per tap: Back then ends a jump in one step.
-                    onNavigate = { navController.navigate(it) { launchSingleTop = true; popUpTo(SettingsRoutes.MAIN) { inclusive = false } } },
+                    onNavigate = { target ->
+                        guardExit {
+                            navController.navigate(target) { launchSingleTop = true; popUpTo(SettingsRoutes.MAIN) { inclusive = false } }
+                        }
+                    },
                     selected = if (route == SettingsRoutes.MAIN) SettingsRoutes.GENERAL else route,
                 )
             }
@@ -515,9 +508,13 @@ fun SettingsHost(
         }
     }
 
-    // Registered after the NavHost (which pops pages with its own handler), so it wins over it, but only
-    // for the press that ends a jump: everything else is the NavHost's, with its predictive-back animation.
-    BackHandler(enabled = backAction is SettingsBackAction.LeaveTo, onBack = goBack)
+    // Keep normal pushes on NavHost's predictive-back path. A nested editor or
+    // unsaved draft must get the same exit handling as a tap on the toolbar.
+    BackHandler(
+        enabled = inlinePage != null || backAction is SettingsBackAction.LeaveTo ||
+            (depth > 0 && draftRegistry.hasUnsavedDrafts),
+        onBack = goBack,
+    )
 }
 
 /**
@@ -598,26 +595,3 @@ private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: Setti
         }
         else -> stringResource(SettingsTitles.MAIN)
     }
-
-/**
- * The root title opens the drawer. Settings pages reached with a back action show an arrow.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-@Composable
-private fun SettingsTopBar(title: String, showBack: Boolean, onBack: () -> Unit) {
-    androidx.compose.material3.TopAppBar(
-        title = {
-            if (showBack) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            else MainDrawerTitle(title)
-        },
-        modifier = Modifier.testTag(SettingsTags.TOP_BAR),
-        navigationIcon = {
-            if (showBack) androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.testTag(SettingsTags.BACK)) {
-                androidx.compose.material3.Icon(
-                    androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.onboarding_back))
-            }
-        },
-        windowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
-    )
-}

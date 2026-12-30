@@ -71,8 +71,10 @@ struct ModelDetailsSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("common_close") { dismiss() }
+                    Button(role: .close) { dismiss() }
                         .tint(accent)
+                        .accessibilityLabel(Text("common_close"))
+                        .accessibilityIdentifier("provider.model.close")
                 }
             }
         }

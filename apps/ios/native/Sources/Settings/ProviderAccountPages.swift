@@ -87,12 +87,13 @@ struct ProviderAccountsPage: View {
             Text("provider_account_metered_consent")
         }
         .navigationTitle("provider_accounts_title")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !guidance.isEmpty { ProviderInfoButton(message: guidance) }
             if pendingOrder != nil {
                 ProgressView().controlSize(.small).accessibilityLabel(Text("provider_accounts_priority"))
             }
-            EditButton().disabled(repository.busy)
+            if rows.count > 1 { EditButton().disabled(repository.busy) }
         }
         .providerMessage($feedback)
         .disabled(repository.busy && pendingOrder == nil)
@@ -371,11 +372,9 @@ struct ProviderDeviceCodePage: View {
         .onChange(of: repository.errorMessage, initial: true) { _, error in feedback = error }
         .providerMessage($feedback)
         .navigationTitle("provider_account_device_title")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("common_cancel") { repository.cancelDeviceOAuth() }
-                    .accessibilityIdentifier("provider.account.oauth.cancel")
-            }
+            SettingsDismissAction(id: "provider.account.oauth.cancel") { repository.cancelDeviceOAuth() }
         }
         .interactiveDismissDisabled()
     }
@@ -474,6 +473,7 @@ private struct ProviderAccountAddPage: View {
         }
         .disabled(submitting || repository.busy)
         .navigationTitle("provider_account_add_title")
+        .navigationBarTitleDisplayMode(.inline)
         .providerMessage($validationError, identifier: "provider.account.add.error")
         .toolbar {
             #if DEBUG
@@ -484,14 +484,17 @@ private struct ProviderAccountAddPage: View {
                 }
             }
             #endif
-            ToolbarItem(placement: .cancellationAction) {
-                Button("common_cancel") { dismiss() }.disabled(submitting || repository.busy)
-                    .accessibilityIdentifier("provider.account.cancel")
-            }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(usesOAuth ? "provider_account_add_and_sign_in" : "workspace_confirm_add", action: add)
-                    .disabled(submitting || repository.busy)
-                    .accessibilityIdentifier("provider.account.submit")
+            SettingsDismissAction(id: "provider.account.cancel", enabled: !submitting && !repository.busy) { dismiss() }
+            if usesOAuth {
+                // Keep the sign-in consequence visible before starting authorization.
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("provider_account_add_and_sign_in", action: add)
+                        .disabled(submitting || repository.busy)
+                        .accessibilityIdentifier("provider.account.submit")
+                }
+            } else {
+                SettingsConfirmAction(id: "provider.account.submit", label: "workspace_confirm_add",
+                                      enabled: !submitting && !repository.busy, action: add)
             }
         }
         .onAppear { selectedBinding = executionBindingIds.first ?? executionBindingId }
@@ -662,6 +665,7 @@ private struct ProviderAccountDetailPage: View {
         .providerMessage($feedback)
         .disabled(repository.busy)
         .navigationTitle(account?.displayName ?? String(localized: "provider_accounts_title"))
+        .navigationBarTitleDisplayMode(.inline)
         .task { name = account?.displayName ?? ""; editingKey = focusKey }
         .onChange(of: repository.snapshot.storeScope) { _, _ in secret = ""; name = ""; dismiss() }
         .onDisappear { secret = "" }

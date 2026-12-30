@@ -20,7 +20,7 @@ internal fun mcpServersForScope(row: JSONObject): JSONObject {
 }
 
 @Composable
-internal fun rememberMcpExitGuard(dirty: Boolean): (() -> Unit) -> Unit {
+internal fun rememberSettingsExitGuard(dirty: Boolean): (() -> Unit) -> Unit {
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     pending?.let { exit ->
         AlertDialog(

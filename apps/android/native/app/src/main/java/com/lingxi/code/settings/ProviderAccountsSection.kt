@@ -49,6 +49,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Button
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -74,6 +76,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.ConfirmDialog
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -161,7 +164,6 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
     var loginJob by remember(bindingId) { mutableStateOf<Job?>(null) }
     var deviceAuthorization by remember(bindingId, state.bindingGeneration) { mutableStateOf<ProviderDeviceAuthorization?>(null) }
     val palette = LingXiTheme.palette
-    val accountSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy })
     ReportSettingsDraft("provider-account-$bindingId", key.isNotEmpty() || adding || edit != null)
     LaunchedEffect(bindingId, state.bindingGeneration, lifecycleOwner) {
         edit = null; adding = false; key = ""; confirmMetered = false; confirmRemove = null
@@ -416,14 +418,42 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
         dismissButton = { TextButton(onClick = { confirmMetered = false }) { Text(stringResource(android.R.string.cancel)) } },
     )
     if (adding || edit != null) {
+        var confirmDiscard by remember(bindingId, state.bindingGeneration, state.storeScope, edit?.accountId, adding) {
+            mutableStateOf(false)
+        }
+        fun closeSheet() {
+            adding = false
+            edit = null
+            key = ""
+            name = ""
+        }
+        fun allowDismiss(): Boolean {
+            if (busy) return false
+            if (key.isEmpty() && name == edit?.displayName.orEmpty()) return true
+            confirmDiscard = true
+            return false
+        }
+        val accountSheetState = rememberModalBottomSheetState(
+            skipPartiallyExpanded = true,
+            confirmValueChange = { target -> target != SheetValue.Hidden || allowDismiss() },
+        )
         ModalBottomSheet(
-            onDismissRequest = { if (!busy) { adding = false; edit = null; key = "" } },
+            onDismissRequest = { if (allowDismiss()) closeSheet() },
             sheetState = accountSheetState,
             containerColor = palette.surface,
         ) {
-                Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(if (adding) R.string.provider_account_add_title else R.string.provider_account_edit), style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+            Column(Modifier.fillMaxWidth().imePadding()) {
+                SettingsModalHeader(
+                    title = stringResource(if (adding) R.string.provider_account_add_title else R.string.provider_account_edit),
+                    action = stringResource(R.string.common_cancel),
+                    onAction = { if (allowDismiss()) closeSheet() },
+                    enabled = !busy,
+                )
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     if (adding) Text(providerName, color = palette.text3)
                     if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (!adding) OutlinedTextField(modifier = Modifier.fillMaxWidth(), value = name, onValueChange = { name = it }, enabled = !busy, singleLine = true,
@@ -474,27 +504,44 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
                             confirmRemove = account
                         }) { Text(stringResource(R.string.provider_account_remove), color = palette.danger) }
                     }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(enabled = !busy, onClick = { adding = false; edit = null; key = "" }) { Text(stringResource(android.R.string.cancel)) }
-                    TextButton(enabled = !busy && (adding || name.isNotBlank()) && (!adding || oauth || key.isNotBlank()), onClick = {
-                val account = edit
-                if (account == null) {
-                    val fields = JSONObject().put("displayName", name.trim().ifEmpty { providerName }).put("providerId", logicalProviderId)
-                        .put("executionBindingId", if (oauth) "openai-chatgpt" else bindingId).put("authKind", if (oauth) "oauth" else "api_key")
-                    execute("add", fields, key.takeIf { it.isNotBlank() }) { adding = false; edit = null; key = "" }
-                } else {
-                    busy = true
-                    scope.launch {
-                        try {
-                            message = repository.saveAccount(account, name.trim(), key.takeIf { it.isNotBlank() })
-                            if (message == null) { edit = null; key = ""; onChanged() }
-                        } finally { busy = false }
-                    }
                 }
-            }) { Text(stringResource(if (adding) { if (oauth) R.string.provider_account_add_oauth else R.string.provider_account_add_key } else R.string.voice_save_button)) }
-                    }
+                Button(
+                    enabled = !busy && (adding || name.isNotBlank()) && (!adding || oauth || key.isNotBlank()),
+                    modifier = Modifier.align(Alignment.End).padding(horizontal = 24.dp, vertical = 12.dp),
+                    onClick = {
+                        val account = edit
+                        if (account == null) {
+                            val fields = JSONObject().put("displayName", name.trim().ifEmpty { providerName }).put("providerId", logicalProviderId)
+                                .put("executionBindingId", if (oauth) "openai-chatgpt" else bindingId).put("authKind", if (oauth) "oauth" else "api_key")
+                            execute("add", fields, key.takeIf { it.isNotBlank() }) { adding = false; edit = null; key = "" }
+                        } else {
+                            busy = true
+                            scope.launch {
+                                try {
+                                    message = repository.saveAccount(account, name.trim(), key.takeIf { it.isNotBlank() })
+                                    if (message == null) { edit = null; key = ""; onChanged() }
+                                } finally { busy = false }
+                            }
+                        }
+                    },
+                ) {
+                    Text(stringResource(when {
+                        !adding -> R.string.common_save
+                        oauth -> R.string.provider_account_add_oauth
+                        else -> R.string.provider_account_add_key
+                    }))
                 }
+            }
         }
+        if (confirmDiscard) ConfirmDialog(
+            title = stringResource(R.string.cron_discard_title),
+            confirm = stringResource(R.string.cron_discard),
+            cancel = stringResource(R.string.cron_keep_editing),
+            destructive = true,
+            enabled = !busy,
+            onConfirm = { if (!busy) closeSheet() },
+            onDismiss = { confirmDiscard = false },
+        )
     }
     val feedback = message ?: detailMessage ?: state.error.takeUnless { dismissedError }
     if (feedback != null && confirmRemove == null && !confirmMetered) ProviderMessageDialog(feedback) {

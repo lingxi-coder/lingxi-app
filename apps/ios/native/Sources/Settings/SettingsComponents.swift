@@ -1,5 +1,39 @@
 import SwiftUI
 
+// Pushed pages inherit NavigationStack's Back button and interactive swipe.
+// Use the leading dismiss action only at a modal or shortcut root.
+struct SettingsDismissAction: ToolbarContent {
+    let id: String
+    var role: ButtonRole = .cancel
+    var enabled = true
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button(role: role, action: action)
+                .accessibilityLabel(role == .close ? Text("common_close") : Text("common_cancel"))
+                .accessibilityIdentifier(id)
+                .disabled(!enabled)
+        }
+    }
+}
+
+struct SettingsConfirmAction: ToolbarContent {
+    let id: String
+    var label: LocalizedStringKey = "settings_save"
+    var enabled = true
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) {
+            Button(role: .confirm, action: action)
+                .accessibilityLabel(Text(label))
+                .accessibilityIdentifier(id)
+                .disabled(!enabled)
+        }
+    }
+}
+
 // MARK: - Reusable settings building blocks (Section / Row / RadioList)
 
 /// Grouped inset card with optional label + footer note.

@@ -1,13 +1,27 @@
 import SwiftUI
 
 struct DesktopHooksPage: View {
+    private struct Source: Equatable {
+        let generation: Int
+        let scope: String
+        let revision: String
+        let json: String
+    }
+
     @State private var repository = DesktopSettingsRepository.shared
     @State private var layer = DesktopSettingsLayer.user
     @State private var draft = "{}"
+    @State private var draftSource: Source?
     private var document: [String: Any] { DesktopSettingsRepository.object(repository.documents["hook"] ?? "{}") ?? [:] }
-    private var revision: String? { document["revision_sha256"] as? String }
+    private var source: Source? {
+        let row = document
+        guard row["scope"] as? String == layer.rawValue,
+              let revision = row["revision_sha256"] as? String,
+              let json = row["own_json"] as? String else { return nil }
+        return Source(generation: repository.sourceGeneration, scope: layer.rawValue, revision: revision, json: json)
+    }
     private var writable: Bool {
-        repository.canEdit(key: "hooks", layer: layer) && document["scope"] as? String == layer.rawValue && revision != nil
+        draftSource != nil && draftSource == source && repository.canEdit(key: "hooks", layer: layer)
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -20,25 +34,34 @@ struct DesktopHooksPage: View {
                 .autocorrectionDisabled().textInputAutocapitalization(.never).disabled(!writable)
             HStack {
                 Button(String(localized: "settings_reload")) { Task { await load() } }.disabled(!repository.connected)
-                Button("settings_parity_validate_hooks") { Task { await submit(action: "validate_document") } }.disabled(!writable)
-                Button("settings_save") { Task { await submit(action: "save_document") } }.disabled(!writable)
+                Button("settings_parity_validate_hooks") { submit(action: "validate_document") }.disabled(!writable)
             }
             DisclosureGroup("settings_parity_effective_hooks") {
                 Text(document["effective_json"] as? String ?? "{}").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
             }
         }
+        .toolbar {
+            SettingsConfirmAction(id: "settings.hooks.save", label: "settings_parity_save_hooks", enabled: writable) {
+                submit(action: "save_document")
+            }
+        }
         .task(id: "\(layer.rawValue)-\(repository.sourceGeneration)") { await load() }
-        .onChange(of: repository.sourceGeneration) { _, _ in draft = "{}" }
-        .onChange(of: repository.documents["hook"]) { _, _ in
-            guard document["scope"] as? String == layer.rawValue else { return }
-            draft = document["own_json"] as? String ?? "{}"
+        // A cached reply can be identical on re-entry. Bind the draft before enabling Save.
+        .onChange(of: source, initial: true) { _, next in
+            draft = next?.json ?? "{}"
+            draftSource = next
         }
     }
     private func load() async { await repository.admin(domain: "hook", action: "get_document", scope: layer.rawValue) }
-    private func submit(action: String) async {
+    private func submit(action: String) {
+        guard writable, let snapshot = draftSource else { return }
         guard let value = DesktopSettingsRepository.object(draft) else { repository.errorMessage = String(localized: "settings_hooks_json_required"); return }
-        await repository.admin(domain: "hook", action: action, scope: layer.rawValue, revision: revision,
-                               payload: DesktopSettingsRepository.json(["scope": layer.rawValue, "hooks": value]), mutation: true)
+        let payload = DesktopSettingsRepository.json(["scope": snapshot.scope, "hooks": value])
+        Task {
+            guard snapshot == source, writable else { return }
+            await repository.admin(domain: "hook", action: action, scope: snapshot.scope, revision: snapshot.revision,
+                                   payload: payload, mutation: true)
+        }
     }
 }
 
@@ -305,14 +328,20 @@ struct DesktopMCPAdminPage: View {
                     .disabled(selectedName != nil || !writable).autocorrectionDisabled().textInputAutocapitalization(.never)
                 TextEditor(text: $draft).font(.system(.body, design: .monospaced)).frame(minHeight: 180)
                     .disabled(!writable).autocorrectionDisabled().textInputAutocapitalization(.never)
-                HStack {
-                    Button("settings_parity_save_server") { Task { await save(remove: false) } }.disabled(!writable || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if selectedName != nil {
-                        Button("settings_parity_remove_server", role: .destructive) { Task { await save(remove: true) } }.disabled(!writable)
-                    }
+                if selectedName != nil {
+                    Button("settings_parity_remove_server", role: .destructive) { Task { await save(remove: true) } }.disabled(!writable)
                 }
             }
-        }.task(id: repository.sourceGeneration) { await load() }
+        }
+        .toolbar {
+            if directoryTab == .personal {
+                SettingsConfirmAction(id: "settings.mcp.save", label: "settings_parity_save_server",
+                                      enabled: writable && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                    Task { await save(remove: false) }
+                }
+            }
+        }
+        .task(id: repository.sourceGeneration) { await load() }
         .onChange(of: scope) { _, newScope in
             if let initialName, selectedName == initialName,
                MCPDeepLinkSelection.resolve(name: initialName, requestedScope: initialScope, snapshot: snapshot) == .selected(scope: newScope) { select(initialName) }
@@ -321,7 +350,7 @@ struct DesktopMCPAdminPage: View {
         .onChange(of: repository.sourceGeneration) { _, _ in
             initialSelectionResolved = false; initialSelectionError = nil; select(nil)
         }
-        .onChange(of: repository.catalogs["mcp"]) { _, _ in
+        .onChange(of: repository.catalogs["mcp"], initial: true) { _, _ in
             resolveInitialSelection()
             if hasUnsavedDraft {
                 // Only matching content confirms a save. A competing edit must
@@ -466,6 +495,11 @@ struct DesktopSkillsAdminPage: View {
     @State private var writable = false
     private var entries: [SkillAdminCatalogEntry] { repository.skillCatalog?.entries ?? [] }
     private var trash: [SkillAdminTrashEntry] { repository.skillCatalog?.trash ?? [] }
+    private var canSave: Bool {
+        writable && repository.connected && !repository.saving &&
+            !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     private var hasSkillChanges: Bool {
         guard let target else { return !name.isEmpty || !markdown.isEmpty }
         guard let document = repository.skillDocument, document.matches(selectedIdentity: target) else { return false }
@@ -482,16 +516,16 @@ struct DesktopSkillsAdminPage: View {
                     Button("skills_browse_store") {
                         if hasSkillChanges { confirmBrowse = true } else { onBrowseSkills() }
                     }
+                    .accessibilityIdentifier("settings.skills.browse")
                 }
                 Button("settings_parity_refresh_catalog") { Task { await load() } }.disabled(!repository.connected)
                 Button("settings_parity_create_skill") { target = nil; name = ""; markdown = ""; revision = nil; writable = true }
+                    .accessibilityIdentifier("settings.skill.create")
                     .disabled(!repository.connected)
             }
             ForEach(entries) { entry in
                 Button {
-                    target = entry.identity
-                    writable = false
-                    Task { await repository.admin(domain: "skill", action: "get_document", skillTarget: entry.identity) }
+                    open(entry.identity)
                 } label: {
                     HStack { Text(entry.name.displayValue); Spacer(); Text(entry.source).foregroundStyle(.secondary) }
                 }
@@ -503,8 +537,6 @@ struct DesktopSkillsAdminPage: View {
                 TextEditor(text: $markdown).font(.system(.body, design: .monospaced)).frame(minHeight: 260)
                     .disabled(!writable || repository.saving).autocorrectionDisabled().textInputAutocapitalization(.never)
                 if !writable { Label(String(localized: "skills_readonly_sources"), systemImage: "lock") }
-                Button("settings_parity_save_skill") { Task { await save() } }
-                    .disabled(!writable || repository.saving || name.isEmpty || markdown.isEmpty)
                 if target != nil && writable {
                     Menu(String(localized: "skills_move")) {
                         Button("settings_parity_user_layer") { move(to: "user") }.disabled(scope == "user")
@@ -524,26 +556,28 @@ struct DesktopSkillsAdminPage: View {
                     }.disabled(repository.saving)
                 }
             }
-        }.task(id: repository.sourceGeneration) { await load() }
-        .onChange(of: repository.sourceGeneration) { _, _ in target = nil; name = ""; markdown = ""; revision = nil; writable = false; confirmBrowse = false }
+        }
+        .toolbar {
+            if writable {
+                SettingsConfirmAction(id: "settings.skill.save", label: "settings_parity_save_skill",
+                                      enabled: canSave, action: save)
+            }
+        }
+        .task(id: repository.sourceGeneration) { await load() }
+        .onChange(of: repository.sourceGeneration) { _, _ in
+            target = nil; name = ""; markdown = ""; revision = nil
+            writable = false; confirmBrowse = false; openedInitialID = false; initialSkillError = nil
+        }
         .onChange(of: repository.skillCatalog) { _, catalog in
             openInitialSkill()
             if let target, catalog?.entries.contains(where: { $0.identity == target }) != true {
                 self.target = nil; writable = false; markdown = ""; revision = nil
             }
         }
-        .onChange(of: repository.skillDocument) { _, document in
-            guard let document, document.matches(selectedIdentity: target) else { return }
-            target = document.identity
-            name = document.name.displayValue
-            markdown = document.markdown
-            scope = document.source
-            revision = document.revision
-            writable = document.writable
-        }
+        .onChange(of: repository.skillDocument) { _, _ in applySelectedDocument() }
         .alert(String(localized: "cron_discard_title"), isPresented: $confirmBrowse) {
             Button("cron_discard", role: .destructive) {
-                if let document = repository.skillDocument, document.matches(selectedIdentity: target) {
+                if let target, let document = repository.skillDocument, document.identity == target {
                     name = document.name.displayValue
                     markdown = document.markdown
                 } else {
@@ -565,8 +599,24 @@ struct DesktopSkillsAdminPage: View {
             initialSkillError = candidates.count > 1 ? String(localized: "skills_link_ambiguous") : String(localized: "skills_local_missing")
             return
         }
-        openedInitialID = true; target = entry.identity; writable = false
-        Task { await repository.admin(domain: "skill", action: "get_document", skillTarget: entry.identity) }
+        openedInitialID = true
+        open(entry.identity)
+    }
+    private func open(_ identity: SkillAdminIdentity) {
+        guard target != identity || !writable else { return }
+        target = identity
+        writable = false
+        name = ""; markdown = ""; revision = nil
+        applySelectedDocument()
+        Task { await repository.admin(domain: "skill", action: "get_document", skillTarget: identity) }
+    }
+    private func applySelectedDocument() {
+        guard let target, let document = repository.skillDocument, document.identity == target else { return }
+        name = document.name.displayValue
+        markdown = document.markdown
+        scope = document.source
+        revision = document.revision
+        writable = document.writable
     }
     private func move(to destination: String) {
         let id = target
@@ -574,9 +624,15 @@ struct DesktopSkillsAdminPage: View {
         target = nil; writable = false
         Task { await repository.admin(domain: "skill", action: "move_skill", skillTarget: id, scope: destination, revision: expectedRevision, mutation: true) }
     }
-    private func save() async {
-        await repository.admin(domain: "skill", action: target == nil ? "create_skill" : "save_document", skillTarget: target, scope: scope, revision: revision,
-                               payload: DesktopSettingsRepository.json(["name": name, "markdown": markdown]), mutation: true)
+    private func save() {
+        guard canSave else { return }
+        let generation = repository.sourceGeneration
+        let payload = DesktopSettingsRepository.json(["name": name, "markdown": markdown])
+        Task { [target, scope, revision] in
+            guard generation == repository.sourceGeneration else { return }
+            await repository.admin(domain: "skill", action: target == nil ? "create_skill" : "save_document",
+                                   skillTarget: target, scope: scope, revision: revision, payload: payload, mutation: true)
+        }
     }
 }
 

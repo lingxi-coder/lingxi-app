@@ -248,7 +248,7 @@ struct SettingsHost: View {
     private func pageContent(for page: SettingsPage) -> some View {
         if page.ownsScrolling {
             SettingsPages(store: store, host: self, page: page)
-                .id(pageKey(for: page))
+                .id(page)
         } else {
             scrollingPageContent(for: page)
         }
@@ -265,7 +265,7 @@ struct SettingsHost: View {
                 .padding(.horizontal, 16).padding(.top, page.contentTopPadding).padding(.bottom, 28)
         }
         .scrollDismissesKeyboard(.interactively)
-        .id(pageKey(for: page))
+        .id(page)
     }
 
     private func showsEngineApplyAction(_ page: SettingsPage) -> Bool {
@@ -278,6 +278,14 @@ struct SettingsHost: View {
         }
     }
 
+    // A local NavigationLink already owns its back button, even in the wide detail column.
+    func linkedPage(for page: SettingsPage) -> some View {
+        pageContent(for: page)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .navigationTitle(title(of: page))
+            .navigationBarTitleDisplayMode(.inline)
+    }
+
     private func navigationPage(for requestedPage: SettingsPage) -> some View {
         let page = requestedPage == .fusion && !FusionAvailability.enabled ? SettingsPage.main : requestedPage
         let drawerRoot = page == .main && navigation.settingsOrigin == nil
@@ -287,10 +295,7 @@ struct SettingsHost: View {
             .mainDrawerToolbar(.settings, titleDisplayMode: page == .main ? .large : .inline, enabled: drawerRoot)
             .toolbar {
                 if page == .main && !drawerRoot {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("settings_done", action: navigation.closeSettings)
-                            .accessibilityIdentifier("settings.done")
-                    }
+                    SettingsDismissAction(id: "settings.done", role: .close, action: navigation.closeSettings)
                 }
                 if case .mcpEdit(let serverID) = page {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -300,15 +305,11 @@ struct SettingsHost: View {
                 }
                 if wide, page != .main, !navigation.settingsPath.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { navigation.settingsBack() } label: { Image(systemName: "chevron.left") }
+                        Button { navigation.settingsBack() } label: { Image(systemName: "chevron.backward") }
                             .accessibilityLabel("remote_back").accessibilityIdentifier("settings.back")
                     }
                 }
             }
-    }
-
-    private func pageKey(for page: SettingsPage) -> String {
-        page == .main ? "main" : "\(navigation.settingsPath.count)-\(title(of: page))"
     }
 
     func addMcpServer() {
@@ -426,8 +427,8 @@ struct SettingsHost: View {
         case .input: return String(localized: "settings_keyboard_input")
         case .appIntegration: return String(localized: "settings_app_integration")
         case .privacy: return String(localized: "settings_data_privacy")
-        case .permissionMode: return "权限模式"
-        case .typescriptLsp: return "TypeScript LSP"
+        case .permissionMode: return String(localized: "settings_permission_mode_title")
+        case .typescriptLsp: return String(localized: "settings_typescript_lsp_title")
         case .skills: return String(localized: "settings_title_skills")
         case .skillDetail(let id): return store.skills.first(where: { $0.id == id })?.name ?? "Skill"
         case .mcpList: return String(localized: "settings_mcp_servers")

@@ -47,7 +47,10 @@ struct DeepLinkImportPreview: View {
                     }
                 }
                 .navigationTitle(String(localized: "settings_link_import_preview_title"))
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("common_cancel") { dismiss() }.disabled(importing) } }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    SettingsDismissAction(id: "deeplink.import.cancel", enabled: !importing) { dismiss() }
+                }
                 .task { await prepareReview() }
                 .onChange(of: repository.sourceGeneration) { _, _ in
                     reviewGeneration = nil; error = String(localized: "settings_link_import_workspace_changed")

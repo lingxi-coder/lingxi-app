@@ -17,14 +17,17 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -135,6 +138,130 @@ class SettingsTabUiTest {
     }
 
     private val topBarButtons get() = hasClickAction() and hasAnyAncestor(hasTestTag(SettingsTags.TOP_BAR))
+
+    @Test
+    fun returningFromAProviderSubpageKeepsAdvancedExpanded() {
+        launch()
+        jumpTo(SettingsRoutes.providerList("Llm"))
+        val search = rule.onNodeWithTag(UiTags.settingsPage(SettingsRoutes.providerList("Search")))
+        search.assertDoesNotExist()
+        rule.onNodeWithTag("provider.list.advanced").performScrollTo().performClick()
+        search.performScrollTo().performClick()
+        pressArrow()
+        search.performScrollTo().assertIsDisplayed()
+        search.performClick()
+        pressSystemBack()
+        search.performScrollTo().assertIsDisplayed()
+        pressArrow()
+        jumpTo(SettingsRoutes.providerList("Llm"))
+        search.assertDoesNotExist()
+    }
+
+    @Test
+    fun everySettingsDestinationAndPickerProvidesOneWayBack() {
+        launch()
+        val routes = settingsGroupEntries(computerUseAvailable = true).map { it.route } +
+            SettingsGroup.entries.filter { it.directRoute == null }.map { SettingsRoutes.group(it.key) } +
+            listOf(
+                SettingsRoutes.ACCOUNT, SettingsRoutes.GENERAL, SettingsRoutes.SKILL_DIRECTORY,
+                SettingsRoutes.PLUGINS_ADVANCED, SettingsRoutes.providerPicker("Llm"),
+                SettingsRoutes.providerPicker("Search"), SettingsRoutes.providerPicker("Fetch"),
+            )
+        routes.distinct().forEachIndexed { index, route ->
+            jumpTo(route)
+            rule.onNodeWithTag(SettingsTags.BACK).assertIsDisplayed()
+            rule.onAllNodes(topBarButtons).assertCountEquals(1)
+            if (index % 2 == 0) pressArrow() else pressSystemBack()
+            assertOnTheRoot()
+            println("Settings navigation passed: $route")
+        }
+    }
+
+    @Test
+    fun publicDirectoryDetailUsesTheHostArrowBeforeLeavingTheDirectory() {
+        launch()
+        val item = readPublicExtensionDirectory(rule.activity).first { it.kind == "mcp" }
+        val entry = rule.onNodeWithTag("settings.extensions.public.item.${item.id}")
+        jumpTo(SettingsRoutes.ENGINE_MCP)
+        repeat(2) { step ->
+            entry.performScrollTo().performClick()
+            rule.onNode(hasText(item.name) and hasAnyAncestor(hasTestTag(SettingsTags.TOP_BAR))).assertIsDisplayed()
+            rule.onNodeWithText(text(R.string.extension_directory_back)).assertDoesNotExist()
+            if (step == 0) pressArrow() else pressSystemBack()
+            rule.onNodeWithTag("settings.mcp.extensions.tab.public").assertExists()
+            entry.performScrollTo().assertIsDisplayed()
+        }
+        pressArrow()
+        assertOnTheRoot()
+    }
+
+    @Test
+    fun inlineDetailOwnsOnlyItsEntryAndUsesTheLatestBackAction() {
+        val navigation = SettingsInlineNavigation()
+        var detail by mutableStateOf(true)
+        var selection by mutableStateOf(1)
+        val exits = mutableListOf<Int>()
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalSettingsInlineNavigation provides navigation) {
+                    val current = selection
+                    if (detail) SettingsInlinePage("Detail") { exits.add(current); detail = false }
+                    val target = navigation.targets[androidx.lifecycle.compose.LocalLifecycleOwner.current]
+                    SettingsNavigationBar(target?.title ?: "List", target?.onBack ?: { exits += 0 })
+                }
+            }
+        }
+        rule.onNodeWithText("Detail").assertIsDisplayed()
+        rule.onAllNodes(topBarButtons).assertCountEquals(1)
+        rule.runOnIdle { selection = 2 }
+        rule.onNodeWithTag(SettingsTags.BACK).performClick()
+        rule.onNodeWithText("List").assertIsDisplayed()
+        rule.onNodeWithTag(SettingsTags.BACK).performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(2, 0), exits)
+            assertTrue(navigation.targets.isEmpty())
+        }
+    }
+
+    @Test
+    fun importHeaderAndSystemBackProtectAnUnsavedProposal() {
+        val link = com.lingxi.code.navigation.DeepLink("import/mcp", emptyMap(), mapOf("name" to "preview"))
+        var closed = false
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                DeepLinkImportPage(link, remember { SettingsEngineBridge() }) { closed = true }
+            }
+        }
+        rule.onNode(hasSetTextAction()).performTextReplacement("{}")
+        rule.onNodeWithText(text(R.string.settings_link_import_cancel)).performClick()
+        rule.onNodeWithText(text(R.string.cron_keep_editing)).performClick()
+        rule.runOnIdle { assertTrue(!closed) }
+        pressSystemBack()
+        rule.onNodeWithText(text(R.string.cron_discard)).performClick()
+        rule.runOnIdle { assertTrue(closed) }
+    }
+
+    @Test
+    fun modalShowsOnlyCancelOrDoneAndKeepsTheTitle() {
+        var applied by mutableStateOf(false)
+        fun assertCenteredTitle() {
+            val title = rule.onNodeWithText("Import").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
+            assertTrue(kotlin.math.abs(root.center.x - title.center.x) <= 1f)
+        }
+        rule.setContent {
+            LingXiTheme(darkTheme = false) {
+                SettingsModalHeader("Import", if (applied) "Done" else "Cancel", { applied = true }, done = applied)
+            }
+        }
+        assertCenteredTitle()
+        rule.onAllNodes(hasClickAction()).assertCountEquals(1)
+        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithText("Cancel").assertDoesNotExist()
+        rule.onNodeWithText("Done").assertIsDisplayed()
+        assertCenteredTitle()
+        rule.onAllNodes(hasClickAction()).assertCountEquals(1)
+    }
 
     // --- chrome -----------------------------------------------------------------------------------------------------
 

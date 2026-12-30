@@ -130,7 +130,7 @@ class ProviderAccountsAppUiTest {
                 .contains("acct.${added.accountId}"))
             compose.onNodeWithText(label(R.string.provider_account_edit)).performScrollTo().performClick()
             fillField(R.string.settings_display_name, finalName)
-            clickSheetButton(R.string.voice_save_button)
+            clickSheetButton(R.string.common_save)
             compose.waitUntil(30_000) { store.providerAccounts.state.value.accounts.single().displayName == finalName }
             compose.onNodeWithContentDescription("1. $finalName").performScrollTo().assertIsOn().performClick()
             compose.waitUntil(30_000) { !store.providerAccounts.state.value.accounts.single().enabled }

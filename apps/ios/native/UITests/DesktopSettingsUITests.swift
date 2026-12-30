@@ -36,6 +36,16 @@ final class DesktopSettingsUITests: XCTestCase {
     func testSettingsGroupsInLightAndDark() {
         for theme in ["light", "dark"] {
             let app = launch(theme: theme)
+            let close = app.buttons["settings.done"].firstMatch
+            let menu = app.navigationBars.buttons["navigation.open"].firstMatch
+            if close.exists {
+                XCTAssertTrue(close.isHittable)
+                XCTAssertEqual(close.label, "关闭")
+                XCTAssertFalse(menu.isHittable)
+            } else {
+                XCTAssertTrue(menu.isHittable)
+            }
+            XCTAssertFalse(app.navigationBars.buttons["BackButton"].firstMatch.exists)
             XCTAssertTrue(app.buttons["settings.page.account"].exists, app.debugDescription)
             for group in ["models", "modes", "phone", "general", "data", "about"] {
                 XCTAssertTrue(app.buttons["settings.group.\(group)"].exists, "\(group): \(app.debugDescription)")
@@ -43,6 +53,46 @@ final class DesktopSettingsUITests: XCTestCase {
             attach("Settings-\(theme)")
             app.terminate()
         }
+    }
+
+    func testSaveBelongsToTheActiveSettingsEditor() {
+        let app = launch()
+        app.buttons["settings.group.modes"].tap()
+        for (page, label) in [("hooks", "保存 Hooks"), ("mcp", "保存服务器")] {
+            let entry = app.buttons["settings.page." + page].firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 5))
+            if !entry.isHittable { app.pageList.swipeUp() }
+            entry.tap()
+            let save = app.navigationBars.buttons["settings." + page + ".save"].firstMatch
+            XCTAssertTrue(save.waitForExistence(timeout: 5))
+            XCTAssertEqual(save.label, label)
+            let back = app.settingsPageBackButton()
+            XCTAssertLessThan(back.frame.maxX, save.frame.minX)
+            if page == "mcp" {
+                app.buttons["推荐"].firstMatch.tap()
+                XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+            }
+            back.tap()
+            XCTAssertTrue(entry.waitForExistence(timeout: 5))
+            XCTAssertFalse(save.exists)
+        }
+    }
+
+    func testProviderRoutingReturnsThroughAdvanced() {
+        let app = launch()
+        app.buttons["settings.group.models"].firstMatch.tap()
+        let advanced = app.buttons["provider.advanced"].firstMatch
+        if !advanced.isHittable { app.pageList.swipeUp() }
+        advanced.tap()
+        let routing = app.buttons["settings.page.custom-providers"].firstMatch
+        XCTAssertTrue(routing.waitForExistence(timeout: 6))
+        if !routing.isHittable { app.pageList.swipeUp() }
+        routing.tap()
+        XCTAssertTrue(app.buttons["settings.providers.import"].firstMatch.waitForExistence(timeout: 6))
+        app.settingsPageBackButton().tap()
+        XCTAssertTrue(routing.waitForExistence(timeout: 6))
+        app.settingsPageBackButton().tap()
+        XCTAssertTrue(advanced.waitForExistence(timeout: 6))
     }
 
     func testNativeModelConfigurationInLightDarkAndLargeText() {
@@ -72,6 +122,8 @@ final class DesktopSettingsUITests: XCTestCase {
             preset.tap()
             let accounts = app.buttons["provider.accounts"]
             XCTAssertTrue(accounts.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.navigationBars["DeepSeek"].buttons["provider.cancel"].exists)
+            XCTAssertEqual(app.navigationBars["DeepSeek"].buttons["provider.save"].firstMatch.label, "保存")
             XCTAssertGreaterThanOrEqual(accounts.frame.height, 44)
             accounts.tap()
             let addAccount = app.buttons["provider.account.add"]
@@ -79,6 +131,11 @@ final class DesktopSettingsUITests: XCTestCase {
             addAccount.tap()
             let key = app.secureTextFields["provider.account.api-key"]
             XCTAssertTrue(key.exists, app.debugDescription)
+            let cancel = app.buttons["provider.account.cancel"].firstMatch
+            let confirm = app.buttons["provider.account.submit"].firstMatch
+            XCTAssertEqual(cancel.label, "取消")
+            XCTAssertEqual(confirm.label, "添加")
+            XCTAssertLessThan(cancel.frame.maxX, confirm.frame.minX)
             attach("Provider-editor-\(theme)-\(largeText ? "large" : "standard")")
             XCTAssertFalse(app.textFields["provider.account.api-key"].exists)
             app.buttons["provider.account.cancel"].tap()

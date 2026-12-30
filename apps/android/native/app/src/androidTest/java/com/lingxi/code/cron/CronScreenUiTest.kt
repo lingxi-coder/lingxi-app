@@ -56,7 +56,7 @@ class CronScreenUiTest {
                 }
             }
             compose.waitUntil(20_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText("All").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.drawer_filter_all)).assertIsDisplayed()
             compose.onNodeWithText(context.getString(R.string.common_create)).assertIsDisplayed()
             compose.onRoot().captureToImage().asAndroidBitmap().let { bitmap ->
                 File(context.cacheDir, "cron-phone-list.png").outputStream().use {
@@ -102,7 +102,7 @@ class CronScreenUiTest {
                 }
             }
         }
-        compose.onNodeWithText("All").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.drawer_filter_all)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.common_create)).performClick()
         compose.onNodeWithText(context.getString(R.string.cron_new_task_title)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.cron_runs_in)).performScrollTo().assertIsDisplayed()

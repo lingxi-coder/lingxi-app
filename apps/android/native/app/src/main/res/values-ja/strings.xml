@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="provider_setup_search">プロバイダーを検索</string>
+    <string name="provider_setup_added">追加済み</string>
+    <string name="provider_setup_paste">貼り付け</string>
+    <string name="provider_setup_existing">このプロバイダーは追加済みです。API キーをもう 1 つ追加します。</string>
+    <string name="provider_setup_adding">追加中…</string>
+    <string name="provider_setup_sign_in">ChatGPT でサインイン</string>
+    <string name="provider_setup_not_ready">プロバイダーは保存されましたが、エンジンの準備ができていません。しばらくしてからもう一度お試しください。</string>
     <string name="cron_expiry_one_day">24 時間後に終了</string>
     <string name="cron_expiry_seven_days">7 日後に終了</string>
     <string name="cron_use_15_minute_interval">15 分間隔に変更</string>
@@ -1581,7 +1588,6 @@
     <string name="settings_sync_devices_sub">3 台のデバイスが接続済み</string>
     <string name="settings_title_account">アカウント</string>
     <string name="settings_title_add_fetch">フェッチを追加</string>
-    <string name="settings_title_add_llm">LLM を追加</string>
     <string name="settings_title_add_search">検索を追加</string>
     <string name="settings_title_computer_use">Computer Use</string>
     <string name="settings_title_cron">定時タスク</string>
@@ -2103,7 +2109,6 @@
     <string name="NSMicrophoneUsageDescription">灵犀は音声心流（フローモード）入力のためにマイクを使用します。</string>
     <string name="NSPhotoLibraryUsageDescription">灵犀はモデルによる解析のため、写真ライブラリから画像を選択します。</string>
     <string name="NSSpeechRecognitionUsageDescription">灵犀は音声認識を使用して、あなたの発話をテキストに変換します。</string>
-    <string name="settings_provider_add_row">プロバイダを追加</string>
     <string name="settings_provider_vision_delegation">ビジョン委任</string>
     <string name="settings_provider_vision_delegation_hint">画像に対応していないモデルが、内部の委任先を通じて画像をまとめて分析できるようにします。</string>
     <string name="settings_group_models_hub">モデル</string>
@@ -3801,8 +3806,6 @@
     <string name="provider_account_error_busy">アカウントの操作がすでに進行中です。</string>
     <string name="provider_account_error_code_expired">認可コードの有効期限が切れました。再接続して新しいコードを取得してください。</string>
     <string name="provider_account_error_invalid_response">ホストから無効なアカウント応答が返されました。</string>
-    <string name="provider_account_save_first">先にプロバイダーを保存</string>
-    <string name="provider_account_save_first_hint">このプロバイダーを保存してからアカウントを追加してください。</string>
     <string name="bot_market_title">Bot マーケット</string>
     <string name="bot_market_download">Bot のダウンロード</string>
     <string name="bot_market_resume_download">パソコンでの Bot のダウンロードを再開</string>

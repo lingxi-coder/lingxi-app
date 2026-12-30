@@ -1082,7 +1082,7 @@ final class LingxiCodeUITests: XCTestCase {
         hubShot.name = "模型设置-首页"
         hubShot.lifetime = .keepAlways
         add(hubShot)
-        // Adding a provider is a modal: pick a preset, then fill in the editor.
+        // Adding a provider is a modal: pick a service, then enter its key.
         let addProvider = app.buttons["provider.add"]
         XCTAssertTrue(scrollUntilHittable(addProvider, in: app.pageList), app.debugDescription)
         addProvider.tap()
@@ -1099,31 +1099,22 @@ final class LingxiCodeUITests: XCTestCase {
         XCTAssertTrue(scrollUntilHittable(deepSeekPreset, in: app.pageList), app.debugDescription)
         deepSeekPreset.tap()
 
-        let accounts = app.buttons["provider.accounts"]
-        XCTAssertTrue(accounts.waitForExistence(timeout: 5), app.debugDescription)
-        accounts.tap()
-        let addAccount = app.buttons["provider.account.add"]
-        XCTAssertTrue(addAccount.waitForExistence(timeout: 5), app.debugDescription)
-        addAccount.tap()
-        let keyField = app.secureTextFields["provider.account.api-key"]
+        // The key is asked for right on the next page.
+        let keyField = app.secureTextFields["provider.setup.api-key"]
         XCTAssertTrue(keyField.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertFalse(app.textFields["provider.account.api-key"].exists)
+        XCTAssertFalse(app.textFields["provider.setup.api-key"].exists)
+        let submit = app.buttons["provider.setup.submit"]
+        XCTAssertFalse(submit.isEnabled)
         let editorShot = XCTAttachment(screenshot: app.screenshot())
-        editorShot.name = "模型设置-编辑提供商"
+        editorShot.name = "模型设置-填写密钥"
         editorShot.lifetime = .keepAlways
         add(editorShot)
 
         keyField.tap()
         keyField.typeText("sk-ui-draft")
-        XCTAssertTrue(keyField.exists)
-        XCTAssertFalse(app.textFields["provider.account.api-key"].exists)
-
-        app.keyboards.buttons["return"].tap()
-        app.buttons["provider.account.cancel"].tap()
-        app.navigationBars["账号"].buttons["DeepSeek"].tap()
-        // The editor is pushed inside the add modal: back to the preset list,
-        // then cancel the modal.
-        app.navigationBars["DeepSeek"].buttons["添加 LLM"].tap()
+        XCTAssertTrue(submit.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        // Leave without submitting: back to the service list, then cancel the modal.
+        app.navigationBars.buttons["添加模型"].tap()
         let cancelAdd = app.buttons["provider.cancel"]
         XCTAssertTrue(cancelAdd.waitForExistence(timeout: 5), app.debugDescription)
         cancelAdd.tap()

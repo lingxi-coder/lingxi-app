@@ -382,7 +382,7 @@ struct ProviderDeviceCodePage: View {
 }
 
 // Official credential pages; custom providers have no inferred destination.
-private func providerCredentialManagementURL(_ providerID: String) -> URL? {
+func providerCredentialManagementURL(_ providerID: String) -> URL? {
     let address: String
     switch providerID {
     case "anthropic": address = "https://console.anthropic.com/settings/keys"

@@ -189,7 +189,7 @@ internal fun ProviderModelSheet(
                             val availability = index.availabilityById[model.modelId]
                             Column {
                                 if (model.displayName != model.modelId) Text(model.modelId)
-                                Text(accountModelPermissionLabel(availability?.permissionStatus ?: "unverified"))
+                                if (availability != null) Text(accountModelPermissionLabel(availability.permissionStatus))
                                 if (availability != null && availability.eligibleAccountIds.isEmpty()) Text(stringResource(R.string.provider_account_model_no_eligible))
                             }
                         },

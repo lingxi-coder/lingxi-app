@@ -739,6 +739,10 @@ class MainActivity : ComponentActivity() {
                                         true
                                     }
                                 },
+                                // Adding a model stays in Settings and reports a busy conversation itself.
+                                onReloadEngine = {
+                                    if (activeConversationBusy) false else { engineReconnect += 1; true }
+                                },
                                 onOpenTerminal = {
                                     val cwd = com.lingxi.code.project.MobileUserStorage.directories(applicationContext).configGuestPath
                                     openTerminal(it.sessionId, it.initCommand, cwd, "runtime-settings")

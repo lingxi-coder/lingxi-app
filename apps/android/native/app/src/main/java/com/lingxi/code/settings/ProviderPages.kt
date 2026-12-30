@@ -158,7 +158,11 @@ fun ProviderListPage(
             }
         }
 
-        DashedAddButton(title = stringResource(R.string.provider_add_kind_fmt, stringResource(kind.titleRes)), onClick = onAdd)
+        DashedAddButton(
+            title = if (kind == ProviderKind.Llm) stringResource(R.string.settings_parity_add_model)
+            else stringResource(R.string.provider_add_kind_fmt, stringResource(kind.titleRes)),
+            onClick = onAdd,
+        )
 
         if (kind == ProviderKind.Llm) {
             if (state.pendingLlmProviderChanges.isNotEmpty()) {
@@ -332,9 +336,8 @@ private fun ProviderDirectoryStatus(provider: GenericProvider, accountState: Pro
 // MARK: - Provider picker (preset list) --------------------------------------
 
 /**
- * The preset picker: pick a preset (Anthropic / OpenAI / … / Custom) and the
- * store seeds a new provider prefilled from it. [onPicked] receives the new id
- * so the host can replace the picker with the edit page atop the list.
+ * Choose a service. A model service goes on to [onSetup], which asks for its key and saves both
+ * together; a search or fetch service is seeded right away and [onPicked] opens its editor.
  */
 @Composable
 fun ProviderPickerPage(
@@ -342,106 +345,84 @@ fun ProviderPickerPage(
     state: SettingsUiState,
     store: SettingsStore,
     onPicked: (newId: String) -> Unit,
+    onSetup: (presetId: String) -> Unit = {},
 ) {
     val t = LingXiTheme.palette
-    if (kind == ProviderKind.Llm && !state.llmCatalogLoaded) {
+    if (kind != ProviderKind.Llm) {
         Column(Modifier.fillMaxWidth()) {
             Blurb(stringResource(R.string.settings_provider_picker_intro))
-            SettingsSection(label = stringResource(R.string.settings_provider_show_in_picker)) {
-                Text(
-                    stringResource(R.string.settings_provider_catalog_loading),
-                    color = t.text4,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
+            PresetRows(kind.presets, kind, sub = { it.localizedSub(kind) }) { onPicked(store.addProvider(kind, it.id)) }
         }
         return
     }
-    if (kind == ProviderKind.Llm && state.llmCatalogEntries.isEmpty()) {
-        Column(Modifier.fillMaxWidth()) {
-            Blurb(stringResource(R.string.settings_provider_picker_intro))
-            SettingsSection(label = stringResource(R.string.settings_provider_show_in_picker)) {
-                Text(
-                    stringResource(R.string.settings_provider_preset_not_in_catalog),
-                    color = t.text4,
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-            }
-        }
-        return
-    }
-    val pickerPresets = remember(kind, state.llmCatalogLoaded, state.llmCatalogEntries) {
-        if (kind != ProviderKind.Llm || state.llmCatalogEntries.isEmpty()) {
-            kind.presets
-        } else {
-            val fallback = kind.presets.associateBy { it.id }
-            val catalog = state.llmCatalogEntries.map { entry ->
-                val id = if (entry.profileId == "gemini") "google" else entry.profileId
-                val base = fallback[id]
-                ProviderPreset(
-                    id = id,
-                    name = entry.displayName,
-                    sub = base?.sub ?: entry.protocol,
-                    color = base?.color ?: Color(0xFF64748B),
-                    defaultUrl = entry.baseUrl,
-                    keyPrefix = base?.keyPrefix.orEmpty(),
-                    models = entry.modelIds,
-                    needsCx = base?.needsCx ?: false,
-                )
-            }
-            (catalog + kind.presets.filter { it.id == "custom" }).distinctBy { it.id }
-        }
-    }
-    Column(Modifier.fillMaxWidth()) {
-        Blurb(stringResource(R.string.settings_provider_picker_intro))
+    if (state.llmCatalogEntries.isEmpty()) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(t.surface)
-                .border(0.5.dp, t.border, RoundedCornerShape(12.dp)),
+            Modifier.fillMaxWidth().padding(vertical = 48.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            pickerPresets.forEachIndexed { i, p ->
-                Column {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPicked(store.addProvider(kind, p.id)) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                    ) {
-                        PresetTile(preset = p, kind = kind, size = 32.dp, fontSize = 14.sp)
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(p.localizedName(kind), color = t.text, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            val profileId = when (p.id) {
-                                "google" -> "gemini"
-                                else -> p.id
-                            }
-                            val modelCount = if (kind == ProviderKind.Llm) {
-                                state.llmCatalogEntries
-                                    .firstOrNull { it.profileId == profileId }
-                                    ?.modelDetails
-                                    ?.size
-                                    ?: 0
-                            } else {
-                                p.models.size
-                            }
-                            Text(
-                                p.localizedSub(kind) + if (modelCount == 0) "" else stringResource(R.string.settings_provider_models_count_fmt, modelCount),
-                                color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        LXIcon(name = LXIconName.Plus, size = 15.dp, color = t.text4, stroke = 2f)
-                    }
-                    if (i < pickerPresets.size - 1) Box(Modifier.fillMaxWidth().size(0.5.dp).background(t.border))
-                }
-            }
+            if (!state.llmCatalogLoaded) androidx.compose.material3.CircularProgressIndicator()
+            Text(
+                stringResource(if (state.llmCatalogLoaded) R.string.settings_provider_preset_not_in_catalog else R.string.settings_provider_catalog_loading),
+                color = t.text2, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+            )
         }
+        return
+    }
+    val presets = remember(state.llmCatalogEntries) {
+        val known = kind.presets.associateBy { it.id }
+        state.llmCatalogEntries.map { entry ->
+            val id = if (entry.profileId == "gemini") "google" else entry.profileId
+            ProviderPreset(
+                id = id, name = entry.displayName, sub = known[id]?.sub ?: entry.protocol,
+                color = known[id]?.color ?: Color(0xFF64748B), defaultUrl = entry.baseUrl, keyPrefix = "",
+                models = entry.modelIds,
+            )
+        }.filter { it.id != "custom" }.distinctBy { it.id }
+    }
+    val custom = kind.presets.first { it.id == "custom" }
+    val added = state.llmProviders.mapTo(hashSetOf()) { it.preset }
+    val addedLabel = stringResource(R.string.provider_setup_added)
+    var query by rememberSaveable { mutableStateOf("") }
+    val needle = query.trim()
+    val matches = presets.filter { needle.isEmpty() || it.name.contains(needle, true) || it.sub.contains(needle, true) }
+    Column(Modifier.fillMaxWidth()) {
+        androidx.compose.material3.OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text(stringResource(R.string.provider_setup_search)) },
+            leadingIcon = { LXIcon(LXIconName.Search, size = 20.dp) },
+            singleLine = true,
+            shape = com.lingxi.code.theme.LXRadius.field,
+            colors = lingxiOutlinedColors(),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp).testTag("provider.setup.search"),
+        )
+        if (matches.isNotEmpty()) PresetRows(matches, kind, value = { addedLabel.takeIf { _ -> it.id in added } }) { onSetup(it.id) }
+        // A custom endpoint needs more fields, so it stays apart from the presets.
+        PresetRows(listOf(custom), kind, sub = { it.localizedSub(kind) }) { onSetup(it.id) }
+    }
+}
+
+@Composable
+private fun PresetRows(
+    presets: List<ProviderPreset>,
+    kind: ProviderKind,
+    sub: @Composable (ProviderPreset) -> String? = { null },
+    value: (ProviderPreset) -> String? = { null },
+    onPick: (ProviderPreset) -> Unit,
+) = SettingsSection {
+    presets.forEachIndexed { index, preset ->
+        SettingsRow(
+            label = preset.localizedName(kind),
+            sub = sub(preset),
+            leading = { PresetTile(preset = preset, kind = kind, size = 36.dp, fontSize = 15.sp) },
+            trailing = value(preset)?.let { text ->
+                { Text(text, color = LingXiTheme.palette.text2, style = androidx.compose.material3.MaterialTheme.typography.bodySmall) }
+            },
+            isLast = index == presets.lastIndex,
+            onTap = { onPick(preset) },
+            modifier = Modifier.testTag("provider.preset.${preset.id}"),
+        )
     }
 }
 
@@ -717,7 +698,7 @@ fun ProviderEditPage(
 
 /** A preset's square brand tile: first character on a faint tint of its color. */
 @Composable
-private fun PresetTile(preset: ProviderPreset, kind: ProviderKind, size: androidx.compose.ui.unit.Dp, fontSize: androidx.compose.ui.unit.TextUnit) {
+internal fun PresetTile(preset: ProviderPreset, kind: ProviderKind, size: androidx.compose.ui.unit.Dp, fontSize: androidx.compose.ui.unit.TextUnit) {
     val t = LingXiTheme.palette
     Box(
         contentAlignment = Alignment.Center,
@@ -743,7 +724,7 @@ private fun PresetTile(preset: ProviderPreset, kind: ProviderKind, size: android
  * different, independently-Han-or-not sub copy.
  */
 @Composable
-private fun ProviderPreset.localizedName(kind: ProviderKind): String = when (kind to id) {
+internal fun ProviderPreset.localizedName(kind: ProviderKind): String = when (kind to id) {
     ProviderKind.Llm to "qwen" -> stringResource(R.string.settings_provider_preset_qwen_name)
     ProviderKind.Llm to "custom" -> stringResource(R.string.settings_provider_preset_custom_name)
     else -> name

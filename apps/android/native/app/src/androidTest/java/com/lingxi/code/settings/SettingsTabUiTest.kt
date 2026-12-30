@@ -164,7 +164,7 @@ class SettingsTabUiTest {
             SettingsGroup.entries.filter { it.directRoute == null }.map { SettingsRoutes.group(it.key) } +
             listOf(
                 SettingsRoutes.ACCOUNT, SettingsRoutes.GENERAL, SettingsRoutes.SKILL_DIRECTORY,
-                SettingsRoutes.PLUGINS_ADVANCED, SettingsRoutes.providerPicker("Llm"),
+                SettingsRoutes.PLUGINS_ADVANCED, SettingsRoutes.providerPicker("Llm"), SettingsRoutes.providerSetup("deepseek"),
                 SettingsRoutes.providerPicker("Search"), SettingsRoutes.providerPicker("Fetch"),
             )
         routes.distinct().forEachIndexed { index, route ->

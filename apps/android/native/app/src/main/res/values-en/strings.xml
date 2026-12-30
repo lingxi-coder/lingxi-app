@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="provider_setup_search">Search providers</string>
+    <string name="provider_setup_added">Added</string>
+    <string name="provider_setup_paste">Paste</string>
+    <string name="provider_setup_existing">This provider is already added. Another API key will be added to it.</string>
+    <string name="provider_setup_adding">Adding…</string>
+    <string name="provider_setup_sign_in">Sign in with ChatGPT</string>
+    <string name="provider_setup_not_ready">The provider was saved, but the engine is not ready. Try again shortly.</string>
     <string name="cron_expiry_one_day">End in 24 hours</string>
     <string name="cron_expiry_seven_days">End in 7 days</string>
     <string name="cron_use_15_minute_interval">Use a 15-minute interval</string>
@@ -1581,7 +1588,6 @@
     <string name="settings_sync_devices_sub">3 devices connected</string>
     <string name="settings_title_account">Account</string>
     <string name="settings_title_add_fetch">Add Fetch</string>
-    <string name="settings_title_add_llm">Add LLM</string>
     <string name="settings_title_add_search">Add Search</string>
     <string name="settings_title_computer_use">Computer Use</string>
     <string name="settings_title_cron">Scheduled Tasks</string>
@@ -2103,7 +2109,6 @@
     <string name="NSMicrophoneUsageDescription">LingXi uses the microphone for voice input in Flow Mode.</string>
     <string name="NSPhotoLibraryUsageDescription">LingXi accesses your photo library to select images for model analysis.</string>
     <string name="NSSpeechRecognitionUsageDescription">LingXi uses speech recognition to transcribe your voice into text.</string>
-    <string name="settings_provider_add_row">Add Provider</string>
     <string name="settings_provider_vision_delegation">Vision Delegation</string>
     <string name="settings_provider_vision_delegation_hint">Allow non-vision models to batch-analyze images through an internal delegate.</string>
     <string name="settings_group_models_hub">Models</string>
@@ -3801,8 +3806,6 @@
     <string name="provider_account_error_busy">An account operation is already in progress.</string>
     <string name="provider_account_error_code_expired">Authorization code expired. Reconnect to get a new code.</string>
     <string name="provider_account_error_invalid_response">The Host returned an invalid account response.</string>
-    <string name="provider_account_save_first">Save provider first</string>
-    <string name="provider_account_save_first_hint">Save this provider, then add accounts.</string>
     <string name="bot_market_title">Bot Market</string>
     <string name="bot_market_download">Bot download</string>
     <string name="bot_market_resume_download">Resume Desktop Bot download</string>

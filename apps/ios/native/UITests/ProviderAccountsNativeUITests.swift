@@ -150,16 +150,13 @@ final class ProviderAccountsNativeUITests: XCTestCase {
         app.launchEnvironment["LINGXI_UI_TESTING"] = "0"
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        openAccounts(app, presetID: "openai-chatgpt")
-        let add = app.buttons["provider.account.add"]
-        waitEnabled(add)
-        add.tap()
-        app.buttons["provider.account.options"].tap()
-        let name = app.textFields["provider.account.name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 8))
-        name.tap()
-        name.typeText("Terra physical " + String(UUID().uuidString.prefix(8)))
-        let submit = app.buttons["provider.account.submit"]
+        openModels(app)
+        app.buttons["provider.add"].tap()
+        let preset = app.buttons["provider.preset.openai-chatgpt"]
+        XCTAssertTrue(preset.waitForExistence(timeout: 15), app.debugDescription)
+        if !preset.isHittable { app.pageList.swipeUp() }
+        preset.tap()
+        let submit = app.buttons["provider.setup.submit"]
         waitEnabled(submit)
         submit.tap()
         let flow = app.staticTexts["provider.account.device-code"]
@@ -172,7 +169,7 @@ final class ProviderAccountsNativeUITests: XCTestCase {
         // Leave the real flow visible for the account owner; never capture it.
     }
 
-    private func openAccounts(_ app: XCUIApplication, presetID: String) {
+    private func openModels(_ app: XCUIApplication) {
         let welcome = app.buttons["onboarding.primaryAction"]
         if welcome.waitForExistence(timeout: 3) {
             welcome.tap()
@@ -183,13 +180,28 @@ final class ProviderAccountsNativeUITests: XCTestCase {
         let models = app.buttons["settings.group.models"]
         XCTAssertTrue(models.waitForExistence(timeout: 8), app.debugDescription)
         models.tap()
-        let addProvider = app.buttons["provider.add"]
-        XCTAssertTrue(addProvider.waitForExistence(timeout: 15), app.debugDescription)
-        addProvider.tap()
-        let preset = app.buttons["provider.preset.\(presetID)"]
-        XCTAssertTrue(preset.waitForExistence(timeout: 15), app.debugDescription)
-        if !preset.isHittable { app.pageList.swipeUp() }
-        preset.tap()
+        XCTAssertTrue(app.buttons["provider.add"].waitForExistence(timeout: 15), app.debugDescription)
+    }
+
+    private func openAccounts(_ app: XCUIApplication, presetID: String) {
+        openModels(app)
+        let row = app.buttons["provider.row.\(presetID)"]
+        if !row.waitForExistence(timeout: 3) {
+            app.buttons["provider.add"].tap()
+            let preset = app.buttons["provider.preset.\(presetID)"]
+            XCTAssertTrue(preset.waitForExistence(timeout: 15), app.debugDescription)
+            if !preset.isHittable { app.pageList.swipeUp() }
+            preset.tap()
+            let key = app.secureTextFields["provider.setup.api-key"]
+            XCTAssertTrue(key.waitForExistence(timeout: 10), app.debugDescription)
+            key.tap()
+            key.typeText("synthetic-native-setup-key")
+            let submit = app.buttons["provider.setup.submit"]
+            waitEnabled(submit)
+            submit.tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 40), app.debugDescription)
+        }
+        row.tap()
         let accounts = app.buttons["provider.accounts"]
         XCTAssertTrue(accounts.waitForExistence(timeout: 10), app.debugDescription)
         accounts.tap()

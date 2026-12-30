@@ -406,17 +406,50 @@ class SettingsStore(
 
     /** Adds a provider from a preset; returns the new id. */
     fun addProvider(kind: ProviderKind, presetId: String): String {
-        val preset = kind.presets.firstOrNull { it.id == presetId }
-            ?: catalogPreset(kind, presetId)
-            ?: error("provider preset '$presetId' is not present in the engine catalog")
-        val next = ProviderSettingsRepository.newProvider(
-            kind,
-            preset,
-            _state.value.llmCatalogEntries,
-        )
+        val next = draftProvider(kind, presetId)
         setProviders(kind, _state.value.providers(kind) + next)
         if (kind == ProviderKind.Llm) markLlmProviderConfigurationPending(next.id)
         return next.id
+    }
+
+    /** A provider seeded from a preset that is not saved yet. */
+    internal fun draftProvider(kind: ProviderKind, presetId: String): GenericProvider {
+        val preset = kind.presets.firstOrNull { it.id == presetId }
+            ?: catalogPreset(kind, presetId)
+            ?: error("provider preset '$presetId' is not present in the engine catalog")
+        return ProviderSettingsRepository.newProvider(kind, preset, _state.value.llmCatalogEntries)
+    }
+
+    /** Saves the row without touching the engine; [connectLlmProvider] decides when to reload it. */
+    internal fun saveLlmProvider(provider: GenericProvider) {
+        val rows = _state.value.llmProviders
+        setProviders(
+            ProviderKind.Llm,
+            if (rows.any { it.id == provider.id }) rows.map { if (it.id == provider.id) provider else it }
+            else rows + provider.copy(isDefault = rows.isEmpty()),
+        )
+        markLlmProviderConfigurationPending(provider.id)
+    }
+
+    /**
+     * Saves a provider together with its credential. Runs in the store's scope: loading a custom
+     * endpoint rebuilds the engine, and leaving the page must not cut the operation in half.
+     */
+    internal fun connectLlmProvider(
+        setup: ProviderSetup,
+        provider: GenericProvider,
+        key: String,
+        reconnect: () -> Boolean,
+        onDeviceCode: (ProviderDeviceAuthorization?) -> Unit,
+        onDone: (ProviderSetupResult) -> Unit,
+    ): Job = viewModelScope.launch {
+        var result: ProviderSetupResult = ProviderSetupResult.Cancelled
+        try {
+            result = setup.connect(this@SettingsStore, provider, key, reconnect, onDeviceCode)
+            applyAccountSnapshot(providerAccounts.state.value)
+        } finally {
+            onDone(result)
+        }
     }
 
     private fun catalogPreset(kind: ProviderKind, presetId: String): ProviderPreset? {

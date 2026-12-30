@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="provider_setup_search">搜尋模型服務</string>
+    <string name="provider_setup_added">已新增</string>
+    <string name="provider_setup_paste">貼上</string>
+    <string name="provider_setup_existing">此服務已新增，將再加入一個 API Key。</string>
+    <string name="provider_setup_adding">正在新增…</string>
+    <string name="provider_setup_sign_in">使用 ChatGPT 登入</string>
+    <string name="provider_setup_not_ready">服務已儲存，但引擎尚未就緒，請稍後重試。</string>
     <string name="cron_expiry_one_day">24 小時後到期</string>
     <string name="cron_expiry_seven_days">7 天後到期</string>
     <string name="cron_use_15_minute_interval">改為每 15 分鐘一次</string>
@@ -1581,7 +1588,6 @@
     <string name="settings_sync_devices_sub">3 臺裝置已連線</string>
     <string name="settings_title_account">帳戶</string>
     <string name="settings_title_add_fetch">新增 抓取</string>
-    <string name="settings_title_add_llm">新增 LLM</string>
     <string name="settings_title_add_search">新增 搜尋</string>
     <string name="settings_title_computer_use">Computer Use</string>
     <string name="settings_title_cron">定時任務</string>
@@ -2103,7 +2109,6 @@
     <string name="NSMicrophoneUsageDescription">靈犀使用麥克風進行語音心流輸入。</string>
     <string name="NSPhotoLibraryUsageDescription">靈犀存取相簿以選擇圖片供模型分析。</string>
     <string name="NSSpeechRecognitionUsageDescription">靈犀使用語音識別將你的語音轉寫為文字。</string>
-    <string name="settings_provider_add_row">新增提供商</string>
     <string name="settings_provider_vision_delegation">視覺委派</string>
     <string name="settings_provider_vision_delegation_hint">允許不支援圖片的模型透過內部委派批次分析圖片。</string>
     <string name="settings_group_models_hub">模型</string>
@@ -3801,8 +3806,6 @@
     <string name="provider_account_error_busy">已有帳號操作正在進行。</string>
     <string name="provider_account_error_code_expired">授權碼已過期。請重新連線以取得新代碼。</string>
     <string name="provider_account_error_invalid_response">主機傳回的帳號回應無效。</string>
-    <string name="provider_account_save_first">先儲存供應商</string>
-    <string name="provider_account_save_first_hint">儲存此供應商後再新增帳號。</string>
     <string name="bot_market_title">Bot 市場</string>
     <string name="bot_market_download">Bot 下載</string>
     <string name="bot_market_resume_download">繼續在電腦上下載 Bot</string>

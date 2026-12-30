@@ -33,6 +33,7 @@ object SettingsRoutes {
     // Providers and audio
     const val PROVIDER_LIST = "settings/providers/{kind}"
     const val PROVIDER_PICKER = "settings/providers/{kind}/add"
+    const val PROVIDER_SETUP = "settings/providers/llm/setup/{preset}"
     const val PROVIDER_EDIT = "settings/providers/{kind}/edit/{id}"
     const val VOICE = "settings/voice"
 
@@ -91,6 +92,7 @@ object SettingsRoutes {
 
     fun providerList(kind: String) = "settings/providers/$kind"
     fun providerPicker(kind: String) = "settings/providers/$kind/add"
+    fun providerSetup(preset: String) = "settings/providers/llm/setup/${android.net.Uri.encode(preset)}"
     fun providerEdit(kind: String, id: String) = "settings/providers/$kind/edit/$id"
     fun skillDetail(id: String, scope: String?) = "$ENGINE_SKILLS/" + android.net.Uri.encode(id) +
         scope?.let { "?scope=" + android.net.Uri.encode(it) }.orEmpty()

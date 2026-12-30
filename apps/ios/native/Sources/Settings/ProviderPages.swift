@@ -48,7 +48,7 @@ struct ModelsSettingsPage: View {
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))
         .sheet(isPresented: $addingProvider) {
-            ProviderAddSheet { addingProvider = false }
+            ProviderAddSheet()
                 .presentationDragIndicator(.visible)
         }
         .alert(
@@ -137,7 +137,7 @@ struct ModelsSettingsPage: View {
                     Image(systemName: "plus.circle.fill")
                         .font(.title3)
                         .foregroundStyle(t.accent)
-                    Text(String(localized: "settings_provider_add_row"))
+                    Text(String(localized: "settings_parity_add_model"))
                         .foregroundStyle(t.accent)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
@@ -335,7 +335,7 @@ struct ModelsSettingsPage: View {
 }
 
 /// The brand tile used in the model provider directory and picker.
-private struct ProviderTile: View {
+struct ProviderTile: View {
     @Environment(\.theme) private var t
     let preset: ProviderPreset
     let name: String
@@ -390,103 +390,11 @@ struct ProviderListPage: View {
     }
 }
 
-// MARK: - Add flow
-
-/// "Add provider": pick a preset, then fill in the editor. Both steps live in
-/// one modal so the settings stack underneath does not grow.
-struct ProviderAddSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Environment(\.theme) private var t
-    @State private var repository = ProviderRepository.shared
-    @State private var path: [String] = []
-    @State private var query = ""
-
-    private var presets: [ProviderPreset] {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty ? repository.catalogPresets : repository.catalogPresets.filter {
-            $0.name.localizedStandardContains(query) || $0.sub.localizedStandardContains(query)
-        }
-    }
-
-    let onDone: () -> Void
-
-    var body: some View {
-        NavigationStack(path: $path) {
-            List {
-                Section {
-                    ForEach(presets) { preset in
-                        Button { path.append(preset.id) } label: {
-                            HStack(spacing: 12) {
-                                ProviderTile(preset: preset, name: preset.name)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.name).foregroundStyle(Color.primary)
-                                }
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.forward")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("provider.preset.\(preset.id)")
-                    }
-                }
-                .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .background(Color(uiColor: .systemGroupedBackground))
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Text("settings_parity_search"))
-            .overlay {
-                if presets.isEmpty { ContentUnavailableView.search(text: query) }
-            }
-            .navigationTitle(String(localized: "settings_title_add_llm"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                SettingsDismissAction(id: "provider.cancel") { dismiss() }
-            }
-            .navigationDestination(for: String.self) { presetID in
-                ProviderEditorForm(draft: repository.makeNewDraft(presetID: presetID)) {
-                    dismiss()
-                    onDone()
-                }
-            }
-        }
-        .task {
-            await repository.refreshCatalog()
-        }
-    }
-}
-
 // MARK: - Editor
-
-/// A modal editor for one draft (onboarding, or any place without a settings
-/// stack of its own). Inside the settings stack the editor is pushed directly
-/// as `ProviderEditorForm`.
-struct ProviderEditorSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    let draft: ProviderEditorDraft
-    let onSaved: () -> Void
-
-    init(draft: ProviderEditorDraft, onSaved: @escaping () -> Void) {
-        self.draft = draft
-        self.onSaved = onSaved
-    }
-
-    var body: some View {
-        NavigationStack {
-            ProviderEditorForm(draft: draft, onCancel: { dismiss() }) {
-                dismiss()
-                onSaved()
-            }
-        }
-    }
-}
 
 /// The provider editor as a native grouped form. It owns the draft; whoever
 /// presents it decides what "done" means through `onSaved`, which is called
-/// after a successful save or removal.
+/// after a successful save or removal. New providers go through `ProviderSetupForm`.
 struct ProviderEditorForm: View {
     @Environment(\.theme) private var t
     @State private var repository = ProviderRepository.shared
@@ -496,13 +404,11 @@ struct ProviderEditorForm: View {
     @State private var removing = false
     @State private var confirmingRemove = false
     @State private var actionError: String?
-    let onCancel: (() -> Void)?
     let onSaved: () -> Void
 
-    init(draft: ProviderEditorDraft, onCancel: (() -> Void)? = nil, onSaved: @escaping () -> Void) {
+    init(draft: ProviderEditorDraft, onSaved: @escaping () -> Void) {
         _draft = State(initialValue: draft)
         _title = State(initialValue: draft.profile.name)
-        self.onCancel = onCancel
         self.onSaved = onSaved
     }
 
@@ -514,13 +420,12 @@ struct ProviderEditorForm: View {
         Form {
             if !repository.isOfficialEndpoint(for: draft.profile) { identitySection }
             accountsSection
-            if !draft.isNew || draft.validationMessage != nil || actionError != nil { statusSection }
-            if !draft.isNew { modelSection }
+            statusSection
+            modelSection
             Section {
                 NavigationLink {
                     Form {
                         if repository.isOfficialEndpoint(for: draft.profile) { identitySection }
-                        if draft.isNew { modelSection }
                         stateSection
                         connectionsSection
                     }
@@ -542,9 +447,6 @@ struct ProviderEditorForm: View {
         .navigationBarTitleDisplayMode(.inline)
         .interactiveDismissDisabled(busy)
         .toolbar {
-            if let onCancel {
-                SettingsDismissAction(id: "provider.cancel", enabled: !busy, action: onCancel)
-            }
             if saving {
                 ToolbarItem(placement: .confirmationAction) { ProgressView() }
             } else {
@@ -625,31 +527,22 @@ struct ProviderEditorForm: View {
 
     private var accountsSection: some View {
         Section {
-            if needsInitialProfileSave {
-                Button("provider_account_save_first", action: save)
-                ProviderInfoButton(message: String(localized: "provider_account_save_first_hint"))
-            } else {
-                NavigationLink {
-                    ProviderAccountsPage(providerId: repository.logicalProviderID(for: draft.profile),
-                        executionBindingId: repository.engineProfileID(for: draft.profile),
-                        providerName: draft.profile.name,
-                        executionBindingIds: repository.executionBindingIDs(for: draft.profile),
-                        allowsAPIKey: !isOAuthOnly,
-                        allowsOAuth: repository.accountOAuthAvailable(for: draft.profile))
-                } label: {
-                    Label("provider_accounts_manage", systemImage: "person.2")
-                }
-                .accessibilityIdentifier("provider.accounts")
+            NavigationLink {
+                ProviderAccountsPage(providerId: repository.logicalProviderID(for: draft.profile),
+                    executionBindingId: repository.engineProfileID(for: draft.profile),
+                    providerName: draft.profile.name,
+                    executionBindingIds: repository.executionBindingIDs(for: draft.profile),
+                    allowsAPIKey: !isOAuthOnly,
+                    allowsOAuth: repository.accountOAuthAvailable(for: draft.profile))
+            } label: {
+                Label("provider_accounts_manage", systemImage: "person.2")
             }
+            .accessibilityIdentifier("provider.accounts")
         }
     }
 
     private var isOAuthOnly: Bool {
         draft.profile.presetID == "openai-chatgpt"
-    }
-
-    private var needsInitialProfileSave: Bool {
-        draft.isNew && repository.requiresSavedAccountBinding(for: draft.profile)
     }
 
     // MARK: Model
@@ -785,18 +678,16 @@ struct ProviderEditorForm: View {
 
     // MARK: Remove
 
-    @ViewBuilder private var removeSection: some View {
-        if !draft.isNew {
-            Section {
-                Button(role: .destructive) { confirmingRemove = true } label: {
-                    Text(String(localized: "settings_provider_remove"))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(t.danger)
+    private var removeSection: some View {
+        Section {
+            Button(role: .destructive) { confirmingRemove = true } label: {
+                Text(String(localized: "settings_provider_remove"))
+                    .frame(maxWidth: .infinity)
             }
-            .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+            .buttonStyle(.plain)
+            .foregroundStyle(t.danger)
         }
+        .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
     }
 
     // MARK: State helpers

@@ -87,7 +87,7 @@ import java.util.Date
 import com.lingxi.code.theme.lingxiOutlinedColors
 
 /** Official credential pages; custom providers intentionally have no inferred destination. */
-private fun providerCredentialManagementUrl(providerId: String): String? = when (providerId) {
+internal fun providerCredentialManagementUrl(providerId: String): String? = when (providerId) {
     "anthropic" -> "https://console.anthropic.com/settings/keys"
     "openai" -> "https://platform.openai.com/api-keys"
     "xai" -> "https://console.x.ai"
@@ -124,6 +124,30 @@ private fun SwipeAccount(enabled: Boolean, requestRemoval: () -> Unit, modifier:
             }
         },
     ) { content() }
+}
+
+@Composable
+internal fun DeviceAuthorizationDialog(
+    name: String, authorization: ProviderDeviceAuthorization, onBrowserFailed: () -> Unit, onCancel: () -> Unit,
+) {
+    val context = LocalContext.current
+    val palette = LingXiTheme.palette
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(R.string.provider_account_device_instructions, name)) },
+        text = {
+            Column {
+                SelectionContainer { Text(authorization.userCode, color = palette.accent) }
+                Text(authorization.verificationUrl, color = palette.text3)
+                Text(stringResource(R.string.provider_account_device_enable_hint), color = palette.text3)
+            }
+        },
+        confirmButton = { TextButton(onClick = {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization.verificationUrl)).addCategory(Intent.CATEGORY_BROWSABLE)) }
+                .onFailure { onBrowserFailed() }
+        }) { Text(stringResource(R.string.provider_account_device_open_browser)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.provider_account_cancel_signin)) } },
+    )
 }
 
 private fun Int.requiresAccountAuth() = this == R.string.provider_account_auth_invalid ||
@@ -378,22 +402,9 @@ internal fun ProviderAccountsSection(bindingId: String, repository: ProviderAcco
     }
     deviceAuthorization?.let { authorization ->
         val displayName = accounts.firstOrNull { it.accountId == authorization.accountId }?.displayName.orEmpty()
-        AlertDialog(
-            onDismissRequest = { loginJob?.cancel() },
-            title = { Text(stringResource(R.string.provider_account_device_instructions, displayName)) },
-            text = {
-                Column {
-                    SelectionContainer { Text(authorization.userCode, color = palette.accent) }
-                    Text(authorization.verificationUrl, color = palette.text3)
-                    Text(stringResource(R.string.provider_account_device_enable_hint), color = palette.text3)
-                }
-            },
-            confirmButton = { TextButton(onClick = {
-                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization.verificationUrl)).addCategory(Intent.CATEGORY_BROWSABLE)) }
-                    .onFailure { message = context.getString(R.string.provider_account_device_browser_failed) }
-            }) { Text(stringResource(R.string.provider_account_device_open_browser)) } },
-            dismissButton = { TextButton(onClick = { loginJob?.cancel() }) { Text(stringResource(R.string.provider_account_cancel_signin)) } },
-        )
+        DeviceAuthorizationDialog(displayName, authorization,
+            onBrowserFailed = { message = context.getString(R.string.provider_account_device_browser_failed) },
+            onCancel = { loginJob?.cancel() })
     }
     confirmRemove?.let { account ->
         AlertDialog(

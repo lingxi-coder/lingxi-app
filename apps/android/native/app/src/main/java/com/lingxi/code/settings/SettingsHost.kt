@@ -87,6 +87,8 @@ fun SettingsHost(
     onConnectSheetChanged: (Boolean) -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
     onReconnectEngine: () -> Boolean = { false },
+    /** Rebuilds the engine without leaving Settings. */
+    onReloadEngine: () -> Boolean = onReconnectEngine,
     onOpenTerminal: (LinuxRuntimeTerminalLaunchRequest) -> Unit = {},
     onPermissionModeChanged: suspend (String) -> Unit = {},
     onTypescriptLspModeChanged: suspend (String) -> Unit = {},
@@ -460,6 +462,24 @@ fun SettingsHost(
                                 popUpTo(SettingsRoutes.PROVIDER_PICKER) { inclusive = true }
                             }
                         },
+                        onSetup = { preset -> navController.navigate(SettingsRoutes.providerSetup(preset)) },
+                    )
+                }
+                page(SettingsRoutes.PROVIDER_SETUP, modifier = Modifier.imePadding()) {
+                    ProviderSetupPage(
+                        presetId = it.arguments?.getString("preset").orEmpty(),
+                        state = state,
+                        store = resolvedStore,
+                        onReloadEngine = {
+                            engineSettingsState.pending == null && !engineSettingsState.savingSettings &&
+                                resolvedStore.applyLlmConfiguration(onReloadEngine)
+                        },
+                        onDone = {
+                            // Back to the list, where the new provider now shows its status.
+                            if (navController.currentDestination?.route == SettingsRoutes.PROVIDER_SETUP) {
+                                navController.popBackStack(SettingsRoutes.PROVIDER_PICKER, inclusive = true)
+                            }
+                        },
                     )
                 }
                 page(SettingsRoutes.PROVIDER_EDIT) {
@@ -581,8 +601,11 @@ private fun titleFor(entry: androidx.navigation.NavBackStackEntry?, state: Setti
         SettingsRoutes.PROVIDER_LIST -> providerKindArg(entry).let {
             if (it == ProviderKind.Llm) stringResource(R.string.settings_group_models_hub) else stringResource(it.titleRes)
         }
-        SettingsRoutes.PROVIDER_PICKER ->
-            stringResource(R.string.provider_add_kind_fmt, stringResource(providerKindArg(entry).titleRes))
+        SettingsRoutes.PROVIDER_PICKER -> providerKindArg(entry).let {
+            if (it == ProviderKind.Llm) stringResource(R.string.settings_parity_add_model)
+            else stringResource(R.string.provider_add_kind_fmt, stringResource(it.titleRes))
+        }
+        SettingsRoutes.PROVIDER_SETUP -> stringResource(R.string.settings_parity_add_model)
         SettingsRoutes.PROVIDER_EDIT -> {
             val kind = providerKindArg(entry)
             val id = entry.arguments?.getString("id")

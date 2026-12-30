@@ -155,74 +155,29 @@ final class DesktopSettingsUITests: XCTestCase {
             XCTAssertTrue(preset.exists)
             XCTAssertFalse(app.buttons["provider.preset.anthropic"].exists)
             preset.tap()
-            let accounts = app.buttons["provider.accounts"]
-            XCTAssertTrue(accounts.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertFalse(app.navigationBars["DeepSeek"].buttons["provider.cancel"].exists)
-            XCTAssertEqual(app.navigationBars["DeepSeek"].buttons["provider.save"].firstMatch.label, "保存")
-            XCTAssertGreaterThanOrEqual(accounts.frame.height, 44)
-            accounts.tap()
-            let addAccount = app.buttons["provider.account.add"]
-            XCTAssertTrue(addAccount.waitForExistence(timeout: 5), app.debugDescription)
-            addAccount.tap()
-            let key = app.secureTextFields["provider.account.api-key"]
-            XCTAssertTrue(key.exists, app.debugDescription)
-            let cancel = app.buttons["provider.account.cancel"].firstMatch
-            let confirm = app.buttons["provider.account.submit"].firstMatch
-            XCTAssertEqual(cancel.label, "取消")
-            XCTAssertEqual(confirm.label, "添加")
-            XCTAssertLessThan(cancel.frame.maxX, confirm.frame.minX)
-            attach("Provider-editor-\(theme)-\(largeText ? "large" : "standard")")
-            XCTAssertFalse(app.textFields["provider.account.api-key"].exists)
-            app.buttons["provider.account.cancel"].tap()
-            app.navigationBars["账号"].buttons["DeepSeek"].tap()
-            let connections = app.buttons["provider.connections"]
-            XCTAssertTrue(connections.waitForExistence(timeout: 5), app.debugDescription)
-            connections.tap()
-            let model = app.buttons["provider.model"]
+            let key = app.secureTextFields["provider.setup.api-key"]
+            XCTAssertTrue(key.waitForExistence(timeout: 8), app.debugDescription)
+            let submit = app.buttons["provider.setup.submit"]
+            XCTAssertEqual(submit.label, "添加")
+            XCTAssertFalse(submit.isEnabled)
+            XCTAssertGreaterThanOrEqual(submit.frame.height, 44)
+            attach("Provider-setup-\(theme)-\(largeText ? "large" : "standard")")
+            let model = app.buttons["provider.setup.model"]
             for _ in 0..<8 {
                 if model.isHittable { break }
                 app.collectionViews.allElementsBoundByIndex.last!.swipeUp()
             }
             model.tap()
-            XCTAssertTrue(app.pageSearchField.waitForExistence(timeout: 5))
-            let modelVisibility = app.buttons["provider.model.visibility"]
-            for _ in 0..<8 {
-                if modelVisibility.isHittable { break }
-                app.collectionViews.allElementsBoundByIndex.last!.swipeUp()
-            }
-            XCTAssertTrue(modelVisibility.isHittable, app.debugDescription)
-            XCTAssertFalse(app.switches["provider.model.visible"].exists)
-            modelVisibility.tap()
-            let visible = app.switches["provider.model.visible"]
-            XCTAssertTrue(visible.waitForExistence(timeout: 5), app.debugDescription)
-            visible.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-            XCTAssertEqual(visible.value as? String, "0")
-            app.navigationBars["显示的模型"].buttons.firstMatch.tap()
-            XCTAssertTrue(visible.waitForNonExistence(timeout: 5), app.debugDescription)
-            XCTAssertTrue(modelVisibility.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
-            modelVisibility.tap()
-            XCTAssertTrue(visible.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertEqual(visible.value as? String, "0", "Visibility edits must survive navigation")
-            visible.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
-            app.navigationBars["显示的模型"].buttons.firstMatch.tap()
-            let disclosure = app.buttons["自定义模型 ID"]
-            let custom = app.textFields["provider.model.custom"]
-            for _ in 0..<8 {
-                if disclosure.isHittable || custom.isHittable { break }
-                app.collectionViews.allElementsBoundByIndex.last!.swipeDown()
-            }
-            if disclosure.isHittable { disclosure.tap() }
-            for _ in 0..<8 {
-                if custom.exists { break }
-                app.collectionViews.allElementsBoundByIndex.last!.swipeUp()
-            }
-            XCTAssertTrue(custom.exists, app.debugDescription)
-            attach("Model-selection-\(theme)-\(largeText ? "large" : "standard")")
             let modelSearch = app.pageSearchField
+            XCTAssertTrue(modelSearch.waitForExistence(timeout: 5))
+            attach("Model-selection-\(theme)-\(largeText ? "large" : "standard")")
             modelSearch.tap()
             modelSearch.typeText("no-such-model-native-ui")
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "provider.model.select.")).firstMatch.exists)
-            XCTAssertTrue(custom.exists)
+            // An id outside the catalog is offered as typed.
+            let custom = app.buttons["provider.setup.model.no-such-model-native-ui"]
+            XCTAssertTrue(custom.waitForExistence(timeout: 5), app.debugDescription)
+            custom.tap()
+            XCTAssertTrue(model.waitForExistence(timeout: 5), app.debugDescription)
             app.terminate()
         }
     }

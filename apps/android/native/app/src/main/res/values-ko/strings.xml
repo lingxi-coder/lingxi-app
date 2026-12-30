@@ -1,5 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="provider_setup_search">제공업체 검색</string>
+    <string name="provider_setup_added">추가됨</string>
+    <string name="provider_setup_paste">붙여넣기</string>
+    <string name="provider_setup_existing">이미 추가된 제공업체입니다. API 키를 하나 더 추가합니다.</string>
+    <string name="provider_setup_adding">추가하는 중…</string>
+    <string name="provider_setup_sign_in">ChatGPT로 로그인</string>
+    <string name="provider_setup_not_ready">제공업체는 저장되었지만 엔진이 아직 준비되지 않았습니다. 잠시 후 다시 시도하세요.</string>
     <string name="cron_expiry_one_day">24시간 후 종료</string>
     <string name="cron_expiry_seven_days">7일 후 종료</string>
     <string name="cron_use_15_minute_interval">15분 간격으로 변경</string>
@@ -1581,7 +1588,6 @@
     <string name="settings_sync_devices_sub">3대의 기기가 연결됨</string>
     <string name="settings_title_account">계정</string>
     <string name="settings_title_add_fetch">가져오기 추가</string>
-    <string name="settings_title_add_llm">LLM 추가</string>
     <string name="settings_title_add_search">검색 추가</string>
     <string name="settings_title_computer_use">Computer Use</string>
     <string name="settings_title_cron">예약 작업</string>
@@ -2103,7 +2109,6 @@
     <string name="NSMicrophoneUsageDescription">灵犀가 음성 심리스 입력(Flow Mode)을 위해 마이크를 사용합니다.</string>
     <string name="NSPhotoLibraryUsageDescription">灵犀가 모델 분석에 사용할 이미지를 선택하기 위해 사진 보관함에 접근합니다.</string>
     <string name="NSSpeechRecognitionUsageDescription">灵犀가 음성 인식을 사용해 사용자의 말을 텍스트로 변환합니다.</string>
-    <string name="settings_provider_add_row">공급자 추가</string>
     <string name="settings_provider_vision_delegation">비전 위임</string>
     <string name="settings_provider_vision_delegation_hint">이미지를 지원하지 않는 모델이 내부 위임을 통해 이미지를 일괄 분석하도록 허용합니다.</string>
     <string name="settings_group_models_hub">모델</string>
@@ -3801,8 +3806,6 @@
     <string name="provider_account_error_busy">계정 작업이 이미 진행 중입니다.</string>
     <string name="provider_account_error_code_expired">인증 코드가 만료되었습니다. 다시 연결하여 새 코드를 받으세요.</string>
     <string name="provider_account_error_invalid_response">호스트가 잘못된 계정 응답을 반환했습니다.</string>
-    <string name="provider_account_save_first">먼저 공급자 저장</string>
-    <string name="provider_account_save_first_hint">이 공급자를 저장한 후 계정을 추가하세요.</string>
     <string name="bot_market_title">Bot 마켓</string>
     <string name="bot_market_download">Bot 다운로드</string>
     <string name="bot_market_resume_download">컴퓨터에서 Bot 다운로드 재개</string>

@@ -484,9 +484,16 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
     let (actual_names, actual_remainder) = parse_runtime_command_preview(actual);
     let (mut expected_product_names, native_remainder) = parse_runtime_command_preview(native);
 
-    // Keep the original native capture intact. The product omits the script
-    // authoring guide, replaces the API guide and adds its own bundled skills.
-    expected_product_names.retain(|name| name != "workflow-authoring");
+    // The capture lists the prompt skill /workflow-authoring by name. The
+    // separate local command /workflows only contributes to "and N more".
+    let authoring = expected_product_names
+        .iter()
+        .position(|name| name == "workflow-authoring")
+        .expect("Native capture lists the workflow authoring skill");
+    expected_product_names.remove(authoring);
+    let expected_remainder = native_remainder
+        .and_then(|count| count.checked_sub(1))
+        .expect("Native remainder includes the retired /workflows command");
     let guide_positions = expected_product_names
         .iter()
         .enumerate()
@@ -520,10 +527,9 @@ fn assert_runtime_command_preview(actual: &str, native: &str) {
         "the headless preview preserves the remaining Native order"
     );
     assert_eq!(
-        actual_remainder, native_remainder,
-        "the remainder counts available non-prompt commands and must match the Native source; actual listed names={actual_names:?}, implied available count={}, Native listed names={expected_product_names:?}, implied available count={}",
-        actual_names.len() + actual_remainder.unwrap_or_default(),
-        expected_product_names.len() + native_remainder.unwrap_or_default(),
+        actual_remainder,
+        Some(expected_remainder),
+        "only /workflows was removed from the Native non-prompt commands"
     );
 }
 

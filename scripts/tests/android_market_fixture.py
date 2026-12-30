@@ -15,7 +15,7 @@ import urllib.request
 from android_emulator_transport import emulator_reverse
 
 ROOT = Path(__file__).resolve().parents[2]
-REVISION = "b52f3a38b9dba2552602b4c5265fe6a5183f9e46"
+REVISION = "689b10989500cab908106cd81f235e9cee1171b4"
 PORT = 8797
 ORIGIN = f"https://127.0.0.1:{PORT}"
 

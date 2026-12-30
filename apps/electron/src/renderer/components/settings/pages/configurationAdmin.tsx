@@ -220,7 +220,7 @@ export function labelStyle(t: Tokens) {
 }
 
 export function textareaStyle(t: Tokens, rows = 8) {
-  return { ...inputStyle(t), width: '100%', minHeight: rows * 22, resize: 'vertical', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } as const;
+  return { ...inputStyle(t), width: '100%', minHeight: rows * 22, resize: 'vertical', fontFamily: 'var(--font-mono-default)' } as const;
 }
 
 export function noteStyle(t: Tokens, tone: 'neutral' | 'warn' | 'danger' = 'neutral') {

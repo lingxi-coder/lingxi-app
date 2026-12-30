@@ -17,7 +17,6 @@
 }
 .trust-folder-dialog .desktop-dialog-header { padding: 0 24px; text-align: center; }
 .trust-folder-dialog .desktop-dialog-icon { display: none; }
-.trust-folder-dialog .desktop-dialog-header h2 { font-size: 20px; line-height: 27px; font-weight: 650; letter-spacing: -.025em; }
 .trust-folder-dialog .desktop-dialog-body { padding: 0; }
 .trust-folder-close {
   position: absolute;

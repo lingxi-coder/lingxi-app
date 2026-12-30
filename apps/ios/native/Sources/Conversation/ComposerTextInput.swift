@@ -37,7 +37,7 @@ struct ComposerTextInput: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.parent = self
         coordinator.updating = true
-        let font = UIFont.preferredFont(forTextStyle: .body)
+        let font = UIFont.preferredFont(forTextStyle: .callout)
         let color = UIColor(textColor)
         view.updateAppearance(font: font, textColor: color, hintColor: UIColor(hintColor), stylesText: styledText != nil)
         view.placeholderLabel.text = placeholder
@@ -90,7 +90,7 @@ struct ComposerTextInput: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: ComposerInputView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0 else { return nil }
-        let lineHeight = UIFont.preferredFont(forTextStyle: .body).lineHeight
+        let lineHeight = (uiView.placeholderLabel.font ?? UIFont.preferredFont(forTextStyle: .callout)).lineHeight
         let height = uiView.textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         return CGSize(width: width, height: ceil(min(max(height, lineHeight), lineHeight * CGFloat(maxLines))))
     }
@@ -284,7 +284,7 @@ final class ComposerInputView: UIView {
         let atEnd = textView.selectedRange.length == 0
             && textView.selectedRange.location >= (textView.text as NSString).length
         let blank = atEnd
-            ? (" " as NSString).size(withAttributes: [.font: hintLabel.font ?? textView.font ?? UIFont.preferredFont(forTextStyle: .body)]).width
+            ? (" " as NSString).size(withAttributes: [.font: hintLabel.font ?? textView.font ?? UIFont.preferredFont(forTextStyle: .callout)]).width
             : 0
         let originX = position.minX + blank
         let width = max(0, bounds.maxX - originX)

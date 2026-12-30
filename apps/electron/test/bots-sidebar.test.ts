@@ -324,9 +324,13 @@ test('no text in the Bots sidebar, nor in the rows of its chats, is below 11px',
   assert.deepEqual(sizes.filter((size) => size < 11), [], 'in the stylesheet');
   const html = await sidebar({ bots: [bot('a', { name: 'Alpha' })], chats: { a: [chat('s1', 5, 'First')] }, expanded: ['a'] });
   const inline = [...html.matchAll(/font-size:([\d.]+)px/g)].map((match) => Number(match[1]));
-  assert.ok(inline.length >= 2, 'a chat row sets its own sizes');
   assert.deepEqual(inline.filter((size) => size < 11), [], 'in a chat row');
-  assert.match(html, /class="sidebar-session-metadata" style="[^"]*font-size:11px/, 'its metadata is 11px');
+  assert.match(html, /font-size:var\(--ui-label-size\)/);
+  assert.match(html, /class="sidebar-session-metadata" style="[^"]*font-size:var\(--ui-caption-size\)/);
+  const typography = readFileSync(new URL('../../../packages/chat-ui/typography.css', import.meta.url), 'utf8');
+  const rowSizes = [...typography.matchAll(/--ui-(?:label|caption)-size:\s*([\d.]+)rem;/g)];
+  assert.equal(rowSizes.length, 2);
+  for (const [, rem] of rowSizes) assert.ok(Number(rem) * 16 >= 11, 'chat rows respect the minimum at default zoom');
 });
 
 /** The rows of the list the arrow keys move through, in the order they are drawn: what names each, and whether Tab reaches it. */

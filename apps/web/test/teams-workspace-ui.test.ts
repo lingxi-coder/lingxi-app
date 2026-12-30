@@ -273,7 +273,7 @@ test('the default palette meets contrast in light and dark, and the stylesheet k
   }
   const sizes = [...css.matchAll(/font-size:\s*(\d+(?:\.\d+)?)px/g)].map(match => Number(match[1]));
   assert.ok(sizes.length > 10 && Math.min(...sizes) >= 11, `no text below 11px (smallest ${Math.min(...sizes)})`);
-  assert.match(css, /\.tw-scope\s*\{[^}]*font:\s*13px\//, 'body text is 13px');
+  assert.match(css, /\.tw-scope\s*\{[^}]*font:\s*var\(--ui-body-weight, 400\) var\(--ui-body-size, \.875rem\)\/1\.5 var\(--tw-font\)/, 'workspace follows the host type scale with a 14/21 fallback');
   const rows = readFileSync(new URL('../../../packages/teams/conversation-row.css', import.meta.url), 'utf8');
   assert.match(rows, /\.tw-row-preview\s*\{[^}]*-webkit-line-clamp:\s*2/, 'incoming previews can use two lines');
   assert.match(rows, /\.tw-row-byline \+ \.tw-row-preview\s*\{[^}]*-webkit-line-clamp:\s*1/, 'a sender and a preview share the two available lines');

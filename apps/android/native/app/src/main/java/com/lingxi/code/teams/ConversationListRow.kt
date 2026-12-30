@@ -23,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.inbox.ConversationUnread
+import com.lingxi.code.theme.LocalMessageStyle
 
 @Composable
 internal fun ConversationListRow(
@@ -41,8 +42,8 @@ internal fun ConversationListRow(
             Box(Modifier.size(face).clip(CircleShape)) { avatar(face) }
             Column(Modifier.weight(1f).padding(start = gap), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (unread.active) FontWeight.Bold else FontWeight.SemiBold,
+                    Text(title, Modifier.weight(1f), style = LocalMessageStyle.current,
+                        fontWeight = if (unread.active) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = if (largeText) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                     if (!largeText && time.isNotEmpty()) ConversationTime(time)
                 }

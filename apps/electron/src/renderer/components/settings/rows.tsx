@@ -62,7 +62,7 @@ export function Card({ title, children }: { title?: string; children: ReactNode 
   return (
     <div className="settings-group" style={{ marginBottom: 28 }}>
       {title && (
-        <div style={{ fontSize: 13, fontWeight: 600, color: t.text2, marginBottom: 10 }}>{title}</div>
+        <div style={{ fontSize: 'var(--ui-body-size)', fontWeight: 'var(--ui-semibold-weight)', color: t.text2, marginBottom: 10 }}>{title}</div>
       )}
       <div className="settings-card" style={{
         border: `0.5px solid ${t.border}`, borderRadius: 12,
@@ -89,11 +89,11 @@ export function Row({
     }}>
       <div className="settings-row-label" style={{ flex: '1 1 180px', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span style={{ fontSize: 14, fontWeight: 500, color: t.text }}>{title}</span>
+          <span style={{ fontSize: 'var(--ui-body-size)', fontWeight: 'var(--ui-medium-weight)', color: t.text }}>{title}</span>
           {badge}
         </div>
         {desc && (
-          <div style={{ fontSize: 12.5, color: t.text3, marginTop: 4, lineHeight: 1.5, maxWidth: 620 }}>
+          <div style={{ fontSize: 'var(--ui-label-size)', color: t.text3, marginTop: 4, lineHeight: 1.5, maxWidth: 620 }}>
             {desc}
           </div>
         )}

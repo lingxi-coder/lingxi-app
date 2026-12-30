@@ -93,8 +93,8 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
       borderRadius: user ? 16 : 0,
       border: user ? `1px ${delivery ? 'dashed' : 'solid'} ${delivery ? t.text3 : 'transparent'}` : 0,
       background: goalObjective && !delivery ? (t.dark ? '#ededee' : '#18181a') : delivery ? t.surface : user ? t.surfaceHover : 'transparent',
-      fontSize: 14, lineHeight: 1.65, letterSpacing: 0,
-      color: goalObjective && !delivery ? (t.dark ? '#18181a' : '#fff') : color, fontWeight: item.strong ? 600 : 400,
+      fontSize: 'var(--chat-body-size)', lineHeight: 'var(--chat-line-height)', letterSpacing: 'normal',
+      color: goalObjective && !delivery ? (t.dark ? '#18181a' : '#fff') : color, fontWeight: item.strong ? 'var(--ui-semibold-weight)' : 400,
     }}>
       {delivery && (
         <span className="message-delivery-status" role="status" title={delivery === 'pending' ? tr('desktop_stage_pending') : tr('desktop_stage_not_sent')}
@@ -120,7 +120,7 @@ const NarrationLine = memo(function NarrationLine({ item, open, onSetOpen, sessi
       <div
         id={contentId}
         style={{
-          maxHeight: expanded ? undefined : '13.6em',
+          maxHeight: expanded ? undefined : '8lh',
           overflow: expanded ? undefined : 'hidden',
           WebkitMaskImage: expanded
             ? undefined

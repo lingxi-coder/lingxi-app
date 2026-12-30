@@ -13,8 +13,54 @@ private struct ThemeKey: EnvironmentKey {
     static let defaultValue: Palette = DesignTokens.dark
 }
 
+/// Keep system glyph fallback and tracking for mixed-script text. Message sizes
+/// already include Dynamic Type when read from the environment.
+enum LXTypography {
+    static let body = Font.callout
+    static let defaultMessageSize: CGFloat = 16
+    static let secondarySize: CGFloat = 14
+    static let messageLeading: CGFloat = 1.5
+    static let secondaryLeading: CGFloat = 20 / secondarySize
+
+    static func codeSize(for size: CGFloat) -> CGFloat { max(12, size - 2) }
+
+    static func headingSize(level: Int, body: CGFloat) -> CGFloat {
+        switch level {
+        case 1: body * 1.5
+        case 2: body * 1.25
+        case 3: body * 1.125
+        default: body
+        }
+    }
+
+    // SwiftUI adds lineSpacing to the font's existing line box.
+    static func lineSpacing(for size: CGFloat, leading: CGFloat = messageLeading) -> CGFloat {
+        max(0, size * leading - UIFont.systemFont(ofSize: size).lineHeight)
+    }
+}
+
+private struct SecondaryTypography: ViewModifier {
+    @ScaledMetric(relativeTo: .subheadline) private var size = LXTypography.secondarySize
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size))
+            .lineSpacing(LXTypography.lineSpacing(for: size, leading: LXTypography.secondaryLeading))
+    }
+}
+
+extension View {
+    func secondaryTypography() -> some View {
+        modifier(SecondaryTypography())
+    }
+
+    func messageTypography(size: CGFloat) -> some View {
+        font(.system(size: size))
+            .lineSpacing(LXTypography.lineSpacing(for: size))
+    }
+}
+
 private struct MessageSizeKey: EnvironmentKey {
-    static let defaultValue: CGFloat = 15
+    static let defaultValue = LXTypography.defaultMessageSize
 }
 
 extension EnvironmentValues {
@@ -117,6 +163,7 @@ struct NativeAppearancePreferences: ViewModifier {
     func body(content: Content) -> some View {
         let base = min(19, max(13, CGFloat(app.fontSize)))
         content
+            .font(LXTypography.body)
             .environment(\.messageBodySize, base * scaledDefault / MessageSizeKey.defaultValue)
             .onChange(of: scheme, initial: true) { _, value in
                 app.systemIsDark = value == .dark

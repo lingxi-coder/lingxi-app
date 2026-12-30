@@ -12,7 +12,6 @@
 .bots-page h1 { font-size: 27px; letter-spacing: -.65px; font-weight: 620; margin: 0 0 7px; overflow-wrap: anywhere; }
 .bots-page h2 { font-size: 19px; font-weight: 500; margin: 22px 0 0; }
 .bots-page p { margin: 0; }
-.bots-page .mono { font-family: ui-monospace, monospace; }
 .bots-header { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 32px; }
 .bots-header p, .bots-muted { color: var(--bots-muted); font-size: 12px; line-height: 1.5; }
 .bots-header p { font-size: 14px; }
@@ -70,7 +69,7 @@
 .bots-detail .bots-general-fields { gap: 14px; width: 100%; }
 .bots-page input:not(:where([type='checkbox'], [type='radio'], [type='range'])), .bots-page textarea, .bots-page select { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-size: 13px; color: inherit; background: var(--bots-surface); border: 1px solid var(--bots-border); border-radius: 9px; padding: 9px 11px; }
 .bots-page textarea { resize: vertical; line-height: 1.55; }
-.bots-page .bots-persona, .bots-page .bots-memory-text { font-family: ui-monospace, monospace; font-size: 12px; }
+.bots-page .bots-persona, .bots-page .bots-memory-text { font-family: var(--font-mono-default); font-size: var(--chat-code-size); }
 .bots-page [aria-invalid='true'] { border-color: var(--bots-error); }
 .bots-folder-list { display: flex; flex-direction: column; gap: 8px; padding: 0; margin: 0; list-style: none; }
 .bots-folder-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px 8px; padding: 8px 10px; border: 1px solid var(--bots-line); border-radius: 9px; background: var(--bots-surface); }

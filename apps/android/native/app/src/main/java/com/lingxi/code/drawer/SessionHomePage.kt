@@ -66,6 +66,7 @@ import com.lingxi.code.project.projectWorkspaceKey
 import com.lingxi.code.tabs.AppTab
 import com.lingxi.code.theme.LXRadius
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LocalMessageStyle
 import java.util.TimeZone
 
 /** What a row of the Chat or Code list can do. */
@@ -363,7 +364,7 @@ private fun SessionRowItem(session: RecentSession, active: Boolean, nested: Bool
             ) {
                 Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(session.title, Modifier.weight(1f, fill = false), color = t.text,
-                        style = if (nested) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
+                        style = LocalMessageStyle.current,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (pinned) PinMark()
                 }

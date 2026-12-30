@@ -123,20 +123,20 @@ struct SettingsRow<Trailing: View>: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if let labelView { labelView }
                         else {
-                            Text(label).font(.body)
+                            Text(label).font(LXTypography.body)
                                 .foregroundStyle(danger ? t.danger : t.text)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         if let subView { subView }
                         else if let sub {
-                            Text(sub).font(.footnote).foregroundStyle(.secondary)
+                            Text(sub).secondaryTypography().foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 8) {
                         if let value {
-                            Text(value).font(.body).foregroundStyle(valueColor ?? Color.secondary)
+                            Text(value).font(LXTypography.body).foregroundStyle(valueColor ?? Color.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         trailing
@@ -193,8 +193,8 @@ struct RadioList: View {
                     VStack(spacing: 0) {
                         HStack(spacing: 12) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(o.label).font(.body).foregroundStyle(.primary)
-                                if let sub = o.sub { Text(sub).font(.footnote).foregroundStyle(.secondary) }
+                                Text(o.label).font(LXTypography.body).foregroundStyle(.primary)
+                                if let sub = o.sub { Text(sub).secondaryTypography().foregroundStyle(.secondary) }
                             }
                             Spacer()
                             if value == o.value { Image(systemName: "checkmark").font(.body.weight(.semibold)).foregroundStyle(t.accent) }
@@ -227,7 +227,7 @@ struct DashedAddButton: View {
                 Image(systemName: "plus.circle.fill")
                 Text(title)
             }
-            .font(.body)
+            .font(LXTypography.body.weight(.medium))
             .foregroundStyle(t.accent)
             .frame(maxWidth: .infinity, minHeight: 44)
             .padding(.vertical, 4)
@@ -255,7 +255,7 @@ struct SettingsField: View {
                 TextField(placeholder, text: $text)
             }
         }
-        .font(.system(.body, design: mono ? .monospaced : .default))
+        .font(mono ? LXTypography.body.monospaced() : LXTypography.body)
         .foregroundColor(t.text)
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
@@ -272,7 +272,7 @@ struct FieldLabel: View {
     @Environment(\.theme) private var t
     let text: String
     var body: some View {
-        Text(text).font(.subheadline).foregroundStyle(.secondary)
+        Text(text).secondaryTypography().foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.bottom, 6)
     }

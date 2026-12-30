@@ -2,21 +2,58 @@ package com.lingxi.code.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import org.junit.Assert.*
 import org.junit.Test
 
 /** Validate readability and paired Material roles, rather than prototype RGB literals. */
 class DesignTokensTest {
+    @Test fun typeRolesKeepHierarchyLeadingAndTrackingTogether() {
+        with(LXTypography) {
+            assertEquals(20.sp, titleLarge.fontSize)
+            assertEquals(18.sp, titleMedium.fontSize)
+            assertEquals(16.sp, bodyLarge.fontSize)
+            assertEquals(24.sp, bodyLarge.lineHeight)
+            assertEquals(14.sp, bodyMedium.fontSize)
+            assertEquals(20.sp, bodyMedium.lineHeight)
+            assertEquals(13.sp, bodySmall.fontSize)
+            assertEquals(12.sp, labelSmall.fontSize)
+            assertEquals(18.sp, labelSmall.lineHeight)
+            assertEquals(FontWeight.SemiBold, titleLarge.fontWeight)
+            assertEquals(FontWeight.SemiBold, titleMedium.fontWeight)
+            assertEquals(FontWeight.Medium, labelMedium.fontWeight)
+            assertEquals(FontWeight.Normal, bodyLarge.fontWeight)
+            for (role in listOf(titleLarge, titleMedium, titleSmall, bodyLarge, bodyMedium, bodySmall, labelMedium, labelSmall)) {
+                assertEquals(FontFamily.Default, role.fontFamily)
+                assertEquals(0.sp, role.letterSpacing)
+                assertTrue(role.lineHeight.value >= role.fontSize.value * 1.2f)
+            }
+        }
+    }
+
     @Test fun messageSizeScalesLeadingAndLimitsPersistedValues() {
-        for (size in listOf(13f, 15f, 19f)) {
+        assertEquals(16f, AppearancePrefs().fontSize, 0f)
+        assertEquals(LXTypography.bodyLarge, messageTextStyle(AppearancePrefs().fontSize))
+        for (size in listOf(13f, 15f, 16f, 19f)) {
             val style = messageTextStyle(size)
             assertEquals(size.sp, style.fontSize)
-            assertEquals((size * 1.6f).sp, style.lineHeight)
+            assertEquals((size * 1.5f).sp, style.lineHeight)
+            val code = codeTextStyle(style)
+            assertEquals(FontFamily.Monospace, code.fontFamily)
+            assertEquals((size - 2f).coerceAtLeast(12f).sp, code.fontSize)
+            assertEquals((code.fontSize.value * 1.5f).sp, code.lineHeight)
+            for ((index, scale) in listOf(1.5f, 1.25f, 1.125f, 1f, 1f, 1f).withIndex()) {
+                val title = messageHeadingStyle(style, index + 1)
+                assertEquals(FontWeight.SemiBold, title.fontWeight)
+                assertEquals((size * scale).sp, title.fontSize)
+                assertEquals((size * (scale + 0.5f)).sp, title.lineHeight)
+            }
         }
         assertEquals(13.sp, messageTextStyle(1f).fontSize)
         assertEquals(19.sp, messageTextStyle(80f).fontSize)
-        assertEquals(15.sp, messageTextStyle(Float.NaN).fontSize)
+        assertEquals(16.sp, messageTextStyle(Float.NaN).fontSize)
     }
 
     @Test fun selectionFollowsTheAccentAndKeepsTitlesAndMetadataReadable() {

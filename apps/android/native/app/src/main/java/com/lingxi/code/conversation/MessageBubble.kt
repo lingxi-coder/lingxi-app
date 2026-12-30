@@ -1,5 +1,6 @@
 package com.lingxi.code.conversation
 
+import androidx.compose.material3.MaterialTheme
 import com.lingxi.code.safety.ReportButton
 import com.lingxi.code.safety.ReportKind
 
@@ -63,7 +64,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.width
@@ -83,7 +83,10 @@ import com.lingxi.code.model.Message
 import com.lingxi.code.model.Role
 import com.lingxi.code.theme.LingXiTheme
 import com.lingxi.code.theme.LXRadius
+import com.lingxi.code.theme.LXFont
+import com.lingxi.code.theme.LocalCodeStyle
 import com.lingxi.code.theme.LocalMessageStyle
+import com.lingxi.code.theme.messageHeadingStyle
 
 /**
  * A single conversation turn — ported from the iOS `MessageBubble`.
@@ -132,7 +135,7 @@ fun MessageBubble(
         ) {
             (peer?.label ?: message.originLabel ?: message.tag)?.let { origin ->
                 Text(origin, color = t.text3,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
+                    style = MaterialTheme.typography.labelMedium,
                     textAlign = TextAlign.End,
                     modifier = Modifier.widthIn(max = 700.dp)
                         .testTag("conversation.message.user.origin"))
@@ -185,8 +188,7 @@ fun MessageBubble(
                     Text(
                         text = toggleLabel,
                         color = t.accent,
-                        fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
-                        fontWeight = FontWeight.Medium,
+                        style = MaterialTheme.typography.labelMedium,
                     )
                 }
             }
@@ -259,8 +261,7 @@ fun MessageBubble(
                         Text(
                             text = toggleLabel,
                             color = t.accent,
-                            fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
-                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.labelMedium,
                         )
                     }
                 }
@@ -420,10 +421,11 @@ fun AIText(
 @Composable
 private fun MdBlockView(block: MdBlock, onOpenLink: (String) -> Unit, compact: Boolean) {
     val t = LingXiTheme.palette
-    val body = if (compact) TextStyle(fontSize = 13.sp, lineHeight = 21.sp) else LocalMessageStyle.current
+    // Compact prose in tool output follows the same size and leading as its code.
+    val body = if (compact) LocalCodeStyle.current.copy(fontFamily = LXFont.ui) else LocalMessageStyle.current
     when (block) {
         is MdBlock.Paragraph -> {
-            val text = inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent)
+            val text = inlineSpans(block.spans)
             ClickableText(
                 text = text,
                 style = body.copy(color = t.text),
@@ -435,16 +437,16 @@ private fun MdBlockView(block: MdBlock, onOpenLink: (String) -> Unit, compact: B
             )
         }
 
-        is MdBlock.Table -> MarkdownTable(block, onOpenLink)
+        is MdBlock.Table -> MarkdownTable(block, body, onOpenLink)
         is MdBlock.Heading -> Text(
-            inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent),
-            color = t.text, fontWeight = FontWeight.SemiBold,
-            fontSize = if (compact) body.fontSize else (body.fontSize.value + (8 - block.level * 2).coerceAtLeast(0)).sp,
+            inlineSpans(block.spans),
+            color = t.text,
+            style = if (compact) body.copy(fontWeight = FontWeight.SemiBold) else messageHeadingStyle(body, block.level),
             modifier = Modifier.padding(top = 8.dp, bottom = 3.dp),
         )
         is MdBlock.Quote -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(width = 3.dp, height = 24.dp).background(t.border))
-            Text(inlineSpans(block.spans, t.surfaceHover, t.text2, t.accent),
+            Text(inlineSpans(block.spans),
                 color = t.text3, style = body)
         }
         is MdBlock.CodeBlock -> CodeBlockView(block)
@@ -497,7 +499,7 @@ private fun ListRow(
                 modifier = Modifier.padding(top = 3.dp).size(18.dp),
             )
         }
-        val text = inlineSpans(spans, t.surfaceHover, t.text2, t.accent)
+        val text = inlineSpans(spans)
         ClickableText(
             text = text,
             style = style.copy(color = t.text),
@@ -530,8 +532,8 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
                 text = block.language.ifBlank { "text" },
                 modifier = Modifier.weight(1f),
                 color = t.text4,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
-                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = LXFont.mono,
             )
             Box(Modifier.size(48.dp).clickable { clipboard.setText(AnnotatedString(block.code)) },
                 contentAlignment = Alignment.Center) {
@@ -544,9 +546,7 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
             text = block.code,
             modifier = Modifier.horizontalScroll(rememberScrollState()),
             color = t.text2,
-            fontSize = androidx.compose.material3.MaterialTheme.typography.bodyMedium.fontSize,
-            lineHeight = (13.5f * 1.5f).sp,
-            fontFamily = FontFamily.Monospace,
+            style = LocalCodeStyle.current,
         )
     }
 }
@@ -555,35 +555,39 @@ private fun CodeBlockView(block: MdBlock.CodeBlock) {
  * Build an [androidx.compose.ui.text.AnnotatedString] from [MdInline] spans:
  * `**bold**` → semibold, `` `code` `` → monospace on a tinted background.
  */
+@Composable
+private fun inlineSpans(spans: List<MdInline>): AnnotatedString {
+    val t = LingXiTheme.palette
+    val code = LocalCodeStyle.current
+    val codeSpan = SpanStyle(
+        fontFamily = code.fontFamily, fontSize = code.fontSize,
+        background = t.surfaceHover, color = t.text2,
+    )
+    return inlineSpans(spans, codeSpan, t.accent)
+}
+
 private fun inlineSpans(
     spans: List<MdInline>,
-    codeBg: Color,
-    codeColor: Color,
+    codeSpan: SpanStyle,
     linkColor: Color,
-): androidx.compose.ui.text.AnnotatedString =
+): AnnotatedString =
     buildAnnotatedString {
         spans.forEach { span ->
             when (span) {
                 is MdInline.Text -> append(span.text)
                 is MdInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                    append(inlineSpans(parseInline(span.text), codeBg, codeColor, linkColor))
+                    append(inlineSpans(parseInline(span.text), codeSpan, linkColor))
                 }
                 is MdInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    append(inlineSpans(parseInline(span.text), codeBg, codeColor, linkColor))
+                    append(inlineSpans(parseInline(span.text), codeSpan, linkColor))
                 }
                 is MdInline.BoldItalic -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, fontStyle = FontStyle.Italic)) {
-                    append(inlineSpans(parseInline(span.text), codeBg, codeColor, linkColor))
+                    append(inlineSpans(parseInline(span.text), codeSpan, linkColor))
                 }
                 is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                    append(inlineSpans(parseInline(span.text), codeBg, codeColor, linkColor))
+                    append(inlineSpans(parseInline(span.text), codeSpan, linkColor))
                 }
-                is MdInline.Code -> withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = codeBg,
-                        color = codeColor,
-                    ),
-                ) {
+                is MdInline.Code -> withStyle(codeSpan) {
                     append(span.text)
                 }
                 is MdInline.Link -> {
@@ -603,17 +607,17 @@ private fun inlineSpans(
     }
 
 @Composable
-private fun MarkdownTable(table: MdBlock.Table, onOpenLink: (String) -> Unit) {
+private fun MarkdownTable(table: MdBlock.Table, body: TextStyle, onOpenLink: (String) -> Unit) {
     val palette = LingXiTheme.palette
     Column(Modifier.horizontalScroll(rememberScrollState()).border(0.5.dp, palette.border)) {
         (listOf(table.header) + table.rows).forEachIndexed { rowIndex, cells ->
             Row(Modifier.background(if (rowIndex == 0) palette.surfaceHover else Color.Transparent)) {
                 cells.forEachIndexed { column, spans ->
-                    val text = inlineSpans(spans, palette.surfaceHover, palette.text2, palette.accent)
+                    val text = inlineSpans(spans)
                     ClickableText(text,
                         modifier = Modifier.width(180.dp).border(0.5.dp, palette.border).padding(10.dp),
-                        style = androidx.compose.ui.text.TextStyle(
-                            color = palette.text, fontSize = androidx.compose.material3.MaterialTheme.typography.bodyMedium.fontSize, lineHeight = 22.sp,
+                        style = body.copy(
+                            color = palette.text,
                             fontWeight = if (rowIndex == 0) FontWeight.SemiBold else FontWeight.Normal,
                             textAlign = when (table.alignment[column]) {
                                 TableAlignment.Left -> TextAlign.Start

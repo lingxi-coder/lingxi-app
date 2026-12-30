@@ -119,7 +119,7 @@ struct MessageBubble: View, Equatable {
     @Environment(\.theme) private var t
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.messageBodySize) private var bodySize
-    private var collapsedHeight: CGFloat { bodySize * 1.6 * 8 }
+    private var collapsedHeight: CGFloat { bodySize * LXTypography.messageLeading * 8 }
     let message: Message
     // Message.streamed also stays true after completion to preserve disclosure state.
     var isStreamingTail = false
@@ -169,8 +169,7 @@ struct MessageBubble: View, Equatable {
                     Spacer(minLength: 0)
                     if !message.text.isEmpty {
                         userContent
-                        .font(.system(size: bodySize))
-                        .lineSpacing(bodySize * 0.25)
+                        .messageTypography(size: bodySize)
                         .frame(maxHeight: userIsCollapsed ? collapsedHeight : nil, alignment: .top)
                         .clipped()
                         .foregroundColor(t.text)
@@ -609,6 +608,7 @@ enum MDTableAlignment: Equatable {
 /// block that changed — see `AIText.body`.
 private struct MDBlockView: View, Equatable {
     @Environment(\.theme) private var t
+    @Environment(\.messageBodySize) private var bodySize
     let block: MDBlock
     var compact: Bool = false
 
@@ -655,8 +655,10 @@ private struct MDBlockView: View, Equatable {
                 MermaidDiagram(source: code)
             } else {
                 ScrollView(.horizontal) {
+                    let size = LXTypography.codeSize(for: bodySize)
                     Text(code)
-                        .font(.system(size: 13.5, design: .monospaced))
+                        .font(.system(size: size, design: .monospaced))
+                        .lineSpacing(LXTypography.lineSpacing(for: size))
                         .foregroundStyle(t.text)
                         .fixedSize(horizontal: true, vertical: false)
                         .textSelection(.enabled)
@@ -695,7 +697,7 @@ private struct MDTableView: View, Equatable {
     @Environment(\.theme) private var t
     let table: MDTable
 
-    private static let fontSize: CGFloat = 13.5
+    @ScaledMetric(relativeTo: .subheadline) private var fontSize = LXTypography.secondarySize
     private static let minimumColumnWidth: CGFloat = 96
     private static let maximumColumnWidth: CGFloat = 220
     private static let cellHorizontalPadding: CGFloat = 10
@@ -743,7 +745,7 @@ private struct MDTableView: View, Equatable {
             let widest = cells.map(Self.visualCharacterCount).max() ?? 0
             return min(
                 Self.maximumColumnWidth,
-                max(Self.minimumColumnWidth, CGFloat(widest) * 7.2 + 24)
+                max(Self.minimumColumnWidth, CGFloat(widest) * fontSize * 0.53 + 24)
             )
         }
     }
@@ -765,12 +767,9 @@ private struct MDTableView: View, Equatable {
         HStack(alignment: .top, spacing: 0) {
             ForEach(table.headers.indices, id: \.self) { column in
                 let text = column < cells.count ? cells[column] : ""
-                Text(AIText.parseInline(text, size: Self.fontSize))
-                    .font(.scaledSystem(
-                        Self.fontSize,
-                        weight: isHeader ? .semibold : .regular,
-                        relativeTo: .body
-                    ))
+                Text(AIText.parseInline(text, size: fontSize))
+                    .font(.system(size: fontSize, weight: isHeader ? .semibold : .regular))
+                    .lineSpacing(LXTypography.lineSpacing(for: fontSize, leading: LXTypography.secondaryLeading))
                     .foregroundStyle(isHeader ? t.text : t.text2)
                     .multilineTextAlignment(textAlignment(for: column))
                     .fixedSize(horizontal: false, vertical: true)
@@ -839,7 +838,7 @@ private struct MDLineView: View, Equatable {
     var compact: Bool = false
 
     @Environment(\.messageBodySize) private var bodySize
-    @ScaledMetric(relativeTo: .footnote) private var compactSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .subheadline) private var compactSize = LXTypography.secondarySize
     private var textSize: CGFloat { compact ? compactSize : bodySize }
 
     static func == (lhs: MDLineView, rhs: MDLineView) -> Bool {
@@ -855,8 +854,9 @@ private struct MDLineView: View, Equatable {
         case let .numbered(marker, s):
             listRow(marker: marker, s)
         case let .heading(level, s):
-            Text(AIText.parseInline(s, size: textSize))
-                .font(.system(size: textSize + (compact ? 0 : max(0, 8 - CGFloat(level) * 2)), weight: .semibold))
+            let size = compact ? textSize : LXTypography.headingSize(level: level, body: textSize)
+            Text(AIText.parseInline(s, size: size))
+                .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(t.text)
                 .padding(.top, 8)
                 .accessibilityAddTraits(.isHeader)
@@ -894,8 +894,7 @@ private struct MDLineView: View, Equatable {
         // Pass the scaled size into inline spans as well, so emphasis and
         // code grow together with the surrounding Dynamic Type body.
         Text(AIText.parseInline(s, size: textSize))
-            .font(.system(size: textSize))
-            .lineSpacing(textSize * 0.25)
+            .messageTypography(size: textSize)
             .foregroundColor(t.text)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1190,7 +1189,7 @@ struct AIText: View, Equatable {
         )) else { return AttributedString(s) }
         for run in result.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
-                result[run.range].font = .system(size: size - 1, design: .monospaced)
+                result[run.range].font = .system(size: LXTypography.codeSize(for: size), design: .monospaced)
             }
         }
         return result

@@ -76,7 +76,7 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--notification-text) 5%, transparent);
   color: var(--notification-detail);
-  font: 11px/1.5 ui-monospace, 'SF Mono', Menlo, monospace;
+  font: var(--chat-code-size)/var(--chat-line-height) var(--font-mono-default);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   overflow: auto;

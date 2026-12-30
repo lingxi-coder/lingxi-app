@@ -3,6 +3,7 @@ package com.lingxi.code.conversation
 import androidx.annotation.StringRes
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalConfiguration
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.components.UiTags
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LocalCodeStyle
 
 /**
  * One tool call, rendered from the engine's PRE-DERIVED presentation.
@@ -184,7 +186,7 @@ internal fun ToolCallView(
                 Text(
                     text = it,
                     color = toolCallStatusColor(call.status),
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
+                    style = MaterialTheme.typography.labelMedium,
                 )
             }
         }
@@ -194,14 +196,14 @@ internal fun ToolCallView(
                 Text(
                     text = "⎿",
                     color = t.text4,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.width(16.dp),
                 )
                 Text(
                     text = headline,
                     color = if (call.status == AgentToolStatus.Failed) t.danger else t.text2,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize,
+                    style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -430,7 +432,7 @@ internal fun ToolResultContent(call: ToolCallUi) {
             val command = call.header?.subLine?.let { "${it.prefix} ${it.text}" } ?: call.syntheticShellCommand
             command?.let {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    Text(it, Modifier.weight(1f), color = t.text2, fontSize = 13.sp, lineHeight = 21.sp, fontFamily = FontFamily.Monospace)
+                    Text(it, Modifier.weight(1f), color = t.text2, style = LocalCodeStyle.current)
                     if (denial != null) androidx.compose.material3.IconButton(onClick = {
                         clipboard.setText(AnnotatedString(call.header?.subLine?.text ?: call.syntheticShellCommand.orEmpty()))
                     }, modifier = Modifier.size(40.dp)) {
@@ -441,8 +443,8 @@ internal fun ToolResultContent(call: ToolCallUi) {
             }
         }
         if (denial != null) {
-            if (!shell) call.header?.primary?.let { Text(it, color = t.text2, fontSize = 13.sp, fontFamily = FontFamily.Monospace) }
-            Text(stringResource(R.string.tool_denied_no_output), color = t.text2, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            if (!shell) call.header?.primary?.let { Text(it, color = t.text2, style = LocalCodeStyle.current) }
+            Text(stringResource(R.string.tool_denied_no_output), color = t.text2, style = MaterialTheme.typography.bodyMedium)
         } else {
             display.diff?.takeIf { it.rows.isNotEmpty() }?.let { DiffView(diff = it) }
             display.body?.takeIf { it.isNotEmpty() }?.let { body ->
@@ -450,9 +452,7 @@ internal fun ToolResultContent(call: ToolCallUi) {
                 else SelectionContainer { Text(
                     text = localizedRefusal ?: body,
                     color = t.text2,
-                    fontSize = androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize,
-                    lineHeight = 21.sp,
-                    fontFamily = FontFamily.Monospace,
+                    style = if (localizedRefusal == null) LocalCodeStyle.current else MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.fillMaxWidth(),
                 ) }
             }
@@ -461,14 +461,14 @@ internal fun ToolResultContent(call: ToolCallUi) {
             Text(
                 text = stringResource(R.string.chat_tool_body_truncated),
                 color = t.text4,
-                fontSize = androidx.compose.material3.MaterialTheme.typography.labelMedium.fontSize,
+                style = MaterialTheme.typography.labelMedium,
             )
         }
     }
     if (denial != null) {
         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(R.string.tool_denied_reason), color = t.text2, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            SelectionContainer { Text(denial.reason, color = t.text3, fontSize = 13.sp, lineHeight = 21.sp) }
+            SelectionContainer { Text(denial.reason, color = t.text3, style = MaterialTheme.typography.bodyMedium) }
             if (display.bodyTruncated) Text(stringResource(R.string.chat_tool_body_truncated), color = t.text4, fontSize = 12.sp)
         }
     }

@@ -31,8 +31,8 @@
   padding: 4px;
   color: inherit;
   border-radius: 6px;
-  font-weight: 650;
-  letter-spacing: -.025em;
+  font-weight: var(--ui-semibold-weight);
+  letter-spacing: -.01em;
   text-decoration: none;
 }
 
@@ -40,7 +40,7 @@
   margin-inline-start: auto;
   overflow: hidden;
   color: var(--teams-muted);
-  font-size: .75rem;
+  font-size: var(--ui-caption-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -57,7 +57,7 @@
   background: transparent;
   color: var(--teams-muted);
   font: inherit;
-  font-size: .75rem;
+  font-size: var(--ui-caption-size);
   cursor: pointer;
 }
 .workspace-web-brand:not(:has(.workspace-web-account)) > button:first-of-type { margin-inline-start: auto; }
@@ -157,7 +157,7 @@
 .workspace-web .tw-scope .tw-me-main { min-block-size: 50px; }
 .workspace-web .tw-me-main .tw-person-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-web-inbox-list .lx-inbox-entry[data-current] { background: var(--teams-selected); }
-.workspace-web-inbox-list { padding: 10px 8px 4px; font-size: 13px; }
+.workspace-web-inbox-list { padding: 10px 8px 4px; font-size: var(--ui-label-size); }
 .workspace-web-inbox-list > .lx-inbox { flex: 1; height: auto; }
 .workspace-web-inbox-list .lx-inbox-heading { padding-inline-start: 6px; }
 .workspace-web-inbox-error { margin: 0; padding: 6px; color: var(--teams-danger); }
@@ -196,10 +196,10 @@
     align-content: center;
     gap: 2px;
     padding: 3px;
-    font-size: .6875rem;
+    font-size: var(--ui-caption-size);
     text-align: center;
   }
-  .workspace-web-rail > a[aria-current='page'] { font-weight: 700; }
+  .workspace-web-rail > a[aria-current='page'] { font-weight: var(--ui-semibold-weight); }
   .workspace-web-rail-label { position: static; inline-size: auto; block-size: auto; clip-path: none; white-space: normal; }
   .workspace-web-badge { inset-inline-end: max(0px, calc(50% - 22px)); }
 }

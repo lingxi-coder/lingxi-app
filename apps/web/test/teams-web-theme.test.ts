@@ -51,6 +51,20 @@ const palettes = {
   dark: new Map([...lightTokens, ...darkTokens, ...mapping, ...darkMapping]),
 };
 
+test('Web and Teams share the desktop type scale while phone chat keeps a larger reading size', () => {
+  const shared = declarations(read('../../../packages/chat-ui/typography.css'), ':root');
+  assert.match(site, /@import ['"]\.\.\/\.\.\/\.\.\/packages\/chat-ui\/typography\.css['"]/u);
+  assert.equal(mapping.get('--teams-font'), 'var(--display)');
+  assert.equal(lightTokens.get('--display'), teamsThemeVariables(tokens(false))['--teams-font']);
+  assert.equal(lightTokens.get('--mono'), 'var(--font-mono-default)');
+  assert.equal(shared.get('--ui-body-size'), '.875rem');
+  assert.equal(shared.get('--chat-body-size'), 'var(--ui-body-size)');
+  assert.equal(shared.get('--chat-line-height'), '1.5');
+  const mobile = declarations(site.slice(site.indexOf('@media (max-width: 760px)')), ':root');
+  assert.equal(mobile.get('--chat-body-size'), '1rem');
+  assert.equal(mobile.get('--chat-code-size'), '.875rem');
+});
+
 for (const [name, scope] of Object.entries(palettes)) test(name + ' workspace matches the desktop palette', () => {
   const desktop = tokens(name === 'dark');
   const expected = {

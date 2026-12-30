@@ -40,7 +40,7 @@
   --tw-focus: var(--teams-focus, #2f48b8);
   /* Outgoing message tint follows the host accent. */
   --tw-own: color-mix(in srgb, var(--tw-accent) 6%, transparent);
-  --tw-font: var(--teams-font, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif);
+  --tw-font: var(--teams-font, var(--font-sans-default, system-ui, sans-serif));
   --tw-shadow: 0 6px 24px rgba(0, 0, 0, 0.16);
 }
 @media (prefers-color-scheme: dark) {
@@ -67,7 +67,7 @@
 }
 
 .tw-scope, .tw-scope *, .tw-dialog, .tw-dialog * { box-sizing: border-box; }
-.tw-scope { color: var(--tw-fg); font: 13px/1.45 var(--tw-font); min-width: 0; min-height: 0; }
+.tw-scope { color: var(--tw-fg); font: var(--ui-body-weight, 400) var(--ui-body-size, .875rem)/1.5 var(--tw-font); min-width: 0; min-height: 0; }
 .tw-scope h2, .tw-scope h3, .tw-scope p, .tw-scope ul, .tw-scope ol, .tw-dialog h2, .tw-dialog h3, .tw-dialog p, .tw-dialog ul, .tw-dialog ol { margin: 0; }
 /* Team chrome lists are bare; Markdown from a Bot keeps the host chat's own list styling (bullets, numbers, indent). */
 .tw-scope ul:not(.tw-md ul), .tw-scope ol:not(.tw-md ol), .tw-dialog ul:not(.tw-md ul), .tw-dialog ol:not(.tw-md ol) { padding: 0; list-style: none; }
@@ -133,7 +133,7 @@
 .tw-dialog {
   position: fixed; inset: 0; margin: auto;
   width: calc(100% - 32px); max-width: 460px; max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--tw-line); border-radius: 14px;
-  background: var(--tw-surface); color: var(--tw-fg); font: 13px/1.45 var(--tw-font); box-shadow: var(--tw-shadow); overflow: auto;
+  background: var(--tw-surface); color: var(--tw-fg); font: var(--ui-body-weight, 400) var(--ui-body-size, .875rem)/1.5 var(--tw-font); box-shadow: var(--tw-shadow); overflow: auto;
   max-height: calc(100dvh - 48px); overscroll-behavior: contain;
 }
 .tw-dialog::backdrop { background: rgba(0, 0, 0, 0.45); overflow: hidden; overscroll-behavior: contain; }
@@ -274,7 +274,7 @@
 .tw-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; background: var(--tw-muted); flex: none; }
 .tw-sections { flex: 1; min-height: 0; overflow-y: auto; padding: .125rem .375rem 1rem; }
 .tw-section-head { min-block-size: 46px; display: flex; align-items: center; justify-content: space-between; padding: 14px 4px 4px 8px; }
-.tw-section-head h3 { font-size: 12px; font-weight: 700; color: var(--tw-muted); letter-spacing: 0.02em; }
+.tw-section-head h3 { font-size: var(--ui-caption-size, .75rem); font-weight: var(--ui-medium-weight, 500); color: var(--tw-muted); }
 /* Keep the add action available on touch screens and in the keyboard tab order. */
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .teams-sidebar .tw-section:not(:hover, :focus-within) > .tw-section-head > .tw-icon-btn {
@@ -486,7 +486,7 @@
 .tw-msg-text-line { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .625rem; }
 .tw-msg-text-line .tw-msg-body { min-inline-size: 0; }
 .tw-msg-text-line .tw-msg-meta { margin-inline-start: auto; }
-.tw-msg-body { font-size: .875rem; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tw-msg-body { font-size: var(--chat-body-size, .875rem); font-weight: 400; line-height: var(--chat-line-height, 1.5); white-space: pre-wrap; overflow-wrap: anywhere; }
 .tw-msg-body.tw-md, .tw-artifact .tw-md { white-space: normal; }
 .tw-md { min-width: 0; overflow-wrap: anywhere; }
 .tw-md > :first-child { margin-top: 0; }
@@ -619,7 +619,7 @@
 .tw-file-picture:focus-visible { filter: brightness(.85); }
 .tw-dialog.tw-picture-dialog { inline-size: min(90vw, 64rem); max-inline-size: none; }
 .tw-picture-view { position: relative; display: grid; place-items: center; block-size: min(64dvh, 45rem); }
-.tw-file-textview { max-height: 70vh; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+.tw-file-textview { max-height: 70vh; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--chat-code-size, .8125rem)/1.5 var(--font-mono-default, ui-monospace, monospace); }
 .tw-file-refusals { margin: 0; padding: 6px 10px; list-style: none; border-radius: 8px; background: var(--tw-hover); font-size: 12px; color: var(--tw-danger); }
 .tw-file-refusals b { color: var(--tw-fg); }
 .tw-pending-files { color: var(--tw-muted); font-size: 12px; }
@@ -1281,7 +1281,7 @@
   display: block; flex: none; inline-size: min(100%, 11.5rem); block-size: auto; aspect-ratio: 1; margin-inline: auto;
   image-rendering: pixelated; border-radius: 8px; background: white;
 }
-.tw-link-text { display: flex; min-width: 0; padding: 6px 8px; border-radius: 6px; background: var(--tw-hover); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; user-select: all; }
+.tw-link-text { display: flex; min-width: 0; padding: 6px 8px; border-radius: 6px; background: var(--tw-hover); font: var(--chat-code-size, .8125rem)/1.5 var(--font-mono-default, ui-monospace, monospace); user-select: all; }
 .tw-link-head { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tw-link-tail { flex: none; white-space: nowrap; }
 .tw-friend-link-management { padding-block-start: .5rem; border-block-start: 1px solid var(--tw-line); }
@@ -1504,7 +1504,7 @@ button.tw-lookup-who { text-align: start; }
 .tw-dsw-table { max-block-size: 28rem; border: 1px solid var(--tw-line); border-radius: .5rem; }
 .tw-dsw-table thead th { position: sticky; z-index: 1; inset-block-start: 0; background: var(--tw-sidebar-bg); }
 .tw-dsw-table tbody th { font-weight: 500; }
-.tw-dsw-id { display: block; max-inline-size: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, monospace; font-size: .75rem; color: var(--tw-muted); }
+.tw-dsw-id { display: block; max-inline-size: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono-default, ui-monospace, monospace); font-size: .75rem; color: var(--tw-muted); }
 .tw-dsw-row-actions { white-space: nowrap; }
 .tw-dsw-sr { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .tw-dsw-fields { display: grid; gap: .5rem; }
@@ -1549,7 +1549,7 @@ button.tw-lookup-who { text-align: start; }
 .tw-dp-pick { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: .5rem; align-items: center; }
 .tw-dp-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tw-dp-ca { display: grid; gap: .5rem; }
-.tw-dp-ca-text { inline-size: 100%; box-sizing: border-box; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8125rem; resize: vertical; }
+.tw-dp-ca-text { inline-size: 100%; box-sizing: border-box; font-family: var(--font-mono-default, ui-monospace, monospace); font-size: .8125rem; resize: vertical; }
 .tw-dp-ca-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 .tw-dp-form, .tw-dp-register, .tw-dp-report { max-inline-size: 36rem; }
 .tw-dp-report fieldset, .tw-dp-register fieldset { display: grid; gap: .375rem; border: 1px solid var(--tw-line); border-radius: .5rem; }
@@ -1694,7 +1694,6 @@ button.tw-lookup-who { text-align: start; }
 .tw-chat-thread[data-posts-mode] > .tw-stream > .tw-messages > :is(.tw-msg, .tw-unread) { margin-inline: 1rem; }
 .tw-post, .tw-post-comment {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: .6875rem;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-optical-sizing: auto;
 }
 .tw-post { max-inline-size: 40rem; margin-inline: auto; padding: .875rem 1rem .375rem; border-block-end: 1px solid var(--tw-line); }
 .tw-msg + .tw-post { margin-block-start: .75rem; border-block-start: 1px solid var(--tw-line); }
@@ -1704,11 +1703,11 @@ button.tw-lookup-who { text-align: start; }
 .tw-post-header .tw-msg-head {
   min-inline-size: 0; margin: 0; gap: .125rem .375rem; align-items: baseline; line-height: 1.35;
 }
-.tw-post-header .tw-msg-author { font-size: .95rem; font-weight: 700; line-height: 1.3; }
+.tw-post-header .tw-msg-author { font-size: var(--chat-body-size, .875rem); font-weight: var(--ui-semibold-weight, 600); line-height: 1.35; }
 .tw-post-header .tw-msg-meta { align-items: baseline; margin: 0; line-height: inherit; }
 .tw-post-header .tw-msg-meta, .tw-post-header .tw-msg-time, .tw-post-dot { font-size: .8125rem; color: var(--tw-muted); }
 .tw-post-header small { overflow-wrap: anywhere; }
-.tw-post-content > .tw-msg-body { margin-block-start: .1875rem; color: var(--tw-fg); font-size: .96875rem; line-height: 1.45; }
+.tw-post-content > .tw-msg-body { margin-block-start: .1875rem; color: var(--tw-fg); }
 .tw-post-content[data-recalled='true'] > .tw-msg-body { color: var(--tw-muted); }
 .tw-post-menu { margin-inline-start: auto; position: relative; flex: none; }
 .tw-scope .tw-post-menu > .tw-icon-btn { min-block-size: 1.75rem; min-inline-size: 2rem; margin-block: -.25rem; color: var(--tw-muted); border: 0; }
@@ -1757,7 +1756,6 @@ button.tw-lookup-who { text-align: start; }
 .tw-scope .tw-chat-thread .tw-post-replies .tw-messages { margin: 0; padding: 0; }
 .tw-post-comment { gap: .5rem; padding-block: .5rem; }
 .tw-post-comment .tw-post-header .tw-msg-author { font-size: .875rem; }
-.tw-post-comment .tw-post-content > .tw-msg-body { font-size: .875rem; }
 .tw-post-thread-end { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .tw-scope .tw-post-write { min-block-size: 1.875rem; color: var(--tw-accent-text); }
 @container chat-thread (max-width: 28rem) {

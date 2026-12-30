@@ -1,3 +1,5 @@
+@import '../../../packages/chat-ui/typography.css';
+
 :root {
   color-scheme: light;
   --bg: #ffffff;
@@ -21,13 +23,60 @@
   --feature-bg: #1c2948;
   --feature-text: #edf2ff;
   --feature-muted: #b9c7e2;
-  --display: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --display: var(--font-sans-default);
+  --mono: var(--font-mono-default);
   font-family: var(--display);
   font-synthesis: none;
   font-optical-sizing: auto;
+  font-kerning: normal;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
+}
+
+/* Set type on the body so rem units still follow the browser's preferred size. */
+body {
+  font-size: var(--ui-body-size);
+  font-weight: var(--ui-body-weight);
+  line-height: 1.5;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  :root {
+    --chat-body-size: 1rem;
+    --chat-code-size: .875rem;
+  }
+}
+
+/* Agent, Remote and Teams use Web's Markdown renderer, which starts headings at h3. */
+.agent-bubble, .agent-answer, .rc-plain, .rc-assistant {
+  color: var(--ink);
+  font-size: var(--chat-body-size);
+  font-weight: 400;
+  line-height: var(--chat-line-height);
+  overflow-wrap: anywhere;
+}
+.rc-md p { color: inherit; line-height: inherit; }
+.rc-md :is(h3, h4, h5, h6) {
+  margin: 1em 0 .4em;
+  font-size: 1em;
+  font-weight: var(--ui-semibold-weight);
+  line-height: 1.35;
+  letter-spacing: normal;
+}
+.rc-md h3 { font-size: var(--chat-heading-1); }
+.rc-md h4 { font-size: var(--chat-heading-2); }
+.rc-md h5 { font-size: var(--chat-heading-3); }
+.rc-md > :first-child { margin-block-start: 0; }
+.rc-code, .rc-inline-code, .rc-md code {
+  font: var(--chat-code-size)/var(--chat-line-height) var(--mono);
+}
+.rc-code, .rc-md .rc-table { max-inline-size: 100%; overflow-x: auto; }
+.rc-md .rc-table table {
+  border-collapse: collapse;
+  overflow-wrap: normal;
+  font-size: var(--chat-code-size);
+  line-height: var(--chat-line-height);
 }
 
 :root[data-theme="dark"] {

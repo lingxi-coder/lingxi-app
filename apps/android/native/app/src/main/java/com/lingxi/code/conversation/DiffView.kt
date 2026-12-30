@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lingxi.code.R
 import com.lingxi.code.theme.LingXiTheme
+import com.lingxi.code.theme.LocalCodeStyle
 import com.lingxi.code.theme.Palette
 import com.lingxi.code.theme.segmentColor
 
@@ -150,9 +151,7 @@ private fun HunkSeparator(gutterWidth: Int) {
     Text(
         text = hunkSeparatorLabel(gutterWidth),
         color = t.diffRule,
-        fontSize = DIFF_FONT_SIZE.sp,
-        lineHeight = DIFF_LINE_HEIGHT.sp,
-        fontFamily = FontFamily.Monospace,
+        style = LocalCodeStyle.current,
         modifier = Modifier.padding(horizontal = 10.dp),
     )
 }
@@ -181,16 +180,12 @@ private fun DiffRowView(row: DiffRowUi, gutterWidth: Int, palette: Palette) {
         Text(
             text = gutterLabel(row, gutterWidth),
             color = palette.diffGutter,
-            fontSize = DIFF_FONT_SIZE.sp,
-            lineHeight = DIFF_LINE_HEIGHT.sp,
-            fontFamily = FontFamily.Monospace,
+            style = LocalCodeStyle.current,
             softWrap = false,
         )
         Text(
             text = content,
-            fontSize = DIFF_FONT_SIZE.sp,
-            lineHeight = DIFF_LINE_HEIGHT.sp,
-            fontFamily = FontFamily.Monospace,
+            style = LocalCodeStyle.current,
             softWrap = false,
         )
     }
@@ -254,9 +249,6 @@ internal fun annotateDiffRow(
         }
     }
 }
-
-private const val DIFF_FONT_SIZE = 12f
-private const val DIFF_LINE_HEIGHT = 17f
 
 /** Defensive clamp: a corrupt `gutter_width` must not blow up the row layout. */
 private const val MAX_GUTTER_WIDTH = 12

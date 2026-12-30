@@ -55,9 +55,9 @@
   min-inline-size: 0;
   font-size: .9375rem;
   line-height: 1.25;
-  font-weight: 600;
+  font-weight: var(--ui-medium-weight, 500);
 }
-[data-unread='true'] .tw-row-title { font-weight: 700; }
+[data-unread='true'] .tw-row-title { font-weight: var(--ui-semibold-weight, 600); }
 .tw-row-time {
   flex: none;
   color: var(--row-muted);

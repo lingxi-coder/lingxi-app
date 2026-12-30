@@ -182,6 +182,7 @@ struct StreamUnreadDivider: View {
 ///
 /// For VoiceOver the author, time, quote and text are one element with the message actions.
 struct TeamMessageCell: View {
+    @Environment(\.messageBodySize) private var bodySize
     @Environment(\.locale) private var locale
     @ScaledMetric(relativeTo: .body) private var percent: CGFloat = 100
     @State private var openedDataset = false
@@ -371,11 +372,14 @@ struct TeamMessageCell: View {
                     .teamBotLinkPolicy()
             } else {
                 let body = context.text(of: message)
-                if message.mentionEntities?.isEmpty == false || message.formats?.isEmpty == false {
-                    Text(styledTeamMessage(body, entities: message.mentionEntities ?? [], formats: message.formats ?? []))
-                } else {
-                    Text(body)
+                Group {
+                    if message.mentionEntities?.isEmpty == false || message.formats?.isEmpty == false {
+                        Text(styledTeamMessage(body, size: bodySize, entities: message.mentionEntities ?? [], formats: message.formats ?? []))
+                    } else {
+                        Text(body)
+                    }
                 }
+                .messageTypography(size: bodySize)
             }
         }
         .accessibilityElement(children: .combine)
@@ -525,7 +529,7 @@ private struct TeamBubbleSurface: ViewModifier {
     }
 }
 
-private func styledTeamMessage(_ text: String, entities: [TeamMentionEntity], formats: [TeamMessageFormat]) -> AttributedString {
+private func styledTeamMessage(_ text: String, size: CGFloat, entities: [TeamMentionEntity], formats: [TeamMessageFormat]) -> AttributedString {
     let units = Array(text.utf16)
     let mentions = TeamMentionEntity.valid(entities, in: units)
     let runs = TeamMessageFormat.isValid(formats, in: text) ? formats : []
@@ -537,7 +541,7 @@ private func styledTeamMessage(_ text: String, entities: [TeamMentionEntity], fo
         let mentioned = mentions.contains { start >= $0.offset && end <= $0.offset + $0.length }
         var part = AttributedString(String(decoding: units[start..<end], as: UTF16.self))
         if style & 1 != 0 || mentioned || style & 2 != 0 {
-            var font = Font.body
+            var font = Font.system(size: size)
             if style & 1 != 0 { font = font.bold() } else if mentioned { font = font.weight(.semibold) }
             part.font = style & 2 != 0 ? font.italic() : font
         }
@@ -552,6 +556,7 @@ private func styledTeamMessage(_ text: String, entities: [TeamMentionEntity], fo
 
 /// A queued command or a sent message awaiting its transcript row.
 struct TeamOutboxCell: View {
+    @Environment(\.messageBodySize) private var bodySize
     let intent: TeamMessageIntent
     var acknowledged = false
     var onConfirmMode: (() -> Void)?
@@ -574,11 +579,13 @@ struct TeamOutboxCell: View {
                     case "recall": Text("teams_message_recall").foregroundStyle(.secondary)
                     case "edit":
                         let prefix = AttributedString(String(localized: "teams_message_edit") + ": ")
-                        Text(prefix + styledTeamMessage(intent.text, entities: intent.mentionEntities ?? [], formats: intent.formats ?? []))
+                        Text(prefix + styledTeamMessage(intent.text, size: bodySize, entities: intent.mentionEntities ?? [], formats: intent.formats ?? []))
+                            .messageTypography(size: bodySize)
                             .foregroundStyle(.secondary)
                     default:
                         if !intent.text.isEmpty {
-                            Text(styledTeamMessage(intent.text, entities: intent.mentionEntities ?? [], formats: intent.formats ?? []))
+                            Text(styledTeamMessage(intent.text, size: bodySize, entities: intent.mentionEntities ?? [], formats: intent.formats ?? []))
+                                .messageTypography(size: bodySize)
                                 .foregroundStyle(.secondary)
                         }
                         if let names = intent.attachmentNames, !names.isEmpty {

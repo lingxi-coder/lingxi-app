@@ -85,6 +85,7 @@ import com.lingxi.code.conversation.AIText
 import com.lingxi.code.theme.BotAvatar
 import com.lingxi.code.theme.ConfirmDialog
 import com.lingxi.code.theme.ConversationLead
+import com.lingxi.code.theme.LocalMessageStyle
 import com.lingxi.code.theme.PersonAvatar
 import com.lingxi.code.theme.rememberReduceMotion
 import kotlinx.coroutines.CancellationException
@@ -1172,8 +1173,8 @@ private fun MessageCell(
                         if (message.recalled) Text(stringResource(R.string.teams_message_recalled), style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else if (message.text.isEmpty() && message.files.isNotEmpty()) Unit // A message of files alone has no text line.
                         else if (TeamsBotText.rendersMarkdown(message.authorKind, message.recalled)) AIText(markdown = body, modifier = Modifier.fillMaxWidth().testTag("teams.message.body.${message.id}"), onOpenLink = rememberTeamBotLinkOpener())
-                        else if (message.mentionEntities.isEmpty() && message.formats.isEmpty()) Text(body, style = MaterialTheme.typography.bodyLarge)
-                        else Text(styledTeamMessage(body, message.mentionEntities, message.formats), style = MaterialTheme.typography.bodyLarge)
+                        else if (message.mentionEntities.isEmpty() && message.formats.isEmpty()) Text(body, style = LocalMessageStyle.current)
+                        else Text(styledTeamMessage(body, message.mentionEntities, message.formats), style = LocalMessageStyle.current)
                         val edited = message.editedAt != null && !message.recalled
                         val time = TeamsStreamLogic.formatClock(message.createdAtMs)
                         if (edited || time.isNotEmpty()) Row(
@@ -1358,7 +1359,7 @@ private fun LocalCommandRow(
                 if (body.isNotEmpty()) {
                     val mentions = TeamMentionEntity.parse(payload.optJSONArray("mentionEntities"), body)
                     val formats = TeamMessageFormat.parse(payload.optJSONArray("formats"), body)
-                    Text(styledTeamMessage(body, mentions, formats), style = MaterialTheme.typography.bodyMedium)
+                    Text(styledTeamMessage(body, mentions, formats), style = LocalMessageStyle.current)
                 }
                 if (item.acknowledged) {
                     Icon(Icons.Outlined.Check, contentDescription = stringResource(R.string.teams_message_sent), modifier = Modifier.align(Alignment.End).size(14.dp),

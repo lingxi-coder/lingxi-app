@@ -12,11 +12,11 @@
 .login-card.workspace-auth h2 {
   margin: 0 0 6px;
   font-size: 1.5rem;
-  font-weight: 650;
+  font-weight: var(--ui-semibold-weight);
   line-height: 1.25;
   letter-spacing: -.02em;
 }
-.login-card.workspace-auth > p { margin: 0 0 18px; font-size: .875rem; line-height: 1.5; text-wrap: pretty; }
+.login-card.workspace-auth > p { margin: 0 0 18px; font-size: var(--ui-body-size); line-height: 1.5; text-wrap: pretty; }
 .login-card.workspace-auth > p:last-child { margin: 12px 0 0; text-align: center; }
 .login-card.workspace-auth > p:has(+ .rc-note) { margin-bottom: 6px; }
 .login-card.workspace-auth > [role='alert'] { color: var(--danger); }
@@ -32,7 +32,7 @@
   background: url('../assets/google-g.png') center / contain no-repeat;
 }
 .login-card.workspace-auth form { gap: 16px; }
-.login-card.workspace-auth label { font-size: .8125rem; font-weight: 500; gap: 6px; }
+.login-card.workspace-auth label { font-size: var(--ui-label-size); font-weight: var(--ui-medium-weight); gap: 6px; }
 .login-card.workspace-auth input {
   inline-size: 100%;
   min-inline-size: 0;

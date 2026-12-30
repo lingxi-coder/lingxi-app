@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// takes the page's mode.
 struct SessionHomePage: View {
     @Environment(\.theme) private var t
+    @Environment(\.messageBodySize) private var bodySize
     let mode: SessionMode
     @Bindable var projectStore: ProjectStore
     let activeScope: ConversationScope
@@ -226,7 +227,7 @@ struct SessionHomePage: View {
             Button { onOpenProject(project.id) } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "folder").foregroundStyle(t.text3).frame(width: 24).accessibilityHidden(true)
-                    Text(project.record.name).font(.body.weight(.medium)).foregroundStyle(t.text).lineLimit(1)
+                    Text(project.record.name).font(.system(size: bodySize, weight: .medium)).foregroundStyle(t.text).lineLimit(1)
                     if pinned { pinMark }
                     Spacer(minLength: 0)
                 }
@@ -319,7 +320,10 @@ struct SessionHomePage: View {
         return VStack(alignment: .leading, spacing: 0) {
             Button { onOpenSession(row.scope, row.mode, row.id, row.transcriptPath) } label: {
                 HStack(spacing: 8) {
-                    Text(row.title).font(nested ? .subheadline : .body.weight(.medium)).foregroundStyle(t.text).lineLimit(1)
+                    Text(row.title)
+                        .font(.system(size: nested ? max(12, bodySize - 2) : bodySize,
+                                      weight: active ? .medium : .regular))
+                        .foregroundStyle(t.text).lineLimit(1)
                     if row.pinnedAt != nil { pinMark }
                     Spacer(minLength: 4)
                     trailing(row)

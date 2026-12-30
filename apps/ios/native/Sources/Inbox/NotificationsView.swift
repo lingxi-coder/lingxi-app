@@ -150,6 +150,7 @@ struct NotificationSummary {
 
 private struct NotificationListLabel: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.messageBodySize) private var bodySize
     @Environment(\.locale) private var locale
     @Environment(\.theme) private var theme
     let summary: NotificationSummary
@@ -186,7 +187,7 @@ private struct NotificationListLabel: View {
             VStack(alignment: .leading, spacing: 3) {
                 headline {
                     Text(verbatim: summary.title)
-                        .font(.body.weight(summary.unread ? .semibold : .medium))
+                        .font(.system(size: bodySize, weight: summary.unread ? .semibold : .medium))
                         .foregroundStyle(.primary)
                         .lineLimit(accessible ? nil : 2)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,7 +198,7 @@ private struct NotificationListLabel: View {
                     }
                 }
                 Text(verbatim: summary.subtitle)
-                    .font(.subheadline).foregroundStyle(theme.text3)
+                    .secondaryTypography().foregroundStyle(theme.text3)
                     .lineLimit(accessible ? nil : 2)
                     .truncationMode(.middle)
             }

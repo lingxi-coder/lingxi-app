@@ -6,6 +6,8 @@
   color: var(--ink);
   background: var(--surface);
   font-family: var(--display);
+  font-size: 1rem;
+  font-weight: 400;
   -webkit-font-smoothing: antialiased;
 }
 .landing-shell ::selection { background: var(--accent-soft); color: var(--accent-strong); }
@@ -33,9 +35,9 @@
 .landing-announcement:hover { border-color: var(--line-strong); background: var(--accent-soft); }
 .landing-announcement-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent-strong); box-shadow: 0 0 0 3px #4167ed0a; }
 .landing-announcement svg { margin-left: 3px; }
-.landing-hero h1 { display: flex; justify-content: center; flex-wrap: wrap; column-gap: .08em; max-width: 1050px; margin: 34px 0 24px; color: var(--ink); font-size: clamp(48px, 5.5vw, 74px); font-weight: 600; line-height: 1.24; letter-spacing: -.055em; }
+.landing-hero h1 { display: flex; justify-content: center; flex-wrap: wrap; column-gap: .08em; max-width: 1050px; margin: 34px 0 24px; color: var(--ink); font-size: clamp(48px, 5.5vw, 74px); font-weight: var(--ui-semibold-weight); line-height: 1.24; letter-spacing: -.035em; }
 .landing-hero h1 > span { max-inline-size: 100%; text-wrap: balance; }
-.landing-hero h1:lang(zh) { letter-spacing: -.025em; }
+.landing-hero h1:lang(zh) { letter-spacing: -.01em; }
 .landing-shell .landing-description { text-wrap: balance; }
 .landing-title-accent { color: var(--accent); }
 .landing-description { max-width: 42rem; margin: 0; color: var(--ink-2); font-size: 1rem; line-height: 1.7; }

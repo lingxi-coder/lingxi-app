@@ -22,6 +22,11 @@ async function main() {
     await settle();
     const metrics = `(() => { const node = document.querySelector('.desktop-stage'); return { top: node.scrollTop, gap: node.scrollHeight - node.clientHeight - node.scrollTop, ancestor: document.querySelector('#scroll-ancestor').scrollTop }; })()`;
     const initial = await run(metrics);
+    const readingStyle = await run(`(() => {
+      const text = getComputedStyle(document.querySelector('.markdown-paragraph'));
+      return [text.fontSize, text.lineHeight, text.fontWeight];
+    })()`);
+    assert.deepEqual(readingStyle, ['14px', '21px', '400'], 'message text keeps regular weight under the heavier UI');
     assert.equal(await run(`getComputedStyle(document.querySelectorAll('.transcript-row')[1]).marginTop`), '16px', 'assistant messages retain the current reading spacing');
     const result = { initialGap: initial.gap, ancestorScroll: initial.ancestor };
     await run(`(() => { const node = document.querySelector('.desktop-stage'); node.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true})); node.scrollTop = node.scrollHeight - node.clientHeight - 40; })()`);

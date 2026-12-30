@@ -35,7 +35,7 @@
 .local-app-logs { margin-top: 28px; border: 1px solid var(--apps-border); border-radius: 12px; overflow: hidden; }
 .local-app-logs header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--apps-border); font-size: 12px; }
 .local-app-logs header button { border: 0; }
-.local-app-logs pre { font: 11px/1.6 ui-monospace,monospace; padding: 14px; margin: 0; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.local-app-logs pre { font: var(--chat-code-size)/var(--chat-line-height) var(--font-mono-default); padding: 14px; margin: 0; max-height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .local-app-chat-card { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 12px; box-sizing: border-box; width: 100%; max-width: 480px; padding: 14px 16px; margin: 6px 0; color: var(--apps-text); background: var(--apps-surface); border: 1px solid var(--apps-border); border-radius: 14px; }
 .local-app-chat-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: var(--apps-text); background: var(--apps-hover); }
 .local-app-chat-info { min-width: 0; }

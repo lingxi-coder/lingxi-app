@@ -1,3 +1,4 @@
+@import '../../../../packages/chat-ui/typography.css';
 @import './components/ImagePreview.css';
 @import './components/InteractionPrompt.css';
 @import './components/ToolRows.css';
@@ -23,10 +24,6 @@
 :root {
   --conversation-width: 820px;
   --conversation-gutter: 32px;
-  --font-sans-default: -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI",
-    "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
-  --font-mono-default: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Monaco,
-    Consolas, "Liberation Mono", "Courier New", monospace;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 /* Native modals use automatic margins to center in the top layer. Anchored pickers override this. */
@@ -57,7 +54,8 @@ dialog { margin: auto; }
 html, body, #root { height: 100%; }
 body {
   font-family: var(--font-sans-default);
-  font-size: 13px;
+  font-size: var(--ui-body-size);
+  font-weight: var(--ui-body-weight);
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -290,7 +288,7 @@ body {
 }
 .sidebar-search input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 12px; }
 .sidebar-search button { display: grid; place-items: center; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; }
-.sidebar-section-heading { padding: 0 8px 6px; font-size: 12px; font-weight: 500; }
+.sidebar-section-heading { padding: 0 8px 6px; font-size: var(--ui-caption-size); font-weight: var(--ui-medium-weight); line-height: 1.5; }
 .sidebar-section-heading button { display: flex; align-items: center; gap: 5px; padding: 4px 0; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .sidebar-session-metadata { display: none; }
 .sidebar-session-row + .sidebar-session-row { margin-top: 4px; }
@@ -364,7 +362,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 .desktop-topbar-project { display: flex; align-items: center; gap: 8px; flex: 1 1 180px; min-width: 70px; }
-.desktop-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 550; letter-spacing: -.01em; }
+.desktop-topbar-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--ui-label-size); font-weight: var(--ui-medium-weight); line-height: 1.4; }
 .desktop-topbar-project-icon {
   width: 28px;
   height: 28px;
@@ -1118,7 +1116,7 @@ body {
   border-radius: 18px;
   background: color-mix(in oklab, var(--dialog-window) 97%, transparent);
   color: var(--dialog-text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--font-sans-default);
   -webkit-backdrop-filter: blur(32px) saturate(1.04);
   backdrop-filter: blur(32px) saturate(1.04);
   box-shadow:
@@ -1154,16 +1152,15 @@ body {
 }
 .desktop-dialog-eyebrow {
   color: var(--dialog-accent);
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: var(--ui-caption-size);
+  font-weight: var(--ui-medium-weight);
+  line-height: 1.5;
 }
 .desktop-dialog-header h2 {
   color: var(--dialog-text);
-  font-size: 22px;
-  font-weight: 680;
-  line-height: 1.2;
-  letter-spacing: -.025em;
+  font-size: var(--ui-title-size);
+  font-weight: var(--ui-semibold-weight);
+  line-height: 1.3;
   text-wrap: balance;
 }
 .desktop-dialog-summary {
@@ -1195,7 +1192,7 @@ body {
   border-radius: 16px;
   background: color-mix(in oklab, var(--dialog-window) 96%, transparent);
   color: var(--dialog-text);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  font-family: var(--font-sans-default);
   box-shadow:
     0 0 0 1px color-mix(in oklab, var(--dialog-border) 64%, transparent),
     0 8px 24px -18px rgba(0, 0, 0, .28);
@@ -1279,8 +1276,8 @@ body {
   border-radius: 12px;
   background: var(--dialog-surface);
   color: var(--dialog-text);
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 12.5px;
+  font-family: var(--font-mono-default);
+  font-size: var(--chat-code-size);
   font-variant-ligatures: none;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -1306,9 +1303,9 @@ body {
   border-radius: 8px;
   cursor: pointer;
   font-family: inherit;
-  font-size: 12.5px;
-  font-weight: 620;
-  line-height: 1.2;
+  font-size: var(--ui-body-size);
+  font-weight: 600;
+  line-height: 1.3;
   white-space: normal;
   overflow-wrap: anywhere;
   max-width: 100%;
@@ -2052,9 +2049,8 @@ body {
   min-width: 0;
   overflow: hidden;
   color: var(--code-muted);
-  font-size: 10.5px;
-  font-weight: 650;
-  letter-spacing: 0.025em;
+  font-size: var(--ui-caption-size);
+  font-weight: var(--ui-medium-weight);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2070,8 +2066,8 @@ body {
   border-radius: 7px;
   background: transparent;
   color: var(--code-muted);
-  font-size: 10.5px;
-  font-weight: 600;
+  font-size: var(--ui-caption-size);
+  font-weight: var(--ui-medium-weight);
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, scale 140ms ease;
 }
@@ -2094,8 +2090,8 @@ body {
   padding: 14px 16px 15px;
   background: transparent;
   color: var(--code-text);
-  font-size: 12.5px;
-  line-height: 1.62;
+  font-size: var(--chat-code-size);
+  line-height: var(--chat-line-height);
   tab-size: 4;
   white-space: pre;
 }
@@ -2114,8 +2110,8 @@ body {
   min-inline-size: 0;
   padding-inline: 7px;
   border: 0;
-  font-size: 0.6875rem;
-  font-weight: 600;
+  font-size: var(--ui-caption-size);
+  font-weight: var(--ui-medium-weight);
   color: var(--tw-muted);
 }
 .tw-scope .tw-msg-agent .code-card-copy:focus-visible {
@@ -2182,9 +2178,19 @@ body {
 .markdown-content dl,
 .markdown-content details { min-width: 0; }
 
-.markdown-heading { color: inherit; }
+.markdown-heading {
+  margin: 8px 0 0;
+  color: inherit;
+  font-size: 1em;
+  font-weight: var(--ui-semibold-weight);
+  line-height: 1.35;
+  text-wrap: balance;
+}
+h1.markdown-heading { margin-top: 3px; font-size: var(--chat-heading-1); }
+h2.markdown-heading { font-size: var(--chat-heading-2); }
+h3.markdown-heading { font-size: var(--chat-heading-3); }
 .markdown-paragraph { margin: 0; }
-.markdown-inline-code { color: inherit; background: color-mix(in oklab, var(--code-bg) 58%, transparent); border: 0.5px solid var(--code-border); border-radius: 6px; padding: 1px 5px; font-size: 0.88em; white-space: pre-wrap; overflow-wrap: anywhere; }
+.markdown-inline-code { color: inherit; background: color-mix(in oklab, var(--code-bg) 58%, transparent); border: 0.5px solid var(--code-border); border-radius: 6px; padding: 1px 5px; font-size: calc(13em / 14); white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown-pre { margin: 0; overflow-x: auto; white-space: pre; }
 .markdown-pre .markdown-inline-code { padding: 0; border: 0; background: none; color: inherit; white-space: inherit; overflow-wrap: normal; }
 
@@ -2228,7 +2234,7 @@ body {
 }
 .markdown-table th {
   background: color-mix(in oklab, var(--surface) 64%, transparent);
-  font-weight: 620;
+  font-weight: var(--ui-semibold-weight);
 }
 .markdown-table tr:nth-child(2n + 1) td {
   background: color-mix(in oklab, var(--surface-hover) 34%, transparent);
@@ -2395,8 +2401,7 @@ body {
 .sidebar-resize-handle:focus-visible::after,
 aside[data-resizing='true'] > .sidebar-resize-handle::after { opacity: .72; }
 
-button { font-family: inherit; }
-textarea, input, select { font-family: inherit; }
+:where(button, textarea, input, select) { font: inherit; }
 /* No BLANKET focus ring. The accent outline was applied to every focusable
    element, so a sidebar session row or the whole composer picked up a heavy
    blue rectangle around a container that already reads as selected through its
@@ -2578,10 +2583,10 @@ textarea, input, select { font-family: inherit; }
 }
 .desktop-welcome h1 {
   max-width: 600px;
-  font-size: clamp(24px, 2.5vw, 32px);
-  font-weight: 600;
+  font-size: clamp(1.5rem, 2.5vw, 1.75rem);
+  font-weight: var(--ui-semibold-weight);
   line-height: 1.2;
-  letter-spacing: -.025em;
+  letter-spacing: -.015em;
 }
 .desktop-welcome h1 span {
   overflow-wrap: anywhere;
@@ -2784,8 +2789,8 @@ textarea, input, select { font-family: inherit; }
   border: 0;
   background: transparent;
   font: inherit;
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: var(--chat-body-size);
+  line-height: var(--chat-line-height);
   text-align: left;
   cursor: pointer;
 }

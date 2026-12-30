@@ -3,6 +3,7 @@ import SwiftUI
 /// The text column also sets the native list separator inset, including at larger Dynamic Type sizes.
 struct ConversationListRow<Avatar: View, Badges: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.messageBodySize) private var bodySize
     let title: String
     let preview: ConversationPreview
     let time: String
@@ -21,7 +22,7 @@ struct ConversationListRow<Avatar: View, Badges: View>: View {
             VStack(alignment: .leading, spacing: 2) {
                 headline {
                     Text(verbatim: title)
-                        .font(.headline.weight(unread ? .bold : .semibold))
+                        .font(.system(size: bodySize, weight: unread ? .semibold : .medium))
                         .lineLimit(accessible ? nil : 1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !time.isEmpty {
@@ -39,7 +40,7 @@ struct ConversationListRow<Avatar: View, Badges: View>: View {
                             message.lineLimit(preview.byline == nil ? 2 : 1, reservesSpace: reservesPreviewSpace)
                         }
                     }
-                    .font(.subheadline)
+                    .secondaryTypography()
                     .frame(maxWidth: .infinity, alignment: .leading)
                     badges().fixedSize(horizontal: true, vertical: false)
                 }

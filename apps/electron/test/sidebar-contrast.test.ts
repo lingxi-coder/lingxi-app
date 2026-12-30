@@ -64,12 +64,13 @@ test('only a selected row\'s secondary text takes the contrast color, in either 
   }
 });
 
-test('a row\'s secondary text is 11px, the smallest text the sidebar draws, selected or not', () => {
+test('session metadata keeps the regular caption style regardless of selection', () => {
   for (const dark of [true, false]) {
     for (const active of [true, false]) {
       const style = metadataStyle(dark, active);
       assert.ok(style, 'the row has secondary text');
-      assert.match(style, /(?:^|;)font-size:11px(?:;|$)/, `${dark ? 'dark' : 'light'} ${active ? 'selected' : 'not selected'}: ${style}`);
+      assert.match(style, /(?:^|;)font-size:var\(--ui-caption-size\)(?:;|$)/);
+      assert.match(style, /(?:^|;)font-weight:400(?:;|$)/);
     }
   }
 });

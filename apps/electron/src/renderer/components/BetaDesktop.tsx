@@ -438,7 +438,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
           touchAction: 'none', userSelect: 'none',
           background: active ? t.surfaceActive : opening ? t.surface : 'transparent', color: highlighted ? t.text : t.text2,
           cursor: opening ? 'wait' : 'pointer',
-          fontSize: 13, fontWeight: active ? 600 : 400,
+          fontSize: 'var(--ui-label-size)', fontWeight: active ? 'var(--ui-semibold-weight)' : 'var(--ui-body-weight)',
         }}
       >
         {pinnedSection && <Icon name="chat" size={15} stroke={1.7} />}
@@ -452,7 +452,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
             : attention?.kind === 'running' ? <SidebarSessionProgress label={tr('desktop_apps_running')} />
             : !needsInput && attention && (pinnedSection || attention.kind !== 'error') ? <span aria-label={attention.label} title={attention.label} style={{ flexShrink: 0, width: 6, height: 6, marginLeft: 7, borderRadius: 99, background: attention.color }} /> : null}
         </span>
-        <span className="sidebar-session-metadata" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.text3OnActive : t.text4, fontSize: 11 }}>
+        <span className="sidebar-session-metadata" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: active ? t.text3OnActive : t.text4, fontSize: 'var(--ui-caption-size)', fontWeight: 400 }}>
           {sessionMetadata}
         </span>
       </button>
@@ -1267,11 +1267,11 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
                 width: previewWidth, minHeight: 43, display: 'grid', gap: 1,
                 padding: '6px 64px 6px 30px', border: `1px solid ${t.border}`, borderRadius: 8,
                 background: t.surfaceActive, color: t.text, boxShadow: '0 8px 22px rgba(0,0,0,.24)',
-                fontSize: 13, fontWeight: 600, boxSizing: 'border-box',
+                fontSize: 'var(--ui-label-size)', fontWeight: 'var(--ui-semibold-weight)', boxSizing: 'border-box',
               }}
             >
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{data.sessionTitle || tr('remote_untitled')}</span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.text4, fontSize: 11, fontWeight: 400 }}>{data.sessionMetadata}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: t.text4, fontSize: 'var(--ui-caption-size)', fontWeight: 400 }}>{data.sessionMetadata}</span>
             </div>
           );
         }}
@@ -4344,7 +4344,7 @@ function composerPrimaryActionStyle(t: ReturnType<typeof useT>, enabled: boolean
 }
 
 function composerPillStyle(t: ReturnType<typeof useT>, active: boolean): CSSProperties {
-  return { display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 40, padding: '0 9px', border: 0, borderRadius: 9, background: active ? t.surfaceHover : 'transparent', cursor: 'pointer', font: 'inherit', fontSize: 12.5, fontWeight: 500 };
+  return { display: 'inline-flex', alignItems: 'center', gap: 6, minHeight: 40, padding: '0 9px', border: 0, borderRadius: 9, background: active ? t.surfaceHover : 'transparent', cursor: 'pointer', font: 'inherit', fontSize: 'var(--ui-label-size)', fontWeight: 'var(--ui-medium-weight)' };
 }
 
 /** How far a composer menu floats above the control it belongs to. */

@@ -351,7 +351,7 @@ struct Composer: View {
                         if let visibleSuggestion {
                             Button(action: acceptSuggestion) {
                                 Text(visibleSuggestion)
-                                    .font(.body)
+                                    .font(LXTypography.body)
                                     .foregroundStyle(t.text4)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                             }

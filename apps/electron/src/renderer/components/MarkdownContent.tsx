@@ -105,12 +105,12 @@ const components = {
     blockquote: ({ children, node: _node, ...props }: MarkdownComponentProps) => (
       <blockquote {...props} className="markdown-blockquote">{children}</blockquote>
     ),
-    h1: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h1 {...props} style={{ margin: '3px 0 0', color: 'inherit', fontSize: '2.15em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 650 }} className="markdown-heading">{children}</h1>,
-    h2: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h2 {...props} style={{ margin: '8px 0 0', color: 'inherit', fontSize: '1.6em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 620 }} className="markdown-heading">{children}</h2>,
-    h3: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h3 {...props} style={{ margin: '8px 0 0', color: 'inherit', fontSize: '1.4em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 600 }} className="markdown-heading">{children}</h3>,
-    h4: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h4 {...props} style={{ margin: '8px 0 0', color: 'inherit', fontSize: '1.22em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 590 }} className="markdown-heading">{children}</h4>,
-    h5: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h5 {...props} style={{ margin: '8px 0 0', color: 'inherit', fontSize: '1.1em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 570 }} className="markdown-heading">{children}</h5>,
-    h6: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h6 {...props} style={{ margin: '8px 0 0', color: 'inherit', fontSize: '1.0em', lineHeight: 1.35, letterSpacing: '-.012em', textWrap: 'balance', fontWeight: 550 }} className="markdown-heading">{children}</h6>,
+    h1: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h1 {...props} className="markdown-heading">{children}</h1>,
+    h2: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h2 {...props} className="markdown-heading">{children}</h2>,
+    h3: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h3 {...props} className="markdown-heading">{children}</h3>,
+    h4: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h4 {...props} className="markdown-heading">{children}</h4>,
+    h5: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h5 {...props} className="markdown-heading">{children}</h5>,
+    h6: ({ children, node: _node, ...props }: MarkdownComponentProps) => <h6 {...props} className="markdown-heading">{children}</h6>,
     ul: ({ children, node: _node, ...props }: MarkdownComponentProps) => <ul {...props} className="markdown-ul">{children}</ul>,
     ol: ({ children, node: _node, ...props }: MarkdownComponentProps) => <ol {...props} className="markdown-ol">{children}</ol>,
     li: ({ children, node: _node, ...props }: MarkdownComponentProps) => <li {...props} className="markdown-li">{children}</li>,
@@ -126,7 +126,6 @@ const components = {
     td: ({ children, node: _node, ...props }: MarkdownComponentProps) => <td {...props} className="markdown-td">{children}</td>,
     em: ({ children, node: _node, ...props }: MarkdownComponentProps) => <span {...props} style={{ fontStyle: 'italic' }}>{children}</span>,
     del: ({ children, node: _node, ...props }: MarkdownComponentProps) => <span {...props} className="markdown-del">{children}</span>,
-    strong: ({ children, node: _node, ...props }: MarkdownComponentProps) => <span {...props} style={{ fontWeight: 650 }}>{children}</span>,
     a: function MarkdownAnchor({ href, children, node: _node, ...props }: MarkdownComponentProps) {
       const externalOnly = useContext(ExternalLinksOnly);
       const safeHref = href === undefined ? undefined : sanitizeMarkdownHref(href, externalOnly);

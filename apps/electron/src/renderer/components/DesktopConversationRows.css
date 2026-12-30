@@ -21,9 +21,8 @@
 }
 
 .desktop-shell .lx-inbox-avatar { font-size: 1rem; }
-.desktop-shell .tw-row-title { font-size: .8125rem; }
-.desktop-shell .tw-row-bottom { font-size: .75rem; }
-.desktop-shell .tw-row-time { font-size: .6875rem; }
+.desktop-shell .tw-row-title { font-size: var(--ui-label-size); }
+.desktop-shell .tw-row-bottom, .desktop-shell .tw-row-time { font-size: var(--ui-caption-size); }
 
 @container conversation-list (max-width: 15em) {
   /* In the stacked layout the two preview lines sit below the avatar. */

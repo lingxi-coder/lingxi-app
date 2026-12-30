@@ -49,7 +49,7 @@ data class AppearancePrefs(
     val themeMode: ThemeMode = ThemeMode.System,
     val accentId: String = Accents.DEFAULT_ID,
     val density: Density = Density.Comfortable,
-    val fontSize: Float = 15f,
+    val fontSize: Float = DEFAULT_MESSAGE_FONT_SIZE,
     // First-run profile + onboarding (the prototype's `lx_settings` blob +
     // `lx_setup_done` flag). The SetupWizard writes these once; the FlowMode orb
     // + drawer + settings read them back. This literal `"灵犀"` default stays:
@@ -100,7 +100,7 @@ class AppearanceStore(private val context: Context) {
             themeMode = ThemeMode.from(p[PrefKeys.THEME]),
             accentId = p[PrefKeys.ACCENT] ?: Accents.DEFAULT_ID,
             density = Density.from(p[PrefKeys.DENSITY]),
-            fontSize = (p[PrefKeys.FONT_SIZE] ?: 15.0).toFloat(),
+            fontSize = p[PrefKeys.FONT_SIZE]?.toFloat() ?: DEFAULT_MESSAGE_FONT_SIZE,
             assistantName = p[PrefKeys.ASSISTANT_NAME] ?: context.getString(R.string.app_name),
             userName = p[PrefKeys.USER_NAME] ?: "",
             voiceprint = p[PrefKeys.VOICEPRINT] ?: false,

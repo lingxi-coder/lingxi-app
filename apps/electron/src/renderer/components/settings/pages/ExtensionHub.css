@@ -230,7 +230,7 @@ dialog.marketplace-add-dialog::backdrop {
 .marketplace-add-review h2 { margin: 0 0 .5rem; font: inherit; font-weight: 600; }
 .marketplace-add-review dl { margin: 0; }
 .marketplace-add-review dt { color: var(--hub-text-secondary); font-size: .75rem; }
-.marketplace-add-review dd { margin: .125rem 0 0; font-family: ui-monospace, monospace; font-size: .8125rem; line-height: 1.5; }
+.marketplace-add-review dd { margin: .125rem 0 0; font-family: var(--font-mono-default); font-size: .8125rem; line-height: 1.5; }
 .marketplace-add-error {
   display: flex;
   align-items: baseline;

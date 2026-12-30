@@ -15,7 +15,6 @@
 }
 .create-project-dialog .desktop-dialog-header { padding: 0 28px 14px 0; }
 .create-project-dialog .desktop-dialog-icon { display: none; }
-.create-project-dialog .desktop-dialog-header h2 { font-size: 20px; line-height: 24px; font-weight: 650; letter-spacing: -.025em; }
 .create-project-dialog .desktop-dialog-body { padding: 0; }
 .create-project-close, .create-project-remove {
   display: grid;

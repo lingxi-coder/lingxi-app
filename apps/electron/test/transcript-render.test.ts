@@ -243,14 +243,14 @@ test('long historical messages render a clamped accessible preview', () => {
   assert.match(html, /Show more/);
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /aria-controls="narration-content-i1"/);
-  assert.match(html, /max-height:13\.6em/);
+  assert.match(html, /max-height:8lh/);
 });
 
 test('long live replies stay expanded after their stream seals', () => {
   const html = renderStage({ type: 'narration', id: 'i1', role: 'assistant', text: LONG_ASSISTANT_MESSAGE, streamed: true });
   assert.match(html, /Show less/);
   assert.match(html, /aria-expanded="true"/);
-  assert.doesNotMatch(html, /max-height:13\.6em/);
+  assert.doesNotMatch(html, /max-height:8lh/);
 });
 
 test('a long user message keeps its images visible while only its text folds', () => {
@@ -271,7 +271,7 @@ test('ordinary historical assistant messages stay fully visible', () => {
   });
   assert.doesNotMatch(html, /narration-disclosure-trigger|aria-controls="narration-content-/);
   assert.doesNotMatch(html, /Show more|Show less/);
-  assert.doesNotMatch(html, /max-height:13\.6em/);
+  assert.doesNotMatch(html, /max-height:8lh/);
 });
 
 test('short messages render no disclosure affordance', () => {
@@ -404,13 +404,25 @@ test('tool rows use compact adjacency hooks and a system-font transcript type sc
   assert.match(tool, /font-size:13px/);
   assert.match(tool, /font-weight:400/);
 
-  const narration = renderStage({ type: 'narration', id: 'n1', role: 'assistant', text: 'Readable body copy.' });
-  assert.match(narration, /font-size:14px/);
-  assert.match(narration, /line-height:1\.65/);
+  for (const role of ['assistant', 'user'] as const) {
+    const narration = renderStage({ type: 'narration', id: 'n1', role, text: 'Readable body copy.' });
+    assert.match(narration, /font-size:var\(--chat-body-size\)/);
+    assert.match(narration, /line-height:var\(--chat-line-height\)/);
+    assert.match(narration, /font-weight:400/);
+  }
 
-  assert.match(css, /--font-sans-default:\s*-apple-system,\s*BlinkMacSystemFont/);
+  const typography = readFileSync(new URL('../../../packages/chat-ui/typography.css', import.meta.url), 'utf8');
+  assert.match(css, /@import .*chat-ui\/typography\.css/);
+  assert.match(typography, /--font-sans-default:\s*-apple-system,\s*BlinkMacSystemFont/);
+  assert.match(typography, /--font-mono-default:\s*ui-monospace/);
+  assert.match(typography, /--ui-body-size:\s*\.875rem;/);
+  assert.match(typography, /--ui-label-size:\s*\.8125rem;/);
+  assert.match(typography, /--ui-caption-size:\s*\.75rem;/);
+  assert.match(typography, /--chat-body-size:\s*var\(--ui-body-size\)/);
+  assert.match(typography, /--chat-code-size:\s*var\(--ui-label-size\)/);
+  assert.match(typography, /--chat-line-height:\s*1\.5;/);
   assert.match(css, /font-family:\s*var\(--font-sans-default\)/);
-  assert.doesNotMatch(css, /--font-openai-sans|"OpenAI Sans"/);
+  assert.doesNotMatch(css + typography, /--font-openai-sans|"OpenAI Sans"/);
 });
 
 test('a multi-tool group keeps its transcript row wrapper so row spacing stays fixed', () => {

@@ -42,10 +42,24 @@ final class NativeAppearanceTests: XCTestCase {
             let view = Measure().modifier(NativeAppearancePreferences(app: app)).dynamicTypeSize(type)
             return ImageRenderer(content: view).uiImage?.size.width ?? 0
         }
+        XCTAssertEqual(width(.large), 16)
+        app.fontSize = 15
         XCTAssertEqual(width(.large), 15)
+        XCTAssertEqual(AppState(defaults: defaults).fontSize, 15)
         app.fontSize = 19
         XCTAssertEqual(width(.large), 19)
         XCTAssertGreaterThan(width(.accessibility1), 19)
+    }
+
+    func testMessageMetricsScaleWithTheSelectedBodySize() {
+        XCTAssertEqual((1...4).map { LXTypography.headingSize(level: $0, body: 16) }, [24, 20, 18, 16])
+        XCTAssertEqual(LXTypography.codeSize(for: 13), 12)
+        XCTAssertEqual(LXTypography.codeSize(for: 16), 14)
+        XCTAssertEqual(LXTypography.codeSize(for: 19), 17)
+        for size: CGFloat in [14, 16, 19, 28] {
+            let lineHeight = UIFont.systemFont(ofSize: size).lineHeight + LXTypography.lineSpacing(for: size)
+            XCTAssertEqual(lineHeight, size * 1.5, accuracy: 0.01)
+        }
     }
 
     func testSystemAppearanceTracksTheEffectiveScheme() {

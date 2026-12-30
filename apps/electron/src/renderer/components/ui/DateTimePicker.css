@@ -4,7 +4,7 @@
 .lx-date-value > span { padding: 7px 11px; border-radius: 8px; background: var(--picker-fill); font-variant-numeric: tabular-nums; }
 .lx-date-trigger:hover .lx-date-value > span, .lx-date-trigger[aria-expanded='true'] .lx-date-value > span { color: var(--picker-accent); }
 .lx-date-trigger:disabled { opacity: .45; cursor: default; }
-.lx-date-dialog { position: fixed; box-sizing: border-box; inset: auto; margin: 0; width: 320px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); padding: 16px; overflow: auto; border: 1px solid var(--picker-border); border-radius: 20px; background: var(--picker-bg); color: var(--picker-text); box-shadow: 0 12px 48px #0003, 0 2px 8px #0001; font: 14px -apple-system, BlinkMacSystemFont, sans-serif; }
+.lx-date-dialog { position: fixed; box-sizing: border-box; inset: auto; margin: 0; width: 320px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); padding: 16px; overflow: auto; border: 1px solid var(--picker-border); border-radius: 20px; background: var(--picker-bg); color: var(--picker-text); box-shadow: 0 12px 48px #0003, 0 2px 8px #0001; font: var(--ui-body-weight) var(--ui-body-size)/1.5 var(--font-sans-default); }
 .lx-date-dialog::backdrop { background: transparent; }
 .lx-date-dialog button { font: inherit; border: 0; cursor: pointer; color: var(--picker-accent); background: transparent; }
 .lx-date-heading { display: flex; justify-content: space-between; align-items: center; padding-bottom: 12px; font-size: 13px; color: var(--picker-secondary); }

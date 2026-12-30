@@ -37,7 +37,7 @@
   border-inline-end: 1px solid var(--line);
   background: var(--teams-sidebar-bg, var(--surface-2));
 }
-.rc-device-sidebar > h2 { margin: 2px 8px 10px; font-size: 14px; font-weight: 650; }
+.rc-device-sidebar > h2 { margin: 2px 8px 10px; font-size: var(--ui-body-size); font-weight: var(--ui-semibold-weight); }
 .rc-device-sidebar > :is(.rc-note, .rc-empty, button) { margin-inline: 8px; }
 .rc-device-sidebar .rc-empty { padding-block: 8px; }
 .rc-device-sidebar .rc-empty h3 { margin: 0 0 4px; font-size: 13px; }
@@ -84,9 +84,9 @@
   color: var(--accent-strong);
 }
 .rc-device-sidebar .rc-row-main :is(strong, .rc-row-sub) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rc-device-sidebar .rc-row-main strong { font-size: .8125rem; font-weight: 500; }
-.rc-device-sidebar [aria-current] .rc-row-main strong { font-weight: 600; }
-.rc-device-sidebar .rc-row-sub { font-size: 11px; }
+.rc-device-sidebar .rc-row-main strong { font-size: var(--ui-label-size); font-weight: var(--ui-medium-weight); }
+.rc-device-sidebar [aria-current] .rc-row-main strong { font-weight: var(--ui-semibold-weight); }
+.rc-device-sidebar .rc-row-sub { font-size: var(--ui-caption-size); }
 .rc-device-sidebar .rc-row-sub:empty { display: none; }
 .rc-device-detail { display: flex; flex-direction: column; min-inline-size: 0; min-block-size: 0; overflow: clip; }
 .rc-device-placeholder { display: grid; flex: 1; place-items: center; padding: 20px; color: var(--ink-3); text-align: center; font-size: 14px; }
@@ -195,7 +195,7 @@
 .rc-session-head { display: flex; align-items: center; gap: 10px; }
 .rc-back { width: 36px; height: 36px; flex: none; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 20px; line-height: 1; cursor: pointer; }
 .rc-session-title { flex: 1; min-width: 0; }
-.rc-session-title :is(h1, h2) { margin: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rc-session-title :is(h1, h2) { margin: 0; font-size: var(--ui-body-size); font-weight: var(--ui-semibold-weight); letter-spacing: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-session-title p { margin: 0; color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rc-stage { position: relative; display: flex; flex: 1; min-block-size: 0; }
 .rc-scroll { flex: 1; min-inline-size: 0; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable both-edges; }
@@ -235,8 +235,7 @@
 .rc-outgoing { opacity: .8; }
 .rc-failed { outline: 1px solid var(--danger); }
 .rc-plain { margin: 0; white-space: pre-wrap; text-wrap: pretty; }
-.rc-assistant { min-inline-size: 0; overflow-wrap: anywhere; }
-.rc-plain, .rc-assistant { color: var(--ink); font-size: .875rem; line-height: 1.65; }
+.rc-assistant { min-inline-size: 0; }
 .rc-assistant p { margin: 0 0 8px; color: inherit; line-height: inherit; }
 .rc-assistant > :last-child, .rc-assistant > .rc-md > :last-child { margin-block-end: 0; }
 .rc-assistant ul, .rc-assistant ol { margin: 0 0 8px; padding-left: 22px; }
@@ -244,15 +243,13 @@
 .rc-md li > ul, .rc-md li > ol { margin: 2px 0 0; }
 .rc-md li.rc-task { list-style: none; }
 .rc-md li.rc-task > input { width: 1em; height: 1em; margin: 0 .5em 0 -1.5em; vertical-align: -.12em; accent-color: var(--accent); }
-.rc-md .rc-table { margin: 0 0 8px; max-width: 100%; overflow-x: auto; }
-.rc-md .rc-table table { border-collapse: collapse; font-size: 13px; line-height: 1.5; overflow-wrap: normal; }
+.rc-md .rc-table { margin: 0 0 8px; }
 .rc-md .rc-table th, .rc-md .rc-table td { padding: 4px 10px; border: 1px solid var(--line-strong); text-align: left; vertical-align: top; }
 .rc-md .rc-table th { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 .rc-assistant blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--line-strong); color: var(--ink-2); }
-.rc-assistant :is(h1, h2, h3, h4) { margin: 12px 0 6px; font-size: 1.15em; font-weight: 600; line-height: 1.35; }
-.rc-assistant code, .rc-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--surface-2); font: 12.5px var(--mono); }
+.rc-assistant code, .rc-inline-code { padding: 1px 4px; border-radius: 4px; background: var(--surface-2); }
 .rc-assistant a, .rc-panel a:not(.button) { color: var(--accent); }
-.rc-code { margin: 6px 0; padding: 8px 10px; max-width: 100%; overflow-x: auto; border-radius: 8px; background: var(--surface-2); font: 12px/1.5 var(--mono); white-space: pre; }
+.rc-code { margin: 6px 0; padding: 8px 10px; border-radius: 8px; background: var(--surface-2); white-space: pre; }
 .rc-assistant pre code { padding: 0; background: none; }
 .rc-command { white-space: pre-wrap; overflow-wrap: anywhere; }
 .rc-thinking, .rc-meta { margin: 0; color: var(--ink-3); font-size: 12px; }
@@ -318,7 +315,7 @@
   border-radius: 9px;
   background: transparent;
   color: var(--ink);
-  font: 500 .78125rem/1.4 system-ui, sans-serif;
+  font: var(--ui-medium-weight) var(--ui-label-size)/1.4 var(--display);
   cursor: pointer;
 }
 .rc-picker-trigger > svg { flex: none; }
@@ -342,7 +339,7 @@
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 16px 40px rgb(0 0 0 / 22%);
-  font: 500 .78125rem/1.35 system-ui, sans-serif;
+  font: var(--ui-medium-weight) var(--ui-label-size)/1.4 var(--display);
 }
 .rc-picker-menu[hidden] { display: none; }
 .rc-picker-menu:focus { outline: none; }
@@ -351,7 +348,7 @@
   display: block;
   padding: 5px 9px 8px;
   color: var(--ink-2);
-  font-size: .78125rem;
+  font-size: var(--ui-label-size);
 }
 .rc-picker-back {
   display: flex;
@@ -537,7 +534,6 @@
   .rc-chat-workspace .rc-chat-action, .rc-composer .rc-chat-action { inline-size: 44px; block-size: 44px; }
   .rc-picker-trigger, .rc-menu-choice { min-block-size: 44px; }
   .rc-model-search input, .rc-composer .composer-editor-control { font-size: max(1rem, 16px); }
-  .rc-plain, .rc-assistant { font-size: .9375rem; line-height: 1.6; }
 }
 @media (max-width: 760px) {
   .rc-scroll { scrollbar-gutter: auto; }
@@ -625,7 +621,6 @@
 .rc-tool-head { color: var(--ink-3); }
 .rc-tool-state { flex-shrink: 0; }
 
-.rc-transcript { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 .rc-inline-row > .rc-danger { flex: 0 0 auto; white-space: nowrap; }
 .rc-tool-state.rc-danger { color: var(--danger); }
 

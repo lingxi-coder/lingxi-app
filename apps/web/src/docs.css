@@ -3,7 +3,8 @@
   background: var(--bg);
   color: var(--ink);
   font-family: var(--display);
-  font-size: 15px;
+  font-size: .9375rem;
+  font-weight: 400;
   line-height: 1.75;
   -webkit-font-smoothing: antialiased;
   --brand-color: var(--accent);
@@ -48,7 +49,7 @@ body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow
 .developer-search-trigger kbd { margin-left: auto; padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; font: 10px/1.7 var(--mono); white-space: nowrap; }
 .developer-search-trigger:hover { border-color: var(--accent); }
 .developer-nav-group { margin-top: 26px; }
-.developer-nav-group h2 { margin: 0 11px 10px; font-size: 12px; font-weight: 650; letter-spacing: .025em; color: var(--ink); }
+.developer-nav-group h2 { margin: 0 11px 10px; font-size: var(--ui-caption-size); font-weight: var(--ui-semibold-weight); letter-spacing: normal; color: var(--ink); }
 .developer-nav-group a { position: relative; min-height: 40px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--ink-2); border-radius: 7px; font-size: 13px; line-height: 1.55; }
 .developer-nav-group a:hover { color: var(--ink); background: var(--surface-2); }
 .developer-nav-group a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
@@ -60,7 +61,7 @@ body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow
 .developer-breadcrumb { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-2); margin-bottom: 18px; }
 .developer-breadcrumb span { opacity: .4; }
 .developer-title-row { display: flex; align-items: center; gap: 20px; justify-content: space-between; }
-.developer-title-row h1 { font-family: var(--display); margin: 0; font-size: clamp(32px, 2.8vw, 40px); font-weight: 650; line-height: 1.3; letter-spacing: -.035em; text-wrap: balance; }
+.developer-title-row h1 { font-family: var(--display); margin: 0; font-size: clamp(2rem, 2.8vw, 2.5rem); font-weight: var(--ui-semibold-weight); line-height: 1.3; letter-spacing: -.02em; text-wrap: balance; }
 .developer-copy-page { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-2); background: var(--surface); font-size: 12px !important; white-space: nowrap; }
 .developer-copy-page:hover { border-color: var(--accent); color: var(--accent); }
 .developer-copy-status { display: block; margin-top: 8px; font-size: 12px; color: var(--accent); }
@@ -74,11 +75,11 @@ body:has(.developer-mobile-menu[open], .developer-search-modal[open]) { overflow
 .developer-package-row { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 10px 0 22px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
 .developer-package-row code { max-width: 100%; overflow-wrap: anywhere; background: var(--surface-2); color: var(--ink); padding: 5px 9px; border-radius: 6px; }
 .developer-section { margin-top: 44px; scroll-margin-top: 144px; }
-.developer-section h2 { margin: 0 0 16px; font-family: var(--display); font-size: 24px; font-weight: 650; line-height: 1.45; letter-spacing: -.025em; text-wrap: balance; }
+.developer-section h2 { margin: 0 0 16px; font-family: var(--display); font-size: 1.5rem; font-weight: var(--ui-semibold-weight); line-height: 1.35; letter-spacing: -.01em; text-wrap: balance; }
 .developer-section h2 a { display: inline-flex; align-items: center; gap: 10px; }
 .developer-anchor { opacity: 0; color: var(--ink-2); font-size: 17px; }
 .developer-section h2 a:hover .developer-anchor, .developer-section h2 a:focus .developer-anchor { opacity: 1; }
-.developer-section > p, .developer-section li { color: var(--ink-2); font-size: 15px; line-height: 1.9; overflow-wrap: anywhere; text-wrap: pretty; }
+.developer-section > p, .developer-section li { color: var(--ink-2); font-size: .9375rem; line-height: 1.75; overflow-wrap: anywhere; text-wrap: pretty; }
 .developer-section > p { margin: 14px 0 20px; }
 .developer-section ul { margin: 18px 0; padding-left: 22px; }
 .developer-section li { padding: 4px 0 4px 4px; }

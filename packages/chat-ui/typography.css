@@ -1,0 +1,25 @@
+/* Keep the OS's native Latin and CJK faces together. Respect the browser's root size. */
+:root {
+  --font-sans-default: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui,
+    "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-mono-default: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas,
+    "Liberation Mono", monospace;
+
+  --ui-caption-size: .75rem;
+  --ui-label-size: .8125rem;
+  --ui-body-size: .875rem;
+  --ui-title-size: 1.25rem;
+  --ui-body-weight: 430;
+  --ui-medium-weight: 500;
+  --ui-semibold-weight: 600;
+
+  --chat-body-size: var(--ui-body-size);
+  --chat-code-size: var(--ui-label-size);
+  --chat-line-height: 1.5;
+  --chat-heading-1: 1.5em;
+  --chat-heading-2: 1.25em;
+  --chat-heading-3: 1.125em;
+}
+
+:where(h1, h2, h3, h4, h5, h6, b, strong, th) { font-weight: var(--ui-semibold-weight); }
+:where(code, pre, kbd, samp) { font-family: var(--font-mono-default); }

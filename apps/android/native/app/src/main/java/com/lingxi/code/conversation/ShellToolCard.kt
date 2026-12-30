@@ -23,10 +23,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
+import com.lingxi.code.theme.LocalCodeStyle
 
 @Composable
 internal fun ShellToolCard(
@@ -60,7 +59,7 @@ internal fun ShellToolCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("Shell · $statusLabel", fontWeight = FontWeight.SemiBold)
+                Text("Shell · $statusLabel", style = MaterialTheme.typography.titleSmall)
                 Text(
                     state.exitCode?.let { "exit $it" }
                         ?: state.durationMs?.let { "${it}ms" }
@@ -70,8 +69,7 @@ internal fun ShellToolCard(
             }
             Text(
                 text = "$ ${state.command}",
-                style = MaterialTheme.typography.bodyMedium,
-                fontFamily = FontFamily.Monospace,
+                style = LocalCodeStyle.current,
                 maxLines = if (expanded) Int.MAX_VALUE else 2,
             )
             AnimatedVisibility(expanded) {
@@ -105,8 +103,7 @@ private fun TerminalOutput(label: String, text: String) {
         Text(label, style = MaterialTheme.typography.labelSmall)
         Text(
             text = text,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
+            style = LocalCodeStyle.current,
         )
     }
 }

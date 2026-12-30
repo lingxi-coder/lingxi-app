@@ -786,7 +786,7 @@ export function SettingsScreen({
             )}
             {nav.map((section) => (
               <div key={section.group} style={{ marginBottom: 14 }}>
-                <div style={{ padding: '10px 8px 4px', fontSize: 11, fontWeight: 600, color: t.text4, textTransform: 'uppercase', letterSpacing: 0.4 }}>
+                <div style={{ padding: '10px 8px 4px', fontSize: 'var(--ui-caption-size)', fontWeight: 'var(--ui-medium-weight)', color: t.text4, lineHeight: 1.5 }}>
                   {navGroupLabel(section.group)}
                 </div>
                 {section.pages.map((navPage) => {
@@ -803,7 +803,7 @@ export function SettingsScreen({
                         padding: '7px 8px', borderRadius: 7, border: 'none', textAlign: 'left',
                         background: active ? t.surfaceActive : 'transparent',
                         color: active ? t.text : t.text2,
-                        fontSize: 13, fontWeight: active ? 600 : 500, fontFamily: 'inherit', cursor: 'pointer',
+                        fontSize: 'var(--ui-label-size)', fontWeight: active ? 'var(--ui-semibold-weight)' : 'var(--ui-body-weight)', lineHeight: 1.4, fontFamily: 'inherit', cursor: 'pointer',
                       }}
                     >
                       <NavIcon name={navPage.icon} pageId={navPage.id} />
@@ -832,7 +832,7 @@ export function SettingsScreen({
               {page !== 'computer-use' && page !== 'provider-credentials' && page !== 'im-channels' && <div className="settings-page-header" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, marginBottom: isExtensionPage ? 10 : 18 }}>
                 <div>
                   {toolsPage ? <h1 className="settings-page-title">{pageTitle}</h1>
-                    : <div className="settings-page-title" style={{ fontSize: 20, fontWeight: 550, letterSpacing: '-0.025em' }}>{pageTitle}</div>}
+                    : <div className="settings-page-title">{pageTitle}</div>}
                 </div>
                 {!toolsPage && layerSwitcher}
               </div>}

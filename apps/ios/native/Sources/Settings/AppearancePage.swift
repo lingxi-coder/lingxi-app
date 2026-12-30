@@ -47,7 +47,7 @@ struct AppearancePage: View {
                         Text("A").font(.body).foregroundColor(t.text4).accessibilityHidden(true)
                     }
                     Text("settings_font_size_preview")
-                        .font(.system(size: messageSize)).foregroundColor(t.text).lineSpacing(messageSize * 0.25)
+                        .messageTypography(size: messageSize).foregroundStyle(t.text)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18).padding(.vertical, 12)
                         .background(t.surfaceHover, in: .rect(cornerRadius: 16))

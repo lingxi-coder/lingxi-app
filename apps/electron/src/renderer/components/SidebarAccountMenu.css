@@ -7,7 +7,7 @@
   border-radius: 50%;
   background: #108978;
   color: white;
-  font: 550 11px system-ui;
+  font: var(--ui-medium-weight) var(--ui-caption-size)/1 var(--font-sans-default);
 }
 .desktop-rail-settings:has(+ .sidebar-account-menu:popover-open) {
   background: color-mix(in srgb, var(--text) 7%, transparent);

@@ -68,7 +68,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -193,7 +192,7 @@ fun Composer(
         slashArgumentHint(text, fieldValue.selection.end, slashCommands)
     }
     val textMeasurer = rememberTextMeasurer()
-    val composerTextStyle = androidx.compose.material3.MaterialTheme.typography.bodyLarge.copy(color = t.text)
+    val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(color = t.text)
     var suggestionShown by remember(suggestionTurnKey) { mutableStateOf(false) }
     var suggestionRejected by remember(suggestionTurnKey) { mutableStateOf(false) }
     val visibleSuggestion = promptSuggestion?.takeIf {
@@ -282,7 +281,7 @@ fun Composer(
                     Text(
                         text = stringResource(R.string.composer_placeholder),
                         color = t.text4,
-                        style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                        style = composerTextStyle,
                     )
                 }
                 BasicTextField(
@@ -335,7 +334,7 @@ fun Composer(
                     val caretGap = with(androidx.compose.ui.platform.LocalDensity.current) {
                         textMeasurer.measure(" ", composerTextStyle, softWrap = false).size.width.toDp()
                     }
-                    Text(visibleSuggestion.displayText(), color = t.text4, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                    Text(visibleSuggestion.displayText(), color = t.text4, style = composerTextStyle,
                         modifier = Modifier.fillMaxWidth().padding(start = caretGap)
                             .clickable(onClickLabel = "Use suggestion", onClick = acceptSuggestion)
                             .testTag("composer.prompt-suggestion"))

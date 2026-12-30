@@ -148,7 +148,7 @@ struct TabShell<Chat: View, Code: View, Cron: View, Settings: View>: View {
                     } label: {
                         HStack(spacing: 14) {
                             Image(systemName: tab.symbol).frame(width: 24)
-                            Text(tab.title)
+                            Text(tab.title).font(LXTypography.body.weight(selected ? .semibold : .regular))
                             Spacer(minLength: 0)
                             if tab == .teams {
                                 if teams.uid != nil {

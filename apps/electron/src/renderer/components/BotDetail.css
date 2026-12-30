@@ -313,7 +313,7 @@
 .bots-task-files li { overflow-wrap: anywhere; }
 .bots-viewer { display: flex; flex-direction: column; gap: 10px; padding-block-start: 1rem; border-block-start: 1px solid var(--bots-line); }
 .bots-viewer > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; overflow-wrap: anywhere; flex-wrap: wrap; }
-.bots-memory-content { margin: 0; max-height: 360px; overflow: auto; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bots-memory-content { margin: 0; max-height: 360px; overflow: auto; font: var(--chat-code-size)/var(--chat-line-height) var(--font-mono-default); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .bots-market, .bots-market-form { display: grid; gap: 1rem; min-width: 0; }
 .bots-market-header { display: grid; gap: .625rem; }
@@ -343,7 +343,7 @@
 .bots-market-confirm { align-items: baseline; padding: .625rem; background: var(--bots-surface); }
 .bots-market-files { min-width: 0; }
 .bots-market-files details + details { border-block-start: 1px solid var(--bots-line); }
-.bots-market-files summary { padding: .625rem .75rem; cursor: pointer; font: .8125rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+.bots-market-files summary { padding: .625rem .75rem; cursor: pointer; font: var(--ui-label-size)/1.4 var(--font-mono-default); overflow-wrap: anywhere; }
 .bots-market-files pre { padding: 0 .75rem .75rem; }
 .bots-market-actions, .bots-market-footer { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .bots-market-footer { justify-content: space-between; }

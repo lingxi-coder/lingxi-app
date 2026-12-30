@@ -36,6 +36,15 @@ try {
     checksPassed &&= chromePassed;
     accessibility.push({ theme, name: 'single-window-toolbar', passed: chromePassed, ...chrome });
     writeFileSync(join(output, `desktop-${theme}.png`), (await window.webContents.capturePage()).toPNG());
+    await wait(`document.querySelector('.projects-sidebar-heading [aria-label="Add project"]')?.tabIndex === 0`);
+    const projectHeadingPassed = await run(`(() => {
+      const buttons = document.querySelectorAll('.projects-sidebar-heading button');
+      buttons[0].focus();
+      return buttons.length === 1 && !buttons[0].hasAttribute('aria-haspopup') && document.activeElement === buttons[0];
+    })()`);
+    accessibility.push({ theme, name: 'projects-heading-add-only', passed: projectHeadingPassed });
+    checksPassed &&= projectHeadingPassed;
+    await run(`document.activeElement.blur()`);
     const actionCheck = await run(`(() => {
       const row = document.querySelector('.sidebar-session-row');
       const rect = row.getBoundingClientRect();

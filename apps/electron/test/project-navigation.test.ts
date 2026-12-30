@@ -574,7 +574,7 @@ test('sidebar renders activity metadata for normal and pinned sessions', () => {
   assert.match(readFileSync(join(process.cwd(), 'src/renderer/components/BetaDesktop.tsx'), 'utf8'), /formatSessionMetadata/);
 });
 
-test('sidebar sorting keeps new sessions first for every policy', () => {
+test('sidebar uses project groups and last update by default, with new sessions above the saved drag order', () => {
   const bridge = bridgeFixture();
   const sessions = bridge.bootstrap.projectCatalogs[projectPath]!.sessions;
   const savedOrder = [sessions[1]!.uuid, sessions[0]!.uuid, sessions[2]!.uuid];
@@ -603,11 +603,17 @@ test('sidebar sorting keeps new sessions first for every policy', () => {
     const testBridge = makeBridge(chatSort, [newSession, ...sessions.slice(0, 3)]);
     assert.equal(renderIds(testBridge)[0], newSession.uuid, `${chatSort} should put a new session first`);
   }
-  assert.equal(
-    renderIds(makeBridge('updated', [newSession, ...sessions.slice(0, 3)], 'list'))[0],
-    newSession.uuid,
-    'the all-projects view should also put a new session first',
-  );
+  const legacy = makeBridge('priority', sessions.slice(0, 3), 'list');
+  legacy.bootstrap.activeSession.sessionId = sessions[1]!.uuid;
+  assert.deepEqual(renderIds(legacy), [sessions[0]!.uuid, sessions[2]!.uuid, sessions[1]!.uuid],
+    'legacy priority and inactive manual order do not override recent activity');
+  const legacyMarkup = renderToStaticMarkup(React.createElement(
+    Theme.Provider, { value: tokens(true) },
+    React.createElement(BetaSidebar, { bridge: legacy as any, onOpenSettings: () => undefined }),
+  ));
+  assert.ok(legacyMarkup.includes(`id="project-sessions-${encodeURIComponent(projectPath)}"`));
+  assert.match(legacyMarkup, /aria-label="Add project"/);
+  assert.doesNotMatch(legacyMarkup, /Project sidebar options|projects-one-list/);
 
   const manualBridge = makeBridge('manual', sessions.slice(0, 3));
   assert.deepEqual(renderIds(manualBridge), savedOrder);
@@ -624,6 +630,36 @@ test('sidebar sorting keeps new sessions first for every policy', () => {
     [sessions[4]!.uuid, sessions[3]!.uuid, ...savedOrder],
   );
   assert.deepEqual(savedOrder, [sessions[1]!.uuid, sessions[0]!.uuid, sessions[2]!.uuid]);
+});
+
+test('standalone Chats use the same draft, activity and drag rules across workspace paths', () => {
+  const bridge = bridgeFixture();
+  const { projectCatalogs, conversationSpaces, settings } = bridge.bootstrap;
+  const rows = projectCatalogs[projectPath]!.sessions.slice(0, 3);
+  const draft = { ...rows[1]!, path: '' };
+  Object.assign(conversationSpaces, {
+    activeMode: 'chat', projects: {},
+    sessions: rows.map(({ uuid }, index) => ({
+      sessionId: uuid, projectId: null, mode: 'chat', projectPath: index === 2 ? '/moved' : '/tmp/global-chat',
+    })),
+  });
+  Object.assign(projectCatalogs, {
+    '/tmp/global-chat': { sessions: [rows[0], draft].map(row => ({ ...row, mode: 'chat' })) },
+    '/moved': { sessions: [{ ...rows[2], mode: 'chat' }] },
+  });
+  const renderChats = () => {
+    const markup = renderToStaticMarkup(React.createElement(
+      Theme.Provider, { value: tokens(true) },
+      React.createElement(BetaSidebar, { bridge: bridge as any, onOpenSettings: () => undefined }),
+    ));
+    assert.equal(markup.match(/data-session-reorderable="true"/g)?.length, 3);
+    return [...markup.matchAll(/data-session-id="([^"]+)"/g)].map(match => match[1]);
+  };
+  assert.deepEqual(renderChats(), [draft.uuid, rows[0]!.uuid, rows[2]!.uuid]);
+  Object.assign(settings, { sidebar: { organization: 'project', chatSort: 'manual', manualSessionOrder: {
+    'global:chat': [rows[2]!.uuid, rows[0]!.uuid], 'global:code': [rows[0]!.uuid, rows[2]!.uuid],
+  } } });
+  assert.deepEqual(renderChats(), [draft.uuid, rows[2]!.uuid, rows[0]!.uuid]);
 });
 
 test('pinned metadata distinguishes loading from an unavailable catalog row', () => {

@@ -11,7 +11,7 @@ import { Worker } from 'node:worker_threads';
 import type { PermissionModeId } from '@lingxi/bridge-client';
 
 import { parseTelemetryEndpoint } from './telemetryPolicy.js';
-import { isPendingMessagePriority, SETTINGS_VERSION } from '../shared/settings.js';
+import { GLOBAL_SESSION_ORDER_KEYS, isPendingMessagePriority, SETTINGS_VERSION } from '../shared/settings.js';
 import { MAX_PROJECT_ADDITIONAL_FOLDERS } from '../shared/projectCreation.js';
 import type {
   ModelPickerVisibilitySettings,
@@ -431,15 +431,16 @@ export function parseSidebarPreferences(value: unknown, projects: readonly strin
   const chatSort = input['chatSort'] === 'priority' || input['chatSort'] === 'manual' ? input['chatSort'] : 'updated';
   const manualSessionOrder: Record<string, string[]> = {};
   if (isPlainObject(input['manualSessionOrder'])) {
-    for (const [projectPath, rawOrder] of Object.entries(input['manualSessionOrder'])) {
-      if (!projects.includes(projectPath) || !Array.isArray(rawOrder)) continue;
+    const groups = new Set([...projects, ...Object.values(GLOBAL_SESSION_ORDER_KEYS)]);
+    for (const [group, rawOrder] of Object.entries(input['manualSessionOrder'])) {
+      if (!groups.has(group) || !Array.isArray(rawOrder)) continue;
       const seen = new Set<string>();
       for (const sessionId of rawOrder) {
         if (typeof sessionId !== 'string' || !SESSION_ID_PATTERN.test(sessionId) || seen.has(sessionId)) continue;
         seen.add(sessionId);
         if (seen.size >= 200) break;
       }
-      if (seen.size > 0) manualSessionOrder[projectPath] = [...seen];
+      if (seen.size > 0) manualSessionOrder[group] = [...seen];
     }
   }
   // Like the organization and the sort, the mode is Home unless it is one of ours.

@@ -273,10 +273,15 @@ async function main() {
     await wait("document.querySelector('.lx-inbox-scroll').scrollTop === 10");
     await clickRail('projects');
     await wait(selectedView('projects'));
-    await run("document.querySelector('.projects-sidebar-actions button[aria-haspopup=menu]').click()");
-    await wait("document.querySelector('.projects-sidebar-menu-layer')");
+    assert.deepEqual(await run(`[...document.querySelectorAll('.projects-sidebar-heading button')].map(button => button.getAttribute('aria-label'))`), ['Add project']);
+    await run(`document.querySelector('.projects-sidebar-heading button').click()`);
+    await wait("document.querySelector('.create-project-cancel')");
+    await run("document.querySelector('.create-project-cancel').click()");
+    await wait("!document.querySelector('.create-project-dialog')");
+    await run(`document.querySelector('.projects-sidebar-section [aria-label="Project actions for Inbox Project"]').click()`);
+    await wait("document.querySelector('.sidebar-project-menu')?.offsetHeight > 0");
     await clickRail('chats');
-    await wait("!document.querySelector('.projects-sidebar-menu-layer')");
+    await wait("!document.querySelector('.sidebar-project-menu')");
     await wait(`${selectedView('chats')} && document.querySelector('.lx-inbox-scroll').scrollTop === 10`);
     await run("(() => { const list = document.querySelector('.lx-inbox-scroll'); list.style.maxHeight = ''; list.style.minHeight = ''; })()");
     await selectFilter('All');

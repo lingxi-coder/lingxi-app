@@ -197,40 +197,12 @@ export const chatCatalog: Record<string, Record<string, string>> = {
     "ja": "プロジェクトを追加",
     "ko": "프로젝트 추가"
   },
-  "desktop_chat_manual_order": {
-    "zh-Hans": "手动排序",
-    "zh-Hant": "手動排序",
-    "en": "Manual order",
-    "ja": "手動の順序",
-    "ko": "수동 정렬"
-  },
   "desktop_chat_add_project_description": {
     "zh-Hans": "添加项目文件夹以开始会话。",
     "zh-Hant": "新增專案資料夾以開始對話。",
     "en": "Add a project folder to start a session.",
     "ja": "プロジェクトフォルダを追加して会話を始めましょう。",
     "ko": "프로젝트 폴더를 추가하여 대화를 시작하세요."
-  },
-  "desktop_chat_all_chats": {
-    "zh-Hans": "所有项目会话",
-    "zh-Hant": "所有專案對話",
-    "en": "All project chats",
-    "ja": "すべてのプロジェクトの会話",
-    "ko": "모든 프로젝트 대화"
-  },
-  "desktop_chat_no_chats": {
-    "zh-Hans": "没有匹配的会话。",
-    "zh-Hant": "沒有相符的對話。",
-    "en": "No matching chats.",
-    "ja": "一致する会話はありません。",
-    "ko": "일치하는 대화가 없습니다."
-  },
-  "desktop_chat_loading_chats": {
-    "zh-Hans": "正在加载项目会话…",
-    "zh-Hant": "正在載入專案對話…",
-    "en": "Loading project chats…",
-    "ja": "プロジェクトの会話を読み込み中…",
-    "ko": "프로젝트 대화 불러오는 중…"
   },
   "desktop_chat_no_results": {
     "zh-Hans": "没有匹配的项目或会话。",

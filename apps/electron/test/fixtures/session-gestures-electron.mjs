@@ -140,7 +140,7 @@ async function main() {
     await wait(`document.querySelector('.desktop-sidebar')?.inert === false`);
     await focusForInput('alpha hover, focus, and click');
     await delay(150);
-    let alpha = await point('alpha');
+    const alpha = await point('alpha');
     await input('mouseMove', { x: 600, y: 600 });
     await input('mouseMove', alpha);
     const actionsVisibleExpression = id => `(() => {
@@ -181,51 +181,44 @@ async function main() {
     await input('mouseMove', { x: 600, y: 600 });
     await up(beta);
     await wait(`!document.querySelector('[role="menu"]')`);
-    await run(`${selector('gamma')}.scrollIntoView({ block: 'center', inline: 'nearest' })`);
-    const visibleHitTargetExpression = id => `(() => {
-      const button = ${selector(id)};
-      if (!button) return false;
-      const rect = button.getBoundingClientRect();
-      if (rect.top < 0 || rect.bottom > window.innerHeight) return false;
-      const hit = document.elementFromPoint(Math.round(rect.x + rect.width / 2), Math.round(rect.y + rect.height / 2));
-      return hit?.closest('[data-session-id]') === button;
-    })()`;
-    await wait(visibleHitTargetExpression('gamma'));
-    alpha = await point('alpha');
-    const gamma = await point('gamma');
-    await input('mouseMove', gamma);
-    await wait(hitTargetExpression('gamma'));
-    await down(gamma);
-    await input('mouseMove', { x: gamma.x + 12, y: gamma.y }, { button: 'left', modifiers: ['leftButtonDown'] });
-    await wait(`${selector('gamma')}.closest('.sidebar-tree-row')?.dataset.dragging === 'true'`);
-    // The feedback marks the source during initialization; the sensor accepts
-    // moves only after the renderer completes that phase. Advance rendered
-    // frames before sending the destination move instead of racing activation.
-    await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-    const alphaHit = await run(`(() => {
-      const element = document.elementFromPoint(${alpha.x}, ${alpha.y});
-      const row = element?.closest('.sidebar-tree-row');
-      const button = row?.querySelector('[data-session-id]');
-      return { tag: element?.tagName, className: typeof element?.className === 'string' ? element.className : '', sessionId: button?.dataset.sessionId, projectPath: button?.dataset.sessionProjectPath };
-    })()`);
-    assert.equal(alphaHit.sessionId, 'alpha', `drag pointer did not resolve to alpha: ${JSON.stringify(alphaHit)}`);
-    await input('mouseMove', alpha, { button: 'left', modifiers: ['leftButtonDown'] });
-    // The dragged item is already a drop target at its starting position.
-    // Release only once the sortable preview has actually moved above alpha.
-    await wait(`(() => {
-      const preview = document.querySelector('.sidebar-tree-row[data-drag-target="true"] [data-session-id="gamma"]');
-      return preview && preview.getBoundingClientRect().top < ${selector('alpha')}.getBoundingClientRect().top;
-    })()`);
-    const dropIndicators = await run(`Array.from(document.querySelectorAll('.sidebar-tree-row[data-drag-target="true"] [data-session-id]')).map(button => button.dataset.sessionId)`);
-    assert.deepEqual(dropIndicators, ['gamma'], 'the sortable placeholder marks the dragged item at its preview position');
-    await up(alpha);
+    const drag = async (sourceId, targetId, { sameGroup = true } = {}) => {
+      await run(`${selector(sourceId)}.scrollIntoView({ block: 'center', inline: 'nearest' })`);
+      await wait(hitTargetExpression(sourceId));
+      await wait(hitTargetExpression(targetId));
+      const source = await point(sourceId);
+      const target = await point(targetId);
+      await input('mouseMove', source);
+      await wait(hitTargetExpression(sourceId));
+      await down(source);
+      await input('mouseMove', { x: source.x + 12, y: source.y }, { button: 'left', modifiers: ['leftButtonDown'] });
+      await wait(`${selector(sourceId)}.closest('.sidebar-tree-row')?.dataset.dragging === 'true'`);
+      // The sensor accepts destination moves only after activation finishes.
+      await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+      await wait(hitTargetExpression(targetId));
+      await input('mouseMove', target, { button: 'left', modifiers: ['leftButtonDown'] });
+      if (!sameGroup) {
+        await up(target);
+        await wait('!document.querySelector(\'.sidebar-tree-row[data-dragging="true"]\')');
+        return;
+      }
+      // The dragged item starts as a drop target. Wait for its preview to cross the destination.
+      await wait(`(() => {
+        const preview = document.querySelector('.sidebar-tree-row[data-drag-target="true"] [data-session-id="${sourceId}"]');
+        return preview && preview.getBoundingClientRect().top ${source.y > target.y ? '<' : '>'} ${selector(targetId)}.getBoundingClientRect().top;
+      })()`);
+      const dropIndicators = await run(`Array.from(document.querySelectorAll('.sidebar-tree-row[data-drag-target="true"] [data-session-id]')).map(button => button.dataset.sessionId)`);
+      assert.deepEqual(dropIndicators, [sourceId], 'the sortable placeholder marks the dragged item at its preview position');
+      await up(target);
+    };
+    await drag('gamma', 'alpha');
     await wait('window.sessionGesturesFixture.touched.length === 1');
-    assert.deepEqual(await run('window.sessionGesturesFixture.touched'), ['gamma'], 'updated-sort drag touches the dragged session');
+    assert.deepEqual(await run('window.sessionGesturesFixture.touched[0]'), ['/fixture', 'gamma', { scope: 'current', transcriptPath: '/fixture/gamma.jsonl' }], 'updated-sort drag touches the dragged session');
     await wait('window.sessionGesturesFixture.preferences.length === 1');
     const preferences = await run('window.sessionGesturesFixture.preferences[0]');
     assert.equal(preferences.chatSort, 'manual', 'drag automatically selects manual sorting');
     assert.deepEqual(preferences.manualSessionOrder['/fixture'], ['gamma', 'alpha', 'beta']);
-    assert.deepEqual(await run(`[...document.querySelectorAll('[data-session-project-path="/fixture"]')].map(button => button.dataset.sessionId)`), ['gamma', 'alpha', 'beta'], 'DOM follows saved order');
+    const projectOrder = () => run(`[...document.querySelectorAll('[data-session-project-path="/fixture"]')].map(button => button.dataset.sessionId)`);
+    assert.deepEqual(await projectOrder(), ['gamma', 'alpha', 'beta'], 'DOM follows saved order');
     await wait(`window.sessionGesturesFixture.sessions.find(session => session.uuid === 'gamma')?.modified_rfc3339 === '2026-09-23T00:00:00Z'`);
     assert.equal(await run(`window.sessionGesturesFixture.sessions.find(session => session.uuid === 'gamma').modified_rfc3339`), '2026-09-23T00:00:00Z', 'drag updates session timestamp');
     assert.deepEqual(await opened(), ['alpha'], 'drag does not open a session');
@@ -269,6 +262,29 @@ async function main() {
     await focusForInput('click after cancellation');
     await click('gamma');
     assert.equal((await opened()).length, opensBeforeClick + 1, 'new click works after cancellation');
+    await focusForInput('drag a global chat down across workspaces');
+    const chatOrder = () => run(`[...document.querySelectorAll('[data-session-id^="chat-"]')].map(button => button.dataset.sessionId)`);
+    assert.deepEqual(await chatOrder(), ['chat-new', 'chat-middle', 'chat-old'], 'project drag leaves Chats in update order');
+    const beforeChatDrag = await opened();
+    await drag('chat-middle', 'chat-old');
+    await wait('window.sessionGesturesFixture.preferences.length === 2');
+    await wait(`window.sessionGesturesFixture.sessions.find(session => session.uuid === 'chat-middle')?.modified_rfc3339 === '2026-09-23T00:00:00Z'`);
+    const afterChatDrag = await run('window.sessionGesturesFixture.preferences[1]');
+    assert.equal(afterChatDrag.chatSort, 'manual');
+    assert.deepEqual(afterChatDrag.manualSessionOrder, {
+      '/fixture': ['gamma', 'alpha', 'beta'],
+      'global:code': ['chat-new', 'chat-old', 'chat-middle'],
+    });
+    assert.deepEqual(await run('window.sessionGesturesFixture.touched[1]'), [
+      '/other-workspace', 'chat-middle', { scope: 'current', transcriptPath: '/other-workspace/chat-middle.jsonl' },
+    ], 'Chat drag touches the actual workspace and transcript');
+    assert.deepEqual(await chatOrder(), ['chat-new', 'chat-old', 'chat-middle'], 'touched chat stays at its drop position');
+    assert.deepEqual(await projectOrder(), ['gamma', 'alpha', 'beta'], 'Chat drag leaves the project order alone');
+    assert.deepEqual(await opened(), beforeChatDrag, 'Chat drag never opens a session');
+    await drag('chat-middle', 'gamma', { sameGroup: false });
+    assert.equal(await run('window.sessionGesturesFixture.preferences.length'), 2, 'dropping on a different group does not reorder');
+    assert.equal(await run('window.sessionGesturesFixture.touched.length'), 2, 'a rejected drop does not update activity');
+    assert.deepEqual(await opened(), beforeChatDrag);
     await run('window.sessionGesturesFixture.setLoading(true)');
     await delay(40);
     assert.equal(await run('document.querySelector(".desktop-sidebar").inert'), false);

@@ -62,11 +62,14 @@ export type ModelPickerVisibilitySettings = Record<string, ProviderModelPickerVi
 /** What the desktop sidebar lists; the rail selects Home, Bots, Teams, Friends or Apps. */
 export type SidebarMode = 'home' | 'bots' | 'teams' | 'friends' | 'apps';
 
+/** These groups have no project. Their keys cannot collide with absolute project paths. */
+export const GLOBAL_SESSION_ORDER_KEYS = { chat: 'global:chat', code: 'global:code' } as const;
+
 /** Preferences that govern how project chats are organized in the desktop sidebar. */
 export interface SidebarPreferences {
   organization: 'project' | 'list';
   chatSort: 'priority' | 'updated' | 'manual';
-  /** Session IDs in user-defined order, keyed by their canonical project path. */
+  /** Session IDs in user-defined order, keyed by project path or GLOBAL_SESSION_ORDER_KEYS. */
   manualSessionOrder: Record<string, string[]>;
   /** The mode the owner last chose: Home until they first switch it. */
   mode: SidebarMode;

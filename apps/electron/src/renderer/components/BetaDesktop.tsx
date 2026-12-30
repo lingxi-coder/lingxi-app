@@ -119,8 +119,8 @@ import {
   accountModelAvailability,
   chatGptRecoveryModel,
 } from '../bridge/modelCatalog';
-import { formatSessionMetadata, sidebarSessionTimestamp } from '../bridge/sessionPresentation';
-import { groupSessionsByProject } from '../bridge/conversationCatalog';
+import { formatSessionMetadata } from '../bridge/sessionPresentation';
+import { groupSessionsByProject, reorderedSessionIds, sortSidebarSessions, type SidebarSession } from '../bridge/conversationCatalog';
 import { ALL_DESKTOP_COMMANDS } from '../bridge/desktopCommands';
 import {
   isSessionRemote,
@@ -181,31 +181,21 @@ import {
 import { permissionModeOptions } from '../model/permissionModes';
 import type { NarrationRunItem, RunItem, VisualizationContextChip } from '../model/runItem';
 import { VisualizationContextBadge } from './VisualizationCard';
-import type { SidebarMode, SidebarPreferences } from '../../shared/settings';
+import { GLOBAL_SESSION_ORDER_KEYS, type SidebarMode } from '../../shared/settings';
 
 export const SIDEBAR_DEFAULT_WIDTH = 248;
 export const SIDEBAR_MIN_WIDTH = 200;
 export const SIDEBAR_MAX_WIDTH = 480;
 const SIDEBAR_KEYBOARD_STEP = 16;
-const PROJECT_ACTIONS_HIDE_DELAY = 700;
 const SESSION_ACTIONS_LONG_PRESS_DELAY = 500;
 const SESSION_POINTER_SENSOR = PointerSensor.configure({
   activationConstraints: [new PointerActivationConstraints.Distance({ value: 8 })],
 });
 
-type SidebarOrganization = 'project' | 'list';
-type ChatSort = 'priority' | 'updated' | 'manual';
+const COLLAPSED_SESSION_COUNT = 5;
 
 function sidebarSessionSortId(kind: 'sortable' | 'pinned' | 'static', projectPath: string, sessionId: string): string {
   return `sidebar-session:${kind}:${encodeURIComponent(projectPath)}:${encodeURIComponent(sessionId)}`;
-}
-
-/** Renderer-created or first-message rows have not received a durable path yet. */
-function compareNewSidebarSessions(left: SessionRowDto, right: SessionRowDto): number {
-  const leftIsNew = left.path === '';
-  const rightIsNew = right.path === '';
-  if (leftIsNew === rightIsNew) return 0;
-  return leftIsNew ? -1 : 1;
 }
 
 export function clampSidebarWidth(width: number): number {
@@ -267,7 +257,7 @@ function projectInboxKey(session?: Pick<SessionRowDto, 'uuid' | 'activity_json'>
   return activity && session ? `assistant:${activity.sourceId}:${session.uuid}` : undefined;
 }
 
-export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, reorderable = false, sortableIndex = 0, roving }: {
+export function SessionRow({ projectPath, session, active, pinned, opening, status, metadata, pinnedSection = false, onClick, onPin, onArchive, onRename, onMenu, readStatus, sortGroup, sortableIndex = 0, roving }: {
   projectPath: string;
   session: Pick<SessionRowDto, 'uuid' | 'title' | 'modified_rfc3339' | 'message_count'>;
   metadata?: string;
@@ -284,7 +274,7 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   /** The parent shows this row's menu itself: a right click or a long press asks it to, at the pointer. */
   onMenu?(at: { left: number; top: number }, opener: HTMLElement): void;
   readStatus?: { unread?: InboxItem; toggle(): void };
-  reorderable?: boolean;
+  sortGroup?: string;
   sortableIndex?: number;
   /** The row is one of a list the arrow keys move through (the Bots sidebar's): `id` names it in the list, and only the row that is the `tabStop` is reached by Tab. */
   roving?: { id: string; tabStop: boolean };
@@ -302,10 +292,13 @@ export function SessionRow({ projectPath, session, active, pinned, opening, stat
   const suppressClick = useRef(false);
   const title = session.title || tr('remote_untitled');
   const sessionMetadata = metadata ?? formatSessionMetadata(session.modified_rfc3339, session.message_count);
+  const reorderable = sortGroup !== undefined && !opening;
   const sortable = useSortable({
     id: sidebarSessionSortId(reorderable ? 'sortable' : pinnedSection ? 'pinned' : 'static', projectPath, session.uuid),
     index: sortableIndex,
-    group: reorderable ? projectPath : undefined,
+    group: sortGroup,
+    type: sortGroup,
+    accept: sortGroup,
     disabled: !reorderable || actionsPosition !== null,
     data: {
       projectPath,
@@ -623,20 +616,36 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
   const teamsRailLabel = teamsBadge ? tr('desktop_teams_rail_unread', Math.floor(teamsUnread)) : tr('teams_title');
   const friendsBadge = unreadBadgeText(friendsUnread);
   const friendsRailLabel = friendsBadge ? tr('desktop_friends_rail_unread', Math.floor(friendsUnread)) : tr('friends_title');
-  const activeCatalogRows = visibleSession ? bridge.bootstrap?.projectCatalogs?.[visibleSession.projectPath]?.sessions : undefined;
-  const activeRowIndex = activeCatalogRows?.findIndex((row) => row.uuid === visibleSession?.sessionId) ?? -1;
+  const globalGroup = GLOBAL_SESSION_ORDER_KEYS[currentSpace];
+  const manualSessionOrder = settings?.sidebar?.chatSort === 'manual' ? settings.sidebar.manualSessionOrder : undefined;
+  const sessionGroups = useMemo(() => {
+    const groups = new Map<string, SidebarSession[]>();
+    const byProject = groupSessionsByProject(bridge.bootstrap?.projectCatalogs, spaces?.sessions ?? [], currentSpace);
+    for (const [projectId, rows] of byProject) {
+      const group = projectId ?? globalGroup;
+      groups.set(group, sortSidebarSessions(rows, manualSessionOrder?.[group]));
+    }
+    return groups;
+  }, [bridge.bootstrap?.projectCatalogs, spaces?.sessions, currentSpace, globalGroup, manualSessionOrder]);
+  const activeOwner = visibleSession && spaces?.sessions.find(owner => owner.sessionId === visibleSession.sessionId);
+  const activeGroup = activeOwner?.projectId ?? globalGroup;
+  const activeRows = sessionGroups.get(activeGroup);
+  const activeRowIndex = activeRows?.findIndex(row => row.session.uuid === visibleSession?.sessionId) ?? -1;
   // Reveal a draft again on its first prompt, even if the catalog already
   // had an empty row. A persistence refresh must not take focus again.
-  const hasMessages = (activeCatalogRows?.[activeRowIndex]?.message_count ?? 0) > 0;
+  const hasMessages = (activeRows?.[activeRowIndex]?.session.message_count ?? 0) > 0;
   const revealedSessionKey = !scheduled && visibleSession && activeRowIndex >= 0
     ? `${visibleSession.projectPath}\0${visibleSession.sessionId}\0${hasMessages}` : null;
   const focusedSessionRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!revealedSessionKey || !visibleSession) return;
-    const projectPath = visibleSession.projectPath;
-    setExpandedProjects((current) => current.has(projectPath) ? current : new Set([...current, projectPath]));
-    if (activeRowIndex >= 5) setShowAllSessions((current) => current[projectPath] ? current : { ...current, [projectPath]: true });
-  }, [revealedSessionKey, activeRowIndex, visibleSession?.projectPath]);
+    if (!revealedSessionKey) return;
+    if (activeGroup !== globalGroup) {
+      setExpandedProjects((current) => current.has(activeGroup) ? current : new Set([...current, activeGroup]));
+    }
+    if (activeRowIndex >= COLLAPSED_SESSION_COUNT) {
+      setShowAllSessions((current) => current[activeGroup] ? current : { ...current, [activeGroup]: true });
+    }
+  }, [revealedSessionKey, activeRowIndex, activeGroup, globalGroup]);
   useEffect(() => {
     if (!revealedSessionKey) { focusedSessionRef.current = null; return; }
     if (!projectListVisible) { focusedSessionRef.current = revealedSessionKey; return; }
@@ -648,17 +657,9 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     row.scrollIntoView({ block: 'nearest' });
   }, [revealedSessionKey, expandedProjects, showAllSessions, projectListVisible]);
   const [menuProject, setMenuProject] = useState<string | null>(null);
-  const [projectsMenu, setProjectsMenu] = useState<'root' | 'organize' | 'sort' | null>(null);
   useEffect(() => {
-    if (!projectListVisible) { setMenuProject(null); setProjectsMenu(null); }
+    if (!projectListVisible) setMenuProject(null);
   }, [projectListVisible]);
-  const [projectsMenuPosition, setProjectsMenuPosition] = useState<{ left: number; top: number } | null>(null);
-  const [sidebarOrganization, setSidebarOrganization] = useState<SidebarOrganization>(() => settings?.sidebar?.organization ?? 'project');
-  const [chatSort, setChatSort] = useState<ChatSort>(() => settings?.sidebar?.chatSort ?? 'updated');
-  const [projectActionsVisible, setProjectActionsVisible] = useState(false);
-  const projectsMenuRef = useRef<HTMLDivElement>(null);
-  const projectsMenuTriggerRef = useRef<HTMLButtonElement>(null);
-  const projectActionsHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [openingSessionKey, setOpeningSessionKey] = useState<string | null>(null);
   const [editingProject, setEditingProject] = useState<string | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<{projectPath: string; sessionId: string; title: string; inputSelection?: SessionOpenSelection; selection?: SessionMetadataSelection} | null>(null);
@@ -759,56 +760,6 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT_WIDTH);
   const [resizingSidebar, setResizingSidebar] = useState(false);
 
-  const revealProjectActions = useCallback(() => {
-    if (projectActionsHideTimer.current) clearTimeout(projectActionsHideTimer.current);
-    setProjectActionsVisible(true);
-  }, []);
-  const scheduleProjectActionsHide = useCallback(() => {
-    if (projectActionsHideTimer.current) clearTimeout(projectActionsHideTimer.current);
-    projectActionsHideTimer.current = setTimeout(() => {
-      setProjectActionsVisible(false);
-      projectActionsHideTimer.current = null;
-    }, PROJECT_ACTIONS_HIDE_DELAY);
-  }, []);
-  const openProjectsMenu = useCallback((trigger: HTMLButtonElement) => {
-    const rect = trigger.getBoundingClientRect();
-    revealProjectActions();
-    setProjectsMenuPosition({ left: rect.left, top: rect.bottom + 6 });
-    setProjectsMenu((current) => current === 'root' ? null : 'root');
-  }, [revealProjectActions]);
-  const closeProjectsMenu = useCallback((restoreFocus = false) => {
-    setProjectsMenu(null);
-    if (restoreFocus) projectsMenuTriggerRef.current?.focus();
-  }, []);
-
-  useEffect(() => () => {
-    if (projectActionsHideTimer.current) clearTimeout(projectActionsHideTimer.current);
-  }, []);
-  useEffect(() => {
-    if (!settings?.sidebar) return;
-    setSidebarOrganization(settings.sidebar.organization);
-    setChatSort(settings.sidebar.chatSort);
-  }, [settings?.sidebar]);
-  useEffect(() => {
-    if (!projectsMenu) return;
-    const closeOnOutsidePointer = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (projectsMenuRef.current?.contains(target) || projectsMenuTriggerRef.current?.contains(target)) return;
-      closeProjectsMenu();
-    };
-    const closeOnEscape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      closeProjectsMenu(true);
-    };
-    document.addEventListener('pointerdown', closeOnOutsidePointer, true);
-    document.addEventListener('keydown', closeOnEscape);
-    return () => {
-      document.removeEventListener('pointerdown', closeOnOutsidePointer, true);
-      document.removeEventListener('keydown', closeOnEscape);
-    };
-  }, [closeProjectsMenu, projectsMenu]);
-
   useEffect(() => {
     if (!resizingSidebar) return;
     const previousCursor = document.body.style.cursor;
@@ -830,12 +781,12 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
 
   const loadMissingCatalogs = useMemo(() => sidebarCatalogLoader(bridge.listProjectSessions), [bridge.listProjectSessions]);
   useEffect(() => {
-    const visible = sidebarOrganization === 'list' || normalizedSearch ? projects : expandedProjects;
+    const visible = normalizedSearch ? projects : expandedProjects;
     loadMissingCatalogs(bridge.bootstrap?.revision, bridge.bootstrap?.projectCatalogs, [
       ...visible, ...generalPaths, ...ownedPaths, ...allPinnedSessions.map(session => session.projectPath),
     ]);
   }, [bridge.bootstrap?.revision, bridge.bootstrap?.projectCatalogs, loadMissingCatalogs, expandedProjects,
-    normalizedSearch, projects, sidebarOrganization, generalPaths, ownedPaths, allPinnedSessions]);
+    normalizedSearch, projects, generalPaths, ownedPaths, allPinnedSessions]);
 
   const pinnedKeys = useMemo(
     () => new Set(pinnedSessions.map((session) => `${session.projectPath}\0${session.sessionId}`)),
@@ -865,64 +816,6 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
       .finally(() => setEditingProject((current) => current === projectPath ? null : current));
   }, [bridge.newSession, bridge.projectCreationOpen, bridge.resumeApprovalPending, onOpenChat]);
   const pinInput = (projectPath: string, sessionId: string, title: string) => ({ projectPath, sessionId, title });
-  const manualSessionOrder = useMemo(() => settings?.sidebar?.manualSessionOrder ?? {}, [settings?.sidebar?.manualSessionOrder]);
-  const sortedSessions = useCallback((projectPath: string, sessions: readonly SessionRowDto[]) => {
-    sessions = sessions.filter((session) => session.mode === currentSpace);
-    if (chatSort === 'manual') {
-      const order = new Map((manualSessionOrder[projectPath] ?? []).map((sessionId, index) => [sessionId, index]));
-      return [...sessions].sort((left, right) => {
-        const newSessionOrder = compareNewSidebarSessions(left, right);
-        if (newSessionOrder !== 0) return newSessionOrder;
-        const leftIndex = order.get(left.uuid);
-        const rightIndex = order.get(right.uuid);
-        // New sessions precede the saved drag order, newest first.
-        if (leftIndex === undefined && rightIndex === undefined) {
-          return sidebarSessionTimestamp(right) - sidebarSessionTimestamp(left);
-        }
-        return (leftIndex ?? -1) - (rightIndex ?? -1);
-      });
-    }
-    return [...sessions].sort((left, right) => {
-      const newSessionOrder = compareNewSidebarSessions(left, right);
-      if (newSessionOrder !== 0) return newSessionOrder;
-      if (chatSort === 'priority') {
-        const leftActive = visibleSession?.projectPath === projectPath && visibleSession.sessionId === left.uuid;
-        const rightActive = visibleSession?.projectPath === projectPath && visibleSession.sessionId === right.uuid;
-        if (leftActive !== rightActive) return leftActive ? -1 : 1;
-      }
-      return sidebarSessionTimestamp(right) - sidebarSessionTimestamp(left);
-    });
-  }, [chatSort, currentSpace, manualSessionOrder, visibleSession]);
-  const groupedSessions = useMemo(() => groupSessionsByProject(
-    bridge.bootstrap?.projectCatalogs, spaces?.sessions ?? [], currentSpace,
-  ), [bridge.bootstrap?.projectCatalogs, spaces?.sessions, currentSpace]);
-  // The flat list, search and project sections all consume the same sorted rows.
-  const projectRows = useMemo(() => {
-    const result = new Map<string, { projectPath: string; projectId: string; session: SessionRowDto }[]>();
-    for (const [projectId, rows] of groupedSessions) {
-      if (projectId === null) continue;
-      const paths = new Map(rows.map(row => [row.session.uuid, row.projectPath]));
-      result.set(projectId, sortedSessions(projectId, rows.map(row => row.session))
-        .map(session => ({ projectPath: paths.get(session.uuid)!, projectId, session })));
-    }
-    return result;
-  }, [groupedSessions, sortedSessions]);
-  const rowsForProject = useCallback((projectId: string) => projectRows.get(projectId) ?? [], [projectRows]);
-  const globalSessions = useMemo(() => [...(groupedSessions.get(null) ?? [])]
-    .sort((left, right) => sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session)), [groupedSessions]);
-  const allProjectSessions = useMemo(() => projects.flatMap((projectPath) => (
-    rowsForProject(projectPath)
-  )).sort((left, right) => {
-    const newSessionOrder = compareNewSidebarSessions(left.session, right.session);
-    if (newSessionOrder !== 0) return newSessionOrder;
-    if (chatSort === 'manual') return 0;
-    if (chatSort === 'priority') {
-      const leftActive = visibleSession?.projectPath === left.projectPath && visibleSession.sessionId === left.session.uuid;
-      const rightActive = visibleSession?.projectPath === right.projectPath && visibleSession.sessionId === right.session.uuid;
-      if (leftActive !== rightActive) return leftActive ? -1 : 1;
-    }
-    return sidebarSessionTimestamp(right.session) - sidebarSessionTimestamp(left.session);
-  }), [chatSort, projects, rowsForProject, visibleSession]);
   const unreadRow = (session?: SessionRowDto) => {
     const key = projectInboxKey(session);
     return key ? projectReads?.rows.get(key) : undefined;
@@ -934,60 +827,66 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
     const unread = projectReads.rows.get(key);
     return { unread, toggle: () => { void projectReads.toggle(key, unread); } };
   };
-  const searchedProjectSessions = normalizedSearch
-    ? allProjectSessions.filter(({ projectId, session }) => matchesSearch(basename(projectId)) || matchesSearch(session.title || tr('remote_untitled')))
-    : allProjectSessions;
-  const visibleProjects = normalizedSearch
-    ? projects.filter((path) => matchesSearch(basename(path)) ||
-      rowsForProject(path).some(({ session }) => matchesSearch(session.title || tr('remote_untitled'))))
-    : projects;
-  const projectSessionIndices = useMemo(() => {
-    const nextIndexByProject = new Map<string, number>();
-    const indexBySession = new Map<string, number>();
-    for (const { projectPath, projectId, session } of allProjectSessions) {
-      const key = `${projectPath}\0${session.uuid}`;
-      const index = nextIndexByProject.get(projectId) ?? 0;
-      indexBySession.set(key, index);
-      nextIndexByProject.set(projectId, index + 1);
+  const visibleRows = (group: string) => {
+    const rows = sessionGroups.get(group) ?? [];
+    if (normalizedSearch) {
+      if (group !== globalGroup && matchesSearch(basename(group))) return rows;
+      return rows.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled')));
     }
-    return indexBySession;
-  }, [allProjectSessions]);
-  const persistSidebarPreferences = useCallback((next: Partial<SidebarPreferences>) => {
-    void bridge.updateSidebarPreferences({
-      organization: next.organization ?? sidebarOrganization,
-      chatSort: next.chatSort ?? chatSort,
-      manualSessionOrder: next.manualSessionOrder ?? manualSessionOrder,
-    });
-  }, [bridge, chatSort, manualSessionOrder, sidebarOrganization]);
-  const chooseSidebarOrganization = useCallback((organization: SidebarOrganization) => {
-    setSidebarOrganization(organization);
-    persistSidebarPreferences({ organization });
-    closeProjectsMenu(true);
-  }, [closeProjectsMenu, persistSidebarPreferences]);
-  const chooseChatSort = useCallback((sort: ChatSort) => {
-    setChatSort(sort);
-    persistSidebarPreferences({ chatSort: sort });
-    closeProjectsMenu(true);
-  }, [closeProjectsMenu, persistSidebarPreferences]);
-  const moveSessionToIndex = useCallback((projectPath: string, sessionId: string, targetIndex: number) => {
-    const sessions = sortedSessions(projectPath, bridge.bootstrap?.projectCatalogs?.[projectPath]?.sessions ?? []);
-    const order = sessions.map((session) => session.uuid).filter((id) => id !== sessionId);
-    const sourceIndex = sessions.findIndex((session) => session.uuid === sessionId);
-    if (sourceIndex < 0) return;
-    const destinationIndex = Math.max(0, Math.min(targetIndex, order.length));
-    if (sourceIndex === destinationIndex) return;
-    order.splice(destinationIndex, 0, sessionId);
-    setChatSort('manual');
-    persistSidebarPreferences({ chatSort: 'manual', manualSessionOrder: { ...manualSessionOrder, [projectPath]: order } });
-    void bridge.touchSession(projectPath, sessionId, { scope: 'current', transcriptPath: sessions[sourceIndex].path });
-  }, [bridge, manualSessionOrder, persistSidebarPreferences, sortedSessions]);
-  const handleSessionDragEnd = useCallback((event: DragEndEvent) => {
+    return showAllSessions[group] ? rows : rows.filter(({ session }, index) =>
+      index < COLLAPSED_SESSION_COUNT || !!unreadRow(session));
+  };
+  const visibleProjects = normalizedSearch
+    ? projects.filter(path => matchesSearch(basename(path)) || visibleRows(path).length > 0)
+    : projects;
+  const handleSessionDragEnd = (event: DragEndEvent) => {
     const { source, target } = event.operation;
-    if (event.canceled || !target || !isSortable(source)) return;
-    const data = source.data as { projectPath?: unknown; sessionId?: unknown };
-    if (typeof data.projectPath !== 'string' || typeof data.sessionId !== 'string') return;
-    moveSessionToIndex(data.projectPath, data.sessionId, source.index);
-  }, [moveSessionToIndex]);
+    if (event.canceled || !isSortable(source) || !isSortable(target)) return;
+    const group = source.initialGroup;
+    if (typeof group !== 'string' || source.group !== group || target.group !== group) return;
+    const rows = sessionGroups.get(group);
+    if (!rows) return;
+    const visible = visibleRows(group);
+    const moved = visible[source.initialIndex];
+    if (!moved || moved.session.uuid !== source.data.sessionId || moved.projectPath !== source.data.projectPath) return;
+    const order = reorderedSessionIds(rows, visible, source.initialIndex, source.index);
+    if (!order) return;
+    void bridge.updateSidebarPreferences({
+      organization: 'project', chatSort: 'manual', manualSessionOrder: { ...manualSessionOrder, [group]: order },
+    });
+    if (moved.session.path) {
+      void bridge.touchSession(moved.projectPath, moved.session.uuid, { scope: 'current', transcriptPath: moved.session.path });
+    }
+  };
+  const renderSessions = (group: string) => {
+    const count = sessionGroups.get(group)?.length ?? 0;
+    return <>
+      {visibleRows(group).map(({ projectPath, session }, sortableIndex) => {
+        const key = `${projectPath}\0${session.uuid}`;
+        const pinned = pinnedKeys.has(key);
+        const title = session.title || tr('desktop_chat_untitled_chat');
+        const selection = { scope: 'current' as const, transcriptPath: session.path };
+        return (
+          <SessionRow key={session.uuid} projectPath={projectPath} session={session}
+            active={!scheduled && visibleSession?.projectPath === projectPath && visibleSession.sessionId === session.uuid}
+            pinned={pinned} opening={openingSessionKey === key}
+            status={bridge.sessionRuntimeStatus(session.uuid)}
+            readStatus={readStatusFor(session)}
+            onClick={() => openSidebarSession(projectPath, session.uuid)}
+            onArchive={() => void prepareArchive(projectPath, session.uuid, title, selection)}
+            onRename={() => prepareRename(projectPath, session.uuid, title, selection)}
+            onPin={() => invoke(() => bridge.setSessionPinned(pinInput(projectPath, session.uuid, session.title || tr('remote_untitled')), !pinned))}
+            sortGroup={group} sortableIndex={sortableIndex} />
+        );
+      })}
+      {!normalizedSearch && count > COLLAPSED_SESSION_COUNT && (
+        <button type="button" onClick={() => setShowAllSessions(current => ({ ...current, [group]: !current[group] }))}
+          style={{ minHeight: 32, marginLeft: 30, padding: '5px 8px', border: 0, borderRadius: 7, background: 'transparent', color: t.text4, cursor: 'pointer', fontSize: 11.5 }}>
+          {showAllSessions[group] ? tr('chat_tool_show_less') : tr('desktop_chat_show_more', count - COLLAPSED_SESSION_COUNT)}
+        </button>
+      )}
+    </>;
+  };
   const startSidebarResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -1153,141 +1052,38 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
           </section>
         ) : null}
 
-        {globalSessions.length > 0 && <section aria-label={tr('drawer_search_section_sessions')}>
+        {sessionGroups.has(globalGroup) && <section aria-label={tr('drawer_search_section_sessions')}>
           <h2 style={{ padding: '8px', color: t.text4, fontSize: 11, fontWeight: 600, letterSpacing: '.04em' }}>{tr('drawer_search_section_sessions')}</h2>
-          {(normalizedSearch ? globalSessions.filter(({ session }) => matchesSearch(session.title || tr('remote_untitled'))) : showAllSessions['global'] ? globalSessions : globalSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session))).map(({ projectPath: workspace, session }) => {
-            const pinned = pinnedKeys.has(`${workspace}\0${session.uuid}`);
-            return <SessionRow key={session.uuid} projectPath={workspace} session={session}
-              active={!scheduled && visibleSession?.projectPath === workspace && visibleSession?.sessionId === session.uuid}
-              pinned={pinned} opening={openingSessionKey === `${workspace}\0${session.uuid}`}
-              status={bridge.sessionRuntimeStatus(session.uuid)}
-              readStatus={readStatusFor(session)}
-              onClick={() => openSidebarSession(workspace, session.uuid)}
-              onArchive={() => void prepareArchive(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-              onRename={() => prepareRename(workspace, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-              onPin={() => invoke(() => bridge.setSessionPinned(pinInput(workspace, session.uuid, session.title || tr('remote_untitled')), !pinned))} />;
-          })}
-          {!normalizedSearch && globalSessions.length > 5 && <button type="button" onClick={() => setShowAllSessions((current) => ({ ...current, global: !current.global }))} style={{ minHeight: 32, marginLeft: 30, padding: '5px 8px', border: 0, borderRadius: 7, background: 'transparent', color: t.text4, cursor: 'pointer', fontSize: 11.5 }}>
-            {showAllSessions.global ? tr('chat_tool_show_less') : tr('desktop_chat_show_more', globalSessions.length - 5)}
-          </button>}
+          {renderSessions(globalGroup)}
         </section>}
 
-        <section
-          className="projects-sidebar-section"
-          aria-labelledby="projects-heading"
-          tabIndex={0}
-          data-project-actions-visible={projectActionsVisible || projectsMenu !== null || undefined}
-          onPointerEnter={revealProjectActions}
-          onPointerLeave={scheduleProjectActionsHide}
-          onFocusCapture={revealProjectActions}
-          onBlurCapture={(event) => {
-            const section = event.currentTarget;
-            window.setTimeout(() => {
-              if (!section.contains(document.activeElement)) scheduleProjectActionsHide();
-            }, 0);
-          }}
-        >
+        <section className="projects-sidebar-section" aria-labelledby="projects-heading">
           <div className="projects-sidebar-heading" style={{ minHeight: 35, padding: '3px 4px 5px 8px', display: 'flex', alignItems: 'center' }}>
             <h2 id="projects-heading" style={{ flex: 1, color: t.text4, fontSize: 12.5, fontWeight: 500, letterSpacing: '.01em' }}>{tr('drawer_entry_projects')}</h2>
             <div className="projects-sidebar-actions">
               <button
-                ref={projectsMenuTriggerRef}
                 type="button"
                 className="sidebar-header-action projects-sidebar-action"
-                tabIndex={projectActionsVisible || projectsMenu !== null ? 0 : -1}
-                aria-label={tr('desktop_project_options')}
-                aria-haspopup="menu"
-                aria-expanded={projectsMenu !== null}
-                title={tr('desktop_project_options')}
-                onClick={(event) => openProjectsMenu(event.currentTarget)}
+                aria-label={tr('desktop_chat_add_project')}
+                title={tr('desktop_chat_add_project')}
+                onClick={() => invoke(bridge.addProject)}
                 style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'transparent', color: t.text3, cursor: 'pointer' }}
               >
-                <Icon name="more" size={16} stroke={2} />
+                <Icon name="plus" size={17} stroke={1.8} />
               </button>
-            <button
-              type="button"
-              className="sidebar-header-action projects-sidebar-action"
-              tabIndex={projectActionsVisible || projectsMenu !== null ? 0 : -1}
-              aria-label={tr('desktop_chat_add_project')}
-              title={tr('desktop_chat_add_project')}
-              onClick={() => invoke(bridge.addProject)}
-              style={{ width: 28, height: 28, display: 'grid', placeItems: 'center', border: 0, borderRadius: 7, background: 'transparent', color: t.text3, cursor: 'pointer' }}
-            >
-              <Icon name="plus" size={17} stroke={1.8} />
-            </button>
             </div>
           </div>
-
-          {projectsMenu && projectsMenuPosition && createPortal(
-            <div
-              ref={projectsMenuRef}
-              className="projects-sidebar-menu-layer"
-              style={{ left: projectsMenuPosition.left, top: projectsMenuPosition.top }}
-              onPointerEnter={revealProjectActions}
-            >
-              <div className="projects-sidebar-menu" role="menu" aria-label={tr('desktop_project_options')}>
-                <button type="button" role="menuitem" className="projects-sidebar-menu-item" data-active={projectsMenu === 'organize' || undefined} onPointerEnter={() => setProjectsMenu('organize')} onClick={() => setProjectsMenu('organize')}>
-                  <span>{tr('desktop_organize_sidebar')}</span><Icon name="chevronR" size={16} stroke={2.1} />
-                </button>
-                <button type="button" role="menuitem" className="projects-sidebar-menu-item" data-active={projectsMenu === 'sort' || undefined} onPointerEnter={() => setProjectsMenu('sort')} onClick={() => setProjectsMenu('sort')}>
-                  <span>{tr('desktop_sort_chats')}</span><Icon name="chevronR" size={16} stroke={2.1} />
-                </button>
-              </div>
-              {projectsMenu === 'organize' ? (
-                <div className="projects-sidebar-menu projects-sidebar-submenu" role="menu" aria-label={tr('desktop_organize_sidebar')}>
-                  <button type="button" role="menuitemradio" aria-checked={sidebarOrganization === 'project'} className="projects-sidebar-menu-item" onClick={() => chooseSidebarOrganization('project')}>
-                    <span className="projects-sidebar-menu-check">{sidebarOrganization === 'project' ? <Icon name="check" size={17} stroke={2.5} /> : null}</span><span>{tr('desktop_by_project')}</span>
-                  </button>
-                  <button type="button" role="menuitemradio" aria-checked={sidebarOrganization === 'list'} className="projects-sidebar-menu-item" onClick={() => chooseSidebarOrganization('list')}>
-                    <span className="projects-sidebar-menu-check">{sidebarOrganization === 'list' ? <Icon name="check" size={17} stroke={2.5} /> : null}</span><span>{tr('desktop_one_list')}</span>
-                  </button>
-                </div>
-              ) : null}
-              {projectsMenu === 'sort' ? (
-                <div className="projects-sidebar-menu projects-sidebar-submenu" role="menu" aria-label={tr('desktop_sort_chats')}>
-                  {([['priority', 'Priority'], ['updated', tr('model_detail_updated')], ['manual', tr('desktop_chat_manual_order')]] as const).map(([value, label]) => (
-                    <button key={value} type="button" role="menuitemradio" aria-checked={chatSort === value} className="projects-sidebar-menu-item" onClick={() => chooseChatSort(value)}>
-                      <span className="projects-sidebar-menu-check">{chatSort === value ? <Icon name="check" size={17} stroke={2.5} /> : null}</span><span>{label}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>,
-            document.body,
-          )}
 
           {projects.length === 0 ? (
             <div style={{ padding: '12px 9px', color: t.text4, fontSize: 11.5, lineHeight: 1.5 }}>
               {tr('desktop_chat_add_project_description')}</div>
-          ) : sidebarOrganization === 'list' ? (
-            <div className="projects-one-list" aria-label={tr('desktop_chat_all_chats')}>
-              {searchedProjectSessions.length === 0 ? (
-                <div style={{ padding: '12px 9px', color: t.text4, fontSize: 11.5, lineHeight: 1.5 }}>{normalizedSearch ? tr('desktop_chat_no_chats') : tr('desktop_chat_loading_chats')}</div>
-              ) : searchedProjectSessions.map(({ projectPath, projectId, session }) => {
-                const pinned = pinnedKeys.has(`${projectPath}\0${session.uuid}`);
-                const opening = openingSessionKey === `${projectPath}\0${session.uuid}`;
-              return <SessionRow key={`${projectPath}\0${session.uuid}`} projectPath={projectPath} session={session}
-                active={!scheduled && visibleSession?.projectPath === projectPath && visibleSession.sessionId === session.uuid}
-                pinned={pinned} opening={opening} status={bridge.sessionRuntimeStatus(session.uuid)}
-                readStatus={readStatusFor(session)}
-                  onClick={() => openSidebarSession(projectPath, session.uuid)}
-                onArchive={() => void prepareArchive(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-                onRename={() => prepareRename(projectPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-                onPin={() => invoke(() => bridge.setSessionPinned(pinInput(projectPath, session.uuid, session.title || tr('remote_untitled')), !pinned))}
-                reorderable={!opening && projectPath === projectId}
-                sortableIndex={projectSessionIndices.get(`${projectPath}\0${session.uuid}`) ?? 0} />;
-              })}
-            </div>
           ) : visibleProjects.length === 0 ? (
             <div style={{ padding: '12px 9px', color: t.text4, fontSize: 11.5, lineHeight: 1.5 }}>{tr('desktop_chat_no_results')}</div>
           ) : visibleProjects.map((projectPath) => {
             const active = projectPath === selectedProject;
             const open = Boolean(normalizedSearch) || expandedProjects.has(projectPath);
             const catalog = bridge.bootstrap?.projectCatalogs?.[projectPath];
-            const allSessions = rowsForProject(projectPath);
-            const visibleSessions = normalizedSearch
-              ? allSessions.filter(({ session }) => matchesSearch(basename(projectPath)) || matchesSearch(session.title || tr('remote_untitled')))
-              : showAllSessions[projectPath] ? allSessions : allSessions.filter(({ session }, index) => index < 5 || !!unreadRow(session));
+            const allSessions = sessionGroups.get(projectPath) ?? [];
             const projectHasActiveWork = (bridge.bootstrap?.runtimes ?? []).some((runtime) => {
               if (runtime.projectPath !== projectPath) return false;
               const status = bridge.sessionRuntimeStatus(runtime.sessionId);
@@ -1364,33 +1160,7 @@ export function BetaSidebar({ bridge, onOpenSettings, scheduled = false, onOpenS
                       <div style={{ padding: '8px 10px 8px 30px', color: t.text4, fontSize: 10.5 }}>{tr('drawer_sessions_loading')}</div>
                     ) : allSessions.length === 0 ? (
                       <div style={{ padding: '8px 10px 8px 30px', color: t.text4, fontSize: 10.5 }}>{tr('desktop_chat_no_saved_sessions')}</div>
-                    ) : visibleSessions.map(({ projectPath: sessionPath, session }, sortableIndex) => {
-                      const pinned = pinnedKeys.has(`${sessionPath}\0${session.uuid}`);
-                      const opening = openingSessionKey === `${sessionPath}\0${session.uuid}`;
-                      return (
-                        <SessionRow
-                          key={session.uuid}
-                          projectPath={sessionPath}
-                          session={session}
-                          active={!scheduled && visibleSession?.projectPath === sessionPath && visibleSession.sessionId === session.uuid}
-                          pinned={pinned}
-                          opening={opening}
-                          status={bridge.sessionRuntimeStatus(session.uuid)}
-                          readStatus={readStatusFor(session)}
-                          onClick={() => openSidebarSession(sessionPath, session.uuid)}
-                          onArchive={() => void prepareArchive(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-                          onRename={() => prepareRename(sessionPath, session.uuid, session.title || tr('desktop_chat_untitled_chat'), { scope: 'current', transcriptPath: session.path })}
-                          onPin={() => invoke(() => bridge.setSessionPinned(pinInput(sessionPath, session.uuid, session.title || tr('remote_untitled')), !pinned))}
-                          reorderable={!opening && sessionPath === projectPath}
-                          sortableIndex={sortableIndex}
-                        />
-                      );
-                    })}
-                    {!normalizedSearch && allSessions.length > 5 ? (
-                      <button type="button" onClick={() => setShowAllSessions((current) => ({ ...current, [projectPath]: !current[projectPath] }))} style={{ minHeight: 32, marginLeft: 30, padding: '5px 8px', border: 0, borderRadius: 7, background: 'transparent', color: t.text4, cursor: 'pointer', fontSize: 11.5 }}>
-                        {showAllSessions[projectPath] ? tr('chat_tool_show_less') : tr('desktop_chat_show_more', allSessions.length - 5)}
-                      </button>
-                    ) : null}
+                    ) : renderSessions(projectPath)}
                   </div>
                 ) : null}
               </div>

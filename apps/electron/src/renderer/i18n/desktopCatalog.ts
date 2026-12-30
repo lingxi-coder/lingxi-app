@@ -582,41 +582,6 @@ export const desktopCatalog: Record<string, Record<string, string>> = {
     "ja": "プロジェクトとセッション",
     "ko": "프로젝트 및 세션"
   },
-  "desktop_project_options": {
-    "zh-Hans": "项目侧栏选项",
-    "zh-Hant": "專案側欄選項",
-    "en": "Project sidebar options",
-    "ja": "プロジェクトサイドバーのオプション",
-    "ko": "프로젝트 사이드바 옵션"
-  },
-  "desktop_organize_sidebar": {
-    "zh-Hans": "组织侧栏",
-    "zh-Hant": "整理側欄",
-    "en": "Organize sidebar",
-    "ja": "サイドバーを整理",
-    "ko": "사이드바 정리"
-  },
-  "desktop_sort_chats": {
-    "zh-Hans": "对话排序",
-    "zh-Hant": "對話排序",
-    "en": "Sort chats by",
-    "ja": "チャットの並び順",
-    "ko": "채팅 정렬 기준"
-  },
-  "desktop_by_project": {
-    "zh-Hans": "按项目",
-    "zh-Hant": "依專案",
-    "en": "By project",
-    "ja": "プロジェクト別",
-    "ko": "프로젝트별"
-  },
-  "desktop_one_list": {
-    "zh-Hans": "单一列表",
-    "zh-Hant": "單一清單",
-    "en": "In one list",
-    "ja": "一つのリスト",
-    "ko": "하나의 목록"
-  },
   "desktop_priority": {
     "zh-Hans": "优先级",
     "zh-Hant": "優先順序",

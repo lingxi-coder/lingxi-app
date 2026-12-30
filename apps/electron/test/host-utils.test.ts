@@ -133,6 +133,24 @@ test('sidebar preferences persist only valid manual session orders', () => {
   assert.deepEqual(settings.sidebar!.manualSessionOrder[project], [sessionId]);
 });
 
+test('Chats keep separate orders across spaces and reload without registering any project', () => {
+  const userData = temporaryDirectory();
+  const store = new SettingsStore(userData);
+  const first = '123e4567-e89b-42d3-a456-426614174000';
+  const second = '123e4567-e89b-42d3-a456-426614174001';
+  store.update({ sidebar: { chatSort: 'manual', manualSessionOrder: {
+    'global:chat': [second, first, first, 'invalid'],
+    'global:code': [first, second],
+    'global:unknown': [first],
+    '/unknown': [second],
+  } } });
+  store.update({ sidebar: { mode: 'bots' } });
+  const saved = new SettingsStore(userData).getPublic();
+  assert.deepEqual(saved.projects, []);
+  assert.deepEqual(saved.sidebar?.manualSessionOrder, { 'global:chat': [second, first], 'global:code': [first, second] });
+  assert.equal(saved.sidebar?.chatSort, 'manual');
+});
+
 test('the sidebar mode is Home unless it is one of ours, and the open Bots are unset until the owner opens or closes one', () => {
   const sidebar = (value: Record<string, unknown>) => parseSettings({ version: 1, projects: [], sidebar: value }).sidebar;
   const order = { organization: 'list', chatSort: 'manual', manualSessionOrder: {} };

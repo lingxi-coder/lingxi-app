@@ -40,7 +40,8 @@ async function main() {
     await win.loadURL(url);
     // Xvfb needs a mapped window for settle() frames and native Tab traversal.
     await configureFixtureWindow(win, { measureFrames: true, nativeInput: true });
-    await wait(`Boolean(${fixture} && ${prompt}?.isContentEditable && document.querySelector('[data-session-id="${sessionB}"]'))`);
+    await wait(`Boolean(${fixture} && ${prompt}?.isContentEditable && document.querySelector('[data-session-id="${sessionA}"]'))`);
+    assert.equal(await js(`Boolean(document.querySelector('[aria-label="Project sidebar options"]'))`), false);
     await setDraft('/resume '); await press('Enter');
     await wait(`Boolean(${modal} && ${search} === document.activeElement && !${search}.disabled && document.querySelector('.session-picker-row'))`);
 
@@ -73,11 +74,18 @@ async function main() {
 
     // beginLocalCommand really waits on the host; navigation uses the real
     // sidebar, hook and App before that original promise is released.
+    // Find the other project's chat without navigating away from A first.
+    await js(`document.querySelector('.desktop-sidebar-brand [aria-label="Search chats"]').click()`);
+    await wait(`document.activeElement.matches('.sidebar-search input')`);
+    await web.insertText('Chat B');
+    await wait(`Boolean(document.querySelector('[data-session-id="${sessionB}"]'))`);
     await js(`${fixture}.deferNextLocalCommand()`);
     await setDraft('/resume investigation'); await press('Enter');
     await wait(`${fixture}.state().pending`);
     await js(`document.querySelector('[data-session-id="${sessionB}"]').click()`);
     await wait(`${fixture}.state().active.sessionId === '${sessionB}' && Boolean(document.querySelector('[data-session-id="${sessionB}"][aria-current="page"]')) && ${prompt}?.isContentEditable`);
+    await js(`document.querySelector('.sidebar-search button').click()`);
+    await wait(`!document.querySelector('.sidebar-search') && Boolean(document.querySelector('[data-session-id="${sessionB}"]'))`);
     await js(`${fixture}.finishLocalCommand()`);
     await wait(`${fixture}.state().completedCommands === 2`);
     await settle();
@@ -108,7 +116,7 @@ async function main() {
     for (const selector of [
       `[data-session-id="${sessionB}"]`, '.desktop-nav-rail [aria-label="Apps"]',
       '.desktop-nav-rail [aria-label="Scheduled tasks"]', '.desktop-rail-settings',
-      '.sidebar-new-chat', '[aria-label="Add project"]', '[aria-label="Project sidebar options"]',
+      '.sidebar-new-chat', '[aria-label="Add project"]', '.projects-sidebar-section [aria-label="Project actions for project-B"]',
     ]) {
       assert.equal(await js(`Boolean(document.querySelector(${JSON.stringify(selector)})?.closest('[inert]'))`), true, selector);
       await js(`document.querySelector(${JSON.stringify(selector)}).click()`); await settle();

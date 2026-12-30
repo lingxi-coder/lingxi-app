@@ -2777,6 +2777,20 @@ internal fun RootScreen(
         val from = sourceScope
         val intent = nextNavigationIntent()
         val revision = tabState.selectionRevision
+        fun reportRefusal(reloadStorage: Boolean = false) {
+            if (carryDraft || !tabState.conversationVisible) {
+                android.widget.Toast.makeText(context, R.string.chat_new_session_failed, android.widget.Toast.LENGTH_LONG).show()
+            }
+            if (scopeStateValid == false) scopeStateValidationRetry++
+            if (reloadStorage || scopeStateValid == false) projectStore.reload()
+        }
+        // The recovery screen can cancel this composition's scope while
+        // ordinaryDraft reads from disk. Hand recovery to the store now and
+        // require a fresh tap even if the indexes become available immediately.
+        if (projectStore.state.value.storageUnavailable) {
+            reportRefusal(reloadStorage = true)
+            return
+        }
         // Keep the text and image from the same tap. A user edit (including a
         // photo arriving during the switch) leaves the source open for retry.
         val textToCopy = draftCell.value.takeIf { carryDraft }
@@ -2831,11 +2845,7 @@ internal fun RootScreen(
                 if (tabState.selectionRevision == revision) tabState.showConversation(mode)
             } else if (intent == navigationSequence.get() && tabState.selectionRevision == revision &&
                 (carryDraft || !tabState.conversationVisible)) {
-                android.widget.Toast.makeText(context, R.string.chat_new_session_failed, android.widget.Toast.LENGTH_LONG).show()
-                if (scopeStateValid == false) {
-                    scopeStateValidationRetry++
-                    projectStore.reload()
-                }
+                reportRefusal()
             }
         }
     }

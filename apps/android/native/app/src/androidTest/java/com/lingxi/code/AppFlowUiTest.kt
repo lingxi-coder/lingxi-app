@@ -188,6 +188,10 @@ class AppFlowUiTest {
         rule.runOnIdle {
             projects.reportOwnerStateFailure(IllegalStateException("test admission failure"))
             org.junit.Assert.assertTrue(newChat.action?.invoke() == true)
+            // The screen can leave composition as soon as this UI turn ends.
+            // The store must already own recovery, before any draft lookup.
+            assertEquals(com.lingxi.code.project.ProjectOperationKind.RefreshSessions,
+                projects.state.value.operation?.kind)
         }
         // The rejected request triggers a project reload. Only the second tap
         // may leave the list and open the composer.

@@ -36,6 +36,7 @@ import com.lingxi.code.model.Role
 import com.lingxi.code.model.SessionRef
 import com.lingxi.code.theme.LingXiTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -194,6 +195,7 @@ class DesktopConversationParityUiTest {
         rule.onNodeWithText("New reply").assertIsNotDisplayed()
         rule.onNodeWithTag(UiTags.CHAT_JUMP_TO_LATEST).assertIsDisplayed()
         rule.onNode(hasSetTextAction()).assertTextContains("Draft survives history").assertIsFocused()
+        assertTrue("Reading history must keep the keyboard open", imeVisible.get())
         capture("android-conversation-keyboard-history")
         rule.onNode(hasSetTextAction()).performImeAction()
         rule.runOnIdle {

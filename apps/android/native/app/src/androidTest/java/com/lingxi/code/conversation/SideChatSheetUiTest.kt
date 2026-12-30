@@ -96,7 +96,13 @@ class SideChatSheetUiTest {
             val keyboardShot = File(target.getExternalFilesDir("side-chat-ui-audit"), "side-composer-keyboard.png")
             keyboardShot.parentFile?.mkdirs()
             keyboardShot.outputStream().use { rule.onNodeWithTag("side-chat.sheet").captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it) }
-            androidx.test.espresso.Espresso.closeSoftKeyboard()
+            // A pull at the top dismisses the keyboard, not the enclosing sheet.
+            val transcript = rule.onNode(hasScrollToIndexAction() and hasAnyAncestor(hasTestTag("side-chat.sheet")))
+            transcript.performScrollToIndex(0).performTouchInput { swipeDown() }
+            rule.waitUntil(10_000) {
+                activity.window.decorView.rootWindowInsets?.isVisible(android.view.WindowInsets.Type.ime()) == false
+            }
+            input.assertIsDisplayed().assertIsFocused().assertTextContains("First side draft")
             rule.onNodeWithTag("side-chat.create").performClick()
             rule.waitUntil(15_000) { vm.sideChats.chats.value.size == 2 }
             input.performClick().performTextInput("Second side draft")

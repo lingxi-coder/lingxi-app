@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imeNestedScroll
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -89,6 +88,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -101,6 +101,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.lingxi.code.R
 import com.lingxi.code.bindings.client.AskUserQuestionAnswersDto
@@ -132,7 +133,7 @@ import kotlinx.coroutines.flow.collectLatest
  *   tappable when this is non-null.
  * @param dictation the active inline recorder for this conversation, if any.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     state: ChatState,
@@ -346,10 +347,20 @@ fun ChatScreen(
     val currentCanFollow by rememberUpdatedState(
         (state.sessionReady || readOnly) && !state.sessionTransitioning && linkedMessageUuid == null,
     )
+    val keyboard by rememberUpdatedState(LocalSoftwareKeyboardController.current)
+    val keyboardVisible by rememberUpdatedState(!readOnly && WindowInsets.isImeVisible)
     val transcriptGestures = remember(listState) {
         object : NestedScrollConnection {
             private var firstIndex = 0
             private var firstOffset = 0
+            private var canDismissKeyboard = false
+            private var dismissingKeyboard = false
+
+            fun onPress() {
+                // Reaching the first row while reading history is not a dismissal.
+                canDismissKeyboard = keyboardVisible && keyboard != null && !listState.canScrollBackward
+                dismissingKeyboard = false
+            }
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 firstIndex = listState.firstVisibleItemIndex
@@ -370,7 +381,27 @@ fun ChatScreen(
                     // brought the tail into view, even with no distance left.
                     followState = followState.userScroll(available.y)
                 }
+                // Let Android hide the IME once. Disposing imeNestedScroll during
+                // an animation request can resume its continuation twice on cancellation.
+                if (source == NestedScrollSource.UserInput && followState.pointerDown) {
+                    if (canDismissKeyboard && (!keyboardVisible || listState.canScrollBackward)) {
+                        canDismissKeyboard = false
+                    }
+                    if (canDismissKeyboard && available.y > 0f) {
+                        canDismissKeyboard = false
+                        dismissingKeyboard = true
+                        keyboard?.hide()
+                    }
+                    // Don't let this same pull also dismiss a surrounding side-chat sheet.
+                    if (dismissingKeyboard && available.y > 0f) return Offset(0f, available.y)
+                }
                 return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val dismissing = dismissingKeyboard
+                dismissingKeyboard = false
+                return if (dismissing && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
             }
         }
     }
@@ -536,7 +567,10 @@ fun ChatScreen(
                                     awaitPointerEventScope {
                                         while (true) {
                                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                                            if (event.changes.any { it.pressed && !it.previousPressed }) onDismissCommandResult()
+                                            if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                                if (!followState.pointerDown) transcriptGestures.onPress()
+                                                onDismissCommandResult()
+                                            }
                                             followState = if (event.changes.any { it.pressed }) {
                                                 followState.pointerDown()
                                             } else {
@@ -883,7 +917,6 @@ private data class TranscriptViewport(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MessageList(
     state: ChatState,
@@ -919,15 +952,9 @@ private fun MessageList(
             }
         }
     }
-    // Reading history must not request control of a hidden keyboard at a list
-    // edge. Keep native drag-to-dismiss only while the keyboard is presented.
-    val keyboardVisible = WindowInsets.isImeVisible
-
     LazyColumn(
         state = listState,
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (keyboardVisible) Modifier.imeNestedScroll() else Modifier),
+        modifier = modifier.fillMaxWidth(),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             start = 16.dp, end = 16.dp, top = 18.dp, bottom = 8.dp,
         ),

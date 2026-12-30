@@ -1414,6 +1414,7 @@ try {
 
   // A saved Teams mode still opens Teams when an older settings file includes a drawer width.
   await load('?saved=teams&drawerWidth=420');
+  await configureFixtureWindow(win, { measureFrames: true });
   await wait(`document.querySelectorAll('${sidebar} [data-row]').length === 4 && document.querySelector('.teams-page')`);
   assert.deepEqual(await marked(), ['Teams']);
   await delay(200);
@@ -1433,6 +1434,22 @@ try {
   await wait(`window.fixtureCalls.some(([type, update]) => type === 'updateSettings' && update.sidebar?.teamsDrawerWidth === 436)`);
   await click(`${drawer} button[aria-label="Close details"]`);
   await wait(`document.activeElement?.matches('${detailsButton}')`);
+  // Close both panels before the next frame. The older settings dialog
+  // must not restore the sidebar row over the newer details trigger.
+  await openChannelRowSettings();
+  await run(`(async () => {
+    document.querySelector('${closeSettings}').click();
+    await Promise.resolve();
+    const trigger = document.querySelector('${detailsButton}');
+    trigger.focus();
+    trigger.click();
+    await Promise.resolve();
+    const close = document.querySelector('${drawer} button[aria-label="Close details"]');
+    close.focus();
+    close.click();
+  })()`);
+  await run('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  assert.equal(await run(`document.activeElement?.matches('${detailsButton}')`), true, 'only the last panel closed should restore focus');
   await setViewport(600, 580);
   await setEditor(composerInput, 'A draft behind the details panel');
   await press(detailsButton);

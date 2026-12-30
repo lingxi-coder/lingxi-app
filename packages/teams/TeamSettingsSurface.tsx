@@ -21,6 +21,10 @@ interface TeamsPanelOptions {
   presentation?: 'drawer' | 'dialog';
 }
 
+// A settings dialog and a details drawer have separate controllers but
+// share one focus target. Only the latest close in a document may restore it.
+const latestPanelClose = new WeakMap<Document, symbol>();
+
 export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route, presentation = 'drawer' }: TeamsPanelOptions = {}) {
   const id = useId();
   const [surface, setSurface] = useState<HTMLDivElement | null>(null);
@@ -64,12 +68,15 @@ export function useTeamsPanel(snapshot?: TeamsSnapshot, { breakpoint = 50, route
   const dismiss = useCallback(() => { setRequest(undefined); setExpanded(false); }, []);
   const close = useCallback(() => {
     const focusAtClose = document.activeElement;
+    const closing = Symbol();
+    latestPanelClose.set(document, closing);
     dismiss();
     // A context menu item is removed before showModal can remember it.
     // Recover the originating row only if native focus restoration left
     // the document without a target and another dialog has not opened.
     if (modal && !current?.opener) return;
     const restore = (retry: boolean) => {
+      if (latestPanelClose.get(document) !== closing) return;
       // A later interaction can move focus before either restoration frame.
       // Leave that target (or a newly opened dialog) in control.
       const active = document.activeElement;
